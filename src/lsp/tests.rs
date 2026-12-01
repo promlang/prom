@@ -27,6 +27,7 @@ fn corpora() -> Vec<Vec<(String, String)>> {
     for e in std::fs::read_dir(repo().join("examples"))
         .unwrap()
         .flatten()
+        .filter(|e| e.path().is_dir())
     {
         out.push(folder_files(&e.path()));
     }
