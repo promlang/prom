@@ -110,3 +110,7 @@ ok: 0 errors, 0 warnings
 - [`examples/review/`](examples/review/): ask three questions at the same time with `together`
 
 Website: [promlang.dev](https://promlang.dev)
+
+## License
+
+prom is licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT), at your option.

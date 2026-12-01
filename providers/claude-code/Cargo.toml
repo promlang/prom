@@ -3,6 +3,7 @@ name = "prom-provider-claude-code"
 version = "0.1.0"
 edition = "2024"
 description = "prom provider: asks Claude through Claude Code (the `claude` command)"
+license = "MIT OR Apache-2.0"
 repository = "https://github.com/promlang/prom"
 
 [dependencies]
