@@ -14,4 +14,5 @@ pub mod runtime;
 pub mod span;
 pub mod testing;
 pub mod tokens;
+pub mod trace;
 pub mod value;

@@ -1,0 +1,587 @@
+//! Trace files and replay (spec/trace.md).
+//!
+//! A trace records each question of one run: what the AI saw, what it
+//! answered, and what it cost. Replaying a trace answers every question from
+//! it instead of from the AI, so the run is reproduced exactly and for free.
+
+use crate::project::Project;
+use crate::runtime::{Ai, Answer, AskRequest, Halt, StepKey, TraceEntry};
+use crate::value::{Schema, Value};
+use serde_json::{Map, Value as Json, json};
+use std::collections::{HashMap, VecDeque};
+use std::path::Path;
+use std::sync::Mutex;
+
+/// The version of the trace format, the `trace` field of every file.
+pub const FORMAT: u64 = 1;
+/// The folder, in the project root, that trace files are written to.
+pub const DIR: &str = ".prom-traces";
+
+/// A finished run, ready to be written as a trace.
+pub struct Run<'a> {
+    pub project: &'a Project,
+    /// The module of the flow that was run.
+    pub module: usize,
+    pub flow: &'a str,
+    pub inputs: &'a HashMap<String, Value>,
+    /// Start and end time, as from [`utc`].
+    pub started: String,
+    pub ended: String,
+    pub millis: u128,
+    pub result: &'a Result<Value, Halt>,
+    pub trace: &'a [TraceEntry],
+    /// `ai` when the answers came from the AI, `replay` when from a trace.
+    pub source: &'a str,
+    /// The provider that answered for a provider named in `prom.toml`
+    /// (`auto` resolved to the one that was used).
+    pub provider: &'a dyn Fn(&str) -> String,
+    /// For a replay: the trace file that was replayed.
+    pub replay_of: Option<&'a str>,
+}
+
+/// The path of a file relative to the project root, with `/` separators.
+pub fn relative(p: &Project, file: &Path) -> String {
+    let rel = file.strip_prefix(&p.root).unwrap_or(file);
+    rel.components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// A short fingerprint of a text (64-bit FNV-1a), enough to tell whether a
+/// file changed. Not a security measure.
+pub fn hash(text: &str) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in text.as_bytes() {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("fnv1a64:{h:016x}")
+}
+
+/// How a run ended, as JSON.
+pub fn outcome(result: &Result<Value, Halt>) -> Json {
+    match result {
+        Ok(v) => json!({"kind": "finished", "value": v.to_json()}),
+        Err(Halt::Stop(m)) => json!({"kind": "stopped", "message": m}),
+        Err(Halt::Error(m) | Halt::NeedsAi(m)) => json!({"kind": "error", "message": m}),
+    }
+}
+
+/// The trace of a run as JSON (spec/trace.md).
+pub fn to_json(run: &Run) -> Json {
+    let p = run.project;
+    let modules: Vec<Json> = p
+        .modules
+        .iter()
+        .map(|m| {
+            json!({
+                "module": m.rel,
+                "file": relative(p, &m.path),
+                "hash": hash(&p.sources.get(m.file).text),
+            })
+        })
+        .collect();
+    let mut inputs = Map::new();
+    for (k, v) in run.inputs {
+        inputs.insert(k.clone(), v.to_json());
+    }
+    let (mut tokens_in, mut tokens_out, mut cached, mut millis) = (0, 0, 0, 0);
+    let steps: Vec<Json> = run
+        .trace
+        .iter()
+        .map(|t| {
+            let usage = t.usage.as_ref().map(|u| {
+                tokens_in += u.input_tokens;
+                tokens_out += u.output_tokens;
+                cached += u.cache_read_tokens;
+                json!({
+                    "input_tokens": u.input_tokens,
+                    "output_tokens": u.output_tokens,
+                    "cache_read_tokens": u.cache_read_tokens,
+                })
+            });
+            millis += t.millis;
+            let mut step = json!({
+                "module": p.modules[t.key.module].rel,
+                "flow": t.key.flow,
+                "step": t.key.step,
+                "model": t.model,
+                "provider": (run.provider)(&t.provider),
+            });
+            if let Some(a) = &t.asked {
+                step["prompt"] = json!(a.prompt);
+                step["documents"] = json!(a.documents);
+                step["values"] = Json::Array(
+                    a.values
+                        .iter()
+                        .map(|(n, v)| json!({"name": n, "value": v.to_json()}))
+                        .collect(),
+                );
+                step["request"] = a.request.clone();
+            }
+            step["answer"] = t.answer.to_json();
+            step["usage"] = usage.unwrap_or(Json::Null);
+            step["attempts"] = json!(t.attempts);
+            step["millis"] = json!(t.millis as u64);
+            step["source"] = json!(run.source);
+            step
+        })
+        .collect();
+    let entry = &p.modules[run.module];
+    let mut out = json!({
+        "trace": FORMAT,
+        "prom": env!("CARGO_PKG_VERSION"),
+        "file": relative(p, &entry.path),
+        "module": entry.rel,
+        "flow": run.flow,
+        "inputs": inputs,
+        "started": run.started,
+        "ended": run.ended,
+        "millis": run.millis as u64,
+        "outcome": outcome(run.result),
+        "modules": modules,
+        "steps": steps,
+        "totals": {
+            "questions": run.trace.len(),
+            "input_tokens": tokens_in,
+            "output_tokens": tokens_out,
+            "cache_read_tokens": cached,
+            "millis": millis as u64,
+        },
+    });
+    if let Some(r) = run.replay_of {
+        out["replay_of"] = json!(r);
+    }
+    out
+}
+
+/// A time as `2026-12-01T14:03:22Z`, from seconds since 1970 (UTC).
+pub fn utc(secs: u64) -> String {
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
+}
+
+/// The start of a file name for a time given in milliseconds since 1970:
+/// `2026-12-01T14-03-22.123Z`. Names made this way sort by time.
+pub fn stamp(millis: u64) -> String {
+    let t = utc(millis / 1000).replace(':', "-");
+    format!("{}.{:03}Z", t.trim_end_matches('Z'), millis % 1000)
+}
+
+/// Milliseconds since 1970, now.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Write a trace to `<root>/.prom-traces/<time>-<flow>.json` (see
+/// [`stamp`]); `started` is in milliseconds since 1970. Returns the path
+/// written.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn write(
+    root: &Path,
+    started: u64,
+    flow: &str,
+    trace: &Json,
+) -> std::io::Result<std::path::PathBuf> {
+    use std::io::Write;
+    let dir = root.join(DIR);
+    std::fs::create_dir_all(&dir)?;
+    let stamp = stamp(started);
+    let text = serde_json::to_string_pretty(trace).unwrap_or_default() + "\n";
+    for n in 1.. {
+        let name = if n == 1 {
+            format!("{stamp}-{flow}.json")
+        } else {
+            format!("{stamp}-{flow}-{n}.json")
+        };
+        let path = dir.join(name);
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(mut f) => {
+                f.write_all(text.as_bytes())?;
+                return Ok(path);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!()
+}
+
+/// A question as a trace file records it.
+pub struct Step {
+    pub module: String,
+    pub flow: String,
+    pub step: String,
+    pub answer: Json,
+    pub json: Json,
+}
+
+impl Step {
+    /// `assess` (flow `handle` in /billing)
+    pub fn describe(&self) -> String {
+        describe(&self.module, &self.flow, &self.step)
+    }
+}
+
+/// How a question is named in messages: `` `assess` (flow `handle` in /billing) ``.
+pub fn describe(module: &str, flow: &str, step: &str) -> String {
+    format!("`{step}` (flow `{flow}` in {module})")
+}
+
+/// A trace file, read back.
+pub struct Recorded {
+    pub json: Json,
+    /// The entry file, relative to the project root.
+    pub file: String,
+    pub flow: String,
+    pub inputs: Map<String, Json>,
+    pub outcome: Json,
+    /// Module and source hash of each module when the trace was recorded.
+    pub modules: Vec<(String, String)>,
+    pub steps: Vec<Step>,
+}
+
+impl Recorded {
+    pub fn read(json: Json) -> Result<Recorded, String> {
+        match json["trace"].as_u64() {
+            Some(FORMAT) => {}
+            Some(n) => {
+                return Err(format!(
+                    "this is a trace of version {n}; this prom reads version {FORMAT}"
+                ));
+            }
+            None => return Err("this is not a prom trace (no `\"trace\": 1`)".into()),
+        }
+        let text = |j: &Json, k: &str| -> Result<String, String> {
+            j[k].as_str()
+                .map(str::to_string)
+                .ok_or_else(|| format!("the trace has no `{k}`"))
+        };
+        let mut steps = vec![];
+        for s in json["steps"].as_array().into_iter().flatten() {
+            steps.push(Step {
+                module: text(s, "module")?,
+                flow: text(s, "flow")?,
+                step: text(s, "step")?,
+                answer: s["answer"].clone(),
+                json: s.clone(),
+            });
+        }
+        let modules = json["modules"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|m| Some((m["module"].as_str()?.into(), m["hash"].as_str()?.into())))
+            .collect();
+        Ok(Recorded {
+            file: text(&json, "file")?,
+            flow: text(&json, "flow")?,
+            inputs: json["inputs"].as_object().cloned().unwrap_or_default(),
+            outcome: json["outcome"].clone(),
+            modules,
+            steps,
+            json,
+        })
+    }
+
+    /// The inputs of the run, as values.
+    pub fn input_values(&self) -> HashMap<String, Value> {
+        self.inputs
+            .iter()
+            .map(|(k, v)| (k.clone(), Value::from_json(v)))
+            .collect()
+    }
+
+    /// The question a recorded step names in `p`, if its module is there.
+    pub fn key(&self, p: &Project, s: &Step) -> Option<StepKey> {
+        p.modules
+            .iter()
+            .position(|m| m.rel == s.module)
+            .map(|m| StepKey {
+                module: m,
+                flow: s.flow.clone(),
+                step: s.step.clone(),
+            })
+    }
+
+    /// The modules whose source differs from when the trace was recorded,
+    /// and those that are gone or new.
+    pub fn changed_modules(&self, p: &Project) -> Vec<String> {
+        let mut out = vec![];
+        for (rel, h) in &self.modules {
+            match p.modules.iter().find(|m| &m.rel == rel) {
+                Some(m) if hash(&p.sources.get(m.file).text) == *h => {}
+                _ => out.push(rel.clone()),
+            }
+        }
+        for m in &p.modules {
+            if !self.modules.iter().any(|(rel, _)| *rel == m.rel) {
+                out.push(m.rel.clone());
+            }
+        }
+        out
+    }
+
+    /// The first place where the questions asked by a replay (`path`) part
+    /// from the trace, described for a person. `None` when they are the same.
+    pub fn divergence(&self, p: &Project, path: &[StepKey]) -> Option<String> {
+        for (i, s) in self.steps.iter().enumerate() {
+            let Some(asked) = path.get(i) else {
+                return Some(format!(
+                    "question {} in the trace, {}, was not asked",
+                    i + 1,
+                    s.describe()
+                ));
+            };
+            if self.key(p, s).as_ref() != Some(asked) {
+                return Some(format!(
+                    "question {} is {}, but the trace has {} there",
+                    i + 1,
+                    describe(&p.modules[asked.module].rel, &asked.flow, &asked.step),
+                    s.describe()
+                ));
+            }
+        }
+        path.get(self.steps.len()).map(|asked| {
+            format!(
+                "question {} is {}, but the trace ends before it",
+                self.steps.len() + 1,
+                describe(&p.modules[asked.module].rel, &asked.flow, &asked.step)
+            )
+        })
+    }
+}
+
+/// Answers each question from a trace, in the order the trace has them for
+/// that question (like `pretend ... then ...`). Never calls the AI.
+pub struct Replay {
+    answers: Mutex<HashMap<StepKey, VecDeque<Json>>>,
+    rels: Vec<String>,
+    /// The first question that could not be answered from the trace.
+    pub diverged: Mutex<Option<String>>,
+}
+
+impl Replay {
+    pub fn new(p: &Project, rec: &Recorded) -> Replay {
+        let mut answers: HashMap<StepKey, VecDeque<Json>> = HashMap::new();
+        for s in &rec.steps {
+            if let Some(k) = rec.key(p, s) {
+                answers.entry(k).or_default().push_back(s.answer.clone());
+            }
+        }
+        Replay {
+            answers: Mutex::new(answers),
+            rels: p.modules.iter().map(|m| m.rel.clone()).collect(),
+            diverged: Mutex::new(None),
+        }
+    }
+
+    fn diverge(&self, why: String) -> Halt {
+        let mut d = self.diverged.lock().unwrap();
+        if d.is_none() {
+            *d = Some(why.clone());
+        }
+        Halt::Error(format!("replay: {why}"))
+    }
+}
+
+impl Ai for Replay {
+    fn ask(&self, req: &AskRequest) -> Result<Answer, Halt> {
+        let key = req.key;
+        let name = describe(&self.rels[key.module], &key.flow, &key.step);
+        let next = self
+            .answers
+            .lock()
+            .unwrap()
+            .get_mut(key)
+            .and_then(VecDeque::pop_front);
+        let Some(j) = next else {
+            return Err(self.diverge(format!(
+                "{name} is asked, but the trace has no answer for it"
+            )));
+        };
+        let value = match req.schema.read(&j) {
+            Ok(v) => v,
+            // An answer outside the list that went to `otherwise`.
+            Err(_) if req.fallback && matches!(req.schema, Schema::Choice { .. }) => {
+                Value::Choice(j.as_str().unwrap_or_default().into())
+            }
+            Err(e) => {
+                return Err(self.diverge(format!(
+                    "the recorded answer to {name} does not fit its type now: {e}"
+                )));
+            }
+        };
+        Ok(Answer {
+            value,
+            usage: None,
+            attempts: 0,
+        })
+    }
+}
+
+/// A value written as prom source, for a test: `"text"`, `12`, `yes`,
+/// `billing`, `[1, 2]`, `{ a: 1 }`.
+pub fn literal(v: &Value) -> String {
+    match v {
+        Value::Text(t) => quote(t.as_str()),
+        Value::Choice(c) if is_plain_name(c.as_str()) => c.to_string(),
+        Value::Choice(c) => quote(c.as_str()),
+        Value::Int(n) => n.to_string(),
+        Value::Num(n) if n.fract() == 0.0 => format!("{n:.1}"),
+        Value::Num(n) => n.to_string(),
+        Value::Bool(true) => "yes".into(),
+        Value::Bool(false) => "no".into(),
+        Value::Missing => "missing".into(),
+        Value::List(items) => format!(
+            "[{}]",
+            items.iter().map(literal).collect::<Vec<_>>().join(", ")
+        ),
+        Value::Record(fields) if fields.is_empty() => "{}".into(),
+        Value::Record(fields) => format!(
+            "{{ {} }}",
+            fields
+                .iter()
+                .map(|(k, v)| format!("{k}: {}", literal(v)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}
+
+/// Text in quotes, with the escapes prom reads (core.md §3.4).
+pub fn quote(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            c if c.is_control() => out.push_str(&format!("\\u{{{:X}}}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Whether a choice answer can be written as a bare name.
+fn is_plain_name(s: &str) -> bool {
+    const WORDS: &[&str] = &[
+        "use",
+        "flow",
+        "ask",
+        "set",
+        "add",
+        "if",
+        "else",
+        "when",
+        "otherwise",
+        "for",
+        "finish",
+        "stop",
+        "test",
+        "pretend",
+        "expect",
+        "knowledge",
+        "and",
+        "or",
+        "not",
+        "is",
+        "yes",
+        "no",
+        "true",
+        "false",
+        "missing",
+        "together",
+        "repeat",
+        "break",
+        "ensure",
+        "wait",
+        "as",
+        "gives",
+        "has",
+        "one",
+        "of",
+        "list",
+        "optional",
+        "about",
+        "answer",
+        "using",
+        "with",
+        "to",
+        "each",
+        "in",
+        "run",
+        "hand",
+        "over",
+        "then",
+        "steps",
+        "from",
+        "while",
+    ];
+    let mut chars = s.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !WORDS.contains(&s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn times_are_utc() {
+        assert_eq!(utc(0), "1970-01-01T00:00:00Z");
+        assert_eq!(utc(951_782_400), "2000-02-29T00:00:00Z");
+        assert_eq!(utc(1_796_135_002), "2026-12-01T14:23:22Z");
+        assert_eq!(stamp(1_796_135_002_045), "2026-12-01T14-23-22.045Z");
+    }
+
+    #[test]
+    fn literals_read_back_as_the_same_value() {
+        let v = Value::list(vec![
+            Value::text("a \"b\"\n"),
+            Value::Choice("billing".into()),
+            Value::Choice("không rõ".into()),
+            Value::Choice("then".into()),
+            Value::Int(-3),
+            Value::Num(2.0),
+            Value::Bool(true),
+            Value::Missing,
+        ]);
+        assert_eq!(
+            literal(&v),
+            r#"["a \"b\"\n", billing, "không rõ", "then", -3, 2.0, yes, missing]"#
+        );
+    }
+}

@@ -13,6 +13,21 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   the lone-file rule when there is no `prom.toml`), and offers go to
   definition, hover, document symbols and basic completion. Setup for
   VS Code, Neovim and Helix is in [editors/README.md](editors/README.md).
+- Trace and replay ([spec/trace.md](spec/trace.md)). `prom run` saves a
+  trace of each run in `.prom-traces/` in the project root: the inputs, the
+  outcome, a hash of each module's source, and for every question the
+  request the AI saw (prompt, values, documents, schema), its answer, tokens,
+  attempts and time. API keys and environment variables are never recorded.
+  `--no-trace` skips the file.
+- `prom trace <trace.json>` shows a trace for people, with totals.
+- `prom replay <trace.json>` runs the same flow again, answering every
+  question from the trace instead of the AI, and compares the path and the
+  outcome. It names the first question where a changed program diverges,
+  and notes a changed source when the path is the same. Exit code 0 when the
+  run is reproduced, 1 when it diverges or ends differently.
+- `prom replay <trace.json> --to-test` prints a `test` block with the run's
+  inputs, a `pretend` for every answered question, and `expect steps` or
+  `expect stop`: a real AI run becomes a free offline test.
 - A variable can start as `missing` and get a value later:
   `set found to missing`, then `set found to word`. It takes the type of the
   first value set after it, in the order the flow is written, and is

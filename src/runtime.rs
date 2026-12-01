@@ -68,10 +68,25 @@ pub enum Halt {
 pub struct TraceEntry {
     pub key: StepKey,
     pub model: String,
+    /// The provider named for the model in `prom.toml` (`auto` when none is).
+    pub provider: String,
     pub answer: Value,
     pub usage: Option<Usage>,
     pub attempts: u32,
     pub millis: u128,
+    /// What the AI saw, kept only when [`Runtime::record`] is set.
+    pub asked: Option<Asked>,
+}
+
+/// What one question showed the AI (spec §7), for a trace file.
+pub struct Asked {
+    pub prompt: String,
+    /// The names of the documents given with `with`.
+    pub documents: Vec<String>,
+    pub values: Vec<(String, Value)>,
+    /// The request as it goes to a provider: `system`, `input` and `schema`
+    /// (spec/providers.md), without provider options.
+    pub request: serde_json::Value,
 }
 
 enum Next {
@@ -222,6 +237,9 @@ pub struct Runtime<'p, 'a> {
     /// instead of at the same time. Same results; used where answers come
     /// from a queue in asking order (the playground), and always on wasm.
     pub in_order: bool,
+    /// Keep what each question showed the AI in the trace ([`Asked`]), for
+    /// trace files.
+    pub record: bool,
 }
 
 impl<'p, 'a> Runtime<'p, 'a> {
@@ -235,6 +253,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
             input_schemas: HashMap::new(),
             checked: Checked::default(),
             in_order: false,
+            record: false,
         }
     }
 
@@ -711,10 +730,25 @@ impl<'p, 'a> Runtime<'p, 'a> {
             fallback,
         };
         let answer = self.ai.ask(&req)?;
+        let asked = self.record.then(|| {
+            let full = crate::provider::request(&req);
+            Asked {
+                prompt: a.prompt.clone(),
+                documents: req.documents.iter().map(|(n, _)| n.clone()).collect(),
+                values: req.values.clone(),
+                request: serde_json::json!({
+                    "system": full["system"],
+                    "input": full["input"],
+                    "schema": full["schema"],
+                }),
+            }
+        });
         self.trace.push(TraceEntry {
             key: key.clone(),
             model: model.model.clone(),
+            provider: model.provider.clone(),
             answer: answer.value.clone(),
+            asked,
             usage: answer.usage,
             attempts: answer.attempts,
             #[cfg(not(target_arch = "wasm32"))]
@@ -745,7 +779,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
             return self.together_in_order(fr, branches, rest);
         }
         type Done<'p> = (&'p str, Value, Vec<TraceEntry>, Vec<StepKey>);
-        let (p, ai, depth) = (self.p, self.ai, self.depth);
+        let (p, ai, depth, record) = (self.p, self.ai, self.depth, self.record);
         let shared: &Frame = fr;
         let results: Vec<Result<Done<'p>, Halt>> = std::thread::scope(|scope| {
             let handles: Vec<_> = branches
@@ -764,6 +798,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                             input_schemas: HashMap::new(),
                             checked: Checked::default(),
                             in_order: false,
+                            record,
                         };
                         let mut own = Frame {
                             m: shared.m,

@@ -138,6 +138,16 @@ impl Providers {
         ))
     }
 
+    /// The provider that answers for `name`, if it is known without asking
+    /// a provider: `auto` once it has been resolved, any other name as it is.
+    pub fn chosen(&self, name: &str) -> Option<String> {
+        if name == AUTO {
+            self.auto.lock().unwrap().clone()
+        } else {
+            Some(name.to_string())
+        }
+    }
+
     /// Whether a model with this provider could be asked right now.
     pub fn can_answer(&self, provider: &str) -> bool {
         if provider == AUTO {

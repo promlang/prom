@@ -35,7 +35,7 @@ Every listed answer has its branch; leave one out and `prom check` reports it. `
 - **Context on demand.** Each `ask` sees its own prompt, the values you name with `about`, and the documents you add `with`. Nothing else. A project with a hundred questions still sends the AI one question at a time.
 - **English keywords, any human language for prompts.** Write prompts in Vietnamese, English, Japanese, or mix them in one project.
 - **Test paths, not words.** A `test` says which questions an input goes through. `pretend` fixes the AI's answer, so tests run offline, free, and always the same.
-- **Trace and replay (planned).** `prom run` already prints each question's answer, model, tokens and time. Saving that trace and replaying it to reproduce a run without calling the AI is planned after 0.1.
+- **Trace and replay.** Every question is recorded with what the AI saw, what it answered, and what it cost. Replaying those answers reproduces a run exactly, without calling the AI, and `prom replay --to-test` turns a real run into an offline test ([spec/trace.md](spec/trace.md)).
 
 ## Basic and advanced
 
@@ -69,7 +69,7 @@ Phase 1. The first compiler and runtime are written in Rust, until prom can comp
 | M4 | Lexer and parser written in prom, checked against the Rust version on every fixture |
 | M5 | Checker written in prom; Rust stays as the runtime kernel |
 
-Trace and replay are built along the way as the runtime needs them.
+Trace and replay ([spec/trace.md](spec/trace.md)) are in place: `prom run` saves a trace of each run, `prom replay` reproduces it without the AI.
 
 ## Try it
 
@@ -100,6 +100,8 @@ cargo build --release
 ./target/release/prom check examples/reply/reply.prom          # one file, no setup
 ./target/release/prom test examples/support --offline          # tests, no AI calls
 ./target/release/prom run examples/reply/reply.prom "Is size M still in stock?"
+./target/release/prom trace examples/reply/.prom-traces/<file>.json   # what the AI saw and cost
+./target/release/prom replay examples/reply/.prom-traces/<file>.json  # the same run, no AI calls
 ```
 
 The core has no AI client in it. Asking the AI is the job of a provider, a separate package you install only if you need it ([spec/providers.md](spec/providers.md)). Two are maintained here: `providers/anthropic` (the Claude API, needs `ANTHROPIC_API_KEY`) and `providers/claude-code` (Claude Code on your computer, no key). `cargo build` builds both, and `prom` finds them next to itself; `prom run` uses the first one that is ready.
@@ -124,6 +126,7 @@ ok: 0 errors, 0 warnings
 - [`spec/cheatsheet.md`](spec/cheatsheet.md): quick reference
 - [`spec/errors.md`](spec/errors.md): `prom check` error codes
 - [`spec/providers.md`](spec/providers.md): how prom talks to AI providers
+- [`spec/trace.md`](spec/trace.md): trace files, `prom trace` and `prom replay`
 - [`spec/tokens.md`](spec/tokens.md): the `prom tokens` JSON format, the reference for checking another lexer against this one
 - [`spec/ast.md`](spec/ast.md): the `prom ast` JSON parse tree, the reference for checking another parser against this one
 - [`CHANGELOG.md`](CHANGELOG.md): what each release contains

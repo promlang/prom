@@ -15,6 +15,8 @@ use std::io::{IsTerminal, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
+mod trace_cli;
+
 const USAGE: &str = "\
 prom: structure is code, content is intent
 
@@ -23,6 +25,12 @@ Usage:
                                         takes it as plain text: prom run reply.prom \"Hi\"
   prom run <file.prom> --input <json>   Give inputs as a JSON object
            [--flow <name>]              Pick the flow when a file has several
+           [--no-trace]                 Do not save the trace in .prom-traces/
+  prom trace <trace.json>               Show a saved trace: what each question saw,
+                                        its answer, tokens and time
+  prom replay <trace.json>              Run again with the answers in the trace,
+                                        without calling the AI, and compare
+           [--to-test]                  Print a `test` that pins those answers
   prom test [file-or-folder] [--offline]
                                         Run tests. --offline never calls the AI
   prom check [file-or-folder]           Check a project (default: the current folder)
@@ -46,6 +54,8 @@ fn main() -> ExitCode {
         Some("tokens") => cmd_tokens(&args[1..]),
         Some("ast") => cmd_ast(&args[1..]),
         Some("lsp") => cmd_lsp(),
+        Some("trace") => trace_cli::cmd_trace(&args[1..]),
+        Some("replay") => trace_cli::cmd_replay(&args[1..]),
         Some("--version" | "-V") => {
             println!("prom {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
@@ -234,9 +244,11 @@ fn load_checked(path: &Path) -> Option<Project> {
 fn cmd_run(args: &[String]) -> ExitCode {
     let color = std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none();
     let (mut file, mut flow_name, mut input_json, mut text) = (None, None, None, None);
+    let mut no_trace = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
+            "--no-trace" => no_trace = true,
             "--flow" => flow_name = it.next().cloned(),
             "--input" => input_json = it.next().cloned(),
             _ if file.is_none() => file = Some(a.clone()),
@@ -309,7 +321,9 @@ fn cmd_run(args: &[String]) -> ExitCode {
         }
     }
 
-    let result = rt.run(m, flow, inputs);
+    rt.record = !no_trace;
+    let clock = trace_cli::Clock::start();
+    let result = rt.run(m, flow, inputs.clone());
     for t in &rt.trace {
         let tokens = t
             .usage
@@ -343,6 +357,18 @@ fn cmd_run(args: &[String]) -> ExitCode {
                 "2",
                 &format!("{}  {tokens}  {} ms", t.model, t.millis)
             )
+        );
+    }
+    if !no_trace {
+        let provider = |p: &str| providers.chosen(p).unwrap_or_else(|| p.to_string());
+        let how = trace_cli::Save {
+            source: "ai",
+            provider: &provider,
+            replay_of: None,
+        };
+        let entries = &rt.trace;
+        trace_cli::save(
+            &project, m, flow, &inputs, &result, entries, clock, how, color,
         );
     }
     match result {

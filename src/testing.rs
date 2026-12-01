@@ -4,6 +4,7 @@
 use crate::ast::*;
 use crate::project::Project;
 use crate::runtime::{Ai, Answer, AskRequest, Halt, Runtime, StepKey};
+use crate::span::{FileId, Span};
 use crate::value::Value;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Mutex;
@@ -138,6 +139,38 @@ fn resolve_step(rt: &Runtime, m: usize, flow: &str, q: &QualName) -> Option<Step
         [a, f, s] => rt.module(m, &a.name).map(|t| key(t, &f.name, &s.name)),
         _ => None,
     }
+}
+
+/// How a test for `flow` in module `m` names the question `key`: the
+/// shortest of `q`, `flow.q`, `module.q` and `module.flow.q` that a test
+/// reads back as `key`. `None` when none does.
+pub fn question_name(p: &Project, m: usize, flow: &str, key: &StepKey) -> Option<String> {
+    let none = Pretend {
+        answers: Mutex::new(HashMap::new()),
+        live: None,
+    };
+    let rt = Runtime::new(p, &none);
+    let short = &p.modules[key.module].short;
+    let span = Span::new(FileId(0), 0, 0);
+    let candidates: [&[&str]; 4] = [
+        &[&key.step],
+        &[&key.flow, &key.step],
+        &[short, &key.step],
+        &[short, &key.flow, &key.step],
+    ];
+    candidates.into_iter().find_map(|parts| {
+        let q = QualName {
+            parts: parts
+                .iter()
+                .map(|n| Ident {
+                    name: n.to_string(),
+                    span,
+                })
+                .collect(),
+            span,
+        };
+        (resolve_step(&rt, m, flow, &q).as_ref() == Some(key)).then(|| parts.join("."))
+    })
 }
 
 pub fn run_tests(p: &Project, live: Option<&dyn Ai>) -> Vec<TestReport> {

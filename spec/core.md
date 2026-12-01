@@ -547,7 +547,7 @@ This part is unchanged from M0, only the names are different.
 2. Build the context (§7).
 3. Send it to the model, asking for JSON that matches the `answer is` type.
 4. Check the answer. If the type is wrong, ask again with the reason, up to 2 times. If it is still wrong, `stop` with an `AnswerError`.
-5. Record it in the trace.
+5. Record it in the trace: what the AI saw, its answer, tokens and time. `prom run` saves the trace of each run to a file ([trace.md](trace.md)).
 
 ### 6.2. Reproducibility guarantee
 
@@ -555,6 +555,8 @@ This part is unchanged from M0, only the names are different.
 > Given the same inputs and the same answers to earlier questions, the next question is always the same.
 
 Prom guarantees the path, not the exact words the AI returns. Answers are only guaranteed to have **the right type**.
+
+So a run is reproduced exactly by giving it the same inputs and the same answers. `prom replay` does this from a saved trace, without calling the AI, and reports the first question where a changed program asks something else ([trace.md](trace.md)).
 
 ### 6.3. AI flows and deterministic flows
 A flow that has `ask`, or calls a flow that has `ask`, is an AI flow. Every other flow is deterministic: the same inputs give the same result. A flow that uses `read_file` also depends on the files it reads: the same inputs and the same files give the same result. `prom check` tells you which kind each flow is.
@@ -639,13 +641,13 @@ The built-in type names `text`, `number` and `integer` are not keywords, but the
 | Command | What it does |
 |---|---|
 | `prom check` | Checks the whole project: syntax, names, types, `when` branch coverage, every path ends, tests are valid |
-| `prom run <flow> --input <file.json>` | Runs a flow |
+| `prom run <file.prom> [text]`, `--input <json>`, `--flow <name>` | Runs a flow and saves its trace in `.prom-traces/` (`--no-trace` to skip) |
 | `prom test [--offline]` | Runs tests. `--offline` runs only tests that need no AI |
 | `prom tokens <file.prom>` | Prints the tokens of one file as JSON Lines ([tokens.md](tokens.md)) |
 | `prom ast <file.prom>` | Prints the parse tree of one file as JSON ([ast.md](ast.md)) |
 | `prom lsp` | Starts a language server (Language Server Protocol, over stdin and stdout) for editors: the same diagnostics as `prom check` while you type, go to definition, hover, document symbols and completion. See [editors/README.md](../editors/README.md) |
-| `prom trace <run-id>` | Planned, not in 0.1: shows the path, context, answer and cost of each question |
-| `prom replay <run-id>` | Planned, not in 0.1: replays a run without calling the AI |
+| `prom trace <trace.json>` | Shows a saved trace: the path, what each question saw, its answer and cost ([trace.md](trace.md)) |
+| `prom replay <trace.json>` | Runs again with the answers in the trace, without calling the AI, and compares the path and the outcome. `--to-test` prints a `test` that pins those answers |
 
 ---
 

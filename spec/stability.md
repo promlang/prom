@@ -31,6 +31,7 @@ runs.
 | Error and warning codes | **Yes**, the codes; not the wording | §2.3 |
 | `prom tokens` and `prom ast` formats | **No**, reference formats; changes are announced | §2.4 |
 | Provider protocol | **Yes**, versioned (`protocol: 1`) | §2.5 |
+| Trace file format | **Yes**, versioned (`trace: 1`) | §2.5 |
 | Commands and flags | **Yes**, those listed by `prom --help` | §2.6 |
 
 ### 2.1. Syntax and keywords
@@ -87,7 +88,7 @@ fixed) without a warning period. Each change is listed in the CHANGELOG, and
 the spec file changes in the same release. Programs that read these formats
 should check the prom version they run against.
 
-### 2.5. Provider protocol
+### 2.5. Provider protocol and trace files
 
 The protocol between prom and a provider ([providers.md](providers.md)) is
 versioned by the `protocol` field of each request, now `1`.
@@ -101,19 +102,25 @@ versioned by the `protocol` field of each request, now `1`.
 - A provider that receives a `protocol` number it does not know should answer
   with `{"error": ...}` rather than guess.
 
+Trace files ([trace.md](trace.md)) follow the same rules with their `trace`
+field, now `1`: fields may be added within a version, and a change an
+existing reader could not handle raises the number. `prom replay` refuses a
+version it does not know.
+
 ### 2.6. Commands and flags
 
 The commands and flags listed by `prom --help` (`check`, `run`, `test`,
-`tokens`, `ast`, `lsp`, `--offline`, `--input`, `--flow`, `--version`) keep their
+`tokens`, `ast`, `lsp`, `trace`, `replay`, `--offline`, `--input`,
+`--flow`, `--no-trace`, `--to-test`, `--version`) keep their
 meaning, and exit codes keep theirs: 0 for success; 1 when a program has
-errors, a test fails or a run stops; 2 for a command used the wrong way. Human-readable
-output (the layout of `prom check`, test reports) may change in any release.
+errors, a test fails, a run stops or a replay differs from its trace; 2 for a
+command used the wrong way. Human-readable output (the layout of
+`prom check`, test reports, `prom trace`) may change in any release.
 
 ### 2.7. Not covered
 
 - The Rust library (`prom` crate) and its API, and the playground's
   JavaScript API. They are internal and change freely.
-- Commands that are planned but not in 0.1 (`prom trace`, `prom replay`).
 - What `prom lsp` offers beyond its diagnostics, which are those of
   `prom check`: go to definition, hover text, symbols and completion may
   change in any release.
