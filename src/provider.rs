@@ -250,7 +250,7 @@ impl Ai for Providers {
                     other => other.to_string(),
                 };
                 return Ok(Answer {
-                    value: Value::Choice(raw),
+                    value: Value::Choice(raw.into()),
                     usage: Some(usage),
                     attempts: attempt,
                 });

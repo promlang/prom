@@ -6,9 +6,10 @@
 
 use crate::ast::*;
 use crate::project::{Model, Project, name_key};
-use crate::value::{FieldSchema, Schema, Value};
+use crate::value::{FieldSchema, Schema, Text, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Component, Path};
+use std::sync::Arc;
 use std::time::Instant;
 use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
@@ -80,8 +81,10 @@ enum Next {
 struct Frame<'p, 'o> {
     m: usize,
     flow: &'p FlowDecl,
-    vars: HashMap<String, Value>,
-    loops: Vec<HashMap<String, Value>>,
+    vars: Vars<'p>,
+    /// The variables of the `for each` loops around the running line,
+    /// innermost last.
+    loops: Vec<(&'p str, Value)>,
     /// In a branch of `together`: the values from before the block, read in
     /// place (never copied, never changed).
     outer: Option<&'o Frame<'p, 'o>>,
@@ -92,9 +95,33 @@ impl<'p, 'o> Frame<'p, 'o> {
         self.loops
             .iter()
             .rev()
-            .find_map(|s| s.get(name))
+            .find_map(|(n, v)| (*n == name).then_some(v))
             .or_else(|| self.vars.get(name))
             .or_else(|| self.outer.and_then(|o| o.get(name)))
+    }
+}
+
+/// The variables of a flow. A flow has few, so a list searched in order is
+/// faster than hashing each name.
+#[derive(Default)]
+struct Vars<'p>(Vec<(&'p str, Value)>);
+
+impl<'p> Vars<'p> {
+    fn get(&self, name: &str) -> Option<&Value> {
+        self.0.iter().find_map(|(n, v)| (*n == name).then_some(v))
+    }
+
+    fn get_mut(&mut self, name: &str) -> Option<&mut Value> {
+        self.0
+            .iter_mut()
+            .find_map(|(n, v)| (*n == name).then_some(v))
+    }
+
+    fn insert(&mut self, name: &'p str, value: Value) {
+        match self.get_mut(name) {
+            Some(slot) => *slot = value,
+            None => self.0.push((name, value)),
+        }
     }
 }
 
@@ -113,6 +140,9 @@ pub struct Runtime<'p, 'a> {
     pub path: Vec<StepKey>,
     pub trace: Vec<TraceEntry>,
     depth: usize,
+    /// The shape of each input of each flow run so far, by the address of
+    /// the flow.
+    input_schemas: HashMap<usize, Arc<[Schema]>>,
 }
 
 impl<'p, 'a> Runtime<'p, 'a> {
@@ -123,6 +153,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
             path: vec![],
             trace: vec![],
             depth: 0,
+            input_schemas: HashMap::new(),
         }
     }
 
@@ -302,6 +333,11 @@ impl<'p, 'a> Runtime<'p, 'a> {
         flow: &'p FlowDecl,
         inputs: HashMap<String, Value>,
     ) -> Result<Value, Halt> {
+        let inputs: Vec<Option<Value>> = flow
+            .inputs
+            .iter()
+            .map(|i| inputs.get(&i.name.name).cloned())
+            .collect();
         if self.depth > 0 {
             return self.run_flow(m, flow, inputs);
         }
@@ -316,19 +352,35 @@ impl<'p, 'a> Runtime<'p, 'a> {
         })
     }
 
+    /// The shapes of the inputs of `flow`, in order.
+    fn input_schemas(&mut self, m: usize, flow: &'p FlowDecl) -> Arc<[Schema]> {
+        let key = flow as *const FlowDecl as usize;
+        if let Some(s) = self.input_schemas.get(&key) {
+            return s.clone();
+        }
+        let schemas: Arc<[Schema]> = flow
+            .inputs
+            .iter()
+            .map(|i| self.input_schema(m, i))
+            .collect();
+        self.input_schemas.insert(key, schemas.clone());
+        schemas
+    }
+
+    /// Runs `flow` with `inputs`, one for each input it declares, in order.
     fn run_flow(
         &mut self,
         m: usize,
         flow: &'p FlowDecl,
-        inputs: HashMap<String, Value>,
+        inputs: Vec<Option<Value>>,
     ) -> Result<Value, Halt> {
         if self.depth >= MAX_DEPTH {
             return Err(Halt::Error(format!(
                 "flows called each other more than {MAX_DEPTH} levels deep"
             )));
         }
-        for i in &flow.inputs {
-            if !inputs.contains_key(&i.name.name) {
+        for (i, v) in flow.inputs.iter().zip(&inputs) {
+            if v.is_none() {
                 return Err(Halt::Error(format!(
                     "flow `{}` needs input `{}`",
                     flow.name.name, i.name.name
@@ -336,15 +388,15 @@ impl<'p, 'a> Runtime<'p, 'a> {
             }
         }
         // Give inputs their declared shape (e.g. choices read from JSON text).
-        let mut vars = HashMap::new();
-        for i in &flow.inputs {
-            let v = inputs[&i.name.name].clone();
-            let schema = self.input_schema(m, i);
-            let v = match schema.read(&v.to_json()) {
+        let schemas = self.input_schemas(m, flow);
+        let mut vars = Vars(Vec::with_capacity(flow.inputs.len() + 8));
+        for ((i, v), schema) in flow.inputs.iter().zip(inputs).zip(schemas.iter()) {
+            let v = v.unwrap_or(Value::Missing);
+            let v = match schema.conform(&v) {
                 Ok(typed) => typed,
                 Err(e) => return Err(Halt::Error(format!("input `{}`: {e}", i.name.name))),
             };
-            vars.insert(i.name.name.clone(), v);
+            vars.insert(&i.name.name, v);
         }
         let mut fr = Frame {
             m,
@@ -371,7 +423,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
             if let Stmt::Ask(a) = s {
                 let fallback = has_fallback(&a.name.name, &stmts[i + 1..]);
                 let v = self.ask(fr, a, fallback)?;
-                fr.vars.insert(a.name.name.clone(), v);
+                fr.vars.insert(&a.name.name, v);
                 continue;
             }
             if let Stmt::Together { branches, .. } = s {
@@ -389,16 +441,19 @@ impl<'p, 'a> Runtime<'p, 'a> {
         match s {
             Stmt::Ask(a) => {
                 let v = self.ask(fr, a, false)?;
-                fr.vars.insert(a.name.name.clone(), v);
+                fr.vars.insert(&a.name.name, v);
             }
             Stmt::Set { name, value } => {
-                let v = self.eval(fr, value)?;
-                fr.vars.insert(name.name.clone(), v);
+                if !self.set_add(fr, &name.name, value)? {
+                    let v = self.eval(fr, value)?;
+                    fr.vars.insert(&name.name, v);
+                }
             }
             Stmt::Add { value, list, .. } => {
                 let v = self.eval(fr, value)?;
-                match fr.vars.get_mut(&list.name) {
-                    Some(Value::List(items)) => items.push(v),
+                match fr.vars.get_mut(list.name.as_str()) {
+                    // Copies the items first if another name shares them.
+                    Some(Value::List(items)) => Arc::make_mut(items).push(v),
                     _ => return Err(Halt::Error(format!("`{}` is not a list", list.name))),
                 }
             }
@@ -418,7 +473,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 let subject = self.eval(fr, &g.subject)?;
                 for arm in &g.arms {
                     for v in &arm.values {
-                        if self.eval(fr, v)? == subject {
+                        if self.equals(fr, v, &subject)? {
                             return self.block(fr, &arm.body);
                         }
                     }
@@ -434,8 +489,8 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 let Value::List(items) = self.eval(fr, iter)? else {
                     return Err(Halt::Error("`for each` needs a list".into()));
                 };
-                for item in items {
-                    fr.loops.push(HashMap::from([(var.name.clone(), item)]));
+                for item in items.iter() {
+                    fr.loops.push((&var.name, item.clone()));
                     let r = self.block(fr, body);
                     fr.loops.pop();
                     if let Next::Done(v) = r? {
@@ -453,8 +508,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 let from = int_arg("for each ... from", self.eval(fr, from)?)?;
                 let to = int_arg("for each ... to", self.eval(fr, to)?)?;
                 for n in from..=to {
-                    fr.loops
-                        .push(HashMap::from([(var.name.clone(), Value::Int(n))]));
+                    fr.loops.push((&var.name, Value::Int(n)));
                     let r = self.block(fr, body);
                     fr.loops.pop();
                     if let Next::Done(v) = r? {
@@ -592,10 +646,10 @@ impl<'p, 'a> Runtime<'p, 'a> {
         branches: &'p [Stmt],
         rest: &'p [Stmt],
     ) -> Result<(), Halt> {
-        type Done = (String, Value, Vec<TraceEntry>, Vec<StepKey>);
+        type Done<'p> = (&'p str, Value, Vec<TraceEntry>, Vec<StepKey>);
         let (p, ai, depth) = (self.p, self.ai, self.depth);
         let shared: &Frame = fr;
-        let results: Vec<Result<Done, Halt>> = std::thread::scope(|scope| {
+        let results: Vec<Result<Done<'p>, Halt>> = std::thread::scope(|scope| {
             let handles: Vec<_> = branches
                 .iter()
                 .map(|s| {
@@ -609,21 +663,22 @@ impl<'p, 'a> Runtime<'p, 'a> {
                             path: vec![],
                             trace: vec![],
                             depth,
+                            input_schemas: HashMap::new(),
                         };
                         let mut own = Frame {
                             m: shared.m,
                             flow: shared.flow,
-                            vars: HashMap::new(),
+                            vars: Vars::default(),
                             loops: vec![],
                             outer: Some(shared),
                         };
                         let (name, value) = match s {
                             Stmt::Ask(a) => {
                                 let fallback = has_fallback(&a.name.name, rest);
-                                (a.name.name.clone(), rt.ask(&mut own, a, fallback)?)
+                                (a.name.name.as_str(), rt.ask(&mut own, a, fallback)?)
                             }
                             Stmt::Set { name, value } => {
-                                (name.name.clone(), rt.eval(&mut own, value)?)
+                                (name.name.as_str(), rt.eval(&mut own, value)?)
                             }
                             _ => {
                                 return Err(Halt::Error(
@@ -665,19 +720,26 @@ impl<'p, 'a> Runtime<'p, 'a> {
             _ => (fr.m, None),
         };
         let flow = flow.ok_or_else(|| Halt::Error(format!("no flow `{}`", run.target.text())))?;
-        let mut inputs = HashMap::new();
+        let mut given = Vec::with_capacity(run.args.len());
         for (n, e) in &run.args {
-            inputs.insert(n.name.clone(), self.eval(fr, e)?);
+            given.push((n.name.as_str(), self.eval(fr, e)?));
         }
-        // Inputs not given explicitly are passed by name.
-        for i in &flow.inputs {
-            if !inputs.contains_key(&i.name.name)
-                && let Some(v) = fr.get(&i.name.name)
-            {
-                inputs.insert(i.name.name.clone(), v.clone());
-            }
-        }
-        self.run(tm, flow, inputs)
+        // Inputs not given explicitly are passed by name. When one is given
+        // twice, the last one counts.
+        let inputs = flow
+            .inputs
+            .iter()
+            .map(|i| {
+                let name = i.name.name.as_str();
+                match given.iter().rposition(|(n, _)| *n == name) {
+                    Some(k) => Some(std::mem::replace(&mut given[k].1, Value::Missing)),
+                    None => fr.get(name).cloned(),
+                }
+            })
+            .collect();
+        // Only a running flow runs another, so this is never the outermost
+        // run and needs no thread of its own.
+        self.run_flow(tm, flow, inputs)
     }
 
     // ----- expressions -----
@@ -696,14 +758,14 @@ impl<'p, 'a> Runtime<'p, 'a> {
         Ok(match &e.kind {
             ExprKind::Int(n) => Value::Int(*n),
             ExprKind::Float(f) => Value::Num(*f),
-            ExprKind::Str(s) => Value::Text(s.clone()),
+            ExprKind::Str(s) => Value::text(s.as_str()),
             ExprKind::Bool(b) => Value::Bool(*b),
             ExprKind::Missing => Value::Missing,
             // A name that is not a variable is an answer of a choice (`billing`).
             ExprKind::Var(n) => fr
                 .get(n)
                 .cloned()
-                .unwrap_or_else(|| Value::Choice(n.clone())),
+                .unwrap_or_else(|| Value::Choice(n.as_str().into())),
             ExprKind::Field(base, f) => match self.eval(fr, base)? {
                 Value::Record(r) => r.get(&f.name).cloned().unwrap_or(Value::Missing),
                 Value::Missing => {
@@ -723,7 +785,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
             // `list[i]` is `item(list, i)`: items are numbered from 1.
             ExprKind::Index(base, idx) => {
                 let (list, i) = (self.eval(fr, base)?, self.eval(fr, idx)?);
-                item(list, i)?
+                item(&list, &i)?
             }
             ExprKind::Call(callee, args) => self.call(fr, callee, args)?,
             ExprKind::Run(run) => self.run_call(fr, run)?,
@@ -746,7 +808,9 @@ impl<'p, 'a> Runtime<'p, 'a> {
             } => {
                 let v = self.eval(fr, value)?;
                 let mut found = false;
-                if let [only] = items.as_slice() {
+                if let [only] = items.as_slice()
+                    && !matches!(only.kind, ExprKind::Str(_))
+                {
                     match self.eval(fr, only)? {
                         Value::List(list) if !matches!(v, Value::List(_)) => {
                             found = list.contains(&v);
@@ -755,7 +819,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                     }
                 } else {
                     for it in items {
-                        if self.eval(fr, it)? == v {
+                        if self.equals(fr, it, &v)? {
                             found = true;
                             break;
                         }
@@ -763,7 +827,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 }
                 Value::Bool(found != *negated)
             }
-            ExprKind::List(items) => Value::List(
+            ExprKind::List(items) => Value::list(
                 items
                     .iter()
                     .map(|i| self.eval(fr, i))
@@ -774,7 +838,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 for (k, v) in fields {
                     out.insert(k.name.clone(), self.eval(fr, v)?);
                 }
-                Value::Record(out)
+                Value::record(out)
             }
         })
     }
@@ -791,7 +855,14 @@ impl<'p, 'a> Runtime<'p, 'a> {
             BinOp::Or => return Ok(Value::Bool(self.truthy(fr, l)? || self.truthy(fr, r)?)),
             _ => {}
         }
+        if let (BinOp::Eq | BinOp::Ne, ExprKind::Str(s)) = (op, &r.kind) {
+            let a = self.eval(fr, l)?;
+            return Ok(Value::Bool(is_text(&a, s) == (op == BinOp::Eq)));
+        }
         let (a, b) = (self.eval(fr, l)?, self.eval(fr, r)?);
+        if op == BinOp::Add {
+            return add(a, b);
+        }
         Ok(match op {
             BinOp::Eq => Value::Bool(a == b),
             BinOp::Ne => Value::Bool(a != b),
@@ -810,14 +881,6 @@ impl<'p, 'a> Runtime<'p, 'a> {
                     _ => x >= y,
                 })
             }
-            BinOp::Add => match (a, b) {
-                (Value::Text(x), Value::Text(y)) => Value::Text(x + &y),
-                (Value::List(mut x), Value::List(y)) => {
-                    x.extend(y);
-                    Value::List(x)
-                }
-                (x, y) => arith(op, &x, &y)?,
-            },
             _ => arith(op, &a, &b)?,
         })
     }
@@ -835,7 +898,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
         match (name, args) {
             ("count", [x]) => match self.eval(fr, x)? {
                 Value::List(items) => Ok(Value::Int(items.len() as i64)),
-                Value::Text(s) => Ok(Value::Int(s.chars().count() as i64)),
+                Value::Text(s) => Ok(Value::Int(s.char_len() as i64)),
                 other => Err(Halt::Error(format!(
                     "`count` needs a list or text, got {}",
                     other.kind()
@@ -850,10 +913,10 @@ impl<'p, 'a> Runtime<'p, 'a> {
                     return Err(Halt::Error("`sum` needs a list".into()));
                 };
                 let mut total = Value::Int(0);
-                for it in items {
+                for it in items.iter() {
                     let v = match it {
                         Value::Record(r) => r.get(&field).cloned().unwrap_or(Value::Missing),
-                        other => other,
+                        other => other.clone(),
                     };
                     total = arith(BinOp::Add, &total, &v)?;
                 }
@@ -861,15 +924,16 @@ impl<'p, 'a> Runtime<'p, 'a> {
             }
             ("read_file", [path]) => {
                 let path = text_arg(name, self.eval(fr, path)?)?;
-                read_project_file(&self.p.root, &path).map(Value::Text)
+                read_project_file(&self.p.root, &path).map(Value::text)
             }
             ("first" | "last", [list]) => match self.eval(fr, list)? {
                 Value::List(items) => {
                     let pick = if name == "first" {
-                        items.into_iter().next()
+                        items.first()
                     } else {
-                        items.into_iter().last()
+                        items.last()
                     };
+                    let pick = pick.cloned();
                     pick.ok_or_else(|| {
                         Halt::Error(format!("`{name}` of an empty list: the list has no items"))
                     })
@@ -886,16 +950,20 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 match v {
                     Value::List(items) => {
                         let (skip, take) = part_range(from, to);
-                        Ok(Value::List(
-                            items.into_iter().skip(skip).take(take).collect(),
+                        Ok(Value::list(
+                            items.iter().skip(skip).take(take).cloned().collect(),
                         ))
                     }
-                    other => Ok(Value::Text(part(&text_arg(name, other)?, from, to))),
+                    other => {
+                        let (skip, take) = part_range(from, to);
+                        let t = text_arg(name, other)?;
+                        Ok(Value::Text(t.chars_range(skip, skip.saturating_add(take))))
+                    }
                 }
             }
             ("item", [list, i]) => {
                 let (list, i) = (self.eval(fr, list)?, self.eval(fr, i)?);
-                item(list, i)
+                item(&list, &i)
             }
             _ => {
                 let mut values = Vec::with_capacity(args.len());
@@ -906,11 +974,79 @@ impl<'p, 'a> Runtime<'p, 'a> {
             }
         }
     }
+
+    /// Whether `e` equals `v`, without making a value for a text written in
+    /// the program (`c is "#"`, `when c is "("`, `is one of "a", "b"`).
+    fn equals(&mut self, fr: &mut Frame<'p, '_>, e: &'p Expr, v: &Value) -> Result<bool, Halt> {
+        Ok(match &e.kind {
+            ExprKind::Str(s) => is_text(v, s),
+            _ => self.eval(fr, e)? == *v,
+        })
+    }
+
+    /// `set x to x + more`, where `x` is a variable of this flow: appends to
+    /// the text or list of `x` in place when no other name shares it, instead
+    /// of copying it. Gives `false` (and does nothing) for any other `set`.
+    ///
+    /// The result is the one `eval` gives: reading a variable cannot fail
+    /// and does nothing else, so `more` can be read first.
+    fn set_add(
+        &mut self,
+        fr: &mut Frame<'p, '_>,
+        name: &'p str,
+        value: &'p Expr,
+    ) -> Result<bool, Halt> {
+        let ExprKind::Binary(BinOp::Add, l, r) = &value.kind else {
+            return Ok(false);
+        };
+        let own_variable = matches!(&l.kind, ExprKind::Var(n) if n == name)
+            && !fr.loops.iter().any(|(n, _)| *n == name)
+            && fr.vars.get(name).is_some();
+        if !own_variable {
+            return Ok(false);
+        }
+        let more = self.eval(fr, r)?;
+        let Some(slot) = fr.vars.get_mut(name) else {
+            return Err(Halt::Error(format!("`{name}` has no value")));
+        };
+        let current = std::mem::replace(slot, Value::Missing);
+        *slot = add(current, more)?;
+        Ok(true)
+    }
+}
+
+/// Whether `v` is text (or an answer) spelled `s`.
+fn is_text(v: &Value, s: &str) -> bool {
+    matches!(v, Value::Text(t) | Value::Choice(t) if t.as_str() == s)
+}
+
+/// `a + b`: joins texts and lists, adds numbers. Appends in place when `a`
+/// is the only name for its text or list.
+fn add(a: Value, b: Value) -> Result<Value, Halt> {
+    match (a, b) {
+        (Value::Text(mut x), Value::Text(y)) => {
+            x.push_str(&y);
+            Ok(Value::Text(x))
+        }
+        (Value::List(mut x), Value::List(y)) => {
+            match Arc::get_mut(&mut x) {
+                Some(items) => items.extend(y.iter().cloned()),
+                None => {
+                    let mut items = Vec::with_capacity(x.len() + y.len());
+                    items.extend(x.iter().cloned());
+                    items.extend(y.iter().cloned());
+                    x = Arc::new(items);
+                }
+            }
+            Ok(Value::List(x))
+        }
+        (x, y) => arith(BinOp::Add, &x, &y),
+    }
 }
 
 // ----- built-ins for text, lists and files (spec §5.10) -----
 
-fn text_arg(name: &str, v: Value) -> Result<String, Halt> {
+fn text_arg(name: &str, v: Value) -> Result<Text, Halt> {
     match v {
         Value::Text(s) => Ok(s),
         other => Err(Halt::Error(format!(
@@ -930,14 +1066,14 @@ fn int_arg(name: &str, v: Value) -> Result<i64, Halt> {
     }
 }
 
-fn text_list(items: impl IntoIterator<Item = impl Into<String>>) -> Value {
-    Value::List(items.into_iter().map(|s| Value::Text(s.into())).collect())
+fn text_list(items: Vec<Text>) -> Value {
+    Value::list(items.into_iter().map(Value::Text).collect())
 }
 
 /// The `i`-th item of a list, counting from 1. Used by `item(list, i)` and
 /// `list[i]`.
-fn item(list: Value, i: Value) -> Result<Value, Halt> {
-    let (Value::List(items), Value::Int(i)) = (list, i) else {
+fn item(list: &Value, i: &Value) -> Result<Value, Halt> {
+    let (Value::List(items), &Value::Int(i)) = (list, i) else {
         return Err(Halt::Error(
             "only lists have numbered items, and the number must be whole".into(),
         ));
@@ -946,19 +1082,12 @@ fn item(list: Value, i: Value) -> Result<Value, Halt> {
     usize::try_from(i)
         .ok()
         .and_then(|i| i.checked_sub(1))
-        .and_then(|i| items.into_iter().nth(i))
+        .and_then(|i| items.get(i).cloned())
         .ok_or_else(|| {
             Halt::Error(format!(
                 "no item number {i}: the list has {n} item(s), numbered from 1"
             ))
         })
-}
-
-/// Characters `from` to `to` of `t`, both counted from 1 and included,
-/// clamped to the text. `from > to` gives "".
-fn part(t: &str, from: i64, to: i64) -> String {
-    let (skip, take) = part_range(from, to);
-    t.chars().skip(skip).take(take).collect()
 }
 
 /// How many items to skip and take for `part(x, from, to)`, on text or a
@@ -1002,16 +1131,25 @@ fn text_builtin(name: &str, args: Vec<Value>) -> Result<Value, Halt> {
     let arg = |i: usize| args.get(i).cloned().unwrap_or(Value::Missing);
     let text = |i: usize| text_arg(name, arg(i));
     Ok(match name {
-        "length" => Value::Int(text(0)?.chars().count() as i64),
-        "characters" => text_list(text(0)?.chars().map(String::from)),
-        "trim" => Value::Text(text(0)?.trim().to_string()),
-        "lower" => Value::Text(text(0)?.to_lowercase()),
-        "upper" => Value::Text(text(0)?.to_uppercase()),
+        "length" => Value::Int(text(0)?.char_len() as i64),
+        "characters" => {
+            let t = text(0)?;
+            text_list(t.pieces(t.char_indices().map(|(i, c)| &t[i..i + c.len_utf8()])))
+        }
+        "trim" => {
+            let t = text(0)?;
+            Value::Text(t.pieces([t.trim()]).remove(0))
+        }
+        "lower" => Value::text(text(0)?.to_lowercase()),
+        "upper" => Value::text(text(0)?.to_uppercase()),
         // `str::lines` splits on `\n` and drops a `\r` before it.
-        "lines" => text_list(text(0)?.lines().map(String::from)),
-        "starts_with" => Value::Bool(text(0)?.starts_with(&text(1)?)),
-        "ends_with" => Value::Bool(text(0)?.ends_with(&text(1)?)),
-        "contains" => Value::Bool(text(0)?.contains(&text(1)?)),
+        "lines" => {
+            let t = text(0)?;
+            text_list(t.pieces(t.lines()))
+        }
+        "starts_with" => Value::Bool(text(0)?.starts_with(text(1)?.as_str())),
+        "ends_with" => Value::Bool(text(0)?.ends_with(text(1)?.as_str())),
+        "contains" => Value::Bool(text(0)?.contains(text(1)?.as_str())),
         "split" => {
             let (t, sep) = (text(0)?, text(1)?);
             if sep.is_empty() {
@@ -1019,24 +1157,25 @@ fn text_builtin(name: &str, args: Vec<Value>) -> Result<Value, Halt> {
                     "`split` needs a separator that is not empty; use `characters(t)` to split into characters".into(),
                 ));
             }
-            text_list(t.split(&sep).map(String::from))
+            text_list(t.pieces(t.split(sep.as_str())))
         }
         "join" => {
             let Value::List(items) = arg(0) else {
                 return Err(Halt::Error("`join` needs a list of text".into()));
             };
             let parts = items
-                .into_iter()
-                .map(|v| text_arg(name, v))
+                .iter()
+                .map(|v| text_arg(name, v.clone()))
                 .collect::<Result<Vec<_>, _>>()?;
-            Value::Text(parts.join(&text(1)?))
+            let parts: Vec<&str> = parts.iter().map(Text::as_str).collect();
+            Value::text(parts.join(&text(1)?))
         }
         "text_of" => match arg(0) {
             v @ (Value::Text(_)
             | Value::Choice(_)
             | Value::Int(_)
             | Value::Num(_)
-            | Value::Bool(_)) => Value::Text(v.to_string()),
+            | Value::Bool(_)) => Value::text(v.to_string()),
             other => {
                 return Err(Halt::Error(format!(
                     "`text_of` needs text, a number, yes/no or an answer, got {}",
@@ -1049,12 +1188,12 @@ fn text_builtin(name: &str, args: Vec<Value>) -> Result<Value, Halt> {
         "is_letter" => every_char(&text(0)?, char::is_alphabetic),
         "is_numeric" => every_char(&text(0)?, char::is_numeric),
         "is_mark" => every_char(&text(0)?, is_combining_mark),
-        "normalize" => Value::Text(text(0)?.nfc().collect()),
+        "normalize" => Value::text(text(0)?.nfc().collect::<String>()),
         "character_of" => {
             let code = int_arg(name, arg(0))?;
             let ch = u32::try_from(code).ok().and_then(char::from_u32);
             match ch {
-                Some(c) => Value::Text(c.to_string()),
+                Some(c) => Value::text(c.to_string()),
                 None => {
                     return Err(Halt::Error(format!(
                         "`character_of`: {code} is not the number of a Unicode character"

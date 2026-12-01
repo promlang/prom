@@ -57,22 +57,22 @@ pub fn literal(e: &Expr) -> Result<Value, String> {
     Ok(match &e.kind {
         ExprKind::Int(n) => Value::Int(*n),
         ExprKind::Float(f) => Value::Num(*f),
-        ExprKind::Str(s) => Value::Text(s.clone()),
+        ExprKind::Str(s) => Value::text(s.as_str()),
         ExprKind::Bool(b) => Value::Bool(*b),
         ExprKind::Missing => Value::Missing,
-        ExprKind::Var(n) => Value::Choice(n.clone()),
+        ExprKind::Var(n) => Value::Choice(n.as_str().into()),
         ExprKind::Unary(UnOp::Neg, i) => match literal(i)? {
             Value::Int(n) => Value::Int(-n),
             Value::Num(n) => Value::Num(-n),
             _ => return Err("`-` needs a number".into()),
         },
-        ExprKind::List(items) => Value::List(items.iter().map(literal).collect::<Result<_, _>>()?),
+        ExprKind::List(items) => Value::list(items.iter().map(literal).collect::<Result<_, _>>()?),
         ExprKind::Record { fields, .. } => {
             let mut out = BTreeMap::new();
             for (k, v) in fields {
                 out.insert(k.name.clone(), literal(v)?);
             }
-            Value::Record(out)
+            Value::record(out)
         }
         _ => return Err("tests can only use plain values".into()),
     })

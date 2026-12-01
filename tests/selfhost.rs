@@ -54,7 +54,7 @@ fn prom_tokens(p: &Project, src: &str) -> Result<Vec<String>, String> {
     let mut rt = Runtime::new(p, &NoAi);
     let m = p.entry.expect("the lexer is the entry module");
     let flow = rt.flow(m, "tokens_of").expect("flow tokens_of");
-    let inputs = HashMap::from([("source".to_string(), Value::Text(src.to_string()))]);
+    let inputs = HashMap::from([("source".to_string(), Value::text(src))]);
     let out = rt.run(m, flow, inputs).map_err(|h| format!("{h:?}"))?;
     let Value::List(items) = out else {
         return Err(format!("not a list: {out}"));
@@ -69,7 +69,7 @@ fn token_line(v: &Value) -> Result<String, String> {
         return Err(format!("not a token record: {v}"));
     };
     let text = |k: &str| match r.get(k) {
-        Some(Value::Text(s)) => Ok(s.clone()),
+        Some(Value::Text(s)) => Ok(s.to_string()),
         other => Err(format!("`{k}` is not text: {other:?}")),
     };
     let int = |k: &str| match r.get(k) {

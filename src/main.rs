@@ -256,7 +256,7 @@ fn cmd_run(args: &[String]) -> ExitCode {
     if let Some(t) = text {
         match flow.inputs.as_slice() {
             [one] => {
-                inputs.insert(one.name.name.clone(), Value::Text(t));
+                inputs.insert(one.name.name.clone(), Value::text(t));
             }
             _ => {
                 eprintln!(

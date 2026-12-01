@@ -3,21 +3,244 @@
 use serde_json::{Map, Value as Json, json};
 use std::collections::BTreeMap;
 use std::fmt;
+use std::ops::Deref;
+use std::sync::{Arc, OnceLock};
 
+/// A value of a prom program.
+///
+/// Values are immutable from the program's point of view, so the payloads of
+/// text, lists and records are shared (`Arc`) and cloning a value is cheap:
+/// reading a variable, passing an input to a flow or taking an item of a list
+/// never copies the data. A change, like `add x to list`, first copies a
+/// payload that is shared (`Arc::make_mut`), so it is never visible through
+/// another name. `Arc` rather than `Rc`, because the branches of `together`
+/// read the values from before the block on other threads.
 #[derive(Clone, Debug)]
 pub enum Value {
-    Text(String),
+    Text(Text),
     Int(i64),
     Num(f64),
     Bool(bool),
     Missing,
-    List(Vec<Value>),
-    Record(BTreeMap<String, Value>),
+    List(Arc<Vec<Value>>),
+    Record(Arc<BTreeMap<String, Value>>),
     /// One answer of a choice, like `billing`.
-    Choice(String),
+    Choice(Text),
+}
+
+/// A piece of text: a view of a shared, immutable string.
+///
+/// Taking a part of a text (`part`, `split`, `lines`, `characters`, `trim`)
+/// makes a new view of the same string instead of copying it, and positions
+/// are counted in characters in constant time: a string that is all ASCII
+/// counts characters as bytes, any other string builds an index of its
+/// characters the first time a position in it is needed. So a program that
+/// walks a text character by character with `part(t, i, i)` takes time linear
+/// in the length of the text, not quadratic.
+///
+/// A view keeps its whole string alive, like a slice does.
+#[derive(Clone)]
+pub struct Text {
+    data: Arc<TextData>,
+    /// The bytes of `data.s` this view covers.
+    start: usize,
+    end: usize,
+    /// The same range, counted in characters.
+    char_start: usize,
+    char_end: usize,
+}
+
+struct TextData {
+    s: String,
+    ascii: bool,
+    /// For a string that is not all ASCII: the byte offset of each character,
+    /// then the length of the string. Built on first use.
+    index: OnceLock<Box<[usize]>>,
+}
+
+impl TextData {
+    /// The byte offset of character number `c` (counted from 0).
+    fn byte_of(&self, c: usize) -> usize {
+        if self.ascii {
+            return c;
+        }
+        self.index.get_or_init(|| {
+            self.s
+                .char_indices()
+                .map(|(i, _)| i)
+                .chain(std::iter::once(self.s.len()))
+                .collect()
+        })[c]
+    }
+}
+
+/// How many characters `s` has.
+fn char_count(s: &str) -> usize {
+    if s.is_ascii() {
+        s.len()
+    } else {
+        s.chars().count()
+    }
+}
+
+impl Text {
+    pub fn new(s: String) -> Text {
+        let ascii = s.is_ascii();
+        let (end, char_end) = (s.len(), if ascii { s.len() } else { char_count(&s) });
+        Text {
+            data: Arc::new(TextData {
+                s,
+                ascii,
+                index: OnceLock::new(),
+            }),
+            start: 0,
+            end,
+            char_start: 0,
+            char_end,
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.data.s[self.start..self.end]
+    }
+
+    /// How many characters the text has.
+    pub fn char_len(&self) -> usize {
+        self.char_end - self.char_start
+    }
+
+    /// Characters `from..to`, counted from 0 with `to` excluded, clamped to
+    /// the text. Shares the string.
+    pub fn chars_range(&self, from: usize, to: usize) -> Text {
+        let to = to.min(self.char_len());
+        let from = from.min(to);
+        let (cs, ce) = (self.char_start + from, self.char_start + to);
+        Text {
+            data: self.data.clone(),
+            start: self.data.byte_of(cs),
+            end: self.data.byte_of(ce),
+            char_start: cs,
+            char_end: ce,
+        }
+    }
+
+    /// Views of `pieces`, which must be slices of `self.as_str()` that do not
+    /// overlap, in order (as `split` or `lines` give them). The characters
+    /// before each piece are counted once, so the whole call takes time
+    /// linear in the length of the text.
+    pub fn pieces<'a>(&'a self, pieces: impl IntoIterator<Item = &'a str>) -> Vec<Text> {
+        let whole = self.as_str();
+        let base = whole.as_ptr() as usize;
+        let count = |from: usize, to: usize| {
+            if self.data.ascii {
+                to - from
+            } else {
+                char_count(&whole[from..to])
+            }
+        };
+        // The byte and character offsets in `whole` reached so far.
+        let (mut byte, mut chars) = (0, 0);
+        pieces
+            .into_iter()
+            .map(|p| {
+                let start = p.as_ptr() as usize - base;
+                let end = start + p.len();
+                assert!(byte <= start && end <= whole.len(), "not a piece in order");
+                chars += count(byte, start);
+                let char_start = chars;
+                chars += count(start, end);
+                byte = end;
+                Text {
+                    data: self.data.clone(),
+                    start: self.start + start,
+                    end: self.start + end,
+                    char_start: self.char_start + char_start,
+                    char_end: self.char_start + chars,
+                }
+            })
+            .collect()
+    }
+
+    /// Appends `more`: in place when this view is the only one of its string
+    /// and covers all of it, otherwise into a new string.
+    pub fn push_str(&mut self, more: &str) {
+        if more.is_empty() {
+            return;
+        }
+        let whole = self.start == 0 && self.end == self.data.s.len();
+        if whole && let Some(data) = Arc::get_mut(&mut self.data) {
+            data.s.push_str(more);
+            data.ascii &= more.is_ascii();
+            data.index = OnceLock::new();
+            self.end = data.s.len();
+            self.char_end += char_count(more);
+            return;
+        }
+        let mut s = String::with_capacity(self.len() + more.len());
+        s.push_str(self);
+        s.push_str(more);
+        *self = Text::new(s);
+    }
+}
+
+impl Deref for Text {
+    type Target = str;
+    fn deref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl From<String> for Text {
+    fn from(s: String) -> Text {
+        Text::new(s)
+    }
+}
+
+impl From<&str> for Text {
+    fn from(s: &str) -> Text {
+        Text::new(s.to_string())
+    }
+}
+
+impl PartialEq for Text {
+    fn eq(&self, other: &Text) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl Eq for Text {}
+
+impl PartialEq<str> for Text {
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl fmt::Debug for Text {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        fmt::Debug::fmt(self.as_str(), f)
+    }
+}
+
+impl fmt::Display for Text {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
 }
 
 impl Value {
+    pub fn text(s: impl Into<Text>) -> Value {
+        Value::Text(s.into())
+    }
+
+    pub fn list(items: Vec<Value>) -> Value {
+        Value::List(Arc::new(items))
+    }
+
+    pub fn record(fields: BTreeMap<String, Value>) -> Value {
+        Value::Record(Arc::new(fields))
+    }
+
     pub fn as_f64(&self) -> Option<f64> {
         match self {
             Value::Int(n) => Some(*n as f64),
@@ -41,7 +264,7 @@ impl Value {
 
     pub fn to_json(&self) -> Json {
         match self {
-            Value::Text(s) | Value::Choice(s) => Json::String(s.clone()),
+            Value::Text(s) | Value::Choice(s) => Json::String(s.to_string()),
             Value::Int(n) => json!(n),
             Value::Num(n) => json!(n),
             Value::Bool(b) => Json::Bool(*b),
@@ -65,14 +288,26 @@ impl Value {
                 .as_i64()
                 .map(Value::Int)
                 .unwrap_or_else(|| Value::Num(n.as_f64().unwrap_or(0.0))),
-            Json::String(s) => Value::Text(s.clone()),
-            Json::Array(a) => Value::List(a.iter().map(Value::from_json).collect()),
-            Json::Object(o) => Value::Record(
+            Json::String(s) => Value::text(s.as_str()),
+            Json::Array(a) => Value::list(a.iter().map(Value::from_json).collect()),
+            Json::Object(o) => Value::record(
                 o.iter()
                     .map(|(k, v)| (k.clone(), Value::from_json(v)))
                     .collect(),
             ),
         }
+    }
+}
+
+impl From<&str> for Value {
+    fn from(s: &str) -> Value {
+        Value::text(s)
+    }
+}
+
+impl From<String> for Value {
+    fn from(s: String) -> Value {
+        Value::text(s)
     }
 }
 
@@ -173,11 +408,53 @@ impl Schema {
         }
     }
 
+    /// Give a value of the program this shape: the same as reading its JSON
+    /// form with [`Schema::read`], but a value that already has the shape is
+    /// kept as it is (shared, not copied).
+    pub fn conform(&self, v: &Value) -> Result<Value, String> {
+        if self.fits(v) {
+            Ok(v.clone())
+        } else {
+            self.read(&v.to_json())
+        }
+    }
+
+    /// Whether `self.read(&v.to_json())` gives `v` back unchanged, down to
+    /// the kind of every value inside. `false` when in doubt.
+    fn fits(&self, v: &Value) -> bool {
+        match (self, v) {
+            // Untyped: JSON turns answers into text and numbers that are not
+            // finite into `missing`.
+            (Schema::Any, Value::Text(_) | Value::Int(_) | Value::Bool(_) | Value::Missing) => true,
+            (Schema::Any, Value::Num(n)) => n.is_finite(),
+            (Schema::Any, Value::List(items)) => items.iter().all(|i| self.fits(i)),
+            (Schema::Any, Value::Record(r)) => r.values().all(|i| self.fits(i)),
+            (Schema::Text, Value::Text(_)) => true,
+            (Schema::Integer, Value::Int(_)) => true,
+            (Schema::Number, Value::Int(_)) => true,
+            (Schema::Number, Value::Num(n)) => n.is_finite(),
+            (Schema::Bool, Value::Bool(_)) => true,
+            (Schema::List(inner), Value::List(items)) => items.iter().all(|i| inner.fits(i)),
+            (Schema::Choice { options, .. }, Value::Choice(s)) => {
+                options.iter().any(|(n, _)| *s == **n)
+            }
+            (Schema::Record { fields, .. }, Value::Record(r)) => {
+                r.len() == fields.len()
+                    && fields.iter().all(|f| match r.get(&f.name) {
+                        Some(Value::Missing) => f.optional,
+                        Some(v) => f.schema.fits(v),
+                        None => false,
+                    })
+            }
+            _ => false,
+        }
+    }
+
     /// Read an answer in this shape, rejecting anything else.
     pub fn read(&self, j: &Json) -> Result<Value, String> {
         match (self, j) {
             (Schema::Any, _) => Ok(Value::from_json(j)),
-            (Schema::Text, Json::String(s)) => Ok(Value::Text(s.clone())),
+            (Schema::Text, Json::String(s)) => Ok(Value::text(s.as_str())),
             (Schema::Integer, Json::Number(n)) => n
                 .as_i64()
                 .map(Value::Int)
@@ -191,10 +468,10 @@ impl Schema {
                 .iter()
                 .map(|i| inner.read(i))
                 .collect::<Result<_, _>>()
-                .map(Value::List),
+                .map(Value::list),
             (Schema::Choice { options, .. }, Json::String(s)) => {
                 if options.iter().any(|(n, _)| n == s) {
-                    Ok(Value::Choice(s.clone()))
+                    Ok(Value::Choice(s.as_str().into()))
                 } else {
                     let names: Vec<&str> = options.iter().map(|(n, _)| n.as_str()).collect();
                     Err(format!("`{s}` is not one of: {}", names.join(", ")))
@@ -218,7 +495,7 @@ impl Schema {
                         }
                     }
                 }
-                Ok(Value::Record(out))
+                Ok(Value::record(out))
             }
             (s, other) => Err(format!("expected {}, got {other}", s.describe())),
         }
@@ -288,5 +565,130 @@ mod tests {
         };
         assert_eq!(s.read(&json!("a")).unwrap(), Value::Choice("a".into()));
         assert!(s.read(&json!("c")).is_err());
+    }
+
+    fn field(name: &str, schema: Schema, optional: bool) -> FieldSchema {
+        FieldSchema {
+            name: name.into(),
+            schema,
+            optional,
+            desc: None,
+        }
+    }
+
+    /// `conform` gives exactly what reading the JSON form gives: the same
+    /// kinds all the way down, or the same error.
+    #[test]
+    fn conform_is_reading_the_json_form() {
+        let choice = Schema::Choice {
+            name: Some("kind".into()),
+            options: vec![("a".into(), None), ("b".into(), None)],
+        };
+        let record = Schema::Record {
+            name: "pair".into(),
+            fields: vec![
+                field("x", Schema::Integer, false),
+                field("note", Schema::Text, true),
+            ],
+        };
+        let schemas = [
+            Schema::Any,
+            Schema::Text,
+            Schema::Number,
+            Schema::Integer,
+            Schema::Bool,
+            Schema::List(Box::new(Schema::Integer)),
+            Schema::List(Box::new(Schema::Any)),
+            choice.clone(),
+            Schema::List(Box::new(choice)),
+            record.clone(),
+            Schema::List(Box::new(record)),
+        ];
+        let rec = |pairs: &[(&str, Value)]| {
+            Value::record(
+                pairs
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.clone()))
+                    .collect(),
+            )
+        };
+        let values = [
+            Value::text("a"),
+            Value::text("c"),
+            Value::Choice("a".into()),
+            Value::Choice("z".into()),
+            Value::Int(3),
+            Value::Num(2.5),
+            Value::Num(3.0),
+            Value::Num(f64::NAN),
+            Value::Num(f64::INFINITY),
+            Value::Bool(true),
+            Value::Missing,
+            Value::list(vec![Value::Int(1), Value::Int(2)]),
+            Value::list(vec![Value::Int(1), Value::Num(2.5)]),
+            Value::list(vec![Value::text("a"), Value::Choice("b".into())]),
+            Value::list(vec![Value::Choice("a".into())]),
+            Value::list(vec![]),
+            rec(&[("x", Value::Int(1)), ("note", Value::text("n"))]),
+            rec(&[("x", Value::Int(1)), ("note", Value::Missing)]),
+            rec(&[("x", Value::Int(1))]),
+            rec(&[("x", Value::Missing), ("note", Value::text("n"))]),
+            rec(&[
+                ("x", Value::Int(1)),
+                ("note", Value::text("n")),
+                ("y", Value::Int(2)),
+            ]),
+            rec(&[("x", Value::Choice("a".into())), ("note", Value::Missing)]),
+            Value::list(vec![rec(&[("x", Value::Int(1)), ("note", Value::Missing)])]),
+        ];
+        for s in &schemas {
+            for v in &values {
+                let fast = s.conform(v).map(|v| format!("{v:?}"));
+                let slow = s.read(&v.to_json()).map(|v| format!("{v:?}"));
+                assert_eq!(fast, slow, "{} and {v:?}", s.describe());
+            }
+        }
+    }
+
+    #[test]
+    fn conform_shares_a_value_that_has_the_shape() {
+        let list = Value::list(vec![Value::Int(1), Value::Int(2)]);
+        let out = Schema::List(Box::new(Schema::Integer))
+            .conform(&list)
+            .unwrap();
+        let (Value::List(a), Value::List(b)) = (&list, &out) else {
+            panic!()
+        };
+        assert!(Arc::ptr_eq(a, b));
+    }
+
+    #[test]
+    fn parts_of_text_count_characters() {
+        let t = Text::from("añb€c");
+        assert_eq!(t.char_len(), 5);
+        let p = t.chars_range(1, 4);
+        assert_eq!((p.as_str(), p.char_len()), ("ñb€", 3));
+        let q = p.chars_range(2, 9);
+        assert_eq!((q.as_str(), q.char_len()), ("€", 1));
+        assert_eq!(p.chars_range(3, 1).as_str(), "");
+        let pieces = t.pieces(t.as_str().split('b'));
+        let got: Vec<(&str, usize)> = pieces.iter().map(|x| (x.as_str(), x.char_len())).collect();
+        assert_eq!(got, [("añ", 2), ("€c", 2)]);
+        assert_eq!(pieces[1].chars_range(1, 2).as_str(), "c");
+    }
+
+    #[test]
+    fn appending_never_changes_another_view() {
+        let mut a = Text::from("ab");
+        a.push_str("c");
+        let b = a.clone();
+        a.push_str("é");
+        assert_eq!((a.as_str(), a.char_len()), ("abcé", 4));
+        assert_eq!((b.as_str(), b.char_len()), ("abc", 3));
+        let mut part = a.chars_range(1, 3);
+        part.push_str("!");
+        assert_eq!(part.as_str(), "bc!");
+        assert_eq!(a.as_str(), "abcé");
+        assert_eq!(a.chars_range(3, 4).as_str(), "é");
     }
 }

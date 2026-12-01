@@ -380,7 +380,7 @@ impl Ai for Slow {
             return Err(Halt::Error(format!("{step} failed")));
         }
         Ok(Answer {
-            value: Value::Text(format!("{step}!")),
+            value: Value::text(format!("{step}!")),
             usage: None,
             attempts: 1,
         })
@@ -419,7 +419,7 @@ fn together_runs_branches_at_the_same_time() {
     let took = started.elapsed().as_millis();
     assert_eq!(
         out,
-        Value::List(vec![
+        Value::list(vec![
             Value::Text("first!".into()),
             Value::Text("second!".into()),
             Value::Text("three".into()),
@@ -500,7 +500,7 @@ fn text(s: &str) -> Value {
 }
 
 fn texts(items: &[&str]) -> Value {
-    Value::List(items.iter().map(|s| text(s)).collect())
+    Value::list(items.iter().map(|s| text(s)).collect())
 }
 
 #[test]
@@ -944,7 +944,7 @@ flow g, gives text:
     let run = |c: &str, n: i64| {
         run_flow("one_of", flow, "f", &[("c", text(c)), ("n", Value::Int(n))]).unwrap()
     };
-    let bools = |b: &[bool]| Value::List(b.iter().map(|b| Value::Bool(*b)).collect());
+    let bools = |b: &[bool]| Value::list(b.iter().map(|b| Value::Bool(*b)).collect());
     assert_eq!(run("{", 2), bools(&[true, true, true, true, true, true]));
     assert_eq!(
         run("x", 5),
@@ -984,7 +984,7 @@ flow f t as text and seed as list of token, gives list of token:
     finish with found + more
 ";
     let tok = |k: &str, c: i64| {
-        Value::Record(
+        Value::record(
             [
                 ("kind".to_string(), text(k)),
                 ("col".to_string(), Value::Int(c)),
@@ -997,11 +997,11 @@ flow f t as text and seed as list of token, gives list of token:
         "add_block",
         flow,
         "f",
-        &[("t", text("x")), ("seed", Value::List(vec![tok("a", 1)]))],
+        &[("t", text("x")), ("seed", Value::list(vec![tok("a", 1)]))],
     );
     assert_eq!(
         out.unwrap(),
-        Value::List(vec![tok("a", 1), tok("x", 2), tok("X", 9)])
+        Value::list(vec![tok("a", 1), tok("x", 2), tok("X", 9)])
     );
 }
 
@@ -1063,7 +1063,7 @@ flow is_short line as text, gives yes/no:
     );
     assert_eq!(
         out.unwrap(),
-        Value::List(vec![
+        Value::list(vec![
             Value::Bool(true),
             Value::Bool(true),
             Value::Bool(false)
@@ -1081,6 +1081,113 @@ fn text_escapes_reach_the_value() {
     );
     assert_eq!(
         out.unwrap(),
-        Value::List(vec![Value::Int(3), Value::Int(2)])
+        Value::list(vec![Value::Int(3), Value::Int(2)])
+    );
+}
+
+// ----- values are shared, but never changed through another name -----
+
+fn ints(items: &[i64]) -> Value {
+    Value::list(items.iter().map(|n| Value::Int(*n)).collect())
+}
+
+#[test]
+fn add_to_a_list_is_not_seen_through_other_names() {
+    let flow = "flow f, gives list of list of integer:
+    set a to [1, 2]
+    set b to a
+    add 3 to b
+    set c to b
+    set c to c + [4]
+    set d to c
+    set c to c + [5]
+    set e to [a]
+    add 9 to a
+    set grown to run grow with items: b
+    finish with [a, b, c, d, first(e), grown]
+
+flow grow items as list of integer, gives list of integer:
+    set mine to items
+    add 100 to mine
+    set mine to mine + [200]
+    finish with mine
+";
+    let out = run_flow("aliasing_lists", flow, "f", &[]);
+    assert_eq!(
+        out.unwrap(),
+        Value::list(vec![
+            ints(&[1, 2, 9]),
+            ints(&[1, 2, 3]),
+            ints(&[1, 2, 3, 4, 5]),
+            ints(&[1, 2, 3, 4]),
+            ints(&[1, 2]),
+            ints(&[1, 2, 3, 100, 200]),
+        ])
+    );
+}
+
+#[test]
+fn joining_text_is_not_seen_through_other_names() {
+    let flow = "flow f, gives list of text:
+    set a to \"ab\"
+    set b to a
+    set a to a + \"c\"
+    set c to a
+    set a to a + \"é\"
+    set d to part(a, 2, 3)
+    set a to a + \"!\"
+    finish with [a, b, c, d]
+";
+    let out = run_flow("aliasing_text", flow, "f", &[]);
+    assert_eq!(out.unwrap(), texts(&["abcé!", "ab", "abc", "bc"]));
+}
+
+#[test]
+fn for_each_walks_the_list_as_it_was() {
+    let flow = "flow f, gives list of integer:
+    set a to [1, 2, 3]
+    for each n in a:
+        add n * 10 to a
+    finish with a
+";
+    let out = run_flow("for_each_snapshot", flow, "f", &[]);
+    assert_eq!(out.unwrap(), ints(&[1, 2, 3, 10, 20, 30]));
+}
+
+/// Parts of text share the text they come from; positions in them still
+/// count characters, not bytes.
+#[test]
+fn parts_of_parts_count_characters() {
+    let flow = "flow f t as text, gives list of text:
+    set out to []
+    set all to lines(t)
+    for each line in all:
+        add text_of(length(line)) + \":\" + part(line, 2, 4) to out
+    for each w in split(last(all), \" \"):
+        add join(characters(part(w, 2, 99)), \".\") to out
+    set inner to part(t, 3, 12)
+    add part(inner, 2, 5) to out
+    add trim(\"  ñà ñ \") + \"|\" + text_of(length(trim(\"  ñà ñ \"))) to out
+    add text_of(starts_with(part(t, 4, 9), \"é\")) to out
+    finish with out
+";
+    let out = run_flow(
+        "parts_of_parts",
+        flow,
+        "f",
+        &[("t", text("xyzéü\r\nαβγ δεζ ab"))],
+    );
+    assert_eq!(
+        out.unwrap(),
+        texts(&[
+            "5:yzé",
+            "10:βγ ",
+            "β.γ",
+            "ε.ζ",
+            "b",
+            "éü\r\n",
+            "ñà ñ|4",
+            "yes",
+        ])
     );
 }

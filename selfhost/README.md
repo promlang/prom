@@ -67,11 +67,17 @@ for it, and the lexer now uses them (`spec/core.md` §5):
 | `"\r"`, `"\u{feff}"` | a carriage return and a byte order mark, instead of `character_of(13)` |
 | `first(list)`, `last(list)` | the innermost block, the last line, the last token |
 
-Speed: the whole test takes about a second in a debug build. `lexer.prom`
-itself (18 KB, about 3,200 tokens) lexes in about 0.4 s in a debug build and
-0.2 s in a release build. The time grows linearly with the number of lines;
-within a line it grows faster, since each character is read with `part`,
-which counts from the start of the line.
+Speed: the whole test takes about 0.4 s in a debug build. `lexer.prom`
+itself (18 KB, about 3,200 tokens) lexes in about 0.12 s in a debug build and
+0.015 s in a release build. The time grows linearly with the size of the
+input, long lines included: the interpreter shares texts and lists instead of
+copying them, and `part` finds a character by its position without counting
+from the start of the text. `tests/selfhost_bench.rs` times the lexer on
+`lexer.prom`, on 16 copies of it, and on a file of very long lines:
+
+```sh
+cargo test --release --test selfhost_bench -- --ignored --nocapture
+```
 
 ## Next steps
 
