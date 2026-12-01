@@ -1296,3 +1296,101 @@ fn a_variable_that_starts_missing_gets_a_value_later() {
     );
     assert_eq!(out.unwrap(), text("none"));
 }
+
+/// A record given to a flow keeps the fields its input's type does not
+/// declare (core.md §5.6), also inside other records and lists.
+#[test]
+fn records_keep_their_fields_through_flows() {
+    let flow = "node has:
+    kind: text
+    line: integer
+    note: text, optional
+
+box has:
+    inner: node
+    all: list of node
+
+flow f, gives list of node:
+    set n to { kind: \"name\", line: 3, name: \"x\" }
+    set same to run same with n: n
+    set opened to run open with b: { inner: n, all: [n, n] }
+    finish with [same, opened.inner, item(opened.all, 2)]
+
+flow same n as node, gives node:
+    finish with n
+
+flow open b as box, gives box:
+    finish with b
+";
+    let out = run_flow("open_records", flow, "f", &[]).unwrap();
+    let want = serde_json::json!({"kind": "name", "line": 3, "name": "x", "note": null});
+    assert_eq!(out.to_json(), serde_json::json!([want, want, want]));
+}
+
+#[test]
+fn a_record_without_a_declared_field_still_stops_the_run() {
+    let flow = "node has:
+    kind: text
+    line: integer
+
+flow f, gives integer:
+    set n to { kind: \"name\", name: \"x\" }
+    finish with run line_of with n: n
+
+flow line_of n as node, gives integer:
+    finish with n.line
+";
+    let out = run_flow("closed_fields", flow, "f", &[]);
+    assert_eq!(
+        out,
+        Err(Halt::Error("input `n`: node is missing `line`".into()))
+    );
+}
+
+/// The AI's answers stay closed: a field the type does not declare is not
+/// kept (structured outputs, core.md §6.2).
+#[test]
+fn answers_keep_only_declared_fields() {
+    let flow = "pair has:
+    a: integer
+
+flow f, gives pair:
+    ask p, answer is pair:
+        Give a pair.
+    finish with p
+";
+    let f = temp_file("closed_answers", flow);
+    let (p, diags) = project::load(&f);
+    assert!(diags.is_empty(), "{diags:?}");
+    let answer = Value::from_json(&serde_json::json!({"a": 1, "b": 2}));
+    let ai = Scripted::new(vec![answer]);
+    let mut rt = Runtime::new(&p, &ai);
+    let fd = rt.flow(0, "f").unwrap();
+    let out = rt.run(0, fd, HashMap::new()).unwrap();
+    assert_eq!(out.to_json(), serde_json::json!({"a": 1}));
+}
+
+/// A list given to a flow is checked once, then shared; a list changed
+/// after that is checked again.
+#[test]
+fn a_list_changed_after_a_run_is_checked_again() {
+    let flow = "node has:
+    kind: text
+
+flow f, gives integer:
+    set items to [{ kind: \"a\" }]
+    set total to 0
+    for each n from 1 to 3:
+        set total to total + (run size with items: items)
+    add { other: \"b\" } to items
+    finish with total + (run size with items: items)
+
+flow size items as list of node, gives integer:
+    finish with count(items)
+";
+    let out = run_flow("checked_again", flow, "f", &[]);
+    assert_eq!(
+        out,
+        Err(Halt::Error("input `items`: node is missing `kind`".into()))
+    );
+}

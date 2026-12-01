@@ -408,19 +408,51 @@ impl Schema {
         }
     }
 
-    /// Give a value of the program this shape: the same as reading its JSON
-    /// form with [`Schema::read`], but a value that already has the shape is
-    /// kept as it is (shared, not copied).
+    /// Give a value of the program this shape, for an input of a flow
+    /// (core.md §5.6). Like reading its JSON form with [`Schema::read`], but
+    /// records are open: a record keeps the fields its type does not
+    /// declare, as they are, and only the declared ones are checked. A value
+    /// that already has the shape is kept as it is (shared, not copied).
+    ///
+    /// Answers of the AI are read with [`Schema::read`] instead, which keeps
+    /// only the declared fields.
     pub fn conform(&self, v: &Value) -> Result<Value, String> {
         if self.fits(v) {
-            Ok(v.clone())
-        } else {
-            self.read(&v.to_json())
+            return Ok(v.clone());
+        }
+        match (self, v) {
+            (Schema::List(inner), Value::List(items)) => items
+                .iter()
+                .map(|i| inner.conform(i))
+                .collect::<Result<_, _>>()
+                .map(Value::list),
+            (Schema::Record { name, fields }, Value::Record(r)) => {
+                let mut out = (**r).clone();
+                for f in fields {
+                    match r.get(&f.name) {
+                        None | Some(Value::Missing) if f.optional => {
+                            out.insert(f.name.clone(), Value::Missing);
+                        }
+                        None | Some(Value::Missing) => {
+                            return Err(format!("{name} is missing `{}`", f.name));
+                        }
+                        Some(v) => {
+                            let v = f
+                                .schema
+                                .conform(v)
+                                .map_err(|e| format!("{}: {e}", f.name))?;
+                            out.insert(f.name.clone(), v);
+                        }
+                    }
+                }
+                Ok(Value::record(out))
+            }
+            _ => self.read(&v.to_json()),
         }
     }
 
-    /// Whether `self.read(&v.to_json())` gives `v` back unchanged, down to
-    /// the kind of every value inside. `false` when in doubt.
+    /// Whether `self.conform(v)` gives `v` back unchanged, down to the kind
+    /// of every value inside. `false` when in doubt.
     fn fits(&self, v: &Value) -> bool {
         match (self, v) {
             // Untyped: JSON turns answers into text and numbers that are not
@@ -438,13 +470,13 @@ impl Schema {
             (Schema::Choice { options, .. }, Value::Choice(s)) => {
                 options.iter().any(|(n, _)| *s == **n)
             }
+            // Fields the type does not declare are kept as they are.
             (Schema::Record { fields, .. }, Value::Record(r)) => {
-                r.len() == fields.len()
-                    && fields.iter().all(|f| match r.get(&f.name) {
-                        Some(Value::Missing) => f.optional,
-                        Some(v) => f.schema.fits(v),
-                        None => false,
-                    })
+                fields.iter().all(|f| match r.get(&f.name) {
+                    Some(Value::Missing) => f.optional,
+                    Some(v) => f.schema.fits(v),
+                    None => false,
+                })
             }
             _ => false,
         }
@@ -576,8 +608,28 @@ mod tests {
         }
     }
 
-    /// `conform` gives exactly what reading the JSON form gives: the same
-    /// kinds all the way down, or the same error.
+    /// `v` without the fields its records do not declare in `s`.
+    fn declared_only(s: &Schema, v: &Value) -> Value {
+        match (s, v) {
+            (Schema::List(inner), Value::List(items)) => {
+                Value::list(items.iter().map(|i| declared_only(inner, i)).collect())
+            }
+            (Schema::Record { fields, .. }, Value::Record(r)) => Value::record(
+                fields
+                    .iter()
+                    .filter_map(|f| {
+                        r.get(&f.name)
+                            .map(|v| (f.name.clone(), declared_only(&f.schema, v)))
+                    })
+                    .collect(),
+            ),
+            _ => v.clone(),
+        }
+    }
+
+    /// `conform` gives what reading the JSON form gives, the same kinds all
+    /// the way down, or the same error; except that records keep the fields
+    /// their type does not declare.
     #[test]
     fn conform_is_reading_the_json_form() {
         let choice = Schema::Choice {
@@ -643,11 +695,49 @@ mod tests {
         ];
         for s in &schemas {
             for v in &values {
-                let fast = s.conform(v).map(|v| format!("{v:?}"));
+                let fast = s.conform(v).map(|v| format!("{:?}", declared_only(s, &v)));
                 let slow = s.read(&v.to_json()).map(|v| format!("{v:?}"));
                 assert_eq!(fast, slow, "{} and {v:?}", s.describe());
             }
         }
+    }
+
+    #[test]
+    fn conform_keeps_fields_the_type_does_not_declare() {
+        let record = Schema::Record {
+            name: "pair".into(),
+            fields: vec![
+                field("x", Schema::Integer, false),
+                field("note", Schema::Text, true),
+            ],
+        };
+        let extra = Value::list(vec![Value::Choice("a".into()), Value::Num(1.5)]);
+        let v = Value::record(BTreeMap::from([
+            ("x".to_string(), Value::Int(1)),
+            ("extra".to_string(), extra.clone()),
+        ]));
+        let Value::Record(r) = record.conform(&v).unwrap() else {
+            panic!()
+        };
+        assert_eq!(r.len(), 3);
+        assert_eq!(r["note"], Value::Missing);
+        assert!(matches!(&r["extra"], Value::List(l) if matches!(l[0], Value::Choice(_))));
+        // A record that has every declared field is shared as it is.
+        let full = Value::record(BTreeMap::from([
+            ("x".to_string(), Value::Int(1)),
+            ("note".to_string(), Value::Missing),
+            ("extra".to_string(), extra),
+        ]));
+        let out = record.conform(&full).unwrap();
+        let (Value::Record(a), Value::Record(b)) = (&full, &out) else {
+            panic!()
+        };
+        assert!(Arc::ptr_eq(a, b));
+        // The answers of the AI stay closed.
+        let Value::Record(read) = record.read(&full.to_json()).unwrap() else {
+            panic!()
+        };
+        assert_eq!(read.len(), 2);
     }
 
     #[test]

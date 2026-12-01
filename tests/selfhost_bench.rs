@@ -1,5 +1,6 @@
-//! Timings of the prom lexer (`selfhost/lexer.prom`) running on the
-//! interpreter. Ignored by default; run it in a release build:
+//! Timings of the prom lexer and parser (`selfhost/lexer.prom`,
+//! `selfhost/parser.prom`) running on the interpreter. Ignored by default;
+//! run it in a release build:
 //!
 //! ```sh
 //! cargo test --release --test selfhost_bench -- --ignored --nocapture
@@ -100,4 +101,64 @@ fn lexer_timings() {
             src.len()
         );
     }
+}
+
+/// The prom parser (`selfhost/parser.prom`) reading itself, lexing included,
+/// and a flow that is given the same long list of tokens again and again: a
+/// value that already has the input's type is not checked again.
+#[test]
+#[ignore = "a benchmark; run it with --release -- --ignored --nocapture"]
+fn parser_timings() {
+    let (p, diags) = project::load(&root().join("selfhost/parser.prom"));
+    assert!(diags.is_empty(), "{diags:?}");
+    let own = std::fs::read_to_string(root().join("selfhost/parser.prom")).unwrap();
+    let m = p.entry.expect("the parser is the entry module");
+    let (time, declarations) = best_of(3, || {
+        let mut rt = Runtime::new(&p, &NoAi);
+        let flow = rt.flow(m, "tree_of").expect("flow tree_of");
+        let inputs = HashMap::from([("source".to_string(), Value::from(own.as_str()))]);
+        match rt.run(m, flow, inputs) {
+            Ok(Value::Record(file)) => match &file["declarations"] {
+                Value::List(d) => d.len(),
+                other => panic!("declarations: {other:?}"),
+            },
+            other => panic!("tree_of failed: {other:?}"),
+        }
+    });
+    eprintln!(
+        "{:>9.3} s  {:>6} declarations  {:>8} bytes  selfhost/parser.prom parsing itself",
+        time.as_secs_f64(),
+        declarations,
+        own.len()
+    );
+
+    // 1,000 runs of a flow given the 3,200 tokens of lexer.prom.
+    let dir = std::env::temp_dir().join(format!("prom-bench-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(root().join("selfhost/lexer.prom"), dir.join("lexer.prom")).unwrap();
+    std::fs::write(dir.join("prom.toml"), "").unwrap();
+    std::fs::write(
+        dir.join("passing.prom"),
+        "flow pass_around source as text, gives integer:\n    set tokens to run lexer.tokens_of\n    set total to 0\n    for each i from 1 to 1000:\n        set total to total + (run size_of with tokens: tokens)\n    finish with total\n\nflow size_of tokens as list of lexer.token, gives integer:\n    finish with count(tokens)\n",
+    )
+    .unwrap();
+    let (p, diags) = project::load(&dir.join("passing.prom"));
+    assert!(diags.is_empty(), "{diags:?}");
+    let lexer_src = std::fs::read_to_string(root().join("selfhost/lexer.prom")).unwrap();
+    let m = p.entry.expect("passing.prom is the entry module");
+    let (time, total) = best_of(3, || {
+        let mut rt = Runtime::new(&p, &NoAi);
+        let flow = rt.flow(m, "pass_around").expect("flow pass_around");
+        let inputs = HashMap::from([("source".to_string(), Value::from(lexer_src.as_str()))]);
+        match rt.run(m, flow, inputs) {
+            Ok(Value::Int(n)) => n as usize,
+            other => panic!("pass_around failed: {other:?}"),
+        }
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+    eprintln!(
+        "{:>9.3} s  {:>6} tokens  1,000 runs of a flow given the tokens of lexer.prom",
+        time.as_secs_f64(),
+        total / 1000
+    );
 }

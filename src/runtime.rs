@@ -9,7 +9,7 @@ use crate::project::{Model, Project, name_key};
 use crate::value::{FieldSchema, Schema, Text, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Component, Path};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Instant;
 use unicode_normalization::UnicodeNormalization;
@@ -126,6 +126,71 @@ impl<'p> Vars<'p> {
     }
 }
 
+/// The lists and records that already have the shape of an input of a
+/// flow, so that a value given to flows again and again (a long list of
+/// records passed down a recursive flow) is checked once, not at every
+/// `run`.
+///
+/// An entry is the address of a shared payload and of the input's shape,
+/// with a weak pointer to the payload. Values never change in place while
+/// they are shared, and the weak pointer is enough to stop that: a change
+/// to a list (`add`, `+`) moves or copies it to a new address first, so the
+/// entry no longer matches it. The weak pointer also keeps the address from
+/// being reused by another value while the entry exists.
+#[derive(Default)]
+struct Checked {
+    entries: HashMap<(usize, usize), Held>,
+    /// The number of entries at which dead ones are removed.
+    limit: usize,
+}
+
+enum Held {
+    List(Weak<Vec<Value>>),
+    Record(Weak<BTreeMap<String, Value>>),
+}
+
+impl Held {
+    fn alive(&self) -> bool {
+        match self {
+            Held::List(w) => w.strong_count() > 0,
+            Held::Record(w) => w.strong_count() > 0,
+        }
+    }
+}
+
+impl Checked {
+    fn key(v: &Value, schema: &Schema) -> Option<(usize, usize)> {
+        let at = match v {
+            Value::List(l) => Arc::as_ptr(l) as usize,
+            Value::Record(r) => Arc::as_ptr(r) as usize,
+            _ => return None,
+        };
+        Some((at, schema as *const Schema as usize))
+    }
+
+    /// Whether `v` was given `schema` before. `schema` must live as long as
+    /// the runtime (the shapes in `Runtime::input_schemas` do).
+    fn has(&self, v: &Value, schema: &Schema) -> bool {
+        Checked::key(v, schema).is_some_and(|k| self.entries.contains_key(&k))
+    }
+
+    fn add(&mut self, v: &Value, schema: &Schema) {
+        let Some(k) = Checked::key(v, schema) else {
+            return;
+        };
+        let held = match v {
+            Value::List(l) => Held::List(Arc::downgrade(l)),
+            Value::Record(r) => Held::Record(Arc::downgrade(r)),
+            _ => return,
+        };
+        if self.entries.len() >= self.limit {
+            self.entries.retain(|_, h| h.alive());
+            self.limit = (self.entries.len() * 2).max(1024);
+        }
+        self.entries.insert(k, held);
+    }
+}
+
 /// How deep flows may call each other (or themselves) before the run stops.
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_DEPTH: usize = 1000;
@@ -150,6 +215,9 @@ pub struct Runtime<'p, 'a> {
     /// The shape of each input of each flow run so far, by the address of
     /// the flow.
     input_schemas: HashMap<usize, Arc<[Schema]>>,
+    /// Lists and records already given the shape of an input; see
+    /// [`Checked`].
+    checked: Checked,
     /// Run the branches of `together` one after another, in written order,
     /// instead of at the same time. Same results; used where answers come
     /// from a queue in asking order (the playground), and always on wasm.
@@ -165,6 +233,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
             trace: vec![],
             depth: 0,
             input_schemas: HashMap::new(),
+            checked: Checked::default(),
             in_order: false,
         }
     }
@@ -405,9 +474,16 @@ impl<'p, 'a> Runtime<'p, 'a> {
         let mut vars = Vars(Vec::with_capacity(flow.inputs.len() + 8));
         for ((i, v), schema) in flow.inputs.iter().zip(inputs).zip(schemas.iter()) {
             let v = v.unwrap_or(Value::Missing);
-            let v = match schema.conform(&v) {
-                Ok(typed) => typed,
-                Err(e) => return Err(Halt::Error(format!("input `{}`: {e}", i.name.name))),
+            let v = if self.checked.has(&v, schema) {
+                v
+            } else {
+                match schema.conform(&v) {
+                    Ok(typed) => {
+                        self.checked.add(&typed, schema);
+                        typed
+                    }
+                    Err(e) => return Err(Halt::Error(format!("input `{}`: {e}", i.name.name))),
+                }
             };
             vars.insert(&i.name.name, v);
         }
@@ -686,6 +762,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                             trace: vec![],
                             depth,
                             input_schemas: HashMap::new(),
+                            checked: Checked::default(),
                             in_order: false,
                         };
                         let mut own = Frame {
@@ -1104,9 +1181,11 @@ fn add(a: Value, b: Value) -> Result<Value, Halt> {
             Ok(Value::Text(x))
         }
         (Value::List(mut x), Value::List(y)) => {
-            match Arc::get_mut(&mut x) {
-                Some(items) => items.extend(y.iter().cloned()),
-                None => {
+            // `make_mut` only copies when another name shares the items: a
+            // list that is only held weakly (see `Checked`) is moved.
+            match Arc::strong_count(&x) {
+                1 => Arc::make_mut(&mut x).extend(y.iter().cloned()),
+                _ => {
                     let mut items = Vec::with_capacity(x.len() + y.len());
                     items.extend(x.iter().cloned());
                     items.extend(y.iter().cloned());

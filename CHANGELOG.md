@@ -17,6 +17,22 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   or `missing` for anything else, including fractions and numbers too large
   for an integer ([core.md §5.10](spec/core.md)).
 
+### Changed
+
+- Records are open when they are given to a flow: a record keeps the fields
+  its input's type does not declare, also inside lists and other records,
+  instead of losing them ([core.md §4.4, §5.6](spec/core.md)). The input's
+  type still guarantees every field it declares, and a record without one
+  still stops the run. Answers of the AI are unchanged: they keep exactly the
+  fields of their type (structured outputs). This is visible only where a
+  record made without a type (`{ ... }`) and holding more fields than the
+  input's type is given to a flow that passes it on; the spec never said
+  those fields were removed, and no example or test relied on it.
+- A list or record given to flows again and again is checked against the
+  input's type once, not at every `run`. Giving the 3,200 tokens of
+  `lexer.prom` to a flow 1,000 times takes 0.013 s instead of 0.19 s in a
+  release build.
+
 ## [0.1.0] - 2026-12-01
 
 The first public release. It implements spec version 0.1

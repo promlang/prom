@@ -228,6 +228,7 @@ flow <name> [<input> {and <input>}] [, gives <type>]:
 ```
 
 - Each input is a name. If a type with the same name exists, the input has that type: `ticket` has type `ticket`. For a different type, use `as`: `document as text`.
+- An input of a record type guarantees that the record has every field of the type, of the right type; optional fields that are not there are `missing`. Records are **open**: a record given to a flow keeps the fields its type does not declare, also inside lists and other records, and passes them on unchanged (§5.6). The flow can only read the fields of the type. Answers of the AI are the exception: they have exactly the fields of their type, and nothing else (§6.1).
 - Multiple inputs are joined with `and`: `flow refund ticket and order, gives reply:`.
 - `gives` declares the result type. Leave it out if the flow returns nothing.
 
@@ -389,6 +390,7 @@ hand over to billing.handle
 
 - `run X` runs flow `X` and takes its result.
 - **Passing by name:** any input of the called flow that has the same name as a variable in the current flow is passed automatically. To pass something else, write `with name: value`.
+- **Values keep their shape.** A value given to an input is checked against the input's type when the flow starts: a record must have every field of its type, and a value that does not fit stops the run with an error. Nothing is taken away: a record keeps the fields its type does not declare (§4.4), so a flow can take a record with more fields than it needs, and give it back whole. A value that already has the type is shared, not copied, and is not checked again each time it is given to a flow, so passing a long list around costs nothing.
 - `hand over to X` is short for `finish with run X`: it hands the work over to the other flow completely and uses its result as the current flow's result.
 - **Parentheses.** The values after `with` run to the end of the line, so `run ... with` stands on its own only when it is the whole value: of `set ... to`, `finish with`, `add ... to`, `stop with`, `for each ... in`, an `if` or `repeat while` condition, or a line of its own. Anywhere else, inside a larger expression, put it in parentheses: `if (run size with line: x) <= level:`, `set n to 1 + (run size with line: x)`. Without them it is an error (E0117), since `run size with line: x <= level` could mean either thing. A `run` without `with` needs no parentheses.
 
