@@ -1,62 +1,62 @@
-# Prom: đặc tả lõi (v0.2)
+# Prom: core specification (v0.2)
 
-> Trạng thái: **bản nháp để duyệt**. Bản này thay cho cú pháp M0 (`fn`, `->`, `match`, `provider`, `type {}`), vốn quá thiên về dân lập trình.
-> Phần ngữ nghĩa (luồng tất định, context theo từng bước, kiểm tra đủ nhánh) giữ nguyên. Chỉ cách viết thay đổi.
+> Status: **draft**. `prom check` implements this version; the runtime (`prom run`) is next. This version replaces the M0 syntax (`fn`, `->`, `match`, `provider`, `type {}`), which leaned too far toward programmers.
+> The semantics (deterministic flow, per-step context, exhaustive branch checking) stay the same. Only the way you write it changes.
 
-Prom dành cho **bất kỳ ai muốn làm việc với AI**, không riêng lập trình viên. Đọc một file `.prom` phải giống đọc một bản hướng dẫn công việc viết bằng tiếng Anh đơn giản, kèm các prompt viết bằng ngôn ngữ của người viết.
+Prom is for **anyone who wants to work with AI**, not only programmers. Reading a `.prom` file should feel like reading a set of work instructions written in plain English, with prompts written in the author's own language.
 
 ---
 
-## 0. Cơ bản và nâng cao
+## 0. Basic and advanced
 
-Giống PHP từng phục vụ web giá rẻ: chỉ cần hiểu cấu trúc và vài từ khóa là làm được dự án. Prom chia hai mức.
+PHP once served the low-cost web: you only needed to understand the structure and a few keywords to build a project. Prom has two levels.
 
-**Cơ bản**, đủ để làm việc thật:
+**Basic**, enough for real work:
 
-| Từ khóa | Dùng để |
+| Keyword | Used to |
 |---|---|
-| `flow` | khai báo một quy trình, đầu vào và kết quả |
-| `ask ..., answer is ...` | hỏi AI. Câu trả lời là `text`, `number`, `yes/no`, hoặc `one of a, b, c` |
-| `when ... is ...` / `otherwise` | rẽ nhánh theo câu trả lời |
-| `if` / `else` | rẽ nhánh theo điều kiện |
-| `set ... to ...` | lưu một giá trị |
-| `for each ... in ...` | lặp |
-| `finish with` / `stop with` | kết thúc, hoặc dừng vì lỗi |
-| `hand over to` | chuyển việc cho flow ở file khác |
-| `test` / `pretend` / `expect` | kiểm thử |
+| `flow` | declare a process, its inputs and its result |
+| `ask ..., answer is ...` | ask the AI. The answer is `text`, `number`, `yes/no`, or `one of a, b, c` |
+| `when ... is ...` / `otherwise` | branch on an answer |
+| `if` / `else` | branch on a condition |
+| `set ... to ...` | store a value |
+| `for each ... in ...` | loop |
+| `finish with` / `stop with` | finish, or stop because of an error |
+| `hand over to` | pass the work to a flow in another file |
+| `test` / `pretend` / `expect` | testing |
 
-Một file `.prom` đứng một mình là chạy được, không cần `prom.toml`. Xem `examples/reply/reply.prom`.
+A single `.prom` file runs on its own, with no `prom.toml`. See `examples/reply/reply.prom`.
 
-**Nâng cao**, khi dự án lớn dần: kiểu bản ghi (`has:`), tập lựa chọn đặt tên (`is one of:`), `list of`, `use ... as`, `knowledge`, cấu hình model trong `prom.toml`, `run ... with`.
+**Advanced**, as the project grows: record types (`has:`), named choices (`is one of:`), `list of`, `use ... as`, `knowledge`, model configuration in `prom.toml`, `run ... with`.
 
-Người mới không cần biết phần nâng cao để bắt đầu. Phần cơ bản không bao giờ phụ thuộc vào phần nâng cao.
-
----
-
-## 1. Nguyên tắc
-
-1. **Cấu trúc là code, nội dung là ý định.** Khung (từ khóa, khai báo, rẽ nhánh) có cú pháp chặt và được kiểm tra. Prompt bên trong khung là văn bản tự do, ngôn ngữ nào cũng được.
-2. **Khung đọc như câu tiếng Anh.** Dùng từ (`ask`, `when`, `finish with`), hạn chế ký hiệu. Không có `->`, `::`, `fn`, `{}` bắt buộc.
-3. **Phần kỹ thuật nằm ngoài file `.prom`.** Model, API key, cấu hình quét thư mục để trong `prom.toml`.
-4. **Không bắt buộc import.** Runtime tự tìm module, kiểu và tài liệu trong dự án.
-5. **Luồng tất định, context theo từng bước, tái lập theo đường đi.** Như bản M0: AI chỉ trả về giá trị có kiểu, khung quyết định câu hỏi nào chạy tiếp theo. Mỗi câu hỏi chỉ thấy đúng phần nó cần.
+Newcomers do not need the advanced level to get started. The basic level never depends on the advanced level.
 
 ---
 
-## 2. Dự án
+## 1. Principles
 
-### 2.1. Gốc dự án và `prom.toml`
+1. **Structure is code, content is intent.** The structure (keywords, declarations, branches) has a strict syntax and is checked. The prompts inside the structure are free text, in any language.
+2. **The structure reads like English sentences.** Use words (`ask`, `when`, `finish with`) and keep symbols to a minimum. No required `->`, `::`, `fn` or `{}`.
+3. **Technical details live outside the `.prom` file.** Models, API keys and folder scanning settings go in `prom.toml`.
+4. **Imports are optional.** The runtime finds modules, types and documents in the project by itself.
+5. **Deterministic flow, per-step context, reproducible paths.** As in M0: the AI only returns typed values, and the structure decides which question runs next. Each question sees exactly the part it needs.
 
-Gốc dự án là thư mục chứa `prom.toml`. Runtime tìm nó bằng cách đi ngược lên từ file hoặc thư mục được chỉ định, giống Node tìm `package.json`.
+---
 
-**`prom.toml` không bắt buộc.** Không tìm thấy thì gốc dự án là thư mục chứa file được chạy, và runtime dùng hai model có sẵn:
+## 2. Project
 
-| Tên | Model | Key |
+### 2.1. Project root and `prom.toml`
+
+The project root is the folder that contains `prom.toml`. The runtime finds it by walking up from the given file or folder, the way Node finds `package.json`.
+
+**`prom.toml` is optional.** If none is found, the project root is the folder that contains the file being run, and the runtime uses two built-in models:
+
+| Name | Model | Key |
 |---|---|---|
-| `default` | `claude-sonnet-5-5` | biến môi trường `ANTHROPIC_API_KEY` |
-| `fast` | `claude-haiku-5-5` | biến môi trường `ANTHROPIC_API_KEY` |
+| `default` | `claude-sonnet-5-5` | environment variable `ANTHROPIC_API_KEY` |
+| `fast` | `claude-haiku-5-5` | environment variable `ANTHROPIC_API_KEY` |
 
-Khi cần model khác hoặc nhà cung cấp khác thì mới tạo `prom.toml`:
+Create `prom.toml` only when you need a different model or provider:
 
 ```toml
 [project]
@@ -76,84 +76,84 @@ api_key = { env = "ANTHROPIC_API_KEY" }
 exclude = ["tests/fixtures"]
 ```
 
-- `[models.<tên>]` khai báo các model. File `.prom` chỉ nhắc tới tên (`using fast`). Câu hỏi không ghi `using` dùng model `default`.
-- `[scan] exclude` liệt kê thư mục không quét. Luôn bỏ qua `.git`, `target`, `node_modules` và thư mục ẩn.
+- `[models.<name>]` declares models. A `.prom` file only refers to them by name (`using fast`). A question without `using` uses the `default` model.
+- `[scan] exclude` lists folders not to scan. `.git`, `target`, `node_modules` and hidden folders are always skipped.
 
-### 2.2. Tên file và thư mục
+### 2.2. File and folder names
 
-- Tên file và thư mục **bắt buộc ASCII**: chữ thường, số, `_`, `-`. Đặt tên file tiếng Việt có dấu là lỗi (E0205), vì tên file đi qua git, hệ điều hành, URL và mỗi nơi mã hóa dấu một kiểu.
-- Mỗi file là một **module**. Tên đầy đủ của module là đường dẫn từ gốc dự án, bỏ `.prom`: file `support/billing.prom` là module `/support/billing`.
-- Tên ngắn của module là phần cuối đường dẫn: `billing`.
+- File and folder names **must be ASCII**: lowercase letters, digits, `_`, `-`. A file name with Vietnamese diacritics is an error (E0205), because file names pass through git, operating systems and URLs, and each of them encodes diacritics differently.
+- Each file is a **module**. The full name of a module is its path from the project root, without `.prom`: the file `support/billing.prom` is the module `/support/billing`.
+- The short name of a module is the last part of its path: `billing`.
 
-### 2.3. Tự tìm tên (không cần import)
+### 2.3. Automatic name lookup (no imports needed)
 
-Khi chạy, runtime quét dự án và lập **bảng tên** từ khung của mọi file: tên module, tên kiểu, tên flow. Bảng này không chứa prompt. Nó được cache theo nội dung file; file không đổi thì không đọc lại.
+When it runs, the runtime scans the project and builds a **name table** from the structure of every file: module names, type names, flow names. This table contains no prompts. It is cached by file content; a file that has not changed is not read again.
 
-Quy tắc tìm một tên:
+Rules for looking up a name:
 
-| Loại tên | Tìm ở đâu |
+| Kind of name | Where to look |
 |---|---|
-| Kiểu (`has`, `is one of`) | File hiện tại, rồi tới tên đặt bằng `use ... as`, rồi tới toàn dự án nếu tên đó là duy nhất |
-| Module (`billing.handle`) | Tên đặt bằng `use ... as`, rồi tới module có tên ngắn là duy nhất trong dự án |
-| Tài liệu (`with faq`) | Khai báo `knowledge` trong file, rồi tới file `faq.md` hoặc `faq.txt` duy nhất trong dự án |
+| Type (`has`, `is one of`) | The current file, then names set with `use ... as`, then the whole project if the name is unique |
+| Module (`billing.handle`) | Names set with `use ... as`, then a module whose short name is unique in the project |
+| Document (`with faq`) | A `knowledge` declaration in the file, then the only `faq.md` or `faq.txt` file in the project |
 
-Tên nào trùng trong dự án thì phải ghi rõ, nếu không sẽ là lỗi kèm gợi ý (E0206).
+A name that appears more than once in the project must be stated explicitly, otherwise it is an error with a suggestion (E0206).
 
-Khi so tên với tên file, `-` và `_` được coi là như nhau: `with refund_policy` tìm thấy `refund-policy.md`.
+When comparing a name with a file name, `-` and `_` count as the same: `with refund_policy` finds `refund-policy.md`.
 
 ### 2.4. `use ... as`
 
-Không bắt buộc. Dùng khi muốn đặt tên ngắn, hoặc khi tên ngắn bị trùng.
+Optional. Use it when you want a short name, or when a short name is ambiguous.
 
 ```prom
-use /support/billing                     # tên ngắn: billing
-use /finance/invoices/vat as vat         # tên ngắn: vat
+use /support/billing                     # short name: billing
+use /finance/invoices/vat as vat         # short name: vat
 ```
 
-`/` ở đầu nghĩa là tính từ gốc dự án. Thành phần bên trong module viết bằng dấu chấm: `billing.handle`, `vat.check`.
+A leading `/` means the path starts at the project root. Parts inside a module are written with dots: `billing.handle`, `vat.check`.
 
-Hai module tham chiếu lẫn nhau là được phép, vì việc tìm tên dựa trên bảng tên của toàn dự án chứ không theo thứ tự nạp.
+Two modules may refer to each other, because name lookup uses the name table of the whole project, not load order.
 
 ---
 
-## 3. Viết file `.prom`
+## 3. Writing a `.prom` file
 
-### 3.1. Thụt lề và chú thích
+### 3.1. Indentation and comments
 
-- Khối lệnh xác định bằng **thụt lề**, mở đầu bằng dòng kết thúc bằng `:`. Chỉ dùng dấu cách, không dùng tab.
-- `#` bắt đầu một chú thích đến hết dòng, trừ trong prompt.
+- Blocks are defined by **indentation** and start with a line that ends in `:`. Use spaces only, not tabs.
+- `#` starts a comment that runs to the end of the line, except inside a prompt.
 
-### 3.2. Hai chế độ đọc
+### 3.2. Two reading modes
 
-| Chế độ | Ở đâu | Đọc thế nào |
+| Mode | Where | How it is read |
 |---|---|---|
-| **Khung** | Mọi nơi, trừ prompt | Tách từ khóa, kiểm tra cú pháp |
-| **Prompt** | Khối thụt lề ngay dưới dòng `ask ...:` | Giữ nguyên văn bản: không chú thích, không ký tự đặc biệt |
+| **Structure** | Everywhere except prompts | Split into keywords, syntax checked |
+| **Prompt** | The indented block right under an `ask ...:` line | Text kept as is: no comments, no special characters |
 
-### 3.3. Tên
+### 3.3. Names
 
-- Tên gồm chữ, số và `_`, không bắt đầu bằng số: `ticket`, `refund_amount`, `topic2`.
-- Chữ có dấu **được phép** trong tên (`chủ_đề`) nhưng không khuyến khích. Khi xuất JSON hay API, runtime chuyển thành ASCII (`chu_de`). Hai tên khác nhau mà ra cùng một dạng ASCII là lỗi (E0207).
-- Tên so sánh sau khi chuẩn hóa Unicode NFC, để chữ có dấu gõ trên các hệ điều hành khác nhau vẫn khớp.
+- A name is made of letters, digits and `_`, and does not start with a digit: `ticket`, `refund_amount`, `topic2`.
+- Letters with diacritics **are allowed** in names (`chủ_đề`) but not recommended. When exporting to JSON or an API, the runtime converts them to ASCII (`chu_de`). Two different names that produce the same ASCII form are an error (E0207).
+- Names are compared after Unicode NFC normalization, so that letters with diacritics typed on different operating systems still match.
 
-### 3.4. Giá trị
+### 3.4. Values
 
-| Loại | Cách viết |
+| Kind | How to write it |
 |---|---|
-| Chữ | `"Xin chào"` |
-| Số | `42`, `1.5`, `1_000_000` |
-| Có/không | `yes`, `no` (`true`, `false` cũng được) |
-| Không có giá trị | `missing` |
-| Danh sách | `["a", "b"]` |
-| Bản ghi | dạng khối thụt lề (mục 4.5), hoặc `{ message: "Hi", escalate: no }` |
+| Text | `"Xin chào"` |
+| Number | `42`, `1.5`, `1_000_000` |
+| Yes/no | `yes`, `no` (`true`, `false` also work) |
+| No value | `missing` |
+| List | `["a", "b"]` |
+| Record | an indented block (§4.5), or `{ message: "Hi", escalate: no }` |
 
 ---
 
-## 4. Khai báo trong file
+## 4. Declarations in a file
 
-Ở cấp cao nhất của file có các loại khai báo sau.
+The top level of a file holds the following kinds of declarations.
 
-### 4.1. Kiểu bản ghi: `has`
+### 4.1. Record type: `has`
 
 ```prom
 ticket has:
@@ -163,24 +163,24 @@ ticket has:
     tags: list of text
 ```
 
-- Mỗi dòng là một trường: `tên: kiểu`, sau đó có thể thêm `, optional` và một chuỗi mô tả.
-- Chuỗi mô tả viết bằng ngôn ngữ nào cũng được. Nó được gửi cho AI khi kiểu này là câu trả lời hoặc dữ liệu đầu vào của một câu hỏi.
+- Each line is a field: `name: type`, optionally followed by `, optional` and a description string.
+- The description string can be in any language. It is sent to the AI when this type is the answer or the input of a question.
 
-Kiểu có sẵn:
+Built-in types:
 
-| Kiểu | Ý nghĩa |
+| Type | Meaning |
 |---|---|
-| `text` | chữ |
-| `number` | số |
-| `integer` | số nguyên |
-| `yes/no` | có hoặc không |
-| `list of X` | danh sách các phần tử kiểu `X` |
+| `text` | text |
+| `number` | number |
+| `integer` | whole number |
+| `yes/no` | yes or no |
+| `list of X` | a list of items of type `X` |
 
-### 4.2. Tập lựa chọn đặt tên (nâng cao)
+### 4.2. Named choices (advanced)
 
-Cách cơ bản là viết lựa chọn ngay trên dòng `ask` (mục 5.1): `answer is one of billing, bug, other`. Phần giải thích cho từng lựa chọn viết luôn trong prompt.
+The basic way is to write the choices directly on the `ask` line (§5.1): `answer is one of billing, bug, other`. Explanations for each choice go in the prompt.
 
-Khi cần dùng lại một tập lựa chọn ở nhiều nơi, hoặc muốn gắn mô tả cố định cho từng lựa chọn, thì khai báo riêng:
+When you need to reuse a set of choices in several places, or want to attach a fixed description to each choice, declare it separately:
 
 ```prom
 category is one of:
@@ -189,40 +189,40 @@ category is one of:
     other
 ```
 
-rồi viết `answer is category`. Hai cách cho cùng một kết quả: `when` vẫn phải đủ nhánh.
+then write `answer is category`. Both ways give the same result: `when` must still cover every branch.
 
-### 4.3. Tài liệu: `knowledge`
+### 4.3. Documents: `knowledge`
 
-Không bắt buộc nếu tên file trùng tên tài liệu (mục 2.3).
+Optional if the file name matches the document name (§2.3).
 
 ```prom
 knowledge policy from "docs/refund-policy-2026.md"
 ```
 
-Đường dẫn tính từ gốc dự án. Nội dung chỉ được đưa cho AI ở câu hỏi nào ghi `with policy`.
+The path starts at the project root. The content is given to the AI only for questions that say `with policy`.
 
 ### 4.4. Flow
 
-Flow là một quy trình: nhận dữ liệu, hỏi AI, rẽ nhánh, trả kết quả.
+A flow is a process: it takes data, asks the AI, branches and returns a result.
 
 ```prom
 flow handle ticket, gives reply:
     ...
 ```
 
-Cú pháp dòng đầu:
+Syntax of the first line:
 
 ```
-flow <tên> [<đầu vào> {and <đầu vào>}] [, gives <kiểu>]:
+flow <name> [<input> {and <input>}] [, gives <type>]:
 ```
 
-- Mỗi đầu vào là một tên. Nếu đã có kiểu cùng tên thì đầu vào mang kiểu đó: `ticket` có kiểu `ticket`. Muốn kiểu khác thì viết `as`: `document as text`.
-- Nhiều đầu vào nối bằng `and`: `flow refund ticket and order, gives reply:`.
-- `gives` khai báo kiểu kết quả. Flow không trả gì thì bỏ phần này.
+- Each input is a name. If a type with the same name exists, the input has that type: `ticket` has type `ticket`. For a different type, use `as`: `document as text`.
+- Multiple inputs are joined with `and`: `flow refund ticket and order, gives reply:`.
+- `gives` declares the result type. Leave it out if the flow returns nothing.
 
-### 4.5. Bản ghi dạng khối
+### 4.5. Records as blocks
 
-Ở mọi chỗ cần một bản ghi, có thể ghi tên kiểu rồi liệt kê các trường thụt lề bên dưới:
+Anywhere a record is expected, you can write the type name and list the fields indented below it:
 
 ```prom
 finish with reply:
@@ -230,13 +230,13 @@ finish with reply:
     escalate: yes
 ```
 
-Dạng một dòng `{ message: "...", escalate: yes }` cũng được, khi kiểu đã rõ từ ngữ cảnh.
+The one-line form `{ message: "...", escalate: yes }` also works when the type is clear from context.
 
 ---
 
-## 5. Câu lệnh trong flow
+## 5. Statements in a flow
 
-### 5.1. `ask`: hỏi AI
+### 5.1. `ask`: ask the AI
 
 ```prom
 ask topic about ticket, answer is one of billing, bug, other, using fast:
@@ -244,22 +244,22 @@ ask topic about ticket, answer is one of billing, bug, other, using fast:
     Nếu nhắc nhiều vấn đề, chọn vấn đề khách bức xúc nhất.
 ```
 
-Cú pháp dòng đầu:
+Syntax of the first line:
 
 ```
-ask <tên> [about <giá trị> {and <giá trị>}], answer is <kiểu>
-    [, using <model>] [, with <tài liệu> {and <tài liệu>}]:
+ask <name> [about <value> {and <value>}], answer is <type>
+    [, using <model>] [, with <document> {and <document>}]:
 ```
 
-- `<tên>` vừa là tên câu hỏi (dùng trong test, trace), vừa là tên biến chứa câu trả lời.
-- `about` liệt kê những giá trị AI được thấy: biến (`ticket`) hoặc trường (`extracted.vendor`, AI thấy với tên `vendor`). Bỏ `about` thì AI thấy toàn bộ đầu vào của flow.
-- `answer is` là kiểu câu trả lời. Thường gặp nhất là **tập lựa chọn viết luôn trên dòng**: `answer is one of approve, reject`. Ngoài ra có kiểu có sẵn (`text`, `yes/no`...), kiểu bản ghi đã khai báo, `list of X`.
-- `using` chọn model trong `prom.toml`. Mặc định là `default`.
-- `with` đưa thêm tài liệu cho riêng câu hỏi này.
-- Khối thụt lề ngay dưới là **prompt**, đọc nguyên văn.
-- Tên câu hỏi không được trùng trong một flow.
+- `<name>` is both the name of the question (used in tests and traces) and the name of the variable that holds the answer.
+- `about` lists the values the AI can see: variables (`ticket`) or fields (`extracted.vendor`, which the AI sees under the name `vendor`). Without `about`, the AI sees all inputs of the flow.
+- `answer is` is the answer type. The most common is **a set of choices written on the same line**: `answer is one of approve, reject`. Other options are built-in types (`text`, `yes/no`...), declared record types, and `list of X`.
+- `using` picks a model from `prom.toml`. The default is `default`.
+- `with` adds documents for this question only.
+- The indented block right below is the **prompt**, read as is.
+- Question names must be unique within a flow.
 
-### 5.2. `set` và `add`
+### 5.2. `set` and `add`
 
 ```prom
 set total to sum(extracted.lines, amount)
@@ -267,9 +267,9 @@ set booked to []
 add line to booked
 ```
 
-- `set` tạo biến mới hoặc đổi giá trị biến đã có. Không đổi được đầu vào của flow và câu trả lời của `ask`.
-- `add x to danh_sách` thêm một phần tử vào cuối danh sách.
-- Biến có phạm vi cả flow, trừ biến của vòng `for each`.
+- `set` creates a new variable or changes the value of an existing one. It cannot change the flow's inputs or the answers of `ask`.
+- `add x to list` appends an item to the end of a list.
+- Variables are scoped to the whole flow, except variables of a `for each` loop.
 
 ### 5.3. `if`
 
@@ -282,20 +282,20 @@ else:
     ...
 ```
 
-So sánh:
+Comparisons:
 
-| Viết | Nghĩa |
+| Written | Meaning |
 |---|---|
-| `a is b`, `a is not b` | bằng, khác |
-| `a is missing`, `a is not missing` | không có giá trị, có giá trị |
-| `>`, `<`, `>=`, `<=` | so sánh số |
-| `and`, `or`, `not` | và, hoặc, phủ định |
+| `a is b`, `a is not b` | equal, not equal |
+| `a is missing`, `a is not missing` | has no value, has a value |
+| `>`, `<`, `>=`, `<=` | number comparison |
+| `and`, `or`, `not` | and, or, negation |
 
-`==` và `!=` cũng được chấp nhận và được hiểu giống `is`, `is not`.
+`==` and `!=` are also accepted and mean the same as `is` and `is not`.
 
 ### 5.4. `when` / `otherwise`
 
-Rẽ nhánh theo câu trả lời của một `ask` có tập lựa chọn:
+Branches on the answer of an `ask` that has a set of choices:
 
 ```prom
 when topic is billing:  hand over to billing.handle
@@ -304,9 +304,9 @@ otherwise:
     ...
 ```
 
-- Các dòng `when` liên tiếp **trên cùng một giá trị** tạo thành một nhóm. Mỗi nhánh viết trên một dòng sau dấu `:`, hoặc thành khối thụt lề.
-- **Bắt buộc đủ nhánh:** nhóm `when` trên một tập lựa chọn phải có đủ mọi lựa chọn, hoặc có `otherwise`. Thiếu là lỗi (E0260). Nhờ vậy mọi đầu vào đều có một đường đi được định nghĩa.
-- Trên một dòng, sau `:` không được đặt `ask`, vì `ask` cần khối prompt bên dưới.
+- Consecutive `when` lines **on the same value** form a group. Each branch is written on one line after the `:`, or as an indented block.
+- **Every branch must be covered:** a `when` group on a set of choices must cover every choice, or have `otherwise`. A missing branch is an error (E0260). This way every input has a defined path.
+- On a single line, `ask` cannot follow the `:`, because `ask` needs a prompt block below it.
 
 ### 5.5. `for each`
 
@@ -317,9 +317,9 @@ for each line in extracted.lines:
     add { line: line, account: account } to booked
 ```
 
-Mỗi vòng lặp hỏi AI một lần, mỗi lần một context riêng.
+Each loop iteration asks the AI once, each time with its own context.
 
-### 5.6. Gọi flow khác
+### 5.6. Calling another flow
 
 ```prom
 set result to run billing.handle
@@ -327,76 +327,76 @@ set result to run billing.handle with ticket: other_ticket
 hand over to billing.handle
 ```
 
-- `run X` chạy flow `X` và lấy kết quả.
-- **Tự truyền theo tên:** đầu vào nào của flow được gọi trùng tên với một biến ở flow hiện tại thì được truyền tự động. Truyền khác đi thì ghi `with tên: giá_trị`.
-- `hand over to X` là cách viết gọn của `finish with run X`: chuyển hẳn việc cho flow khác và lấy kết quả của nó làm kết quả của mình.
+- `run X` runs flow `X` and takes its result.
+- **Passing by name:** any input of the called flow that has the same name as a variable in the current flow is passed automatically. To pass something else, write `with name: value`.
+- `hand over to X` is short for `finish with run X`: it hands the work over to the other flow completely and uses its result as the current flow's result.
 
-### 5.7. `finish` và `stop`
+### 5.7. `finish` and `stop`
 
 ```prom
 finish with answer
-finish                       # flow không có gives
+finish                       # flow without gives
 stop with "Tổng tiền không khớp"
 ```
 
-- `finish` kết thúc flow và trả kết quả.
-- `stop` dừng flow với một lỗi. Lỗi lan lên flow gọi nó.
-- Mọi đường đi trong flow có `gives` phải kết thúc bằng `finish` hoặc `stop`, hoặc `hand over to` (E0270).
+- `finish` ends the flow and returns the result.
+- `stop` stops the flow with an error. The error propagates to the calling flow.
+- In a flow with `gives`, every path must end with `finish`, `stop`, or `hand over to` (E0270).
 
-### 5.8. Biểu thức
+### 5.8. Expressions
 
-- Giá trị, biến, trường (`a.b`), phần tử (`a[0]`).
-- `+ - * /` cho số, `+` nối chữ và nối danh sách.
-- Hàm có sẵn: `count(x)`, `sum(danh_sách, trường)`.
-- Biểu thức không bao giờ gọi AI. Chỉ `ask` và `run` một flow có `ask` mới gọi AI.
-
----
-
-## 6. Ngữ nghĩa thực thi
-
-Phần này giữ nguyên từ M0, chỉ đổi tên gọi.
-
-### 6.1. Chạy một `ask`
-1. Lấy các giá trị trong `about`.
-2. Dựng context (mục 7).
-3. Gửi tới model, yêu cầu trả JSON đúng kiểu `answer is`.
-4. Kiểm tra câu trả lời. Sai kiểu thì hỏi lại kèm lý do sai, tối đa 2 lần. Vẫn sai thì `stop` với lỗi `AnswerError`.
-5. Ghi lại vào trace.
-
-### 6.2. Cam kết tái lập
-
-> Gọi **đường đi** là dãy các câu hỏi `ask` đã chạy, theo thứ tự.
-> Với cùng đầu vào và cùng câu trả lời của các câu hỏi trước, câu hỏi tiếp theo luôn là một.
-
-Prom cam kết đường đi, không cam kết câu chữ AI trả về. Câu trả lời chỉ được cam kết **đúng kiểu**.
-
-### 6.3. Flow dùng AI và flow tất định
-Flow có `ask`, hoặc gọi flow có `ask`, là flow dùng AI. Flow còn lại tất định: cùng đầu vào thì cùng kết quả. `prom check` cho biết mỗi flow thuộc loại nào.
+- Values, variables, fields (`a.b`), items (`a[0]`).
+- `+ - * /` for numbers, `+` joins text and joins lists.
+- Built-in functions: `count(x)`, `sum(list, field)`.
+- Expressions never call the AI. Only `ask`, and `run` of a flow that has `ask`, call the AI.
 
 ---
 
-## 7. Context của một câu hỏi
+## 6. Execution semantics
 
-Context gửi cho AI **chỉ** gồm, theo thứ tự:
+This part is unchanged from M0, only the names are different.
 
-1. Chỉ dẫn cố định của runtime (trả lời bằng JSON đúng kiểu).
-2. Prompt của chính câu hỏi.
-3. Định nghĩa các kiểu liên quan, kèm chuỗi mô tả.
-4. Tài liệu ghi trong `with`.
-5. Các giá trị trong `about`.
+### 6.1. Running an `ask`
+1. Take the values listed in `about`.
+2. Build the context (§7).
+3. Send it to the model, asking for JSON that matches the `answer is` type.
+4. Check the answer. If the type is wrong, ask again with the reason, up to 2 times. If it is still wrong, `stop` with an `AnswerError`.
+5. Record it in the trace.
 
-Context **không** chứa prompt của câu hỏi khác, câu trả lời trước (trừ khi đưa vào `about`), nội dung file khác, hay tài liệu không ghi trong `with`. Phần 1–4 cố định nên runtime tận dụng được prompt caching của provider.
+### 6.2. Reproducibility guarantee
 
-`run` một flow khác không làm context của câu hỏi hiện tại lớn thêm. Flow được gọi chạy với các câu hỏi của riêng nó và chỉ trả lại một giá trị có kiểu.
+> A **path** is the sequence of `ask` questions that ran, in order.
+> Given the same inputs and the same answers to earlier questions, the next question is always the same.
+
+Prom guarantees the path, not the exact words the AI returns. Answers are only guaranteed to have **the right type**.
+
+### 6.3. AI flows and deterministic flows
+A flow that has `ask`, or calls a flow that has `ask`, is an AI flow. Every other flow is deterministic: the same inputs give the same result. `prom check` tells you which kind each flow is.
 
 ---
 
-## 8. Test
+## 7. Context of a question
 
-Test viết ở cấp cao nhất của file, thường đặt cuối file.
+The context sent to the AI contains **only** the following, in order:
+
+1. The runtime's fixed instructions (answer with JSON of the right type).
+2. The question's own prompt.
+3. Definitions of the related types, with their description strings.
+4. Documents listed in `with`.
+5. The values listed in `about`.
+
+The context does **not** contain other questions' prompts, earlier answers (unless passed in `about`), the content of other files, or documents not listed in `with`. Parts 1–4 are fixed, so the runtime can use the provider's prompt caching.
+
+`run` of another flow does not grow the context of the current question. The called flow runs with its own questions and only returns one typed value.
+
+---
+
+## 8. Tests
+
+Tests are written at the top level of a file, usually at the end.
 
 ```prom
-test "Hoàn tiền lớn luôn chuyển cho người":
+test "large refunds always go to a person":
     ticket:
         subject: "Hoàn tiền"
         body: "Tôi bị trừ 2 lần cho đơn #1234"
@@ -407,56 +407,56 @@ test "Hoàn tiền lớn luôn chuyển cho người":
         amount: 8_000_000
     expect steps: topic, billing.assess
 
-test "Hóa đơn sai tổng bị từ chối":
+test "an invoice whose lines do not add up is rejected":
     ...
     expect stop: "Tổng các dòng không khớp với cộng tiền hàng"
 ```
 
-- `test "<tên>" [for <flow>]:`. Bỏ `for` khi file chỉ có một flow.
-- Các dòng `<tên đầu vào>: <giá trị>` cho dữ liệu đầu vào. Bản ghi viết dạng khối.
-- `pretend <câu hỏi> is <câu trả lời>` cố định câu trả lời, không gọi AI. Câu hỏi ở flow khác viết `module.câu_hỏi` hoặc `module.flow.câu_hỏi` nếu cần phân biệt. Câu hỏi trong vòng lặp nhận nhiều câu trả lời nối bằng `then`: `pretend account is office then software`.
-- `expect steps: a, b, c` là đường đi mong đợi. `expect stop: "..."` là lỗi mong đợi. Mỗi test có đúng một dòng `expect`.
-- Test mà mọi câu hỏi trên đường đi đều được `pretend` là **test offline**: chạy không cần mạng, không tốn tiền, kết quả luôn như nhau.
+- `test "<name>" [for <flow>]:`. Leave out `for` when the file has only one flow.
+- Lines of the form `<input name>: <value>` give the input data. Records are written as blocks.
+- `pretend <question> is <answer>` fixes an answer without calling the AI. A question in another flow is written `module.question`, or `module.flow.question` if needed to tell them apart. A question inside a loop takes several answers joined with `then`: `pretend account is office then software`.
+- `expect steps: a, b, c` is the expected path. `expect stop: "..."` is the expected error. Each test has exactly one `expect` line.
+- A test where every question on the path is covered by `pretend` is an **offline test**: it runs without a network, costs nothing, and always gives the same result.
 
 ---
 
-## 9. Từ khóa
+## 9. Keywords
 
-Từ khóa cứng, không dùng làm tên:
+Reserved keywords, which cannot be used as names:
 
 ```
 use flow ask set add if else when otherwise for finish stop test
 pretend expect knowledge and or not is yes no true false missing
 ```
 
-Từ khóa theo ngữ cảnh, chỉ đặc biệt ở đúng vị trí của nó, ở chỗ khác vẫn đặt tên được:
+Contextual keywords, which are special only in their own position and can still be used as names elsewhere:
 
 ```
 as gives has one of list optional about answer using with to
 each in run hand over then steps from
 ```
 
-Tên kiểu có sẵn `text`, `number`, `integer` không phải từ khóa, nhưng không được khai báo lại.
+The built-in type names `text`, `number` and `integer` are not keywords, but they cannot be redeclared.
 
 ---
 
-## 10. Dòng lệnh
+## 10. Command line
 
-| Lệnh | Việc làm |
+| Command | What it does |
 |---|---|
-| `prom check` | Kiểm tra toàn dự án: cú pháp, tên, kiểu, `when` đủ nhánh, mọi đường đều kết thúc, test hợp lệ |
-| `prom run <flow> --input <file.json>` | Chạy một flow |
-| `prom test [--offline]` | Chạy test. `--offline` chỉ chạy test không cần AI |
-| `prom trace <run-id>` | Xem đường đi, context, câu trả lời, chi phí từng câu hỏi |
-| `prom replay <run-id>` | Phát lại một lần chạy, không gọi AI |
+| `prom check` | Checks the whole project: syntax, names, types, `when` branch coverage, every path ends, tests are valid |
+| `prom run <flow> --input <file.json>` | Runs a flow |
+| `prom test [--offline]` | Runs tests. `--offline` runs only tests that need no AI |
+| `prom trace <run-id>` | Shows the path, context, answer and cost of each question |
+| `prom replay <run-id>` | Replays a run without calling the AI |
 
 ---
 
-## 11. Câu hỏi mở
+## 11. Open questions
 
-1. **`ensure`**: điều kiện luôn đúng viết bằng ngôn ngữ tự nhiên. Ai kiểm tra?
-2. **Câu hỏi được dịch một lần thành logic tất định** rồi cache lại (`rule`).
-3. **Cho AI tự gọi flow khác** bên trong một câu hỏi (công cụ).
-4. **Tài liệu lớn**: chỉ nạp phần liên quan.
-5. **Bắt lỗi** sau `stop`.
-6. **Chạy song song** các câu hỏi độc lập.
+1. **`ensure`**: conditions that must always hold, written in natural language. Who checks them?
+2. **Questions translated once into deterministic logic** and then cached (`rule`).
+3. **Letting the AI call other flows** from inside a question (tools).
+4. **Large documents**: load only the relevant parts.
+5. **Catching errors** after `stop`.
+6. **Running independent questions in parallel**.

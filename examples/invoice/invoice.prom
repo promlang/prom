@@ -1,5 +1,6 @@
-# Ví dụ 2: đọc và kiểm tra hóa đơn.
-# Trộn câu hỏi AI (trích xuất, phân loại) với kiểm tra cố định (tính tổng, đối chiếu).
+# Read and check a VAT invoice.
+# AI questions (extraction, categorizing) mixed with fixed checks (totals, cross-checks).
+# Prompts are in Vietnamese on purpose: prompt text can be in any language.
 
 line has:
     description: text
@@ -37,7 +38,7 @@ flow process document as text, gives result:
         Giữ nguyên số liệu như in trên hóa đơn, không tự tính lại.
         Trường nào không có trên hóa đơn thì để trống.
 
-    # Kiểm tra cố định: không gọi AI, lần nào chạy cũng ra cùng kết quả.
+    # Fixed checks: no AI call, the same result on every run.
     if sum(extracted.lines, amount) is not extracted.subtotal:
         stop with "Tổng các dòng không khớp với cộng tiền hàng"
     if extracted.subtotal + extracted.vat is not extracted.total:
@@ -55,7 +56,7 @@ flow process document as text, gives result:
         booked: booked
 
 
-test "Hóa đơn sai tổng bị từ chối (offline)":
+test "an invoice whose lines do not add up is rejected (offline)":
     document: "..."
     pretend extracted is invoice:
         vendor: "Công ty A"
@@ -66,7 +67,7 @@ test "Hóa đơn sai tổng bị từ chối (offline)":
         total: 660_000
     expect stop: "Tổng các dòng không khớp với cộng tiền hàng"
 
-test "Hóa đơn hai dòng hỏi phân loại hai lần (offline)":
+test "a two-line invoice asks for an account twice (offline)":
     document: "..."
     pretend extracted is invoice:
         vendor: "Công ty B"

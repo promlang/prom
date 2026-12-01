@@ -1,108 +1,108 @@
-# Prom: bảng tra nhanh (v0.2)
+# Prom: quick reference (v0.2)
 
-Định nghĩa đầy đủ ở [`core.md`](core.md).
+Full definitions are in [`core.md`](core.md).
 
-> Khung viết bằng từ khóa tiếng Anh. Prompt (khối dưới `ask ...:`) và chuỗi mô tả viết bằng ngôn ngữ nào cũng được.
+> The structure is written with English keywords. Prompts (the block under `ask ...:`) and description strings can be in any language.
 
-## Dự án
+## Project
 
-| Thứ | Ở đâu |
+| Item | Where |
 |---|---|
-| Model, API key | `prom.toml`, mục `[models.<tên>]` |
-| Module | mỗi file `.prom`, tên là đường dẫn từ gốc dự án: `/support/billing` |
-| Tên file, thư mục | chỉ ASCII: chữ thường, số, `_`, `-` |
-| Import | không bắt buộc, tên được tự tìm trong dự án |
+| Model, API key | `prom.toml`, section `[models.<name>]` |
+| Module | each `.prom` file, named by its path from the project root: `/support/billing` |
+| File and folder names | ASCII only: lowercase letters, digits, `_`, `-` |
+| Import | optional, names are found automatically in the project |
 
-## Khai báo
+## Declarations
 
-| Viết | Nghĩa |
+| Written | Meaning |
 |---|---|
-| `use /support/billing` | đặt tên ngắn `billing` cho module (không bắt buộc) |
-| `use /finance/vat as vat` | đặt tên ngắn tùy ý |
-| `ticket has:` + các trường | kiểu bản ghi |
-| `email: text, optional "mô tả"` | một trường: kiểu, có thể trống, mô tả cho AI |
-| `category is one of:` + các lựa chọn | tập lựa chọn đặt tên, dùng lại nhiều nơi (nâng cao) |
-| `knowledge policy from "docs/policy.md"` | tài liệu (không bắt buộc nếu tên trùng tên file) |
-| `flow handle ticket, gives reply:` | một quy trình |
-| `flow refund ticket and order, gives reply:` | nhiều đầu vào |
-| `flow process document as text, gives result:` | đầu vào có kiểu khác tên |
+| `use /support/billing` | gives the module the short name `billing` (optional) |
+| `use /finance/vat as vat` | sets a short name of your choice |
+| `ticket has:` + fields | record type |
+| `email: text, optional "description"` | one field: type, may be empty, description for the AI |
+| `category is one of:` + choices | named choices, reused in several places (advanced) |
+| `knowledge policy from "docs/policy.md"` | document (optional if the name matches the file name) |
+| `flow handle ticket, gives reply:` | a process |
+| `flow refund ticket and order, gives reply:` | multiple inputs |
+| `flow process document as text, gives result:` | input with a type different from its name |
 
-## Câu lệnh trong flow
+## Statements in a flow
 
-| Viết | Nghĩa |
+| Written | Meaning |
 |---|---|
-| `ask topic, answer is one of a, b, c:` + prompt | hỏi AI chọn một trong các lựa chọn, câu trả lời vào biến `topic` |
-| `ask note, answer is text:` + prompt | hỏi AI, trả lời bằng chữ |
-| `ask x about ticket and order, answer is T:` | chỉ cho AI thấy `ticket` và `order` |
-| `..., using fast` | dùng model `fast` trong `prom.toml` |
-| `..., with policy and faq` | đưa thêm tài liệu cho câu hỏi này |
-| `set total to sum(lines, amount)` | gán biến |
-| `add item to booked` | thêm vào cuối danh sách |
-| `if ...:` / `else if ...:` / `else:` | rẽ nhánh theo điều kiện |
-| `when topic is billing: ...` | rẽ nhánh theo câu trả lời, phải đủ nhánh hoặc có `otherwise` |
-| `otherwise:` | các trường hợp còn lại |
-| `for each line in invoice.lines:` | lặp |
-| `set r to run billing.handle` | chạy flow khác, tự truyền đầu vào cùng tên |
-| `run billing.handle with ticket: t` | truyền đầu vào khác tên |
-| `hand over to billing.handle` | chuyển hẳn cho flow khác, lấy kết quả của nó |
-| `finish with reply` | kết thúc, trả kết quả |
-| `stop with "Lý do"` | dừng với lỗi |
+| `ask topic, answer is one of a, b, c:` + prompt | asks the AI to pick one of the choices, the answer goes into the variable `topic` |
+| `ask note, answer is text:` + prompt | asks the AI, answer is text |
+| `ask x about ticket and order, answer is T:` | lets the AI see only `ticket` and `order` |
+| `..., using fast` | uses the `fast` model from `prom.toml` |
+| `..., with policy and faq` | adds documents for this question |
+| `set total to sum(lines, amount)` | assigns a variable |
+| `add item to booked` | appends to the end of a list |
+| `if ...:` / `else if ...:` / `else:` | branches on a condition |
+| `when topic is billing: ...` | branches on an answer, must cover every branch or have `otherwise` |
+| `otherwise:` | all remaining cases |
+| `for each line in invoice.lines:` | loop |
+| `set r to run billing.handle` | runs another flow, passing inputs with the same name automatically |
+| `run billing.handle with ticket: t` | passes an input with a different name |
+| `hand over to billing.handle` | hands over to another flow completely, takes its result |
+| `finish with reply` | finishes, returns the result |
+| `stop with "Reason"` | stops with an error |
 
-## Điều kiện
+## Conditions
 
-| Viết | Nghĩa |
+| Written | Meaning |
 |---|---|
-| `a is b`, `a is not b` | bằng, khác (`==`, `!=` cũng được) |
-| `a is missing`, `a is not missing` | trống, không trống |
-| `> < >= <=` | so sánh số |
-| `and or not` | và, hoặc, phủ định |
+| `a is b`, `a is not b` | equal, not equal (`==`, `!=` also work) |
+| `a is missing`, `a is not missing` | empty, not empty |
+| `> < >= <=` | number comparison |
+| `and or not` | and, or, negation |
 
-## Kiểu và giá trị
+## Types and values
 
-| Kiểu | Giá trị |
+| Type | Value |
 |---|---|
 | `text` | `"Xin chào"` |
 | `number`, `integer` | `1.5`, `42`, `1_000_000` |
 | `yes/no` | `yes`, `no` |
 | `list of X` | `["a", "b"]` |
-| trống | `missing` |
-| bản ghi | khối thụt lề dưới tên kiểu, hoặc `{ a: 1, b: "x" }` |
+| empty | `missing` |
+| record | an indented block under the type name, or `{ a: 1, b: "x" }` |
 
-## Test
+## Tests
 
-| Viết | Nghĩa |
+| Written | Meaning |
 |---|---|
-| `test "tên":` | một test (thêm `for <flow>` nếu file có nhiều flow) |
-| `ticket:` + các trường | dữ liệu đầu vào |
-| `pretend topic is billing` | cố định câu trả lời, không gọi AI |
-| `pretend billing.assess is assessment:` + các trường | cố định câu trả lời ở module khác |
-| `pretend account is office then software` | câu hỏi trong vòng lặp, mỗi vòng một câu trả lời |
-| `expect steps: topic, billing.assess` | đường đi mong đợi |
-| `expect stop: "Lý do"` | lỗi mong đợi |
+| `test "name":` | a test (add `for <flow>` if the file has several flows) |
+| `ticket:` + fields | input data |
+| `pretend topic is billing` | fixes an answer, does not call the AI |
+| `pretend billing.assess is assessment:` + fields | fixes an answer in another module |
+| `pretend account is office then software` | a question inside a loop, one answer per iteration |
+| `expect steps: topic, billing.assess` | expected path |
+| `expect stop: "Reason"` | expected error |
 
-## Dòng lệnh
+## Command line
 
-| Lệnh | Việc làm |
+| Command | What it does |
 |---|---|
-| `prom check` | kiểm tra cả dự án |
-| `prom run <flow> --input <file.json>` | chạy một flow |
-| `prom test [--offline]` | chạy test |
-| `prom trace <run-id>` | xem từng bước của một lần chạy |
-| `prom replay <run-id>` | phát lại một lần chạy, không gọi AI |
+| `prom check` | checks the whole project |
+| `prom run <flow> --input <file.json>` | runs a flow |
+| `prom test [--offline]` | runs tests |
+| `prom trace <run-id>` | shows each step of a run |
+| `prom replay <run-id>` | replays a run without calling the AI |
 
-## Khung mẫu
+## Template
 
 ```prom
 flow review request as text, gives text:
 
     ask verdict, answer is one of approve, reject:
-        <prompt viết bằng ngôn ngữ bất kỳ>
+        <prompt, in any language>
 
     when verdict is approve:  finish with "Đã duyệt"
     when verdict is reject:   finish with "Từ chối"
 
 
-test "duyệt (offline)":
+test "approve (offline)":
     request: "..."
     pretend verdict is approve
     expect steps: verdict

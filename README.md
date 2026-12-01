@@ -1,47 +1,76 @@
 # Prom
 
-**Cấu trúc là code, nội dung là ý định.**
+**Structure is code. Content is intent.**
 
-Prom là ngôn ngữ để làm việc với AI, dành cho bất kỳ ai muốn học, không riêng lập trình viên. Mỗi file `.prom` có một khung cấu trúc hình thức: module, kiểu, hàm, rẽ nhánh, input/output. Phần nội dung bên trong khung là các prompt viết bằng ngôn ngữ tự nhiên, ngôn ngữ nào cũng được.
+Prom is a language for working with AI, made for anyone who wants to learn it, not only programmers. A handful of plain English keywords give a program its shape: inputs, questions to the AI, branches, results. What you ask the AI, you write in your own words, in any language.
 
 ```prom
-flow handle ticket, gives reply:
+flow reply message as text, gives text:
 
-    ask topic, answer is category, using fast:
-        Đọc ticket và xác định khách đang gặp vấn đề thuộc nhóm nào.
+    ask kind, answer is one of question, complaint, spam:
+        Is this customer message a question, a complaint, or spam?
 
-    when topic is billing:  hand over to billing.handle
-    when topic is bug:      hand over to bugs.handle
-    otherwise:              hand over to general.handle
+    when kind is spam:
+        stop with "Ignored spam"
+
+    when kind is complaint:
+        ask apology, answer is text:
+            Write a short, sincere apology. Promise to look into it today.
+        finish with apology
+
+    otherwise:
+        ask response, answer is text:
+            Answer the customer's question briefly and warmly.
+        finish with response
 ```
 
-## Ý tưởng cốt lõi
+This file runs on its own: no project setup, no imports, no configuration.
 
-- **Luồng điều khiển tất định.** AI chỉ trả về giá trị có kiểu. Việc chọn prompt nào chạy tiếp theo luôn do cấu trúc quyết định. Cùng input thì cùng đường đi.
-- **Context nạp theo nhu cầu.** Mỗi `step` chạy trong context riêng, chỉ chứa prompt của nó, đối số của nó và tài liệu nó khai báo. Chương trình lớn đến đâu, context của mỗi bước vẫn nhỏ.
-- **Keyword tiếng Anh, nội dung tự do.** Prompt viết bằng tiếng Việt, tiếng Anh, tiếng Nhật, hay trộn lẫn đều được.
-- **Test đường đi, không test câu chữ.** `examples` kiểm tra input nào đi qua những prompt nào. `given` cố định output của AI để test tất định, không tốn tiền.
-- **Trace và replay.** Mỗi lần chạy được ghi lại theo từng bước, và có thể phát lại chính xác mà không cần gọi AI.
+## Core ideas
 
-## Trạng thái
+- **The path is fixed; the wording is not.** The AI picks one of the answers you list. `when` decides what runs next and must handle every answer. The same input with the same answers always takes the same path.
+- **Context on demand.** Each `ask` sees its own prompt, the values you name with `about`, and the documents you add `with`. Nothing else. A project with a hundred questions still sends the AI one question at a time.
+- **English keywords, any human language for prompts.** Write prompts in Vietnamese, English, Japanese, or mix them in one project.
+- **Test paths, not words.** A `test` says which questions an input goes through. `pretend` fixes the AI's answer, so tests run offline, free, and always the same.
+- **Trace and replay.** Every question is recorded with what the AI saw, what it answered, and what it cost. Replaying those answers reproduces a run exactly, without calling the AI.
 
-Giai đoạn 1. Compiler và runtime đầu tiên viết bằng Rust, cho tới khi prom tự biên dịch được chính nó.
+## Basic and advanced
 
-| Mốc | Nội dung |
+Like PHP on cheap hosting, the basics are enough to build real things:
+
+| Keyword | Use |
 |---|---|
-| M0 | Đặc tả lõi ✓ (v0.2: cú pháp bằng từ ngữ, cho mọi người) |
-| M1 | Parser, `prom check` ✓ |
-| M2 | Runtime, `prom run` ← *tiếp theo* |
-| M3 | Nạp context theo nhu cầu, cache bảng tên |
-| M4 | Trace, replay |
+| `flow` | a process: its inputs and its result |
+| `ask ..., answer is ...` | ask the AI; the answer is `text`, `number`, `yes/no`, or `one of a, b, c` |
+| `when ... is ...` / `otherwise` | branch on an answer |
+| `if` / `else` | branch on a condition |
+| `set ... to ...` | keep a value |
+| `for each ... in ...` | repeat |
+| `finish with` / `stop with` | end with a result, or stop with an error |
+| `hand over to` | pass the work to a flow in another file |
+| `test` / `pretend` / `expect` | testing |
+
+Advanced features (record types, named choices, `use ... as`, documents, models in `prom.toml`) are there when a project grows, and never required to start.
+
+## Status
+
+Phase 1. The first compiler and runtime are written in Rust, until prom can compile itself.
+
+| Milestone | Scope |
+|---|---|
+| M0 | Core spec ✓ (v0.2: plain-English syntax for everyone) |
+| M1 | Parser and `prom check` ✓ |
+| M2 | Runtime and `prom run` ← *next* |
+| M3 | Context loading on demand, cached name index |
+| M4 | Trace and replay |
 | M5 | `prom test` |
 
-## Dùng thử `prom check`
+## Try `prom check`
 
 ```sh
 cargo build --release
-./target/release/prom check examples/reply/reply.prom    # một file, không cần cấu hình
-./target/release/prom check examples/support             # cả dự án
+./target/release/prom check examples/reply/reply.prom    # one file, no setup
+./target/release/prom check examples/support             # a whole project
 ```
 
 ```
@@ -55,15 +84,17 @@ project examples/support (prom.toml)
 ok: 0 errors, 0 warnings
 ```
 
-`prom check` không gọi AI và không đọc nội dung prompt. Nó kiểm tra phần khung: tên và kiểu, module và tài liệu có tìm thấy không, `when` có xử lý đủ mọi câu trả lời không, mọi đường trong flow có kết thúc không, giá trị có thể trống đã được kiểm tra chưa, và các test có nhắc đúng câu hỏi không. Danh sách mã lỗi ở [`spec/errors.md`](spec/errors.md).
+`prom check` never calls the AI and never reads prompt text. It checks the structure: names and types, whether modules and documents can be found, whether `when` handles every answer, whether every path through a flow ends, whether optional values are checked before use, and whether tests refer to real questions. Error codes are listed in [`spec/errors.md`](spec/errors.md).
 
-## Cấu trúc thư mục
+## Repository layout
 
-- [`spec/core.md`](spec/core.md): đặc tả lõi (v0.2)
-- [`spec/cheatsheet.md`](spec/cheatsheet.md): bảng tra keyword nhanh
-- [`spec/errors.md`](spec/errors.md): mã lỗi của `prom check`
-- [`src/`](src/): compiler viết bằng Rust
-- [`tests/fixtures/errors/`](tests/fixtures/errors/): các file sai cố ý, mỗi file ghi trước mã lỗi phải bắt được
-- [`examples/reply/`](examples/reply/): trả lời tin nhắn khách, một file, chỉ dùng từ khóa cơ bản
-- [`examples/support/`](examples/support/): định tuyến ticket hỗ trợ, nhiều module, prompt nhiều ngôn ngữ
-- [`examples/invoice/`](examples/invoice/): xử lý hóa đơn, trộn bước AI với kiểm tra tất định
+- [`spec/core.md`](spec/core.md): core specification (v0.2)
+- [`spec/cheatsheet.md`](spec/cheatsheet.md): quick reference
+- [`spec/errors.md`](spec/errors.md): `prom check` error codes
+- [`src/`](src/): the compiler, in Rust
+- [`tests/fixtures/errors/`](tests/fixtures/errors/): files that are wrong on purpose; each declares the error codes it must produce
+- [`examples/reply/`](examples/reply/): reply to a customer message; one file, basic keywords only
+- [`examples/support/`](examples/support/): route support tickets across several files, prompts in more than one language
+- [`examples/invoice/`](examples/invoice/): read an invoice; AI extraction mixed with fixed checks
+
+Website: [promlang.dev](https://promlang.dev)

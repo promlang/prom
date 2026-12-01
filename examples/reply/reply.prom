@@ -1,5 +1,6 @@
-# Trả lời tin nhắn khách: một file, không cần cấu hình gì thêm.
-# Chạy: prom run reply.prom --input '{"message": "Shop ơi, áo size M còn không?"}'
+# Reply to a customer message: one file, no setup needed.
+# Prompts are in Vietnamese on purpose: prompt text can be in any language.
+# Run: prom run reply.prom --input '{"message": "Shop ơi, áo size M còn không?"}'
 
 flow reply message as text, gives text:
 
@@ -20,12 +21,12 @@ flow reply message as text, gives text:
         finish with response
 
 
-test "tin rác bị bỏ qua":
+test "spam is ignored":
     message: "Trúng thưởng 100 triệu, bấm link ngay"
     pretend kind is spam
     expect stop: "Bỏ qua tin rác"
 
-test "phàn nàn thì xin lỗi":
+test "complaints get an apology":
     message: "Giao hàng trễ 3 ngày rồi"
     pretend kind is complaint
     pretend apology is "Shop xin lỗi bạn..."

@@ -1,93 +1,93 @@
-# Mã lỗi của `prom check`
+# `prom check` error codes
 
-`E` là lỗi: `prom check` thoát với mã 1. `W` là cảnh báo: chương trình vẫn hợp lệ nhưng có chỗ nên xem lại.
-Thông báo in ra bằng tiếng Anh để dễ tra cứu. Mỗi thông báo kèm gợi ý cách sửa.
+`E` is an error: `prom check` exits with code 1. `W` is a warning: the program is still valid, but something is worth a second look.
+Messages are printed in English so they are easy to search for. Each message comes with a suggested fix.
 
-## Viết chữ (E00xx)
+## Text (E00xx)
 
-| Mã | Nghĩa |
+| Code | Meaning |
 |---|---|
-| E0001 | Ký tự không dùng được trong phần khung (ví dụ `!` đứng một mình, dùng `not` hoặc `is not`) |
-| E0003 | Dùng tab để thụt lề, chỉ dùng dấu cách |
-| E0004 | Thụt lề không khớp với khối nào bên ngoài |
-| E0005 | Số quá lớn |
-| E0006 | Chuỗi chưa đóng ngoặc kép |
-| E0007 | Ký tự đặc biệt sau `\` không hợp lệ trong chuỗi (chỉ có `\" \\ \n \t`) |
+| E0001 | Character not allowed in the structure (for example a lone `!`; use `not` or `is not`) |
+| E0003 | Tab used for indentation; use spaces only |
+| E0004 | Indentation does not match any enclosing block |
+| E0005 | Number too large |
+| E0006 | String missing its closing double quote |
+| E0007 | Invalid escape character after `\` in a string (only `\" \\ \n \t`) |
 
-## Cú pháp (E01xx)
+## Syntax (E01xx)
 
-| Mã | Nghĩa |
+| Code | Meaning |
 |---|---|
-| E0100 | Gặp thứ không mong đợi ở vị trí này |
-| E0102 | Dùng từ khóa làm tên, ví dụ `ask stop` |
-| E0103 | Thụt lề ở cấp cao nhất của file |
-| E0104 | Đường dẫn module trong `use` không bắt đầu bằng `/` |
-| E0107 | `test`, `pretend`, `expect` hoặc `flow` đặt bên trong một flow |
-| E0108 | `ask` viết ngay sau dấu `:` trên cùng một dòng |
-| E0109 | `ask` không có prompt bên dưới |
-| E0110 | Một test có nhiều hơn một dòng `expect` |
-| E0112 | So sánh nối tiếp như `a < b < c` |
-| E0113 | `otherwise` hoặc `else` không đi sau `when` hoặc `if` |
-| E0114 | `ask`, `set`, `when`... đặt ngoài flow |
-| E0115 | `one of` dùng ở chỗ khác ngoài `answer is` |
-| E0116 | `when` không kiểm tra một cái tên |
+| E0100 | Something unexpected at this position |
+| E0102 | Keyword used as a name, for example `ask stop` |
+| E0103 | Indentation at the top level of the file |
+| E0104 | Module path in `use` does not start with `/` |
+| E0107 | `test`, `pretend`, `expect` or `flow` placed inside a flow |
+| E0108 | `ask` written right after `:` on the same line |
+| E0109 | `ask` with no prompt below it |
+| E0110 | A test has more than one `expect` line |
+| E0112 | Chained comparison such as `a < b < c` |
+| E0113 | `otherwise` or `else` not following `when` or `if` |
+| E0114 | `ask`, `set`, `when`... placed outside a flow |
+| E0115 | `one of` used somewhere other than `answer is` |
+| E0116 | `when` does not test a name |
 
-## Dự án và khai báo (E02xx)
+## Project and declarations (E02xx)
 
-| Mã | Nghĩa |
+| Code | Meaning |
 |---|---|
-| E0200 | Không đọc được file |
-| E0201 | `use` trỏ tới module không có trong dự án |
-| E0204 | Hai `use` cùng đặt một tên |
-| E0205 | Tên file hoặc thư mục không phải chữ thường ASCII (a-z, 0-9, `_`, `-`) |
-| E0206 | Tên có ở nhiều file, cần ghi rõ file nào |
-| E0207 | Hai tên trở thành giống nhau khi bỏ dấu (`chủ_đề` và `chu_de`) |
-| E0209 | `prom.toml` viết sai |
-| E0210 | Khai báo trùng tên trong một file, hoặc trùng tên kiểu có sẵn |
-| E0211 | Kiểu không tồn tại, hoặc đầu vào của flow không có kiểu |
-| E0212 | Trùng tên trường hoặc trùng lựa chọn |
-| E0213 | Tập lựa chọn rỗng |
-| E0224 | Model trong `using` không có trong `prom.toml` hoặc danh sách có sẵn |
-| E0231 | Không tìm thấy file của `knowledge` |
-| E0232 | `with` nhắc tới tài liệu không tồn tại |
+| E0200 | File cannot be read |
+| E0201 | `use` points to a module that is not in the project |
+| E0204 | Two `use` lines set the same name |
+| E0205 | File or folder name is not lowercase ASCII (a-z, 0-9, `_`, `-`) |
+| E0206 | Name exists in several files; state which file |
+| E0207 | Two names become identical once diacritics are removed (`chủ_đề` and `chu_de`) |
+| E0209 | `prom.toml` is malformed |
+| E0210 | Duplicate declaration name in one file, or same name as a built-in type |
+| E0211 | Type does not exist, or a flow input has no type |
+| E0212 | Duplicate field name or duplicate choice |
+| E0213 | Empty set of choices |
+| E0224 | Model in `using` is not in `prom.toml` or the built-in list |
+| E0231 | File for `knowledge` not found |
+| E0232 | `with` refers to a document that does not exist |
 
-## Tên, kiểu và luồng (E024x–E027x)
+## Names, types and flow (E024x–E027x)
 
-| Mã | Nghĩa |
+| Code | Meaning |
 |---|---|
-| E0240 | Tên không tồn tại |
-| E0241 | Tên đã được dùng trong flow |
-| E0242 | Hai `ask` cùng tên trong một flow |
-| E0243 | Đổi giá trị của đầu vào, câu trả lời `ask`, hay biến vòng lặp; hoặc `add` vào danh sách chưa tạo |
-| E0244 | `about` nhận thứ không phải tên, hoặc hai giá trị cùng tên |
-| E0250 | Sai kiểu |
-| E0251 | Trường không tồn tại |
-| E0252 | Bản ghi thiếu trường bắt buộc, thừa trường, hoặc một trường gán hai lần |
-| E0253 | Gọi flow hoặc hàm không tồn tại, hoặc thiếu đầu vào |
-| E0254 | `for each` trên thứ không phải danh sách |
-| E0255 | Điều kiện không phải yes/no |
-| E0260 | `when` thiếu câu trả lời mà không có `otherwise` |
-| E0261 | Giá trị trong `when` không phải một câu trả lời có thể có |
-| E0270 | Có đường đi trong flow không kết thúc bằng `finish`, `stop` hay `hand over to` |
-| E0271 | `finish` thiếu giá trị khi flow có `gives`, hoặc có giá trị khi flow không có `gives` |
+| E0240 | Name does not exist |
+| E0241 | Name already used in the flow |
+| E0242 | Two `ask` with the same name in one flow |
+| E0243 | Changing the value of an input, an `ask` answer, or a loop variable; or `add` to a list that has not been created |
+| E0244 | `about` given something that is not a name, or two values with the same name |
+| E0250 | Wrong type |
+| E0251 | Field does not exist |
+| E0252 | Record is missing a required field, has an extra field, or sets a field twice |
+| E0253 | Call to a flow or function that does not exist, or missing input |
+| E0254 | `for each` over something that is not a list |
+| E0255 | Condition is not yes/no |
+| E0260 | `when` misses an answer and has no `otherwise` |
+| E0261 | Value in `when` is not a possible answer |
+| E0270 | A path in the flow does not end with `finish`, `stop` or `hand over to` |
+| E0271 | `finish` has no value when the flow has `gives`, or has a value when the flow has no `gives` |
 
-## Test (E029x)
+## Tests (E029x)
 
-| Mã | Nghĩa |
+| Code | Meaning |
 |---|---|
-| E0290 | Test thiếu đầu vào, hoặc có đầu vào flow không nhận |
-| E0291 | `pretend` một câu hỏi không tồn tại |
-| E0292 | `expect steps` có câu hỏi không tồn tại |
-| E0293 | Test không có dòng `expect` |
-| E0294 | Câu hỏi chỉ hỏi một lần nhưng `pretend` nhiều câu trả lời |
-| E0295 | `expect stop` không phải chuỗi |
-| E0296 | Không xác định được test dành cho flow nào |
+| E0290 | Test is missing an input, or has an input the flow does not take |
+| E0291 | `pretend` on a question that does not exist |
+| E0292 | `expect steps` lists a question that does not exist |
+| E0293 | Test has no `expect` line |
+| E0294 | Question is asked only once but `pretend` gives several answers |
+| E0295 | `expect stop` is not a string |
+| E0296 | Cannot tell which flow the test is for |
 
-## Cảnh báo
+## Warnings
 
-| Mã | Nghĩa |
+| Code | Meaning |
 |---|---|
-| W0262 | Một câu trả lời được xử lý hai lần trong `when` |
-| W0271 | Dòng nằm sau `finish` hoặc `stop`, không bao giờ chạy tới |
-| W0272 | Dòng không làm gì |
-| W0280 | Giá trị có thể trống mà chưa kiểm tra `is not missing` trước khi dùng |
+| W0262 | An answer is handled twice in `when` |
+| W0271 | Line after `finish` or `stop` that can never be reached |
+| W0272 | Line that does nothing |
+| W0280 | Value that may be empty is used without first checking `is not missing` |

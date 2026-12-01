@@ -1,5 +1,6 @@
-# Ví dụ 1: tiếp nhận và định tuyến ticket hỗ trợ khách hàng.
-# Không có dòng import nào: billing, bugs và tài liệu faq được tự tìm trong dự án.
+# Receive a support ticket and route it.
+# No imports: billing, bugs and the faq document are found in the project.
+# Prompts here are in Vietnamese, billing.prom uses English: prompt text can be in any language.
 
 ticket has:
     subject: text
@@ -30,7 +31,7 @@ flow handle ticket, gives reply:
         finish with faq_reply
 
 
-test "Hoàn tiền lớn luôn chuyển cho người (offline)":
+test "large refunds always go to a person (offline)":
     ticket:
         subject: "Hoàn tiền"
         body: "Tôi bị trừ 2 lần cho đơn #1234"
@@ -41,7 +42,7 @@ test "Hoàn tiền lớn luôn chuyển cho người (offline)":
         amount: 8_000_000
     expect steps: topic, billing.assess
 
-test "Báo lỗi đi sang bugs (offline)":
+test "bug reports go to bugs (offline)":
     ticket:
         subject: "App crash"
         body: "Mở app là bị thoát ra"
@@ -51,7 +52,7 @@ test "Báo lỗi đi sang bugs (offline)":
         escalate: yes
     expect steps: topic, bugs.summary
 
-test "Phân loại thật bằng AI":
+test "real classification by the AI":
     ticket:
         subject: "Hoàn tiền"
         body: "Tôi bị trừ 2 lần cho cùng một đơn hàng #1234, giá 300.000đ, nhờ shop hoàn lại giúp."
