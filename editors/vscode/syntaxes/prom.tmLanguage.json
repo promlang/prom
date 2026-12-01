@@ -11,6 +11,9 @@
       "include": "#prompt"
     },
     {
+      "include": "#prompt-split-header"
+    },
+    {
       "include": "#structure"
     }
   ],
@@ -36,6 +39,65 @@
         {
           "match": ".+",
           "name": "string.unquoted.prompt.prom"
+        }
+      ]
+    },
+    "prompt-split-header": {
+      "comment": "An `ask` header whose brackets are still open at the end of its first line goes on over the next lines, as in prom, where newlines inside brackets are ignored. Once the brackets are closed, a line that ends with `:` starts the prompt block, which lasts until the indentation returns to the level of the `ask` line. The lines that continue the header must be indented deeper than `ask`, except one that starts with the closing bracket (README: Known limits).",
+      "begin": "^([ \\t]*)(?=ask(?![\\p{L}\\p{N}\\p{M}_])(?:[^#\"\\n]|\"(?:[^\"\\\\\\n]|\\\\.)*\")*[(\\[{](?:[^()\\[\\]{}#\"\\n]|\"(?:[^\"\\\\\\n]|\\\\.)*\")*(?:#.*)?$)",
+      "while": "^(?:\\1[ \\t]+(?=\\S)|\\1(?=[)\\]}])|[ \\t]*$)",
+      "patterns": [
+        {
+          "include": "#bracket"
+        },
+        {
+          "include": "#prompt-after-header"
+        },
+        {
+          "include": "#structure"
+        }
+      ]
+    },
+    "prompt-after-header": {
+      "comment": "The `:` that ends a header split over several lines. Everything after it, up to the end of the enclosing rule, is the prompt.",
+      "name": "meta.prompt.prom",
+      "begin": "(:)[ \\t]*(#.*)?$",
+      "beginCaptures": {
+        "1": {
+          "name": "punctuation.separator.colon.prom"
+        },
+        "2": {
+          "name": "comment.line.number-sign.prom"
+        }
+      },
+      "end": "(?!)",
+      "patterns": [
+        {
+          "match": ".+",
+          "name": "string.unquoted.prompt.prom"
+        }
+      ]
+    },
+    "bracket": {
+      "comment": "A bracket and what is inside it, over as many lines as it takes.",
+      "begin": "[(\\[{]",
+      "end": "[)\\]}]",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.bracket.prom"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.bracket.prom"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#bracket"
+        },
+        {
+          "include": "#structure"
         }
       ]
     },
@@ -223,6 +285,18 @@
           }
         },
         {
+          "comment": "`for each` on its own, while the rest of the line is being typed",
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])(for)\\s+(each)(?![\\p{L}\\p{N}\\p{M}_])",
+          "captures": {
+            "1": {
+              "name": "keyword.control.prom"
+            },
+            "2": {
+              "name": "keyword.other.contextual.prom"
+            }
+          }
+        },
+        {
           "comment": "`repeat while`",
           "match": "(?<![\\p{L}\\p{N}\\p{M}_])(repeat)\\s+(while)(?![\\p{L}\\p{N}\\p{M}_])",
           "captures": {
@@ -278,8 +352,8 @@
           }
         },
         {
-          "comment": "`run billing.handle with`",
-          "match": "(?<![\\p{L}\\p{N}\\p{M}_])(?<!set |add |ask |\\.)(run)\\s+([\\p{L}_][\\p{L}\\p{N}\\p{M}_]*(?:\\.[\\p{L}_][\\p{L}\\p{N}\\p{M}_]*)*)\\s+(with)(?![\\p{L}\\p{N}\\p{M}_])",
+          "comment": "`run billing.handle with`, where prom's own highlighter reads `run` as a word of the language: at the start of a line, or after `(`, `[`, `,`, `:`, `and`, `or`, `not`, `is`, `if`, `to`, `with` or `in`. After an operator, as in `1 + run size with ...`, both words stay plain: there `run ... with` needs parentheses (E0117).",
+          "match": "(?:^|(?<=[(\\[,:]|[^\\p{L}\\p{N}\\p{M}_]and|[^\\p{L}\\p{N}\\p{M}_]or|[^\\p{L}\\p{N}\\p{M}_]not|[^\\p{L}\\p{N}\\p{M}_]is|[^\\p{L}\\p{N}\\p{M}_]if|[^\\p{L}\\p{N}\\p{M}_]to|[^\\p{L}\\p{N}\\p{M}_]with|[^\\p{L}\\p{N}\\p{M}_]in|^and|^or|^not|^is|^if|^to|^with|^in))[ \\t]*(?<![\\p{L}\\p{N}\\p{M}_])(run)\\s+([\\p{L}_][\\p{L}\\p{N}\\p{M}_]*(?:\\.[\\p{L}_][\\p{L}\\p{N}\\p{M}_]*)*)(?:\\s+(with)(?![\\p{L}\\p{N}\\p{M}_]))?",
           "captures": {
             "1": {
               "name": "keyword.other.contextual.prom"
@@ -289,18 +363,6 @@
             },
             "3": {
               "name": "keyword.other.contextual.prom"
-            }
-          }
-        },
-        {
-          "comment": "`run billing.handle`",
-          "match": "(?<![\\p{L}\\p{N}\\p{M}_])(?<!set |add |ask |\\.)(run)\\s+([\\p{L}_][\\p{L}\\p{N}\\p{M}_]*(?:\\.[\\p{L}_][\\p{L}\\p{N}\\p{M}_]*)*)(?=\\s*(?:$|#|\\)|,|\\]))",
-          "captures": {
-            "1": {
-              "name": "keyword.other.contextual.prom"
-            },
-            "2": {
-              "name": "entity.name.function.call.prom"
             }
           }
         },
@@ -478,8 +540,18 @@
           "name": "invalid.illegal.character.prom"
         },
         {
-          "comment": "a digit other than 0-9 cannot start a name",
-          "match": "(?<![\\p{L}\\p{N}\\p{M}_])(?![0-9])\\p{N}",
+          "comment": "a digit other than 0-9 cannot start a name (a letter-like number such as Ⅻ can)",
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])(?![0-9])[\\p{Nd}\\p{No}]",
+          "name": "invalid.illegal.character.prom"
+        },
+        {
+          "comment": "any other character outside ASCII that is not a letter, a digit or a combining mark, such as the connector punctuation in `a·b` and `a‿b`: inside names prom reads only `_` (spec/tokens.md section 2.5)",
+          "match": "[^\\x00-\\x7F\\p{L}\\p{N}\\p{M}\\s\\uFEFF]",
+          "name": "invalid.illegal.character.prom"
+        },
+        {
+          "comment": "a combining mark cannot start a name",
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])\\p{M}",
           "name": "invalid.illegal.character.prom"
         }
       ]

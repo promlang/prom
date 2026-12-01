@@ -57,10 +57,13 @@
   },
   "scripts": {
     "test": "node scripts/check-grammar.mjs && vscode-tmgrammar-test \"tests/*.prom\"",
+    "compare-lexer": "node test/compare-lexer.mjs",
     "package": "vsce package --no-dependencies"
   },
   "devDependencies": {
     "@vscode/vsce": "^4.1.1",
+    "vscode-oniguruma": "^1.7.0",
+    "vscode-textmate": "^7.0.4",
     "vscode-tmgrammar-test": "^0.1.3"
   }
 }

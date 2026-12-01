@@ -1,0 +1,75 @@
+# SYNTAX TEST "source.prom" "the same reading as prom's lexer"
+flow f line as text and level as integer, gives yes/no:
+
+    # An `ask` header can go on over several lines inside brackets.
+    ask kind, answer is one of (
+#   ^^^ keyword.other.prom
+#                              ^ punctuation.bracket.prom
+            question, complaint,
+#           ^^^^^^^^ - string.unquoted.prompt
+            spam):  # the AI picks one
+#               ^ punctuation.bracket.prom
+#                ^ punctuation.separator.colon.prom
+#                   ^^^^^^^^^^^^^^^^^^ comment.line.number-sign.prom
+        Is this a question? When you finish, stop.
+#       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ string.unquoted.prompt.prom
+#                                ^^^^^^ - keyword
+
+        # still the prompt
+#       ^^^^^^^^^^^^^^^^^^ string.unquoted.prompt.prom
+    ask tone, answer is one of [
+        calm,
+#       ^^^^ - string.unquoted.prompt
+        angry
+    ]:
+#   ^ punctuation.bracket.prom
+#    ^ punctuation.separator.colon.prom
+        Pick one: when in doubt, calm.
+#       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ string.unquoted.prompt.prom
+    ask label, answer is one of (a,
+        b), using fast:
+#           ^^^^^ keyword.other.contextual.prom
+        Pick a label.
+#       ^^^^^^^^^^^^^ string.unquoted.prompt.prom
+    when kind is question:
+#   ^^^^ keyword.control.prom
+#   ^^^^ - string.unquoted.prompt
+
+    # Only `_` joins the parts of a name: other connector punctuation is an error.
+    set a·b to 1
+#        ^ invalid.illegal.character.prom
+    set a‿b to 2
+#        ^ invalid.illegal.character.prom
+    set a_b to 3
+#        ^ - invalid
+    set café to Ⅻ
+#       ^^^^ - invalid
+#               ^ - invalid
+
+    # `run ... with` as a whole value, and inside an expression.
+    if run size with line: line:
+#      ^^^ keyword.other.contextual.prom
+#               ^^^^ keyword.other.contextual.prom
+        finish with yes
+    set n to run size with line: line
+#            ^^^ keyword.other.contextual.prom
+#                     ^^^^ keyword.other.contextual.prom
+    set big to 1 + run size with line: line
+#                  ^^^ - keyword
+#                           ^^^^ - keyword
+    set big to 1 + (run size with line: line)
+#                   ^^^ keyword.other.contextual.prom
+#                            ^^^^ keyword.other.contextual.prom
+    set r to x.run
+#              ^^^ - keyword
+    finish with (run size with line: line) <= level
+
+# What a line-by-line grammar cannot see (README: Known limits). These
+# assertions record the current behaviour, which differs from prom.
+flow g, gives text:
+    ask kind, answer is one of (
+question, complaint):
+        Is this a question?
+#       ^^^^^^^^^^^^^^^^^^^ - string.unquoted.prompt
+    finish with set as text
+#                   ^^ keyword.other.contextual.prom

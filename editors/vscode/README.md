@@ -49,7 +49,7 @@ The extension is not on the Marketplace yet. Build it from the repository:
 cd editors/vscode
 npm ci
 npx @vscode/vsce package --no-dependencies
-code --install-extension prom-0.1.0.vsix
+code --install-extension prom-0.2.0.vsix
 ```
 
 ## Develop
@@ -62,17 +62,43 @@ characters must have (or, with `- scope`, must not have).
 
 The playground at [promlang.dev/play](https://promlang.dev/play/) colors
 code with prom's own lexer instead of this grammar; both follow the same
-rules.
+rules. To check that they still agree, build the playground
+(`playground/build.sh`, which leaves the module in `target/playground`) and
+run
+
+```sh
+npm run compare-lexer                      # examples/, tests/fixtures/, tests/
+npm run compare-lexer -- path/to/file.prom
+npm run compare-lexer -- --js path/to/prom_playground.js
+```
+
+It colors each file both ways and prints every line where the grammar and
+the lexer disagree on a character.
 
 ## Known limits
 
-A TextMate grammar reads one line at a time, so two things prom allows are
-not shown exactly:
+A TextMate grammar reads one line at a time, so a few things are not shown
+exactly as prom reads them. `tests/lexer.prom` records each of them.
 
-- an `ask` header split over several lines inside brackets does not start a
-  prompt block;
-- a contextual word is recognized from the words right around it, so an
-  unusual line can show one as a name, or the other way round.
+- An `ask` header split over several lines inside brackets does start a
+  prompt block, but only if the lines that continue the header are indented
+  deeper than `ask` (a line that starts with the closing bracket may be at
+  the level of `ask`). prom ignores indentation inside brackets; the grammar
+  cannot, because it needs the indentation of the `ask` line to find where
+  the prompt ends.
+- A contextual word is recognized from the words right around it, so an
+  unusual line can show one as a name, or the other way round. For
+  example, in `finish with set as text` the grammar shows `as` and `text`
+  as a contextual word and a type; prom's highlighter does not, since `set`
+  is a keyword and not a name.
+- `run` (and its `with`) counts as a word of the language at the start of a
+  line or a value, after `(`, `[`, `,`, `:`, `and`, `or`, `not`, `is`, `if`,
+  `to`, `with` or `in`, like in prom's highlighter. The grammar checks the
+  word before `run` by its spelling only, so `to`, `with` and `in` count
+  there even where they are plain names.
+- A combining mark at the start of a name is marked as an error. prom
+  accepts the few combining marks that Unicode counts as letters (some
+  vowel signs of Indic scripts, for example) there.
 
 ## License
 
