@@ -471,3 +471,265 @@ fn together_works_with_pretend() {
     let got = outcomes(&f);
     assert!(matches!(got[0].1, Outcome::Pass), "{got:?}");
 }
+
+// ----- text, lists, files and recursion (advanced, spec §5.10) -----
+
+/// Check `text` as a one-file project (it must be clean), then run `flow`
+/// with `inputs`. No question is ever asked.
+fn run_flow(name: &str, text: &str, flow: &str, inputs: &[(&str, Value)]) -> Result<Value, Halt> {
+    let f = temp_file(name, text);
+    run_flow_at(&f, flow, inputs)
+}
+
+fn run_flow_at(f: &Path, flow: &str, inputs: &[(&str, Value)]) -> Result<Value, Halt> {
+    let (p, mut diags) = project::load(f);
+    diags.extend(prom::check::check(&p).diagnostics);
+    assert!(diags.is_empty(), "{diags:?}");
+    let ai = Scripted::new(vec![]);
+    let mut rt = Runtime::new(&p, &ai);
+    let fd = rt.flow(0, flow).expect("flow exists");
+    let inputs = inputs
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.clone()))
+        .collect();
+    rt.run(0, fd, inputs)
+}
+
+fn text(s: &str) -> Value {
+    Value::Text(s.into())
+}
+
+fn texts(items: &[&str]) -> Value {
+    Value::List(items.iter().map(|s| text(s)).collect())
+}
+
+#[test]
+fn text_builtins() {
+    let out = run_flow(
+        "text_builtins",
+        "flow f t as text, gives list of text:
+    set out to []
+    add \"a\" + \"b\" to out
+    add text_of(length(\"héllo\")) to out
+    add join(characters(\"héllo\"), \"-\") to out
+    add part(\"prompt\", 2, 4) to out
+    add part(\"prompt\", 0, 99) to out
+    add \"[\" + part(\"prompt\", 4, 2) + \"]\" to out
+    add text_of(starts_with(t, \"ke\")) to out
+    add text_of(ends_with(t, \"ue\")) to out
+    add text_of(contains(t, \"y =\")) to out
+    add join(split(\"a,b,,c\", \",\"), \"|\") to out
+    add join(lines(\"one\\ntwo\\nthree\"), \"|\") to out
+    add \"[\" + trim(\"  x y  \") + \"]\" to out
+    add lower(\"ĐƠN\") + upper(\"abc\") to out
+    add text_of(1.5) + text_of(yes) + text_of(no) + text_of(-3) to out
+    add item(split(t, \" \"), 2) to out
+    add split(t, \" \")[3] to out
+    finish with out
+",
+        "f",
+        &[("t", text("key = value"))],
+    );
+    assert_eq!(
+        out.unwrap(),
+        texts(&[
+            "ab",
+            "5",
+            "h-é-l-l-o",
+            "rom",
+            "prompt",
+            "[]",
+            "yes",
+            "yes",
+            "yes",
+            "a|b||c",
+            "one|two|three",
+            "[x y]",
+            "đơnABC",
+            "1.5yesno-3",
+            "=",
+            "value",
+        ])
+    );
+}
+
+#[test]
+fn text_of_an_answer_and_number_of() {
+    let flow = "flow f t as text, gives text:
+    set n to number_of(t)
+    if n is not missing:
+        finish with text_of(n * 2)
+    finish with \"not a number\"
+";
+    for (input, want) in [
+        ("21", "42"),
+        ("1_000", "2000"),
+        ("-1.25", "-2.5"),
+        ("1e5", "not a number"),
+        (" 7", "not a number"),
+        ("", "not a number"),
+        ("abc", "not a number"),
+    ] {
+        let out = run_flow("number_of", flow, "f", &[("t", text(input))]);
+        assert_eq!(out.unwrap(), text(want), "number_of({input:?})");
+    }
+    let out = run_flow(
+        "text_of_choice",
+        "kind is one of:
+    small
+    large
+flow f k as kind, gives text:
+    finish with \"size: \" + text_of(k)
+",
+        "f",
+        &[("k", text("large"))],
+    );
+    assert_eq!(out.unwrap(), text("size: large"));
+}
+
+#[test]
+fn items_are_numbered_from_one() {
+    let flow = "flow f i as integer, gives text:
+    finish with item([\"a\", \"b\"], i) + [\"a\", \"b\"][i]
+";
+    assert_eq!(
+        run_flow("item_ok", flow, "f", &[("i", Value::Int(2))]).unwrap(),
+        text("bb")
+    );
+    for i in [0, 3, -1] {
+        let err = run_flow("item_bad", flow, "f", &[("i", Value::Int(i))]).unwrap_err();
+        assert!(
+            matches!(&err, Halt::Error(e) if e.contains(&format!("no item number {i}")) && e.contains("numbered from 1")),
+            "{err:?}"
+        );
+    }
+}
+
+#[test]
+fn read_file_stays_inside_the_project() {
+    let f = temp_file(
+        "read_file",
+        "flow f path as text, gives list of text:
+    finish with lines(read_file(path))
+",
+    );
+    let dir = f.parent().unwrap();
+    std::fs::create_dir_all(dir.join("data")).unwrap();
+    std::fs::write(dir.join("data/words.txt"), "xin chào\r\nprom\n").unwrap();
+    std::fs::write(dir.join("bad.bin"), [0xff, 0xfe, 0x00]).unwrap();
+    let run = |path: &str| run_flow_at(&f, "f", &[("path", text(path))]);
+
+    assert_eq!(run("data/words.txt").unwrap(), texts(&["xin chào", "prom"]));
+    assert_eq!(
+        run("./data/words.txt").unwrap(),
+        texts(&["xin chào", "prom"])
+    );
+    for (path, why) in [
+        ("../outside.txt", "no `..`"),
+        ("data/../../outside.txt", "no `..`"),
+        ("/etc/hosts", "not absolute"),
+        ("data/nothing.txt", "no such file"),
+        ("bad.bin", "not UTF-8"),
+        ("", "empty"),
+    ] {
+        let err = run(path).unwrap_err();
+        assert!(
+            matches!(&err, Halt::Error(e) if e.contains(why)),
+            "{path}: {err:?}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn read_file_does_not_follow_links_out_of_the_project() {
+    let f = temp_file(
+        "read_file_link",
+        "flow f path as text, gives text:
+    finish with read_file(path)
+",
+    );
+    let dir = f.parent().unwrap();
+    let outside = std::env::temp_dir().join(format!("prom-outside-{}.txt", std::process::id()));
+    std::fs::write(&outside, "secret").unwrap();
+    let _ = std::fs::remove_file(dir.join("link.txt"));
+    std::os::unix::fs::symlink(&outside, dir.join("link.txt")).unwrap();
+    let err = run_flow_at(&f, "f", &[("path", text("link.txt"))]).unwrap_err();
+    let _ = std::fs::remove_file(&outside);
+    assert!(
+        matches!(&err, Halt::Error(e) if e.contains("outside the project")),
+        "{err:?}"
+    );
+}
+
+const RECURSIVE: &str = "flow countdown n as integer, gives integer:
+    if n <= 0:
+        finish with 0
+    set rest to run countdown with n: n - 1
+    finish with rest + 1
+
+flow reverse items as list of text and i as integer, gives list of text:
+    if i > count(items):
+        finish with []
+    set rest to run reverse with i: i + 1
+    finish with rest + [item(items, i)]
+
+flow is_even n as integer, gives yes/no:
+    if n is 0:
+        finish with yes
+    finish with run is_odd with n: n - 1
+
+flow is_odd n as integer, gives yes/no:
+    if n is 0:
+        finish with no
+    finish with run is_even with n: n - 1
+";
+
+#[test]
+fn a_flow_can_run_itself() {
+    let count = |n: i64| run_flow("recursion", RECURSIVE, "countdown", &[("n", Value::Int(n))]);
+    assert_eq!(count(500).unwrap(), Value::Int(500));
+    // The outermost run is level 1, so 999 more levels still fit.
+    assert_eq!(count(999).unwrap(), Value::Int(999));
+    let err = count(1000).unwrap_err();
+    assert!(
+        matches!(&err, Halt::Error(e) if e.contains("more than 1000 levels")),
+        "{err:?}"
+    );
+
+    let letters = texts(&["p", "r", "o", "m"]);
+    let out = run_flow(
+        "recursion",
+        RECURSIVE,
+        "reverse",
+        &[("items", letters), ("i", Value::Int(1))],
+    );
+    assert_eq!(out.unwrap(), texts(&["m", "o", "r", "p"]));
+}
+
+#[test]
+fn flows_can_run_each_other() {
+    for (n, even) in [(0, true), (7, false), (600, true)] {
+        let out = run_flow("mutual", RECURSIVE, "is_even", &[("n", Value::Int(n))]);
+        assert_eq!(out.unwrap(), Value::Bool(even), "is_even({n})");
+    }
+}
+
+#[test]
+fn deep_runs_work_inside_together() {
+    let out = run_flow(
+        "together_deep",
+        &format!(
+            "{RECURSIVE}
+flow both n as integer, gives integer:
+    together:
+        set a to run countdown
+        set b to run countdown with n: 10
+    finish with a + b
+"
+        ),
+        "both",
+        &[("n", Value::Int(900))],
+    );
+    assert_eq!(out.unwrap(), Value::Int(910));
+}

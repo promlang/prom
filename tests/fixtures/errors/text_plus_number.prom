@@ -1,0 +1,5 @@
+# expect: E0250
+# `+` joins text with text; a number is turned into text with `text_of` first.
+flow label count as integer, gives text:
+    set bad to "items: " + count
+    finish with "items: " + text_of(count)

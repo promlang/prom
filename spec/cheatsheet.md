@@ -70,6 +70,26 @@ Full definitions are in [`core.md`](core.md).
 | empty | `missing` |
 | record | an indented block under the type name, or `{ a: 1, b: "x" }` |
 
+## Text, lists and files (advanced)
+
+Never call the AI. See [`core.md` §5.10](core.md).
+
+| Written | Gives |
+|---|---|
+| `"a" + "b"` | `"ab"`; text and a number do not mix, use `text_of(n)` |
+| `length(t)` | number of characters |
+| `characters(t)` | list of one-character texts |
+| `part(t, from, to)` | characters `from` to `to`, counted from 1, both included: `part("prompt", 2, 4)` is `"rom"` |
+| `starts_with(t, p)`, `ends_with(t, p)`, `contains(t, p)` | yes/no |
+| `split(t, ",")`, `lines(t)` | list of text |
+| `join(list, ", ")` | text |
+| `trim(t)`, `lower(t)`, `upper(t)` | text |
+| `text_of(x)` | a number, yes/no or answer as text |
+| `number_of(t)` | a number, or `missing`; check `is not missing` |
+| `item(list, i)`, `list[i]` | item number `i`, counted from 1 |
+| `read_file("data/words.txt")` | a UTF-8 file in the project, path from the project root |
+| `set r to run count_down with n: n - 1` | a flow may run itself, up to 1000 levels deep |
+
 ## Tests
 
 | Written | Meaning |

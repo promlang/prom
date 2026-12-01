@@ -1435,6 +1435,7 @@ impl<'a> Checker<'a> {
                 };
                 narrow(ctx, e, ft)
             }
+            // Items are numbered from 1, the same as `item(list, i)`.
             ExprKind::Index(base, idx) => {
                 self.check_expr(ctx, idx, &Ty::Int);
                 match self.type_of(ctx, base) {
@@ -1598,6 +1599,30 @@ impl<'a> Checker<'a> {
                         }
                     }
                     (Ty::Unknown, _) | (_, Ty::Unknown) => Ty::Unknown,
+                    (Ty::Text, other) | (other, Ty::Text) => {
+                        // Text joins only with text; numbers are turned into
+                        // text explicitly, so `"1" + 1` never guesses.
+                        let (x, y) = (self.show(&lt), self.show(&rt));
+                        let bad = if lt == Ty::Text { r } else { l };
+                        let missing = matches!(other, Ty::Opt(i) if **i == Ty::Text);
+                        let d = self.err(
+                            "E0250",
+                            bad.span,
+                            format!("`+` joins text with text or adds numbers, found {x} and {y}"),
+                        );
+                        if missing {
+                            d.notes.push(
+                                "the value may be missing; check it with `is not missing` first"
+                                    .into(),
+                            );
+                        } else {
+                            d.notes.push(format!(
+                                "turn it into text first: `text_of({})`",
+                                arg_text(bad)
+                            ));
+                        }
+                        Ty::Text
+                    }
                     _ => {
                         self.numeric_operand(l, &lt, op);
                         self.numeric_operand(r, &rt, op);
@@ -1653,21 +1678,32 @@ impl<'a> Checker<'a> {
             ExprKind::Var(n) if builtin_fn(n) => n.as_str(),
             _ => {
                 let shown = expr_text(callee);
-                self.err("E0253", callee.span, format!("unknown function `{shown}`")).notes.push("to run a flow, write `run module.flow`; built-ins are count(...) and sum(...)".into());
+                self.err("E0253", callee.span, format!("unknown function `{shown}`"))
+                    .notes
+                    .push(format!(
+                        "to run a flow, write `run module.flow`; built-ins are {}",
+                        BUILTIN_FNS.join(", ")
+                    ));
                 for a in args {
                     self.type_of(ctx, a);
                 }
                 return Ty::Unknown;
             }
         };
-        let want = if name == "sum" { 2 } else { 1 };
+        let want = builtin_arity(name);
         if args.len() != want {
             self.err(
                 "E0253",
                 e.span,
                 format!("`{name}` takes {want} value(s), got {}", args.len()),
             );
+            for a in args {
+                self.type_of(ctx, a);
+            }
             return Ty::Unknown;
+        }
+        if let Some(t) = self.type_of_text_call(ctx, name, args) {
+            return t;
         }
         if name == "count" {
             let t = self.type_of(ctx, &args[0]);
@@ -1730,6 +1766,118 @@ impl<'a> Checker<'a> {
             }
         }
         Ty::Num
+    }
+
+    /// The text, list and file built-ins (advanced, spec §5.10). Returns
+    /// `None` for `count` and `sum`, which have their own rules.
+    fn type_of_text_call(&mut self, ctx: &mut FlowCtx, name: &str, args: &'a [Expr]) -> Option<Ty> {
+        let text = Ty::Text;
+        let list_of_text = Ty::List(Box::new(Ty::Text));
+        Some(match name {
+            "length" => {
+                self.builtin_arg(ctx, name, &args[0], &text);
+                Ty::Int
+            }
+            "characters" | "lines" => {
+                self.builtin_arg(ctx, name, &args[0], &text);
+                list_of_text
+            }
+            "trim" | "lower" | "upper" | "read_file" => {
+                self.builtin_arg(ctx, name, &args[0], &text);
+                Ty::Text
+            }
+            "part" => {
+                self.builtin_arg(ctx, name, &args[0], &text);
+                self.builtin_arg(ctx, name, &args[1], &Ty::Int);
+                self.builtin_arg(ctx, name, &args[2], &Ty::Int);
+                Ty::Text
+            }
+            "starts_with" | "ends_with" | "contains" => {
+                self.builtin_arg(ctx, name, &args[0], &text);
+                self.builtin_arg(ctx, name, &args[1], &text);
+                Ty::Bool
+            }
+            "split" => {
+                self.builtin_arg(ctx, name, &args[0], &text);
+                self.builtin_arg(ctx, name, &args[1], &text);
+                list_of_text
+            }
+            "join" => {
+                self.builtin_arg(ctx, name, &args[0], &list_of_text);
+                self.builtin_arg(ctx, name, &args[1], &text);
+                Ty::Text
+            }
+            "text_of" => {
+                let t = self.type_of(ctx, &args[0]);
+                match &t {
+                    Ty::Text | Ty::Num | Ty::Int | Ty::Bool | Ty::Choice(_) | Ty::Unknown => {}
+                    other => {
+                        let shown = self.show(other);
+                        let d = self.err(
+                            "E0250",
+                            args[0].span,
+                            format!(
+                                "`text_of` needs text, a number, yes/no or an answer, found {shown}"
+                            ),
+                        );
+                        if matches!(other, Ty::Opt(_) | Ty::Null) {
+                            d.notes.push(
+                                "the value may be missing; check it with `is not missing` first"
+                                    .into(),
+                            );
+                        }
+                    }
+                }
+                Ty::Text
+            }
+            "number_of" => {
+                self.builtin_arg(ctx, name, &args[0], &text);
+                Ty::Opt(Box::new(Ty::Num))
+            }
+            "item" => {
+                let t = self.type_of(ctx, &args[0]);
+                self.builtin_arg(ctx, name, &args[1], &Ty::Int);
+                match t {
+                    Ty::List(inner) => *inner,
+                    Ty::Unknown => Ty::Unknown,
+                    other => {
+                        let shown = self.show(&other);
+                        self.err(
+                            "E0250",
+                            args[0].span,
+                            format!("`item` needs a list, found {shown}"),
+                        );
+                        Ty::Unknown
+                    }
+                }
+            }
+            _ => return None,
+        })
+    }
+
+    /// Check one value given to a built-in against the type it needs.
+    fn builtin_arg(&mut self, ctx: &mut FlowCtx, name: &str, arg: &'a Expr, want: &Ty) {
+        let got = self.type_of(ctx, arg);
+        if assignable(want, &got) {
+            return;
+        }
+        let (a, b) = (self.show(want), self.show(&got));
+        let d = self.err(
+            "E0250",
+            arg.span,
+            format!("`{name}` needs {a} here, found {b}"),
+        );
+        if let Ty::Opt(inner) = &got
+            && assignable(want, inner)
+        {
+            d.notes
+                .push("the value may be missing; check it with `is not missing` first".into());
+        } else if *want == Ty::Text && !matches!(got, Ty::List(_) | Ty::Record(_)) {
+            d.notes.push(format!(
+                "turn it into text with `text_of({})`",
+                arg_text(arg)
+            ));
+        }
     }
 
     // ----- tests -----
@@ -1976,8 +2124,40 @@ fn builtin_type(name: &str) -> Option<Ty> {
     })
 }
 
+/// Built-in functions. `count` and `sum` are basic; the rest work with
+/// text, lists and files (advanced, spec §5.10).
+const BUILTIN_FNS: &[&str] = &[
+    "count",
+    "sum",
+    "length",
+    "characters",
+    "part",
+    "starts_with",
+    "ends_with",
+    "contains",
+    "split",
+    "lines",
+    "join",
+    "trim",
+    "lower",
+    "upper",
+    "text_of",
+    "number_of",
+    "item",
+    "read_file",
+];
+
 fn builtin_fn(name: &str) -> bool {
-    matches!(name, "count" | "sum")
+    BUILTIN_FNS.contains(&name)
+}
+
+/// How many values a built-in takes.
+fn builtin_arity(name: &str) -> usize {
+    match name {
+        "part" => 3,
+        "sum" | "starts_with" | "ends_with" | "contains" | "split" | "join" | "item" => 2,
+        _ => 1,
+    }
 }
 
 fn short_of(rel: &str) -> &str {
@@ -2043,6 +2223,20 @@ fn expr_text(e: &Expr) -> String {
     e.as_path()
         .map(|p| p.join("."))
         .unwrap_or_else(|| "value".into())
+}
+
+/// A value as it would be written in a suggestion: a name, a literal, or
+/// `...` for anything longer.
+fn arg_text(e: &Expr) -> String {
+    match &e.kind {
+        ExprKind::Int(n) => n.to_string(),
+        ExprKind::Float(f) => f.to_string(),
+        ExprKind::Bool(b) => if *b { "yes" } else { "no" }.into(),
+        _ => e
+            .as_path()
+            .map(|p| p.join("."))
+            .unwrap_or_else(|| "...".into()),
+    }
 }
 
 fn op_text(op: BinOp) -> &'static str {

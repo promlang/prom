@@ -8,6 +8,7 @@ use crate::ast::*;
 use crate::project::{Model, Project, name_key};
 use crate::value::{FieldSchema, Schema, Value};
 use std::collections::{BTreeMap, HashMap};
+use std::path::{Component, Path};
 use std::time::Instant;
 
 /// Which question: module index, flow name, question name.
@@ -95,7 +96,14 @@ impl<'p, 'o> Frame<'p, 'o> {
     }
 }
 
-const MAX_DEPTH: usize = 64;
+/// How deep flows may call each other (or themselves) before the run stops.
+const MAX_DEPTH: usize = 1000;
+
+/// Stack for the thread a run happens on. Each level of `run` takes a few
+/// nested Rust calls (about 8 to 32 KB in a debug build), so `MAX_DEPTH`
+/// levels need far more than a default thread stack. The memory is only
+/// reserved, and touched as it is used.
+const STACK_BYTES: usize = 256 * 1024 * 1024;
 
 pub struct Runtime<'p, 'a> {
     p: &'p Project,
@@ -282,7 +290,31 @@ impl<'p, 'a> Runtime<'p, 'a> {
 
     /// Run a flow. `Ok` is its result (`missing` for flows without `gives`);
     /// `Err(Halt::Stop)` is a `stop with`.
+    ///
+    /// The outermost run happens on its own thread with a large stack, so a
+    /// flow that runs itself up to `MAX_DEPTH` levels deep ends with a clear
+    /// error instead of overflowing the stack.
     pub fn run(
+        &mut self,
+        m: usize,
+        flow: &'p FlowDecl,
+        inputs: HashMap<String, Value>,
+    ) -> Result<Value, Halt> {
+        if self.depth > 0 {
+            return self.run_flow(m, flow, inputs);
+        }
+        std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .name("prom-run".into())
+                .stack_size(STACK_BYTES)
+                .spawn_scoped(scope, || self.run_flow(m, flow, inputs))
+                .map_err(|e| Halt::Error(format!("cannot start the run: {e}")))?
+                .join()
+                .unwrap_or_else(|_| Err(Halt::Error("the run crashed".into())))
+        })
+    }
+
+    fn run_flow(
         &mut self,
         m: usize,
         flow: &'p FlowDecl,
@@ -527,7 +559,10 @@ impl<'p, 'a> Runtime<'p, 'a> {
             let handles: Vec<_> = branches
                 .iter()
                 .map(|s| {
-                    scope.spawn(move || {
+                    // Branches can run flows too, so they get the same
+                    // large stack as the outermost run.
+                    let builder = std::thread::Builder::new().stack_size(STACK_BYTES);
+                    builder.spawn_scoped(scope, move || {
                         let mut rt = Runtime {
                             p,
                             ai,
@@ -563,9 +598,11 @@ impl<'p, 'a> Runtime<'p, 'a> {
             handles
                 .into_iter()
                 .map(|h| {
-                    h.join().unwrap_or_else(|_| {
-                        Err(Halt::Error("a branch of `together` crashed".into()))
-                    })
+                    h.map_err(|e| Halt::Error(format!("cannot start a branch: {e}")))?
+                        .join()
+                        .unwrap_or_else(|_| {
+                            Err(Halt::Error("a branch of `together` crashed".into()))
+                        })
                 })
                 .collect()
         });
@@ -643,18 +680,10 @@ impl<'p, 'a> Runtime<'p, 'a> {
                     )));
                 }
             },
+            // `list[i]` is `item(list, i)`: items are numbered from 1.
             ExprKind::Index(base, idx) => {
-                let (Value::List(items), Value::Int(i)) =
-                    (self.eval(fr, base)?, self.eval(fr, idx)?)
-                else {
-                    return Err(Halt::Error(
-                        "only lists can be indexed by a whole number".into(),
-                    ));
-                };
-                usize::try_from(i)
-                    .ok()
-                    .and_then(|i| items.get(i).cloned())
-                    .ok_or_else(|| Halt::Error(format!("no item number {i}")))?
+                let (list, i) = (self.eval(fr, base)?, self.eval(fr, idx)?);
+                item(list, i)?
             }
             ExprKind::Call(callee, args) => self.call(fr, callee, args)?,
             ExprKind::Run(run) => self.run_call(fr, run)?,
@@ -766,9 +795,196 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 }
                 Ok(total)
             }
-            _ => Err(Halt::Error(format!("unknown function `{name}`"))),
+            ("read_file", [path]) => {
+                let path = text_arg(name, self.eval(fr, path)?)?;
+                read_project_file(&self.p.root, &path).map(Value::Text)
+            }
+            ("item", [list, i]) => {
+                let (list, i) = (self.eval(fr, list)?, self.eval(fr, i)?);
+                item(list, i)
+            }
+            _ => {
+                let mut values = Vec::with_capacity(args.len());
+                for a in args {
+                    values.push(self.eval(fr, a)?);
+                }
+                text_builtin(name, values)
+            }
         }
     }
+}
+
+// ----- built-ins for text, lists and files (spec §5.10) -----
+
+fn text_arg(name: &str, v: Value) -> Result<String, Halt> {
+    match v {
+        Value::Text(s) => Ok(s),
+        other => Err(Halt::Error(format!(
+            "`{name}` needs text, got {}",
+            other.kind()
+        ))),
+    }
+}
+
+fn int_arg(name: &str, v: Value) -> Result<i64, Halt> {
+    match v {
+        Value::Int(n) => Ok(n),
+        other => Err(Halt::Error(format!(
+            "`{name}` needs a whole number, got {}",
+            other.kind()
+        ))),
+    }
+}
+
+fn text_list(items: impl IntoIterator<Item = impl Into<String>>) -> Value {
+    Value::List(items.into_iter().map(|s| Value::Text(s.into())).collect())
+}
+
+/// The `i`-th item of a list, counting from 1. Used by `item(list, i)` and
+/// `list[i]`.
+fn item(list: Value, i: Value) -> Result<Value, Halt> {
+    let (Value::List(items), Value::Int(i)) = (list, i) else {
+        return Err(Halt::Error(
+            "only lists have numbered items, and the number must be whole".into(),
+        ));
+    };
+    let n = items.len();
+    usize::try_from(i)
+        .ok()
+        .and_then(|i| i.checked_sub(1))
+        .and_then(|i| items.into_iter().nth(i))
+        .ok_or_else(|| {
+            Halt::Error(format!(
+                "no item number {i}: the list has {n} item(s), numbered from 1"
+            ))
+        })
+}
+
+/// Characters `from` to `to` of `t`, both counted from 1 and included,
+/// clamped to the text. `from > to` gives "".
+fn part(t: &str, from: i64, to: i64) -> String {
+    let from = from.max(1);
+    if to < from {
+        return String::new();
+    }
+    t.chars()
+        .skip((from - 1) as usize)
+        .take((to - from + 1) as usize)
+        .collect()
+}
+
+/// Reads a number the way prom writes one: `42`, `-1.5`, `1_000_000`.
+/// Anything else (`1e5`, `inf`, spaces) is not a number.
+fn number_of(t: &str) -> Option<Value> {
+    let body = t.strip_prefix('-').unwrap_or(t);
+    let (whole, frac) = match body.split_once('.') {
+        Some((w, f)) => (w, Some(f)),
+        None => (body, None),
+    };
+    let digits = |s: &str| {
+        !s.is_empty()
+            && !s.starts_with('_')
+            && !s.ends_with('_')
+            && s.chars().all(|c| c.is_ascii_digit() || c == '_')
+    };
+    if !digits(whole) || frac.is_some_and(|f| !digits(f)) {
+        return None;
+    }
+    let clean: String = t.chars().filter(|c| *c != '_').collect();
+    if frac.is_none()
+        && let Ok(n) = clean.parse::<i64>()
+    {
+        return Some(Value::Int(n));
+    }
+    clean.parse::<f64>().ok().map(Value::Num)
+}
+
+/// The built-ins that only look at their values (no flow state, no files).
+fn text_builtin(name: &str, args: Vec<Value>) -> Result<Value, Halt> {
+    let arg = |i: usize| args.get(i).cloned().unwrap_or(Value::Missing);
+    let text = |i: usize| text_arg(name, arg(i));
+    Ok(match name {
+        "length" => Value::Int(text(0)?.chars().count() as i64),
+        "characters" => text_list(text(0)?.chars().map(String::from)),
+        "trim" => Value::Text(text(0)?.trim().to_string()),
+        "lower" => Value::Text(text(0)?.to_lowercase()),
+        "upper" => Value::Text(text(0)?.to_uppercase()),
+        // `str::lines` splits on `\n` and drops a `\r` before it.
+        "lines" => text_list(text(0)?.lines().map(String::from)),
+        "starts_with" => Value::Bool(text(0)?.starts_with(&text(1)?)),
+        "ends_with" => Value::Bool(text(0)?.ends_with(&text(1)?)),
+        "contains" => Value::Bool(text(0)?.contains(&text(1)?)),
+        "split" => {
+            let (t, sep) = (text(0)?, text(1)?);
+            if sep.is_empty() {
+                return Err(Halt::Error(
+                    "`split` needs a separator that is not empty; use `characters(t)` to split into characters".into(),
+                ));
+            }
+            text_list(t.split(&sep).map(String::from))
+        }
+        "part" => Value::Text(part(
+            &text(0)?,
+            int_arg(name, arg(1))?,
+            int_arg(name, arg(2))?,
+        )),
+        "join" => {
+            let Value::List(items) = arg(0) else {
+                return Err(Halt::Error("`join` needs a list of text".into()));
+            };
+            let parts = items
+                .into_iter()
+                .map(|v| text_arg(name, v))
+                .collect::<Result<Vec<_>, _>>()?;
+            Value::Text(parts.join(&text(1)?))
+        }
+        "text_of" => match arg(0) {
+            v @ (Value::Text(_)
+            | Value::Choice(_)
+            | Value::Int(_)
+            | Value::Num(_)
+            | Value::Bool(_)) => Value::Text(v.to_string()),
+            other => {
+                return Err(Halt::Error(format!(
+                    "`text_of` needs text, a number, yes/no or an answer, got {}",
+                    other.kind()
+                )));
+            }
+        },
+        "number_of" => number_of(&text(0)?).unwrap_or(Value::Missing),
+        _ => return Err(Halt::Error(format!("unknown function `{name}`"))),
+    })
+}
+
+/// Reads a UTF-8 file inside the project. The path is relative to the
+/// project root; absolute paths and paths that leave the root (with `..` or
+/// through a link) are refused, so a flow only ever sees its own project.
+fn read_project_file(root: &Path, rel: &str) -> Result<String, Halt> {
+    let refuse = |why: &str| Halt::Error(format!("`read_file(\"{rel}\")`: {why}"));
+    let given = Path::new(rel);
+    if rel.is_empty() {
+        return Err(refuse("the path is empty"));
+    }
+    if given.is_absolute() || rel.starts_with('/') || rel.starts_with('\\') {
+        return Err(refuse(
+            "the path must be relative to the project root, not absolute",
+        ));
+    }
+    if given
+        .components()
+        .any(|c| !matches!(c, Component::Normal(_) | Component::CurDir))
+    {
+        return Err(refuse("the path must stay inside the project (no `..`)"));
+    }
+    let full = root.join(given);
+    let (Ok(real_root), Ok(real)) = (root.canonicalize(), full.canonicalize()) else {
+        return Err(refuse("no such file in the project"));
+    };
+    if !real.starts_with(&real_root) {
+        return Err(refuse("the path leads outside the project"));
+    }
+    let bytes = std::fs::read(&real).map_err(|e| refuse(&format!("cannot read it: {e}")))?;
+    String::from_utf8(bytes).map_err(|_| refuse("the file is not UTF-8 text"))
 }
 
 fn arith(op: BinOp, a: &Value, b: &Value) -> Result<Value, Halt> {

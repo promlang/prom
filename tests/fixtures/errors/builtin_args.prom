@@ -1,0 +1,13 @@
+# expect: E0250 E0253
+# Built-ins for text, lists and files check how many values they get and what
+# type each one is.
+flow tidy source as text and n as integer, gives text:
+    set a to length(n)
+    set b to part(source, 1)
+    set c to join([1, 2], ",")
+    set d to item(source, 1)
+    set e to starts_with(source)
+    set f to read_file(n)
+    set g to text_of([source])
+    set h to shout(source)
+    finish with trim(source)

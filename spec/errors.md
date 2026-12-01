@@ -60,10 +60,10 @@ Messages are printed in English so they are easy to search for. Each message com
 | E0242 | Two `ask` with the same name in one flow |
 | E0243 | Changing the value of an input, an `ask` answer, or a loop variable; or `add` to a list that has not been created |
 | E0244 | `about` given something that is not a name, or two values with the same name |
-| E0250 | Wrong type |
+| E0250 | Wrong type, including a value of the wrong type given to a built-in, or text joined with a number by `+` (use `text_of`) |
 | E0251 | Field does not exist |
 | E0252 | Record is missing a required field, has an extra field, or sets a field twice |
-| E0253 | Call to a flow or function that does not exist, or missing input |
+| E0253 | Call to a flow or function that does not exist, missing input, or a built-in given the wrong number of values |
 | E0254 | `for each` over something that is not a list |
 | E0255 | Condition is not yes/no |
 | E0260 | `when` misses an answer and has no `otherwise` |

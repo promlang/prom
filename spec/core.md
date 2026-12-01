@@ -27,7 +27,7 @@ PHP once served the low-cost web: you only needed to understand the structure an
 
 A single `.prom` file runs on its own, with no `prom.toml`. See `examples/reply/reply.prom`.
 
-**Advanced**, as the project grows: record types (`has:`), named choices (`is one of:`), `list of`, `use ... as`, `knowledge`, model configuration in `prom.toml`, `run ... with`.
+**Advanced**, as the project grows: record types (`has:`), named choices (`is one of:`), `list of`, `use ... as`, `knowledge`, model configuration in `prom.toml`, `run ... with`, `together`, and built-ins for text, lists and files (§5.10).
 
 Newcomers do not need the advanced level to get started. The basic level never depends on the advanced level.
 
@@ -361,9 +361,9 @@ stop with "Tổng tiền không khớp"
 
 ### 5.8. Expressions
 
-- Values, variables, fields (`a.b`), items (`a[0]`).
-- `+ - * /` for numbers, `+` joins text and joins lists.
-- Built-in functions: `count(x)`, `sum(list, field)`.
+- Values, variables, fields (`a.b`), items (`a[1]`). Items are numbered from 1: `a[1]` is the first item.
+- `+ - * /` for numbers, `+` joins text and joins lists. Text joins only with text: `"Total: " + text_of(total)`.
+- Built-in functions: `count(x)`, `sum(list, field)`. More built-ins for text, lists and files are in §5.10 (advanced).
 - Expressions never call the AI. Only `ask`, and `run` of a flow that has `ask`, call the AI.
 
 ---
@@ -392,6 +392,67 @@ finish with report:
 - Values from before the block are shared, not copied, and cannot change while the block runs. Each branch hands back exactly one value. There are no locks and no queues between branches.
 - Results, the path and the trace are recorded in the order the branches are written, whatever order they finish in, so `expect steps` and `pretend` work as usual. If several branches fail, the error of the first one written is reported.
 
+### 5.10. Working with text and files (advanced)
+
+Most flows never need this section: the AI reads and writes text for you. These built-ins are for the parts of a job that must be exact every time, such as reading a file, cutting text into pieces, or turning a number into text. They never call the AI, so a flow that uses only them is deterministic (§6.3).
+
+```prom
+flow first_words path as text, gives list of text:
+    set words to []
+    for each line in lines(read_file(path)):
+        set clean to trim(line)
+        if clean is not "" and not starts_with(clean, "#"):
+            add item(split(clean, " "), 1) to words
+    finish with words
+```
+
+**Text**
+
+| Written | Gives | Meaning |
+|---|---|---|
+| `a + b` | text | joins two texts. Text and a number do not mix: write `"n = " + text_of(n)` (E0250) |
+| `length(t)` | integer | number of characters (Unicode characters, so `length("chào")` is 4) |
+| `characters(t)` | list of text | one text per character |
+| `part(t, from, to)` | text | characters `from` to `to`, counted from 1, both included: `part("prompt", 2, 4)` is `"rom"`. Positions outside the text are clamped; `from` after `to` gives `""` |
+| `starts_with(t, p)`, `ends_with(t, p)`, `contains(t, p)` | yes/no | whether `t` starts with, ends with, or contains `p` |
+| `split(t, sep)` | list of text | the pieces of `t` between each `sep`: `split("a,b,,c", ",")` is `["a", "b", "", "c"]`. `sep` cannot be `""`; use `characters(t)` |
+| `lines(t)` | list of text | the lines of `t`. A `\r` at the end of a line is dropped, and so is a final empty line |
+| `join(list, sep)` | text | joins a list of text with `sep` between items |
+| `trim(t)` | text | `t` without spaces, tabs and line breaks at the start and the end |
+| `lower(t)`, `upper(t)` | text | `t` in lowercase or uppercase, for every language |
+| `text_of(x)` | text | text, a number, yes/no or an answer of a choice, written as prom shows it: `42`, `1.5`, `yes`, `billing` |
+| `number_of(t)` | number, optional | the number written in `t` (`42`, `-1.5`, `1_000`), or `missing` if `t` is not a number. Check it with `is not missing` before using it (W0280) |
+
+**Lists**
+
+| Written | Gives | Meaning |
+|---|---|---|
+| `item(list, i)` | an item | item number `i`, counted from 1. The same as `list[i]`. A number outside the list stops the run with an error |
+
+**Files**
+
+| Written | Gives | Meaning |
+|---|---|---|
+| `read_file(path)` | text | the content of a UTF-8 file in the project |
+
+- `path` starts at the project root (§2.1), like `knowledge`. It must stay inside the project: an absolute path, a `..`, or a link that leads outside stops the run with an error. So does a file that does not exist or is not UTF-8 text.
+- The AI never sees the file unless you pass the text to a question in `about`.
+
+**Flows that run themselves**
+
+A flow can `run` itself, and two flows can run each other. This is how you repeat work when a `for each` is not enough, for example to walk through text one character at a time:
+
+```prom
+flow count_down n as integer, gives list of integer:
+    if n <= 0:
+        finish with []
+    set rest to run count_down with n: n - 1
+    finish with [n] + rest
+```
+
+- Flows can call each other up to 1000 levels deep. Deeper than that, the run stops with an error. Every recursive flow needs a case that finishes without running itself again.
+- Each level is a normal `run`: its own values, its own result (§5.6).
+
 ## 6. Execution semantics
 
 This part is unchanged from M0, only the names are different.
@@ -411,7 +472,7 @@ This part is unchanged from M0, only the names are different.
 Prom guarantees the path, not the exact words the AI returns. Answers are only guaranteed to have **the right type**.
 
 ### 6.3. AI flows and deterministic flows
-A flow that has `ask`, or calls a flow that has `ask`, is an AI flow. Every other flow is deterministic: the same inputs give the same result. `prom check` tells you which kind each flow is.
+A flow that has `ask`, or calls a flow that has `ask`, is an AI flow. Every other flow is deterministic: the same inputs give the same result. A flow that uses `read_file` also depends on the files it reads: the same inputs and the same files give the same result. `prom check` tells you which kind each flow is.
 
 ---
 
@@ -477,7 +538,7 @@ as gives has one of list optional about answer using with to
 each in run hand over then steps from
 ```
 
-The built-in type names `text`, `number` and `integer` are not keywords, but they cannot be redeclared.
+The built-in type names `text`, `number` and `integer` are not keywords, but they cannot be redeclared. Built-in function names (`count`, `split`, `read_file`...) are not keywords either; they are special only when called with `(...)`.
 
 ---
 
