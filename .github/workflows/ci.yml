@@ -23,7 +23,7 @@ jobs:
           cargo run -q -- check examples/reply/reply.prom
           cargo run -q -- check examples/shop/shop.prom
           cargo run -q -- check examples/review/review.prom
-      - name: prom check selfhost (the prom lexer, written in prom)
+      - name: prom check selfhost (the prom lexer and parser, written in prom)
         run: cargo run -q -- check selfhost
       - name: prom test examples (offline)
         run: |

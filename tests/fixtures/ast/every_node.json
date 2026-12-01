@@ -742,7 +742,7 @@
       "line": 44,
       "col": 1,
       "name": "routes billing",
-      "flow": "handle",
+      "flow_name": "handle",
       "inputs": [
         {
           "node": "test_input",
@@ -848,7 +848,7 @@
       "line": 53,
       "col": 1,
       "name": "stops",
-      "flow": null,
+      "flow_name": null,
       "inputs": [],
       "pretends": [],
       "expectation": {

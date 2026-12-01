@@ -1,0 +1,1636 @@
+# The prom parser, written in prom.
+#
+# A parser is the second step of reading a program: it takes the tokens of
+# the lexer (lexer.prom) and builds the tree of the file: its declarations,
+# the statements of each flow, and the values inside them.
+#
+# This parser gives exactly the tree the Rust parser gives (src/parser.rs),
+# in the format `prom ast` prints: every node a record with `node`, `line`
+# and `col`, then its own fields. The format, odd corners included, is in
+# spec/ast.md; tests/selfhost_parser.rs compares both parsers on every .prom
+# file in the repository.
+#
+# It is a recursive-descent parser that follows src/parser.rs flow by flow.
+# Values in prom cannot be changed in place, so the parser's state (which
+# token comes next, and how many errors were reported so far) is a `spot`
+# that each flow takes and gives back, inside a `parsed` result. A syntax
+# error makes a result with `ok: no`; the flow that reads a whole line (or a
+# whole declaration) then skips that line, as the Rust parser does.
+#
+# Nothing here asks the AI: every flow is deterministic.
+#
+# Try it:  prom run selfhost/parser.prom --flow tree_of "set x to 1"
+
+# The tokens of the part of the file being parsed, kept in three texts.
+# A value given to a flow is checked against the input's type at every
+# `run`: a list of token records would be checked record by record at every
+# step, while a text is checked in one piece.
+cursor has:
+    codes: text    "for each token, what it is in 9 characters: a keyword, a symbol or a word the parser looks for (`to`, `with`, ...) as written; otherwise name, text, integer, number, prompt, newline, indent, dedent or eof"
+    places: text   "for each token, 28 digits: its line (6), its column (6), and where its text starts (8) in `texts` and how long it is (8)"
+    texts: text    "the text of every token, one after the other"
+    size: integer  "how many tokens there are; the last one is always eof"
+
+# Where the parser is.
+spot has:
+    at: integer      "the next token to read, counted from 1"
+    errors: integer  "how many syntax errors were reported so far"
+
+# A node of the tree. Each kind of node has more fields (spec/ast.md §4);
+# these are the ones every node has, and the only ones the parser reads back.
+node has:
+    node: text       "the kind of node"
+    line: integer
+    col: integer
+
+# What reading a part of the file gives back.
+parsed has:
+    ok: yes/no       "no when a syntax error was found; the part is then left out"
+    next: spot       "where the parser is after this part (on an error, where the error was found)"
+    node: node       "the node read, for parts that make one node"
+    nodes: list of node  "the nodes read, for parts that make a list"
+    text: text       "a name or dotted name that was read, or the dotted name a value is made of (`ticket.text`); empty otherwise"
+
+place has:
+    line: integer
+    col: integer
+
+# A value that is missing for now. A variable is given a type by its first
+# value, and `missing` alone gives it none, so a variable that starts out
+# missing and may get a value later starts out as one of these fields.
+maybe has:
+    text: text, optional
+    node: node, optional
+    nodes: list of node, optional
+
+
+# ----- the whole file -----
+
+# The tree of a file, as the `file` node.
+flow tree_of source as text, gives node:
+    set tokens to run lexer.tokens_of
+    set chunks to run chunks_of
+    set declarations to []
+    set waiting to []          # chunks that must be read together with the next one
+    set total to count(chunks)
+    set position to 0
+    for each chunk in chunks:
+        set position to position + 1
+        set window to waiting + chunk
+        set cur to run cursor_of with tokens: window
+        set read to run declarations_in with last: position is total
+        if read.ok:
+            for each d in read.nodes:
+                add d to declarations
+            set waiting to []
+        else:
+            set waiting to window
+    set file to { node: "file", line: 1, col: 1, declarations: declarations }
+    finish with file
+
+# The file is read in chunks, each a line at the top level with the blocks
+# under it: one declaration, or what the parser skips after an error. Each
+# chunk is small, so passing its tokens from flow to flow stays cheap.
+#
+# A chunk ends where the Rust parser, after an error, stops skipping
+# (`recover_line`): at the end of the line, past the blocks and prompt under
+# it. When a declaration runs past the end of its chunk with an error (a
+# `flow f:` line with no block under it), the Rust parser would go on to skip
+# the next line; then the chunk is read again together with the next one.
+flow chunks_of tokens as list of lexer.token, gives list of list of lexer.token:
+    set chunks to []
+    set current to []
+    set mode to "start"        # start, line, after, prompt or block
+    set back to "start"        # the mode to go back to after a block
+    set depth to 0             # how deep inside a block
+    for each t in tokens:
+        set placed to t.kind is "eof"
+        repeat while not placed:
+            set placed to yes
+            set ends_chunk to no
+            if mode is "start":
+                add t to current
+                if t.kind is "newline" or t.kind is "dedent":
+                    set ends_chunk to yes
+                else if t.kind is "indent":
+                    set mode to "block"
+                    set back to "start"
+                    set depth to 1
+                else:
+                    set mode to "line"
+            else if mode is "line":
+                if t.kind is "dedent":
+                    set ends_chunk to yes
+                    set placed to no
+                else:
+                    add t to current
+                    if t.kind is "newline":
+                        set mode to "after"
+            else if mode is "after":
+                if t.kind is "indent":
+                    add t to current
+                    set mode to "block"
+                    set back to "after"
+                    set depth to 1
+                else if t.kind is "prompt":
+                    add t to current
+                    set mode to "prompt"
+                else:
+                    set ends_chunk to yes
+                    set placed to no
+            else if mode is "prompt":
+                set mode to "after"
+                if t.kind is "newline":
+                    add t to current
+                else:
+                    set placed to no
+            else:
+                add t to current
+                if t.kind is "indent":
+                    set depth to depth + 1
+                else if t.kind is "dedent":
+                    set depth to depth - 1
+                    if depth is 0:
+                        set mode to back
+                        set ends_chunk to back is "start"
+            if ends_chunk:
+                add current to chunks
+                set current to []
+                set mode to "start"
+    if count(current) > 0:
+        add current to chunks
+    finish with chunks
+
+# The declarations in a list of chunks, with an end of file after them.
+# `ok` is no when the last declaration ran past the end with an error and
+# the chunks must be read again with the next one; `last` says there is no
+# next one.
+flow declarations_in cur as cursor and last as yes/no, gives parsed:
+    set found to []
+    set s to { at: 1, errors: 0 }
+    set k to run peek with at: 1
+    repeat while k is not "eof":
+        if k is "newline" or k is "dedent":
+            # A block end with no block open: recovery skipped the indent
+            # that opened it, after an error was reported.
+            set s to { at: s.at + 1, errors: s.errors }
+        else if k is "indent":
+            # Unexpected indentation at the top level (E0103).
+            set s to run skip_block with after: { at: s.at, errors: s.errors + 1 }
+        else:
+            set d to run declaration with after: s
+            if d.ok:
+                add d.node to found
+                set s to d.next
+            else:
+                if not last and d.next.at >= cur.size:
+                    finish with run failed with after: d.next
+                set s to run recover_line with after: d.next
+        set k to run peek with at: s.at
+    finish with { ok: yes, next: s, node: run no_node, nodes: found, text: "" }
+
+
+# ----- tokens -----
+
+# The tokens of a chunk, in the three texts of a cursor, with an end of file
+# after them.
+flow cursor_of tokens as list of lexer.token, gives cursor:
+    set codes to []
+    set places to []
+    set texts to []
+    set offset to 0
+    for each t in tokens:
+        set code to run code_of with t: t
+        add part(code + "         ", 1, 9) to codes
+        set size to length(t.text)
+        add (run digits with n: t.line, width: 6) + (run digits with n: t.col, width: 6) + (run digits with n: offset, width: 8) + (run digits with n: size, width: 8) to places
+        add t.text to texts
+        set offset to offset + size
+    add "eof      " to codes
+    add "0000000000000000000000000000" to places
+    finish with cursor:
+        codes: join(codes, "")
+        places: join(places, "")
+        texts: join(texts, "")
+        size: count(tokens) + 1
+
+# What a token is, for the parser: a keyword or a symbol as written, one of
+# the words the parser looks for (they are names everywhere else), or the
+# kind of the token.
+flow code_of t as lexer.token, gives text:
+    if t.kind is "keyword" or t.kind is "symbol":
+        finish with t.text
+    if t.kind is "name":
+        if t.text is one of "about", "answer", "as", "each", "from", "gives", "hand", "has", "in", "list", "of", "one", "optional", "over", "run", "steps", "then", "to", "using", "while", "with":
+            finish with t.text
+        finish with "name"
+    finish with t.kind
+
+# `n` written with `width` digits, zeros in front.
+flow digits n as integer and width as integer, gives text:
+    set written to text_of(n)
+    finish with part("00000000" + written, length(written) + 9 - width, length(written) + 8)
+
+# What the token at `at` is (see `code_of`). Past the end, it is the end.
+flow peek cur as cursor and at as integer, gives text:
+    set i to at
+    if i > cur.size:
+        set i to cur.size
+    finish with trim(part(cur.codes, i * 9 - 8, i * 9))
+
+# Whether a token is a name: a word the parser looks for is a name too.
+flow is_name code as text, gives yes/no:
+    finish with code is one of "name", "about", "answer", "as", "each", "from", "gives", "hand", "has", "in", "list", "of", "one", "optional", "over", "run", "steps", "then", "to", "using", "while", "with"
+
+# The text of the token at `at`: a name, the value of a text, the digits of
+# a number, a whole prompt.
+flow text_at cur as cursor and at as integer, gives text:
+    set base to at * 28 - 28
+    # `number_of` gives a number that may be missing; written in a record
+    # with no type, the digits read as the whole numbers they are.
+    set span to { start: number_of(part(cur.places, base + 13, base + 20)), size: number_of(part(cur.places, base + 21, base + 28)) }
+    finish with part(cur.texts, span.start + 1, span.start + span.size)
+
+# The line and column of the token at `at`.
+flow place_of cur as cursor and at as integer, gives place:
+    set base to at * 28 - 28
+    set found to { line: number_of(part(cur.places, base + 1, base + 6)), col: number_of(part(cur.places, base + 7, base + 12)) }
+    finish with found
+
+
+# ----- results -----
+#
+# A result that holds nodes is written out where it is made, as
+# `{ ok: yes, next: ..., node: ..., nodes: ..., text: "" }`: a value given
+# to a flow takes the shape of the input's type, so a node passed to a
+# helper flow would lose every field but `node`, `line` and `col`.
+
+flow missing_value, gives maybe:
+    finish with {}
+
+# The `node` of a result that has none.
+flow no_node, gives node:
+    finish with node:
+        node: "none"
+        line: 0
+        col: 0
+
+# A name or dotted name, with the place where it starts.
+flow found_name text as text and at as place and after as spot, gives parsed:
+    finish with parsed:
+        ok: yes
+        next: after
+        node: { node: "name", line: at.line, col: at.col }
+        nodes: []
+        text: text
+
+# A part that could not be read; the error was already counted.
+flow failed after as spot, gives parsed:
+    finish with parsed:
+        ok: no
+        next: after
+        node: { node: "none", line: 0, col: 0 }
+        nodes: []
+        text: ""
+
+# A syntax error at `after`.
+flow error after as spot, gives parsed:
+    finish with run failed with after: { at: after.at, errors: after.errors + 1 }
+
+# Nothing was read, and that is fine: the caller tries something else.
+flow nothing after as spot, gives parsed:
+    finish with { ok: yes, next: after, node: run no_node, nodes: [], text: "" }
+
+
+# ----- reading tokens -----
+
+# The token `code`, or an error.
+flow expect_token cur as cursor and after as spot and code as text, gives parsed:
+    if (run peek with at: after.at) is code:
+        finish with { ok: yes, next: { at: after.at + 1, errors: after.errors }, node: run no_node, nodes: [], text: "" }
+    finish with run error
+
+flow end_of_line cur as cursor and after as spot, gives parsed:
+    set k to run peek with at: after.at
+    if k is "newline":
+        finish with { ok: yes, next: { at: after.at + 1, errors: after.errors }, node: run no_node, nodes: [], text: "" }
+    if k is "eof" or k is "dedent":
+        finish with run nothing
+    finish with run error
+
+# A name. A keyword is not a name (E0102).
+flow ident cur as cursor and after as spot, gives parsed:
+    if run is_name with code: (run peek with at: after.at):
+        set at to run place_of with at: after.at
+        finish with run found_name with text: (run text_at with at: after.at), after: { at: after.at + 1, errors: after.errors }
+    finish with run error
+
+# A dotted name, `billing.handle.assess`, joined with dots.
+flow qual_name cur as cursor and after as spot, gives parsed:
+    set first to run ident
+    if not first.ok:
+        finish with first
+    set text to first.text
+    set s to first.next
+    repeat while (run peek with at: s.at) is "." and (run is_name with code: (run peek with at: s.at + 1)):
+        set text to text + "." + (run text_at with at: s.at + 1)
+        set s to { at: s.at + 2, errors: s.errors }
+    set at to run place_of with at: after.at
+    finish with run found_name with after: s
+
+# Skip the rest of a line and every block indented under it.
+flow recover_line cur as cursor and after as spot, gives spot:
+    set at to after.at
+    repeat while (run peek with at: at) is not one of "newline", "eof", "dedent":
+        set at to at + 1
+    if (run peek with at: at) is "newline":
+        set at to at + 1
+    set k to run peek with at: at
+    repeat while k is "indent" or k is "prompt":
+        if k is "indent":
+            set at to (run skip_block with after: { at: at, errors: after.errors }).at
+        else:
+            set at to at + 1
+            if (run peek with at: at) is "newline":
+                set at to at + 1
+        set k to run peek with at: at
+    finish with spot:
+        at: at
+        errors: after.errors
+
+# Skip an indented block, the blocks inside it included.
+flow skip_block cur as cursor and after as spot, gives spot:
+    set at to after.at
+    set depth to 0
+    set k to run peek with at: at
+    repeat while k is not "eof":
+        if k is "indent":
+            set depth to depth + 1
+        else if k is "dedent":
+            set depth to depth - 1
+            if depth is 0:
+                finish with spot:
+                    at: at + 1
+                    errors: after.errors
+        set at to at + 1
+        set k to run peek with at: at
+    finish with spot:
+        at: at
+        errors: after.errors
+
+# The lines of an indented block, after the `:` that opens it. `kind` says
+# what each line is: statement, field, options, value or test.
+flow block_of cur as cursor and after as spot and kind as text, gives parsed:
+    set opened to run expect_token with code: "newline"
+    if not opened.ok:
+        finish with opened
+    if (run peek with at: opened.next.at) is not "indent":
+        finish with run error with after: opened.next
+    set s to { at: opened.next.at + 1, errors: opened.next.errors }
+    set items to []
+    set k to run peek with at: s.at
+    repeat while k is not "dedent" and k is not "eof":
+        if k is "newline":
+            set s to { at: s.at + 1, errors: s.errors }
+        else:
+            set line to run block_line with after: s
+            if line.ok:
+                for each n in line.nodes:
+                    add n to items
+                set s to line.next
+            else:
+                set s to run recover_line with after: line.next
+        set k to run peek with at: s.at
+    if k is "dedent":
+        set s to { at: s.at + 1, errors: s.errors }
+    finish with { ok: yes, next: s, node: run no_node, nodes: items, text: "" }
+
+# One line of a block, as a list of nodes.
+flow block_line cur as cursor and after as spot and kind as text, gives parsed:
+    when kind is "options":
+        finish with run option_line
+    when kind is "statement":
+        set line to run statement
+    when kind is "value":
+        set line to run field_value
+    when kind is "test":
+        set line to run test_line
+    otherwise:
+        set line to run field_decl
+    if not line.ok:
+        finish with line
+    finish with { ok: yes, next: line.next, node: run no_node, nodes: [line.node], text: "" }
+
+
+# ----- declarations -----
+
+flow declaration cur as cursor and after as spot, gives parsed:
+    set k to run peek with at: after.at
+    when k is "use": finish with run use_declaration
+    when k is "knowledge": finish with run knowledge_declaration
+    when k is "flow": finish with run flow_declaration
+    when k is "test": finish with run test_declaration
+    otherwise:
+        if run is_name with code: k:
+            set k2 to run peek with at: after.at + 1
+            if k2 is "has":
+                finish with run record_declaration
+            if k2 is "is" and (run peek with at: after.at + 2) is "one":
+                finish with run choice_declaration
+        # Statements outside a flow (E0114), and anything else, are errors.
+        finish with run error
+
+# `use /support/billing as b`
+flow use_declaration cur as cursor and after as spot, gives parsed:
+    set start to run place_of with at: after.at
+    set s to { at: after.at + 1, errors: after.errors }
+    if (run peek with at: s.at) is not "/":
+        # A module path starts with `/` (E0104).
+        finish with run error with after: s
+    set path to ""
+    repeat while (run peek with at: s.at) is "/":
+        set segment to run path_segment with after: { at: s.at + 1, errors: s.errors }
+        if not segment.ok:
+            finish with segment
+        set path to path + "/" + segment.text
+        set s to segment.next
+    set alias to (run missing_value).text
+    if (run peek with at: s.at) is "as":
+        set name to run ident with after: { at: s.at + 1, errors: s.errors }
+        if not name.ok:
+            finish with name
+        set alias to name.text
+        set s to name.next
+    set ended to run end_of_line with after: s
+    if not ended.ok:
+        finish with ended
+    set n to { node: "use", line: start.line, col: start.col, path: path, alias: alias }
+    finish with { ok: yes, next: ended.next, node: n, nodes: [], text: "" }
+
+# A file or folder name in a `use` path: `refund-policy`, `v2`. Parts joined
+# by `-` make one segment.
+flow path_segment cur as cursor and after as spot, gives parsed:
+    set first to run segment_part
+    if not first.ok:
+        finish with first
+    set text to first.text
+    set s to first.next
+    repeat while (run peek with at: s.at) is "-":
+        set more to run segment_part with after: { at: s.at + 1, errors: s.errors }
+        if not more.ok:
+            finish with more
+        set text to text + "-" + more.text
+        set s to more.next
+    set at to run place_of with at: after.at
+    finish with run found_name with after: s
+
+# A name, or a number written back from its value (`007` is `7`).
+flow segment_part cur as cursor and after as spot, gives parsed:
+    set k to run peek with at: after.at
+    set at to run place_of with at: after.at
+    set s to { at: after.at + 1, errors: after.errors }
+    if run is_name with code: k:
+        finish with run found_name with text: (run text_at with at: after.at), after: s
+    if k is "integer":
+        set value to run integer_value with digits: (run text_at with at: after.at)
+        finish with run found_name with text: text_of(value), after: s
+    finish with run error
+
+# `knowledge policy from "docs/policy.md"`
+flow knowledge_declaration cur as cursor and after as spot, gives parsed:
+    set start to run place_of with at: after.at
+    set name to run ident with after: { at: after.at + 1, errors: after.errors }
+    if not name.ok:
+        finish with name
+    set word to run expect_token with after: name.next, code: "from"
+    if not word.ok:
+        finish with word
+    if (run peek with at: word.next.at) is not "text":
+        finish with run error with after: word.next
+    set path to run text_at with at: word.next.at
+    set ended to run end_of_line with after: { at: word.next.at + 1, errors: word.next.errors }
+    if not ended.ok:
+        finish with ended
+    set n to { node: "knowledge", line: start.line, col: start.col, name: name.text, path: path }
+    finish with { ok: yes, next: ended.next, node: n, nodes: [], text: "" }
+
+# `ticket has:` and its fields.
+flow record_declaration cur as cursor and after as spot, gives parsed:
+    set start to run place_of with at: after.at
+    set name to run ident
+    if not name.ok:
+        finish with name
+    set word to run expect_token with after: name.next, code: "has"
+    if not word.ok:
+        finish with word
+    set colon to run expect_token with after: word.next, code: ":"
+    if not colon.ok:
+        finish with colon
+    set fields to run block_of with after: colon.next, kind: "field"
+    if not fields.ok:
+        finish with fields
+    set n to { node: "record_type", line: start.line, col: start.col, name: name.text, fields: fields.nodes }
+    finish with { ok: yes, next: fields.next, node: n, nodes: [], text: "" }
+
+# `tags: list of text "the tags", optional`. The description may come
+# before or after `, optional`.
+flow field_decl cur as cursor and after as spot, gives parsed:
+    set start to run place_of with at: after.at
+    set name to run ident
+    if not name.ok:
+        finish with name
+    set colon to run expect_token with after: name.next, code: ":"
+    if not colon.ok:
+        finish with colon
+    set type to run type_of with after: colon.next, one_of: no
+    if not type.ok:
+        finish with type
+    set s to type.next
+    set description to (run missing_value).text
+    if (run peek with at: s.at) is "text":
+        set description to run text_at with at: s.at
+        set s to { at: s.at + 1, errors: s.errors }
+    set optional to (run peek with at: s.at) is "," and (run peek with at: s.at + 1) is "optional"
+    if optional:
+        set s to { at: s.at + 2, errors: s.errors }
+    if description is missing and (run peek with at: s.at) is "text":
+        set description to run text_at with at: s.at
+        set s to { at: s.at + 1, errors: s.errors }
+    set ended to run end_of_line with after: s
+    if not ended.ok:
+        finish with ended
+    set n to { node: "field_decl", line: start.line, col: start.col, name: name.text, type: type.node, optional: optional, description: description }
+    finish with { ok: yes, next: ended.next, node: n, nodes: [], text: "" }
+
+# `mood is one of:` and its options.
+flow choice_declaration cur as cursor and after as spot, gives parsed:
+    set start to run place_of with at: after.at
+    set name to run ident
+    if not name.ok:
+        finish with name
+    set s to name.next
+    for each code in ["is", "one", "of", ":"]:
+        set word to run expect_token with after: s, code: code
+        if not word.ok:
+            finish with word
+        set s to word.next
+    set options to run block_of with after: s, kind: "options"
+    if not options.ok:
+        finish with options
+    set n to { node: "choice_type", line: start.line, col: start.col, name: name.text, options: options.nodes }
+    finish with { ok: yes, next: options.next, node: n, nodes: [], text: "" }
+
+# One line of options: `calm "no rush", angry`.
+flow option_line cur as cursor and after as spot, gives parsed:
+    set options to []
+    set s to after
+    set more to yes
+    repeat while more:
+        set name to run ident with after: s
+        if not name.ok:
+            finish with name
+        set s to name.next
+        set description to (run missing_value).text
+        if (run peek with at: s.at) is "text":
+            set description to run text_at with at: s.at
+            set s to { at: s.at + 1, errors: s.errors }
+        add { node: "option", line: name.node.line, col: name.node.col, name: name.text, description: description } to options
+        set more to (run peek with at: s.at) is ","
+        if more:
+            set s to { at: s.at + 1, errors: s.errors }
+    set ended to run end_of_line with after: s
+    if not ended.ok:
+        finish with ended
+    finish with { ok: yes, next: ended.next, node: run no_node, nodes: options, text: "" }
+
+# A type: `text`, `yes/no`, `list of x`, `billing.assessment`, and, only
+# after `answer is` (`one_of`), `one of a, b, c`.
+flow type_of cur as cursor and after as spot and one_of as yes/no, gives parsed:
+    set start to run place_of with at: after.at
+    set k to run peek with at: after.at
+    set k2 to run peek with at: after.at + 1
+    if k is "yes" and k2 is "/" and (run peek with at: after.at + 2) is "no":
+        set n to { node: "yes_no_type", line: start.line, col: start.col }
+        finish with { ok: yes, next: { at: after.at + 3, errors: after.errors }, node: n, nodes: [], text: "" }
+    if k is "list" and k2 is "of":
+        set item to run type_of with after: { at: after.at + 2, errors: after.errors }, one_of: no
+        if not item.ok:
+            finish with item
+        set n to { node: "list_type", line: start.line, col: start.col, item: item.node }
+        finish with { ok: yes, next: item.next, node: n, nodes: [], text: "" }
+    if k is "one" and k2 is "of":
+        if not one_of:
+            # `one of` here needs its own declaration (E0115).
+            finish with run failed with after: { at: after.at + 2, errors: after.errors + 1 }
+        set name to run ident with after: { at: after.at + 2, errors: after.errors }
+        if not name.ok:
+            finish with name
+        set options to [name.text]
+        set s to name.next
+        # A comma followed by `using` or `with` ends the options.
+        repeat while (run peek with at: s.at) is "," and (run is_option with code: (run peek with at: s.at + 1)):
+            set name to run ident with after: { at: s.at + 1, errors: s.errors }
+            add name.text to options
+            set s to name.next
+        set n to { node: "one_of_type", line: start.line, col: start.col, options: options }
+        finish with { ok: yes, next: s, node: n, nodes: [], text: "" }
+    set name to run qual_name
+    if not name.ok:
+        finish with name
+    set n to { node: "named_type", line: start.line, col: start.col, name: name.text }
+    finish with { ok: yes, next: name.next, node: n, nodes: [], text: "" }
+
+flow is_option code as text, gives yes/no:
+    finish with code is not one of "using", "with" and (run is_name with code: code)
+
+# `flow handle ticket and order as b.order, gives reply:` and its body.
+flow flow_declaration cur as cursor and after as spot, gives parsed:
+    set start to run place_of with at: after.at
+    set name to run ident with after: { at: after.at + 1, errors: after.errors }
+    if not name.ok:
+        finish with name
+    set s to name.next
+    set inputs to []
+    if run is_name with code: (run peek with at: s.at):
+        set more to yes
+        repeat while more:
+            set input to run flow_input with after: s
+            if not input.ok:
+                finish with input
+            add input.node to inputs
+            set s to input.next
+            set more to (run peek with at: s.at) is "and"
+            if more:
+                set s to { at: s.at + 1, errors: s.errors }
+    set gives to (run missing_value).node
+    if (run peek with at: s.at) is ",":
+        set word to run expect_token with after: { at: s.at + 1, errors: s.errors }, code: "gives"
+        if not word.ok:
+            finish with word
+        set type to run type_of with after: word.next, one_of: no
+        if not type.ok:
+            finish with type
+        set gives to type.node
+        set s to type.next
+    set colon to run expect_token with after: s, code: ":"
+    if not colon.ok:
+        finish with colon
+    set body to run block_of with after: colon.next, kind: "statement"
+    if not body.ok:
+        finish with body
+    set n to { node: "flow", line: start.line, col: start.col, name: name.text, inputs: inputs, gives: gives, has_syntax_errors: body.next.errors > colon.next.errors, body: body.nodes }
+    finish with { ok: yes, next: body.next, node: n, nodes: [], text: "" }
+
+# `order as b.order`, or just `ticket`.
+flow flow_input cur as cursor and after as spot, gives parsed:
+    set name to run ident
+    if not name.ok:
+        finish with name
+    if (run peek with at: name.next.at) is not "as":
+        set n to { node: "input", line: name.node.line, col: name.node.col, name: name.text, type: missing }
+        finish with { ok: yes, next: name.next, node: n, nodes: [], text: "" }
+    set type to run type_of with after: { at: name.next.at + 1, errors: name.next.errors }, one_of: no
+    if not type.ok:
+        finish with type
+    set n to { node: "input", line: name.node.line, col: name.node.col, name: name.text, type: type.node }
+    finish with { ok: yes, next: type.next, node: n, nodes: [], text: "" }
+
+
+# ----- statements -----
+
+# After a `:`: an indented block, or one statement on the same line.
+flow body_of cur as cursor and after as spot, gives parsed:
+    set k to run peek with at: after.at
+    if k is "newline":
+        finish with run block_of with kind: "statement"
+    if k is "ask":
+        # `ask` cannot follow `:` on the same line (E0108): this line is
+        # skipped, and the body is empty.
+        set s to run recover_line with after: { at: after.at, errors: after.errors + 1 }
+        finish with { ok: yes, next: s, node: run no_node, nodes: [], text: "" }
+    set one to run statement
+    if not one.ok:
+        finish with one
+    finish with { ok: yes, next: one.next, node: run no_node, nodes: [one.node], text: "" }
+
+flow statement cur as cursor and after as spot, gives parsed:
+    set k to run peek with at: after.at
+    when k is "ask": finish with run ask_statement
+    when k is "set": finish with run set_statement
+    when k is "add": finish with run add_statement
+    when k is "repeat": finish with run repeat_statement
+    when k is "if": finish with run if_statement
+    when k is "when": finish with run when_statement
+    when k is "together": finish with run together_statement
+    when k is "for": finish with run for_statement
+    when k is "finish": finish with run finish_statement
+    when k is "stop": finish with run stop_statement
+    when k is "otherwise" or "else" or "test" or "pretend" or "expect" or "flow":
+        # A line that cannot start a statement here (E0113, E0107).
+        finish with run error
+    otherwise:
+        if k is "hand" and (run peek with at: after.at + 1) is "over":
+            finish with run hand_over_statement
+        finish with run expression_statement
+
+# A value on its own line, such as `print(x)`.
+flow expression_statement cur as cursor and after as spot, gives parsed:
+    set value to run expression with whole: "value", in_list: no
+    if not value.ok:
+        finish with value
+    set ended to run end_of_line with after: value.next
+    if not ended.ok:
+        finish with ended
+    set n to { node: "expression", line: value.node.line, col: value.node.col, value: value.node }
+    finish with { ok: yes, next: ended.next, node: n, nodes: [], text: "" }
+
+# `ask topic about t and o, answer is category, using fast, with faq:` and
+# its prompt.
+flow ask_statement cur as cursor and after as spot, gives parsed:
+    set start to run place_of with at: after.at
+    set name to run ident with after: { at: after.at + 1, errors: after.errors }
+    if not name.ok:
+        finish with name
+    set s to name.next
+    set about to (run missing_value).nodes
+    if (run peek with at: s.at) is "about":
+        set values to []
+        set s to { at: s.at + 1, errors: s.errors }
+        set more to yes
+        repeat while more:
+            set value to run postfix with after: s, whole: "", in_list: no
+            if not value.ok:
+                finish with value
+            add value.node to values
+            set s to value.next
+            set more to (run peek with at: s.at) is "and"
+            if more:
+                set s to { at: s.at + 1, errors: s.errors }
+        set about to values
+    for each code in [",", "answer", "is"]:
+        set word to run expect_token with after: s, code: code
+        if not word.ok:
+            finish with word
+        set s to word.next
+    set answer_type to run type_of with after: s, one_of: yes
+    if not answer_type.ok:
+        finish with answer_type
+    set s to answer_type.next
+    set using to (run missing_value).text
+    set documents to []
+    repeat while (run peek with at: s.at) is ",":
+        set k to run peek with at: s.at + 1
+        set s to { at: s.at + 2, errors: s.errors }
+        if k is "using":
+            set model to run ident with after: s
+            if not model.ok:
+                finish with model
+            set using to model.text
+            set s to model.next
+        else if k is "with":
+            set more to yes
+            repeat while more:
+                set document to run qual_name with after: s
+                if not document.ok:
+                    finish with document
+                add document.text to documents
+                set s to document.next
+                set more to (run peek with at: s.at) is "and"
+                if more:
+                    set s to { at: s.at + 1, errors: s.errors }
+        else:
+            finish with run error with after: { at: s.at - 1, errors: s.errors }
+    for each code in [":", "newline"]:
+        set word to run expect_token with after: s, code: code
+        if not word.ok:
+            finish with word
+        set s to word.next
+    set prompt to ""
+    if (run peek with at: s.at) is "prompt":
+        set prompt to run text_at with at: s.at
+        set s to { at: s.at + 1, errors: s.errors }
+        if (run peek with at: s.at) is "newline":
+            set s to { at: s.at + 1, errors: s.errors }
+    if trim(prompt) is "":
+        # An `ask` with no prompt (E0109) is kept, with an empty prompt.
+        set prompt to ""
+        set s to { at: s.at, errors: s.errors + 1 }
+    set n to { node: "ask", line: start.line, col: start.col, name: name.text, about: about, answer: answer_type.node, using: using, with: documents, prompt: prompt }
+    finish with { ok: yes, next: s, node: n, nodes: [], text: "" }
+
+# `set total to price * 2`
+flow set_statement cur as cursor and after as spot, gives parsed:
+    set start to run place_of with at: after.at
+    set name to run ident with after: { at: after.at + 1, errors: after.errors }
+    if not name.ok:
+        finish with name
+    set word to run expect_token with after: name.next, code: "to"
+    if not word.ok:
+        finish with word
+    set value to run value_line with after: word.next
+    if not value.ok:
+        finish with value
+    set n to { node: "set", line: start.line, col: start.col, name: name.text, value: value.node }
+    finish with { ok: yes, next: value.next, node: n, nodes: [], text: "" }
+
+# `add x to seen`, or a record written as a block: `add to found:` or
+# `add token to found:` and the fields under it.
+flow add_statement cur as cursor and after as spot, gives parsed:
+    set start to run place_of with at: after.at
+    set s to { at: after.at + 1, errors: after.errors }
+    set k to run peek with at: s.at
+    set type to (run missing_value).text
+    set block to no
+    if k is "to" and (run block_after with at: s.at + 1):
+        set block to yes
+    else if (run is_name with code: k) and (run peek with at: s.at + 1) is "to" and (run block_after with at: s.at + 2):
+        set block to yes
+        set type to run text_at with at: s.at
+        set s to { at: s.at + 1, errors: s.errors }
+    if block:
+        # The record starts at the word `to`.
+        set value_start to run place_of with at: s.at
+        set list_name to run ident with after: { at: s.at + 1, errors: s.errors }
+        set colon to run expect_token with after: list_name.next, code: ":"
+        set fields to run block_of with after: colon.next, kind: "value"
+        if not fields.ok:
+            finish with fields
+        set value to { node: "record", line: value_start.line, col: value_start.col, type: type, fields: fields.nodes }
+        set n to { node: "add", line: start.line, col: start.col, value: value, list: list_name.text }
+        finish with { ok: yes, next: fields.next, node: n, nodes: [], text: "" }
+    set value to run expression with after: s, whole: "value", in_list: no
+    if not value.ok:
+        finish with value
+    set word to run expect_token with after: value.next, code: "to"
+    if not word.ok:
+        finish with word
+    set list_name to run ident with after: word.next
+    if not list_name.ok:
+        finish with list_name
+    set ended to run end_of_line with after: list_name.next
+    if not ended.ok:
+        finish with ended
+    set n to { node: "add", line: start.line, col: start.col, value: value.node, list: list_name.text }
+    finish with { ok: yes, next: ended.next, node: n, nodes: [], text: "" }
+
+# A name, a `:` and the end of the line: a block of fields comes next.
+flow block_after cur as cursor and at as integer, gives yes/no:
+    finish with (run is_name with code: (run peek with at: at)) and (run peek with at: at + 1) is ":" and (run peek with at: at + 2) is "newline"
+
+# `repeat while n < 3:` and its body.
+flow repeat_statement cur as cursor and after as spot, gives parsed:
+    set start to run place_of with at: after.at
+    set word to run expect_token with after: { at: after.at + 1, errors: after.errors }, code: "while"
+    if not word.ok:
+        finish with word
+    set condition to run expression with after: word.next, whole: "condition", in_list: no
+    if not condition.ok:
+        finish with condition
+    set body to run block_after_colon with after: condition.next
+    if not body.ok:
+        finish with body
+    set n to { node: "repeat_while", line: start.line, col: start.col, condition: condition.node, body: body.nodes }
+    finish with { ok: yes, next: body.next, node: n, nodes: [], text: "" }
+
+# A `:`, then the body under it or after it.
+flow block_after_colon cur as cursor and after as spot, gives parsed:
+    set colon to run expect_token with code: ":"
+    if not colon.ok:
+        finish with colon
+    finish with run body_of with after: colon.next
+
+# `if c:` and its body, then `else if`, or `else:` and its body.
+flow if_statement cur as cursor and after as spot, gives parsed:
+    set start to run place_of with at: after.at
+    set condition to run expression with after: { at: after.at + 1, errors: after.errors }, whole: "condition", in_list: no
+    if not condition.ok:
+        finish with condition
+    set body to run block_after_colon with after: condition.next
+    if not body.ok:
+        finish with body
+    set s to body.next
+    set else_body to (run missing_value).nodes
+    if (run peek with at: s.at) is "else":
+        set s to { at: s.at + 1, errors: s.errors }
+        if (run peek with at: s.at) is "if":
+            set inner to run if_statement with after: s
+            if not inner.ok:
+                finish with inner
+            set else_body to [inner.node]
+            set s to inner.next
+        else:
+            set other to run block_after_colon with after: s
+            if not other.ok:
+                finish with other
+            set else_body to other.nodes
+            set s to other.next
+    set n to { node: "if", line: start.line, col: start.col, condition: condition.node, body: body.nodes, else_body: else_body }
+    finish with { ok: yes, next: s, node: n, nodes: [], text: "" }
+
+# `when s is a or b:`: gives the subject as `node`, its dotted name as
+# `text` (empty when it is not a name) and the values as `nodes`.
+flow when_header cur as cursor and after as spot, gives parsed:
+    set subject to run additive with after: { at: after.at + 1, errors: after.errors }, whole: "", in_list: no
+    if not subject.ok:
+        finish with subject
+    set word to run expect_token with after: subject.next, code: "is"
+    if not word.ok:
+        finish with word
+    set values to []
+    set s to word.next
+    set more to yes
+    repeat while more:
+        set value to run unary with after: s, whole: "", in_list: no
+        if not value.ok:
+            finish with value
+        add value.node to values
+        set s to value.next
+        set more to (run peek with at: s.at) is "or"
+        if more:
+            set s to { at: s.at + 1, errors: s.errors }
+    set colon to run expect_token with after: s, code: ":"
+    if not colon.ok:
+        finish with colon
+    finish with parsed:
+        ok: yes
+        next: colon.next
+        node: subject.node
+        nodes: values
+        text: subject.text
+
+# Consecutive `when` lines on the same subject, then `otherwise:`.
+flow when_statement cur as cursor and after as spot, gives parsed:
+    set start to run place_of with at: after.at
+    set header to run when_header
+    if not header.ok:
+        finish with header
+    set s to header.next
+    if header.text is "":
+        # `when` tests a name (E0116); the statement is kept.
+        set s to { at: s.at, errors: s.errors + 1 }
+    set body to run body_of with after: s
+    if not body.ok:
+        finish with body
+    set arms to [{ node: "when_arm", line: start.line, col: start.col, values: header.nodes, body: body.nodes }]
+    set s to body.next
+    set more to (run peek with at: s.at) is "when"
+    repeat while more:
+        # A `when` on another subject starts a new statement.
+        set arm_start to run place_of with at: s.at
+        set next to run when_header with after: s
+        set more to next.ok and next.text is header.text
+        if more:
+            set arm_body to run body_of with after: next.next
+            if not arm_body.ok:
+                finish with arm_body
+            add { node: "when_arm", line: arm_start.line, col: arm_start.col, values: next.nodes, body: arm_body.nodes } to arms
+            set s to arm_body.next
+            set more to (run peek with at: s.at) is "when"
+    set otherwise_body to (run missing_value).nodes
+    if (run peek with at: s.at) is "otherwise":
+        set other to run block_after_colon with after: { at: s.at + 1, errors: s.errors }
+        if not other.ok:
+            finish with other
+        set otherwise_body to other.nodes
+        set s to other.next
+    set n to { node: "when", line: start.line, col: start.col, subject: header.node, arms: arms, otherwise_body: otherwise_body }
+    finish with { ok: yes, next: s, node: n, nodes: [], text: "" }
+
+# `together:` and its lines.
+flow together_statement cur as cursor and after as spot, gives parsed:
+    set start to run place_of with at: after.at
+    set body to run block_after_colon with after: { at: after.at + 1, errors: after.errors }
+    if not body.ok:
+        finish with body
+    set n to { node: "together", line: start.line, col: start.col, branches: body.nodes }
+    finish with { ok: yes, next: body.next, node: n, nodes: [], text: "" }
+
+# `for each tag in ticket.tags:` or `for each n from 1 to count(x):`, and
+# the body.
+flow for_statement cur as cursor and after as spot, gives parsed:
+    set start to run place_of with at: after.at
+    set word to run expect_token with after: { at: after.at + 1, errors: after.errors }, code: "each"
+    if not word.ok:
+        finish with word
+    set variable to run ident with after: word.next
+    if not variable.ok:
+        finish with variable
+    set k to run peek with at: variable.next.at
+    set s to { at: variable.next.at + 1, errors: variable.next.errors }
+    if k is "from":
+        set low to run expression with after: s, whole: "", in_list: no
+        if not low.ok:
+            finish with low
+        set word to run expect_token with after: low.next, code: "to"
+        if not word.ok:
+            finish with word
+        set high to run expression with after: word.next, whole: "", in_list: no
+        if not high.ok:
+            finish with high
+        set body to run block_after_colon with after: high.next
+        if not body.ok:
+            finish with body
+        set n to { node: "for_range", line: start.line, col: start.col, variable: variable.text, from: low.node, to: high.node, body: body.nodes }
+        finish with { ok: yes, next: body.next, node: n, nodes: [], text: "" }
+    if k is not "in":
+        finish with run error with after: variable.next
+    set items to run expression with after: s, whole: "value", in_list: no
+    if not items.ok:
+        finish with items
+    set body to run block_after_colon with after: items.next
+    if not body.ok:
+        finish with body
+    set n to { node: "for_each", line: start.line, col: start.col, variable: variable.text, in: items.node, body: body.nodes }
+    finish with { ok: yes, next: body.next, node: n, nodes: [], text: "" }
+
+# `finish`, or `finish with x`.
+flow finish_statement cur as cursor and after as spot, gives parsed:
+    set start to run place_of with at: after.at
+    set s to { at: after.at + 1, errors: after.errors }
+    if (run peek with at: s.at) is "with":
+        set value to run value_line with after: { at: s.at + 1, errors: s.errors }
+        if not value.ok:
+            finish with value
+        set n to { node: "finish", line: start.line, col: start.col, value: value.node }
+        finish with { ok: yes, next: value.next, node: n, nodes: [], text: "" }
+    set ended to run end_of_line with after: s
+    if not ended.ok:
+        finish with ended
+    set n to { node: "finish", line: start.line, col: start.col, value: missing }
+    finish with { ok: yes, next: ended.next, node: n, nodes: [], text: "" }
+
+# `stop with "message"`
+flow stop_statement cur as cursor and after as spot, gives parsed:
+    set start to run place_of with at: after.at
+    set word to run expect_token with after: { at: after.at + 1, errors: after.errors }, code: "with"
+    if not word.ok:
+        finish with word
+    set message to run expression with after: word.next, whole: "value", in_list: no
+    if not message.ok:
+        finish with message
+    set ended to run end_of_line with after: message.next
+    if not ended.ok:
+        finish with ended
+    set n to { node: "stop", line: start.line, col: start.col, message: message.node }
+    finish with { ok: yes, next: ended.next, node: n, nodes: [], text: "" }
+
+# `hand over to b.handle with ticket: t`
+flow hand_over_statement cur as cursor and after as spot, gives parsed:
+    set start to run place_of with at: after.at
+    set word to run expect_token with after: { at: after.at + 2, errors: after.errors }, code: "to"
+    if not word.ok:
+        finish with word
+    set target to run qual_name with after: word.next
+    if not target.ok:
+        finish with target
+    set arguments to run run_arguments with after: target.next, whole: "value"
+    if not arguments.ok:
+        finish with arguments
+    set ended to run end_of_line with after: arguments.next
+    if not ended.ok:
+        finish with ended
+    set n to { node: "hand_over", line: start.line, col: start.col, target: target.text, arguments: arguments.nodes }
+    finish with { ok: yes, next: ended.next, node: n, nodes: [], text: "" }
+
+# The rest of a line that holds a value: a value and the end of the line,
+# or a type name, a `:` and a block of fields (`finish with reply:`).
+flow value_line cur as cursor and after as spot, gives parsed:
+    set block to run record_block
+    if not block.ok or block.node.node is not "none":
+        finish with block
+    set value to run expression with whole: "value", in_list: no
+    if not value.ok:
+        finish with value
+    set ended to run end_of_line with after: value.next
+    if not ended.ok:
+        finish with ended
+    finish with { ok: yes, next: ended.next, node: value.node, nodes: [], text: "" }
+
+# `reply:` and a block of fields, as a record with that type. Gives a node
+# of kind "none" when the line is not written that way.
+flow record_block cur as cursor and after as spot, gives parsed:
+    if not (run is_name with code: (run peek with at: after.at)):
+        finish with run nothing
+    set type to run qual_name
+    set s to type.next
+    if not ((run peek with at: s.at) is ":" and (run peek with at: s.at + 1) is "newline" and (run peek with at: s.at + 2) is "indent"):
+        finish with run nothing
+    set fields to run block_of with after: { at: s.at + 1, errors: s.errors }, kind: "value"
+    if not fields.ok:
+        finish with fields
+    set n to { node: "record", line: type.node.line, col: type.node.col, type: type.text, fields: fields.nodes }
+    finish with { ok: yes, next: fields.next, node: n, nodes: [], text: "" }
+
+# One line of a record block: `field: value`, or `field:` and a block of
+# fields under it.
+flow field_value cur as cursor and after as spot, gives parsed:
+    set name to run ident
+    if not name.ok:
+        finish with name
+    set colon to run expect_token with after: name.next, code: ":"
+    if not colon.ok:
+        finish with colon
+    set value to run value_or_block with after: colon.next, start: name.node
+    if not value.ok:
+        finish with value
+    set n to { node: "field_value", line: name.node.line, col: name.node.col, name: name.text, value: value.node }
+    finish with { ok: yes, next: value.next, node: n, nodes: [], text: "" }
+
+# After `name:` in a record block or a test: a block of fields under it (a
+# record with no type, placed at `start`), or the rest of the line.
+flow value_or_block cur as cursor and after as spot and start as node, gives parsed:
+    if (run peek with at: after.at) is not "newline":
+        finish with run value_line
+    set fields to run block_of with kind: "value"
+    if not fields.ok:
+        finish with fields
+    set n to { node: "record", line: start.line, col: start.col, type: missing, fields: fields.nodes }
+    finish with { ok: yes, next: fields.next, node: n, nodes: [], text: "" }
+
+
+# ----- tests -----
+
+# `test "routes billing" for handle:` and its lines, in any order.
+flow test_declaration cur as cursor and after as spot, gives parsed:
+    set start to run place_of with at: after.at
+    set s to { at: after.at + 1, errors: after.errors }
+    if (run peek with at: s.at) is not "text":
+        finish with run error with after: s
+    set name to run text_at with at: s.at
+    set s to { at: s.at + 1, errors: s.errors }
+    set tested to (run missing_value).text
+    if (run peek with at: s.at) is "for":
+        set flow_name to run ident with after: { at: s.at + 1, errors: s.errors }
+        if not flow_name.ok:
+            finish with flow_name
+        set tested to flow_name.text
+        set s to flow_name.next
+    set colon to run expect_token with after: s, code: ":"
+    if not colon.ok:
+        finish with colon
+    set lines to run block_of with after: colon.next, kind: "test"
+    if not lines.ok:
+        finish with lines
+    set inputs to []
+    set pretends to []
+    set expectation to (run missing_value).node
+    for each line in lines.nodes:
+        if line.node is "test_input":
+            add line to inputs
+        else if line.node is "pretend":
+            add line to pretends
+        else:
+            # With more than one `expect` line (E0110), the last one counts.
+            set expectation to line
+    set n to { node: "test", line: start.line, col: start.col, name: name, flow_name: tested, inputs: inputs, pretends: pretends, expectation: expectation }
+    finish with { ok: yes, next: lines.next, node: n, nodes: [], text: "" }
+
+# One line of a test: an input, a `pretend` or an `expect`.
+flow test_line cur as cursor and after as spot, gives parsed:
+    set k to run peek with at: after.at
+    if k is "pretend":
+        finish with run pretend_line
+    if k is "expect":
+        finish with run expect_line
+    if not (run is_name with code: k):
+        finish with run error
+    set name to run ident
+    set colon to run expect_token with after: name.next, code: ":"
+    if not colon.ok:
+        finish with colon
+    set value to run value_or_block with after: colon.next, start: name.node
+    if not value.ok:
+        finish with value
+    set n to { node: "test_input", line: name.node.line, col: name.node.col, name: name.text, value: value.node }
+    finish with { ok: yes, next: value.next, node: n, nodes: [], text: "" }
+
+# `pretend topic is billing then other`, or `pretend x is t:` and a block.
+flow pretend_line cur as cursor and after as spot, gives parsed:
+    set start to run place_of with at: after.at
+    set target to run qual_name with after: { at: after.at + 1, errors: after.errors }
+    if not target.ok:
+        finish with target
+    set word to run expect_token with after: target.next, code: "is"
+    if not word.ok:
+        finish with word
+    set block to run record_block with after: word.next
+    if not block.ok:
+        finish with block
+    if block.node.node is not "none":
+        set n to { node: "pretend", line: start.line, col: start.col, target: target.text, values: [block.node] }
+        finish with { ok: yes, next: block.next, node: n, nodes: [], text: "" }
+    set values to []
+    set s to word.next
+    set more to yes
+    repeat while more:
+        set value to run expression with after: s, whole: "", in_list: no
+        if not value.ok:
+            finish with value
+        add value.node to values
+        set s to value.next
+        set more to (run peek with at: s.at) is "then"
+        if more:
+            set s to { at: s.at + 1, errors: s.errors }
+    set ended to run end_of_line with after: s
+    if not ended.ok:
+        finish with ended
+    set n to { node: "pretend", line: start.line, col: start.col, target: target.text, values: values }
+    finish with { ok: yes, next: ended.next, node: n, nodes: [], text: "" }
+
+# `expect steps: a, b.c` or `expect stop: "message"`.
+flow expect_line cur as cursor and after as spot, gives parsed:
+    set start to run place_of with at: after.at
+    set k to run peek with at: after.at + 1
+    if k is not "steps" and k is not "stop":
+        finish with run error with after: { at: after.at + 1, errors: after.errors }
+    set colon to run expect_token with after: { at: after.at + 2, errors: after.errors }, code: ":"
+    if not colon.ok:
+        finish with colon
+    set s to colon.next
+    if k is "steps":
+        set steps to []
+        set more to yes
+        repeat while more:
+            set step to run qual_name with after: s
+            if not step.ok:
+                finish with step
+            add step.text to steps
+            set s to step.next
+            set more to (run peek with at: s.at) is ","
+            if more:
+                set s to { at: s.at + 1, errors: s.errors }
+        set n to { node: "expect_steps", line: start.line, col: start.col, steps: steps }
+    else:
+        set message to run expression with after: s, whole: "", in_list: no
+        if not message.ok:
+            finish with message
+        set s to message.next
+        set n to { node: "expect_stop", line: start.line, col: start.col, message: message.node }
+    set ended to run end_of_line with after: s
+    if not ended.ok:
+        finish with ended
+    finish with { ok: yes, next: ended.next, node: n, nodes: [], text: "" }
+
+
+# ----- values -----
+#
+# Every flow here takes two more inputs, the state the Rust parser keeps in
+# fields while it reads a value:
+#
+# - `whole`: "value" or "condition" when the value read here fills a whole
+#   position (the value of `set`, an `if` condition, the inside of `(...)`),
+#   or "" otherwise. Only there can `run ... with` go without parentheses.
+#   Only the leftmost part of a value can start the whole position.
+# - `in_list`: the value is one of a list separated by commas (the values of
+#   a call, `[...]`, `{...}`, the arguments of `run`), where a comma belongs
+#   to that list, not to `is one of`.
+#
+# `text` of the result is the value's dotted name when it is one (`a.b`),
+# for `when`, which groups lines on the same subject.
+
+flow expression cur as cursor and after as spot and whole as text and in_list as yes/no, gives parsed:
+    finish with run or_expression
+
+flow or_expression cur as cursor and after as spot and whole as text and in_list as yes/no, gives parsed:
+    set left to run and_expression
+    if not left.ok:
+        finish with left
+    repeat while (run peek with at: left.next.at) is "or":
+        set right to run and_expression with after: { at: left.next.at + 1, errors: left.next.errors }, whole: ""
+        if not right.ok:
+            finish with right
+        # A binary node starts where its left side starts.
+        set n to { node: "binary", line: left.node.line, col: left.node.col, op: "or", left: left.node, right: right.node }
+        set left to { ok: yes, next: right.next, node: n, nodes: [], text: "" }
+    finish with left
+
+flow and_expression cur as cursor and after as spot and whole as text and in_list as yes/no, gives parsed:
+    set left to run not_expression
+    if not left.ok:
+        finish with left
+    repeat while (run peek with at: left.next.at) is "and":
+        set right to run not_expression with after: { at: left.next.at + 1, errors: left.next.errors }, whole: ""
+        if not right.ok:
+            finish with right
+        set n to { node: "binary", line: left.node.line, col: left.node.col, op: "and", left: left.node, right: right.node }
+        set left to { ok: yes, next: right.next, node: n, nodes: [], text: "" }
+    finish with left
+
+flow not_expression cur as cursor and after as spot and whole as text and in_list as yes/no, gives parsed:
+    if (run peek with at: after.at) is not "not":
+        finish with run comparison
+    set start to run place_of with at: after.at
+    set inner to run not_expression with after: { at: after.at + 1, errors: after.errors }, whole: ""
+    if not inner.ok:
+        finish with inner
+    set n to { node: "unary", line: start.line, col: start.col, op: "not", value: inner.node }
+    finish with { ok: yes, next: inner.next, node: n, nodes: [], text: "" }
+
+# A comparison, or `is one of`, or the value alone. Comparisons cannot be
+# chained (E0112).
+flow comparison cur as cursor and after as spot and whole as text and in_list as yes/no, gives parsed:
+    set left to run additive
+    if not left.ok:
+        finish with left
+    set s to left.next
+    set k to run peek with at: s.at
+    set op to ""
+    if k is "is":
+        set negated to (run peek with at: s.at + 1) is "not"
+        set skip to 0
+        if negated:
+            set skip to 1
+        if (run peek with at: s.at + 1 + skip) is "one" and (run peek with at: s.at + 2 + skip) is "of":
+            set items to run one_of_items with after: { at: s.at + 3 + skip, errors: s.errors }
+            if not items.ok:
+                finish with items
+            set n to { node: "one_of", line: left.node.line, col: left.node.col, value: left.node, items: items.nodes, negated: negated }
+            finish with { ok: yes, next: items.next, node: n, nodes: [], text: "" }
+        set op to "=="
+        if negated:
+            set op to "!="
+        set s to { at: s.at + 1 + skip, errors: s.errors }
+    else if k is one of "==", "!=", "<", "<=", ">", ">=":
+        set op to k
+        set s to { at: s.at + 1, errors: s.errors }
+    if op is "":
+        finish with left
+    set right to run additive with after: s, whole: ""
+    if not right.ok:
+        finish with right
+    if run is_comparison with code: (run peek with at: right.next.at):
+        finish with run error with after: right.next
+    set n to { node: "binary", line: left.node.line, col: left.node.col, op: op, left: left.node, right: right.node }
+    finish with { ok: yes, next: right.next, node: n, nodes: [], text: "" }
+
+flow is_comparison code as text, gives yes/no:
+    finish with code is one of "is", "==", "!=", "<", "<=", ">", ">="
+
+# The values after `is one of`, separated by commas, unless the comma
+# belongs to a list around them. A comparison may not follow (E0112).
+flow one_of_items cur as cursor and after as spot and in_list as yes/no, gives parsed:
+    set items to []
+    set s to after
+    set more to yes
+    repeat while more:
+        set item to run additive with after: s, whole: ""
+        if not item.ok:
+            finish with item
+        add item.node to items
+        set s to item.next
+        set more to not in_list and (run peek with at: s.at) is ","
+        if more:
+            set s to { at: s.at + 1, errors: s.errors }
+    if run is_comparison with code: (run peek with at: s.at):
+        finish with run error with after: s
+    finish with { ok: yes, next: s, node: run no_node, nodes: items, text: "" }
+
+flow additive cur as cursor and after as spot and whole as text and in_list as yes/no, gives parsed:
+    set left to run multiplicative
+    if not left.ok:
+        finish with left
+    set k to run peek with at: left.next.at
+    repeat while k is "+" or k is "-":
+        set right to run multiplicative with after: { at: left.next.at + 1, errors: left.next.errors }, whole: ""
+        if not right.ok:
+            finish with right
+        set n to { node: "binary", line: left.node.line, col: left.node.col, op: k, left: left.node, right: right.node }
+        set left to { ok: yes, next: right.next, node: n, nodes: [], text: "" }
+        set k to run peek with at: left.next.at
+    finish with left
+
+flow multiplicative cur as cursor and after as spot and whole as text and in_list as yes/no, gives parsed:
+    set left to run unary
+    if not left.ok:
+        finish with left
+    set k to run peek with at: left.next.at
+    repeat while k is "*" or k is "/":
+        set right to run unary with after: { at: left.next.at + 1, errors: left.next.errors }, whole: ""
+        if not right.ok:
+            finish with right
+        set n to { node: "binary", line: left.node.line, col: left.node.col, op: k, left: left.node, right: right.node }
+        set left to { ok: yes, next: right.next, node: n, nodes: [], text: "" }
+        set k to run peek with at: left.next.at
+    finish with left
+
+flow unary cur as cursor and after as spot and whole as text and in_list as yes/no, gives parsed:
+    if (run peek with at: after.at) is not "-":
+        finish with run postfix
+    set start to run place_of with at: after.at
+    set inner to run unary with after: { at: after.at + 1, errors: after.errors }, whole: ""
+    if not inner.ok:
+        finish with inner
+    set n to { node: "unary", line: start.line, col: start.col, op: "-", value: inner.node }
+    finish with { ok: yes, next: inner.next, node: n, nodes: [], text: "" }
+
+# A value followed by any number of `.field`, `[index]` and `(arguments)`,
+# each starting where the value starts.
+flow postfix cur as cursor and after as spot and whole as text and in_list as yes/no, gives parsed:
+    set value to run primary
+    if not value.ok:
+        finish with value
+    set k to run peek with at: value.next.at
+    repeat while k is one of ".", "[", "(":
+        set part_read to run postfix_part with after: value.next
+        if not part_read.ok:
+            finish with part_read
+        set base to value.node
+        if k is ".":
+            set n to { node: "field", line: base.line, col: base.col, value: base, name: part_read.text }
+            set path to ""
+            if value.text is not "":
+                set path to value.text + "." + part_read.text
+            set value to { ok: yes, next: part_read.next, node: n, nodes: [], text: path }
+        else if k is "[":
+            set n to { node: "index", line: base.line, col: base.col, value: base, index: part_read.node }
+            set value to { ok: yes, next: part_read.next, node: n, nodes: [], text: "" }
+        else:
+            set n to { node: "call", line: base.line, col: base.col, function: base, arguments: part_read.nodes }
+            set value to { ok: yes, next: part_read.next, node: n, nodes: [], text: "" }
+        set k to run peek with at: value.next.at
+    finish with value
+
+# What comes after a value: `.field` (its name as `text`), `[index]` (the
+# index as `node`) or `(arguments)` (as `nodes`).
+flow postfix_part cur as cursor and after as spot and in_list as yes/no, gives parsed:
+    set k to run peek with at: after.at
+    set s to { at: after.at + 1, errors: after.errors }
+    if k is ".":
+        finish with run ident with after: s
+    if k is "[":
+        set index to run expression with after: s, whole: ""
+        if not index.ok:
+            finish with index
+        set close to run expect_token with after: index.next, code: "]"
+        if not close.ok:
+            finish with close
+        finish with { ok: yes, next: close.next, node: index.node, nodes: [], text: "" }
+    finish with run values_until with after: s, close: ")"
+
+# Values separated by commas up to `close`, which is read too: the
+# arguments of a call, the items of `[...]`.
+flow values_until cur as cursor and after as spot and close as text, gives parsed:
+    set items to []
+    set s to after
+    set more to (run peek with at: s.at) is not close
+    repeat while more:
+        set item to run expression with after: s, whole: "", in_list: yes
+        if not item.ok:
+            finish with item
+        add item.node to items
+        set s to item.next
+        set more to (run peek with at: s.at) is ","
+        if more:
+            set s to { at: s.at + 1, errors: s.errors }
+            set more to (run peek with at: s.at) is not close
+    set closed to run expect_token with after: s, code: close
+    if not closed.ok:
+        finish with closed
+    finish with { ok: yes, next: closed.next, node: run no_node, nodes: items, text: "" }
+
+flow primary cur as cursor and after as spot and whole as text and in_list as yes/no, gives parsed:
+    set k to run peek with at: after.at
+    set start to run place_of with at: after.at
+    set s to { at: after.at + 1, errors: after.errors }
+    when k is "integer":
+        set value to run integer_value with digits: (run text_at with at: after.at)
+        set n to { node: "integer", line: start.line, col: start.col, value: value }
+        finish with { ok: yes, next: s, node: n, nodes: [], text: "" }
+    when k is "number":
+        set n to { node: "number", line: start.line, col: start.col, value: number_of((run text_at with at: after.at)) }
+        finish with { ok: yes, next: s, node: n, nodes: [], text: "" }
+    when k is "text":
+        set n to { node: "text", line: start.line, col: start.col, value: (run text_at with at: after.at) }
+        finish with { ok: yes, next: s, node: n, nodes: [], text: "" }
+    when k is "yes" or "true" or "no" or "false":
+        set n to { node: "yes_no", line: start.line, col: start.col, value: (k is one of "yes", "true") }
+        finish with { ok: yes, next: s, node: n, nodes: [], text: "" }
+    when k is "missing":
+        set n to { node: "missing", line: start.line, col: start.col }
+        finish with { ok: yes, next: s, node: n, nodes: [], text: "" }
+    when k is "(":
+        # Parentheses are not a node: the value inside keeps its own place.
+        set inner to run expression with after: s, whole: "value", in_list: no
+        if not inner.ok:
+            finish with inner
+        set close to run expect_token with after: inner.next, code: ")"
+        if not close.ok:
+            finish with close
+        finish with parsed:
+            ok: yes
+            next: close.next
+            node: inner.node
+            nodes: []
+            text: inner.text
+    when k is "[":
+        set items to run values_until with after: s, close: "]"
+        if not items.ok:
+            finish with items
+        set n to { node: "list", line: start.line, col: start.col, items: items.nodes }
+        finish with { ok: yes, next: items.next, node: n, nodes: [], text: "" }
+    when k is "{":
+        finish with run record_braces
+    otherwise:
+        if not (run is_name with code: k):
+            finish with run error
+        if k is "run" and (run is_name with code: (run peek with at: after.at + 1)):
+            finish with run run_expression
+        set name to run text_at with at: after.at
+        set n to { node: "name", line: start.line, col: start.col, name: name }
+        finish with parsed:
+            ok: yes
+            next: s
+            node: n
+            nodes: []
+            text: name
+
+# `{k: 1, j: "s"}`
+flow record_braces cur as cursor and after as spot, gives parsed:
+    set start to run place_of with at: after.at
+    set fields to []
+    set s to { at: after.at + 1, errors: after.errors }
+    set more to (run peek with at: s.at) is not "}"
+    repeat while more:
+        set key to run ident with after: s
+        if not key.ok:
+            finish with key
+        set colon to run expect_token with after: key.next, code: ":"
+        if not colon.ok:
+            finish with colon
+        set value to run expression with after: colon.next, whole: "", in_list: yes
+        if not value.ok:
+            finish with value
+        add { node: "field_value", line: key.node.line, col: key.node.col, name: key.text, value: value.node } to fields
+        set s to value.next
+        set more to (run peek with at: s.at) is ","
+        if more:
+            set s to { at: s.at + 1, errors: s.errors }
+            set more to (run peek with at: s.at) is not "}"
+    set close to run expect_token with after: s, code: "}"
+    if not close.ok:
+        finish with close
+    set n to { node: "record", line: start.line, col: start.col, type: missing, fields: fields }
+    finish with { ok: yes, next: close.next, node: n, nodes: [], text: "" }
+
+# `run f` or `run f with a: x` inside a value. With arguments it must fill a
+# whole position or be in parentheses (E0117), since otherwise it is not
+# clear where its last argument ends.
+flow run_expression cur as cursor and after as spot and whole as text, gives parsed:
+    set start to run place_of with at: after.at
+    set target to run qual_name with after: { at: after.at + 1, errors: after.errors }
+    if not target.ok:
+        finish with target
+    set has_arguments to (run peek with at: target.next.at) is "with"
+    set arguments to run run_arguments with after: target.next
+    if not arguments.ok:
+        finish with arguments
+    set operator_after to (run peek with at: arguments.next.at) is one of "is", "and", "or", "==", "!=", "<", "<=", ">", ">=", "+", "-", "*", "/"
+    if has_arguments and (whole is "" or (whole is "condition" and operator_after)):
+        finish with run failed with after: { at: arguments.next.at, errors: arguments.next.errors + 1 }
+    set n to { node: "run", line: start.line, col: start.col, target: target.text, arguments: arguments.nodes }
+    finish with { ok: yes, next: arguments.next, node: n, nodes: [], text: "" }
+
+# `with a: x, b: y` after the target of `run` or `hand over to`, if there.
+# In a condition, each value ends before a comparison, `and` and `or`.
+flow run_arguments cur as cursor and after as spot and whole as text, gives parsed:
+    set found to []
+    if (run peek with at: after.at) is not "with":
+        finish with run nothing
+    set s to { at: after.at + 1, errors: after.errors }
+    set more to yes
+    repeat while more:
+        set name to run ident with after: s
+        if not name.ok:
+            finish with name
+        set colon to run expect_token with after: name.next, code: ":"
+        if not colon.ok:
+            finish with colon
+        if whole is "condition":
+            set value to run additive with after: colon.next, whole: "", in_list: yes
+        else:
+            set value to run expression with after: colon.next, whole: "", in_list: yes
+        if not value.ok:
+            finish with value
+        add { node: "argument", line: name.node.line, col: name.node.col, name: name.text, value: value.node } to found
+        set s to value.next
+        set more to (run peek with at: s.at) is ","
+        if more:
+            set s to { at: s.at + 1, errors: s.errors }
+    finish with { ok: yes, next: s, node: run no_node, nodes: found, text: "" }
+
+# The value of an integer's digits. One too large for a 64-bit integer
+# (lexer error E0005) is 0.
+flow integer_value digits as text, gives integer:
+    set first to 1
+    repeat while first < length(digits) and part(digits, first, first) is "0":
+        set first to first + 1
+    set significant to part(digits, first, length(digits))
+    if length(significant) > 19:
+        finish with 0
+    if length(significant) is 19:
+        set high to { value: number_of(part(significant, 1, 10)) }
+        set low to { value: number_of(part(significant, 11, 19)) }
+        if high.value > 9223372036 or (high.value is 9223372036 and low.value > 854775807):
+            finish with 0
+    set read to { value: number_of(significant) }
+    finish with read.value

@@ -6,6 +6,7 @@ runtime kernel. This folder holds the parts written so far.
 | File | What it is |
 |---|---|
 | `lexer.prom` | The lexer: cuts the text of a `.prom` file into tokens |
+| `parser.prom` | The parser: builds the tree of a file from the lexer's tokens |
 | `samples/` | Lexer inputs for the odd corners of `spec/tokens.md`. Many are wrong on purpose, so they are left out of the project (`prom.toml`) |
 
 ## The lexer
@@ -79,12 +80,100 @@ from the start of the text. `tests/selfhost_bench.rs` times the lexer on
 cargo test --release --test selfhost_bench -- --ignored --nocapture
 ```
 
+## The parser
+
+`parser.prom` is a deterministic prom program (no `ask`) too. Its flow
+`tree_of` takes the text of a file, runs the lexer's `tokens_of` on it, and
+gives the tree of the file as nested records and lists, in exactly the shape
+`prom ast` prints, documented in [`spec/ast.md`](../spec/ast.md): every node
+a record with `node`, `line` and `col`, then its own fields.
+
+```sh
+prom check selfhost
+prom run selfhost/parser.prom --flow tree_of "set x to 1"
+```
+
+It is a recursive-descent parser that follows `src/parser.rs` flow by flow,
+error recovery included (`spec/ast.md` §6): a bad line is reported, skipped
+with the block under it, and left out of the tree.
+
+How it is built, since prom values cannot be changed in place:
+
+- **State is passed along.** Each flow takes a `spot` (the next token, and
+  how many syntax errors were reported so far) and gives back a `parsed`
+  result: `ok`, the `next` spot, and the `node`, `nodes` or `text` it read.
+  `ok: no` is the Rust parser's "an error was reported, unwind to the line".
+  The error count is what `has_syntax_errors` of a flow is computed from.
+- **The Rust parser's two flags are inputs.** `whole` (the value fills a
+  whole position, where `run ... with` needs no parentheses) and `in_list`
+  (a comma belongs to a surrounding list, not to `is one of`) are fields
+  that `src/parser.rs` sets and restores; here they are inputs of the value
+  flows, which is the same thing since they are only read on the way down.
+- **Tokens are texts.** A value given to a flow is checked against the
+  input's type, item by item, at every `run`. With the tokens of
+  `lexer.prom` (3,200 records) in a list, a flow that reads one token costs
+  about 0.2 ms per call in a release build, and the parser makes hundreds of
+  thousands of calls. The parser keeps its tokens in three texts instead
+  (`cursor`), which are checked in one step: what each token is, in 9
+  characters; its line, column and where its text is, in 28 digits; and the
+  texts of all tokens one after the other.
+- **The file is read in chunks.** Each chunk is one line at the top level
+  with the blocks under it, so the texts passed around stay small. A chunk
+  ends where the Rust parser, after an error, stops skipping; when a
+  declaration fails right at the end of its chunk (a `flow f:` line with no
+  block), the Rust parser would go on to skip the next line, so that chunk is
+  read again together with the next one.
+
+## How the parser is tested
+
+`tests/selfhost_parser.rs` runs `tree_of` in-process on the interpreter,
+with an AI that fails the test if it is ever asked, and compares the result,
+as JSON values, with the Rust parser's tree (`prom ast`). Inputs: every
+`.prom` file under `examples/`, `tests/fixtures/` and `selfhost/` (this
+parser and the lexer included), and short inline cases for error recovery
+(a flow line with no block, a bad `else` line, `when` groups on different
+subjects, `ask` after a `:`, `run` without parentheses, indentation at the
+top level, unmatched indentation, ...). On a mismatch it names the input and
+the JSON path of the first difference, with both values.
+
+```sh
+cargo test --test selfhost_parser -- --nocapture   # time per input
+```
+
+## Status
+
+All 79 inputs match: 59 files (14 of them with syntax errors on purpose)
+and 20 inline cases. `KNOWN_MISMATCHES` in the test is empty; as for
+the lexer, the test fails if an input stops matching or if a listed one
+starts to match. Besides the test, about 2,800 randomly broken copies of the
+repository's files (lines deleted, repeated or re-indented, words removed,
+added or replaced) were compared the same way while writing the parser; all
+matched.
+
+`prom ast` changed in one place for it: the field of a `test` node naming its
+flow is now `flow_name`, since `flow` is a keyword and cannot be a field name
+in prom.
+
+Speed: `parser.prom` (74 KB, about 17,000 tokens) parses itself in about
+0.26 s in a release build and 3 s in a debug build, lexing included. The
+whole test takes about 0.4 s in a release build and 5 s in a debug build.
+
+## What writing the parser showed
+
+- A value given to a flow takes the shape of the input's type: a record
+  with more fields than its type declares loses them. A node of the tree has
+  fields that depend on its kind, so nodes are never given to helper flows;
+  each result record is written out where it is made.
+- A variable gets its type from its first value. One that starts as
+  `missing` and may get a text later cannot be written directly; it starts
+  as an optional field of a record (`maybe` in `parser.prom`).
+- `number_of` gives an optional number, never an integer, and there is no
+  other way to read the digits of a text as an integer. A record written
+  without a type (`{ start: number_of(...) }`) takes the value as it is.
+- Giving a value to a flow checks it item by item against the input's
+  type, so a long list cannot be passed around cheaply; the tokens are
+  packed into texts (`cursor`) and the file is read in chunks.
+
 ## Next steps
 
-The parser, written in prom. Its reference is `prom ast`: the Rust parser's
-tree for one file as JSON, every node a plain record with `node`, `line` and
-`col`, documented in [`spec/ast.md`](../spec/ast.md). The prom parser will
-take the tokens of `lexer.prom` and give the same tree, checked the same way
-the lexer is: on every `.prom` file in the repository, against
-`prom ast`'s output. `tests/fixtures/ast/every_node.prom` uses every node
-kind.
+The checker, written in prom, on top of this tree.

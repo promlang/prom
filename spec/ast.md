@@ -1,9 +1,9 @@
 # Parse tree format (`prom ast`)
 
 `prom ast <file.prom>` prints the parse tree the parser builds for one file.
-The output is the **reference** for the planned parser written in prom
-itself: that parser is correct when, for every file, it produces the same
-tree as this command. It plays the same role for the parser that
+The output is the **reference** for the parser written in prom itself
+(`selfhost/parser.prom`): that parser is correct when, for every file, it
+produces the same tree as this command. It plays the same role for the parser that
 [`tokens.md`](tokens.md) (`prom tokens`) plays for the lexer.
 
 This document describes the format and the rules a second parser must
@@ -53,7 +53,8 @@ Designed so a prom program can build it: every node is a plain record, every
 field name is a valid prom field name (none is a reserved keyword; `in`,
 `from`, `to`, `with`, `using`, `about`, `answer`, `gives` and `type` are
 contextual words and fine as field names), and nothing needs a map with
-arbitrary keys.
+arbitrary keys. (The flow a `test` is for is in `flow_name`, not `flow`,
+because `flow` is a keyword.)
 
 ## 2. Positions
 
@@ -130,7 +131,7 @@ node (§4.3), *stmt* any statement node (§4.4).
 | `option` | `calm "no rush"` | `name`; `description`: string or `null` |
 | `flow` | `flow handle ticket and order as b.order, gives reply:` + body | `name`; `inputs`: list of `input`; `gives`: *type* or `null`; `has_syntax_errors`: boolean (§6); `body`: list of *stmt* |
 | `input` | `order as b.order` | `name`; `type`: *type*, or `null` when no `as` is given |
-| `test` | `test "routes billing" for handle:` + lines | `name`: the test's name (string value); `flow`: name or `null`; `inputs`: list of `test_input`; `pretends`: list of `pretend`; `expectation`: `expect_steps`, `expect_stop` or `null` |
+| `test` | `test "routes billing" for handle:` + lines | `name`: the test's name (string value); `flow_name`: the name after `for`, or `null`; `inputs`: list of `test_input`; `pretends`: list of `pretend`; `expectation`: `expect_steps`, `expect_stop` or `null` |
 | `test_input` | `message: "Hi"` | `name`; `value`: *expr* |
 | `pretend` | `pretend topic is billing then other` | `target`: dotted name; `values`: list of *expr*, one per `then`-separated value (one `record` for the block form `pretend x is t:` + block) |
 | `expect_steps` | `expect steps: topic, b.handle.assess` | `steps`: list of dotted names |

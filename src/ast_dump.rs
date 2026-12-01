@@ -1,7 +1,7 @@
 //! `prom ast`: the parser's output as JSON.
 //!
-//! This is the reference format for checking another parser (the planned
-//! prom-in-prom parser) node by node against this one. The format is
+//! This is the reference format for checking another parser (the parser
+//! written in prom, `selfhost/parser.prom`) node by node against this one. The format is
 //! documented in `spec/ast.md`; keep the two in sync.
 //!
 //! Every node is an object whose first keys are `node` (its kind), `line` and
@@ -265,7 +265,7 @@ impl Dumper<'_> {
             self.keyword_before(t.span, Kw::Test),
             vec![
                 ("name", s(&t.name)),
-                ("flow", opt(t.flow.as_ref(), |f| s(&f.name))),
+                ("flow_name", opt(t.flow.as_ref(), |f| s(&f.name))),
                 ("inputs", J::Arr(inputs)),
                 ("pretends", J::Arr(pretends)),
                 ("expectation", expectation),
