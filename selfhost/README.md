@@ -37,18 +37,15 @@ cargo test --test selfhost -- --nocapture   # prints the time and tokens per inp
 
 ## Status
 
-All inputs match except one known mismatch, listed in `KNOWN_MISMATCHES` in the
-test so it cannot hide or silently come back:
+All inputs match. `KNOWN_MISMATCHES` in the test lists inputs on which the two
+lexers are known to disagree; it is empty now, and the test fails if an input
+stops matching or if a listed one starts to match.
 
-- **`inline: prompt line of other blank characters`**: a prompt line made of
-  a space and two non-breaking spaces (`" \u{a0}\u{a0}"`) under a block whose
-  common indentation is 3. The Rust lexer removes the common indentation in
-  **bytes** (`&line[common..]`), so it keeps the second non-breaking space;
-  the prom lexer removes characters and keeps nothing. prom has no way to
-  count UTF-8 bytes, and the Rust behavior is a bug: when the cut falls inside
-  a character (three spaces and one non-breaking space, common indentation
-  4) the Rust lexer panics. Fixing the Rust lexer to count characters would
-  make both agree.
+The last mismatch was a prompt line made of a space and two non-breaking
+spaces (`" \u{a0}\u{a0}"`) under a block whose common indentation is 3. The
+Rust lexer used to remove the common indentation in bytes, kept the second
+non-breaking space, and panicked when the cut fell inside a character. It now
+removes characters, like the prom lexer (`spec/tokens.md` §5, step 5).
 
 The lexer uses five built-ins added for it, all general text tools (see
 `spec/core.md` §5.10, "Characters"): `is_letter`, `is_numeric`, `is_mark`

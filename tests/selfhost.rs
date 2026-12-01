@@ -18,7 +18,7 @@ use std::time::Instant;
 /// Inputs on which the two lexers are known to disagree, by name. Each one is
 /// explained in `selfhost/README.md`. The test fails if one of these starts to
 /// match (so the entry can be removed) or if anything else stops matching.
-const KNOWN_MISMATCHES: &[&str] = &["inline: prompt line of other blank characters"];
+const KNOWN_MISMATCHES: &[&str] = &[];
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -169,11 +169,14 @@ const INLINE: &[(&str, &str)] = &[
         "prompt with lines of carriage returns",
         "ask a:\n    one\n  \r\n\r  \n    two\n",
     ),
-    // Known mismatch: the Rust lexer cuts the common indentation from this
-    // line in bytes, not characters (see selfhost/README.md).
+    // The common indentation is cut in characters, not bytes.
     (
         "prompt line of other blank characters",
         "ask a:\n   one\n \u{a0}\u{a0}\n",
+    ),
+    (
+        "prompt indentation cut next to a multi-byte character",
+        "ask a:\n    one\n   \u{a0}\n   \u{a0}\u{a0}\n    two\n",
     ),
     ("backslash at the very end", "set x to \"abc\\"),
     (

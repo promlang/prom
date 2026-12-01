@@ -212,8 +212,9 @@ If it is a header, the following physical lines are read verbatim as one
    kept.
 4. The common indentation is the smallest number of leading **spaces** over
    the non-blank lines (0 if none).
-5. From each kept line, remove a trailing `\r`, then remove the first
-   *common* bytes; a line shorter than that becomes empty.
+5. From each kept line, remove trailing `\r`s, then remove the first
+   *common* characters (Unicode scalar values, not bytes); a line shorter
+   than that becomes empty.
 6. Join the lines with `\n`. There is no trailing `\n`.
 
 Inside the block nothing is interpreted: `#`, `"`, `\`, `{x}`, `->` are all
@@ -236,10 +237,10 @@ header's level as usual.
   §4 suggest. Tabs are an error anyway (E0003), but only where §4 reads them.
 - Step 4 skips lines that hold only Unicode white space (`trim` would make
   them empty), such as a line of spaces and a non-breaking space, even though
-  step 2 counts them as content. Step 5 then removes *common* **bytes**, not
-  characters, from such a line: ` ` + two U+00A0 with common indentation 3
-  keeps the second U+00A0, and with a cut that falls inside a character the
-  lexer panics (a bug, see `selfhost/README.md`).
+  step 2 counts them as content. Step 5 then removes *common* characters
+  from such a line whatever they are: ` ` + two U+00A0 with common
+  indentation 3 becomes `""`, and `   ` + two U+00A0 with common
+  indentation 4 becomes one U+00A0.
 
 ## 6. Example
 

@@ -595,6 +595,7 @@ impl<'a> Lexer<'a> {
             .filter_map(|&(s, e)| {
                 let l = &self.src[s..e];
                 let t = l.trim_start_matches(' ');
+                // Spaces are one byte each, so this is also a character count.
                 (!t.trim().is_empty()).then(|| l.len() - t.len())
             })
             .min()
@@ -602,8 +603,10 @@ impl<'a> Lexer<'a> {
         let text = lines
             .iter()
             .map(|&(s, e)| {
+                // Cut `common` characters, not bytes: a line may start with
+                // multi-byte white space such as U+00A0.
                 let l = self.src[s..e].trim_end_matches('\r');
-                if l.len() >= common { &l[common..] } else { "" }
+                l.char_indices().nth(common).map_or("", |(i, _)| &l[i..])
             })
             .collect::<Vec<_>>()
             .join("\n");
@@ -648,6 +651,49 @@ mod tests {
             "# not a comment\nXin chào {x} -> \"quoted\"\n\n  indented more"
         );
         assert!(t.contains(&Tok::Kw(Kw::Finish)));
+    }
+
+    fn prompt_of(src: &str) -> String {
+        let (t, _) = lex(FileId(0), src);
+        t.into_iter()
+            .find_map(|t| match t.tok {
+                Tok::Prompt(p) => Some(p),
+                _ => None,
+            })
+            .expect("a prompt token")
+    }
+
+    #[test]
+    fn prompt_indent_is_cut_in_characters() {
+        // Common indentation 3; the second line is a space and two
+        // non-breaking spaces, so cutting 3 characters leaves nothing.
+        assert_eq!(prompt_of("ask a:\n   one\n \u{a0}\u{a0}\n"), "one\n");
+        // Common indentation 4 (white-space-only lines do not count); cutting
+        // 4 bytes from "   \u{a0}..." would land inside the non-breaking space.
+        assert_eq!(
+            prompt_of("ask a:\n    one\n   \u{a0}\n   \u{a0}\u{a0}\n    two\n"),
+            "one\n\n\u{a0}\ntwo"
+        );
+        // Multi-byte characters after the indentation are kept whole.
+        assert_eq!(prompt_of("ask a:\n  chào\n   \u{a0}é\n"), "chào\n \u{a0}é");
+    }
+
+    #[test]
+    fn prompt_blocks_with_unicode_whitespace_do_not_panic() {
+        let blanks = [
+            " ", "\t", "\u{a0}", "\u{2000}", "\u{2003}", "\u{200b}", "\u{3000}", "\u{feff}",
+            "\u{85}", "\u{2028}", "\u{1680}", "\r",
+        ];
+        for a in blanks {
+            for b in blanks {
+                for spaces in 0..6 {
+                    let pad = " ".repeat(spaces);
+                    let src =
+                        format!("ask a:\n    x{a}\n{pad}{a}{b}y\n{pad}{b}{a}\n  {b}\nset z to 1\n");
+                    let _ = lex(FileId(0), &src);
+                }
+            }
+        }
     }
 
     #[test]
