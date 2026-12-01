@@ -317,9 +317,13 @@ flow handle ticket, gives reply:
     finish with assess
 ";
 
+/// The support project, in a folder of its own for each test that uses it,
+/// since tests run at the same time.
 fn support() -> (PathBuf, Client, String) {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let dir = project(
-        "support",
+        &format!("support-{n}"),
         &[
             ("prom.toml", "[project]\nname = \"support\"\n"),
             ("support.prom", SUPPORT),
