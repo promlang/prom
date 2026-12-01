@@ -255,3 +255,78 @@ fn a_missing_provider_is_reported() {
         "{err:?}"
     );
 }
+
+/// A provider that always answers `zebra`, counting how often it was asked.
+#[cfg(unix)]
+fn zebra_run(name: &str, flow: &str) -> (Result<Value, Halt>, usize) {
+    use prom::provider::Providers;
+    use std::os::unix::fs::PermissionsExt;
+    let f = temp_file(name, flow);
+    let dir = f.parent().unwrap().to_path_buf();
+    std::fs::write(
+        f.with_file_name("prom.toml"),
+        "[models.default]\nprovider = \"zebra\"\nmodel = \"m\"\n",
+    )
+    .unwrap();
+    let log = dir.join("calls");
+    let fake = dir.join("prom-provider-zebra");
+    std::fs::write(
+        &fake,
+        format!(
+            "#!/bin/sh\ncat >/dev/null\necho x >> {}\necho '{{\"answer\":\"zebra\"}}'\n",
+            log.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let (p, diags) = project::load(&f);
+    assert!(diags.is_empty(), "{diags:?}");
+    let mut ai = Providers::in_dirs(vec![dir]);
+    let mut rt = Runtime::new(&p, &mut ai);
+    let flow = rt.flows(0)[0];
+    let out = rt.run(
+        0,
+        flow,
+        HashMap::from([("message".to_string(), Value::Text("x".into()))]),
+    );
+    let calls = std::fs::read_to_string(&log).unwrap().lines().count();
+    (out, calls)
+}
+
+#[cfg(unix)]
+#[test]
+fn otherwise_catches_an_answer_outside_the_list() {
+    let (out, calls) = zebra_run(
+        "zebra_otherwise",
+        "flow f message as text, gives text:
+    ask kind, answer is one of a, b:
+        Classify.
+    when kind is a:
+        finish with \"a\"
+    when kind is b:
+        finish with \"b\"
+    otherwise:
+        finish with \"unknown\"
+",
+    );
+    assert_eq!(out.unwrap(), Value::Text("unknown".into()));
+    assert_eq!(calls, 1, "no retry when otherwise handles it");
+}
+
+#[cfg(unix)]
+#[test]
+fn without_otherwise_an_answer_outside_the_list_is_an_error() {
+    let (out, calls) = zebra_run(
+        "zebra_strict",
+        "flow f message as text, gives text:
+    ask kind, answer is one of a, b:
+        Classify.
+    when kind is a:
+        finish with \"a\"
+    when kind is b:
+        finish with \"b\"
+",
+    );
+    assert!(matches!(out, Err(Halt::Error(e)) if e.contains("not one of")));
+    assert_eq!(calls, 3, "asked again before giving up");
+}

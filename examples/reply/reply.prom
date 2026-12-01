@@ -20,6 +20,9 @@ flow reply message as text, gives text:
     when kind is spam:
         stop with "Bỏ qua tin rác"
 
+    otherwise:
+        stop with "Không phân loại được, chuyển cho nhân viên"
+
 
 test "spam is ignored":
     message: "Trúng thưởng 100 triệu, bấm link ngay"
@@ -37,3 +40,8 @@ test "questions get an answer":
     pretend kind is question
     pretend response is "Dạ còn ạ"
     expect steps: kind, response
+
+test "an answer outside the list goes to otherwise":
+    message: "???"
+    pretend kind is "không rõ"
+    expect stop: "Không phân loại được, chuyển cho nhân viên"

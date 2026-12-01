@@ -22,9 +22,12 @@ flow reply message as text, gives text:
 
     when kind is spam:
         stop with "Ignored spam"
+
+    otherwise:
+        stop with "Could not classify; passing to a person"
 ```
 
-Every answer the AI can give has its branch; leave one out and `prom check` reports it. (`otherwise:` can also catch all remaining answers in one branch.) This file runs on its own: no project setup, no imports, no configuration.
+Every listed answer has its branch; leave one out and `prom check` reports it. `otherwise` handles the case where the AI replies with something outside the list. This file runs on its own: no project setup, no imports, no configuration.
 
 ## Core ideas
 

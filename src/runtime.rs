@@ -26,6 +26,9 @@ pub struct AskRequest<'a> {
     pub documents: Vec<(String, String)>,
     pub values: Vec<(String, Value)>,
     pub model: &'a Model,
+    /// A `when` right after this question has `otherwise`, so an answer
+    /// outside the list goes there instead of being asked again (spec §5.4).
+    pub fallback: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -323,7 +326,13 @@ impl<'p, 'a> Runtime<'p, 'a> {
     }
 
     fn block(&mut self, fr: &mut Frame<'p>, stmts: &'p [Stmt]) -> Result<Next, Halt> {
-        for s in stmts {
+        for (i, s) in stmts.iter().enumerate() {
+            if let Stmt::Ask(a) = s {
+                let fallback = has_fallback(&a.name.name, &stmts[i + 1..]);
+                let v = self.ask(fr, a, fallback)?;
+                fr.vars.insert(a.name.name.clone(), v);
+                continue;
+            }
             if let Next::Done(v) = self.stmt(fr, s)? {
                 return Ok(Next::Done(v));
             }
@@ -334,7 +343,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
     fn stmt(&mut self, fr: &mut Frame<'p>, s: &'p Stmt) -> Result<Next, Halt> {
         match s {
             Stmt::Ask(a) => {
-                let v = self.ask(fr, a)?;
+                let v = self.ask(fr, a, false)?;
                 fr.vars.insert(a.name.name.clone(), v);
             }
             Stmt::Set { name, value } => {
@@ -409,7 +418,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
         Ok(Next::Go)
     }
 
-    fn ask(&mut self, fr: &mut Frame<'p>, a: &'p AskStmt) -> Result<Value, Halt> {
+    fn ask(&mut self, fr: &mut Frame<'p>, a: &'p AskStmt, fallback: bool) -> Result<Value, Halt> {
         let key = StepKey {
             module: fr.m,
             flow: fr.flow.name.name.clone(),
@@ -464,6 +473,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
             documents,
             values,
             model,
+            fallback,
         };
         let answer = self.ai.ask(&req)?;
         self.trace.push(TraceEntry {
@@ -702,4 +712,16 @@ fn arith(op: BinOp, a: &Value, b: &Value) -> Result<Value, Halt> {
             x / y
         }
     }))
+}
+
+/// Whether the first `when` on `name` after its question has `otherwise`.
+fn has_fallback(name: &str, rest: &[Stmt]) -> bool {
+    rest.iter()
+        .find_map(|s| match s {
+            Stmt::When(g) if g.subject.as_path().is_some_and(|p| p == [name]) => {
+                Some(g.otherwise.is_some())
+            }
+            _ => None,
+        })
+        .unwrap_or(false)
 }

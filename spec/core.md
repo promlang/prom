@@ -310,7 +310,18 @@ otherwise:
 
 - Consecutive `when` lines **on the same value** form a group. Each branch is written on one line after the `:`, or as an indented block.
 - **Every branch must be covered:** a `when` group on a set of choices must cover every choice, or have `otherwise`. A missing branch is an error (E0260). This way every input has a defined path.
+- **`otherwise` also catches an answer outside the list.** The AI is held to the listed answers, but a model can still reply with something else. If the first `when` group on a question's answer has `otherwise`, such a reply goes there at once. Without `otherwise`, the runtime asks again, and stops with an error after 3 wrong answers. So `otherwise` is useful even when every answer has its own `when`: it says what to do when the AI does not keep to the list.
 - On a single line, `ask` cannot follow the `:`, because `ask` needs a prompt block below it.
+
+```prom
+when kind is question:   ...
+when kind is complaint:  ...
+when kind is spam:       ...
+otherwise:
+    stop with "Could not classify; passing to a person"
+```
+
+A test reaches that branch by pretending an answer in quotes: `pretend kind is "unclear"`.
 
 ### 5.5. `for each`
 

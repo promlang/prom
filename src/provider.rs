@@ -10,6 +10,7 @@
 //! model and brings the answer back.
 
 use crate::runtime::{Ai, Answer, AskRequest, Halt, Usage};
+use crate::value::{Schema, Value};
 use serde_json::{Value as Json, json};
 use std::collections::HashMap;
 use std::io::Write;
@@ -235,6 +236,19 @@ impl Ai for Providers {
                     Err(e) => e,
                 },
             };
+            // An answer outside the list goes to `otherwise` when there is one.
+            if req.fallback && matches!(req.schema, Schema::Choice { .. }) {
+                let raw = match &resp["answer"] {
+                    Json::String(s) => s.clone(),
+                    Json::Null => String::new(),
+                    other => other.to_string(),
+                };
+                return Ok(Answer {
+                    value: Value::Choice(raw),
+                    usage: Some(usage),
+                    attempts: attempt,
+                });
+            }
             body["retry"] = json!({"answer": resp["answer"], "problem": problem});
         }
         Err(Halt::Error(format!(

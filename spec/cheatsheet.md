@@ -40,7 +40,7 @@ Full definitions are in [`core.md`](core.md).
 | `add item to booked` | appends to the end of a list |
 | `if ...:` / `else if ...:` / `else:` | branches on a condition |
 | `when topic is billing: ...` | branches on an answer, must cover every branch or have `otherwise` |
-| `otherwise:` | all remaining cases |
+| `otherwise:` | all remaining cases, and any answer the AI gives outside the list |
 | `for each line in invoice.lines:` | loop |
 | `set r to run billing.handle` | runs another flow, passing inputs with the same name automatically |
 | `run billing.handle with ticket: t` | passes an input with a different name |
@@ -75,6 +75,7 @@ Full definitions are in [`core.md`](core.md).
 | `test "name":` | a test (add `for <flow>` if the file has several flows) |
 | `ticket:` + fields | input data |
 | `pretend topic is billing` | fixes an answer, does not call the AI |
+| `pretend topic is "unclear"` | an answer outside the list, to test `otherwise` |
 | `pretend billing.assess is assessment:` + fields | fixes an answer in another module |
 | `pretend account is office then software` | a question inside a loop, one answer per iteration |
 | `expect steps: topic, billing.assess` | expected path |

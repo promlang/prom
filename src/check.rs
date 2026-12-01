@@ -1776,6 +1776,11 @@ impl<'a> Checker<'a> {
                         );
                     }
                     for v in &pr.values {
+                        // Quoted text stands for an answer outside the list,
+                        // to test the `otherwise` that catches it.
+                        if matches!(step.ty, Ty::Choice(_)) && matches!(v.kind, ExprKind::Str(_)) {
+                            continue;
+                        }
                         self.check_expr(&mut ctx, v, &step.ty);
                     }
                     pinned.insert(key);
