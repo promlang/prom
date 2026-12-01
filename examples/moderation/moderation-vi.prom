@@ -2,12 +2,12 @@
 # Only the content changes: keywords, names and the tests' structure stay the same.
 # Run: prom run moderation-vi.prom "Công thức hay quá, tối qua mình làm thử rồi!"
 
-flow moderate comment as text, gives text:
+flow moderate comment as text, gives text, optional:
 
-    ask decision, answer is one of fine, needs_human, remove:
+    ask decision, answer is one of fine, "needs a person", remove:
         Quyết định xử lý bình luận này trên trang công khai của chúng ta.
         - fine: thân thiện, góp ý, hoặc lạc đề nhưng vô hại
-        - needs_human: có thể ổn hoặc không tùy ngữ cảnh, ví dụ mỉa mai, phàn nàn
+        - needs a person: có thể ổn hoặc không tùy ngữ cảnh, ví dụ mỉa mai, phàn nàn
           nêu tên nhân viên, có đường link, hoặc nói về y tế, pháp luật
         - remove: xúc phạm, đe dọa, thù ghét, quảng cáo rác, hoặc lộ thông tin riêng của người khác
         Góp ý thẳng thắn về chúng ta vẫn là fine.
@@ -15,7 +15,7 @@ flow moderate comment as text, gives text:
     when decision is fine:
         finish with "Đã đăng"
 
-    when decision is needs_human:
+    when decision is "needs a person":
         ask note about comment, answer is text:
             Trong một câu ngắn, nói cho người kiểm duyệt cần xem điều gì ở bình luận này.
         finish with "Chuyển người kiểm duyệt: " + note
@@ -26,28 +26,33 @@ flow moderate comment as text, gives text:
             Nêu quy định bị vi phạm, không nhắm vào người viết.
         finish with "Đã gỡ: " + reason
 
+    # No clear decision: no result; a moderator will look at it.
     otherwise:
-        stop with "Chưa quyết định được: người kiểm duyệt sẽ xem"
+        finish
 
 
 test "a friendly comment is published":
     comment: "Công thức hay quá, tối qua mình làm thử rồi!"
     pretend decision is fine
     expect steps: decision
+    expect result: "Đã đăng"
 
 test "an unclear comment goes to a person with a reason":
     comment: "Chị Lan ở quầy hôm nay nhiệt tình THẬT SỰ luôn đó..."
-    pretend decision is needs_human
+    pretend decision is "needs a person"
     pretend note is "Có thể là mỉa mai, và có nêu tên nhân viên."
     expect steps: decision, note
+    expect result: "Chuyển người kiểm duyệt: Có thể là mỉa mai, và có nêu tên nhân viên."
 
 test "an abusive comment is removed with a reason":
     comment: "Cả đám ngu hết, tôi biết nhà mấy người ở đâu đấy"
     pretend decision is remove
     pretend reason is "Bình luận bị gỡ vì có lời đe dọa."
     expect steps: decision, reason
+    expect result: "Đã gỡ: Bình luận bị gỡ vì có lời đe dọa."
 
 test "an answer outside the list goes to a person":
     comment: "???"
     pretend decision is "không rõ"
-    expect stop: "Chưa quyết định được: người kiểm duyệt sẽ xem"
+    expect steps: decision
+    expect result: missing

@@ -1,33 +1,39 @@
 # Sort an incoming email, and draft a reply only when one is needed.
 # For anyone with a busy inbox: urgent mail and mail that needs an answer
-# get a draft to check and send; newsletters are filed; spam is dropped.
+# get a draft to check and send. Newsletters and spam need no reply, and an
+# email that cannot be sorted is left for a person: the result is then empty.
 # Basic keywords only. Run: prom run email-triage.prom "Hi, can we move Friday's call to 3pm?"
 
-flow triage email as text, gives text:
+flow triage email as text, gives text, optional:
 
-    ask kind, answer is one of urgent, needs_reply, newsletter, spam:
+    ask kind, answer is one of urgent, "needs reply", newsletter, spam:
         Sort this email into one of four groups:
         - urgent: something is broken, late, or due today, and the sender needs help now
-        - needs_reply: a real person asks a question or wants an answer, but it can wait
+        - needs reply: a real person asks a question or wants an answer, but it can wait
         - newsletter: a mailing list, an announcement, or a promotion I signed up for
         - spam: unwanted mail, scams, or messages that push me to click a link
 
-    when kind is urgent or needs_reply:
-        ask draft about email and kind, answer is text:
-            Draft a short, friendly reply to this email.
-            If it is urgent, say I have seen it and will update them within two hours.
-            If I would need to check something first, say I will get back to them
-            by the end of the week. Do not promise anything else. Sign it "Best, Sam".
-        finish with draft
+    when kind is urgent:
+        ask draft about email, answer is text:
+            Draft a short, friendly reply to this urgent email. Say I have seen it
+            and will update them within two hours. Do not promise anything else.
+            Sign it "Best, Sam".
 
-    when kind is newsletter:
-        finish with "Newsletter: filed, no reply needed"
+    when kind is "needs reply":
+        ask draft about email, answer is text:
+            Draft a short, friendly reply to this email. If I would need to check
+            something first, say I will get back to them by the end of the week.
+            Do not promise anything else. Sign it "Best, Sam".
 
-    when kind is spam:
-        stop with "Spam: deleted"
+    # No reply needed: newsletters are filed, spam is dropped.
+    when kind is newsletter or spam:
+        finish
 
+    # Could not sort it: no draft, leave it for a person.
     otherwise:
-        stop with "Could not sort this email: leave it for a person"
+        finish
+
+    finish with draft
 
 
 test "urgent mail gets a draft reply":
@@ -35,24 +41,28 @@ test "urgent mail gets a draft reply":
     pretend kind is urgent
     pretend draft is "Thanks for flagging this. I'm on it and will update you within two hours. Best, Sam"
     expect steps: kind, draft
+    expect result: "Thanks for flagging this. I'm on it and will update you within two hours. Best, Sam"
 
 test "a question gets a draft reply":
     email: "Hi Sam, could we move Friday's call to 3pm?"
-    pretend kind is needs_reply
+    pretend kind is "needs reply"
     pretend draft is "3pm on Friday works for me. Best, Sam"
     expect steps: kind, draft
+    expect result: "3pm on Friday works for me. Best, Sam"
 
 test "newsletters are filed without a reply":
     email: "This week in gardening: 10 plants for shady corners"
     pretend kind is newsletter
     expect steps: kind
+    expect result: missing
 
-test "spam stops the flow":
+test "spam gets no reply":
     email: "You have won $1,000,000! Click here to claim"
     pretend kind is spam
-    expect stop: "Spam: deleted"
+    expect result: missing
 
-test "an answer outside the list goes to a person":
+test "an answer outside the list is left for a person":
     email: "Re: re: fwd: (no subject)"
     pretend kind is "unsure"
-    expect stop: "Could not sort this email: leave it for a person"
+    expect steps: kind
+    expect result: missing

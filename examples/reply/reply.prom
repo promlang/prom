@@ -1,8 +1,10 @@
 # Reply to a customer message: one file, no setup needed.
 # Prompts are in Vietnamese on purpose: prompt text can be in any language.
+# The result is the reply to send, or nothing: spam gets no reply, and a
+# message that cannot be sorted is left for a person.
 # Run: prom run reply.prom "Shop ơi, áo size M còn không?"
 
-flow reply message as text, gives text:
+flow reply message as text, gives text, optional:
 
     ask kind, answer is one of question, complaint, spam:
         Tin nhắn này của khách là câu hỏi, lời phàn nàn, hay tin rác?
@@ -17,31 +19,36 @@ flow reply message as text, gives text:
             Viết lời xin lỗi ngắn, chân thành, hứa sẽ kiểm tra và phản hồi trong ngày.
         finish with apology
 
+    # Spam gets no reply.
     when kind is spam:
-        stop with "Bỏ qua tin rác"
+        finish
 
+    # Not sorted: no reply; a person will read it.
     otherwise:
-        stop with "Không phân loại được, chuyển cho nhân viên"
+        finish
 
 
-test "spam is ignored":
+test "spam gets no reply":
     message: "Trúng thưởng 100 triệu, bấm link ngay"
     pretend kind is spam
-    expect stop: "Bỏ qua tin rác"
+    expect result: missing
 
 test "complaints get an apology":
     message: "Giao hàng trễ 3 ngày rồi"
     pretend kind is complaint
     pretend apology is "Shop xin lỗi bạn..."
     expect steps: kind, apology
+    expect result: "Shop xin lỗi bạn..."
 
 test "questions get an answer":
     message: "Shop ơi, áo size M còn không?"
     pretend kind is question
     pretend response is "Dạ còn ạ"
     expect steps: kind, response
+    expect result: "Dạ còn ạ"
 
-test "an answer outside the list goes to otherwise":
+test "an answer outside the list is left for a person":
     message: "???"
     pretend kind is "không rõ"
-    expect stop: "Không phân loại được, chuyển cho nhân viên"
+    expect steps: kind
+    expect result: missing

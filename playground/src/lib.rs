@@ -771,9 +771,12 @@ mod tests {
         assert_eq!(r["text"], "Sorry!");
         assert_eq!(r["steps"][1]["from"], "you");
 
+        // Spam gets no reply: the flow finishes without a result.
         req["answers"] = json!(["spam"]);
         let r = run_json("x.prom", REPLY, &[], &req);
-        assert_eq!(r["status"], "stopped");
+        assert_eq!(r["status"], "finished");
+        assert!(r["result"].is_null(), "{r}");
+        assert_eq!(r["text"], "");
     }
 
     /// A record type that holds itself shows, and runs, without going round

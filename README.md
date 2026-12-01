@@ -5,7 +5,7 @@
 Prom is a language for working with AI, made for anyone who wants to learn it, not only programmers. A handful of plain English keywords give a program its shape: inputs, questions to the AI, branches, results. What you ask the AI, you write in your own words, in any language.
 
 ```prom
-flow reply message as text, gives text:
+flow reply message as text, gives text, optional:
 
     ask kind, answer is one of question, complaint, spam:
         Is this customer message a question, a complaint, or spam?
@@ -20,14 +20,16 @@ flow reply message as text, gives text:
             Write a short, sincere apology. Promise to look into it today.
         finish with apology
 
+    # Spam gets no reply.
     when kind is spam:
-        stop with "Ignored spam"
+        finish
 
+    # Not sorted: no reply; a person will read it.
     otherwise:
-        stop with "Could not classify; passing to a person"
+        finish
 ```
 
-Every listed answer has its branch; leave one out and `prom check` reports it. `otherwise` handles the case where the AI replies with something outside the list. This file runs on its own: no project setup, no imports, no configuration.
+Every listed answer has its branch; leave one out and `prom check` reports it. `otherwise` handles the case where the AI replies with something outside the list. `gives text, optional` says the flow may end without a reply: a plain `finish` gives none. This file runs on its own: no project setup, no imports, no configuration.
 
 ## Core ideas
 
@@ -50,7 +52,7 @@ Like PHP on cheap hosting, the basics are enough to build real things:
 | `if` / `else` | branch on a condition |
 | `set ... to ...` | keep a value |
 | `for each ... in ...`, `for each n from 1 to 10` | repeat for each item, or count |
-| `finish with` / `stop with` | end with a result, or stop with an error |
+| `finish with` / `finish` / `stop with` | end with a result, end without one, or stop with an error |
 | `hand over to` | pass the work to a flow in another file |
 | `test` / `pretend` / `expect` | testing |
 
