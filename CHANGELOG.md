@@ -19,9 +19,48 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 - `decompose(t)` gives `t` in Unicode NFD: each letter with accents as the
   letter followed by its accents, which `is_mark` finds
   ([core.md §5.10](spec/core.md)).
+- Tests can check the result of a flow: `expect result: <value>`, with a
+  value written out, a list, a record (inline or as a block of fields), or
+  `missing`. It may go with `expect steps`, or alone; with `expect stop` it
+  is an error (new code E0297). The result is compared as prom compares
+  values: an answer equals text of the same spelling, numbers compare by
+  value, records field by field. A failure shows the expected and the
+  actual result. `prom replay --to-test` now prints `expect result:` too
+  ([core.md §8](spec/core.md)).
+- A flow can end normally without a result: `gives text, optional` (any
+  type), then a plain `finish` gives `missing`. `prom run` prints nothing
+  and exits 0, `prom serve` answers `{"result": null}` and lists the result
+  schema as `anyOf` the type and `null`, and a test says
+  `expect result: missing` ([core.md §4.4, §5.7](spec/core.md)).
+- Answers with spaces: `answer is one of "needs reply", spam, "follow up"`,
+  in named choices too. A quoted answer is used as written in `when`,
+  `pretend`, `expect result` and the JSON Schema sent to the AI; quoted text
+  spelled like an answer is that answer, and other quoted text in a test is
+  still an answer outside the list. Messages show quoted answers in quotes
+  ([core.md §5.1](spec/core.md)).
+- Two `ask` (or `set`) lines may make the same name when they sit in
+  branches that never both run: different branches of one `when` group, or
+  `if` and `else`. They must have the same type (new code E0246, naming
+  both). After the branches, a name asked in them can be used only if every
+  branch that goes on makes it; otherwise it is unknown there (E0240). Tests
+  name the question once ([core.md §5.2](spec/core.md)).
 
 ### Changed
 
+- The examples `reply`, `email-triage` and `moderation` (and its Vietnamese
+  twin) end with a plain `finish` and no result where nothing needs to be
+  sent (spam, mail with no reply needed, a message left for a person),
+  instead of `stop with`, which now only means an error. Their tests check
+  the result with `expect result`. `email-triage` asks for its draft in two
+  branches with prompts of their own, and its answers include
+  `"needs reply"`; `moderation` has `"needs a person"`.
+- E0271 (`finish` without a value in a flow with `gives`) now notes that
+  `gives text, optional` allows it.
+- `prom ast`: a `flow` has `gives_optional`; a `test` has `result`, an
+  `expect_result` node or `null`; an `option` and the options of a
+  `one_of_type` may come from quoted answers ([spec/ast.md](spec/ast.md)).
+  A change to a reference format, allowed by
+  [spec/stability.md §2.4](spec/stability.md).
 - `prom ast` gives every node two more fields after `line` and `col`:
   `end_line` and `end_col`, the line and column just after the node,
   half-open like the ranges of `prom check --json`. A value or a line ends

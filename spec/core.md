@@ -18,16 +18,16 @@ PHP once served the low-cost web: you only needed to understand the structure an
 | Keyword | Used to |
 |---|---|
 | `flow` | declare a process, its inputs and its result |
-| `ask ..., answer is ...` | ask the AI. The answer is `text`, `number`, `yes/no`, or `one of a, b, c` |
+| `ask ..., answer is ...` | ask the AI. The answer is `text`, `number`, `yes/no`, or `one of a, b, c` (an answer with spaces in quotes: `one of "needs reply", spam`) |
 | `ask ..., with prices` | give the AI a document of your own: `prices.md` next to the file is found by name, nothing to declare |
 | `when ... is ...` / `otherwise` | branch on an answer, a text or a number |
 | `if` / `else` | branch on a condition, such as `is one of "yes", "y"` |
 | `set ... to ...` | store a value |
 | `for each ... in ...` | loop over a list |
 | `for each n from 1 to 10` | count |
-| `finish with` / `stop with` | finish, or stop because of an error |
+| `finish with` / `finish` / `stop with` | finish with a result, finish without one (`gives text, optional`), or stop because of an error |
 | `hand over to` | pass the work to a flow in another file |
-| `test` / `pretend` / `expect` | testing |
+| `test` / `pretend` / `expect` | testing: `expect steps`, `expect result`, `expect stop` |
 
 A single `.prom` file runs on its own, with no `prom.toml`. See `examples/reply/reply.prom`, and `examples/shop/shop.prom` for a document.
 
@@ -205,6 +205,8 @@ category is one of:
 
 then write `answer is category`. Both ways give the same result: `when` must still cover every branch.
 
+An answer may be written in quotes, here as on the `ask` line (§5.1): `"needs reply"   "A real person is waiting for an answer"`.
+
 ### 4.3. Documents: `knowledge`
 
 Basic use needs no declaration: `ask ..., with prices` gives the question the file `prices.md` (or `prices.txt`) found in the project (§2.3). Declare `knowledge` (advanced) only when the file name does not match, or the file is ambiguous:
@@ -227,13 +229,14 @@ flow handle ticket, gives reply:
 Syntax of the first line:
 
 ```
-flow <name> [<input> {and <input>}] [, gives <type>]:
+flow <name> [<input> {and <input>}] [, gives <type> [, optional]]:
 ```
 
 - Each input is a name. If a type with the same name exists, the input has that type: `ticket` has type `ticket`. For a different type, use `as`: `document as text`.
 - An input of a record type guarantees that the record has every field of the type, of the right type; optional fields that are not there are `missing`. Records are **open**: a record given to a flow keeps the fields its type does not declare, also inside lists and other records, and passes them on unchanged (§5.6). The flow can only read the fields of the type. Answers of the AI are the exception: they have exactly the fields of their type, and nothing else (§6.1).
 - Multiple inputs are joined with `and`: `flow refund ticket and order, gives reply:`.
 - `gives` declares the result type. Leave it out if the flow returns nothing.
+- `gives text, optional` (any type, then `, optional`) says the flow may also end **without a result**: a plain `finish` ends it with `missing` (§5.7). This is a normal ending, not an error: `prom run` prints nothing, and `prom serve` answers `{"result": null}`. A flow that runs it gets an optional value; check it with `is not missing` (§5.3).
 
 ### 4.5. Records as blocks
 
@@ -269,10 +272,11 @@ ask <name> [about <value> {and <value>}], answer is <type>
 - `<name>` is both the name of the question (used in tests and traces) and the name of the variable that holds the answer.
 - `about` lists the values the AI can see: variables (`ticket`) or fields (`extracted.vendor`, which the AI sees under the name `vendor`). Without `about`, the AI sees all inputs of the flow.
 - `answer is` is the answer type. The most common is **a set of choices written on the same line**: `answer is one of approve, reject`. Other options are built-in types (`text`, `yes/no`...), declared record types, and `list of X`.
+- **Answers with spaces** are written in quotes: `answer is one of "needs reply", spam, "follow up"`. A quoted answer is used exactly as written everywhere: in `when kind is "needs reply":`, in `pretend kind is "needs reply"`, in `expect result: "needs reply"`, and in the list of answers sent to the AI. Quoted text spelled like an answer *is* that answer (`"spam"` and `spam` are the same); in a test, any other quoted text is an answer outside the list (§5.4).
 - `using` picks a model from `prom.toml`. The default is `default`.
 - `with` adds documents for this question only.
 - The indented block right below is the **prompt**, read as is.
-- Question names must be unique within a flow.
+- Question names must be unique within a flow, with one exception: two `ask` lines in branches that never both run may share a name (§5.2).
 
 ### 5.2. `set` and `add`
 
@@ -292,6 +296,21 @@ add line to booked
       text: c
   ```
 - Variables are scoped to the whole flow, except variables of a `for each` loop.
+- **The same name in branches that never both run.** Two `ask` lines, two `set` lines, or one of each may make the same name when they sit in branches that exclude each other: different branches of one `when` group (`otherwise` included), or the `if` and the `else` (or `else if`) of one `if`. They must give it the same type (E0246). After the branches, a name that an `ask` makes in any of them can be used only if every branch that goes on makes it; a branch that ends with `finish`, `stop` or `hand over to` does not need to. Otherwise the name is unknown there (E0240), not optional. (A name made only by `set` lines is a variable of the whole flow, as above.) Anywhere else, the same name twice is still an error (E0241, E0242).
+
+  ```prom
+  when kind is urgent:
+      ask draft, answer is text:
+          Draft a reply that says I will call back within two hours.
+  when kind is "needs reply":
+      ask draft, answer is text:
+          Draft a reply that says I will answer by Friday.
+  otherwise:
+      finish
+  finish with draft
+  ```
+
+  Tests name the question once (`pretend draft is "..."`, `expect steps: kind, draft`): whichever of the two ran is the one that counts.
 - A variable gets its type from its first value. A variable that starts out without a value takes the type of the first value it gets later (advanced):
 
   ```prom
@@ -366,7 +385,9 @@ otherwise:
     stop with "Could not classify; passing to a person"
 ```
 
-A test reaches that branch by pretending an answer in quotes: `pretend kind is "unclear"`.
+A test reaches that branch by pretending an answer in quotes that is not in the list: `pretend kind is "unclear"`.
+
+- **Quoted answers** (§5.1) are written in quotes after `when` too: `when kind is "needs reply":`. Messages show them in quotes: ``no `when` for `"needs reply"` ``.
 
 ### 5.5. `for each`
 
@@ -401,12 +422,13 @@ hand over to billing.handle
 
 ```prom
 finish with answer
-finish                       # flow without gives
+finish                       # flow without gives, or with gives ..., optional
 stop with "Tổng tiền không khớp"
 ```
 
 - `finish` ends the flow and returns the result.
-- `stop` stops the flow with an error. The error propagates to the calling flow.
+- A plain `finish` ends a flow without `gives`. In a flow with `gives text, optional` (§4.4), it ends the flow normally with no result (`missing`): use it when there is nothing to give back, such as no reply for spam, or a message left for a person. In a flow whose `gives` is not optional, it is an error (E0271).
+- `stop` stops the flow with an error. The error propagates to the calling flow. Keep it for real errors; a flow that just has nothing to give back uses `finish` with `gives ..., optional`.
 - In a flow with `gives`, every path must end with `finish`, `stop`, or `hand over to` (E0270).
 
 ### 5.8. Expressions
@@ -678,14 +700,20 @@ test "large refunds always go to a person":
 test "an invoice whose lines do not add up is rejected":
     ...
     expect stop: "Tổng các dòng không khớp với cộng tiền hàng"
+
+test "spam gets no reply" for reply:
+    message: "You won a prize, click here"
+    pretend kind is spam
+    expect result: missing
 ```
 
 - `test "<name>" [for <flow>]:`. Leave out `for` when the file has only one flow.
 - Lines of the form `<input name>: <value>` give the input data. Records are written as blocks.
 - `pretend <question> is <answer>` fixes an answer without calling the AI. A question in another flow is written `module.question`, or `module.flow.question` if needed to tell them apart. A question inside a loop takes several answers joined with `then`: `pretend account is office then software`.
-- `expect steps: a, b, c` is the expected path. `expect stop: "..."` is the expected error. Each test has exactly one `expect` line.
+- `expect steps: a, b, c` is the expected path. `expect result: <value>` is the expected result of the flow: a value written out (`"Dạ còn ạ"`, `12`, `yes`, an answer such as `spam` or `"needs reply"`), a list, a record (`{ total: 62 }`, or a block of fields under `expect result:`), or `missing` for a flow that ended without a result. `expect stop: "..."` is the expected error.
+- A test has `expect steps`, `expect result`, or both; or `expect stop` alone. `expect stop` with `expect result` is an error (E0297): a flow that stops has no result. The result is compared as prom compares values (`is`): an answer equals text with the same spelling, numbers compare by value (`62` and `62.0` are equal), records field by field, a field left out being `missing`. On a failure, `prom test` shows the expected and the actual result.
 - A test where every question on the path is covered by `pretend` is an **offline test**: it runs without a network, costs nothing, and always gives the same result.
-- `prom check` counts offline tests without running them. For `expect steps`, every listed question needs a `pretend`. For `expect stop`, only the questions on a path to that stop do: a `when` on a question with one pretended answer follows the branch it picks, while `if`, loops and flows called with `run` count every question they may ask.
+- `prom check` counts offline tests without running them. For `expect steps`, every listed question needs a `pretend`. For `expect result` alone, every question the flow may ask does. For `expect stop`, only the questions on a path to that stop do: a `when` on a question with one pretended answer follows the branch it picks, while `if`, loops and flows called with `run` count every question they may ask.
 
 ---
 

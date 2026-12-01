@@ -198,12 +198,15 @@ test "recorded run 2026-12-01T14:03:22Z":
     pretend kind is question
     pretend response is "Yes, size M is in stock."
     expect steps: kind, response
+    expect result: "Yes, size M is in stock."
 ```
 
 It has the inputs of the run, a `pretend` for every question that was
 answered (`then` when a question was asked more than once, `module.question`
-for a question in another file), and `expect steps:` for a run that finished
-or `expect stop:` for one that stopped. Every question is pretended, so the
+for a question in another file), and `expect steps:` and `expect result:`
+for a run that finished (`expect result:` only for a flow with `gives`;
+`missing` when it ended without a result), or `expect stop:` for one that
+stopped. Every question is pretended, so the
 test is an offline test: `prom test --offline` runs it with no AI call. The
 test describes the program as it is now; when the replay diverges, no test
 is printed and the exit code is `1`. A run that ended with an error, or

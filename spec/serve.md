@@ -52,7 +52,7 @@ runs: after editing a `.prom` file, a document or `prom.toml`, restart it.
       "flow": "reply",
       "path": "/flows/reply",
       "inputs": [{"name": "message", "schema": {"type": "string"}}],
-      "result": {"type": "string"}
+      "result": {"anyOf": [{"type": "string"}, {"type": "null"}]}
     }
   ]
 }
@@ -63,7 +63,8 @@ declares them. Each `schema` is the JSON Schema of the input's type, the same
 one prom uses for answers ([providers.md](providers.md)); records given as
 inputs may also carry fields their type does not declare (core.md §5.6).
 `result` is the schema of what the flow `gives`, or `null` for a flow that
-gives nothing.
+gives nothing. For `gives text, optional` it is
+`{"anyOf": [<schema>, {"type": "null"}]}`.
 
 ### `POST /flows/...`
 
@@ -73,7 +74,7 @@ body is `{}`. Fields the flow does not declare are ignored.
 
 | Status | Body | When |
 |---|---|---|
-| `200` | `{"result": ..., "trace": "<id>"}` | The flow finished. `result` is `null` for a flow that gives nothing |
+| `200` | `{"result": ..., "trace": "<id>"}` | The flow finished. `result` is `null` for a flow that gives nothing, and for a flow with `gives ..., optional` that ended with a plain `finish` |
 | `422` | `{"stop": "<message>", "trace": "<id>"}` | The flow ended with `stop with` |
 | `400` | `{"error": "..."}` | The body is not a JSON object, or an input is missing or has the wrong shape. The messages are those of `prom run`: ``flow `reply` needs input `message` ``, ``input `ticket`: ...`` |
 | `500` | `{"error": "...", "trace": "<id>"}` | The run failed: a provider error, a question that got no answer, an error in the program |

@@ -26,12 +26,14 @@ Full definitions are in [`core.md`](core.md). Reserved words and what may change
 | `flow handle ticket, gives reply:` | a process |
 | `flow refund ticket and order, gives reply:` | multiple inputs |
 | `flow process document as text, gives result:` | input with a type different from its name |
+| `flow reply message as text, gives text, optional:` | may also finish without a result (plain `finish`) |
 
 ## Statements in a flow
 
 | Written | Meaning |
 |---|---|
 | `ask topic, answer is one of a, b, c:` + prompt | asks the AI to pick one of the choices, the answer goes into the variable `topic` |
+| `ask kind, answer is one of "needs reply", spam:` | an answer with spaces goes in quotes, and is used as written everywhere |
 | `ask note, answer is text:` + prompt | asks the AI, answer is text |
 | `ask x about ticket and order, answer is T:` | lets the AI see only `ticket` and `order` |
 | `..., using fast` | uses the `fast` model from `prom.toml` |
@@ -47,6 +49,7 @@ Full definitions are in [`core.md`](core.md). Reserved words and what may change
 | `if ...:` / `else if ...:` / `else:` | branches on a condition |
 | `when topic is billing: ...` | branches on an answer, must cover every branch or have `otherwise` |
 | `when topic is billing or refund: ...` | one branch for several answers |
+| `when kind is "needs reply": ...` | a quoted answer |
 | `when c is "(" or "[": ...` | branch on text or a number; needs `otherwise:` |
 | `otherwise:` | all remaining cases, and any answer the AI gives outside the list |
 | `for each line in invoice.lines:` | loop over a list |
@@ -58,6 +61,8 @@ Full definitions are in [`core.md`](core.md). Reserved words and what may change
 | `together:` + `ask`/`set` lines | runs those lines at the same time, then waits for all (advanced) |
 | `hand over to billing.handle` | hands over to another flow completely, takes its result |
 | `finish with reply` | finishes, returns the result |
+| `finish` | finishes without a result: a flow without `gives`, or with `gives ..., optional` |
+| `ask draft` in two branches of one `when` (or `if`/`else`) | allowed: only one of them runs; same answer type; after the branches, usable if every branch that goes on makes it |
 | `stop with "Reason"` | stops with an error |
 
 ## Conditions
@@ -125,7 +130,8 @@ Never call the AI. See [`core.md` §5.10](core.md).
 | `pretend billing.assess is assessment:` + fields | fixes an answer in another module |
 | `pretend account is office then software` | a question inside a loop, one answer per iteration |
 | `expect steps: topic, billing.assess` | expected path |
-| `expect stop: "Reason"` | expected error |
+| `expect result: "Published"` | expected result: a value, a list, a record, or `missing`; may go with `expect steps` |
+| `expect stop: "Reason"` | expected error (not with `expect result`) |
 
 ## Command line
 
@@ -158,4 +164,5 @@ test "approve (offline)":
     request: "..."
     pretend verdict is approve
     expect steps: verdict
+    expect result: "Đã duyệt"
 ```

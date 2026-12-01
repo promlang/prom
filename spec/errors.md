@@ -25,7 +25,7 @@ Messages are printed in English so they are easy to search for. Each message com
 | E0107 | `test`, `pretend`, `expect` or `flow` placed inside a flow |
 | E0108 | `ask` written right after `:` on the same line |
 | E0109 | `ask` with no prompt below it |
-| E0110 | A test has more than one `expect` line |
+| E0110 | A test has more than one `expect steps` or `expect stop` line, or more than one `expect result` line |
 | E0112 | Chained comparison such as `a < b < c` |
 | E0113 | `otherwise` or `else` not following `when` or `if` |
 | E0114 | `ask`, `set`, `when`... placed outside a flow |
@@ -56,11 +56,12 @@ Messages are printed in English so they are easy to search for. Each message com
 
 | Code | Meaning |
 |---|---|
-| E0240 | Name does not exist |
-| E0241 | Name already used in the flow |
-| E0242 | Two `ask` with the same name in one flow |
+| E0240 | Name does not exist, including a name made in some branches of an `if` or `when` but not in every branch that goes on after it |
+| E0241 | Name already used in the flow (an `ask` or `set` in a branch that never runs with the one that made it is not a second use: core.md §5.2) |
+| E0242 | Two `ask` with the same name in one flow, unless they are in branches that never both run (core.md §5.2) |
 | E0243 | Changing the value of an input, an `ask` answer, or a loop variable; or `add` to a list, `set t[k] to` or `remove ... from` a table, that has not been created |
 | E0244 | `about` given something that is not a name, or two values with the same name |
+| E0246 | Two `ask` or `set` lines in branches that never both run make the same name with different types; the message names both |
 | E0250 | Wrong type, including a value of the wrong type given to a built-in, text joined with a number by `+` (use `text_of`), or a `for each ... from ... to` with values that are not integers |
 | E0251 | Field does not exist |
 | E0252 | Record is missing a required field, has an extra field, or sets a field twice |
@@ -71,11 +72,11 @@ Messages are printed in English so they are easy to search for. Each message com
 | E0257 | An `ask` whose answer is a table, or a list or record holding one: structured outputs cannot describe an object whose keys are not known in advance; ask for a list of records and fill the table from it |
 | E0258 | An `ask` whose answer holds a record type that holds itself (`stmt has:` with `body: list of stmt`), directly or inside a list or another record: structured outputs do not take a recursive schema; give the answer a fixed depth |
 | E0260 | `when` misses an answer and has no `otherwise` |
-| E0261 | Value in `when` or `is one of` is not a possible answer |
+| E0261 | Value in `when` or `is one of` is not a possible answer (quoted text that is not spelled like an answer included) |
 | E0263 | `when` on text or a number has no `otherwise:` (text and numbers have no closed list of values) |
 | E0264 | `when` on text or a number compares with a name or an expression; write the values out, or use `if` |
 | E0270 | A path in the flow does not end with `finish`, `stop` or `hand over to` |
-| E0271 | `finish` has no value when the flow has `gives`, or has a value when the flow has no `gives` |
+| E0271 | `finish` has no value when the flow has `gives` (and it is not `gives ..., optional`), or has a value when the flow has no `gives` |
 
 ## `together` (E030x)
 
@@ -96,6 +97,7 @@ Messages are printed in English so they are easy to search for. Each message com
 | E0294 | Question is asked only once but `pretend` gives several answers |
 | E0295 | `expect stop` is not a string |
 | E0296 | Cannot tell which flow the test is for |
+| E0297 | A test has both `expect stop` and `expect result`: a flow that stops has no result |
 
 ## Warnings
 
