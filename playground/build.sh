@@ -33,6 +33,10 @@ cp examples/reply/reply.prom examples/review/review.prom \
     examples/moderation/moderation.prom examples/moderation/moderation-vi.prom \
     examples/faq-bot/faq-bot.prom examples/faq-bot/faq.md \
     examples/invoice/invoice.prom "$site/play/"
+# The gallery at /examples/ shows the examples of this repository as they are.
+if [ -f "$site/tools/examples.mjs" ] && command -v node >/dev/null; then
+    node "$site/tools/examples.mjs" "$repo" "$site"
+fi
 # Code blocks on the other pages are colored by the same lexer, ahead of time.
 if [ -f "$site/tools/highlight.mjs" ] && command -v node >/dev/null; then
     node "$site/tools/highlight.mjs" "$site"
