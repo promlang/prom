@@ -45,3 +45,21 @@ jobs:
         run: cargo build -p prom-playground --target wasm32-unknown-unknown
       - name: clippy for WebAssembly
         run: cargo clippy -p prom-playground --target wasm32-unknown-unknown -- -D warnings
+
+  vscode:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: editors/vscode
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: editors/vscode/package-lock.json
+      - run: npm ci
+      - name: the grammar is valid and the annotated samples pass
+        run: npm test
+      - name: the extension packages
+        run: npx vsce package --no-dependencies

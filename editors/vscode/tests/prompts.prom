@@ -1,0 +1,64 @@
+# SYNTAX TEST "source.prom" "prompt blocks"
+flow reply message as text, gives text:
+# <---- keyword.other.prom
+#    ^^^^^ entity.name.function.prom
+#                  ^^ keyword.other.contextual.prom
+#                     ^^^^ support.type.builtin.prom
+#                           ^^^^^ keyword.other.contextual.prom
+#                                 ^^^^ support.type.builtin.prom
+
+    ask kind, answer is one of question, complaint, spam:  # the AI picks one
+#   ^^^ keyword.other.prom
+#       ^^^^ variable.other.question.prom
+#             ^^^^^^ keyword.other.contextual.prom
+#                    ^^ keyword.operator.logical.prom
+#                       ^^^ keyword.other.contextual.prom
+#                           ^^ keyword.other.contextual.prom
+#                                                          ^^^^^^^^^^^^^^^^^^ comment.line.number-sign.prom
+        When you finish, stop and ask: is this spam? Otherwise for each
+#       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ string.unquoted.prompt.prom
+#                ^^^^^^ - keyword
+#                        ^^^^ - keyword
+#                                 ^^^ - keyword
+#                                      ^^ - keyword
+#                                                              ^^^ - keyword
+#                                                                  ^^^^ - keyword
+
+        # not a comment, "not a string", {not} -> code
+#       ^^^^^^^^^^^^^^^ string.unquoted.prompt.prom
+#       ^^^^^^^^^^^^^^^ - comment
+#                        ^^^^^^^^^^^^^^ - string.quoted
+#                                              ^^ - keyword
+    when kind is question:
+#   ^^^^ keyword.control.prom
+#             ^^ keyword.operator.logical.prom
+        ask response, answer is text, using fast, with faq and policy:
+#       ^^^ keyword.other.prom
+#                     ^^^^^^ keyword.other.contextual.prom
+#                               ^^^^ support.type.builtin.prom
+#                                     ^^^^^ keyword.other.contextual.prom
+#                                                 ^^^^ keyword.other.contextual.prom
+#                                                          ^^^ keyword.operator.logical.prom
+            Answer briefly. Then finish with when set to yes.
+#           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ string.unquoted.prompt.prom
+#                                ^^^^^^ - keyword
+#                                            ^^^^ - keyword
+#                                                 ^^^ - keyword
+#                                                        ^^^ - constant
+        finish with response
+#       ^^^^^^ keyword.control.prom
+#              ^^^^ keyword.other.contextual.prom
+    otherwise:
+#   ^^^^^^^^^ keyword.control.prom
+        stop with "Could not classify"
+#       ^^^^ keyword.control.prom
+#            ^^^^ keyword.other.contextual.prom
+#                 ^^^^^^^^^^^^^^^^^^^^ string.quoted.double.prom
+
+ask top_level:
+# <--- keyword.other.prom
+    Ask lines at any level start a block.
+#   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ string.unquoted.prompt.prom
+finish with done
+# <------ keyword.control.prom
+#      ^^^^ keyword.other.contextual.prom

@@ -1,0 +1,101 @@
+# SYNTAX TEST "source.prom" "structure mode"
+use billing as b
+# <--- keyword.other.prom
+#           ^^ keyword.other.contextual.prom
+knowledge policy from "docs/refund-policy.md"
+# <--------- keyword.other.prom
+#                ^^^^ keyword.other.contextual.prom
+#                     ^^^^^^^^^^^^^^^^^^^^^^^ string.quoted.double.prom
+
+ticket has:
+# <------ entity.name.type.prom
+#      ^^^ keyword.other.contextual.prom
+    email: text, optional
+#          ^^^^ support.type.builtin.prom
+#                ^^^^^^^^ keyword.other.contextual.prom
+    tags: list of text
+#         ^^^^^^^ support.type.builtin.prom
+#                 ^^^^ support.type.builtin.prom
+
+flow count_words words as list of text, gives integer:
+# <---- keyword.other.prom
+#                      ^^ keyword.other.contextual.prom
+#                         ^^^^^^^ support.type.builtin.prom
+#                                       ^^^^^ keyword.other.contextual.prom
+#                                             ^^^^^^^ support.type.builtin.prom
+    set total to 0
+#   ^^^ keyword.other.prom
+#             ^^ keyword.other.contextual.prom
+#                ^ constant.numeric.prom
+    set with to 1_000.50  # `with` is a name here
+#       ^^^^ - keyword
+#            ^^ keyword.other.contextual.prom
+#               ^^^^^^^^ constant.numeric.prom
+    for each w in words:
+#   ^^^ keyword.control.prom
+#       ^^^^ keyword.other.contextual.prom
+#              ^^ keyword.other.contextual.prom
+        add w to seen
+#       ^^^ keyword.other.prom
+#             ^^ keyword.other.contextual.prom
+    for each n from 1 to 10:
+#   ^^^ keyword.control.prom
+#       ^^^^ keyword.other.contextual.prom
+#              ^^^^ keyword.other.contextual.prom
+#                     ^^ keyword.other.contextual.prom
+        set total to total + n
+#                 ^^ keyword.other.contextual.prom
+#                          ^ keyword.operator.prom
+    repeat while total < 100:
+#   ^^^^^^ keyword.control.prom
+#          ^^^^^ keyword.other.contextual.prom
+        set total to run double with value: total
+#                    ^^^ keyword.other.contextual.prom
+#                        ^^^^^^ entity.name.function.call.prom
+#                               ^^^^ keyword.other.contextual.prom
+    if total is not missing and yes:
+#   ^^ keyword.control.prom
+#            ^^ keyword.operator.logical.prom
+#               ^^^ keyword.operator.logical.prom
+#                   ^^^^^^^ constant.language.prom
+#                               ^^^ constant.language.prom
+        hand over to billing.handle
+#       ^^^^ keyword.other.contextual.prom
+#            ^^^^ keyword.other.contextual.prom
+#                 ^^ keyword.other.contextual.prom
+    set n to count(words)
+#            ^^^^^ entity.name.function.call.prom
+    finish with "a\"b\\c\n\t\r\u{1F600}\q"
+#                 ^^ constant.character.escape.prom
+#                    ^^ constant.character.escape.prom
+#                       ^^ constant.character.escape.prom
+#                         ^^ constant.character.escape.prom
+#                           ^^ constant.character.escape.prom
+#                             ^^^^^^^^^ constant.character.escape.prom
+#                                      ^^ invalid.illegal.escape.prom
+    set l to "a backslash at the end goes on\
+#                                           ^ invalid.illegal.escape.prom
+on the next line" + 1
+# <---------------- string.quoted.double.prom
+#                   ^ constant.numeric.prom
+    wait
+#   ^^^^ invalid.illegal.reserved.prom
+
+test "counts words":
+# <---- keyword.other.prom
+#    ^^^^^^^^^^^^^^ string.quoted.double.prom
+    words: ["a", "b"]
+    pretend account is office then software
+#   ^^^^^^^ keyword.other.prom
+#                   ^^ keyword.operator.logical.prom
+#                             ^^^^ keyword.other.contextual.prom
+    expect steps: account
+#   ^^^^^^ keyword.other.prom
+#          ^^^^^ keyword.other.contextual.prom
+    expect result: 2  # a comment
+#                     ^^^^^^^^^^^ comment.line.number-sign.prom
+# chủ_đề and đề_finish are names, not keywords
+# <---------------------------------------------- comment.line.number-sign.prom
+set đề_finish to chủ_đề
+#   ^^^^^^^^^ - keyword
+#                ^^^^^^ - keyword

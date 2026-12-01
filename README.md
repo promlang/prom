@@ -130,6 +130,8 @@ ok: 0 errors, 0 warnings
 - [`src/`](src/): the compiler and runtime, in Rust
 - [`editors/`](editors/): editor support; `prom lsp` is the language server ([setup](editors/README.md))
 - [`providers/`](providers/): AI providers, each a separate package
+- [`playground/`](playground/): the browser playground at [promlang.dev/play](https://promlang.dev/play/), compiled to WebAssembly; its `tokens()` colors code with the real lexer
+- [`editors/vscode/`](editors/vscode/): VS Code extension with a TextMate grammar (prompt blocks, keywords, contextual words, strings)
 - [`tests/fixtures/errors/`](tests/fixtures/errors/): files that are wrong on purpose; each declares the error codes it must produce
 - [`examples/reply/`](examples/reply/): reply to a customer message; one file, basic keywords only
 - [`examples/shop/`](examples/shop/): answer customers from your own price list (`with prices` reads `prices.md`)

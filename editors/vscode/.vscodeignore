@@ -1,0 +1,6 @@
+node_modules/**
+tests/**
+scripts/**
+*.vsix
+package-lock.json
+.gitignore

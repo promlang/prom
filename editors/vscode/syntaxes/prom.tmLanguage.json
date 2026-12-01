@@ -1,0 +1,488 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "prom",
+  "scopeName": "source.prom",
+  "fileTypes": [
+    "prom"
+  ],
+  "comment": "Follows spec/tokens.md of the prom repository: structure mode, and verbatim prompt blocks under `ask ...:` lines.",
+  "patterns": [
+    {
+      "include": "#prompt"
+    },
+    {
+      "include": "#structure"
+    }
+  ],
+  "repository": {
+    "prompt": {
+      "comment": "An `ask ...:` line (its first word is `ask`, it ends with `:`) starts a prompt block: every following line indented deeper than the `ask` line, and blank lines, are free text. Nothing in it is a keyword, a string or a comment.",
+      "name": "meta.prompt.prom",
+      "begin": "^([ \\t]*)(ask(?![\\p{L}\\p{N}\\p{M}_])(?:[^#\"\\n]|\"(?:[^\"\\\\\\n]|\\\\.)*\")*:)[ \\t]*(#.*)?$",
+      "beginCaptures": {
+        "2": {
+          "patterns": [
+            {
+              "include": "#structure"
+            }
+          ]
+        },
+        "3": {
+          "name": "comment.line.number-sign.prom"
+        }
+      },
+      "while": "^(?:\\1[ \\t]+(?=\\S)|[ \\t]*$)",
+      "patterns": [
+        {
+          "match": ".+",
+          "name": "string.unquoted.prompt.prom"
+        }
+      ]
+    },
+    "structure": {
+      "patterns": [
+        {
+          "include": "#comment"
+        },
+        {
+          "include": "#string"
+        },
+        {
+          "include": "#contextual"
+        },
+        {
+          "include": "#declaration"
+        },
+        {
+          "include": "#type"
+        },
+        {
+          "include": "#keyword"
+        },
+        {
+          "include": "#number"
+        },
+        {
+          "include": "#call"
+        },
+        {
+          "include": "#operator"
+        }
+      ]
+    },
+    "comment": {
+      "match": "#.*$",
+      "name": "comment.line.number-sign.prom"
+    },
+    "string": {
+      "name": "string.quoted.double.prom",
+      "comment": "A `\\` at the end of a line continues the string on the next line.",
+      "begin": "\"",
+      "end": "\"|(?<![\\\\\\n])$",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.definition.string.begin.prom"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.definition.string.end.prom"
+        }
+      },
+      "patterns": [
+        {
+          "comment": "`\\u{X}`: 1 to 6 hex digits naming a Unicode scalar value (at most 10FFFF, not D800 to DFFF)",
+          "match": "\\\\(?:[\"\\\\ntr]|u\\{(?!0*[dD][89a-fA-F][0-9a-fA-F]{2}\\})(?:[0-9a-fA-F]{1,5}|0[0-9a-fA-F]{5}|10[0-9a-fA-F]{4})\\})",
+          "name": "constant.character.escape.prom"
+        },
+        {
+          "match": "\\\\[^\\n]?",
+          "name": "invalid.illegal.escape.prom"
+        }
+      ]
+    },
+    "contextual": {
+      "patterns": [
+        {
+          "comment": "`, answer is`",
+          "match": "(,)\\s*(answer)(?=\\s+is(?![\\p{L}\\p{N}\\p{M}_]))",
+          "captures": {
+            "1": {
+              "name": "punctuation.separator.comma.prom"
+            },
+            "2": {
+              "name": "keyword.other.contextual.prom"
+            }
+          }
+        },
+        {
+          "comment": "`is one of`",
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])(is)\\s+(one)\\s+(of)(?![\\p{L}\\p{N}\\p{M}_])",
+          "captures": {
+            "1": {
+              "name": "keyword.operator.logical.prom"
+            },
+            "2": {
+              "name": "keyword.other.contextual.prom"
+            },
+            "3": {
+              "name": "keyword.other.contextual.prom"
+            }
+          }
+        },
+        {
+          "comment": "`list of`",
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])(list)\\s+(of)(?![\\p{L}\\p{N}\\p{M}_])",
+          "name": "support.type.builtin.prom"
+        },
+        {
+          "comment": "`email: text, optional`",
+          "match": "(,)\\s*(optional)(?=\\s*(?:$|,|\"|#))",
+          "captures": {
+            "1": {
+              "name": "punctuation.separator.comma.prom"
+            },
+            "2": {
+              "name": "keyword.other.contextual.prom"
+            }
+          }
+        },
+        {
+          "comment": "`, gives`, `, using`, `, with`",
+          "match": "(,)\\s*(gives|using|with)(?![\\p{L}\\p{N}\\p{M}_])",
+          "captures": {
+            "1": {
+              "name": "punctuation.separator.comma.prom"
+            },
+            "2": {
+              "name": "keyword.other.contextual.prom"
+            }
+          }
+        },
+        {
+          "comment": "`finish with`, `stop with`",
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])(finish|stop)\\s+(with)(?![\\p{L}\\p{N}\\p{M}_])",
+          "captures": {
+            "1": {
+              "name": "keyword.control.prom"
+            },
+            "2": {
+              "name": "keyword.other.contextual.prom"
+            }
+          }
+        },
+        {
+          "comment": "`hand over to`",
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])(hand)\\s+(over)\\s+(to)(?![\\p{L}\\p{N}\\p{M}_])",
+          "name": "keyword.other.contextual.prom"
+        },
+        {
+          "comment": "`for each n from 1 to 10`",
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])(for)\\s+(each)\\s+([\\p{L}_][\\p{L}\\p{N}\\p{M}_]*)\\s+(from)(?![\\p{L}\\p{N}\\p{M}_])(.*?)(?<![\\p{L}\\p{N}\\p{M}_])(to)(?![\\p{L}\\p{N}\\p{M}_])",
+          "captures": {
+            "1": {
+              "name": "keyword.control.prom"
+            },
+            "2": {
+              "name": "keyword.other.contextual.prom"
+            },
+            "3": {
+              "name": "variable.other.prom"
+            },
+            "4": {
+              "name": "keyword.other.contextual.prom"
+            },
+            "5": {
+              "patterns": [
+                {
+                  "include": "#structure"
+                }
+              ]
+            },
+            "6": {
+              "name": "keyword.other.contextual.prom"
+            }
+          }
+        },
+        {
+          "comment": "`for each x in`",
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])(for)\\s+(each)\\s+([\\p{L}_][\\p{L}\\p{N}\\p{M}_]*)\\s+(in|from)(?![\\p{L}\\p{N}\\p{M}_])",
+          "captures": {
+            "1": {
+              "name": "keyword.control.prom"
+            },
+            "2": {
+              "name": "keyword.other.contextual.prom"
+            },
+            "3": {
+              "name": "variable.other.prom"
+            },
+            "4": {
+              "name": "keyword.other.contextual.prom"
+            }
+          }
+        },
+        {
+          "comment": "`repeat while`",
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])(repeat)\\s+(while)(?![\\p{L}\\p{N}\\p{M}_])",
+          "captures": {
+            "1": {
+              "name": "keyword.control.prom"
+            },
+            "2": {
+              "name": "keyword.other.contextual.prom"
+            }
+          }
+        },
+        {
+          "comment": "`expect steps`",
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])(expect)\\s+(steps)(?![\\p{L}\\p{N}\\p{M}_])",
+          "captures": {
+            "1": {
+              "name": "keyword.other.prom"
+            },
+            "2": {
+              "name": "keyword.other.contextual.prom"
+            }
+          }
+        },
+        {
+          "comment": "`add to list:`",
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])(add)\\s+(to)(?![\\p{L}\\p{N}\\p{M}_])(?=\\s+[\\p{L}_][\\p{L}\\p{N}\\p{M}_]*\\s*:)",
+          "captures": {
+            "1": {
+              "name": "keyword.other.prom"
+            },
+            "2": {
+              "name": "keyword.other.contextual.prom"
+            }
+          }
+        },
+        {
+          "comment": "`set x to`, `add x to`: the first `to` after what is set or added",
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])(set|add)\\s+(.+?)\\s+(to)(?![\\p{L}\\p{N}\\p{M}_])",
+          "captures": {
+            "1": {
+              "name": "keyword.other.prom"
+            },
+            "2": {
+              "patterns": [
+                {
+                  "include": "#structure"
+                }
+              ]
+            },
+            "3": {
+              "name": "keyword.other.contextual.prom"
+            }
+          }
+        },
+        {
+          "comment": "`run billing.handle with`",
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])(?<!set |add |ask |\\.)(run)\\s+([\\p{L}_][\\p{L}\\p{N}\\p{M}_]*(?:\\.[\\p{L}_][\\p{L}\\p{N}\\p{M}_]*)*)\\s+(with)(?![\\p{L}\\p{N}\\p{M}_])",
+          "captures": {
+            "1": {
+              "name": "keyword.other.contextual.prom"
+            },
+            "2": {
+              "name": "entity.name.function.call.prom"
+            },
+            "3": {
+              "name": "keyword.other.contextual.prom"
+            }
+          }
+        },
+        {
+          "comment": "`run billing.handle`",
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])(?<!set |add |ask |\\.)(run)\\s+([\\p{L}_][\\p{L}\\p{N}\\p{M}_]*(?:\\.[\\p{L}_][\\p{L}\\p{N}\\p{M}_]*)*)(?=\\s*(?:$|#|\\)|,|\\]))",
+          "captures": {
+            "1": {
+              "name": "keyword.other.contextual.prom"
+            },
+            "2": {
+              "name": "entity.name.function.call.prom"
+            }
+          }
+        },
+        {
+          "comment": "`knowledge policy from`",
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])(knowledge)\\s+([\\p{L}_][\\p{L}\\p{N}\\p{M}_]*)\\s+(from)(?![\\p{L}\\p{N}\\p{M}_])",
+          "captures": {
+            "1": {
+              "name": "keyword.other.prom"
+            },
+            "2": {
+              "name": "variable.other.constant.prom"
+            },
+            "3": {
+              "name": "keyword.other.contextual.prom"
+            }
+          }
+        },
+        {
+          "comment": "`ask topic about`",
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])(ask)\\s+((?!(?:use|flow|ask|set|add|if|else|when|otherwise|for|finish|stop|test|pretend|expect|knowledge|and|or|not|is|yes|no|true|false|missing|together|repeat|break|ensure|wait)(?![\\p{L}\\p{N}\\p{M}_]))[\\p{L}_][\\p{L}\\p{N}\\p{M}_]*)(?:\\s+(about)(?![\\p{L}\\p{N}\\p{M}_]))?",
+          "captures": {
+            "1": {
+              "name": "keyword.other.prom"
+            },
+            "2": {
+              "name": "variable.other.question.prom"
+            },
+            "3": {
+              "name": "keyword.other.contextual.prom"
+            }
+          }
+        },
+        {
+          "comment": "`pretend a is x then y`",
+          "begin": "(?<![\\p{L}\\p{N}\\p{M}_])(pretend)(?![\\p{L}\\p{N}\\p{M}_])",
+          "end": "$",
+          "beginCaptures": {
+            "1": {
+              "name": "keyword.other.prom"
+            }
+          },
+          "patterns": [
+            {
+              "match": "(?<![\\p{L}\\p{N}\\p{M}_])then(?![\\p{L}\\p{N}\\p{M}_])",
+              "name": "keyword.other.contextual.prom"
+            },
+            {
+              "include": "#structure"
+            }
+          ]
+        },
+        {
+          "comment": "`message as text`, `use billing as b`",
+          "match": "(?<=[\\p{L}\\p{N}\\p{M}_])\\s+(as)\\s+(?=[\\p{L}_])",
+          "captures": {
+            "1": {
+              "name": "keyword.other.contextual.prom"
+            }
+          }
+        }
+      ]
+    },
+    "declaration": {
+      "patterns": [
+        {
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])(flow)\\s+((?!(?:use|flow|ask|set|add|if|else|when|otherwise|for|finish|stop|test|pretend|expect|knowledge|and|or|not|is|yes|no|true|false|missing|together|repeat|break|ensure|wait)(?![\\p{L}\\p{N}\\p{M}_]))[\\p{L}_][\\p{L}\\p{N}\\p{M}_]*)",
+          "captures": {
+            "1": {
+              "name": "keyword.other.prom"
+            },
+            "2": {
+              "name": "entity.name.function.prom"
+            }
+          }
+        },
+        {
+          "match": "^\\s*([\\p{L}_][\\p{L}\\p{N}\\p{M}_]*)\\s+(has)\\s*(?=:)",
+          "captures": {
+            "1": {
+              "name": "entity.name.type.prom"
+            },
+            "2": {
+              "name": "keyword.other.contextual.prom"
+            }
+          }
+        }
+      ]
+    },
+    "type": {
+      "patterns": [
+        {
+          "comment": "after `as`, `gives`, `of`, `is`",
+          "match": "(?<=[^\\p{L}\\p{N}\\p{M}_]as |[^\\p{L}\\p{N}\\p{M}_]of |[^\\p{L}\\p{N}\\p{M}_]is |[^\\p{L}\\p{N}\\p{M}_]gives |^as |^of |^is |^gives )(text|number|integer)(?![\\p{L}\\p{N}\\p{M}_])",
+          "name": "support.type.builtin.prom"
+        },
+        {
+          "comment": "`email: text` in a record type",
+          "match": "^[ \\t]*([\\p{L}_][\\p{L}\\p{N}\\p{M}_]*)\\s*(:)\\s*(text|number|integer)(?![\\p{L}\\p{N}\\p{M}_])",
+          "captures": {
+            "1": {
+              "name": "variable.other.property.prom"
+            },
+            "2": {
+              "name": "punctuation.separator.colon.prom"
+            },
+            "3": {
+              "name": "support.type.builtin.prom"
+            }
+          }
+        }
+      ]
+    },
+    "keyword": {
+      "patterns": [
+        {
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])(?:if|else|when|otherwise|for|repeat|together|finish|stop)(?![\\p{L}\\p{N}\\p{M}_])",
+          "name": "keyword.control.prom"
+        },
+        {
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])(?:flow|ask|set|add|use|test|pretend|expect|knowledge)(?![\\p{L}\\p{N}\\p{M}_])",
+          "name": "keyword.other.prom"
+        },
+        {
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])(?:and|or|not|is)(?![\\p{L}\\p{N}\\p{M}_])",
+          "name": "keyword.operator.logical.prom"
+        },
+        {
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])(?:yes|no|true|false|missing)(?![\\p{L}\\p{N}\\p{M}_])",
+          "name": "constant.language.prom"
+        },
+        {
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])(?:break|ensure|wait)(?![\\p{L}\\p{N}\\p{M}_])",
+          "name": "invalid.illegal.reserved.prom"
+        }
+      ]
+    },
+    "number": {
+      "match": "(?<![\\p{L}\\p{N}\\p{M}_])[0-9][0-9_]*(?:\\.[0-9][0-9_]*)?",
+      "name": "constant.numeric.prom"
+    },
+    "call": {
+      "match": "(?<![\\p{L}\\p{N}\\p{M}_])([\\p{L}_][\\p{L}\\p{N}\\p{M}_]*)(?=\\()",
+      "captures": {
+        "1": {
+          "name": "entity.name.function.call.prom"
+        }
+      }
+    },
+    "operator": {
+      "patterns": [
+        {
+          "match": "->|>=|<=|==|!=|[<>=+\\-*/?]",
+          "name": "keyword.operator.prom"
+        },
+        {
+          "match": ",",
+          "name": "punctuation.separator.comma.prom"
+        },
+        {
+          "match": ":",
+          "name": "punctuation.separator.colon.prom"
+        },
+        {
+          "match": "\\.",
+          "name": "punctuation.accessor.prom"
+        },
+        {
+          "match": "[()\\[\\]{}]",
+          "name": "punctuation.bracket.prom"
+        },
+        {
+          "comment": "characters prom does not read (spec/tokens.md section 2.5)",
+          "match": "!|[@;$%&'`^|~\\\\]",
+          "name": "invalid.illegal.character.prom"
+        },
+        {
+          "comment": "a digit other than 0-9 cannot start a name",
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])(?![0-9])\\p{N}",
+          "name": "invalid.illegal.character.prom"
+        }
+      ]
+    }
+  }
+}
