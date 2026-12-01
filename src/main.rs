@@ -1,6 +1,8 @@
+use prom::ast_dump;
 use prom::check::{self, FlowSummary};
 use prom::diag::{self, Diagnostic, Severity, Style};
 use prom::lexer;
+use prom::parser;
 use prom::project::{self, Project};
 use prom::provider::Providers;
 use prom::runtime::{Ai, Halt, Runtime};
@@ -26,6 +28,8 @@ Usage:
   prom check [file-or-folder]           Check a project (default: the current folder)
   prom tokens <file.prom>               Print the tokens of one file as JSON Lines
                                         (format: spec/tokens.md)
+  prom ast <file.prom>                  Print the parse tree of one file as JSON
+                                        (format: spec/ast.md)
   prom --version                        Print the version
 
 The AI key is read from ANTHROPIC_API_KEY (or the variable named in prom.toml).
@@ -38,6 +42,7 @@ fn main() -> ExitCode {
         Some("run") => cmd_run(&args[1..]),
         Some("test") => cmd_test(&args[1..]),
         Some("tokens") => cmd_tokens(&args[1..]),
+        Some("ast") => cmd_ast(&args[1..]),
         Some("--version" | "-V") => {
             println!("prom {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
@@ -347,6 +352,52 @@ fn cmd_tokens(args: &[String]) -> ExitCode {
     let mut out = std::io::stdout().lock();
     if out
         .write_all(tokens::json_lines(sources.get(id), &tokens).as_bytes())
+        .and_then(|()| out.flush())
+        .is_err()
+    {
+        return ExitCode::FAILURE;
+    }
+
+    let color = std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none();
+    let style = Style {
+        color,
+        root: std::env::current_dir().unwrap_or_default(),
+    };
+    for d in &diags {
+        eprintln!("{}", render(d, &sources, &style));
+    }
+    if diags.iter().any(|d| d.severity == Severity::Error) {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+/// Print the parse tree of one file as JSON. Lexer and parser problems go to
+/// stderr and make the exit code non-zero, but the tree the parser recovered
+/// is still printed.
+fn cmd_ast(args: &[String]) -> ExitCode {
+    let [file] = args else {
+        eprintln!("prom ast: give exactly one file, e.g. `prom ast reply.prom`");
+        return ExitCode::from(2);
+    };
+    let path = Path::new(file);
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("prom ast: cannot read {file}: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let mut sources = SourceMap::default();
+    let id = sources.add(path.to_path_buf(), text);
+    let (tokens, mut diags) = lexer::lex(id, &sources.get(id).text);
+    let (tree, parse_diags) = parser::parse(tokens.clone());
+    diags.extend(parse_diags);
+
+    let mut out = std::io::stdout().lock();
+    if out
+        .write_all(ast_dump::json(sources.get(id), &tokens, &tree).as_bytes())
         .and_then(|()| out.flush())
         .is_err()
     {

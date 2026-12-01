@@ -1,0 +1,54 @@
+# Every kind of node in `spec/ast.md`, for the golden test in tests/ast.rs.
+# Not meant to check or run.
+use /support/billing-v2 as b
+knowledge policy from "docs/policy.md"
+
+ticket has:
+    text: text "what the customer wrote"
+    tags: list of text, optional
+    urgent: yes/no
+
+mood is one of:
+    calm "no rush", angry
+
+flow handle ticket and đơn as b.order, gives reply:
+    ask topic about ticket.text and đơn, answer is one of billing, other, using fast, with policy and b.faq:
+        Classify {ticket.text}.
+    set count to -1 + 2 * 3.5
+    add count to seen
+    add to found:
+        kind: "x"
+        place:
+            line: 1
+    if not ticket.urgent and count >= 1:
+        stop with "too late"
+    else if missing is no:
+        finish
+    else:
+        set r to b.check(1, (run b.score with t: ticket))
+    when topic is billing:
+        hand over to b.handle with ticket: ticket
+    when topic is other or "x": finish
+    otherwise:
+        together:
+            set a to tags[0]
+            set c to {k: [1, yes], j: "s"}
+    for each tag in ticket.tags:
+        print(tag is not one of "a", "b")
+    for each n from 1 to count:
+        repeat while n < 3:
+            set n to n + 1
+    finish with reply:
+        text: "ok"
+
+test "routes billing" for handle:
+    ticket:
+        text: "refund"
+    đơn: "A1"
+    pretend topic is billing then other
+    pretend b.handle.assess is assessment:
+        ok: yes
+    expect steps: topic, b.handle.assess
+
+test "stops":
+    expect stop: "too late"

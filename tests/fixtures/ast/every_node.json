@@ -1,0 +1,867 @@
+{
+  "node": "file",
+  "line": 1,
+  "col": 1,
+  "declarations": [
+    {
+      "node": "use",
+      "line": 3,
+      "col": 1,
+      "path": "/support/billing-v2",
+      "alias": "b"
+    },
+    {
+      "node": "knowledge",
+      "line": 4,
+      "col": 1,
+      "name": "policy",
+      "path": "docs/policy.md"
+    },
+    {
+      "node": "record_type",
+      "line": 6,
+      "col": 1,
+      "name": "ticket",
+      "fields": [
+        {
+          "node": "field_decl",
+          "line": 7,
+          "col": 5,
+          "name": "text",
+          "type": {
+            "node": "named_type",
+            "line": 7,
+            "col": 11,
+            "name": "text"
+          },
+          "optional": false,
+          "description": "what the customer wrote"
+        },
+        {
+          "node": "field_decl",
+          "line": 8,
+          "col": 5,
+          "name": "tags",
+          "type": {
+            "node": "list_type",
+            "line": 8,
+            "col": 11,
+            "item": {
+              "node": "named_type",
+              "line": 8,
+              "col": 19,
+              "name": "text"
+            }
+          },
+          "optional": true,
+          "description": null
+        },
+        {
+          "node": "field_decl",
+          "line": 9,
+          "col": 5,
+          "name": "urgent",
+          "type": {
+            "node": "yes_no_type",
+            "line": 9,
+            "col": 13
+          },
+          "optional": false,
+          "description": null
+        }
+      ]
+    },
+    {
+      "node": "choice_type",
+      "line": 11,
+      "col": 1,
+      "name": "mood",
+      "options": [
+        {
+          "node": "option",
+          "line": 12,
+          "col": 5,
+          "name": "calm",
+          "description": "no rush"
+        },
+        {
+          "node": "option",
+          "line": 12,
+          "col": 21,
+          "name": "angry",
+          "description": null
+        }
+      ]
+    },
+    {
+      "node": "flow",
+      "line": 14,
+      "col": 1,
+      "name": "handle",
+      "inputs": [
+        {
+          "node": "input",
+          "line": 14,
+          "col": 13,
+          "name": "ticket",
+          "type": null
+        },
+        {
+          "node": "input",
+          "line": 14,
+          "col": 24,
+          "name": "đơn",
+          "type": {
+            "node": "named_type",
+            "line": 14,
+            "col": 31,
+            "name": "b.order"
+          }
+        }
+      ],
+      "gives": {
+        "node": "named_type",
+        "line": 14,
+        "col": 46,
+        "name": "reply"
+      },
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "node": "ask",
+          "line": 15,
+          "col": 5,
+          "name": "topic",
+          "about": [
+            {
+              "node": "field",
+              "line": 15,
+              "col": 21,
+              "value": {
+                "node": "name",
+                "line": 15,
+                "col": 21,
+                "name": "ticket"
+              },
+              "name": "text"
+            },
+            {
+              "node": "name",
+              "line": 15,
+              "col": 37,
+              "name": "đơn"
+            }
+          ],
+          "answer": {
+            "node": "one_of_type",
+            "line": 15,
+            "col": 52,
+            "options": [
+              "billing",
+              "other"
+            ]
+          },
+          "using": "fast",
+          "with": [
+            "policy",
+            "b.faq"
+          ],
+          "prompt": "Classify {ticket.text}."
+        },
+        {
+          "node": "set",
+          "line": 17,
+          "col": 5,
+          "name": "count",
+          "value": {
+            "node": "binary",
+            "line": 17,
+            "col": 18,
+            "op": "+",
+            "left": {
+              "node": "unary",
+              "line": 17,
+              "col": 18,
+              "op": "-",
+              "value": {
+                "node": "integer",
+                "line": 17,
+                "col": 19,
+                "value": 1
+              }
+            },
+            "right": {
+              "node": "binary",
+              "line": 17,
+              "col": 23,
+              "op": "*",
+              "left": {
+                "node": "integer",
+                "line": 17,
+                "col": 23,
+                "value": 2
+              },
+              "right": {
+                "node": "number",
+                "line": 17,
+                "col": 27,
+                "value": 3.5
+              }
+            }
+          }
+        },
+        {
+          "node": "add",
+          "line": 18,
+          "col": 5,
+          "value": {
+            "node": "name",
+            "line": 18,
+            "col": 9,
+            "name": "count"
+          },
+          "list": "seen"
+        },
+        {
+          "node": "add",
+          "line": 19,
+          "col": 5,
+          "value": {
+            "node": "record",
+            "line": 19,
+            "col": 9,
+            "type": null,
+            "fields": [
+              {
+                "node": "field_value",
+                "line": 20,
+                "col": 9,
+                "name": "kind",
+                "value": {
+                  "node": "text",
+                  "line": 20,
+                  "col": 15,
+                  "value": "x"
+                }
+              },
+              {
+                "node": "field_value",
+                "line": 21,
+                "col": 9,
+                "name": "place",
+                "value": {
+                  "node": "record",
+                  "line": 21,
+                  "col": 9,
+                  "type": null,
+                  "fields": [
+                    {
+                      "node": "field_value",
+                      "line": 22,
+                      "col": 13,
+                      "name": "line",
+                      "value": {
+                        "node": "integer",
+                        "line": 22,
+                        "col": 19,
+                        "value": 1
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          "list": "found"
+        },
+        {
+          "node": "if",
+          "line": 23,
+          "col": 5,
+          "condition": {
+            "node": "binary",
+            "line": 23,
+            "col": 8,
+            "op": "and",
+            "left": {
+              "node": "unary",
+              "line": 23,
+              "col": 8,
+              "op": "not",
+              "value": {
+                "node": "field",
+                "line": 23,
+                "col": 12,
+                "value": {
+                  "node": "name",
+                  "line": 23,
+                  "col": 12,
+                  "name": "ticket"
+                },
+                "name": "urgent"
+              }
+            },
+            "right": {
+              "node": "binary",
+              "line": 23,
+              "col": 30,
+              "op": ">=",
+              "left": {
+                "node": "name",
+                "line": 23,
+                "col": 30,
+                "name": "count"
+              },
+              "right": {
+                "node": "integer",
+                "line": 23,
+                "col": 39,
+                "value": 1
+              }
+            }
+          },
+          "body": [
+            {
+              "node": "stop",
+              "line": 24,
+              "col": 9,
+              "message": {
+                "node": "text",
+                "line": 24,
+                "col": 19,
+                "value": "too late"
+              }
+            }
+          ],
+          "else_body": [
+            {
+              "node": "if",
+              "line": 25,
+              "col": 10,
+              "condition": {
+                "node": "binary",
+                "line": 25,
+                "col": 13,
+                "op": "==",
+                "left": {
+                  "node": "missing",
+                  "line": 25,
+                  "col": 13
+                },
+                "right": {
+                  "node": "yes_no",
+                  "line": 25,
+                  "col": 24,
+                  "value": false
+                }
+              },
+              "body": [
+                {
+                  "node": "finish",
+                  "line": 26,
+                  "col": 9,
+                  "value": null
+                }
+              ],
+              "else_body": [
+                {
+                  "node": "set",
+                  "line": 28,
+                  "col": 9,
+                  "name": "r",
+                  "value": {
+                    "node": "call",
+                    "line": 28,
+                    "col": 18,
+                    "function": {
+                      "node": "field",
+                      "line": 28,
+                      "col": 18,
+                      "value": {
+                        "node": "name",
+                        "line": 28,
+                        "col": 18,
+                        "name": "b"
+                      },
+                      "name": "check"
+                    },
+                    "arguments": [
+                      {
+                        "node": "integer",
+                        "line": 28,
+                        "col": 26,
+                        "value": 1
+                      },
+                      {
+                        "node": "run",
+                        "line": 28,
+                        "col": 30,
+                        "target": "b.score",
+                        "arguments": [
+                          {
+                            "node": "argument",
+                            "line": 28,
+                            "col": 47,
+                            "name": "t",
+                            "value": {
+                              "node": "name",
+                              "line": 28,
+                              "col": 50,
+                              "name": "ticket"
+                            }
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "node": "when",
+          "line": 29,
+          "col": 5,
+          "subject": {
+            "node": "name",
+            "line": 29,
+            "col": 10,
+            "name": "topic"
+          },
+          "arms": [
+            {
+              "node": "when_arm",
+              "line": 29,
+              "col": 5,
+              "values": [
+                {
+                  "node": "name",
+                  "line": 29,
+                  "col": 19,
+                  "name": "billing"
+                }
+              ],
+              "body": [
+                {
+                  "node": "hand_over",
+                  "line": 30,
+                  "col": 9,
+                  "target": "b.handle",
+                  "arguments": [
+                    {
+                      "node": "argument",
+                      "line": 30,
+                      "col": 36,
+                      "name": "ticket",
+                      "value": {
+                        "node": "name",
+                        "line": 30,
+                        "col": 44,
+                        "name": "ticket"
+                      }
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "node": "when_arm",
+              "line": 31,
+              "col": 5,
+              "values": [
+                {
+                  "node": "name",
+                  "line": 31,
+                  "col": 19,
+                  "name": "other"
+                },
+                {
+                  "node": "text",
+                  "line": 31,
+                  "col": 28,
+                  "value": "x"
+                }
+              ],
+              "body": [
+                {
+                  "node": "finish",
+                  "line": 31,
+                  "col": 33,
+                  "value": null
+                }
+              ]
+            }
+          ],
+          "otherwise_body": [
+            {
+              "node": "together",
+              "line": 33,
+              "col": 9,
+              "branches": [
+                {
+                  "node": "set",
+                  "line": 34,
+                  "col": 13,
+                  "name": "a",
+                  "value": {
+                    "node": "index",
+                    "line": 34,
+                    "col": 22,
+                    "value": {
+                      "node": "name",
+                      "line": 34,
+                      "col": 22,
+                      "name": "tags"
+                    },
+                    "index": {
+                      "node": "integer",
+                      "line": 34,
+                      "col": 27,
+                      "value": 0
+                    }
+                  }
+                },
+                {
+                  "node": "set",
+                  "line": 35,
+                  "col": 13,
+                  "name": "c",
+                  "value": {
+                    "node": "record",
+                    "line": 35,
+                    "col": 22,
+                    "type": null,
+                    "fields": [
+                      {
+                        "node": "field_value",
+                        "line": 35,
+                        "col": 23,
+                        "name": "k",
+                        "value": {
+                          "node": "list",
+                          "line": 35,
+                          "col": 26,
+                          "items": [
+                            {
+                              "node": "integer",
+                              "line": 35,
+                              "col": 27,
+                              "value": 1
+                            },
+                            {
+                              "node": "yes_no",
+                              "line": 35,
+                              "col": 30,
+                              "value": true
+                            }
+                          ]
+                        }
+                      },
+                      {
+                        "node": "field_value",
+                        "line": 35,
+                        "col": 36,
+                        "name": "j",
+                        "value": {
+                          "node": "text",
+                          "line": 35,
+                          "col": 39,
+                          "value": "s"
+                        }
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "node": "for_each",
+          "line": 36,
+          "col": 5,
+          "variable": "tag",
+          "in": {
+            "node": "field",
+            "line": 36,
+            "col": 21,
+            "value": {
+              "node": "name",
+              "line": 36,
+              "col": 21,
+              "name": "ticket"
+            },
+            "name": "tags"
+          },
+          "body": [
+            {
+              "node": "expression",
+              "line": 37,
+              "col": 9,
+              "value": {
+                "node": "call",
+                "line": 37,
+                "col": 9,
+                "function": {
+                  "node": "name",
+                  "line": 37,
+                  "col": 9,
+                  "name": "print"
+                },
+                "arguments": [
+                  {
+                    "node": "one_of",
+                    "line": 37,
+                    "col": 15,
+                    "value": {
+                      "node": "name",
+                      "line": 37,
+                      "col": 15,
+                      "name": "tag"
+                    },
+                    "items": [
+                      {
+                        "node": "text",
+                        "line": 37,
+                        "col": 33,
+                        "value": "a"
+                      }
+                    ],
+                    "negated": true
+                  },
+                  {
+                    "node": "text",
+                    "line": 37,
+                    "col": 38,
+                    "value": "b"
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "node": "for_range",
+          "line": 38,
+          "col": 5,
+          "variable": "n",
+          "from": {
+            "node": "integer",
+            "line": 38,
+            "col": 21,
+            "value": 1
+          },
+          "to": {
+            "node": "name",
+            "line": 38,
+            "col": 26,
+            "name": "count"
+          },
+          "body": [
+            {
+              "node": "repeat_while",
+              "line": 39,
+              "col": 9,
+              "condition": {
+                "node": "binary",
+                "line": 39,
+                "col": 22,
+                "op": "<",
+                "left": {
+                  "node": "name",
+                  "line": 39,
+                  "col": 22,
+                  "name": "n"
+                },
+                "right": {
+                  "node": "integer",
+                  "line": 39,
+                  "col": 26,
+                  "value": 3
+                }
+              },
+              "body": [
+                {
+                  "node": "set",
+                  "line": 40,
+                  "col": 13,
+                  "name": "n",
+                  "value": {
+                    "node": "binary",
+                    "line": 40,
+                    "col": 22,
+                    "op": "+",
+                    "left": {
+                      "node": "name",
+                      "line": 40,
+                      "col": 22,
+                      "name": "n"
+                    },
+                    "right": {
+                      "node": "integer",
+                      "line": 40,
+                      "col": 26,
+                      "value": 1
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "node": "finish",
+          "line": 41,
+          "col": 5,
+          "value": {
+            "node": "record",
+            "line": 41,
+            "col": 17,
+            "type": "reply",
+            "fields": [
+              {
+                "node": "field_value",
+                "line": 42,
+                "col": 9,
+                "name": "text",
+                "value": {
+                  "node": "text",
+                  "line": 42,
+                  "col": 15,
+                  "value": "ok"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "node": "test",
+      "line": 44,
+      "col": 1,
+      "name": "routes billing",
+      "flow": "handle",
+      "inputs": [
+        {
+          "node": "test_input",
+          "line": 45,
+          "col": 5,
+          "name": "ticket",
+          "value": {
+            "node": "record",
+            "line": 45,
+            "col": 5,
+            "type": null,
+            "fields": [
+              {
+                "node": "field_value",
+                "line": 46,
+                "col": 9,
+                "name": "text",
+                "value": {
+                  "node": "text",
+                  "line": 46,
+                  "col": 15,
+                  "value": "refund"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "node": "test_input",
+          "line": 47,
+          "col": 5,
+          "name": "đơn",
+          "value": {
+            "node": "text",
+            "line": 47,
+            "col": 10,
+            "value": "A1"
+          }
+        }
+      ],
+      "pretends": [
+        {
+          "node": "pretend",
+          "line": 48,
+          "col": 5,
+          "target": "topic",
+          "values": [
+            {
+              "node": "name",
+              "line": 48,
+              "col": 22,
+              "name": "billing"
+            },
+            {
+              "node": "name",
+              "line": 48,
+              "col": 35,
+              "name": "other"
+            }
+          ]
+        },
+        {
+          "node": "pretend",
+          "line": 49,
+          "col": 5,
+          "target": "b.handle.assess",
+          "values": [
+            {
+              "node": "record",
+              "line": 49,
+              "col": 32,
+              "type": "assessment",
+              "fields": [
+                {
+                  "node": "field_value",
+                  "line": 50,
+                  "col": 9,
+                  "name": "ok",
+                  "value": {
+                    "node": "yes_no",
+                    "line": 50,
+                    "col": 13,
+                    "value": true
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "expectation": {
+        "node": "expect_steps",
+        "line": 51,
+        "col": 5,
+        "steps": [
+          "topic",
+          "b.handle.assess"
+        ]
+      }
+    },
+    {
+      "node": "test",
+      "line": 53,
+      "col": 1,
+      "name": "stops",
+      "flow": null,
+      "inputs": [],
+      "pretends": [],
+      "expectation": {
+        "node": "expect_stop",
+        "line": 54,
+        "col": 5,
+        "message": {
+          "node": "text",
+          "line": 54,
+          "col": 18,
+          "value": "too late"
+        }
+      }
+    }
+  ]
+}

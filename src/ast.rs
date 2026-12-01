@@ -251,6 +251,8 @@ pub struct WhenArm {
     /// `when topic is billing or refund:` has two values.
     pub values: Vec<Expr>,
     pub body: Vec<Stmt>,
+    /// The `when` keyword of this arm.
+    pub start: Span,
 }
 
 /// `run billing.handle with ticket: t`
@@ -269,6 +271,8 @@ pub struct TestDecl {
     pub inputs: Vec<(Ident, Expr)>,
     pub pretends: Vec<Pretend>,
     pub expect: Option<Expect>,
+    /// The `expect` keyword of the (last) `expect` line.
+    pub expect_start: Option<Span>,
 }
 
 /// `pretend account is office then software`

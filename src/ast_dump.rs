@@ -1,0 +1,536 @@
+//! `prom ast`: the parser's output as JSON.
+//!
+//! This is the reference format for checking another parser (the planned
+//! prom-in-prom parser) node by node against this one. The format is
+//! documented in `spec/ast.md`; keep the two in sync.
+//!
+//! Every node is an object whose first keys are `node` (its kind), `line` and
+//! `col` (1-based, columns in characters) of where it starts, followed by its
+//! own fields in a fixed order. Names are plain strings, dotted names are
+//! joined with `.`, and an absent optional part is `null`.
+
+use crate::ast::*;
+use crate::lexer::{Kw, Tok, Token};
+use crate::span::{SourceFile, Span};
+
+/// A JSON value whose objects keep their keys in the order they were added.
+enum J {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Num(f64),
+    Str(String),
+    Arr(Vec<J>),
+    Obj(Vec<(&'static str, J)>),
+}
+
+impl J {
+    fn write(&self, out: &mut String, depth: usize) {
+        match self {
+            J::Null => out.push_str("null"),
+            J::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+            J::Int(n) => out.push_str(&n.to_string()),
+            J::Num(f) => match serde_json::Number::from_f64(*f) {
+                Some(n) => out.push_str(&n.to_string()),
+                None => out.push_str("null"),
+            },
+            J::Str(s) => out.push_str(&serde_json::Value::String(s.clone()).to_string()),
+            J::Arr(items) if items.is_empty() => out.push_str("[]"),
+            J::Arr(items) => {
+                out.push('[');
+                for (i, item) in items.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    newline(out, depth + 1);
+                    item.write(out, depth + 1);
+                }
+                newline(out, depth);
+                out.push(']');
+            }
+            J::Obj(fields) if fields.is_empty() => out.push_str("{}"),
+            J::Obj(fields) => {
+                out.push('{');
+                for (i, (k, v)) in fields.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    newline(out, depth + 1);
+                    out.push('"');
+                    out.push_str(k);
+                    out.push_str("\": ");
+                    v.write(out, depth + 1);
+                }
+                newline(out, depth);
+                out.push('}');
+            }
+        }
+    }
+}
+
+fn newline(out: &mut String, depth: usize) {
+    out.push('\n');
+    for _ in 0..depth {
+        out.push_str("  ");
+    }
+}
+
+fn s(text: &str) -> J {
+    J::Str(text.to_string())
+}
+
+fn opt<T>(x: Option<T>, f: impl FnOnce(T) -> J) -> J {
+    x.map(f).unwrap_or(J::Null)
+}
+
+struct Dumper<'a> {
+    file: &'a SourceFile,
+    /// The tokens that hold text (no layout tokens), in source order.
+    tokens: Vec<&'a Token>,
+}
+
+impl Dumper<'_> {
+    /// A node: `node`, `line`, `col`, then `fields`.
+    fn node(&self, kind: &'static str, at: Span, fields: Vec<(&'static str, J)>) -> J {
+        let (line, col) = self.file.line_col(at.start as usize);
+        let mut all = vec![
+            ("node", s(kind)),
+            ("line", J::Int(line as i64)),
+            ("col", J::Int(col as i64)),
+        ];
+        all.extend(fields);
+        J::Obj(all)
+    }
+
+    /// The keyword token right before `span`. The tree keeps the position of
+    /// a `set` line's name but not of the `set` itself; this finds it.
+    fn keyword_before(&self, span: Span, kw: Kw) -> Span {
+        let i = self.tokens.partition_point(|t| t.span.start < span.start);
+        let before = self.tokens[i - 1];
+        debug_assert_eq!(before.tok, Tok::Kw(kw));
+        before.span
+    }
+
+    fn file(&self, f: &File) -> J {
+        let decls = f.decls.iter().map(|d| self.decl(d)).collect();
+        J::Obj(vec![
+            ("node", s("file")),
+            ("line", J::Int(1)),
+            ("col", J::Int(1)),
+            ("declarations", J::Arr(decls)),
+        ])
+    }
+
+    fn decl(&self, d: &Decl) -> J {
+        match d {
+            Decl::Use(u) => self.node(
+                "use",
+                u.span,
+                vec![
+                    ("path", J::Str(u.path())),
+                    ("alias", opt(u.alias.as_ref(), |a| s(&a.name))),
+                ],
+            ),
+            Decl::Record(r) => self.node(
+                "record_type",
+                r.name.span,
+                vec![
+                    ("name", s(&r.name.name)),
+                    (
+                        "fields",
+                        J::Arr(
+                            r.fields
+                                .iter()
+                                .map(|f| {
+                                    self.node(
+                                        "field_decl",
+                                        f.name.span,
+                                        vec![
+                                            ("name", s(&f.name.name)),
+                                            ("type", self.ty(&f.ty)),
+                                            ("optional", J::Bool(f.optional)),
+                                            ("description", opt(f.desc.as_deref(), s)),
+                                        ],
+                                    )
+                                })
+                                .collect(),
+                        ),
+                    ),
+                ],
+            ),
+            Decl::Choice(c) => self.node(
+                "choice_type",
+                c.name.span,
+                vec![
+                    ("name", s(&c.name.name)),
+                    (
+                        "options",
+                        J::Arr(
+                            c.options
+                                .iter()
+                                .map(|o| {
+                                    self.node(
+                                        "option",
+                                        o.name.span,
+                                        vec![
+                                            ("name", s(&o.name.name)),
+                                            ("description", opt(o.desc.as_deref(), s)),
+                                        ],
+                                    )
+                                })
+                                .collect(),
+                        ),
+                    ),
+                ],
+            ),
+            Decl::Knowledge(k) => self.node(
+                "knowledge",
+                self.keyword_before(k.name.span, Kw::Knowledge),
+                vec![("name", s(&k.name.name)), ("path", s(&k.path))],
+            ),
+            Decl::Flow(f) => self.node(
+                "flow",
+                self.keyword_before(f.name.span, Kw::Flow),
+                vec![
+                    ("name", s(&f.name.name)),
+                    (
+                        "inputs",
+                        J::Arr(
+                            f.inputs
+                                .iter()
+                                .map(|i| {
+                                    self.node(
+                                        "input",
+                                        i.name.span,
+                                        vec![
+                                            ("name", s(&i.name.name)),
+                                            ("type", opt(i.ty.as_ref(), |t| self.ty(t))),
+                                        ],
+                                    )
+                                })
+                                .collect(),
+                        ),
+                    ),
+                    ("gives", opt(f.gives.as_ref(), |t| self.ty(t))),
+                    ("has_syntax_errors", J::Bool(f.has_syntax_errors)),
+                    ("body", self.stmts(&f.body)),
+                ],
+            ),
+            Decl::Test(t) => self.test(t),
+        }
+    }
+
+    fn test(&self, t: &TestDecl) -> J {
+        let inputs = t
+            .inputs
+            .iter()
+            .map(|(n, v)| {
+                self.node(
+                    "test_input",
+                    n.span,
+                    vec![("name", s(&n.name)), ("value", self.expr(v))],
+                )
+            })
+            .collect();
+        let pretends = t
+            .pretends
+            .iter()
+            .map(|p| {
+                self.node(
+                    "pretend",
+                    self.keyword_before(p.target.span, Kw::Pretend),
+                    vec![
+                        ("target", J::Str(p.target.text())),
+                        ("values", self.exprs(&p.values)),
+                    ],
+                )
+            })
+            .collect();
+        let expectation = match (&t.expect, t.expect_start) {
+            (Some(Expect::Steps(steps)), Some(at)) => self.node(
+                "expect_steps",
+                at,
+                vec![(
+                    "steps",
+                    J::Arr(steps.iter().map(|q| J::Str(q.text())).collect()),
+                )],
+            ),
+            (Some(Expect::Stop(e)), Some(at)) => {
+                self.node("expect_stop", at, vec![("message", self.expr(e))])
+            }
+            _ => J::Null,
+        };
+        self.node(
+            "test",
+            self.keyword_before(t.span, Kw::Test),
+            vec![
+                ("name", s(&t.name)),
+                ("flow", opt(t.flow.as_ref(), |f| s(&f.name))),
+                ("inputs", J::Arr(inputs)),
+                ("pretends", J::Arr(pretends)),
+                ("expectation", expectation),
+            ],
+        )
+    }
+
+    fn ty(&self, t: &TypeRef) -> J {
+        match t {
+            TypeRef::Named(q) => self.node("named_type", q.span, vec![("name", J::Str(q.text()))]),
+            TypeRef::YesNo(sp) => self.node("yes_no_type", *sp, vec![]),
+            TypeRef::List(inner, sp) => self.node("list_type", *sp, vec![("item", self.ty(inner))]),
+            TypeRef::OneOf(opts, sp) => self.node(
+                "one_of_type",
+                *sp,
+                vec![("options", J::Arr(opts.iter().map(|o| s(&o.name)).collect()))],
+            ),
+        }
+    }
+
+    fn stmts(&self, body: &[Stmt]) -> J {
+        J::Arr(body.iter().map(|st| self.stmt(st)).collect())
+    }
+
+    fn opt_stmts(&self, body: Option<&Vec<Stmt>>) -> J {
+        opt(body, |b| self.stmts(b))
+    }
+
+    fn stmt(&self, st: &Stmt) -> J {
+        match st {
+            Stmt::Ask(a) => self.node(
+                "ask",
+                self.keyword_before(a.name.span, Kw::Ask),
+                vec![
+                    ("name", s(&a.name.name)),
+                    ("about", opt(a.about.as_deref(), |v| self.exprs(v))),
+                    ("answer", self.ty(&a.answer)),
+                    ("using", opt(a.using.as_ref(), |u| s(&u.name))),
+                    (
+                        "with",
+                        J::Arr(a.with.iter().map(|q| J::Str(q.text())).collect()),
+                    ),
+                    ("prompt", s(&a.prompt)),
+                ],
+            ),
+            Stmt::Set { name, value } => self.node(
+                "set",
+                self.keyword_before(name.span, Kw::Set),
+                vec![("name", s(&name.name)), ("value", self.expr(value))],
+            ),
+            Stmt::Add { value, list, span } => self.node(
+                "add",
+                *span,
+                vec![("value", self.expr(value)), ("list", s(&list.name))],
+            ),
+            Stmt::If {
+                cond,
+                then,
+                otherwise,
+                span,
+            } => self.node(
+                "if",
+                *span,
+                vec![
+                    ("condition", self.expr(cond)),
+                    ("body", self.stmts(then)),
+                    ("else_body", self.opt_stmts(otherwise.as_ref())),
+                ],
+            ),
+            Stmt::When(g) => self.node(
+                "when",
+                g.span,
+                vec![
+                    ("subject", self.expr(&g.subject)),
+                    (
+                        "arms",
+                        J::Arr(
+                            g.arms
+                                .iter()
+                                .map(|arm| {
+                                    self.node(
+                                        "when_arm",
+                                        arm.start,
+                                        vec![
+                                            ("values", self.exprs(&arm.values)),
+                                            ("body", self.stmts(&arm.body)),
+                                        ],
+                                    )
+                                })
+                                .collect(),
+                        ),
+                    ),
+                    ("otherwise_body", self.opt_stmts(g.otherwise.as_ref())),
+                ],
+            ),
+            Stmt::ForEach {
+                var,
+                iter,
+                body,
+                span,
+            } => self.node(
+                "for_each",
+                *span,
+                vec![
+                    ("variable", s(&var.name)),
+                    ("in", self.expr(iter)),
+                    ("body", self.stmts(body)),
+                ],
+            ),
+            Stmt::ForRange {
+                var,
+                from,
+                to,
+                body,
+                span,
+            } => self.node(
+                "for_range",
+                *span,
+                vec![
+                    ("variable", s(&var.name)),
+                    ("from", self.expr(from)),
+                    ("to", self.expr(to)),
+                    ("body", self.stmts(body)),
+                ],
+            ),
+            Stmt::RepeatWhile { cond, body, span } => self.node(
+                "repeat_while",
+                *span,
+                vec![("condition", self.expr(cond)), ("body", self.stmts(body))],
+            ),
+            Stmt::Finish { value, span } => self.node(
+                "finish",
+                *span,
+                vec![("value", opt(value.as_ref(), |v| self.expr(v)))],
+            ),
+            Stmt::Stop { message, span } => {
+                self.node("stop", *span, vec![("message", self.expr(message))])
+            }
+            Stmt::HandOver { run, span } => self.node("hand_over", *span, self.run(run)),
+            Stmt::Together { branches, span } => {
+                self.node("together", *span, vec![("branches", self.stmts(branches))])
+            }
+            Stmt::Expr(e) => self.node("expression", e.span, vec![("value", self.expr(e))]),
+        }
+    }
+
+    /// The fields of a `run` node (or of `hand over`): `target`, `arguments`.
+    fn run(&self, r: &Run) -> Vec<(&'static str, J)> {
+        vec![
+            ("target", J::Str(r.target.text())),
+            ("arguments", self.named_values("argument", &r.args)),
+        ]
+    }
+
+    /// `name: value` pairs, each a node of kind `kind`.
+    fn named_values(&self, kind: &'static str, pairs: &[(Ident, Expr)]) -> J {
+        J::Arr(
+            pairs
+                .iter()
+                .map(|(n, v)| {
+                    self.node(
+                        kind,
+                        n.span,
+                        vec![("name", s(&n.name)), ("value", self.expr(v))],
+                    )
+                })
+                .collect(),
+        )
+    }
+
+    fn exprs(&self, es: &[Expr]) -> J {
+        J::Arr(es.iter().map(|e| self.expr(e)).collect())
+    }
+
+    fn expr(&self, e: &Expr) -> J {
+        let (kind, fields) = match &e.kind {
+            ExprKind::Int(n) => ("integer", vec![("value", J::Int(*n))]),
+            ExprKind::Float(f) => ("number", vec![("value", J::Num(*f))]),
+            ExprKind::Str(t) => ("text", vec![("value", s(t))]),
+            ExprKind::Bool(b) => ("yes_no", vec![("value", J::Bool(*b))]),
+            ExprKind::Missing => ("missing", vec![]),
+            ExprKind::Var(n) => ("name", vec![("name", s(n))]),
+            ExprKind::Field(base, f) => (
+                "field",
+                vec![("value", self.expr(base)), ("name", s(&f.name))],
+            ),
+            ExprKind::Index(base, i) => (
+                "index",
+                vec![("value", self.expr(base)), ("index", self.expr(i))],
+            ),
+            ExprKind::Call(f, args) => (
+                "call",
+                vec![("function", self.expr(f)), ("arguments", self.exprs(args))],
+            ),
+            ExprKind::Run(r) => ("run", self.run(r)),
+            ExprKind::Unary(op, v) => {
+                let op = match op {
+                    UnOp::Neg => "-",
+                    UnOp::Not => "not",
+                };
+                ("unary", vec![("op", s(op)), ("value", self.expr(v))])
+            }
+            ExprKind::Binary(op, l, r) => (
+                "binary",
+                vec![
+                    ("op", s(bin_op(*op))),
+                    ("left", self.expr(l)),
+                    ("right", self.expr(r)),
+                ],
+            ),
+            ExprKind::OneOf {
+                value,
+                items,
+                negated,
+            } => (
+                "one_of",
+                vec![
+                    ("value", self.expr(value)),
+                    ("items", self.exprs(items)),
+                    ("negated", J::Bool(*negated)),
+                ],
+            ),
+            ExprKind::List(items) => ("list", vec![("items", self.exprs(items))]),
+            ExprKind::Record { ty, fields } => (
+                "record",
+                vec![
+                    ("type", opt(ty.as_ref(), |q| J::Str(q.text()))),
+                    ("fields", self.named_values("field_value", fields)),
+                ],
+            ),
+        };
+        self.node(kind, e.span, fields)
+    }
+}
+
+/// The `op` of a `binary` node. `is` and `==` are the same operator, and so
+/// are `is not` and `!=`.
+pub fn bin_op(op: BinOp) -> &'static str {
+    match op {
+        BinOp::Or => "or",
+        BinOp::And => "and",
+        BinOp::Eq => "==",
+        BinOp::Ne => "!=",
+        BinOp::Lt => "<",
+        BinOp::Le => "<=",
+        BinOp::Gt => ">",
+        BinOp::Ge => ">=",
+        BinOp::Add => "+",
+        BinOp::Sub => "-",
+        BinOp::Mul => "*",
+        BinOp::Div => "/",
+    }
+}
+
+/// The tree of one file as pretty JSON (2-space indent, keys in a fixed
+/// order), ending in `\n`. `tokens` are the lexer's tokens the tree was
+/// parsed from.
+pub fn json(file: &SourceFile, tokens: &[Token], tree: &File) -> String {
+    let tokens = tokens
+        .iter()
+        .filter(|t| !matches!(t.tok, Tok::Newline | Tok::Indent | Tok::Dedent | Tok::Eof))
+        .collect();
+    let d = Dumper { file, tokens };
+    let mut out = String::new();
+    d.file(tree).write(&mut out, 0);
+    out.push('\n');
+    out
+}

@@ -266,6 +266,12 @@ impl Parser {
                 self.skip_block();
                 continue;
             }
+            // A block end with no block open: recovery skipped the `indent`
+            // that opened it as part of a bad line, after an error was
+            // reported. Without this the loop would never move past it.
+            if self.eat(&Tok::Dedent) {
+                continue;
+            }
             match self.decl() {
                 Ok(d) => decls.push(d),
                 Err(Bail) => self.recover_line(),
@@ -818,6 +824,7 @@ impl Parser {
         let mut arms = vec![WhenArm {
             values,
             body: self.body()?,
+            start,
         }];
         loop {
             if !self.at_kw(Kw::When) {
@@ -825,6 +832,7 @@ impl Parser {
             }
             // Same subject? Otherwise this `when` starts a new group.
             let save = self.pos;
+            let arm_start = self.span();
             let saved_diags = self.diags.len();
             let next = self.when_header();
             let same = matches!(&next, Ok((s, _)) if s.as_path().map(|p| p.join(".")) == key);
@@ -837,6 +845,7 @@ impl Parser {
             arms.push(WhenArm {
                 values,
                 body: self.body()?,
+                start: arm_start,
             });
         }
         let otherwise = if self.at_kw(Kw::Otherwise) {
@@ -1071,6 +1080,7 @@ impl Parser {
             inputs: vec![],
             pretends: vec![],
             expect: None,
+            expect_start: None,
         };
         let mut expect_span: Option<Span> = None;
         let entries = self.indented(|p| p.test_entry())?;
@@ -1091,6 +1101,7 @@ impl Parser {
                 }
             }
         }
+        t.expect_start = expect_span;
         Ok(t)
     }
 

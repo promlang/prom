@@ -72,3 +72,13 @@ itself (18 KB, about 3,200 tokens) lexes in about 0.4 s in a debug build and
 0.2 s in a release build. The time grows linearly with the number of lines;
 within a line it grows faster, since each character is read with `part`,
 which counts from the start of the line.
+
+## Next steps
+
+The parser, written in prom. Its reference is `prom ast`: the Rust parser's
+tree for one file as JSON, every node a plain record with `node`, `line` and
+`col`, documented in [`spec/ast.md`](../spec/ast.md). The prom parser will
+take the tokens of `lexer.prom` and give the same tree, checked the same way
+the lexer is: on every `.prom` file in the repository, against
+`prom ast`'s output. `tests/fixtures/ast/every_node.prom` uses every node
+kind.

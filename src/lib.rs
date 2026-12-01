@@ -1,6 +1,7 @@
 //! The prom compiler and (later) runtime.
 
 pub mod ast;
+pub mod ast_dump;
 pub mod check;
 pub mod diag;
 pub mod lexer;
