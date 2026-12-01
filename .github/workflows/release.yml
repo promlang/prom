@@ -1,0 +1,139 @@
+name: release
+
+# Push a tag like v0.1.0 to build prom for every supported platform and
+# publish a GitHub Release with the archives and a SHA256SUMS file.
+# install.sh and install.ps1 download from these releases.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  version:
+    name: tag matches Cargo version
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - id: check
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          version="${tag#v}"
+          status=0
+          # Every workspace package ships in the archive, so all must agree.
+          for pkg in prom prom-provider-anthropic prom-provider-claude-code; do
+            cargo_version=$(cargo metadata --no-deps --format-version 1 --locked \
+              | jq -r --arg p "$pkg" '.packages[] | select(.name == $p) | .version')
+            if [ "$cargo_version" != "$version" ]; then
+              echo "::error::tag $tag does not match $pkg version '$cargo_version' in Cargo.toml"
+              status=1
+            fi
+          done
+          [ "$status" = 0 ] || exit 1
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: build ${{ matrix.target }}
+    needs: version
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            os: macos-14
+            run: true
+          # Built on Apple silicon: Apple's toolchain cross-compiles to Intel
+          # out of the box, and the Intel macOS runners are being retired.
+          - target: x86_64-apple-darwin
+            os: macos-14
+            run: false
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-24.04
+            run: true
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-24.04-arm
+            run: true
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            run: true
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: install musl tools
+        if: contains(matrix.target, 'musl')
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: build
+        run: cargo build --release --locked --workspace --target ${{ matrix.target }}
+      - name: check prom --version matches the tag
+        if: matrix.run
+        run: |
+          out=$(./target/${{ matrix.target }}/release/prom --version)
+          echo "$out"
+          if [ "$out" != "prom ${{ needs.version.outputs.version }}" ]; then
+            echo "::error::prom --version printed '$out'"
+            exit 1
+          fi
+      - name: check Linux binaries are statically linked
+        if: contains(matrix.target, 'linux')
+        run: |
+          for bin in prom prom-provider-anthropic prom-provider-claude-code; do
+            info=$(file "target/${{ matrix.target }}/release/$bin")
+            echo "$info"
+            case "$info" in
+              *static*) ;;
+              *) echo "::error::$bin is not statically linked"; exit 1 ;;
+            esac
+          done
+      - name: package
+        run: scripts/package.sh "${{ needs.version.outputs.version }}" "${{ matrix.target }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prom-${{ matrix.target }}
+          path: dist/prom-*
+          if-no-files-found: error
+
+  release:
+    name: publish GitHub Release
+    needs: [version, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: prom-*
+          merge-multiple: true
+      - name: checksums
+        working-directory: dist
+        run: |
+          sha256sum prom-* > SHA256SUMS
+          cat SHA256SUMS
+      - name: create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          prerelease=""
+          case "$tag" in *-*) prerelease="--prerelease" ;; esac
+          # shellcheck disable=SC2086
+          gh release create "$tag" dist/* \
+            --verify-tag \
+            --title "prom ${tag#v}" \
+            --generate-notes \
+            $prerelease

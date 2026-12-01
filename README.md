@@ -72,6 +72,28 @@ Trace and replay are built along the way as the runtime needs them.
 
 ## Try it
 
+Install with one command, no Rust needed (macOS and Linux):
+
+```sh
+curl -fsSL https://promlang.dev/install.sh | sh
+```
+
+On Windows, in PowerShell:
+
+```powershell
+irm https://promlang.dev/install.ps1 | iex
+```
+
+The installer downloads the latest [release](https://github.com/promlang/prom/releases), checks its SHA-256 checksum, and puts `prom` and both providers in `~/.prom/bin` (set `PROM_HOME` to choose another place, `PROM_VERSION` to pick a version). It never uses sudo. To uninstall, delete `~/.prom`.
+
+Then, in a copy of this repository:
+
+```sh
+prom check examples/reply/reply.prom
+```
+
+Or build from source with Rust:
+
 ```sh
 cargo build --release
 ./target/release/prom check examples/reply/reply.prom          # one file, no setup
