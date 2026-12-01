@@ -330,3 +330,36 @@ fn without_otherwise_an_answer_outside_the_list_is_an_error() {
     assert!(matches!(out, Err(Halt::Error(e)) if e.contains("not one of")));
     assert_eq!(calls, 3, "asked again before giving up");
 }
+
+#[test]
+fn or_runs_one_branch_for_several_answers() {
+    let f = temp_file(
+        "when_or",
+        "flow f message as text, gives text:
+    ask kind, answer is one of a, b, c:
+        Classify.
+    when kind is a or b:
+        finish with \"shared\"
+    when kind is c:
+        finish with \"own\"
+",
+    );
+    let (p, diags) = project::load(&f);
+    assert!(diags.is_empty(), "{diags:?}");
+    for (answer, want) in [("a", "shared"), ("b", "shared"), ("c", "own")] {
+        let mut ai = Scripted {
+            answers: vec![Value::Text(answer.into())],
+            seen: vec![],
+        };
+        let mut rt = Runtime::new(&p, &mut ai);
+        let flow = rt.flows(0)[0];
+        let out = rt
+            .run(
+                0,
+                flow,
+                HashMap::from([("message".to_string(), Value::Text("x".into()))]),
+            )
+            .unwrap();
+        assert_eq!(out, Value::Text(want.into()), "answer {answer}");
+    }
+}

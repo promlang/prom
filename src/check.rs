@@ -1031,38 +1031,40 @@ impl<'a> Checker<'a> {
         let mut covered: HashSet<String> = HashSet::new();
         let mut all_end = true;
         for arm in &g.arms {
-            let key = match (&arm.value.kind, &options) {
-                (ExprKind::Var(n), Some(opts)) => {
-                    if !opts.contains(n) {
+            for value in &arm.values {
+                let key = match (&value.kind, &options) {
+                    (ExprKind::Var(n), Some(opts)) => {
+                        if !opts.contains(n) {
+                            let shown = self.show(&base);
+                            self.err(
+                                "E0261",
+                                value.span,
+                                format!("`{n}` is not one of the answers ({shown})"),
+                            );
+                        }
+                        n.clone()
+                    }
+                    (_, Some(_)) => {
                         let shown = self.show(&base);
                         self.err(
                             "E0261",
-                            arm.value.span,
-                            format!("`{n}` is not one of the answers ({shown})"),
+                            value.span,
+                            format!("write one of the answers: {shown}"),
                         );
+                        "?".into()
                     }
-                    n.clone()
-                }
-                (_, Some(_)) => {
-                    let shown = self.show(&base);
-                    self.err(
-                        "E0261",
-                        arm.value.span,
-                        format!("write one of the answers: {shown}"),
+                    _ => {
+                        self.check_expr(ctx, value, &base);
+                        literal_key(value)
+                    }
+                };
+                if !covered.insert(key.clone()) {
+                    self.warn(
+                        "W0262",
+                        value.span,
+                        format!("`{key}` is handled twice; only the first one runs"),
                     );
-                    "?".into()
                 }
-                _ => {
-                    self.check_expr(ctx, &arm.value, &base);
-                    literal_key(&arm.value)
-                }
-            };
-            if !covered.insert(key.clone()) {
-                self.warn(
-                    "W0262",
-                    arm.value.span,
-                    format!("`{key}` is handled twice; only the first one runs"),
-                );
             }
             if !self.check_block(ctx, &arm.body) {
                 all_end = false;

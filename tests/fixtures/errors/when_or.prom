@@ -1,0 +1,10 @@
+# expect: E0260 E0261 W0262
+# `or` puts several answers in one branch; the checker still sees each one.
+
+flow f message as text, gives text:
+    ask kind, answer is one of question, complaint, spam, praise:
+        Classify.
+    when kind is question or complaint:
+        finish with "reply"
+    when kind is complaint or refund:
+        finish with "again"

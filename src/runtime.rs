@@ -372,8 +372,10 @@ impl<'p, 'a> Runtime<'p, 'a> {
             Stmt::When(g) => {
                 let subject = self.eval(fr, &g.subject)?;
                 for arm in &g.arms {
-                    if self.eval(fr, &arm.value)? == subject {
-                        return self.block(fr, &arm.body);
+                    for v in &arm.values {
+                        if self.eval(fr, v)? == subject {
+                            return self.block(fr, &arm.body);
+                        }
                     }
                 }
                 match &g.otherwise {

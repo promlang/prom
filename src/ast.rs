@@ -225,7 +225,8 @@ pub struct WhenGroup {
 
 #[derive(Debug)]
 pub struct WhenArm {
-    pub value: Expr,
+    /// `when topic is billing or refund:` has two values.
+    pub values: Vec<Expr>,
     pub body: Vec<Stmt>,
 }
 

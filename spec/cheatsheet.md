@@ -40,6 +40,7 @@ Full definitions are in [`core.md`](core.md).
 | `add item to booked` | appends to the end of a list |
 | `if ...:` / `else if ...:` / `else:` | branches on a condition |
 | `when topic is billing: ...` | branches on an answer, must cover every branch or have `otherwise` |
+| `when topic is billing or refund: ...` | one branch for several answers |
 | `otherwise:` | all remaining cases, and any answer the AI gives outside the list |
 | `for each line in invoice.lines:` | loop |
 | `set r to run billing.handle` | runs another flow, passing inputs with the same name automatically |

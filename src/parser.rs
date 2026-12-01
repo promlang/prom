@@ -731,18 +731,22 @@ impl Parser {
     }
 
     /// `when <subject> is <value>:` header. Returns (subject, value).
-    fn when_header(&mut self) -> PResult<(Expr, Expr)> {
+    fn when_header(&mut self) -> PResult<(Expr, Vec<Expr>)> {
         self.expect_kw(Kw::When)?;
         let subject = self.additive()?;
         self.expect_kw(Kw::Is)?;
-        let value = self.unary()?;
+        let mut values = vec![self.unary()?];
+        while self.at_kw(Kw::Or) {
+            self.bump();
+            values.push(self.unary()?);
+        }
         self.expect(Tok::Colon)?;
-        Ok((subject, value))
+        Ok((subject, values))
     }
 
     fn when_group(&mut self) -> PResult<WhenGroup> {
         let start = self.span();
-        let (subject, value) = self.when_header()?;
+        let (subject, values) = self.when_header()?;
         let key = subject.as_path().map(|p| p.join("."));
         if key.is_none() {
             self.diags.push(
@@ -755,7 +759,7 @@ impl Parser {
             );
         }
         let mut arms = vec![WhenArm {
-            value,
+            values,
             body: self.body()?,
         }];
         loop {
@@ -772,9 +776,9 @@ impl Parser {
                 self.diags.truncate(saved_diags);
                 break;
             }
-            let (_, value) = next.ok().unwrap();
+            let (_, values) = next.ok().unwrap();
             arms.push(WhenArm {
-                value,
+                values,
                 body: self.body()?,
             });
         }
