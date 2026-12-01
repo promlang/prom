@@ -1,0 +1,25 @@
+# expect: E0297 E0250
+flow reply message as text, gives text, optional:
+    ask kind, answer is one of "needs reply", spam:
+        Sort it.
+    when kind is spam:
+        finish
+    otherwise:
+        stop with "Not sorted"
+
+test "a stop has no result":
+    message: "?"
+    pretend kind is "unclear"
+    expect stop: "Not sorted"
+    expect result: missing
+
+test "the result has the flow's type":
+    message: "Hi"
+    pretend kind is "needs reply"
+    expect result: 12
+
+test "fine: no result":
+    message: "Win!"
+    pretend kind is spam
+    expect steps: kind
+    expect result: missing

@@ -529,7 +529,8 @@ fn print_result(result: &Result<Value, Halt>, color: bool) {
 }
 
 /// `prom replay <trace> --to-test`: print a `test` block with the trace's
-/// inputs, a `pretend` for every question, and the path or stop message.
+/// inputs, a `pretend` for every question, and the path and result, or the
+/// stop message.
 #[allow(clippy::too_many_arguments)]
 fn print_test(
     p: &Project,
@@ -627,6 +628,9 @@ fn print_test(
         }
     };
     out.push_str(&format!("    {expect}\n"));
+    if let (Ok(v), Some(_)) = (result, &flow.gives) {
+        out.push_str(&format!("    expect result: {}\n", trace::literal(v)));
+    }
     print!("{out}");
     ExitCode::SUCCESS
 }

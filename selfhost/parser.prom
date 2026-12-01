@@ -404,6 +404,14 @@ flow ident cur as cursor and after as spot, gives parsed:
         finish with run found_name with text: (run text_at with at: after.at), after: { at: after.at + 1, errors: after.errors }
     finish with run error
 
+# An answer of a choice: a name, or a quoted label (`"needs reply"`), kept
+# verbatim.
+flow label cur as cursor and after as spot, gives parsed:
+    if (run peek with at: after.at) is "text":
+        set at to run place_of with at: after.at
+        finish with run found_name with text: (run text_at with at: after.at), after: { at: after.at + 1, errors: after.errors }
+    finish with run ident
+
 # A dotted name, `billing.handle.assess`, joined with dots.
 flow qual_name cur as cursor and after as spot, gives parsed:
     set first to run ident
@@ -664,13 +672,13 @@ flow choice_declaration cur as cursor and after as spot, gives parsed:
     set n to { node: "choice_type", line: start.line, col: start.col, end_line: e.line, end_col: e.col, name: name.text, options: options.nodes }
     finish with run read_node with after: options.next
 
-# One line of options: `calm "no rush", angry`.
+# One line of options: `calm "no rush", angry, "very upset"`.
 flow option_line cur as cursor and after as spot, gives parsed:
     set options to []
     set s to after
     set more to yes
     repeat while more:
-        set name to run ident with after: s
+        set name to run label with after: s
         if not name.ok:
             finish with name
         set s to name.next
@@ -714,14 +722,14 @@ flow type_of cur as cursor and after as spot and one_of as yes/no, gives parsed:
         if not one_of:
             # `one of` here needs its own declaration (E0115).
             finish with run failed with after: { at: after.at + 2, errors: after.errors + 1 }
-        set name to run ident with after: { at: after.at + 2, errors: after.errors }
+        set name to run label with after: { at: after.at + 2, errors: after.errors }
         if not name.ok:
             finish with name
         set options to [name.text]
         set s to name.next
         # A comma followed by `using` or `with` ends the options.
         repeat while (run peek with at: s.at) is "," and (run is_option with code: (run peek with at: s.at + 1)):
-            set name to run ident with after: { at: s.at + 1, errors: s.errors }
+            set name to run label with after: { at: s.at + 1, errors: s.errors }
             add name.text to options
             set s to name.next
         set e to run last_end with at: s.at
@@ -733,7 +741,11 @@ flow type_of cur as cursor and after as spot and one_of as yes/no, gives parsed:
     set n to { node: "named_type", line: start.line, col: start.col, end_line: name.node.end_line, end_col: name.node.end_col, name: name.text }
     finish with run read_node with after: name.next
 
+# Whether a token after a comma is one more answer: a name other than
+# `using` and `with`, or a quoted label.
 flow is_option code as text, gives yes/no:
+    if code is "text":
+        finish with yes
     finish with code is not one of "using", "with" and (run is_name with code: code)
 
 # `flow handle ticket and order as b.order, gives reply:` and its body.
@@ -756,6 +768,7 @@ flow flow_declaration cur as cursor and after as spot, gives parsed:
             if more:
                 set s to { at: s.at + 1, errors: s.errors }
     set gives to missing
+    set gives_optional to no
     if (run peek with at: s.at) is ",":
         set word to run expect_token with after: { at: s.at + 1, errors: s.errors }, code: "gives"
         if not word.ok:
@@ -765,6 +778,10 @@ flow flow_declaration cur as cursor and after as spot, gives parsed:
             finish with type
         set gives to type.node
         set s to type.next
+        # `gives text, optional`: a plain `finish` gives `missing`.
+        if (run peek with at: s.at) is "," and (run peek with at: s.at + 1) is "optional":
+            set gives_optional to yes
+            set s to { at: s.at + 2, errors: s.errors }
     set colon to run expect_token with after: s, code: ":"
     if not colon.ok:
         finish with colon
@@ -772,7 +789,7 @@ flow flow_declaration cur as cursor and after as spot, gives parsed:
     if not body.ok:
         finish with body
     set e to run last_end with at: body.next.at
-    set n to { node: "flow", line: start.line, col: start.col, end_line: e.line, end_col: e.col, name: name.text, inputs: inputs, gives: gives, has_syntax_errors: body.next.errors > colon.next.errors, body: body.nodes }
+    set n to { node: "flow", line: start.line, col: start.col, end_line: e.line, end_col: e.col, name: name.text, inputs: inputs, gives: gives, gives_optional: gives_optional, has_syntax_errors: body.next.errors > colon.next.errors, body: body.nodes }
     finish with run read_node with after: body.next
 
 # `order as b.order`, or just `ticket`.
@@ -1320,16 +1337,21 @@ flow test_declaration cur as cursor and after as spot, gives parsed:
     set inputs to []
     set pretends to []
     set expectation to missing
+    set result to missing
     for each line in lines.nodes:
         if line.node is "test_input":
             add line to inputs
         else if line.node is "pretend":
             add line to pretends
+        else if line.node is "expect_result":
+            # With more than one `expect result` line (E0110), the last one counts.
+            set result to line
         else:
-            # With more than one `expect` line (E0110), the last one counts.
+            # With more than one `expect steps` or `expect stop` line
+            # (E0110), the last one counts.
             set expectation to line
     set e to run last_end with at: lines.next.at
-    set n to { node: "test", line: start.line, col: start.col, end_line: e.line, end_col: e.col, name: name, flow_name: tested, inputs: inputs, pretends: pretends, expectation: expectation }
+    set n to { node: "test", line: start.line, col: start.col, end_line: e.line, end_col: e.col, name: name, flow_name: tested, inputs: inputs, pretends: pretends, expectation: expectation, result: result }
     finish with run read_node with after: lines.next
 
 # One line of a test: an input, a `pretend` or an `expect`.
@@ -1384,16 +1406,37 @@ flow pretend_line cur as cursor and after as spot, gives parsed:
     set n to { node: "pretend", line: start.line, col: start.col, end_line: last(values).end_line, end_col: last(values).end_col, target: target.text, values: values }
     finish with run read_node with after: ended.next
 
-# `expect steps: a, b.c` or `expect stop: "message"`.
+# `expect steps: a, b.c`, `expect stop: "message"`, or `expect result:` and
+# a value, or a record as a block of fields.
 flow expect_line cur as cursor and after as spot, gives parsed:
     set start to run place_of with at: after.at
     set k to run peek with at: after.at + 1
-    if k is not "steps" and k is not "stop":
+    if k is "name" and (run text_at with at: after.at + 1) is "result":
+        set k to "result"
+    if k is not one of "steps", "stop", "result":
         finish with run error with after: { at: after.at + 1, errors: after.errors }
     set colon to run expect_token with after: { at: after.at + 2, errors: after.errors }, code: ":"
     if not colon.ok:
         finish with colon
     set s to colon.next
+    if k is "result":
+        if (run peek with at: s.at) is not "newline":
+            set value to run value_line with after: s
+        else:
+            set fields to run block_of with after: s, kind: "value"
+            if not fields.ok:
+                finish with fields
+            # The record starts at its first field.
+            set first_at to { line: start.line, col: start.col }
+            if count(fields.nodes) > 0:
+                set first_at to { line: first(fields.nodes).line, col: first(fields.nodes).col }
+            set e to run last_end with at: fields.next.at
+            set record to { node: "record", line: first_at.line, col: first_at.col, end_line: e.line, end_col: e.col, type: missing, fields: fields.nodes }
+            set value to run read_node with n: record, after: fields.next
+        if not value.ok:
+            finish with value
+        set n to { node: "expect_result", line: start.line, col: start.col, end_line: value.node.end_line, end_col: value.node.end_col, value: value.node }
+        finish with run read_node with after: value.next
     if k is "steps":
         set steps to []
         set more to yes

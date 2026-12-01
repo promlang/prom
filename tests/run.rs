@@ -1,5 +1,6 @@
 //! The runtime and `prom test`, without calling any AI.
 
+use prom::ast::Stmt;
 use prom::project;
 use prom::runtime::{Ai, Answer, AskRequest, Halt, Runtime};
 use prom::testing::{self, Outcome};
@@ -1654,4 +1655,146 @@ fn a_recursive_tree_is_walked() {
     );
     let got = outcomes(&f);
     assert_eq!(got, [("a tree of three".to_string(), Outcome::Pass)]);
+}
+
+const TRIAGE: &str = "flow triage email as text, gives text, optional:
+    ask kind, answer is one of urgent, \"needs reply\", spam:
+        Sort it.
+    when kind is spam:
+        finish
+    when kind is urgent:
+        ask draft, answer is text:
+            Write an urgent reply.
+    when kind is \"needs reply\":
+        ask draft, answer is text:
+            Write a reply.
+    otherwise:
+        stop with \"not sorted\"
+    finish with \"Draft: \" + draft
+";
+
+/// `expect result` compares the result of the flow; `finish` without a
+/// value in a flow with `gives ..., optional` gives `missing`; quoted
+/// answers are used verbatim; two `ask draft` in branches that exclude each
+/// other are one question for tests.
+#[test]
+fn expect_result_optional_results_and_quoted_answers() {
+    let f = temp_file(
+        "expect_result",
+        &format!(
+            "{TRIAGE}
+test \"spam ends without a result\":
+    email: \"Win!\"
+    pretend kind is spam
+    expect result: missing
+
+test \"a quoted answer\":
+    email: \"Can we talk?\"
+    pretend kind is \"needs reply\"
+    pretend draft is \"Sure\"
+    expect steps: kind, draft
+    expect result: \"Draft: Sure\"
+
+test \"the other branch\":
+    email: \"Help!\"
+    pretend kind is urgent
+    pretend draft is \"On it\"
+    expect result: \"Draft: On it\"
+
+test \"wrong result\":
+    email: \"Help!\"
+    pretend kind is urgent
+    pretend draft is \"On it\"
+    expect result: \"Draft: Later\"
+
+test \"a stop is not a result\":
+    email: \"?\"
+    pretend kind is \"unclear\"
+    expect result: missing
+"
+        ),
+    );
+    let got = outcomes(&f);
+    assert_eq!(got[0].1, Outcome::Pass, "{got:?}");
+    assert_eq!(got[1].1, Outcome::Pass, "{got:?}");
+    assert_eq!(got[2].1, Outcome::Pass, "{got:?}");
+    assert!(
+        matches!(&got[3].1, Outcome::Fail(why)
+            if why.contains("expected result: \"Draft: Later\"")
+                && why.contains("actual result:   \"Draft: On it\"")),
+        "{got:?}"
+    );
+    assert!(
+        matches!(&got[4].1, Outcome::Fail(why) if why.contains("stopped with \"not sorted\"")),
+        "{got:?}"
+    );
+}
+
+/// Records are compared field by field, numbers by value, and an answer
+/// equals text of the same spelling.
+#[test]
+fn expect_result_compares_records_field_by_field() {
+    let f = temp_file(
+        "expect_record",
+        "invoice has:
+    vendor: text
+    total: number
+    kind: text
+
+flow check document as text, gives invoice:
+    ask details, answer is invoice:
+        Read it.
+    finish with details
+
+test \"same values\":
+    document: \"x\"
+    pretend details is invoice:
+        vendor: \"ACME\"
+        total: 62
+        kind: \"paper\"
+    expect result:
+        vendor: \"ACME\"
+        total: 62.0
+        kind: \"paper\"
+
+test \"one field differs\":
+    document: \"x\"
+    pretend details is { vendor: \"ACME\", total: 62, kind: \"paper\" }
+    expect result: { vendor: \"ACME\", total: 63, kind: \"paper\" }
+",
+    );
+    let got = outcomes(&f);
+    assert_eq!(got[0].1, Outcome::Pass, "{got:?}");
+    assert!(
+        matches!(&got[1].1, Outcome::Fail(why) if why.contains("total: 63")),
+        "{got:?}"
+    );
+}
+
+/// The AI sees a quoted answer verbatim in the JSON Schema, and its answer
+/// picks the `when` written with the same quoted text.
+#[test]
+fn quoted_answers_reach_the_ai_verbatim() {
+    let f = temp_file("quoted_schema", TRIAGE);
+    let (p, diags) = project::load(&f);
+    assert!(diags.is_empty(), "{diags:?}");
+    let none = Scripted::new(vec![]);
+    let rt = Runtime::new(&p, &none);
+    let flow = rt.flows(0)[0];
+    let Stmt::Ask(a) = &flow.body[0] else {
+        panic!("the first line is an ask")
+    };
+    let schema = rt.schema(0, &a.answer).to_json_schema();
+    assert_eq!(
+        schema["enum"],
+        serde_json::json!(["urgent", "needs reply", "spam"])
+    );
+    let ai = Scripted::new(vec![text("needs reply"), text("Sure")]);
+    let mut rt = Runtime::new(&p, &ai);
+    let out = rt.run(0, flow, HashMap::from([("email".to_string(), text("hi"))]));
+    assert_eq!(out.unwrap(), text("Draft: Sure"));
+    let ai = Scripted::new(vec![text("spam")]);
+    let mut rt = Runtime::new(&p, &ai);
+    let out = rt.run(0, flow, HashMap::from([("email".to_string(), text("hi"))]));
+    assert_eq!(out.unwrap(), Value::Missing);
 }

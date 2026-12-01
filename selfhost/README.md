@@ -266,6 +266,14 @@ after it); and the item of a `for each` loop is taken not to be a table
 (E0243 or E0256 for `set item[k] to`). Part 2 types values the way
 `src/check.rs` does, which removes both.
 
+Two `ask` or `set` lines may make the same name in branches that never
+both run (core.md §5.2). `statements.prom` follows the Rust checker there:
+the walk knows where it is among the branches of `if` and `when` groups
+(`branches`), so a name made again in another branch is not E0241 or E0242,
+and at the end of a group a name asked in some of its branches but not in
+every one that goes on is forgotten. Different types in the two branches
+(E0246) need the types of values, and come with part 2.
+
 ### How the checker is tested
 
 `tests/selfhost_checker.rs` loads each project as `prom check` does, reads

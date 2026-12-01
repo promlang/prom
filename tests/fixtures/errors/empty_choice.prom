@@ -1,7 +1,7 @@
 # expect: E0100 E0213
 # A set of choices whose only line could not be read has no options.
 mood is one of:
-    "calm"
+    42
 
 flow f message as text, gives text:
     finish with message

@@ -171,6 +171,10 @@ const INLINE: &[(&str, &str)] = &[
         "flow f:\n    when a is x: ask b, answer is text:\n    finish\n",
     ),
     (
+        "quoted answers, optional result, expect result",
+        "m is one of:\n    \"a b\" \"desc\", c\nflow f x as text, gives text, optional:\n    ask k, answer is one of \"a b\", c, \"d\", with doc:\n        P\n    finish\ntest \"t\":\n    x: \"a\"\n    expect result: { a: 1 }\n    expect result:\n        a: 1\n    expect steps: k\n    expect result\n",
+    ),
+    (
         "ask with no prompt",
         "flow f:\n    ask a, answer is text:\n    finish\n",
     ),

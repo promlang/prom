@@ -656,6 +656,10 @@ flow check_test scene as scene and steps as table of list of step and decl as pa
         else:
             add (run problem with book: book, code: "E0291", at: at, message: "no question `" + p.target + "` to pretend", notes: ["write the `ask` name, or `module.name` for a question in another file"]) to found
 
+    # The result the test expects is a value written in the test too.
+    if t.result is not missing:
+        add t.result.value to values
+
     # The values written in the test, checked as values of a flow.
     set w to run statements.blank_walk with scene: scene, gives: ""
     for each v in values:
@@ -665,7 +669,9 @@ flow check_test scene as scene and steps as table of list of step and decl as pa
     # The expected outcome.
     set e to t.expectation
     if e is missing:
-        add (run problem with book: book, code: "E0293", at: name_at, message: "test \"" + t.name + "\" has no `expect` line", notes: ["add `expect steps: ...` or `expect stop: \"...\"`"]) to found
+        # A test may expect only a result.
+        if t.result is missing:
+            add (run problem with book: book, code: "E0293", at: name_at, message: "test \"" + t.name + "\" has no `expect` line", notes: ["add `expect steps: ...`, `expect result: ...` or `expect stop: \"...\"`"]) to found
     else if e.node is "expect_steps":
         # `expect steps: a, b.c`: each step is a dotted name after `,`.
         set i to run places.token_after with book: book, line: e.line, col: e.col, steps: 3
@@ -704,12 +710,18 @@ flow find_step symbols as symbols and steps as table of list of step and module 
             finish with run step_in with steps: steps, module: m.value, flow_name: parts[2], name: parts[3]
     finish with { found: no, key: "", step: { name: "", ty: "unknown", in_loop: no, at: { line: 0, col: 0, end_line: 0, end_col: 0 } } }
 
-# The first question called `name` in a flow.
+# The first question called `name` in a flow. A name asked in branches
+# that never both run is asked in a loop if either one is.
 flow step_in steps as table of list of step and module as text and flow_name as text and name as text, gives step_found:
     set key to module + " " + flow_name
-    for each s in run step_table with t: steps, key: key:
+    set all to run step_table with t: steps, key: key
+    for each s in all:
         if s.name is name:
-            finish with { found: yes, key: key + " " + name, step: s }
+            set in_loop to no
+            for each other in all:
+                if other.name is name and other.in_loop:
+                    set in_loop to yes
+            finish with { found: yes, key: key + " " + name, step: { name: s.name, ty: s.ty, in_loop: in_loop, at: s.at } }
     finish with { found: no, key: "", step: { name: "", ty: "unknown", in_loop: no, at: { line: 0, col: 0, end_line: 0, end_col: 0 } } }
 
 

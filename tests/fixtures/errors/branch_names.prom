@@ -1,0 +1,69 @@
+# expect: E0246 E0240 E0242 E0241 E0243
+# Names made in branches that never both run (core.md §5.2).
+flow f message as text, gives text:
+    ask kind, answer is one of a, "b c", d:
+        Sort it.
+
+    # Made in every branch: known after the group. Fine.
+    when kind is a:
+        ask reply, answer is text:
+            A.
+    when kind is "b c":
+        set reply to "b"
+    otherwise:
+        if message is "x":
+            ask reply, answer is text:
+                X.
+        else:
+            ask reply, answer is text:
+                Not x.
+
+    # It is the answer of an `ask` in some branches, so it cannot be changed.
+    set reply to "changed"
+
+    # Asked in two branches but not in the third, which goes on: unknown after.
+    if message is "x":
+        ask note, answer is text:
+            One.
+    else if message is "y":
+        ask note, answer is text:
+            Two.
+    else:
+        set other to 1
+    set shown to note
+
+    # Made only by `set`: a variable of the whole flow, as always.
+    when kind is a:
+        set label to "a"
+    when kind is "b c":
+        set label to "b"
+    otherwise:
+        set other to 2
+    set shown to label
+
+    # Made in one branch only: known after, as before.
+    if message is "z":
+        set extra to "z"
+    set shown to extra
+
+    # A branch that ends does not need to make it.
+    when kind is a:
+        set size to 1
+    when kind is "b c":
+        set size to 2
+    otherwise:
+        finish with "too small"
+    set shown to text_of(size)
+
+    # Not the same type in each branch.
+    if message is "n":
+        ask amount, answer is number:
+            How much?
+    else:
+        ask amount, answer is text:
+            How much?
+
+    # Asked again after the branches: a real duplicate.
+    ask reply, answer is text:
+        Again.
+    finish with shown

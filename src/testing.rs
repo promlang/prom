@@ -5,6 +5,7 @@ use crate::ast::*;
 use crate::project::Project;
 use crate::runtime::{Ai, Answer, AskRequest, Halt, Runtime, StepKey};
 use crate::span::{FileId, Span};
+use crate::trace;
 use crate::value::Value;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Mutex;
@@ -77,6 +78,25 @@ pub fn literal(e: &Expr) -> Result<Value, String> {
         }
         _ => return Err("tests can only use plain values".into()),
     })
+}
+
+/// Whether a flow's result is the one a test expects, with prom's
+/// equality (an answer equals text of the same spelling, numbers compare by
+/// value), records field by field. A field left out of a record written in
+/// the test is `missing`.
+fn same_result(want: &Value, got: &Value) -> bool {
+    match (want, got) {
+        (Value::Record(a), Value::Record(b)) => a.keys().chain(b.keys()).all(|k| {
+            same_result(
+                a.get(k).unwrap_or(&Value::Missing),
+                b.get(k).unwrap_or(&Value::Missing),
+            )
+        }),
+        (Value::List(a), Value::List(b)) => {
+            a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| same_result(x, y))
+        }
+        _ => want == got,
+    }
 }
 
 fn ask_names(stmts: &[Stmt], out: &mut Vec<String>) {
@@ -271,21 +291,41 @@ fn run_one(p: &Project, m: usize, t: &TestDecl, live: Option<&dyn Ai>) -> Outcom
             .join(", ")
     };
 
+    let want_result = match t.expect_result.as_ref().map(literal) {
+        None => None,
+        Some(Ok(v)) => Some(v),
+        Some(Err(err)) => return Outcome::Fail(format!("expect result: {err}")),
+    };
+    // The flow finished: compare the path, if the test expects one, and
+    // the result, if it expects one.
+    let finished = |v: Value| {
+        if t.expect.is_some() && path != expected {
+            return Outcome::Fail(format!(
+                "expected steps: {}\n     actual steps:   {}",
+                show(&expected),
+                show(&path)
+            ));
+        }
+        match &want_result {
+            // Equality as prom sees it: an answer equals text with the same
+            // spelling, numbers compare by value, records field by field.
+            Some(want) if !same_result(want, &v) => Outcome::Fail(format!(
+                "expected result: {}\n     actual result:   {}",
+                trace::literal(want),
+                trace::literal(&v)
+            )),
+            _ => Outcome::Pass,
+        }
+    };
     match (&t.expect, result) {
         (_, Err(Halt::NeedsAi(step))) => Outcome::Skipped(format!(
             "`{step}` needs the AI (add `pretend {step} is ...` to run it offline)"
         )),
         (_, Err(Halt::Error(e))) => Outcome::Fail(format!("error: {e}")),
-        (Some(Expect::Steps(_)), Ok(_)) => {
-            if path == expected {
-                Outcome::Pass
-            } else {
-                Outcome::Fail(format!(
-                    "expected steps: {}\n     actual steps:   {}",
-                    show(&expected),
-                    show(&path)
-                ))
-            }
+        (Some(Expect::Steps(_)), Ok(v)) => finished(v),
+        (None, Ok(v)) if want_result.is_some() => finished(v),
+        (None, Err(Halt::Stop(msg))) if want_result.is_some() => {
+            Outcome::Fail(format!("stopped with \"{msg}\" after: {}", show(&path)))
         }
         (Some(Expect::Steps(_)), Err(Halt::Stop(msg))) => {
             Outcome::Fail(format!("stopped with \"{msg}\" after: {}", show(&path)))

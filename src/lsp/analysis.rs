@@ -97,7 +97,7 @@ impl<'p> Ty<'p> {
 
 fn names(ids: &[Ident]) -> String {
     ids.iter()
-        .map(|i| i.name.as_str())
+        .map(|i| label_text(&i.name))
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -222,6 +222,7 @@ const KEYWORDS: &[&str] = &[
     "pretend",
     "expect steps:",
     "expect stop:",
+    "expect result:",
     "knowledge",
     "and",
     "or",
@@ -451,9 +452,11 @@ impl<'p> Index<'p> {
     }
 
     fn flow_gives(&self, m: usize, f: &'p FlowDecl) -> Ty<'p> {
-        f.gives
-            .as_ref()
-            .map_or(Ty::Nothing, |g| self.type_of_ref(m, g))
+        match &f.gives {
+            None => Ty::Nothing,
+            Some(g) if f.gives_optional => Ty::Optional(Box::new(self.type_of_ref(m, g))),
+            Some(g) => self.type_of_ref(m, g),
+        }
     }
 
     fn binding(&self, flow: &'p FlowDecl, name: &str) -> Option<Binding<'p>> {
@@ -668,7 +671,7 @@ impl<'p> Index<'p> {
                 at(f.inputs.iter().find(|i| i.name.name == n.name)?.name.span)
             }
             OccKind::WhenValue(subject, value) => {
-                let ExprKind::Var(name) = &value.kind else {
+                let (ExprKind::Var(name) | ExprKind::Str(name)) = &value.kind else {
                     return None;
                 };
                 let flow = o.flow?;
@@ -791,7 +794,7 @@ impl<'p> Index<'p> {
                 ) + &self.shape(&t)
             }
             OccKind::WhenValue(subject, value) => {
-                let ExprKind::Var(name) = &value.kind else {
+                let (ExprKind::Var(name) | ExprKind::Str(name)) = &value.kind else {
                     return None;
                 };
                 let flow = o.flow?;
@@ -800,7 +803,7 @@ impl<'p> Index<'p> {
                     Some(opts) => {
                         let (_, desc) = opts.into_iter().find(|(i, _)| i.name == *name)?;
                         let of = subject.as_path().map(|p| p.join(".")).unwrap_or_default();
-                        option_hover(name, &of, desc)
+                        option_hover(&label_text(name), &of, desc)
                     }
                     None => {
                         return self.hover_text(
@@ -1142,7 +1145,7 @@ impl<'p> Index<'p> {
             {
                 for (o, desc) in opts {
                     out.add(
-                        &o.name,
+                        &label_text(&o.name),
                         CompletionItemKind::ENUM_MEMBER,
                         desc.map(String::from),
                     );
@@ -1170,7 +1173,7 @@ impl<'p> Index<'p> {
                 if let Some(opts) = t.options() {
                     for (o, desc) in opts {
                         out.add(
-                            &o.name,
+                            &label_text(&o.name),
                             CompletionItemKind::ENUM_MEMBER,
                             desc.map(String::from),
                         );
@@ -1330,7 +1333,7 @@ fn quote(s: &str) -> String {
 fn choice_hover(c: &ChoiceDecl) -> String {
     let mut s = format!("{} is one of:\n", c.name.name);
     for o in &c.options {
-        s.push_str(&format!("    {}", o.name.name));
+        s.push_str(&format!("    {}", label_text(&o.name.name)));
         if let Some(d) = &o.desc {
             s.push_str(&format!("  {}", quote(d)));
         }
@@ -1384,6 +1387,9 @@ pub fn flow_signature(f: &FlowDecl) -> String {
     }
     if let Some(g) = &f.gives {
         s.push_str(&format!(", gives {}", type_text(g)));
+        if f.gives_optional {
+            s.push_str(", optional");
+        }
     }
     s
 }
@@ -1530,6 +1536,9 @@ impl<'p> Walker<'p> {
                     Some(Expect::Stop(e)) => self.expr(e),
                     None => {}
                 }
+                if let Some(e) = &t.expect_result {
+                    self.expr(e);
+                }
             }
         }
     }
@@ -1591,7 +1600,7 @@ impl<'p> Walker<'p> {
                 for arm in &w.arms {
                     for v in &arm.values {
                         match v.kind {
-                            ExprKind::Var(_) => {
+                            ExprKind::Var(_) | ExprKind::Str(_) => {
                                 self.push(v.span, OccKind::WhenValue(&w.subject, v))
                             }
                             _ => self.expr(v),

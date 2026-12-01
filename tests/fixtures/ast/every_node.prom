@@ -11,6 +11,7 @@ ticket has:
 
 mood is one of:
     calm "no rush", angry
+    "very upset" "shouting"
 
 flow handle ticket and đơn as b.order, gives reply:
     ask topic about ticket.text and đơn, answer is one of billing, other, using fast, with policy and b.faq:
@@ -58,3 +59,19 @@ test "routes billing" for handle:
 
 test "stops":
     expect stop: "too late"
+
+flow maybe x as text, gives text, optional:
+    ask kind, answer is one of "needs reply", spam:
+        Sort {x}.
+    finish
+
+test "gives nothing" for maybe:
+    x: "a"
+    pretend kind is "needs reply"
+    expect steps: kind
+    expect result: missing
+
+test "gives a record":
+    expect result:
+        text: "ok"
+

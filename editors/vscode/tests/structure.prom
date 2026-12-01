@@ -93,9 +93,21 @@ test "counts words":
 #   ^^^^^^ keyword.other.prom
 #          ^^^^^ keyword.other.contextual.prom
     expect result: 2  # a comment
+#   ^^^^^^ keyword.other.prom
+#          ^^^^^^ keyword.other.contextual.prom
 #                     ^^^^^^^^^^^ comment.line.number-sign.prom
 # chủ_đề and đề_finish are names, not keywords
 # <---------------------------------------------- comment.line.number-sign.prom
 set đề_finish to chủ_đề
 #   ^^^^^^^^^ - keyword
 #                ^^^^^^ - keyword
+
+flow triage email as text, gives text, optional:
+#                                    ^ punctuation.separator.comma.prom
+#                                      ^^^^^^^^ keyword.other.contextual.prom
+    ask kind, answer is one of urgent, "needs reply":
+#                                      ^^^^^^^^^^^^^ string.quoted.double.prom
+        Sort it.
+    when kind is "needs reply":
+#                ^^^^^^^^^^^^^ string.quoted.double.prom
+        finish

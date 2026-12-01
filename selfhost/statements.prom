@@ -33,6 +33,18 @@ walk has:
     calls: list of text               "the flows run so far, as `<module> <flow>`"
     diagnostics: list of checker.diagnostic
     ends: yes/no                      "whether the lines walked last always finish or stop the flow"
+    where: branches                   "where the walk is among the branches of the flow"
+
+# Where the walk is among the branches of a flow. Two `ask` or `set` lines
+# may make the same name when they sit in branches that never both run:
+# different branches of one `if` or `when` group (src/check.rs, `Branch`).
+# A place is written as text: for each group around it, innermost last,
+# `<group>:<branch>`, separated by spaces; the top of the flow is "".
+branches has:
+    branch: text                 "the place of the line walked"
+    groups: integer              "how many `if` and `when` groups the walk has entered"
+    made: table of list of text  "for each name made by `ask` or `set`, the place of each line that made it"
+    asked: list of text          "the place of each question in `steps`, in the same order"
 
 
 # ----- a flow -----
@@ -48,6 +60,7 @@ flow blank_walk scene as checker.scene and gives as text, gives walk:
         calls: []
         diagnostics: []
         ends: no
+        where: run no_branches
 
 # Walk through a flow: its result type, its inputs, and its body.
 flow check_flow scene as checker.scene and decl as parser.node, gives walk:
@@ -58,6 +71,9 @@ flow check_flow scene as checker.scene and decl as parser.node, gives walk:
     if f.gives is not missing:
         set t to run checker.resolve_type with scene: scene, type: f.gives, quiet: no
         set gives to t.ty
+        # `gives text, optional`: a plain `finish` gives `missing`.
+        if f.gives_optional:
+            set gives to "optional " + t.ty
         set found to found + t.diagnostics
     set vars to table of variable
     for each i in f.inputs:
@@ -78,6 +94,7 @@ flow check_flow scene as checker.scene and decl as parser.node, gives walk:
         calls: []
         diagnostics: found
         ends: no
+        where: run no_branches
     set w to run check_block with scene: scene, w: w, statements: f.body
 
     # Two questions that become the same name without accents (E0207), at
@@ -115,6 +132,7 @@ flow report w as walk and found as list of checker.diagnostic, gives walk:
         calls: w.calls
         diagnostics: w.diagnostics + found
         ends: w.ends
+        where: w.where
 
 # The walk with one problem more.
 flow report_one w as walk and problem as checker.diagnostic, gives walk:
@@ -131,6 +149,7 @@ flow ending w as walk and ends as yes/no, gives walk:
         calls: w.calls
         diagnostics: w.diagnostics
         ends: ends
+        where: w.where
 
 # The walk with a name made (or made again) in the flow.
 flow with_var w as walk and name as text and var as variable, gives walk:
@@ -145,6 +164,7 @@ flow with_var w as walk and name as text and var as variable, gives walk:
         calls: w.calls
         diagnostics: w.diagnostics
         ends: w.ends
+        where: w.where
 
 # The walk inside a loop: with the loop's item, one loop deeper.
 flow into_loop w as walk and name as text and var as variable, gives walk:
@@ -159,6 +179,7 @@ flow into_loop w as walk and name as text and var as variable, gives walk:
         calls: w.calls
         diagnostics: w.diagnostics
         ends: w.ends
+        where: w.where
 
 # The walk after a loop: its item is gone. A `repeat while` loop has no
 # item: `scoped` is no.
@@ -175,9 +196,16 @@ flow out_of_loop w as walk and scoped as yes/no, gives walk:
         calls: w.calls
         diagnostics: w.diagnostics
         ends: no
+        where: w.where
 
-# The walk with a question asked.
+# The walk with a question asked, where the walk is.
 flow with_step w as walk and s as checker.step, gives walk:
+    set where to w.where
+    set here to branches:
+        branch: where.branch
+        groups: where.groups
+        made: where.made
+        asked: where.asked + [where.branch]
     finish with walk:
         gives: w.gives
         vars: w.vars
@@ -187,6 +215,7 @@ flow with_step w as walk and s as checker.step, gives walk:
         calls: w.calls
         diagnostics: w.diagnostics
         ends: w.ends
+        where: here
 
 # The walk with a flow run.
 flow with_call w as walk and call as text, gives walk:
@@ -199,6 +228,7 @@ flow with_call w as walk and call as text, gives walk:
         calls: w.calls + [call]
         diagnostics: w.diagnostics
         ends: w.ends
+        where: w.where
 
 # A name made so far: the item of the innermost loop that has it, then the
 # flow's names. Its kind is empty when there is none.
@@ -212,6 +242,142 @@ flow lookup w as walk and name as text, gives variable:
     if v is not missing:
         finish with v
     finish with { kind: "", ty: "unknown" }
+
+
+# ----- branches -----
+
+# The top of a flow: in no branch.
+flow no_branches, gives branches:
+    finish with branches:
+        branch: ""
+        groups: 0
+        made: table of list of text
+        asked: []
+
+# The walk, somewhere else among the branches.
+flow with_where w as walk and where as branches, gives walk:
+    finish with walk:
+        gives: w.gives
+        vars: w.vars
+        loops: w.loops
+        depth: w.depth
+        steps: w.steps
+        calls: w.calls
+        diagnostics: w.diagnostics
+        ends: w.ends
+        where: where
+
+# The walk at a place among the branches.
+flow at_branch w as walk and branch as text, gives walk:
+    set where to w.where
+    finish with run with_where with where: { branch: branch, groups: where.groups, made: where.made, asked: where.asked }
+
+# The walk entering a new `if` or `when` group; its number is the walk's
+# `where.groups`.
+flow into_group w as walk, gives walk:
+    set where to w.where
+    finish with run with_where with where: { branch: where.branch, groups: where.groups + 1, made: where.made, asked: where.asked }
+
+# A place inside branch `i` of group `group`, under `parent`.
+flow inside_branch parent as text and group as integer and i as integer, gives text:
+    finish with trim(parent + " " + text_of(group) + ":" + text_of(i))
+
+# Whether two places are in branches that never both run: different
+# branches of the same group.
+flow exclusive a as text and b as text, gives yes/no:
+    for each x in split(a, " "):
+        set gx to first(split(x, ":"))
+        for each y in split(b, " "):
+            if x is not y and gx is first(split(y, ":")):
+                finish with yes
+    finish with no
+
+# Whether `name` was made by `ask` or `set` only in branches that never run
+# together with the place the walk is at (src/check.rs, `made_elsewhere`).
+flow made_elsewhere w as walk and name as text, gives yes/no:
+    set defs to run checker.list_table with t: w.where.made, key: name
+    if count(defs) is 0:
+        finish with no
+    for each d in defs:
+        if not (run exclusive with a: d, b: w.where.branch):
+            finish with no
+    finish with yes
+
+# The walk with `name` made where the walk is.
+flow with_made w as walk and name as text, gives walk:
+    set where to w.where
+    set made to where.made
+    set defs to run checker.list_table with t: made, key: name
+    set made[name] to defs + [where.branch]
+    finish with run with_where with where: { branch: where.branch, groups: where.groups, made: made, asked: where.asked }
+
+# `name` made again, by an `ask` or a `set` (`kind`), in a branch that never
+# runs with the ones that made it before (src/check.rs, `made_again`). A
+# different type in each branch is E0246, part 2. A name that is the answer
+# of an `ask` in one of the branches cannot be changed after them.
+flow made_again w as walk and name as text and kind as text, gives walk:
+    set old to run lookup with w: w, name: name
+    set merged to old.kind
+    if old.kind is not kind:
+        set merged to "ask"
+    set now to run with_var with w: w, name: name, var: { kind: merged, ty: old.ty }
+    finish with run with_made with w: now, name: name
+
+# The branch of group `group` a place is in, or -1.
+flow branch_in place as text and group as integer, gives integer:
+    set tag to text_of(group)
+    for each x in split(place, " "):
+        set parts to split(x, ":")
+        if first(parts) is tag:
+            set i to integer_of(last(parts))
+            if i is not missing:
+                finish with i
+    finish with -1
+
+# The end of group `group`, whose branches start at `parent`
+# (src/check.rs, `close_group`). `carry_on`: for each branch, whether it
+# can go on after the group. A name made in every branch that goes on
+# counts as made at `parent`; a name asked in more than one branch but not
+# made in every one that goes on is unknown after the group.
+flow close_group w as walk and group as integer and parent as text and carry_on as list of yes/no, gives walk:
+    set where to w.where
+    set made to where.made
+    set vars to w.vars
+    for each name in keys(made):
+        set inside to []
+        set top to []
+        set rest to []
+        for each d in run checker.list_table with t: made, key: name:
+            set i to run branch_in with place: d, group: group
+            if i < 0:
+                add d to rest
+            else:
+                if i is not one of inside:
+                    add i to inside
+                if d is (run inside_branch with parent: parent, group: group, i: i):
+                    add i to top
+        if count(inside) > 0:
+            set everywhere to yes
+            for each n from 1 to count(carry_on):
+                if carry_on[n] and (n - 1) is not one of top:
+                    set everywhere to no
+            if everywhere:
+                set made[name] to rest + [parent]
+            else if count(inside) > 1 and (run lookup with w: w, name: name).kind is "ask":
+                set made[name] to rest
+                if vars has name:
+                    remove name from vars
+    set now to run with_where with where: { branch: where.branch, groups: where.groups, made: made, asked: where.asked }
+    finish with walk:
+        gives: now.gives
+        vars: vars
+        loops: now.loops
+        depth: now.depth
+        steps: now.steps
+        calls: now.calls
+        diagnostics: now.diagnostics
+        ends: now.ends
+        where: now.where
 
 
 # ----- statements -----
@@ -258,6 +424,10 @@ flow check_statement scene as checker.scene and w as walk and statement as parse
     if k is "set":
         set at to run places.word_span with book: book, at: s, steps: 1
         set v to run lookup with w: now, name: s.name
+        # Made again in a branch that never runs with the ones that made it.
+        if v.kind is not "" and (run made_elsewhere with w: now, name: s.name):
+            set now to run visit with scene: scene, w: now, value: s.value
+            finish with run made_again with w: now, name: s.name, kind: "set"
         if v.kind is not "" and v.kind is not "set":
             set what to "the item of a `for each` loop"
             if v.kind is "input":
@@ -271,6 +441,7 @@ flow check_statement scene as checker.scene and w as walk and statement as parse
             if s.name is "answer":
                 set now to run report_one with w: now, problem: (run answer_warning with book: book, at: at)
             set now to run with_var with w: now, name: s.name, var: { kind: "set", ty: (run guess_type with scene: scene, w: now, value: s.value) }
+            set now to run with_made with w: now, name: s.name
         finish with now
 
     if k is "add":
@@ -302,12 +473,19 @@ flow check_statement scene as checker.scene and w as walk and statement as parse
 
     if k is "if":
         set now to run visit with scene: scene, w: now, value: s.condition
+        set parent to now.where.branch
+        set now to run into_group with w: now
+        set group to now.where.groups
+        set now to run at_branch with w: now, branch: (run inside_branch with parent: parent, group: group, i: 0)
         set now to run check_block with scene: scene, w: now, statements: s.body
         set then_ends to now.ends
         set else_ends to no
+        set now to run at_branch with w: now, branch: (run inside_branch with parent: parent, group: group, i: 1)
         if s.else_body is not missing:
             set now to run check_block with scene: scene, w: now, statements: s.else_body
             set else_ends to now.ends
+        set now to run at_branch with w: now, branch: parent
+        set now to run close_group with w: now, group: group, parent: parent, carry_on: [not then_ends, not else_ends]
         finish with run ending with w: now, ends: then_ends and else_ends
 
     if k is "when":
@@ -343,6 +521,7 @@ flow check_statement scene as checker.scene and w as walk and statement as parse
             calls: now.calls
             diagnostics: now.diagnostics
             ends: no
+            where: now.where
         set now to run check_block with scene: scene, w: now, statements: s.body
         finish with run out_of_loop with w: now, scoped: no
 
@@ -350,10 +529,12 @@ flow check_statement scene as checker.scene and w as walk and statement as parse
         if now.gives is not "":
             if s.value is not missing:
                 set now to run visit with scene: scene, w: now, value: s.value
-            else:
+            else if not starts_with(now.gives, "optional "):
+                # With `gives text, optional`, a plain `finish` gives `missing`.
                 set at to run places.statement_span with book: book, statement: s
                 set message to "this flow gives " + (run checker.shown with ty: now.gives) + "; write `finish with <value>`"
-                set now to run report_one with w: now, problem: (run checker.problem with book: book, code: "E0271", at: at, message: message, notes: [])
+                set note to "to let the flow end without a result, add `, optional` after the type on the flow line, like `gives text, optional`"
+                set now to run report_one with w: now, problem: (run checker.problem with book: book, code: "E0271", at: at, message: message, notes: [note])
         else if s.value is not missing:
             set now to run visit with scene: scene, w: now, value: s.value
             set at to run places.value_span with book: book, value: s.value
@@ -407,17 +588,25 @@ flow check_ask scene as checker.scene and w as walk and statement as parser.node
         set now to run report_one with w: now, problem: (run checker.problem with book: book, code: "E0257", at: at, message: "an answer cannot hold a table: " + inside.where, notes: notes)
     set now to run report with w: now, found: (run checker.check_documents with scene: scene, question: s)
     set at to run places.word_span with book: book, at: s, steps: 1
-    for each before in now.steps:
-        if before.name is s.name:
-            set note to "each question in a flow needs its own name so tests and traces can tell them apart"
-            set now to run report_one with w: now, problem: (run checker.problem with book: book, code: "E0242", at: at, message: "there is already an `ask " + s.name + "` in this flow", notes: [note])
+    # A question asked before with the same name is a duplicate, unless it
+    # is in a branch that never runs with this one.
+    set asked_before to no
+    for each n from 1 to count(now.steps):
+        if now.steps[n].name is s.name and not (run exclusive with a: now.where.asked[n], b: now.where.branch):
+            set asked_before to yes
+    if asked_before:
+        set note to "each question in a flow needs its own name so tests and traces can tell them apart"
+        set now to run report_one with w: now, problem: (run checker.problem with book: book, code: "E0242", at: at, message: "there is already an `ask " + s.name + "` in this flow", notes: [note])
     if s.name is "answer":
         set now to run report_one with w: now, problem: (run answer_warning with book: book, at: at)
     set now to run with_step with w: now, s: { name: s.name, ty: answer_type.ty, in_loop: now.depth > 0, at: at }
     set v to run lookup with w: now, name: s.name
     if v.kind is not "":
+        if run made_elsewhere with w: now, name: s.name:
+            finish with run made_again with w: now, name: s.name, kind: "ask"
         finish with run report_one with w: now, problem: (run checker.problem with book: book, code: "E0241", at: at, message: "`" + s.name + "` is already used in this flow", notes: ["give it a different name"])
-    finish with run with_var with w: now, name: s.name, var: { kind: "ask", ty: answer_type.ty }
+    set now to run with_var with w: now, name: s.name, var: { kind: "ask", ty: answer_type.ty }
+    finish with run with_made with w: now, name: s.name
 
 # A group of `when` lines and its `otherwise`. It always ends the flow
 # when every branch does; a group on text or a number with no `otherwise`
@@ -426,16 +615,29 @@ flow check_when scene as checker.scene and w as walk and statement as parser.nod
     set s to { it: statement }.it
     set now to run visit with scene: scene, w: w, value: s.subject
     set all_end to yes
+    set parent to now.where.branch
+    set now to run into_group with w: now
+    set group to now.where.groups
+    set carry_on to []
+    set i to 0
     for each arm in s.arms:
         for each v in arm.values:
             set now to run visit with scene: scene, w: now, value: v
+        set now to run at_branch with w: now, branch: (run inside_branch with parent: parent, group: group, i: i)
         set now to run check_block with scene: scene, w: now, statements: arm.body
+        set now to run at_branch with w: now, branch: parent
+        add not now.ends to carry_on
         if not now.ends:
             set all_end to no
+        set i to i + 1
     if s.otherwise_body is not missing:
+        set now to run at_branch with w: now, branch: (run inside_branch with parent: parent, group: group, i: i)
         set now to run check_block with scene: scene, w: now, statements: s.otherwise_body
+        set now to run at_branch with w: now, branch: parent
+        add not now.ends to carry_on
         set all_end to all_end and now.ends
-    else:
+    set now to run close_group with w: now, group: group, parent: parent, carry_on: carry_on
+    if s.otherwise_body is missing:
         set subject_type to "unknown"
         if s.subject.node is "name":
             set subject_type to (run lookup with w: now, name: s.subject.name).ty
@@ -481,13 +683,17 @@ flow guess_type scene as checker.scene and w as walk and value as parser.node, g
         set flows to run checker.flow_table with t: scene.symbols.flows, key: home
         set target to flows[last(parts)]
         if target is not missing and count(parts) <= 2:
-            set gives to { it: target }.it.gives
+            set target_flow to { it: target }.it
+            set gives to target_flow.gives
             if gives is missing:
                 finish with "nothing"
             set there to scene
             if home is not scene.module:
                 set there to { module: home, book: scene.book, symbols: scene.symbols }
-            finish with (run checker.resolve_type with scene: there, type: gives, quiet: yes).ty
+            set ty to (run checker.resolve_type with scene: there, type: gives, quiet: yes).ty
+            if target_flow.gives_optional:
+                finish with "optional " + ty
+            finish with ty
     finish with "unknown"
 
 

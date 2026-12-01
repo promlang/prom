@@ -86,6 +86,19 @@ struct StepInfo {
     in_loop: bool,
     /// The name after `ask`.
     span: Span,
+    /// Where in the flow's branches it is asked.
+    branch: Branch,
+}
+
+/// Where a line sits among the branches of a flow: for each `if` or `when`
+/// group around it, innermost last, the group and the branch it is in.
+type Branch = Vec<(u32, u32)>;
+
+/// Whether two places are in branches that never both run: different
+/// branches of the same `if` or `when` group.
+fn exclusive(a: &Branch, b: &Branch) -> bool {
+    a.iter()
+        .any(|(g, i)| b.iter().any(|(h, j)| g == h && i != j))
 }
 
 /// What `prom check` reports about each flow.
@@ -226,6 +239,14 @@ struct FlowCtx {
     loop_depth: usize,
     steps: Vec<StepInfo>,
     calls: Vec<(usize, String)>,
+    /// Where the walk is among the branches of the flow.
+    branch: Branch,
+    /// How many `if` and `when` groups the walk has entered.
+    groups: u32,
+    /// Where each name made by `ask` or `set` was made.
+    made_at: HashMap<String, Vec<(Branch, Span)>>,
+    /// Names made in some branches of a group but not all, so unknown after it.
+    partial: HashSet<String>,
 }
 
 impl FlowCtx {
@@ -239,7 +260,35 @@ impl FlowCtx {
             loop_depth: 0,
             steps: vec![],
             calls: vec![],
+            branch: vec![],
+            groups: 0,
+            made_at: HashMap::new(),
+            partial: HashSet::new(),
         }
+    }
+
+    /// Where `name` was made, when every place it was made is in a branch
+    /// that never runs together with this one (PROM-29). `None` when it was
+    /// never made by `ask` or `set`, or when one of those places can run
+    /// before this one.
+    fn made_elsewhere(&self, name: &str) -> Option<Span> {
+        let defs = self.made_at.get(name)?;
+        (!defs.is_empty() && defs.iter().all(|(b, _)| exclusive(b, &self.branch)))
+            .then(|| defs[0].1)
+    }
+
+    fn made(&mut self, name: &Ident) {
+        self.partial.remove(&name.name);
+        self.made_at
+            .entry(name.name.clone())
+            .or_default()
+            .push((self.branch.clone(), name.span));
+    }
+
+    /// Start a new `if` or `when` group.
+    fn open_group(&mut self) -> u32 {
+        self.groups += 1;
+        self.groups
     }
 
     fn lookup(&self, name: &str) -> Option<&Var> {
@@ -329,7 +378,10 @@ impl<'a> Checker<'a> {
                                 self.err(
                                     "E0212",
                                     o.name.span,
-                                    format!("option `{}` is listed twice", o.name.name),
+                                    format!(
+                                        "option `{}` is listed twice",
+                                        label_text(&o.name.name)
+                                    ),
                                 );
                             }
                         }
@@ -499,15 +551,16 @@ impl<'a> Checker<'a> {
                             self.err(
                                 "E0212",
                                 o.span,
-                                format!("option `{}` is listed twice", o.name),
+                                format!("option `{}` is listed twice", label_text(&o.name)),
                             );
                         }
                     }
                     self.check_slugs(opts.iter());
                 }
                 let names: Vec<String> = opts.iter().map(|o| o.name.clone()).collect();
+                let shown: Vec<String> = names.iter().map(|n| label_text(n)).collect();
                 self.choices.push(ChoiceInfo {
-                    name: format!("one of {}", names.join(", ")),
+                    name: format!("one of {}", shown.join(", ")),
                     options: names,
                 });
                 Ty::Choice(self.choices.len() - 1)
@@ -801,7 +854,14 @@ impl<'a> Checker<'a> {
 
     fn check_flow(&mut self, m: usize, f: &'a FlowDecl) {
         let mut ctx = FlowCtx::new(m);
-        ctx.gives = f.gives.as_ref().map(|g| self.resolve_type(m, g, false));
+        ctx.gives = f.gives.as_ref().map(|g| {
+            let t = self.resolve_type(m, g, false);
+            if f.gives_optional {
+                Ty::Opt(Box::new(t))
+            } else {
+                t
+            }
+        });
         for i in &f.inputs {
             self.warn_answer_name(&i.name);
             let ty = self.input_type(m, i, false);
@@ -905,6 +965,10 @@ impl<'a> Checker<'a> {
 
     fn declare(&mut self, ctx: &mut FlowCtx, name: &Ident, var: Var) {
         if ctx.lookup(&name.name).is_some() {
+            if let Some(other) = ctx.made_elsewhere(&name.name) {
+                self.made_again(ctx, name, var, other);
+                return;
+            }
             self.err(
                 "E0241",
                 name.span,
@@ -915,6 +979,112 @@ impl<'a> Checker<'a> {
             return;
         }
         ctx.vars.insert(name.name.clone(), var);
+        ctx.made(name);
+    }
+
+    /// `name` made again, by an `ask` or a `set`, in a branch that never runs
+    /// together with the ones that made it before (`other`). Both must give
+    /// it the same type (E0246).
+    fn made_again(&mut self, ctx: &mut FlowCtx, name: &Ident, var: Var, other: Span) {
+        let Some(old) = ctx.vars.get(&name.name).cloned() else {
+            return;
+        };
+        let ty = match (&old.ty, &var.ty) {
+            (Ty::Null, Ty::Null) => Ty::Null,
+            (Ty::Null, t) | (t, Ty::Null) => match t {
+                Ty::Opt(_) => t.clone(),
+                t => Ty::Opt(Box::new(t.clone())),
+            },
+            (a, b) if self.same_ty(a, b) || assignable(a, b) => a.clone(),
+            (a, b) if assignable(b, a) => b.clone(),
+            (a, b) => {
+                let (here, there) = (self.show(b), self.show(a));
+                let line = self.line_of(other);
+                self.err(
+                    "E0246",
+                    name.span,
+                    format!(
+                        "`{}` is {here} here, but {there} in the other branch (line {line})",
+                        name.name
+                    ),
+                )
+                .notes
+                .push("a name made in branches that never both run needs the same type in each; give both the same type, or use two names".into());
+                a.clone()
+            }
+        };
+        let kind = if old.kind == var.kind {
+            old.kind
+        } else {
+            VarKind::Ask
+        };
+        ctx.vars.insert(name.name.clone(), Var { ty, kind });
+        ctx.made(name);
+    }
+
+    /// Whether two types are the same, comparing choices by their answers.
+    fn same_ty(&self, a: &Ty, b: &Ty) -> bool {
+        match (a, b) {
+            (Ty::Unknown, _) | (_, Ty::Unknown) => true,
+            (Ty::Choice(x), Ty::Choice(y)) => self.choices[*x].options == self.choices[*y].options,
+            (Ty::List(x), Ty::List(y))
+            | (Ty::Opt(x), Ty::Opt(y))
+            | (Ty::Table(x), Ty::Table(y)) => self.same_ty(x, y),
+            _ => a == b,
+        }
+    }
+
+    /// The line a span starts on.
+    fn line_of(&self, span: Span) -> usize {
+        self.p
+            .sources
+            .get(span.file)
+            .line_col(span.start as usize)
+            .0
+    }
+
+    /// The end of an `if` or `when` group `g` whose branches start at
+    /// `parent`. `carry_on[i]`: whether branch `i` can go on after the
+    /// group. A name asked (`ask`) in more than one of its branches is known
+    /// after the group only if every branch that goes on makes it;
+    /// otherwise it is unknown there (core.md §5.2). A name made in every
+    /// branch that goes on counts, after the group, as made where the group
+    /// is.
+    fn close_group(&mut self, ctx: &mut FlowCtx, g: u32, parent: &Branch, carry_on: &[bool]) {
+        let names: Vec<String> = ctx.made_at.keys().cloned().collect();
+        for name in names {
+            let defs = ctx.made_at.get_mut(&name).unwrap();
+            let in_group = |b: &Branch| b.iter().find(|(h, _)| *h == g).map(|(_, i)| *i);
+            let branches: HashSet<u32> = defs.iter().filter_map(|(b, _)| in_group(b)).collect();
+            if branches.is_empty() {
+                continue;
+            }
+            let at_top = |i: u32| {
+                defs.iter()
+                    .any(|(b, _)| b.len() == parent.len() + 1 && b.last() == Some(&(g, i)))
+            };
+            let everywhere = carry_on
+                .iter()
+                .enumerate()
+                .all(|(i, &goes_on)| !goes_on || at_top(i as u32));
+            let first = defs
+                .iter()
+                .find(|(b, _)| in_group(b).is_some())
+                .map(|(_, s)| *s)
+                .unwrap();
+            if everywhere {
+                defs.retain(|(b, _)| in_group(b).is_none());
+                defs.push((parent.clone(), first));
+            } else if branches.len() > 1
+                && ctx.vars.get(&name).is_some_and(|v| v.kind == VarKind::Ask)
+            {
+                defs.retain(|(b, _)| in_group(b).is_none());
+                ctx.vars.remove(&name);
+                ctx.partial.insert(name);
+            }
+            // Made in one branch only, or only by `set`: known after the
+            // group, as any variable of the flow is (core.md §5.2).
+        }
     }
 
     /// `together:` (spec §5.9): each line is a branch that runs at the same
@@ -994,6 +1164,17 @@ impl<'a> Checker<'a> {
                 false
             }
             Stmt::Set { name, value } => {
+                if ctx.lookup(&name.name).is_some()
+                    && let Some(other) = ctx.made_elsewhere(&name.name)
+                {
+                    let ty = self.type_of(ctx, value);
+                    let var = Var {
+                        ty,
+                        kind: VarKind::Set,
+                    };
+                    self.made_again(ctx, name, var, other);
+                    return false;
+                }
                 match ctx.lookup(&name.name).cloned() {
                     Some(v) if v.kind != VarKind::Set => {
                         let what = match v.kind {
@@ -1027,6 +1208,7 @@ impl<'a> Checker<'a> {
                             self.warn_answer_name(name);
                         }
                         let t = self.type_of(ctx, value);
+                        let new = ctx.lookup(&name.name).is_none();
                         ctx.vars.insert(
                             name.name.clone(),
                             Var {
@@ -1034,6 +1216,9 @@ impl<'a> Checker<'a> {
                                 kind: VarKind::Set,
                             },
                         );
+                        if new {
+                            ctx.made(name);
+                        }
                     }
                 }
                 false
@@ -1129,12 +1314,19 @@ impl<'a> Checker<'a> {
                 let facts = nonnull_facts(cond);
                 let n = facts.len();
                 ctx.nonnull.extend(facts);
+                let parent = ctx.branch.clone();
+                let g = ctx.open_group();
+                ctx.branch.push((g, 0));
                 let t = self.check_block(ctx, then);
                 ctx.nonnull.truncate(ctx.nonnull.len() - n);
+                ctx.branch = parent.clone();
+                ctx.branch.push((g, 1));
                 let e = match otherwise {
                     Some(b) => self.check_block(ctx, b),
                     None => false,
                 };
+                ctx.branch = parent.clone();
+                self.close_group(ctx, g, &parent, &[!t, !e]);
                 t && e
             }
             Stmt::When(g) => self.check_when(ctx, g),
@@ -1211,13 +1403,17 @@ impl<'a> Checker<'a> {
             Stmt::Finish { value, span } => {
                 match (ctx.gives.clone(), value) {
                     (Some(t), Some(v)) => self.check_expr(ctx, v, &t),
+                    // `gives text, optional`: a plain `finish` gives `missing`.
+                    (Some(Ty::Opt(_)), None) => {}
                     (Some(t), None) => {
                         let shown = self.show(&t);
                         self.err(
                             "E0271",
                             *span,
                             format!("this flow gives {shown}; write `finish with <value>`"),
-                        );
+                        )
+                        .notes
+                        .push("to let the flow end without a result, add `, optional` after the type on the flow line, like `gives text, optional`".into());
                     }
                     (None, Some(v)) => {
                         self.type_of(ctx, v);
@@ -1382,7 +1578,11 @@ impl<'a> Checker<'a> {
         for k in &a.with {
             self.resolve_knowledge(m, k);
         }
-        if ctx.steps.iter().any(|s| s.name == a.name.name) {
+        if ctx
+            .steps
+            .iter()
+            .any(|s| s.name == a.name.name && !exclusive(&s.branch, &ctx.branch))
+        {
             self.err("E0242", a.name.span, format!("there is already an `ask {}` in this flow", a.name.name))
                 .notes
                 .push("each question in a flow needs its own name so tests and traces can tell them apart".into());
@@ -1393,6 +1593,7 @@ impl<'a> Checker<'a> {
             ty: ty.clone(),
             in_loop: ctx.loop_depth > 0,
             span: a.name.span,
+            branch: ctx.branch.clone(),
         });
         self.declare(
             ctx,
@@ -1433,16 +1634,24 @@ impl<'a> Checker<'a> {
         };
         let mut covered: HashSet<String> = HashSet::new();
         let mut all_end = true;
-        for arm in &g.arms {
+        let parent = ctx.branch.clone();
+        let group = ctx.open_group();
+        let mut carry_on = vec![];
+        for (i, arm) in g.arms.iter().enumerate() {
             for value in &arm.values {
                 let key = match (&value.kind, &options) {
-                    (ExprKind::Var(n), Some(opts)) => {
+                    // A quoted label is that label (`when kind is "needs reply"`).
+                    (ExprKind::Var(n) | ExprKind::Str(n), Some(opts)) => {
                         if !opts.contains(n) {
                             let shown = self.show(&base);
+                            let written = match &value.kind {
+                                ExprKind::Str(_) => crate::trace::quote(n),
+                                _ => n.clone(),
+                            };
                             self.err(
                                 "E0261",
                                 value.span,
-                                format!("`{n}` is not one of the answers ({shown})"),
+                                format!("`{written}` is not one of the answers ({shown})"),
                             );
                         }
                         n.clone()
@@ -1487,18 +1696,33 @@ impl<'a> Checker<'a> {
                     }
                 };
                 if !covered.insert(key.clone()) {
+                    let shown = if options.is_some() {
+                        label_text(&key)
+                    } else {
+                        key.clone()
+                    };
                     self.warn(
                         "W0262",
                         value.span,
-                        format!("`{key}` is handled twice; only the first one runs"),
+                        format!("`{shown}` is handled twice; only the first one runs"),
                     );
                 }
             }
-            if !self.check_block(ctx, &arm.body) {
+            ctx.branch.push((group, i as u32));
+            let ends = self.check_block(ctx, &arm.body);
+            ctx.branch = parent.clone();
+            carry_on.push(!ends);
+            if !ends {
                 all_end = false;
             }
         }
+        ctx.branch.push((group, g.arms.len() as u32));
         let otherwise_ends = g.otherwise.as_ref().map(|b| self.check_block(ctx, b));
+        ctx.branch = parent.clone();
+        if let Some(ends) = otherwise_ends {
+            carry_on.push(!ends);
+        }
+        self.close_group(ctx, group, &parent, &carry_on);
         if g.otherwise.is_none() {
             match (&base, &options) {
                 (_, Some(opts)) => {
@@ -1507,7 +1731,7 @@ impl<'a> Checker<'a> {
                     if !missing.is_empty() {
                         let list = missing
                             .iter()
-                            .map(|o| format!("`{o}`"))
+                            .map(|o| format!("`{}`", label_text(o)))
                             .collect::<Vec<_>>()
                             .join(", ");
                         self.err("E0260", g.span, format!("no `when` for {list}"))
@@ -1629,6 +1853,7 @@ impl<'a> Checker<'a> {
         }
         ctx.calls.push((fm, fd.name.name.clone()));
         match &fd.gives {
+            Some(g) if fd.gives_optional => Ty::Opt(Box::new(self.resolve_type(fm, g, true))),
             Some(g) => self.resolve_type(fm, g, true),
             None => Ty::Nothing,
         }
@@ -1652,6 +1877,8 @@ impl<'a> Checker<'a> {
                     self.check_expr(ctx, it, inner);
                 }
             }
+            // Quoted text with the spelling of an answer is that answer.
+            (ExprKind::Str(text), Ty::Choice(c)) if self.choices[*c].options.contains(text) => {}
             (ExprKind::Var(name), Ty::Choice(c)) if ctx.lookup(name).is_none() => {
                 if !self.choices[*c].options.contains(name) {
                     let shown = self.show(&target);
@@ -1777,7 +2004,13 @@ impl<'a> Checker<'a> {
                     narrow(ctx, e, t)
                 }
                 None => {
+                    let partial = ctx.partial.contains(name);
                     let d = self.err("E0240", e.span, format!("unknown name `{name}`"));
+                    if partial {
+                        d.notes.push(format!(
+                            "`{name}` is made in some of the branches above, but not in every one that goes on to here; make it in each of them, or before the branches"
+                        ));
+                    }
                     if builtin_fn(name) {
                         d.notes.push(format!(
                             "`{name}` is a built-in; call it like `{name}(...)`"
@@ -2423,11 +2656,12 @@ impl<'a> Checker<'a> {
     /// `q`, `module.q`, `flow.q`, or `module.flow.q`.
     fn find_step(&self, m: usize, flow: &str, q: &QualName) -> Option<(String, StepInfo)> {
         let in_flow = |mm: usize, f: &str, s: &str| -> Option<(String, StepInfo)> {
-            self.steps
-                .get(&(mm, f.to_string()))?
-                .iter()
-                .find(|x| x.name == s)
-                .map(|x| (format!("{mm}.{f}.{s}"), x.clone()))
+            let steps = self.steps.get(&(mm, f.to_string()))?;
+            let mut found = steps.iter().find(|x| x.name == s)?.clone();
+            // A name asked in branches that never both run: asked in a loop
+            // if either one is.
+            found.in_loop = steps.iter().any(|x| x.name == s && x.in_loop);
+            Some((format!("{mm}.{f}.{s}"), found))
         };
         match q.parts.as_slice() {
             [s] => in_flow(m, flow, &s.name),
@@ -2782,7 +3016,46 @@ impl<'a> Checker<'a> {
             }
         }
 
+        if let Some(r) = &t.expect_result {
+            if matches!(t.expect, Some(Expect::Stop(_))) {
+                self.err(
+                    "E0297",
+                    t.result_start.unwrap_or(r.span),
+                    "a test that expects a stop has no result to check",
+                )
+                .notes
+                .push("keep `expect stop: ...` or `expect result: ...`, not both".into());
+            }
+            match &flow.gives {
+                Some(g) => {
+                    let mut ty = self.resolve_type(m, g, true);
+                    if flow.gives_optional {
+                        ty = Ty::Opt(Box::new(ty));
+                    }
+                    self.check_expr(&mut ctx, r, &ty);
+                }
+                None if matches!(r.kind, ExprKind::Missing) => {}
+                None => {
+                    self.err(
+                        "E0250",
+                        r.span,
+                        format!("`{fname}` gives nothing, so its result is `missing`"),
+                    );
+                }
+            }
+        }
+
         let offline = match &t.expect {
+            None if t.expect_result.is_some() => {
+                // Every question the flow may ask needs a `pretend`.
+                let mut cx = PathCx {
+                    answers: &answers,
+                    target: None,
+                    visiting: HashSet::from([(m, fname.clone())]),
+                };
+                let p = self.paths(m, &fname, &flow.body, Asked::new(), &mut cx);
+                p.hit.iter().all(|k| pinned.contains(k))
+            }
             None => {
                 self.err(
                     "E0293",
@@ -2790,7 +3063,10 @@ impl<'a> Checker<'a> {
                     format!("test \"{}\" has no `expect` line", t.name),
                 )
                 .notes
-                .push("add `expect steps: ...` or `expect stop: \"...\"`".into());
+                .push(
+                    "add `expect steps: ...`, `expect result: ...` or `expect stop: \"...\"`"
+                        .into(),
+                );
                 false
             }
             Some(Expect::Steps(steps)) => {
@@ -2858,7 +3134,15 @@ impl<'a> Checker<'a> {
                     steps: self
                         .steps
                         .get(&key)
-                        .map(|s| s.iter().map(|s| s.name.clone()).collect())
+                        .map(|s| {
+                            let mut names: Vec<String> = vec![];
+                            for s in s {
+                                if !names.contains(&s.name) {
+                                    names.push(s.name.clone());
+                                }
+                            }
+                            names
+                        })
                         .unwrap_or_default(),
                     uses_ai: ai.contains(&key),
                     tests: n,
@@ -3018,7 +3302,7 @@ struct PathCx<'c, 'a> {
 /// `pretend` may also name an answer of a choice.
 fn same_answer(when_value: &Expr, answer: &Expr) -> bool {
     match (&when_value.kind, &answer.kind) {
-        (ExprKind::Var(a), ExprKind::Str(b)) => a == b,
+        (ExprKind::Var(a), ExprKind::Str(b)) | (ExprKind::Str(a), ExprKind::Var(b)) => a == b,
         _ => literal_key(when_value) == literal_key(answer),
     }
 }

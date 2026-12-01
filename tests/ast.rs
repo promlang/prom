@@ -46,6 +46,7 @@ const KINDS: &[&str] = &[
     "pretend",
     "expect_steps",
     "expect_stop",
+    "expect_result",
     // types
     "named_type",
     "yes_no_type",

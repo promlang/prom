@@ -73,7 +73,8 @@ the exceptions marked as quirks below. Concretely:
 - `else if`: the `if` after `else` starts at that `if`, not at `else`.
 - A `when` node starts at the `when` of its first arm; each `when_arm` at
   its own `when`.
-- `expect_steps` and `expect_stop` start at `expect`; `pretend` at `pretend`.
+- `expect_steps`, `expect_stop` and `expect_result` start at `expect`;
+  `pretend` at `pretend`.
 - Nodes for parts of a line (inputs, fields, options, arguments, record
   fields, test inputs) start at their name.
 - A type starts at its first word: `yes` of `yes/no`, `list` of `list of x`,
@@ -174,6 +175,7 @@ Where each kind ends, in short:
 | `pretend` | its last value |
 | `expect_steps` | the last step |
 | `expect_stop`, `stop` | the message |
+| `expect_result` | its value |
 | `add` | the list's name, or the record of the block forms |
 | `remove` | the table's name |
 | `finish` | the value, or `finish` |
@@ -231,14 +233,15 @@ node (§4.3), *stmt* any statement node (§4.4).
 | `record_type` | `ticket has:` + fields | `name`; `fields`: list of `field_decl` |
 | `field_decl` | `tags: list of text "the tags", optional` | `name`; `type`: *type*; `optional`: boolean; `description`: string or `null` |
 | `choice_type` | `mood is one of:` + options | `name`; `options`: list of `option` |
-| `option` | `calm "no rush"` | `name`; `description`: string or `null` |
-| `flow` | `flow handle ticket and order as b.order, gives reply:` + body | `name`; `inputs`: list of `input`; `gives`: *type* or `null`; `has_syntax_errors`: boolean (§6); `body`: list of *stmt* |
+| `option` | `calm "no rush"`, `"very upset"` | `name`: the answer, the text of a quoted answer as written (`"very upset"` gives `very upset`); `description`: string or `null` |
+| `flow` | `flow handle ticket and order as b.order, gives reply:` + body | `name`; `inputs`: list of `input`; `gives`: *type* or `null`; `gives_optional`: boolean, `true` for `gives text, optional`; `has_syntax_errors`: boolean (§6); `body`: list of *stmt* |
 | `input` | `order as b.order` | `name`; `type`: *type*, or `null` when no `as` is given |
-| `test` | `test "routes billing" for handle:` + lines | `name`: the test's name (string value); `flow_name`: the name after `for`, or `null`; `inputs`: list of `test_input`; `pretends`: list of `pretend`; `expectation`: `expect_steps`, `expect_stop` or `null` |
+| `test` | `test "routes billing" for handle:` + lines | `name`: the test's name (string value); `flow_name`: the name after `for`, or `null`; `inputs`: list of `test_input`; `pretends`: list of `pretend`; `expectation`: `expect_steps`, `expect_stop` or `null`; `result`: `expect_result` or `null` |
 | `test_input` | `message: "Hi"` | `name`; `value`: *expr* |
 | `pretend` | `pretend topic is billing then other` | `target`: dotted name; `values`: list of *expr*, one per `then`-separated value (one `record` for the block form `pretend x is t:` + block) |
 | `expect_steps` | `expect steps: topic, b.handle.assess` | `steps`: list of dotted names |
 | `expect_stop` | `expect stop: "too late"` | `message`: *expr* |
+| `expect_result` | `expect result: "Published"`, or `expect result:` + a block of fields | `value`: *expr*; for the block form a `record` with `type` `null`, which starts at its first field |
 
 Notes:
 
@@ -251,8 +254,10 @@ Notes:
 - The options of a `choice_type` are flattened across lines: two lines
   `a, b` and `c` give three `option` nodes.
 - In a `test`, lines may come in any order; inputs, pretends and the
-  expectation are each kept in source order in their own list. **Quirk:**
-  with more than one `expect` line (error E0110) the last one is printed.
+  expectation are each kept in source order in their own list. `expect
+  result` is kept apart from `expect steps` and `expect stop`, in `result`.
+  **Quirk:** with more than one `expect steps` or `expect stop` line, or
+  more than one `expect result` line (error E0110), the last one is printed.
 - A `test_input` written as `name:` + an indented block has a `record` value
   with `type` `null`.
 
@@ -277,7 +282,7 @@ Example: `use /support/billing as b`
 | `named_type` | `text`, `ticket`, `billing.assessment` | `name`: dotted name |
 | `yes_no_type` | `yes/no` | (none) |
 | `list_type` | `list of text` | `item`: *type* |
-| `one_of_type` | `one of billing, refund` (only after `answer is`) | `options`: list of names |
+| `one_of_type` | `one of billing, refund, "needs reply"` (only after `answer is`) | `options`: list of the answers, a quoted answer as the text it holds (`needs reply`) |
 | `table_type` | `table of number` | `item`: *type* (the type of the values) |
 
 Built-in types (`text`, `number`, `integer`) are `named_type` like any other.
@@ -498,7 +503,7 @@ Example: `c is not one of "(", "["` (at column 8)
 `examples/reply/reply.prom` starts like this:
 
 ```prom
-flow reply message as text, gives text:
+flow reply message as text, gives text, optional:
 
     ask kind, answer is one of question, complaint, spam:
         Tin nhắn này của khách là câu hỏi, lời phàn nàn, hay tin rác?
@@ -511,29 +516,29 @@ and `prom ast examples/reply/reply.prom` starts:
   "node": "file",
   "line": 1,
   "col": 1,
-  "end_line": 48,
+  "end_line": 55,
   "end_col": 1,
   "declarations": [
     {
       "node": "flow",
-      "line": 5,
+      "line": 7,
       "col": 1,
-      "end_line": 24,
-      "end_col": 63,
+      "end_line": 28,
+      "end_col": 15,
       "name": "reply",
       "inputs": [
         {
           "node": "input",
-          "line": 5,
+          "line": 7,
           "col": 12,
-          "end_line": 5,
+          "end_line": 7,
           "end_col": 27,
           "name": "message",
           "type": {
             "node": "named_type",
-            "line": 5,
+            "line": 7,
             "col": 23,
-            "end_line": 5,
+            "end_line": 7,
             "end_col": 27,
             "name": "text"
           }
@@ -541,27 +546,28 @@ and `prom ast examples/reply/reply.prom` starts:
       ],
       "gives": {
         "node": "named_type",
-        "line": 5,
+        "line": 7,
         "col": 35,
-        "end_line": 5,
+        "end_line": 7,
         "end_col": 39,
         "name": "text"
       },
+      "gives_optional": true,
       "has_syntax_errors": false,
       "body": [
         {
           "node": "ask",
-          "line": 7,
+          "line": 9,
           "col": 5,
-          "end_line": 8,
+          "end_line": 10,
           "end_col": 70,
           "name": "kind",
           "about": null,
           "answer": {
             "node": "one_of_type",
-            "line": 7,
+            "line": 9,
             "col": 25,
-            "end_line": 7,
+            "end_line": 9,
             "end_col": 57,
             "options": [
               "question",
@@ -573,6 +579,8 @@ and `prom ast examples/reply/reply.prom` starts:
           "with": [],
           "prompt": "Tin nhắn này của khách là câu hỏi, lời phàn nàn, hay tin rác?"
         },
+        {
+          "node": "when",
 ```
 
 `tests/fixtures/ast/every_node.prom` uses every node kind; its expected
@@ -603,7 +611,7 @@ what the printed tree contains:
   flow, so they never show here. Lexer errors (bad characters, tabs, bad
   indentation, E0001 to E0007) do not set it: only parser errors do.
 - Some errors keep the node: `ask` with no prompt (E0109) keeps the `ask`
-  with `prompt` `""`; a test with two `expect` lines (E0110) keeps the last;
+  with `prompt` `""`; a test with two `expect` lines of one kind (E0110) keeps the last;
   `when` on a subject that is not a name (E0116) keeps the `when`; `ask` on
   the same line as a `:` (E0108) gives an empty body.
 - Indentation the lexer could not match (E0004) can leave a block end with

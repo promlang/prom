@@ -198,8 +198,8 @@
           "name": "support.type.builtin.prom"
         },
         {
-          "comment": "`email: text, optional`",
-          "match": "(,)\\s*(optional)(?=\\s*(?:$|,|\"|#))",
+          "comment": "`email: text, optional`, `gives text, optional:`",
+          "match": "(,)\\s*(optional)(?=\\s*(?:$|,|\"|#|:))",
           "captures": {
             "1": {
               "name": "punctuation.separator.comma.prom"
@@ -309,8 +309,8 @@
           }
         },
         {
-          "comment": "`expect steps`",
-          "match": "(?<![\\p{L}\\p{N}\\p{M}_])(expect)\\s+(steps)(?![\\p{L}\\p{N}\\p{M}_])",
+          "comment": "`expect steps`, `expect result`",
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])(expect)\\s+(steps|result)(?![\\p{L}\\p{N}\\p{M}_])",
           "captures": {
             "1": {
               "name": "keyword.other.prom"

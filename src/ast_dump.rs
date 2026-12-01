@@ -245,6 +245,7 @@ impl Dumper<'_> {
                         ),
                     ),
                     ("gives", opt(f.gives.as_ref(), |t| self.ty(t))),
+                    ("gives_optional", J::Bool(f.gives_optional)),
                     ("has_syntax_errors", J::Bool(f.has_syntax_errors)),
                     ("body", self.stmts(&f.body)),
                 ],
@@ -299,6 +300,15 @@ impl Dumper<'_> {
             ),
             _ => J::Null,
         };
+        let result = match (&t.expect_result, t.result_start) {
+            (Some(e), Some(at)) => self.node(
+                "expect_result",
+                at,
+                self.expr_end(e),
+                vec![("value", self.expr(e))],
+            ),
+            _ => J::Null,
+        };
         self.node(
             "test",
             self.keyword_before(t.span, Kw::Test),
@@ -309,6 +319,7 @@ impl Dumper<'_> {
                 ("inputs", J::Arr(inputs)),
                 ("pretends", J::Arr(pretends)),
                 ("expectation", expectation),
+                ("result", result),
             ],
         )
     }

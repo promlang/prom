@@ -155,7 +155,10 @@ fn lists_the_flows_of_a_file_and_of_a_folder() {
     assert_eq!(flows[0]["path"], "/flows/reply");
     assert_eq!(flows[0]["inputs"][0]["name"], "message");
     assert_eq!(flows[0]["inputs"][0]["schema"], json!({"type": "string"}));
-    assert_eq!(flows[0]["result"], json!({"type": "string"}));
+    assert_eq!(
+        flows[0]["result"],
+        json!({"anyOf": [{"type": "string"}, {"type": "null"}]})
+    );
 
     let dir = project("list_folder", "support", &[]);
     let s = serve(&dir, ".", &[], None);
@@ -240,12 +243,30 @@ fn a_run_that_finishes_and_its_trace() {
 
 #[test]
 fn a_stop_is_422() {
-    let dir = project("stop", "reply", &[("reply.kind", "\"spam\"", 0.0)]);
-    let s = serve(&dir, "reply.prom", &[], None);
-    let r = post(&s.addr, "/flows/reply", r#"{"message": "Win a prize"}"#);
+    let dir = project("stop", "shop", &[("reply.kind", "\"other\"", 0.0)]);
+    let s = serve(&dir, "shop.prom", &[], None);
+    let r = post(
+        &s.addr,
+        "/flows/reply",
+        r#"{"message": "Do you sell cars?"}"#,
+    );
     assert_eq!(r.status, 422, "{}", r.text);
-    assert_eq!(r.body["stop"], "Bỏ qua tin rác");
+    assert_eq!(
+        r.body["stop"],
+        "Not about prices or orders: pass it to a person"
+    );
     assert!(r.body["trace"].is_string());
+}
+
+/// A flow with `gives text, optional` that ends with a plain `finish` has
+/// no result: `null`, with status 200.
+#[test]
+fn no_result_is_null() {
+    let dir = project("no_result", "reply", &[("reply.kind", "\"spam\"", 0.0)]);
+    let s = serve(&dir, "reply.prom", &["--no-trace"], None);
+    let r = post(&s.addr, "/flows/reply", r#"{"message": "Win a prize"}"#);
+    assert_eq!(r.status, 200, "{}", r.text);
+    assert!(r.body["result"].is_null(), "{}", r.text);
 }
 
 #[test]

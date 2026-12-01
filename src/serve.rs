@@ -455,7 +455,15 @@ impl Server {
                 let result = f
                     .gives
                     .as_ref()
-                    .map(|t| rt.schema(m, t).to_json_schema())
+                    .map(|t| {
+                        let s = rt.schema(m, t).to_json_schema();
+                        // `gives text, optional`: the result may be `null`.
+                        if f.gives_optional {
+                            json!({"anyOf": [s, {"type": "null"}]})
+                        } else {
+                            s
+                        }
+                    })
                     .unwrap_or(Json::Null);
                 let path = if self.folder {
                     format!("/flows{}/{}", p.modules[m].rel, f.name.name)

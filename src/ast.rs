@@ -98,6 +98,8 @@ pub struct ChoiceDecl {
 
 #[derive(Debug)]
 pub struct ChoiceOption {
+    /// The answer's label: a name, or the text of a quoted label
+    /// (`"needs reply"`), kept verbatim.
     pub name: Ident,
     pub desc: Option<String>,
     /// The name, or the description after it.
@@ -120,7 +122,8 @@ pub enum TypeRef {
     YesNo(Span),
     /// `list of X`
     List(Box<TypeRef>, Span),
-    /// `one of a, b, c` (only after `answer is`)
+    /// `one of a, b, c` (only after `answer is`). A quoted label
+    /// (`"needs reply"`) is kept verbatim as the name.
     OneOf(Vec<Ident>, Span),
     /// `table of X`: a lookup table from text keys to values of type X.
     Table(Box<TypeRef>, Span),
@@ -144,6 +147,8 @@ pub struct FlowDecl {
     pub name: Ident,
     pub inputs: Vec<Input>,
     pub gives: Option<TypeRef>,
+    /// `gives text, optional`: a plain `finish` ends the flow with `missing`.
+    pub gives_optional: bool,
     pub body: Vec<Stmt>,
     /// The body had syntax errors, so checks about its shape would mislead.
     pub has_syntax_errors: bool,
@@ -317,9 +322,14 @@ pub struct TestDecl {
     pub flow: Option<Ident>,
     pub inputs: Vec<(Ident, Expr)>,
     pub pretends: Vec<Pretend>,
+    /// `expect steps:` or `expect stop:`.
     pub expect: Option<Expect>,
-    /// The `expect` keyword of the (last) `expect` line.
+    /// The `expect` keyword of the (last) `expect steps` or `expect stop` line.
     pub expect_start: Option<Span>,
+    /// `expect result: <value>`.
+    pub expect_result: Option<Expr>,
+    /// The `expect` keyword of the (last) `expect result` line.
+    pub result_start: Option<Span>,
     /// The last token of the node, its indented block included (spec/ast.md §2).
     pub end: Span,
 }
@@ -446,5 +456,23 @@ impl Expr {
             | ExprKind::Missing
             | ExprKind::NewTable(_) => {}
         }
+    }
+}
+
+/// An answer of a choice as prom source writes it: the bare name when it is
+/// a valid name (`spam`), in quotes otherwise (`"needs reply"`). Used in
+/// messages, so a quoted label is shown quoted.
+pub fn label_text(label: &str) -> String {
+    use crate::lexer::{Tok, lex};
+    let (tokens, diags) = lex(crate::span::FileId(0), label);
+    let plain = diags.is_empty()
+        && matches!(tokens.first().map(|t| &t.tok), Some(Tok::Ident(n)) if n == label)
+        && tokens[1..]
+            .iter()
+            .all(|t| matches!(t.tok, Tok::Newline | Tok::Eof));
+    if plain {
+        label.to_string()
+    } else {
+        crate::trace::quote(label)
     }
 }

@@ -386,3 +386,87 @@ flow f t as text, gives integer:
         "{got:?}"
     );
 }
+
+/// Quoted answers (`"needs reply"`) are used verbatim and shown in quotes.
+#[test]
+fn quoted_answers_are_shown_quoted() {
+    let got = diagnostics_of(
+        "quoted_answers",
+        "\
+flow f message as text, gives text:
+    ask kind, answer is one of \"needs reply\", spam, \"follow up\":
+        Sort it.
+    when kind is \"needs reply\":
+        finish with \"r\"
+    when kind is \"unclear\":
+        finish with \"?\"
+    if kind is \"needs reply\" or kind is one of spam, \"follow up\":
+        finish with \"x\"
+    finish with \"y\"
+",
+    );
+    assert_eq!(
+        got,
+        vec![
+            "E0261 `\"unclear\"` is not one of the answers (one of \"needs reply\", spam, \"follow up\")",
+            "E0260 no `when` for `spam`, `\"follow up\"`",
+            "W0271 this line is never reached",
+        ]
+    );
+}
+
+/// A flow with `gives ..., optional` may end with a plain `finish`; its
+/// result is optional for a flow that runs it.
+#[test]
+fn optional_results() {
+    let got = diagnostics_of(
+        "optional_results",
+        "\
+flow maybe message as text, gives text, optional:
+    if message is \"\":
+        finish
+    finish with message
+
+flow uses message as text, gives text:
+    set r to run maybe
+    if r is not missing:
+        finish with r
+    hand over to maybe
+",
+    );
+    assert_eq!(
+        got,
+        vec!["E0250 this flow gives text, but `maybe` gives text (optional)"]
+    );
+}
+
+/// Two branches that never both run may make the same name; tests name it
+/// once (core.md §5.2).
+#[test]
+fn the_same_name_in_branches_that_exclude_each_other() {
+    let got = diagnostics_of(
+        "branch_names_ok",
+        "\
+flow f message as text, gives text:
+    ask kind, answer is one of a, b, c:
+        Sort it.
+    when kind is a:
+        ask reply, answer is text:
+            A.
+    when kind is b:
+        ask reply, answer is text:
+            B.
+    otherwise:
+        finish with \"none\"
+    finish with reply
+
+test \"b\":
+    message: \"x\"
+    pretend kind is b
+    pretend reply is \"r\"
+    expect steps: kind, reply
+    expect result: \"r\"
+",
+    );
+    assert!(got.is_empty(), "{got:?}");
+}

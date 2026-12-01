@@ -371,20 +371,35 @@ fn to_test_makes_a_passing_offline_test() {
         "{test}"
     );
     assert!(
-        test.ends_with("    expect steps: kind, response\n"),
+        test.ends_with(
+            "    expect steps: kind, response\n    expect result: \"Yes, size M is in stock.\"\n"
+        ),
         "{test}"
     );
 
-    // A run that stops becomes `expect stop`.
+    // A run that ends without a result expects `missing`.
     let test = to_test(
-        "to_test_stop",
+        "to_test_missing",
         "reply",
         "reply.prom",
         &["Win a prize"],
         &[("reply.kind", "\"spam\"", 0.0)],
     );
     assert!(
-        test.ends_with("    expect stop: \"Bỏ qua tin rác\"\n"),
+        test.ends_with("    expect steps: kind\n    expect result: missing\n"),
+        "{test}"
+    );
+
+    // A run that stops becomes `expect stop`.
+    let test = to_test(
+        "to_test_stop",
+        "shop",
+        "shop.prom",
+        &["Do you sell cars?"],
+        &[("reply.kind", "\"other\"", 0.0)],
+    );
+    assert!(
+        test.ends_with("    expect stop: \"Not about prices or orders: pass it to a person\"\n"),
         "{test}"
     );
 }

@@ -462,7 +462,7 @@ impl Parser {
         let lines = self.indented(|p| {
             let mut opts = vec![];
             loop {
-                let oname = p.ident()?;
+                let oname = p.label()?;
                 let desc = p.opt_desc();
                 let end = p.last_read();
                 opts.push(ChoiceOption {
@@ -482,6 +482,16 @@ impl Parser {
             options: lines.into_iter().flatten().collect(),
             end: self.last_read(),
         })
+    }
+
+    /// An answer of a choice: a name, or a quoted label kept verbatim
+    /// (`"needs reply"`).
+    fn label(&mut self) -> PResult<Ident> {
+        if let Tok::Str(s) = self.peek().clone() {
+            let span = self.bump().span;
+            return Ok(Ident { name: s, span });
+        }
+        self.ident()
     }
 
     fn opt_desc(&mut self) -> Option<String> {
@@ -530,13 +540,14 @@ impl Parser {
                 );
                 return Err(Bail);
             }
-            let mut opts = vec![self.ident()?];
+            let mut opts = vec![self.label()?];
             // Options are comma separated; a comma followed by `using`/`with` ends the list.
             while self.at(&Tok::Comma)
                 && matches!(self.peek_at(1), Tok::Ident(n) if n != "using" && n != "with")
+                    | matches!(self.peek_at(1), Tok::Str(_))
             {
                 self.bump();
-                opts.push(self.ident()?);
+                opts.push(self.label()?);
             }
             let span = start.to(self.prev_span());
             return Ok(TypeRef::OneOf(opts, span));
@@ -569,6 +580,11 @@ impl Parser {
         } else {
             None
         };
+        let gives_optional = gives.is_some() && self.at(&Tok::Comma) && self.word_at(1, "optional");
+        if gives_optional {
+            self.bump();
+            self.bump();
+        }
         self.expect(Tok::Colon)?;
         let before = self.diags.len();
         let body = self.stmts_block()?;
@@ -577,6 +593,7 @@ impl Parser {
             name,
             inputs,
             gives,
+            gives_optional,
             body,
             has_syntax_errors,
             end: self.last_read(),
@@ -1181,6 +1198,8 @@ impl Parser {
             pretends: vec![],
             expect: None,
             expect_start: None,
+            expect_result: None,
+            result_start: None,
             end: span,
         };
         let mut expect_span: Option<Span> = None;
@@ -1195,11 +1214,22 @@ impl Parser {
                         self.diags.push(Diagnostic::error(
                             "E0110",
                             at,
-                            "a test has exactly one `expect` line",
+                            "a test has one `expect steps` or `expect stop` line",
                         ));
                     }
                     expect_span = Some(at);
                     t.expect = Some(e);
+                }
+                TestEntry::Result(e) => {
+                    if t.result_start.is_some() {
+                        self.diags.push(Diagnostic::error(
+                            "E0110",
+                            at,
+                            "a test has at most one `expect result` line",
+                        ));
+                    }
+                    t.result_start = Some(at);
+                    t.expect_result = Some(e);
                 }
             }
         }
@@ -1242,8 +1272,23 @@ impl Parser {
                 } else if self.eat_kw(Kw::Stop) {
                     self.expect(Tok::Colon)?;
                     Expect::Stop(self.expr()?)
+                } else if self.eat_word("result") {
+                    self.expect(Tok::Colon)?;
+                    // A record written as a block of fields, or a value.
+                    if self.at(&Tok::Newline) {
+                        let fields = self.record_fields()?;
+                        let first = fields.first().map_or(start, |(n, _)| n.span);
+                        let span = first.to(self.prev_span());
+                        let e = Expr {
+                            kind: ExprKind::Record { ty: None, fields },
+                            span,
+                        };
+                        return Ok((TestEntry::Result(e), start));
+                    }
+                    let v = self.value_line()?;
+                    return Ok((TestEntry::Result(v), start));
                 } else {
-                    return Err(self.error_here("`steps:` or `stop:`"));
+                    return Err(self.error_here("`steps:`, `stop:` or `result:`"));
                 };
                 self.end_of_line()?;
                 Ok((TestEntry::Expect(e), start))
@@ -1576,6 +1621,7 @@ enum TestEntry {
     Input(Ident, Expr),
     Pretend(Pretend),
     Expect(Expect),
+    Result(Expr),
 }
 
 fn bin(op: BinOp, l: Expr, r: Expr) -> Expr {
