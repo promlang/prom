@@ -110,11 +110,13 @@ version it does not know.
 ### 2.6. Commands and flags
 
 The commands and flags listed by `prom --help` (`check`, `run`, `test`,
-`tokens`, `ast`, `lsp`, `trace`, `replay`, `--offline`, `--input`,
-`--flow`, `--no-trace`, `--to-test`, `--version`) keep their
-meaning, and exit codes keep theirs: 0 for success; 1 when a program has
-errors, a test fails, a run stops or a replay differs from its trace; 2 for a
-command used the wrong way. Human-readable output (the layout of
+`tokens`, `ast`, `lsp`, `trace`, `replay`, `serve`, `--offline`, `--input`,
+`--flow`, `--no-trace`, `--to-test`, `--port`, `--host`, `--workers`,
+`--max-body`, `--timeout`, `--version`) keep their meaning, and so do the
+endpoints and status codes of `prom serve` ([serve.md](serve.md)). Exit
+codes keep theirs: 0 for success; 1 when a program has errors, a test
+fails, a run stops or a replay differs from its trace; 2 for a command used
+the wrong way. Human-readable output (the layout of
 `prom check`, test reports, `prom trace`) may change in any release.
 
 ### 2.7. Not covered

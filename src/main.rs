@@ -15,6 +15,8 @@ use std::io::{IsTerminal, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
+#[cfg(not(target_arch = "wasm32"))]
+mod serve;
 mod trace_cli;
 
 const USAGE: &str = "\
@@ -31,6 +33,12 @@ Usage:
   prom replay <trace.json>              Run again with the answers in the trace,
                                         without calling the AI, and compare
            [--to-test]                  Print a `test` that pins those answers
+  prom serve <file-or-folder>           Serve the flows over HTTP (spec/serve.md):
+                                        GET / lists them, POST /flows/<flow> runs one
+           [--port 8080] [--host 127.0.0.1]
+           [--workers N] [--max-body 1MB] [--timeout 300] [--no-trace]
+                                        PROM_SERVE_TOKEN, if set, is required as
+                                        `Authorization: Bearer <token>`
   prom test [file-or-folder] [--offline]
                                         Run tests. --offline never calls the AI
   prom check [file-or-folder]           Check a project (default: the current folder)
@@ -56,6 +64,8 @@ fn main() -> ExitCode {
         Some("lsp") => cmd_lsp(),
         Some("trace") => trace_cli::cmd_trace(&args[1..]),
         Some("replay") => trace_cli::cmd_replay(&args[1..]),
+        #[cfg(not(target_arch = "wasm32"))]
+        Some("serve") => serve::cmd_serve(&args[1..]),
         Some("--version" | "-V") => {
             println!("prom {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS

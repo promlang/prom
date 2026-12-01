@@ -216,11 +216,20 @@ pub fn write(
     flow: &str,
     trace: &Json,
 ) -> std::io::Result<std::path::PathBuf> {
-    use std::io::Write;
+    let path = reserve(root, started, flow)?;
+    fill(&path, trace)?;
+    Ok(path)
+}
+
+/// Make an empty trace file for a run that is starting, so its name is
+/// known (and taken) before the run ends: `<root>/.prom-traces/<time>-<flow>.json`,
+/// or `...-<flow>-2.json` and so on when runs start in the same millisecond.
+/// [`fill`] writes the trace into it.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn reserve(root: &Path, started: u64, flow: &str) -> std::io::Result<std::path::PathBuf> {
     let dir = root.join(DIR);
     std::fs::create_dir_all(&dir)?;
     let stamp = stamp(started);
-    let text = serde_json::to_string_pretty(trace).unwrap_or_default() + "\n";
     for n in 1.. {
         let name = if n == 1 {
             format!("{stamp}-{flow}.json")
@@ -233,15 +242,27 @@ pub fn write(
             .create_new(true)
             .open(&path)
         {
-            Ok(mut f) => {
-                f.write_all(text.as_bytes())?;
-                return Ok(path);
-            }
+            Ok(_) => return Ok(path),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
         }
     }
     unreachable!()
+}
+
+/// Write a trace into a file made by [`reserve`]. The file changes from
+/// empty to complete at once (a new file renamed over it), so a reader never
+/// sees half a trace.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn fill(path: &Path, trace: &Json) -> std::io::Result<()> {
+    let text = serde_json::to_string_pretty(trace).unwrap_or_default() + "\n";
+    let mut part = path.as_os_str().to_owned();
+    part.push(".part");
+    let part = std::path::PathBuf::from(part);
+    std::fs::write(&part, text)?;
+    std::fs::rename(&part, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&part);
+    })
 }
 
 /// A question as a trace file records it.

@@ -131,6 +131,7 @@ Never call the AI. See [`core.md` §5.10](core.md).
 | `prom trace <trace.json>` | shows what each question of a run saw, its answer, tokens and time |
 | `prom replay <trace.json>` | runs again with the recorded answers, no AI calls, and compares |
 | `prom replay <trace.json> --to-test` | prints a `test` that turns the run into an offline test |
+| `prom serve <file-or-folder> [--port 8080]` | serves the flows over HTTP: `GET /` lists them, `POST /flows/<flow>` runs one ([serve.md](serve.md)) |
 
 ## Template
 

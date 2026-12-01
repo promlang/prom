@@ -648,6 +648,7 @@ The built-in type names `text`, `number` and `integer` are not keywords, but the
 | `prom lsp` | Starts a language server (Language Server Protocol, over stdin and stdout) for editors: the same diagnostics as `prom check` while you type, go to definition, hover, document symbols and completion. See [editors/README.md](../editors/README.md) |
 | `prom trace <trace.json>` | Shows a saved trace: the path, what each question saw, its answer and cost ([trace.md](trace.md)) |
 | `prom replay <trace.json>` | Runs again with the answers in the trace, without calling the AI, and compares the path and the outcome. `--to-test` prints a `test` that pins those answers |
+| `prom serve <file-or-folder>` | Serves the flows over HTTP as a JSON API: `GET /` lists them, `POST /flows/<flow>` runs one, each run traced ([serve.md](serve.md)) |
 
 ---
 

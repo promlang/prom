@@ -8,6 +8,23 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Added
 
+- `prom serve <file-or-folder>` serves a project's flows over HTTP, so a
+  prom program can be the backend of an app ([spec/serve.md](spec/serve.md)).
+  `GET /` lists the flows with their inputs and result as JSON Schemas;
+  `POST /flows/<flow>` (or `/flows/<module>/<flow>` for a folder) runs one
+  with a JSON object of inputs and answers `200` with the result, `422` for
+  `stop with`, `400` for bad inputs (the messages of `prom run`), `500` for
+  errors and `504` past `--timeout`; `GET /traces/<id>` returns the run's
+  trace. Every run is traced as with `prom run` unless `--no-trace` is
+  given. Requests run on a fixed pool of threads (`--workers`, default one
+  per CPU, at most 32) sharing the project, loaded once: restart the server
+  after editing files. It listens on `127.0.0.1` unless `--host` is given,
+  requires `Authorization: Bearer` when `PROM_SERVE_TOKEN` is set, refuses
+  bodies over `--max-body` (default 1 MB) before reading them, takes only
+  JSON bodies, and checks the `Host` header on loopback without a token.
+  It is a small HTTP/1.1 server on the standard library, with no new
+  dependency.
+
 - Traces record every attempt of a question that was asked again because
   its answer had the wrong shape: the new `retries` field of a step holds
   the `retry` field each later request carried

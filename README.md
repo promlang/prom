@@ -104,6 +104,14 @@ cargo build --release
 ./target/release/prom replay examples/reply/.prom-traces/<file>.json  # the same run, no AI calls
 ```
 
+To use a flow as the backend of an app, serve it over HTTP ([spec/serve.md](spec/serve.md)):
+
+```sh
+prom serve examples/reply/reply.prom        # listening on http://127.0.0.1:8080
+curl -s localhost:8080/                     # the flows, with their inputs and result as JSON Schema
+curl -s --json '{"message": "Is size M in stock?"}' localhost:8080/flows/reply
+```
+
 The core has no AI client in it. Asking the AI is the job of a provider, a separate package you install only if you need it ([spec/providers.md](spec/providers.md)). Two are maintained here: `providers/anthropic` (the Claude API, needs `ANTHROPIC_API_KEY`) and `providers/claude-code` (Claude Code on your computer, no key). `cargo build` builds both, and `prom` finds them next to itself; `prom run` uses the first one that is ready.
 
 ```
@@ -127,6 +135,7 @@ ok: 0 errors, 0 warnings
 - [`spec/errors.md`](spec/errors.md): `prom check` error codes
 - [`spec/providers.md`](spec/providers.md): how prom talks to AI providers
 - [`spec/trace.md`](spec/trace.md): trace files, `prom trace` and `prom replay`
+- [`spec/serve.md`](spec/serve.md): `prom serve`, the flows of a project over HTTP
 - [`spec/tokens.md`](spec/tokens.md): the `prom tokens` JSON format, the reference for checking another lexer against this one
 - [`spec/ast.md`](spec/ast.md): the `prom ast` JSON parse tree, the reference for checking another parser against this one
 - [`CHANGELOG.md`](CHANGELOG.md): what each release contains
