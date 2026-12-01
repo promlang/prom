@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 pub const CONFIG_FILE: &str = "prom.toml";
-const PROVIDERS: [&str; 1] = ["anthropic"];
+const PROVIDERS: [&str; 2] = ["anthropic", "claude-code"];
 const ALWAYS_SKIPPED: [&str; 3] = ["target", "node_modules", "dist"];
 
 #[derive(Clone, Debug)]
@@ -309,6 +309,7 @@ fn parse_config(file: FileId, text: &str, diags: &mut Vec<Diagnostic>) -> Config
                 continue;
             };
             let api_key_env = match m.get("api_key") {
+                None if provider == "claude-code" => None,
                 None => Some("ANTHROPIC_API_KEY".to_string()),
                 Some(v) => match v
                     .as_table()

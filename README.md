@@ -8,7 +8,7 @@ Prom is a language for working with AI, made for anyone who wants to learn it, n
 flow reply message as text, gives text:
 
     ask kind, answer is one of question, complaint, spam, other:
-        Is this customer message a question, a complaint, spam, or something else?
+        Is this message a question about a product or an order, a complaint, spam, or something else?
 
     when kind is question:
         ask response, answer is text:
@@ -63,7 +63,7 @@ Phase 1. The first compiler and runtime are written in Rust, until prom can comp
 |---|---|
 | M0 | Core spec ✓ (v0.2: plain-English syntax for everyone) |
 | M1 | Parser and `prom check` ✓ |
-| M2 | Runtime: `prom run`, `prom test` ✓ (offline tests verified; live Claude calls written, not yet run against the API) |
+| M2 | Runtime: `prom run`, `prom test` ✓ (runs live through Claude Code; the direct API client is written, not yet run with a key) |
 | M3 | Advanced deterministic features a compiler needs: text functions, maps, recursion, reading files |
 | M4 | Lexer and parser written in prom, checked against the Rust version on every fixture |
 | M5 | Checker written in prom; Rust stays as the runtime kernel |
@@ -76,9 +76,10 @@ Trace and replay are built along the way as the runtime needs them.
 cargo build --release
 ./target/release/prom check examples/reply/reply.prom          # one file, no setup
 ./target/release/prom test examples/support --offline          # tests, no AI calls
-export ANTHROPIC_API_KEY=...                                   # then, with a key:
 ./target/release/prom run examples/reply/reply.prom "Is size M still in stock?"
 ```
+
+`prom run` asks Claude with `ANTHROPIC_API_KEY` when it is set. Without a key, it asks through Claude Code (the `claude` command) if it is installed and signed in.
 
 ```
 project examples/support (prom.toml)

@@ -175,3 +175,35 @@ fn a_choice_answer_outside_the_list_is_rejected() {
         .unwrap_err();
     assert!(matches!(err, Halt::Error(e) if e.contains("not one of")));
 }
+
+/// Claude Code is driven through its command line; a stand-in script plays it here.
+#[cfg(unix)]
+#[test]
+fn claude_code_answers_are_read_and_checked() {
+    use prom::claude_code::ClaudeCode;
+    use std::os::unix::fs::PermissionsExt;
+    let f = temp_file("claude_code", FLOW);
+    let fake = f.with_file_name("fake-claude");
+    std::fs::write(
+        &fake,
+        "#!/bin/sh\ncat >/dev/null\necho '{\"is_error\":false,\"structured_output\":{\"answer\":\"a\"},\"usage\":{\"input_tokens\":3,\"output_tokens\":2}}'\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let (p, _) = project::load(&f);
+    let mut ai = ClaudeCode {
+        program: Some(fake.to_string_lossy().into()),
+    };
+    let mut rt = Runtime::new(&p, &mut ai);
+    let flow = rt.flows(0)[0];
+    let out = rt
+        .run(
+            0,
+            flow,
+            HashMap::from([("message".to_string(), Value::Text("x".into()))]),
+        )
+        .unwrap();
+    // `kind` is the choice `a`, then `detail` is the text "a".
+    assert_eq!(out, Value::Text("a".into()));
+    assert_eq!(rt.trace.len(), 2);
+}

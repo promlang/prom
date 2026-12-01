@@ -3,6 +3,7 @@
 pub mod anthropic;
 pub mod ast;
 pub mod check;
+pub mod claude_code;
 pub mod diag;
 pub mod lexer;
 pub mod parser;

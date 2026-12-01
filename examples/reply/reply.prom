@@ -5,7 +5,7 @@
 flow reply message as text, gives text:
 
     ask kind, answer is one of question, complaint, spam, other:
-        Tin nhắn này của khách là câu hỏi, lời phàn nàn, tin rác, hay chuyện khác?
+        Tin nhắn này của khách là câu hỏi về sản phẩm hay đơn hàng, lời phàn nàn, tin rác, hay chuyện khác?
 
     when kind is question:
         ask response, answer is text:

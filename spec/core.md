@@ -1,6 +1,6 @@
 # Prom: core specification (v0.2)
 
-> Status: **draft**. `prom check` implements this version; the runtime (`prom run`) is next. This version replaces the M0 syntax (`fn`, `->`, `match`, `provider`, `type {}`), which leaned too far toward programmers.
+> Status: **draft**. `prom check`, `prom run` and `prom test` implement this version. This version replaces the M0 syntax (`fn`, `->`, `match`, `provider`, `type {}`), which leaned too far toward programmers.
 > The semantics (deterministic flow, per-step context, exhaustive branch checking) stay the same. Only the way you write it changes.
 
 Prom is for **anyone who wants to work with AI**, not only programmers. Reading a `.prom` file should feel like reading a set of work instructions written in plain English, with prompts written in the author's own language.
@@ -56,6 +56,8 @@ The project root is the folder that contains `prom.toml`. The runtime finds it b
 | `default` | `claude-opus-5-5` | environment variable `ANTHROPIC_API_KEY` |
 | `fast` | `claude-haiku-5-5` | environment variable `ANTHROPIC_API_KEY` |
 
+If `ANTHROPIC_API_KEY` is not set, these built-in models are asked through Claude Code instead (the `claude` command, using the account it is signed in with), so a single file runs on a computer that only has Claude Code.
+
 Create `prom.toml` only when you need a different model or provider:
 
 ```toml
@@ -74,6 +76,14 @@ api_key = { env = "ANTHROPIC_API_KEY" }
 
 [scan]
 exclude = ["tests/fixtures"]
+```
+
+- Providers: `anthropic` calls the Claude API with a key from the environment. `claude-code` runs the `claude` command on this computer, needs no key, and suits learning and running flows on your own machine; a service that answers other people should use `anthropic`.
+
+```toml
+[models.default]
+provider = "claude-code"
+model = "claude-opus-5-5"
 ```
 
 - `[models.<name>]` declares models. A `.prom` file only refers to them by name (`using fast`). A question without `using` uses the `default` model.

@@ -1,5 +1,6 @@
 use prom::anthropic::Anthropic;
 use prom::check::{self, FlowSummary};
+use prom::claude_code::{ClaudeCode, Live};
 use prom::diag::{self, Diagnostic, Severity, Style};
 use prom::project::{self, Project};
 use prom::runtime::{Ai, Halt, Runtime};
@@ -209,8 +210,8 @@ fn cmd_run(args: &[String]) -> ExitCode {
         return ExitCode::from(2);
     };
 
-    let mut anthropic = Anthropic::default();
-    let mut rt = Runtime::new(&project, &mut anthropic);
+    let mut live = Live::new(!project.has_config);
+    let mut rt = Runtime::new(&project, &mut live);
     let flows = rt.flows(m);
     let flow = match (&flow_name, flows.as_slice()) {
         (Some(n), _) => rt.flow(m, n),
@@ -337,9 +338,16 @@ fn cmd_test(args: &[String]) -> ExitCode {
         .get("default")
         .and_then(|m| m.api_key_env.clone())
         .unwrap_or_else(|| "ANTHROPIC_API_KEY".into());
-    let mut anthropic = Anthropic::default();
-    let live: Option<&mut (dyn Ai + 'static)> = if !offline && Anthropic::has_key(&key_env) {
-        Some(&mut anthropic)
+    let mut ai = Live::new(!project.has_config);
+    let can_ask = Anthropic::has_key(&key_env)
+        || project
+            .config
+            .models
+            .values()
+            .any(|m| m.provider == "claude-code")
+        || (!project.has_config && ClaudeCode::available());
+    let live: Option<&mut (dyn Ai + 'static)> = if !offline && can_ask {
+        Some(&mut ai)
     } else {
         None
     };

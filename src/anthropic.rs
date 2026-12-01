@@ -13,12 +13,49 @@ const URL: &str = "https://api.anthropic.com/v1/messages";
 const API_VERSION: &str = "2026-10-21";
 const MAX_TOKENS: u32 = 16000;
 /// One request plus up to two retries when the answer has the wrong shape (spec §6.1).
-const ATTEMPTS: u32 = 3;
+pub(crate) const ATTEMPTS: u32 = 3;
 
 const INSTRUCTIONS: &str = "You answer one question inside a prom program. \
 The question was written by the program's author and may be in any human language. \
 Use only the question, the documents and the values given to you. \
 Reply with JSON: an object whose `answer` field holds your answer in the required shape.";
+
+/// The fixed part of one question: instructions, the prompt, the documents.
+pub(crate) fn system_parts(req: &AskRequest) -> Vec<String> {
+    let mut parts = vec![
+        INSTRUCTIONS.to_string(),
+        format!("Question:\n{}", req.prompt),
+    ];
+    for (name, text) in &req.documents {
+        parts.push(format!("Document `{name}`:\n{text}"));
+    }
+    parts
+}
+
+/// The values named with `about`, as the user message.
+pub(crate) fn values_text(req: &AskRequest) -> String {
+    let mut values = String::new();
+    for (name, v) in &req.values {
+        values.push_str(&format!(
+            "{name}:\n{}\n\n",
+            serde_json::to_string_pretty(&v.to_json()).unwrap_or_default()
+        ));
+    }
+    if values.is_empty() {
+        values.push_str("There are no values for this question.");
+    }
+    values.trim_end().to_string()
+}
+
+/// The answer wrapped in an object, as structured outputs require.
+pub(crate) fn answer_schema(req: &AskRequest) -> Json {
+    json!({
+        "type": "object",
+        "properties": {"answer": req.schema.to_json_schema()},
+        "required": ["answer"],
+        "additionalProperties": false
+    })
+}
 
 pub struct Anthropic {
     agent: ureq::Agent,
@@ -96,34 +133,16 @@ impl Ai for Anthropic {
         })?;
 
         // Fixed part first, so it can be cached across runs.
-        let mut system = vec![
-            json!({"type": "text", "text": INSTRUCTIONS}),
-            json!({"type": "text", "text": format!("Question:\n{}", req.prompt)}),
-        ];
-        for (name, text) in &req.documents {
-            system.push(json!({"type": "text", "text": format!("Document `{name}`:\n{text}")}));
-        }
+        let mut system: Vec<Json> = system_parts(req)
+            .into_iter()
+            .map(|text| json!({"type": "text", "text": text}))
+            .collect();
         if let Some(last) = system.last_mut() {
             last["cache_control"] = json!({"type": "ephemeral"});
         }
-
-        let mut values = String::new();
-        for (name, v) in &req.values {
-            values.push_str(&format!(
-                "{name}:\n{}\n\n",
-                serde_json::to_string_pretty(&v.to_json()).unwrap_or_default()
-            ));
-        }
-        if values.is_empty() {
-            values.push_str("There are no values for this question.");
-        }
-        let schema = json!({
-            "type": "object",
-            "properties": {"answer": req.schema.to_json_schema()},
-            "required": ["answer"],
-            "additionalProperties": false
-        });
-        let mut messages = vec![json!({"role": "user", "content": values.trim_end()})];
+        let values = values_text(req);
+        let schema = answer_schema(req);
+        let mut messages = vec![json!({"role": "user", "content": values})];
         let mut usage = Usage::default();
 
         for attempt in 1..=ATTEMPTS {
