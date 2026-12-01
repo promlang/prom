@@ -150,6 +150,10 @@ pub struct Runtime<'p, 'a> {
     /// The shape of each input of each flow run so far, by the address of
     /// the flow.
     input_schemas: HashMap<usize, Arc<[Schema]>>,
+    /// Run the branches of `together` one after another, in written order,
+    /// instead of at the same time. Same results; used where answers come
+    /// from a queue in asking order (the playground), and always on wasm.
+    pub in_order: bool,
 }
 
 impl<'p, 'a> Runtime<'p, 'a> {
@@ -161,6 +165,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
             trace: vec![],
             depth: 0,
             input_schemas: HashMap::new(),
+            in_order: false,
         }
     }
 
@@ -660,6 +665,9 @@ impl<'p, 'a> Runtime<'p, 'a> {
         branches: &'p [Stmt],
         rest: &'p [Stmt],
     ) -> Result<(), Halt> {
+        if self.in_order {
+            return self.together_in_order(fr, branches, rest);
+        }
         type Done<'p> = (&'p str, Value, Vec<TraceEntry>, Vec<StepKey>);
         let (p, ai, depth) = (self.p, self.ai, self.depth);
         let shared: &Frame = fr;
@@ -678,6 +686,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                             trace: vec![],
                             depth,
                             input_schemas: HashMap::new(),
+                            in_order: false,
                         };
                         let mut own = Frame {
                             m: shared.m,
@@ -730,6 +739,15 @@ impl<'p, 'a> Runtime<'p, 'a> {
     /// order; the first branch written that fails decides).
     #[cfg(target_arch = "wasm32")]
     fn together(
+        &mut self,
+        fr: &mut Frame<'p, '_>,
+        branches: &'p [Stmt],
+        rest: &'p [Stmt],
+    ) -> Result<(), Halt> {
+        self.together_in_order(fr, branches, rest)
+    }
+
+    fn together_in_order(
         &mut self,
         fr: &mut Frame<'p, '_>,
         branches: &'p [Stmt],

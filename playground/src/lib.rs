@@ -490,6 +490,9 @@ pub fn run_json(file: &str, source: &str, request: &Json) -> Json {
     *answers.typed.lock().unwrap() = queue(&request["answers"]);
 
     let mut rt = Runtime::new(&l.project, &answers);
+    // Answers typed by the user are handed out in asking order, so `together`
+    // branches must ask in written order here too.
+    rt.in_order = true;
     let flows = rt.flows(m);
     let flow = match (request["flow"].as_str(), flows.as_slice()) {
         (Some(n), _) => rt.flow(m, n),
