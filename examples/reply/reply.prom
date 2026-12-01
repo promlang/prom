@@ -7,18 +7,18 @@ flow reply message as text, gives text:
     ask kind, answer is one of question, complaint, spam:
         Tin nhắn này của khách là câu hỏi, lời phàn nàn, hay tin rác?
 
-    when kind is spam:
-        stop with "Bỏ qua tin rác"
+    when kind is question:
+        ask response, answer is text:
+            Trả lời câu hỏi của khách thật ngắn gọn, thân thiện.
+        finish with response
 
     when kind is complaint:
         ask apology, answer is text:
             Viết lời xin lỗi ngắn, chân thành, hứa sẽ kiểm tra và phản hồi trong ngày.
         finish with apology
 
-    otherwise:
-        ask response, answer is text:
-            Trả lời câu hỏi của khách thật ngắn gọn, thân thiện.
-        finish with response
+    when kind is spam:
+        stop with "Bỏ qua tin rác"
 
 
 test "spam is ignored":
@@ -32,7 +32,7 @@ test "complaints get an apology":
     pretend apology is "Shop xin lỗi bạn..."
     expect steps: kind, apology
 
-test "everything else gets an answer":
+test "questions get an answer":
     message: "Shop ơi, áo size M còn không?"
     pretend kind is question
     pretend response is "Dạ còn ạ"
