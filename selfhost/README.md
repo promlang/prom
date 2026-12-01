@@ -109,14 +109,15 @@ How it is built, since prom values cannot be changed in place:
   (a comma belongs to a surrounding list, not to `is one of`) are fields
   that `src/parser.rs` sets and restores; here they are inputs of the value
   flows, which is the same thing since they are only read on the way down.
-- **Tokens are texts.** A value given to a flow is checked against the
-  input's type, item by item, at every `run`. With the tokens of
-  `lexer.prom` (3,200 records) in a list, a flow that reads one token costs
-  about 0.2 ms per call in a release build, and the parser makes hundreds of
-  thousands of calls. The parser keeps its tokens in three texts instead
-  (`cursor`), which are checked in one step: what each token is, in 9
-  characters; its line, column and where its text is, in 28 digits; and the
-  texts of all tokens one after the other.
+- **Tokens are texts.** When the parser was written, a value given to a
+  flow was checked against the input's type, item by item, at every `run`.
+  With the tokens of `lexer.prom` (3,200 records) in a list, a flow that
+  reads one token cost about 0.2 ms per call in a release build, and the
+  parser makes hundreds of thousands of calls. So the parser keeps its
+  tokens in three texts (`cursor`), which are checked in one step: what each
+  token is, in 9 characters; its line, column and where its text is, in 28
+  digits; and the texts of all tokens one after the other. A list given to
+  flows again and again is now checked once (`spec/core.md` §5.6).
 - **The file is read in chunks.** Each chunk is one line at the top level
   with the blocks under it, so the texts passed around stay small. A chunk
   ends where the Rust parser, after an error, stops skipping; when a
@@ -142,7 +143,7 @@ cargo test --test selfhost_parser -- --nocapture   # time per input
 
 ## Status
 
-All 79 inputs match: 59 files (14 of them with syntax errors on purpose)
+All 81 inputs match: 61 files (14 of them with syntax errors on purpose)
 and 20 inline cases. `KNOWN_MISMATCHES` in the test is empty; as for
 the lexer, the test fails if an input stops matching or if a listed one
 starts to match. Besides the test, about 2,800 randomly broken copies of the
@@ -154,26 +155,25 @@ matched.
 flow is now `flow_name`, since `flow` is a keyword and cannot be a field name
 in prom.
 
-Speed: `parser.prom` (74 KB, about 17,000 tokens) parses itself in about
-0.26 s in a release build and 3 s in a debug build, lexing included. The
+Speed: `parser.prom` (72 KB, about 17,000 tokens) parses itself in about
+0.24 s in a release build and 3 s in a debug build, lexing included. The
 whole test takes about 0.4 s in a release build and 5 s in a debug build.
+`tests/selfhost_bench.rs` times it too (`parser_timings`), together with a
+flow given the 3,200 tokens of `lexer.prom` 1,000 times.
 
 ## What writing the parser showed
 
-- A value given to a flow takes the shape of the input's type: a record
-  with more fields than its type declares loses them. A node of the tree has
-  fields that depend on its kind, so nodes are never given to helper flows;
-  each result record is written out where it is made.
-- A variable gets its type from its first value. One that starts as
-  `missing` and may get a text later cannot be written directly; it starts
-  as an optional field of a record (`maybe` in `parser.prom`).
-- `number_of` gives an optional number, never an integer, and there is no
-  other way to read the digits of a text as an integer. A record written
-  without a type (`{ start: number_of(...) }`) takes the value as it is.
-- Giving a value to a flow checks it item by item against the input's
-  type, so a long list cannot be passed around cheaply; the tokens are
-  packed into texts (`cursor`) and the file is read in chunks.
+Writing the parser showed four gaps in the language. All four are fixed
+now, and the parser was simplified where it worked around them:
+
+| Gap | Fix | In `parser.prom` |
+|---|---|---|
+| A value given to a flow took the shape of the input's type: a record lost the fields its type does not declare, so a node of the tree (whose fields depend on its kind) could not be given to a helper flow | Records are open: a record keeps every field when it is given to a flow (`spec/core.md` §4.4, §5.6) | results are made by `read_node` and `read_nodes`, instead of being written out where they are made |
+| A variable that starts as `missing` and gets a value later could not be written directly | It takes the type of the first value it gets, as an optional value (§5.2) | `set alias to missing`, instead of an optional field of a `maybe` record |
+| There was no way to read the digits of a text as an integer; `number_of` gives a number | `integer_of(t)` (§5.10) | `text_at`, `place_of` and `integer_value` |
+| Giving a long list to a flow checked it item by item at every `run` | A value that already has the input's type is checked once (§5.6) | not used yet: the tokens are still packed into texts (`cursor`) |
 
 ## Next steps
 
-The checker, written in prom, on top of this tree.
+The checker, written in prom, on top of this tree. The parser's tokens could
+also go back to being a list of records, now that a list is checked once.

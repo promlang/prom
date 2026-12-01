@@ -33,6 +33,14 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   `lexer.prom` to a flow 1,000 times takes 0.013 s instead of 0.19 s in a
   release build.
 
+### Self-hosting
+
+- `selfhost/parser.prom` uses the three changes above: results are made by
+  helper flows (`read_node`, `read_nodes`) instead of being written out
+  where they are made, variables start as `missing` instead of as fields of
+  a `maybe` record, and integers are read with `integer_of`. 1,636 lines
+  before, 1,625 after; same trees as the Rust parser on all 81 inputs.
+
 ## [0.1.0] - 2026-12-01
 
 The first public release. It implements spec version 0.1
