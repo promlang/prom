@@ -1,0 +1,42 @@
+# Read a customer message three ways at once: `together` asks the three
+# questions at the same time, so the flow takes as long as the slowest one.
+# Run: prom run review.prom "Đặt hàng từ thứ hai mà giờ vẫn chưa thấy đâu"
+
+feeling is one of:
+    calm
+    upset
+    angry
+
+subject is one of:
+    product
+    delivery
+    payment
+    other
+
+review has:
+    summary: text
+    mood: feeling
+    topic: subject
+
+flow check message as text, gives review:
+
+    together:
+        ask summary, answer is text:
+            Tóm tắt tin nhắn của khách trong một câu.
+        ask mood, answer is feeling:
+            Khách đang bình tĩnh, khó chịu hay tức giận?
+        ask topic, answer is subject:
+            Tin nhắn nói về sản phẩm, giao hàng, thanh toán hay chuyện khác?
+
+    finish with review:
+        summary: summary
+        mood: mood
+        topic: topic
+
+
+test "all three answers come back together":
+    message: "Đặt hàng từ thứ hai mà giờ vẫn chưa thấy đâu"
+    pretend summary is "Khách chưa nhận được hàng"
+    pretend mood is upset
+    pretend topic is delivery
+    expect steps: summary, mood, topic

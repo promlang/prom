@@ -368,6 +368,30 @@ stop with "Tổng tiền không khớp"
 
 ---
 
+### 5.9. `together` (advanced)
+
+Questions to the AI take seconds each. When several do not depend on each other, `together` asks them at the same time:
+
+```prom
+together:
+    ask summary, answer is text:
+        Summarize the ticket in two sentences.
+    ask mood, answer is one of calm, upset, angry:
+        How does the customer feel?
+    set history to run crm.lookup
+
+finish with report:
+    summary: summary
+    mood: mood
+    history: history
+```
+
+- Each line inside `together` is one **branch**: an `ask` or a `set`. Branching, loops and endings come after the block (E0300). A branch with several steps is a flow of its own, called with `run`.
+- The block ends when every branch has finished. The line after it sees every result. There is no separate `await`: nothing started inside the block can outlive it.
+- Branches see every value from before the block. They do not see each other's results: a branch that reads what another branch makes is an error (E0301), and two branches cannot make the same name (E0302). This is what keeps the path deterministic: no branch can see a value that is there or not depending on which branch was faster.
+- Values from before the block are shared, not copied, and cannot change while the block runs. Each branch hands back exactly one value. There are no locks and no queues between branches.
+- Results, the path and the trace are recorded in the order the branches are written, whatever order they finish in, so `expect steps` and `pretend` work as usual. If several branches fail, the error of the first one written is reported.
+
 ## 6. Execution semantics
 
 This part is unchanged from M0, only the names are different.
@@ -443,6 +467,7 @@ Reserved keywords, which cannot be used as names:
 ```
 use flow ask set add if else when otherwise for finish stop test
 pretend expect knowledge and or not is yes no true false missing
+together
 ```
 
 Contextual keywords, which are special only in their own position and can still be used as names elsewhere:

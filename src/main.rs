@@ -209,8 +209,8 @@ fn cmd_run(args: &[String]) -> ExitCode {
         return ExitCode::from(2);
     };
 
-    let mut providers = Providers::default();
-    let mut rt = Runtime::new(&project, &mut providers);
+    let providers = Providers::default();
+    let mut rt = Runtime::new(&project, &providers);
     let flows = rt.flows(m);
     let flow = match (&flow_name, flows.as_slice()) {
         (Some(n), _) => rt.flow(m, n),
@@ -331,7 +331,7 @@ fn cmd_test(args: &[String]) -> ExitCode {
         return ExitCode::FAILURE;
     };
 
-    let mut ai = Providers::default();
+    let ai = Providers::default();
     let default_provider = project
         .config
         .models
@@ -339,7 +339,7 @@ fn cmd_test(args: &[String]) -> ExitCode {
         .map(|m| m.provider.clone())
         .unwrap_or_else(|| prom::provider::AUTO.into());
     let can_ask = !offline && ai.can_answer(&default_provider);
-    let live: Option<&mut (dyn Ai + 'static)> = if can_ask { Some(&mut ai) } else { None };
+    let live: Option<&dyn Ai> = if can_ask { Some(&ai) } else { None };
     let mode = if live.is_some() {
         "questions without `pretend` call the AI"
     } else {

@@ -21,8 +21,10 @@ jobs:
           cargo run -q -- check examples/support
           cargo run -q -- check examples/invoice
           cargo run -q -- check examples/reply/reply.prom
+          cargo run -q -- check examples/review/review.prom
       - name: prom test examples (offline)
         run: |
           cargo run -q -- test examples/reply/reply.prom --offline
           cargo run -q -- test examples/support --offline
           cargo run -q -- test examples/invoice --offline
+          cargo run -q -- test examples/review/review.prom --offline

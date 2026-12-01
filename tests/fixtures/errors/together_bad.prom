@@ -1,0 +1,13 @@
+# expect: E0300 E0301 E0302
+# Branches of `together` run at the same time: each is an `ask` or a `set`,
+# makes its own name, and never reads another branch's result.
+
+flow f message as text, gives text:
+    together:
+        ask summary, answer is text:
+            Summarize.
+        ask tone about summary, answer is text:
+            Describe the tone of the summary.
+        set summary to "again"
+        finish with "too early"
+    finish with summary

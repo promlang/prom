@@ -6,6 +6,7 @@ use prom::testing::{self, Outcome};
 use prom::value::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -100,17 +101,26 @@ fn missing_pretend_is_skipped_not_failed() {
 
 /// A stand-in for the AI that answers from a script and records what it saw.
 struct Scripted {
-    answers: Vec<Value>,
-    seen: Vec<(String, Vec<String>)>,
+    answers: Mutex<Vec<Value>>,
+    seen: Mutex<Vec<(String, Vec<String>)>>,
+}
+
+impl Scripted {
+    fn new(answers: Vec<Value>) -> Self {
+        Scripted {
+            answers: Mutex::new(answers),
+            seen: Mutex::new(vec![]),
+        }
+    }
 }
 
 impl Ai for Scripted {
-    fn ask(&mut self, req: &AskRequest) -> Result<Answer, Halt> {
-        self.seen.push((
+    fn ask(&self, req: &AskRequest) -> Result<Answer, Halt> {
+        self.seen.lock().unwrap().push((
             req.key.step.clone(),
             req.values.iter().map(|(n, _)| n.clone()).collect(),
         ));
-        let v = self.answers.remove(0);
+        let v = self.answers.lock().unwrap().remove(0);
         Ok(Answer {
             value: req.schema.read(&v.to_json()).map_err(Halt::Error)?,
             usage: None,
@@ -132,11 +142,8 @@ fn each_question_sees_only_its_own_values() {
 ",
     );
     let (p, _) = project::load(&f);
-    let mut ai = Scripted {
-        answers: vec![Value::Text("a".into()), Value::Text("done".into())],
-        seen: vec![],
-    };
-    let mut rt = Runtime::new(&p, &mut ai);
+    let ai = Scripted::new(vec![Value::Text("a".into()), Value::Text("done".into())]);
+    let mut rt = Runtime::new(&p, &ai);
     let flow = rt.flows(0)[0];
     let inputs = HashMap::from([
         ("message".to_string(), Value::Text("hi".into())),
@@ -145,7 +152,7 @@ fn each_question_sees_only_its_own_values() {
     let out = rt.run(0, flow, inputs).unwrap();
     assert_eq!(out, Value::Text("done".into()));
     assert_eq!(
-        ai.seen,
+        *ai.seen.lock().unwrap(),
         vec![
             ("kind".to_string(), vec!["message".to_string()]),
             (
@@ -160,11 +167,8 @@ fn each_question_sees_only_its_own_values() {
 fn a_choice_answer_outside_the_list_is_rejected() {
     let f = temp_file("reject", FLOW);
     let (p, _) = project::load(&f);
-    let mut ai = Scripted {
-        answers: vec![Value::Text("zebra".into())],
-        seen: vec![],
-    };
-    let mut rt = Runtime::new(&p, &mut ai);
+    let ai = Scripted::new(vec![Value::Text("zebra".into())]);
+    let mut rt = Runtime::new(&p, &ai);
     let flow = rt.flows(0)[0];
     let err = rt
         .run(
@@ -205,8 +209,8 @@ fn providers_are_separate_programs() {
 
     let (p, diags) = project::load(&f);
     assert!(diags.is_empty(), "{diags:?}");
-    let mut ai = Providers::in_dirs(vec![dir]);
-    let mut rt = Runtime::new(&p, &mut ai);
+    let ai = Providers::in_dirs(vec![dir]);
+    let mut rt = Runtime::new(&p, &ai);
     let flow = rt.flows(0)[0];
     let out = rt
         .run(
@@ -240,8 +244,8 @@ fn a_missing_provider_is_reported() {
     use prom::provider::Providers;
     let f = temp_file("no_provider", FLOW);
     let (p, _) = project::load(&f);
-    let mut ai = Providers::in_dirs(vec![]);
-    let mut rt = Runtime::new(&p, &mut ai);
+    let ai = Providers::in_dirs(vec![]);
+    let mut rt = Runtime::new(&p, &ai);
     let flow = rt.flows(0)[0];
     let err = rt
         .run(
@@ -281,8 +285,8 @@ fn zebra_run(name: &str, flow: &str) -> (Result<Value, Halt>, usize) {
     std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
     let (p, diags) = project::load(&f);
     assert!(diags.is_empty(), "{diags:?}");
-    let mut ai = Providers::in_dirs(vec![dir]);
-    let mut rt = Runtime::new(&p, &mut ai);
+    let ai = Providers::in_dirs(vec![dir]);
+    let mut rt = Runtime::new(&p, &ai);
     let flow = rt.flows(0)[0];
     let out = rt.run(
         0,
@@ -347,11 +351,8 @@ fn or_runs_one_branch_for_several_answers() {
     let (p, diags) = project::load(&f);
     assert!(diags.is_empty(), "{diags:?}");
     for (answer, want) in [("a", "shared"), ("b", "shared"), ("c", "own")] {
-        let mut ai = Scripted {
-            answers: vec![Value::Text(answer.into())],
-            seen: vec![],
-        };
-        let mut rt = Runtime::new(&p, &mut ai);
+        let ai = Scripted::new(vec![Value::Text(answer.into())]);
+        let mut rt = Runtime::new(&p, &ai);
         let flow = rt.flows(0)[0];
         let out = rt
             .run(
@@ -362,4 +363,111 @@ fn or_runs_one_branch_for_several_answers() {
             .unwrap();
         assert_eq!(out, Value::Text(want.into()), "answer {answer}");
     }
+}
+
+/// Answers by question name after a delay, so branches overlap in time.
+struct Slow {
+    delay_ms: HashMap<&'static str, u64>,
+}
+
+impl Ai for Slow {
+    fn ask(&self, req: &AskRequest) -> Result<Answer, Halt> {
+        let step = req.key.step.as_str();
+        std::thread::sleep(std::time::Duration::from_millis(
+            *self.delay_ms.get(step).unwrap_or(&0),
+        ));
+        if step.starts_with("bad") {
+            return Err(Halt::Error(format!("{step} failed")));
+        }
+        Ok(Answer {
+            value: Value::Text(format!("{step}!")),
+            usage: None,
+            attempts: 1,
+        })
+    }
+}
+
+const TOGETHER: &str = "flow f message as text, gives list of text:
+    together:
+        ask first, answer is text:
+            One.
+        ask second about message, answer is text:
+            Two.
+        set third to \"three\"
+    finish with [first, second, third]
+";
+
+#[test]
+fn together_runs_branches_at_the_same_time() {
+    let f = temp_file("together", TOGETHER);
+    let (p, diags) = project::load(&f);
+    assert!(diags.is_empty(), "{diags:?}");
+    // `first` is slower, yet results and the path follow the written order.
+    let ai = Slow {
+        delay_ms: HashMap::from([("first", 400), ("second", 300)]),
+    };
+    let mut rt = Runtime::new(&p, &ai);
+    let flow = rt.flows(0)[0];
+    let started = std::time::Instant::now();
+    let out = rt
+        .run(
+            0,
+            flow,
+            HashMap::from([("message".to_string(), Value::Text("x".into()))]),
+        )
+        .unwrap();
+    let took = started.elapsed().as_millis();
+    assert_eq!(
+        out,
+        Value::List(vec![
+            Value::Text("first!".into()),
+            Value::Text("second!".into()),
+            Value::Text("three".into()),
+        ])
+    );
+    assert!(took < 650, "branches ran one after another ({took} ms)");
+    let steps: Vec<&str> = rt.path.iter().map(|k| k.step.as_str()).collect();
+    assert_eq!(steps, ["first", "second"]);
+}
+
+#[test]
+fn together_reports_the_first_written_failure() {
+    let f = temp_file(
+        "together_fail",
+        "flow f message as text, gives text:
+    together:
+        ask bad_one, answer is text:
+            One.
+        ask bad_two, answer is text:
+            Two.
+    finish with bad_one
+",
+    );
+    let (p, _) = project::load(&f);
+    // `bad_two` fails first in time; `bad_one` is written first and wins.
+    let ai = Slow {
+        delay_ms: HashMap::from([("bad_one", 300), ("bad_two", 0)]),
+    };
+    let mut rt = Runtime::new(&p, &ai);
+    let flow = rt.flows(0)[0];
+    let err = rt
+        .run(
+            0,
+            flow,
+            HashMap::from([("message".to_string(), Value::Text("x".into()))]),
+        )
+        .unwrap_err();
+    assert_eq!(err, Halt::Error("bad_one failed".into()));
+}
+
+#[test]
+fn together_works_with_pretend() {
+    let f = temp_file(
+        "together_test",
+        &format!(
+            "{TOGETHER}\ntest \"t\":\n    message: \"x\"\n    pretend first is \"a\"\n    pretend second is \"b\"\n    expect steps: first, second\n"
+        ),
+    );
+    let got = outcomes(&f);
+    assert!(matches!(got[0].1, Outcome::Pass), "{got:?}");
 }

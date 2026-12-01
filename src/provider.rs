@@ -16,6 +16,7 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 
 pub const PROTOCOL: u32 = 1;
 /// One question plus up to two retries when the answer has the wrong shape.
@@ -33,8 +34,8 @@ Reply with JSON: an object whose `answer` field holds your answer in the require
 pub struct Providers {
     dirs: Vec<PathBuf>,
     /// `auto` resolved once per run.
-    auto: Option<String>,
-    found: HashMap<String, Option<PathBuf>>,
+    auto: Mutex<Option<String>>,
+    found: Mutex<HashMap<String, Option<PathBuf>>>,
 }
 
 impl Default for Providers {
@@ -61,14 +62,14 @@ impl Providers {
     pub fn in_dirs(dirs: Vec<PathBuf>) -> Self {
         Providers {
             dirs,
-            auto: None,
-            found: HashMap::new(),
+            auto: Mutex::new(None),
+            found: Mutex::new(HashMap::new()),
         }
     }
 
     /// The executable for a provider, if it is installed.
-    pub fn find(&mut self, name: &str) -> Option<PathBuf> {
-        if let Some(f) = self.found.get(name) {
+    pub fn find(&self, name: &str) -> Option<PathBuf> {
+        if let Some(f) = self.found.lock().unwrap().get(name) {
             return f.clone();
         }
         let file = format!("prom-provider-{name}{}", std::env::consts::EXE_SUFFIX);
@@ -77,13 +78,16 @@ impl Providers {
             .iter()
             .map(|d| d.join(&file))
             .find(|p| p.is_file());
-        self.found.insert(name.to_string(), f.clone());
+        self.found
+            .lock()
+            .unwrap()
+            .insert(name.to_string(), f.clone());
         f
     }
 
     /// Whether a provider is installed and says it can answer now
     /// (for example, its key is set).
-    pub fn ready(&mut self, name: &str) -> bool {
+    pub fn ready(&self, name: &str) -> bool {
         self.find(name).is_some_and(|exe| {
             Command::new(exe)
                 .arg("ready")
@@ -96,7 +100,7 @@ impl Providers {
     }
 
     /// The provider that answers for `name`, resolving `auto`.
-    pub fn resolve(&mut self, name: &str) -> Result<String, Halt> {
+    pub fn resolve(&self, name: &str) -> Result<String, Halt> {
         if name != AUTO {
             return match self.find(name) {
                 Some(_) => Ok(name.to_string()),
@@ -105,13 +109,15 @@ impl Providers {
                 ))),
             };
         }
-        if let Some(a) = &self.auto {
+        // Held while choosing, so branches of `together` choose only once.
+        let mut auto = self.auto.lock().unwrap();
+        if let Some(a) = &*auto {
             return Ok(a.clone());
         }
         for p in PREFERRED {
             if self.ready(p) {
                 eprintln!("note: asking through the `{p}` provider");
-                self.auto = Some(p.to_string());
+                *auto = Some(p.to_string());
                 return Ok(p.to_string());
             }
         }
@@ -124,7 +130,7 @@ impl Providers {
     }
 
     /// Whether a model with this provider could be asked right now.
-    pub fn can_answer(&mut self, provider: &str) -> bool {
+    pub fn can_answer(&self, provider: &str) -> bool {
         if provider == AUTO {
             PREFERRED.iter().any(|p| self.ready(p))
         } else {
@@ -132,7 +138,7 @@ impl Providers {
         }
     }
 
-    fn call(&mut self, provider: &str, request: &Json) -> Result<Json, Halt> {
+    fn call(&self, provider: &str, request: &Json) -> Result<Json, Halt> {
         let exe = self.find(provider).expect("resolved provider is installed");
         let mut child = Command::new(&exe)
             .arg("ask")
@@ -211,7 +217,7 @@ pub fn request(req: &AskRequest) -> Json {
 }
 
 impl Ai for Providers {
-    fn ask(&mut self, req: &AskRequest) -> Result<Answer, Halt> {
+    fn ask(&self, req: &AskRequest) -> Result<Answer, Halt> {
         let provider = self.resolve(&req.model.provider)?;
         let mut body = request(req);
         let mut usage = Usage::default();

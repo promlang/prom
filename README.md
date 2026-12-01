@@ -53,7 +53,7 @@ Like PHP on cheap hosting, the basics are enough to build real things:
 | `hand over to` | pass the work to a flow in another file |
 | `test` / `pretend` / `expect` | testing |
 
-Advanced features (record types, named choices, `use ... as`, documents, models in `prom.toml`) are there when a project grows, and never required to start.
+Advanced features (record types, named choices, `use ... as`, documents, models in `prom.toml`, `together` for asking several questions at once) are there when a project grows, and never required to start.
 
 ## Status
 
@@ -106,5 +106,6 @@ ok: 0 errors, 0 warnings
 - [`examples/reply/`](examples/reply/): reply to a customer message; one file, basic keywords only
 - [`examples/support/`](examples/support/): route support tickets across several files, prompts in more than one language
 - [`examples/invoice/`](examples/invoice/): read an invoice; AI extraction mixed with fixed checks
+- [`examples/review/`](examples/review/): ask three questions at the same time with `together`
 
 Website: [promlang.dev](https://promlang.dev)

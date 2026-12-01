@@ -44,8 +44,10 @@ pub struct Answer {
     pub attempts: u32,
 }
 
-pub trait Ai {
-    fn ask(&mut self, req: &AskRequest) -> Result<Answer, Halt>;
+/// Whatever answers questions: a provider, pretended answers in a test.
+/// Shared by the branches of `together`, so it answers through `&self`.
+pub trait Ai: Sync {
+    fn ask(&self, req: &AskRequest) -> Result<Answer, Halt>;
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -72,20 +74,24 @@ enum Next {
     Done(Value),
 }
 
-struct Frame<'p> {
+struct Frame<'p, 'o> {
     m: usize,
     flow: &'p FlowDecl,
     vars: HashMap<String, Value>,
     loops: Vec<HashMap<String, Value>>,
+    /// In a branch of `together`: the values from before the block, read in
+    /// place (never copied, never changed).
+    outer: Option<&'o Frame<'p, 'o>>,
 }
 
-impl Frame<'_> {
+impl<'p, 'o> Frame<'p, 'o> {
     fn get(&self, name: &str) -> Option<&Value> {
         self.loops
             .iter()
             .rev()
             .find_map(|s| s.get(name))
             .or_else(|| self.vars.get(name))
+            .or_else(|| self.outer.and_then(|o| o.get(name)))
     }
 }
 
@@ -93,14 +99,14 @@ const MAX_DEPTH: usize = 64;
 
 pub struct Runtime<'p, 'a> {
     p: &'p Project,
-    ai: &'a mut dyn Ai,
+    ai: &'a dyn Ai,
     pub path: Vec<StepKey>,
     pub trace: Vec<TraceEntry>,
     depth: usize,
 }
 
 impl<'p, 'a> Runtime<'p, 'a> {
-    pub fn new(p: &'p Project, ai: &'a mut dyn Ai) -> Self {
+    pub fn new(p: &'p Project, ai: &'a dyn Ai) -> Self {
         Runtime {
             p,
             ai,
@@ -311,6 +317,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
             flow,
             vars,
             loops: vec![],
+            outer: None,
         };
         self.depth += 1;
         let out = self.block(&mut fr, &flow.body);
@@ -325,12 +332,16 @@ impl<'p, 'a> Runtime<'p, 'a> {
         }
     }
 
-    fn block(&mut self, fr: &mut Frame<'p>, stmts: &'p [Stmt]) -> Result<Next, Halt> {
+    fn block(&mut self, fr: &mut Frame<'p, '_>, stmts: &'p [Stmt]) -> Result<Next, Halt> {
         for (i, s) in stmts.iter().enumerate() {
             if let Stmt::Ask(a) = s {
                 let fallback = has_fallback(&a.name.name, &stmts[i + 1..]);
                 let v = self.ask(fr, a, fallback)?;
                 fr.vars.insert(a.name.name.clone(), v);
+                continue;
+            }
+            if let Stmt::Together { branches, .. } = s {
+                self.together(fr, branches, &stmts[i + 1..])?;
                 continue;
             }
             if let Next::Done(v) = self.stmt(fr, s)? {
@@ -340,7 +351,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
         Ok(Next::Go)
     }
 
-    fn stmt(&mut self, fr: &mut Frame<'p>, s: &'p Stmt) -> Result<Next, Halt> {
+    fn stmt(&mut self, fr: &mut Frame<'p, '_>, s: &'p Stmt) -> Result<Next, Halt> {
         match s {
             Stmt::Ask(a) => {
                 let v = self.ask(fr, a, false)?;
@@ -413,6 +424,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 let v = self.run_call(fr, run)?;
                 return Ok(Next::Done(v));
             }
+            Stmt::Together { branches, .. } => self.together(fr, branches, &[])?,
             Stmt::Expr(e) => {
                 self.eval(fr, e)?;
             }
@@ -420,7 +432,12 @@ impl<'p, 'a> Runtime<'p, 'a> {
         Ok(Next::Go)
     }
 
-    fn ask(&mut self, fr: &mut Frame<'p>, a: &'p AskStmt, fallback: bool) -> Result<Value, Halt> {
+    fn ask(
+        &mut self,
+        fr: &mut Frame<'p, '_>,
+        a: &'p AskStmt,
+        fallback: bool,
+    ) -> Result<Value, Halt> {
         let key = StepKey {
             module: fr.m,
             flow: fr.flow.name.name.clone(),
@@ -445,7 +462,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 .map(|i| {
                     (
                         i.name.name.clone(),
-                        fr.vars.get(&i.name.name).cloned().unwrap_or(Value::Missing),
+                        fr.get(&i.name.name).cloned().unwrap_or(Value::Missing),
                     )
                 })
                 .collect(),
@@ -490,7 +507,78 @@ impl<'p, 'a> Runtime<'p, 'a> {
         Ok(answer.value)
     }
 
-    fn run_call(&mut self, fr: &mut Frame<'p>, run: &'p Run) -> Result<Value, Halt> {
+    /// Runs each branch of `together` on its own thread and waits for all.
+    ///
+    /// Branches read the values from before the block in place and each makes
+    /// one new value; `prom check` makes sure no branch reads another's. The
+    /// results, the path and the trace are merged in the order the branches
+    /// are written, and when several fail, the first one written decides, so
+    /// a run never depends on which branch happened to finish first.
+    fn together(
+        &mut self,
+        fr: &mut Frame<'p, '_>,
+        branches: &'p [Stmt],
+        rest: &'p [Stmt],
+    ) -> Result<(), Halt> {
+        type Done = (String, Value, Vec<TraceEntry>, Vec<StepKey>);
+        let (p, ai, depth) = (self.p, self.ai, self.depth);
+        let shared: &Frame = fr;
+        let results: Vec<Result<Done, Halt>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = branches
+                .iter()
+                .map(|s| {
+                    scope.spawn(move || {
+                        let mut rt = Runtime {
+                            p,
+                            ai,
+                            path: vec![],
+                            trace: vec![],
+                            depth,
+                        };
+                        let mut own = Frame {
+                            m: shared.m,
+                            flow: shared.flow,
+                            vars: HashMap::new(),
+                            loops: vec![],
+                            outer: Some(shared),
+                        };
+                        let (name, value) = match s {
+                            Stmt::Ask(a) => {
+                                let fallback = has_fallback(&a.name.name, rest);
+                                (a.name.name.clone(), rt.ask(&mut own, a, fallback)?)
+                            }
+                            Stmt::Set { name, value } => {
+                                (name.name.clone(), rt.eval(&mut own, value)?)
+                            }
+                            _ => {
+                                return Err(Halt::Error(
+                                    "each line inside `together` is an `ask` or a `set`".into(),
+                                ));
+                            }
+                        };
+                        Ok((name, value, rt.trace, rt.path))
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| {
+                    h.join().unwrap_or_else(|_| {
+                        Err(Halt::Error("a branch of `together` crashed".into()))
+                    })
+                })
+                .collect()
+        });
+        for r in results {
+            let (name, value, trace, path) = r?;
+            fr.vars.insert(name, value);
+            self.trace.extend(trace);
+            self.path.extend(path);
+        }
+        Ok(())
+    }
+
+    fn run_call(&mut self, fr: &mut Frame<'p, '_>, run: &'p Run) -> Result<Value, Halt> {
         let (tm, flow) = match run.target.parts.as_slice() {
             [f] => (fr.m, self.flow(fr.m, &f.name)),
             [module, f] => match self.module(fr.m, &module.name) {
@@ -517,7 +605,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
 
     // ----- expressions -----
 
-    fn truthy(&mut self, fr: &mut Frame<'p>, e: &'p Expr) -> Result<bool, Halt> {
+    fn truthy(&mut self, fr: &mut Frame<'p, '_>, e: &'p Expr) -> Result<bool, Halt> {
         match self.eval(fr, e)? {
             Value::Bool(b) => Ok(b),
             other => Err(Halt::Error(format!(
@@ -527,7 +615,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
         }
     }
 
-    fn eval(&mut self, fr: &mut Frame<'p>, e: &'p Expr) -> Result<Value, Halt> {
+    fn eval(&mut self, fr: &mut Frame<'p, '_>, e: &'p Expr) -> Result<Value, Halt> {
         Ok(match &e.kind {
             ExprKind::Int(n) => Value::Int(*n),
             ExprKind::Float(f) => Value::Num(*f),
@@ -600,7 +688,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
 
     fn binary(
         &mut self,
-        fr: &mut Frame<'p>,
+        fr: &mut Frame<'p, '_>,
         op: BinOp,
         l: &'p Expr,
         r: &'p Expr,
@@ -643,7 +731,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
 
     fn call(
         &mut self,
-        fr: &mut Frame<'p>,
+        fr: &mut Frame<'p, '_>,
         callee: &'p Expr,
         args: &'p [Expr],
     ) -> Result<Value, Halt> {

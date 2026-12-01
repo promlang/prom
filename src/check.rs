@@ -732,8 +732,78 @@ impl<'a> Checker<'a> {
         ctx.vars.insert(name.name.clone(), var);
     }
 
+    /// `together:` (spec §5.9): each line is a branch that runs at the same
+    /// time as the others, so no branch may read what another one makes.
+    fn check_together(&mut self, ctx: &mut FlowCtx, branches: &'a [Stmt]) {
+        let mut made: Vec<Option<&'a Ident>> = vec![];
+        for s in branches {
+            made.push(match s {
+                Stmt::Ask(a) => Some(&a.name),
+                Stmt::Set { name, .. } => Some(name),
+                other => {
+                    self.err(
+                        "E0300",
+                        other.span(),
+                        "each line inside `together` is one branch: an `ask` or a `set`",
+                    )
+                    .notes
+                    .push("do branching and endings after the `together` block, once every result is in".into());
+                    None
+                }
+            });
+        }
+        let mut twice = vec![false; made.len()];
+        for (i, a) in made.iter().enumerate() {
+            let Some(a) = a else { continue };
+            if made[..i].iter().flatten().any(|b| b.name == a.name) {
+                twice[i] = true;
+                self.err(
+                    "E0302",
+                    a.span,
+                    format!("`{}` is made by two branches of `together`", a.name),
+                )
+                .notes
+                .push("give each branch's result its own name".into());
+            }
+        }
+        for (i, s) in branches.iter().enumerate() {
+            let mut reads = vec![];
+            match s {
+                Stmt::Ask(a) => a.about.iter().flatten().for_each(|e| e.reads(&mut reads)),
+                Stmt::Set { value, .. } => value.reads(&mut reads),
+                _ => continue,
+            }
+            for (name, span) in reads {
+                let other = made
+                    .iter()
+                    .enumerate()
+                    .any(|(j, m)| j != i && m.is_some_and(|m| m.name == name));
+                if other {
+                    self.err(
+                        "E0301",
+                        span,
+                        format!(
+                            "`{name}` is made by another branch of `together`, which runs at the same time"
+                        ),
+                    )
+                    .notes
+                    .push("use it after the `together` block, when every branch has finished".into());
+                }
+            }
+        }
+        for (s, twice) in branches.iter().zip(twice) {
+            if !twice && matches!(s, Stmt::Ask(_) | Stmt::Set { .. }) {
+                self.check_stmt(ctx, s);
+            }
+        }
+    }
+
     fn check_stmt(&mut self, ctx: &mut FlowCtx, s: &'a Stmt) -> bool {
         match s {
+            Stmt::Together { branches, .. } => {
+                self.check_together(ctx, branches);
+                false
+            }
             Stmt::Ask(a) => {
                 self.check_ask(ctx, a);
                 false

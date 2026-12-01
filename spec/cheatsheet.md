@@ -45,6 +45,7 @@ Full definitions are in [`core.md`](core.md).
 | `for each line in invoice.lines:` | loop |
 | `set r to run billing.handle` | runs another flow, passing inputs with the same name automatically |
 | `run billing.handle with ticket: t` | passes an input with a different name |
+| `together:` + `ask`/`set` lines | runs those lines at the same time, then waits for all (advanced) |
 | `hand over to billing.handle` | hands over to another flow completely, takes its result |
 | `finish with reply` | finishes, returns the result |
 | `stop with "Reason"` | stops with an error |

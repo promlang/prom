@@ -71,6 +71,14 @@ Messages are printed in English so they are easy to search for. Each message com
 | E0270 | A path in the flow does not end with `finish`, `stop` or `hand over to` |
 | E0271 | `finish` has no value when the flow has `gives`, or has a value when the flow has no `gives` |
 
+## `together` (E030x)
+
+| Code | Meaning |
+|---|---|
+| E0300 | A line inside `together` that is not an `ask` or a `set` |
+| E0301 | A branch of `together` reads a value made by another branch |
+| E0302 | Two branches of `together` make the same name |
+
 ## Tests (E029x)
 
 | Code | Meaning |

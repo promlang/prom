@@ -38,6 +38,7 @@ pub enum Kw {
     True,
     False,
     Missing,
+    Together,
 }
 
 impl Kw {
@@ -68,6 +69,7 @@ impl Kw {
             "true" => Kw::True,
             "false" => Kw::False,
             "missing" => Kw::Missing,
+            "together" => Kw::Together,
             _ => return None,
         })
     }
@@ -98,6 +100,7 @@ impl Kw {
             Kw::No => "no",
             Kw::True => "true",
             Kw::False => "false",
+            Kw::Together => "together",
             Kw::Missing => "missing",
         }
     }

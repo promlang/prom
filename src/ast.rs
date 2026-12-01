@@ -180,6 +180,11 @@ pub enum Stmt {
         run: Run,
         span: Span,
     },
+    /// `together:` runs each line below it at the same time and waits for all.
+    Together {
+        branches: Vec<Stmt>,
+        span: Span,
+    },
     Expr(Expr),
 }
 
@@ -194,7 +199,8 @@ impl Stmt {
             | Stmt::ForEach { span, .. }
             | Stmt::Finish { span, .. }
             | Stmt::Stop { span, .. }
-            | Stmt::HandOver { span, .. } => *span,
+            | Stmt::HandOver { span, .. }
+            | Stmt::Together { span, .. } => *span,
             Stmt::Expr(e) => e.span,
         }
     }
@@ -322,6 +328,36 @@ impl Expr {
                 Some(p)
             }
             _ => None,
+        }
+    }
+}
+
+impl Expr {
+    /// The names this expression reads, with where each is read.
+    pub fn reads<'e>(&'e self, out: &mut Vec<(&'e str, Span)>) {
+        match &self.kind {
+            ExprKind::Var(n) => out.push((n, self.span)),
+            ExprKind::Field(base, _) => base.reads(out),
+            ExprKind::Index(a, b) | ExprKind::Binary(_, a, b) => {
+                a.reads(out);
+                b.reads(out);
+            }
+            ExprKind::Call(f, args) => {
+                // A called function's name is not a value.
+                if !matches!(f.kind, ExprKind::Var(_)) {
+                    f.reads(out);
+                }
+                args.iter().for_each(|a| a.reads(out));
+            }
+            ExprKind::Run(r) => r.args.iter().for_each(|(_, a)| a.reads(out)),
+            ExprKind::Unary(_, e) => e.reads(out),
+            ExprKind::List(items) => items.iter().for_each(|i| i.reads(out)),
+            ExprKind::Record { fields, .. } => fields.iter().for_each(|(_, v)| v.reads(out)),
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Str(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Missing => {}
         }
     }
 }

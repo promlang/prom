@@ -548,6 +548,15 @@ impl Parser {
             }
             Tok::Kw(Kw::If) => self.if_stmt(),
             Tok::Kw(Kw::When) => self.when_group().map(Stmt::When),
+            Tok::Kw(Kw::Together) => {
+                self.bump();
+                self.expect(Tok::Colon)?;
+                let branches = self.body()?;
+                Ok(Stmt::Together {
+                    branches,
+                    span: start,
+                })
+            }
             Tok::Kw(Kw::Otherwise) => {
                 self.diags.push(Diagnostic::error(
                     "E0113",

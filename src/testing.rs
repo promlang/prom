@@ -6,16 +6,23 @@ use crate::project::Project;
 use crate::runtime::{Ai, Answer, AskRequest, Halt, Runtime, StepKey};
 use crate::value::Value;
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::sync::Mutex;
 
 /// Answers fixed by `pretend`; anything else goes to `live`, if there is one.
 pub struct Pretend<'a> {
-    answers: HashMap<StepKey, VecDeque<Value>>,
-    live: Option<&'a mut (dyn Ai + 'static)>,
+    answers: Mutex<HashMap<StepKey, VecDeque<Value>>>,
+    live: Option<&'a dyn Ai>,
 }
 
 impl Ai for Pretend<'_> {
-    fn ask(&mut self, req: &AskRequest) -> Result<Answer, Halt> {
-        if let Some(v) = self.answers.get_mut(req.key).and_then(VecDeque::pop_front) {
+    fn ask(&self, req: &AskRequest) -> Result<Answer, Halt> {
+        let pretended = self
+            .answers
+            .lock()
+            .unwrap()
+            .get_mut(req.key)
+            .and_then(VecDeque::pop_front);
+        if let Some(v) = pretended {
             // Give the pretended value the answer's shape (e.g. `billing` as a choice).
             let value = req.schema.read(&v.to_json()).unwrap_or(v);
             return Ok(Answer {
@@ -24,7 +31,7 @@ impl Ai for Pretend<'_> {
                 attempts: 0,
             });
         }
-        match &mut self.live {
+        match self.live {
             Some(ai) => ai.ask(req),
             None => Err(Halt::NeedsAi(req.key.step.clone())),
         }
@@ -92,6 +99,7 @@ fn ask_names(stmts: &[Stmt], out: &mut Vec<String>) {
                 }
             }
             Stmt::ForEach { body, .. } => ask_names(body, out),
+            Stmt::Together { branches, .. } => ask_names(branches, out),
             _ => {}
         }
     }
@@ -130,12 +138,12 @@ fn resolve_step(rt: &Runtime, m: usize, flow: &str, q: &QualName) -> Option<Step
     }
 }
 
-pub fn run_tests(p: &Project, mut live: Option<&mut (dyn Ai + 'static)>) -> Vec<TestReport> {
+pub fn run_tests(p: &Project, live: Option<&dyn Ai>) -> Vec<TestReport> {
     let mut reports = vec![];
     for (m, module) in p.modules.iter().enumerate() {
         for d in &module.ast.decls {
             let Decl::Test(t) = d else { continue };
-            let outcome = run_one(p, m, t, live.as_deref_mut());
+            let outcome = run_one(p, m, t, live);
             reports.push(TestReport {
                 module: module.rel.clone(),
                 name: t.name.clone(),
@@ -146,13 +154,13 @@ pub fn run_tests(p: &Project, mut live: Option<&mut (dyn Ai + 'static)>) -> Vec<
     reports
 }
 
-fn run_one(p: &Project, m: usize, t: &TestDecl, live: Option<&mut (dyn Ai + 'static)>) -> Outcome {
+fn run_one(p: &Project, m: usize, t: &TestDecl, live: Option<&dyn Ai>) -> Outcome {
     // Resolve names with a runtime that never asks anything.
-    let mut none = Pretend {
-        answers: HashMap::new(),
+    let none = Pretend {
+        answers: Mutex::new(HashMap::new()),
         live: None,
     };
-    let names = Runtime::new(p, &mut none);
+    let names = Runtime::new(p, &none);
     let flow = match &t.flow {
         Some(n) => names.flow(m, &n.name),
         None => {
@@ -202,8 +210,11 @@ fn run_one(p: &Project, m: usize, t: &TestDecl, live: Option<&mut (dyn Ai + 'sta
     };
     drop(names);
 
-    let mut ai = Pretend { answers, live };
-    let mut rt = Runtime::new(p, &mut ai);
+    let ai = Pretend {
+        answers: Mutex::new(answers),
+        live,
+    };
+    let mut rt = Runtime::new(p, &ai);
     let result = rt.run(m, flow, inputs);
     let path = rt.path.clone();
     let show = |keys: &[StepKey]| {
