@@ -4,31 +4,27 @@
 
 flow reply message as text, gives text:
 
-    ask kind, answer is one of question, complaint, spam, other:
-        Tin nhắn này của khách là câu hỏi về sản phẩm hay đơn hàng, lời phàn nàn, tin rác, hay chuyện khác?
+    ask kind, answer is one of question, complaint, spam:
+        Tin nhắn này của khách là câu hỏi, lời phàn nàn, hay tin rác?
 
-    when kind is question:
-        ask response, answer is text:
-            Trả lời câu hỏi của khách thật ngắn gọn, thân thiện.
-        finish with response
+    when kind is spam:
+        stop with "Bỏ qua tin rác"
 
     when kind is complaint:
         ask apology, answer is text:
             Viết lời xin lỗi ngắn, chân thành, hứa sẽ kiểm tra và phản hồi trong ngày.
         finish with apology
 
-    when kind is spam:
-        stop with "Bỏ qua tin rác"
+    otherwise:
+        ask response, answer is text:
+            Trả lời câu hỏi của khách thật ngắn gọn, thân thiện.
+        finish with response
 
-    when kind is other:
-        finish with "Cảm ơn bạn! Shop sẽ trả lời sớm."
 
-
-test "questions get an answer":
-    message: "Shop ơi, áo size M còn không?"
-    pretend kind is question
-    pretend response is "Dạ còn ạ"
-    expect steps: kind, response
+test "spam is ignored":
+    message: "Trúng thưởng 100 triệu, bấm link ngay"
+    pretend kind is spam
+    expect stop: "Bỏ qua tin rác"
 
 test "complaints get an apology":
     message: "Giao hàng trễ 3 ngày rồi"
@@ -36,12 +32,8 @@ test "complaints get an apology":
     pretend apology is "Shop xin lỗi bạn..."
     expect steps: kind, apology
 
-test "spam is ignored":
-    message: "Trúng thưởng 100 triệu, bấm link ngay"
-    pretend kind is spam
-    expect stop: "Bỏ qua tin rác"
-
-test "anything else goes to a person":
-    message: "Cho mình hỏi shop có tuyển nhân viên không"
-    pretend kind is other
-    expect steps: kind
+test "everything else gets an answer":
+    message: "Shop ơi, áo size M còn không?"
+    pretend kind is question
+    pretend response is "Dạ còn ạ"
+    expect steps: kind, response

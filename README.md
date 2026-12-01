@@ -7,27 +7,24 @@ Prom is a language for working with AI, made for anyone who wants to learn it, n
 ```prom
 flow reply message as text, gives text:
 
-    ask kind, answer is one of question, complaint, spam, other:
-        Is this message a question about a product or an order, a complaint, spam, or something else?
+    ask kind, answer is one of question, complaint, spam:
+        Is this customer message a question, a complaint, or spam?
 
-    when kind is question:
-        ask response, answer is text:
-            Answer the customer's question briefly and warmly.
-        finish with response
+    when kind is spam:
+        stop with "Ignored spam"
 
     when kind is complaint:
         ask apology, answer is text:
             Write a short, sincere apology. Promise to look into it today.
         finish with apology
 
-    when kind is spam:
-        stop with "Ignored spam"
-
-    when kind is other:
-        finish with "Thanks! Our team will reply soon."
+    otherwise:
+        ask response, answer is text:
+            Answer the customer's question briefly and warmly.
+        finish with response
 ```
 
-Every answer the AI can give has its own branch; leave one out and `prom check` reports it. This file runs on its own: no project setup, no imports, no configuration.
+`when` must handle every answer the AI can give, and `otherwise` catches whatever the branches above did not; leave an answer unhandled and `prom check` reports it. This file runs on its own: no project setup, no imports, no configuration.
 
 ## Core ideas
 
