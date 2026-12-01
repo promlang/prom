@@ -1,0 +1,705 @@
+//! The interpreter: runs flows, asks the AI only at `ask`, and records the
+//! path (which questions ran, in order).
+//!
+//! It assumes the project passed `prom check`; problems that check rules out
+//! are reported as plain errors here rather than diagnosed again.
+
+use crate::ast::*;
+use crate::project::{Model, Project, name_key};
+use crate::value::{FieldSchema, Schema, Value};
+use std::collections::{BTreeMap, HashMap};
+use std::time::Instant;
+
+/// Which question: module index, flow name, question name.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct StepKey {
+    pub module: usize,
+    pub flow: String,
+    pub step: String,
+}
+
+/// Everything one `ask` sends to the AI (spec §7).
+pub struct AskRequest<'a> {
+    pub key: &'a StepKey,
+    pub prompt: &'a str,
+    pub schema: &'a Schema,
+    pub documents: Vec<(String, String)>,
+    pub values: Vec<(String, Value)>,
+    pub model: &'a Model,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Usage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+}
+
+pub struct Answer {
+    pub value: Value,
+    pub usage: Option<Usage>,
+    pub attempts: u32,
+}
+
+pub trait Ai {
+    fn ask(&mut self, req: &AskRequest) -> Result<Answer, Halt>;
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Halt {
+    /// `stop with "..."`: the flow ended with an error message.
+    Stop(String),
+    /// Something went wrong while running.
+    Error(String),
+    /// A question has no pretended answer and no AI is available.
+    NeedsAi(String),
+}
+
+pub struct TraceEntry {
+    pub key: StepKey,
+    pub model: String,
+    pub answer: Value,
+    pub usage: Option<Usage>,
+    pub attempts: u32,
+    pub millis: u128,
+}
+
+enum Next {
+    Go,
+    Done(Value),
+}
+
+struct Frame<'p> {
+    m: usize,
+    flow: &'p FlowDecl,
+    vars: HashMap<String, Value>,
+    loops: Vec<HashMap<String, Value>>,
+}
+
+impl Frame<'_> {
+    fn get(&self, name: &str) -> Option<&Value> {
+        self.loops
+            .iter()
+            .rev()
+            .find_map(|s| s.get(name))
+            .or_else(|| self.vars.get(name))
+    }
+}
+
+const MAX_DEPTH: usize = 64;
+
+pub struct Runtime<'p, 'a> {
+    p: &'p Project,
+    ai: &'a mut dyn Ai,
+    pub path: Vec<StepKey>,
+    pub trace: Vec<TraceEntry>,
+    depth: usize,
+}
+
+impl<'p, 'a> Runtime<'p, 'a> {
+    pub fn new(p: &'p Project, ai: &'a mut dyn Ai) -> Self {
+        Runtime {
+            p,
+            ai,
+            path: vec![],
+            trace: vec![],
+            depth: 0,
+        }
+    }
+
+    // ----- names -----
+
+    pub fn flow(&self, m: usize, name: &str) -> Option<&'p FlowDecl> {
+        self.p.modules[m].ast.decls.iter().find_map(|d| match d {
+            Decl::Flow(f) if f.name.name == name => Some(f),
+            _ => None,
+        })
+    }
+
+    pub fn flows(&self, m: usize) -> Vec<&'p FlowDecl> {
+        self.p.modules[m]
+            .ast
+            .decls
+            .iter()
+            .filter_map(|d| if let Decl::Flow(f) = d { Some(f) } else { None })
+            .collect()
+    }
+
+    pub fn module(&self, m: usize, name: &str) -> Option<usize> {
+        for d in &self.p.modules[m].ast.decls {
+            if let Decl::Use(u) = d
+                && u.local_name().name == name
+            {
+                return self.p.modules.iter().position(|x| x.rel == u.path());
+            }
+        }
+        let key = name_key(name);
+        let hits: Vec<usize> = self
+            .p
+            .modules
+            .iter()
+            .enumerate()
+            .filter(|(_, x)| x.short == key)
+            .map(|(i, _)| i)
+            .collect();
+        if hits.len() == 1 { Some(hits[0]) } else { None }
+    }
+
+    fn type_decl(&self, m: usize, q: &QualName) -> Option<(usize, &'p Decl)> {
+        let is_type = |d: &Decl, n: &str| {
+            matches!(d, Decl::Record(r) if r.name.name == n)
+                || matches!(d, Decl::Choice(c) if c.name.name == n)
+        };
+        match q.parts.as_slice() {
+            [n] => {
+                if let Some(d) = self.p.modules[m]
+                    .ast
+                    .decls
+                    .iter()
+                    .find(|d| is_type(d, &n.name))
+                {
+                    return Some((m, d));
+                }
+                let hits: Vec<(usize, &Decl)> = self
+                    .p
+                    .modules
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(i, x)| {
+                        x.ast
+                            .decls
+                            .iter()
+                            .filter(|d| is_type(d, &n.name))
+                            .map(move |d| (i, d))
+                    })
+                    .collect();
+                if hits.len() == 1 { Some(hits[0]) } else { None }
+            }
+            [module, n] => {
+                let t = self.module(m, &module.name)?;
+                self.p.modules[t]
+                    .ast
+                    .decls
+                    .iter()
+                    .find(|d| is_type(d, &n.name))
+                    .map(|d| (t, d))
+            }
+            _ => None,
+        }
+    }
+
+    pub fn schema(&self, m: usize, t: &TypeRef) -> Schema {
+        match t {
+            TypeRef::YesNo(_) => Schema::Bool,
+            TypeRef::List(i, _) => Schema::List(Box::new(self.schema(m, i))),
+            TypeRef::OneOf(opts, _) => Schema::Choice {
+                name: None,
+                options: opts.iter().map(|o| (o.name.clone(), None)).collect(),
+            },
+            TypeRef::Named(q) => {
+                if let [n] = q.parts.as_slice() {
+                    match n.name.as_str() {
+                        "text" => return Schema::Text,
+                        "number" => return Schema::Number,
+                        "integer" => return Schema::Integer,
+                        _ => {}
+                    }
+                }
+                match self.type_decl(m, q) {
+                    Some((dm, Decl::Record(r))) => Schema::Record {
+                        name: r.name.name.clone(),
+                        fields: r
+                            .fields
+                            .iter()
+                            .map(|f| FieldSchema {
+                                name: f.name.name.clone(),
+                                schema: self.schema(dm, &f.ty),
+                                optional: f.optional,
+                                desc: f.desc.clone(),
+                            })
+                            .collect(),
+                    },
+                    Some((_, Decl::Choice(c))) => Schema::Choice {
+                        name: Some(c.name.name.clone()),
+                        options: c
+                            .options
+                            .iter()
+                            .map(|o| (o.name.name.clone(), o.desc.clone()))
+                            .collect(),
+                    },
+                    _ => Schema::Any,
+                }
+            }
+        }
+    }
+
+    pub fn input_schema(&self, m: usize, i: &Input) -> Schema {
+        match &i.ty {
+            Some(t) => self.schema(m, t),
+            None => self.schema(
+                m,
+                &TypeRef::Named(QualName {
+                    parts: vec![i.name.clone()],
+                    span: i.name.span,
+                }),
+            ),
+        }
+    }
+
+    fn document(&self, m: usize, q: &QualName) -> Result<(String, String), Halt> {
+        let p = self.p;
+        let local = |mm: usize, n: &str| {
+            p.modules[mm].ast.decls.iter().find_map(|d| match d {
+                Decl::Knowledge(k) if k.name.name == n => Some(p.root.join(&k.path)),
+                _ => None,
+            })
+        };
+        let path = match q.parts.as_slice() {
+            [n] => local(m, &n.name).or_else(|| {
+                let key = name_key(&n.name);
+                let hits: Vec<_> = p.knowledge.iter().filter(|k| k.key == key).collect();
+                (hits.len() == 1).then(|| p.root.join(&hits[0].rel))
+            }),
+            [module, n] => self.module(m, &module.name).and_then(|t| local(t, &n.name)),
+            _ => None,
+        };
+        let path = path.ok_or_else(|| Halt::Error(format!("document `{}` not found", q.text())))?;
+        let text = std::fs::read_to_string(&path)
+            .map_err(|e| Halt::Error(format!("cannot read {}: {e}", path.display())))?;
+        Ok((q.text(), text))
+    }
+
+    // ----- running -----
+
+    /// Run a flow. `Ok` is its result (`missing` for flows without `gives`);
+    /// `Err(Halt::Stop)` is a `stop with`.
+    pub fn run(
+        &mut self,
+        m: usize,
+        flow: &'p FlowDecl,
+        inputs: HashMap<String, Value>,
+    ) -> Result<Value, Halt> {
+        if self.depth >= MAX_DEPTH {
+            return Err(Halt::Error(format!(
+                "flows called each other more than {MAX_DEPTH} levels deep"
+            )));
+        }
+        for i in &flow.inputs {
+            if !inputs.contains_key(&i.name.name) {
+                return Err(Halt::Error(format!(
+                    "flow `{}` needs input `{}`",
+                    flow.name.name, i.name.name
+                )));
+            }
+        }
+        // Give inputs their declared shape (e.g. choices read from JSON text).
+        let mut vars = HashMap::new();
+        for i in &flow.inputs {
+            let v = inputs[&i.name.name].clone();
+            let schema = self.input_schema(m, i);
+            let v = match schema.read(&v.to_json()) {
+                Ok(typed) => typed,
+                Err(e) => return Err(Halt::Error(format!("input `{}`: {e}", i.name.name))),
+            };
+            vars.insert(i.name.name.clone(), v);
+        }
+        let mut fr = Frame {
+            m,
+            flow,
+            vars,
+            loops: vec![],
+        };
+        self.depth += 1;
+        let out = self.block(&mut fr, &flow.body);
+        self.depth -= 1;
+        match out? {
+            Next::Done(v) => Ok(v),
+            Next::Go if flow.gives.is_none() => Ok(Value::Missing),
+            Next::Go => Err(Halt::Error(format!(
+                "flow `{}` ended without `finish`",
+                flow.name.name
+            ))),
+        }
+    }
+
+    fn block(&mut self, fr: &mut Frame<'p>, stmts: &'p [Stmt]) -> Result<Next, Halt> {
+        for s in stmts {
+            if let Next::Done(v) = self.stmt(fr, s)? {
+                return Ok(Next::Done(v));
+            }
+        }
+        Ok(Next::Go)
+    }
+
+    fn stmt(&mut self, fr: &mut Frame<'p>, s: &'p Stmt) -> Result<Next, Halt> {
+        match s {
+            Stmt::Ask(a) => {
+                let v = self.ask(fr, a)?;
+                fr.vars.insert(a.name.name.clone(), v);
+            }
+            Stmt::Set { name, value } => {
+                let v = self.eval(fr, value)?;
+                fr.vars.insert(name.name.clone(), v);
+            }
+            Stmt::Add { value, list, .. } => {
+                let v = self.eval(fr, value)?;
+                match fr.vars.get_mut(&list.name) {
+                    Some(Value::List(items)) => items.push(v),
+                    _ => return Err(Halt::Error(format!("`{}` is not a list", list.name))),
+                }
+            }
+            Stmt::If {
+                cond,
+                then,
+                otherwise,
+                ..
+            } => {
+                if self.truthy(fr, cond)? {
+                    return self.block(fr, then);
+                } else if let Some(b) = otherwise {
+                    return self.block(fr, b);
+                }
+            }
+            Stmt::When(g) => {
+                let subject = self.eval(fr, &g.subject)?;
+                for arm in &g.arms {
+                    if self.eval(fr, &arm.value)? == subject {
+                        return self.block(fr, &arm.body);
+                    }
+                }
+                match &g.otherwise {
+                    Some(b) => return self.block(fr, b),
+                    None => return Err(Halt::Error(format!("no `when` matched `{subject}`"))),
+                }
+            }
+            Stmt::ForEach {
+                var, iter, body, ..
+            } => {
+                let Value::List(items) = self.eval(fr, iter)? else {
+                    return Err(Halt::Error("`for each` needs a list".into()));
+                };
+                for item in items {
+                    fr.loops.push(HashMap::from([(var.name.clone(), item)]));
+                    let r = self.block(fr, body);
+                    fr.loops.pop();
+                    if let Next::Done(v) = r? {
+                        return Ok(Next::Done(v));
+                    }
+                }
+            }
+            Stmt::Finish { value, .. } => {
+                let v = match value {
+                    Some(e) => self.eval(fr, e)?,
+                    None => Value::Missing,
+                };
+                return Ok(Next::Done(v));
+            }
+            Stmt::Stop { message, .. } => {
+                let msg = self.eval(fr, message)?;
+                return Err(Halt::Stop(msg.to_string()));
+            }
+            Stmt::HandOver { run, .. } => {
+                let v = self.run_call(fr, run)?;
+                return Ok(Next::Done(v));
+            }
+            Stmt::Expr(e) => {
+                self.eval(fr, e)?;
+            }
+        }
+        Ok(Next::Go)
+    }
+
+    fn ask(&mut self, fr: &mut Frame<'p>, a: &'p AskStmt) -> Result<Value, Halt> {
+        let key = StepKey {
+            module: fr.m,
+            flow: fr.flow.name.name.clone(),
+            step: a.name.name.clone(),
+        };
+        let values: Vec<(String, Value)> = match &a.about {
+            Some(list) => {
+                let mut out = vec![];
+                for e in list {
+                    let name = e
+                        .as_path()
+                        .and_then(|p| p.last().map(|s| s.to_string()))
+                        .unwrap_or_else(|| "value".into());
+                    out.push((name, self.eval(fr, e)?));
+                }
+                out
+            }
+            None => fr
+                .flow
+                .inputs
+                .iter()
+                .map(|i| {
+                    (
+                        i.name.name.clone(),
+                        fr.vars.get(&i.name.name).cloned().unwrap_or(Value::Missing),
+                    )
+                })
+                .collect(),
+        };
+        let mut documents = vec![];
+        for q in &a.with {
+            documents.push(self.document(fr.m, q)?);
+        }
+        let model_name = a
+            .using
+            .as_ref()
+            .map(|u| u.name.as_str())
+            .unwrap_or("default");
+        let model = self
+            .p
+            .config
+            .models
+            .get(model_name)
+            .ok_or_else(|| Halt::Error(format!("unknown model `{model_name}`")))?;
+        let schema = self.schema(fr.m, &a.answer);
+
+        let started = Instant::now();
+        let req = AskRequest {
+            key: &key,
+            prompt: &a.prompt,
+            schema: &schema,
+            documents,
+            values,
+            model,
+        };
+        let answer = self.ai.ask(&req)?;
+        self.trace.push(TraceEntry {
+            key: key.clone(),
+            model: model.model.clone(),
+            answer: answer.value.clone(),
+            usage: answer.usage,
+            attempts: answer.attempts,
+            millis: started.elapsed().as_millis(),
+        });
+        self.path.push(key);
+        Ok(answer.value)
+    }
+
+    fn run_call(&mut self, fr: &mut Frame<'p>, run: &'p Run) -> Result<Value, Halt> {
+        let (tm, flow) = match run.target.parts.as_slice() {
+            [f] => (fr.m, self.flow(fr.m, &f.name)),
+            [module, f] => match self.module(fr.m, &module.name) {
+                Some(t) => (t, self.flow(t, &f.name)),
+                None => (fr.m, None),
+            },
+            _ => (fr.m, None),
+        };
+        let flow = flow.ok_or_else(|| Halt::Error(format!("no flow `{}`", run.target.text())))?;
+        let mut inputs = HashMap::new();
+        for (n, e) in &run.args {
+            inputs.insert(n.name.clone(), self.eval(fr, e)?);
+        }
+        // Inputs not given explicitly are passed by name.
+        for i in &flow.inputs {
+            if !inputs.contains_key(&i.name.name)
+                && let Some(v) = fr.get(&i.name.name)
+            {
+                inputs.insert(i.name.name.clone(), v.clone());
+            }
+        }
+        self.run(tm, flow, inputs)
+    }
+
+    // ----- expressions -----
+
+    fn truthy(&mut self, fr: &mut Frame<'p>, e: &'p Expr) -> Result<bool, Halt> {
+        match self.eval(fr, e)? {
+            Value::Bool(b) => Ok(b),
+            other => Err(Halt::Error(format!(
+                "a condition must be yes/no, got {}",
+                other.kind()
+            ))),
+        }
+    }
+
+    fn eval(&mut self, fr: &mut Frame<'p>, e: &'p Expr) -> Result<Value, Halt> {
+        Ok(match &e.kind {
+            ExprKind::Int(n) => Value::Int(*n),
+            ExprKind::Float(f) => Value::Num(*f),
+            ExprKind::Str(s) => Value::Text(s.clone()),
+            ExprKind::Bool(b) => Value::Bool(*b),
+            ExprKind::Missing => Value::Missing,
+            // A name that is not a variable is an answer of a choice (`billing`).
+            ExprKind::Var(n) => fr
+                .get(n)
+                .cloned()
+                .unwrap_or_else(|| Value::Choice(n.clone())),
+            ExprKind::Field(base, f) => match self.eval(fr, base)? {
+                Value::Record(r) => r.get(&f.name).cloned().unwrap_or(Value::Missing),
+                Value::Missing => {
+                    return Err(Halt::Error(format!(
+                        "cannot read `.{}` of a missing value",
+                        f.name
+                    )));
+                }
+                other => {
+                    return Err(Halt::Error(format!(
+                        "{} has no field `{}`",
+                        other.kind(),
+                        f.name
+                    )));
+                }
+            },
+            ExprKind::Index(base, idx) => {
+                let (Value::List(items), Value::Int(i)) =
+                    (self.eval(fr, base)?, self.eval(fr, idx)?)
+                else {
+                    return Err(Halt::Error(
+                        "only lists can be indexed by a whole number".into(),
+                    ));
+                };
+                usize::try_from(i)
+                    .ok()
+                    .and_then(|i| items.get(i).cloned())
+                    .ok_or_else(|| Halt::Error(format!("no item number {i}")))?
+            }
+            ExprKind::Call(callee, args) => self.call(fr, callee, args)?,
+            ExprKind::Run(run) => self.run_call(fr, run)?,
+            ExprKind::Unary(UnOp::Not, inner) => Value::Bool(!self.truthy(fr, inner)?),
+            ExprKind::Unary(UnOp::Neg, inner) => match self.eval(fr, inner)? {
+                Value::Int(n) => Value::Int(-n),
+                Value::Num(n) => Value::Num(-n),
+                other => {
+                    return Err(Halt::Error(format!(
+                        "`-` needs a number, got {}",
+                        other.kind()
+                    )));
+                }
+            },
+            ExprKind::Binary(op, l, r) => self.binary(fr, *op, l, r)?,
+            ExprKind::List(items) => Value::List(
+                items
+                    .iter()
+                    .map(|i| self.eval(fr, i))
+                    .collect::<Result<_, _>>()?,
+            ),
+            ExprKind::Record { fields, .. } => {
+                let mut out = BTreeMap::new();
+                for (k, v) in fields {
+                    out.insert(k.name.clone(), self.eval(fr, v)?);
+                }
+                Value::Record(out)
+            }
+        })
+    }
+
+    fn binary(
+        &mut self,
+        fr: &mut Frame<'p>,
+        op: BinOp,
+        l: &'p Expr,
+        r: &'p Expr,
+    ) -> Result<Value, Halt> {
+        match op {
+            BinOp::And => return Ok(Value::Bool(self.truthy(fr, l)? && self.truthy(fr, r)?)),
+            BinOp::Or => return Ok(Value::Bool(self.truthy(fr, l)? || self.truthy(fr, r)?)),
+            _ => {}
+        }
+        let (a, b) = (self.eval(fr, l)?, self.eval(fr, r)?);
+        Ok(match op {
+            BinOp::Eq => Value::Bool(a == b),
+            BinOp::Ne => Value::Bool(a != b),
+            BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                let (Some(x), Some(y)) = (a.as_f64(), b.as_f64()) else {
+                    return Err(Halt::Error(format!(
+                        "cannot compare {} and {}",
+                        a.kind(),
+                        b.kind()
+                    )));
+                };
+                Value::Bool(match op {
+                    BinOp::Lt => x < y,
+                    BinOp::Le => x <= y,
+                    BinOp::Gt => x > y,
+                    _ => x >= y,
+                })
+            }
+            BinOp::Add => match (a, b) {
+                (Value::Text(x), Value::Text(y)) => Value::Text(x + &y),
+                (Value::List(mut x), Value::List(y)) => {
+                    x.extend(y);
+                    Value::List(x)
+                }
+                (x, y) => arith(op, &x, &y)?,
+            },
+            _ => arith(op, &a, &b)?,
+        })
+    }
+
+    fn call(
+        &mut self,
+        fr: &mut Frame<'p>,
+        callee: &'p Expr,
+        args: &'p [Expr],
+    ) -> Result<Value, Halt> {
+        let name = match &callee.kind {
+            ExprKind::Var(n) => n.as_str(),
+            _ => return Err(Halt::Error("unknown function".into())),
+        };
+        match (name, args) {
+            ("count", [x]) => match self.eval(fr, x)? {
+                Value::List(items) => Ok(Value::Int(items.len() as i64)),
+                Value::Text(s) => Ok(Value::Int(s.chars().count() as i64)),
+                other => Err(Halt::Error(format!(
+                    "`count` needs a list or text, got {}",
+                    other.kind()
+                ))),
+            },
+            ("sum", [list, field]) => {
+                let field = match &field.kind {
+                    ExprKind::Var(f) | ExprKind::Str(f) => f.clone(),
+                    _ => return Err(Halt::Error("`sum` needs a field name".into())),
+                };
+                let Value::List(items) = self.eval(fr, list)? else {
+                    return Err(Halt::Error("`sum` needs a list".into()));
+                };
+                let mut total = Value::Int(0);
+                for it in items {
+                    let v = match it {
+                        Value::Record(r) => r.get(&field).cloned().unwrap_or(Value::Missing),
+                        other => other,
+                    };
+                    total = arith(BinOp::Add, &total, &v)?;
+                }
+                Ok(total)
+            }
+            _ => Err(Halt::Error(format!("unknown function `{name}`"))),
+        }
+    }
+}
+
+fn arith(op: BinOp, a: &Value, b: &Value) -> Result<Value, Halt> {
+    if let (Value::Int(x), Value::Int(y)) = (a, b)
+        && op != BinOp::Div
+    {
+        let r = match op {
+            BinOp::Add => x.checked_add(*y),
+            BinOp::Sub => x.checked_sub(*y),
+            _ => x.checked_mul(*y),
+        };
+        return r
+            .map(Value::Int)
+            .ok_or_else(|| Halt::Error("number too large".into()));
+    }
+    let (Some(x), Some(y)) = (a.as_f64(), b.as_f64()) else {
+        return Err(Halt::Error(format!(
+            "cannot do arithmetic with {} and {}",
+            a.kind(),
+            b.kind()
+        )));
+    };
+    Ok(Value::Num(match op {
+        BinOp::Add => x + y,
+        BinOp::Sub => x - y,
+        BinOp::Mul => x * y,
+        _ => {
+            if y == 0.0 {
+                return Err(Halt::Error("division by zero".into()));
+            }
+            x / y
+        }
+    }))
+}

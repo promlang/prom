@@ -38,7 +38,7 @@ impl Default for Config {
             api_key_env: Some("ANTHROPIC_API_KEY".into()),
         };
         let mut models = BTreeMap::new();
-        models.insert("default".to_string(), m("claude-sonnet-5-5"));
+        models.insert("default".to_string(), m("claude-opus-5-5"));
         models.insert("fast".to_string(), m("claude-haiku-5-5"));
         Config {
             name: None,

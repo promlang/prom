@@ -1,0 +1,247 @@
+//! `prom test`: run each `test` with pretended answers and compare the path
+//! (or the stop message) with what the test expects.
+
+use crate::ast::*;
+use crate::project::Project;
+use crate::runtime::{Ai, Answer, AskRequest, Halt, Runtime, StepKey};
+use crate::value::Value;
+use std::collections::{BTreeMap, HashMap, VecDeque};
+
+/// Answers fixed by `pretend`; anything else goes to `live`, if there is one.
+pub struct Pretend<'a> {
+    answers: HashMap<StepKey, VecDeque<Value>>,
+    live: Option<&'a mut (dyn Ai + 'static)>,
+}
+
+impl Ai for Pretend<'_> {
+    fn ask(&mut self, req: &AskRequest) -> Result<Answer, Halt> {
+        if let Some(v) = self.answers.get_mut(req.key).and_then(VecDeque::pop_front) {
+            // Give the pretended value the answer's shape (e.g. `billing` as a choice).
+            let value = req.schema.read(&v.to_json()).unwrap_or(v);
+            return Ok(Answer {
+                value,
+                usage: None,
+                attempts: 0,
+            });
+        }
+        match &mut self.live {
+            Some(ai) => ai.ask(req),
+            None => Err(Halt::NeedsAi(req.key.step.clone())),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Outcome {
+    Pass,
+    Fail(String),
+    /// A question had no pretended answer and no AI was available.
+    Skipped(String),
+}
+
+pub struct TestReport {
+    pub module: String,
+    pub name: String,
+    pub outcome: Outcome,
+}
+
+/// A value written in a test (no variables: bare names are answers).
+pub fn literal(e: &Expr) -> Result<Value, String> {
+    Ok(match &e.kind {
+        ExprKind::Int(n) => Value::Int(*n),
+        ExprKind::Float(f) => Value::Num(*f),
+        ExprKind::Str(s) => Value::Text(s.clone()),
+        ExprKind::Bool(b) => Value::Bool(*b),
+        ExprKind::Missing => Value::Missing,
+        ExprKind::Var(n) => Value::Choice(n.clone()),
+        ExprKind::Unary(UnOp::Neg, i) => match literal(i)? {
+            Value::Int(n) => Value::Int(-n),
+            Value::Num(n) => Value::Num(-n),
+            _ => return Err("`-` needs a number".into()),
+        },
+        ExprKind::List(items) => Value::List(items.iter().map(literal).collect::<Result<_, _>>()?),
+        ExprKind::Record { fields, .. } => {
+            let mut out = BTreeMap::new();
+            for (k, v) in fields {
+                out.insert(k.name.clone(), literal(v)?);
+            }
+            Value::Record(out)
+        }
+        _ => return Err("tests can only use plain values".into()),
+    })
+}
+
+fn ask_names(stmts: &[Stmt], out: &mut Vec<String>) {
+    for s in stmts {
+        match s {
+            Stmt::Ask(a) => out.push(a.name.name.clone()),
+            Stmt::If {
+                then, otherwise, ..
+            } => {
+                ask_names(then, out);
+                if let Some(b) = otherwise {
+                    ask_names(b, out);
+                }
+            }
+            Stmt::When(g) => {
+                for arm in &g.arms {
+                    ask_names(&arm.body, out);
+                }
+                if let Some(b) = &g.otherwise {
+                    ask_names(b, out);
+                }
+            }
+            Stmt::ForEach { body, .. } => ask_names(body, out),
+            _ => {}
+        }
+    }
+}
+
+fn has_ask(flow: &FlowDecl, name: &str) -> bool {
+    let mut names = vec![];
+    ask_names(&flow.body, &mut names);
+    names.iter().any(|n| n == name)
+}
+
+/// `q`, `module.q`, `flow.q`, `module.flow.q` → the question it names.
+fn resolve_step(rt: &Runtime, m: usize, flow: &str, q: &QualName) -> Option<StepKey> {
+    let key = |module: usize, f: &str, s: &str| StepKey {
+        module,
+        flow: f.to_string(),
+        step: s.to_string(),
+    };
+    match q.parts.as_slice() {
+        [s] => Some(key(m, flow, &s.name)),
+        [a, s] => {
+            if let Some(t) = rt.module(m, &a.name) {
+                let hits: Vec<&FlowDecl> = rt
+                    .flows(t)
+                    .into_iter()
+                    .filter(|f| has_ask(f, &s.name))
+                    .collect();
+                if let [f] = hits.as_slice() {
+                    return Some(key(t, &f.name.name, &s.name));
+                }
+            }
+            Some(key(m, &a.name, &s.name))
+        }
+        [a, f, s] => rt.module(m, &a.name).map(|t| key(t, &f.name, &s.name)),
+        _ => None,
+    }
+}
+
+pub fn run_tests(p: &Project, mut live: Option<&mut (dyn Ai + 'static)>) -> Vec<TestReport> {
+    let mut reports = vec![];
+    for (m, module) in p.modules.iter().enumerate() {
+        for d in &module.ast.decls {
+            let Decl::Test(t) = d else { continue };
+            let outcome = run_one(p, m, t, live.as_deref_mut());
+            reports.push(TestReport {
+                module: module.rel.clone(),
+                name: t.name.clone(),
+                outcome,
+            });
+        }
+    }
+    reports
+}
+
+fn run_one(p: &Project, m: usize, t: &TestDecl, live: Option<&mut (dyn Ai + 'static)>) -> Outcome {
+    // Resolve names with a runtime that never asks anything.
+    let mut none = Pretend {
+        answers: HashMap::new(),
+        live: None,
+    };
+    let names = Runtime::new(p, &mut none);
+    let flow = match &t.flow {
+        Some(n) => names.flow(m, &n.name),
+        None => {
+            let all = names.flows(m);
+            if all.len() == 1 { Some(all[0]) } else { None }
+        }
+    };
+    let Some(flow) = flow else {
+        return Outcome::Fail("cannot tell which flow this test is for".into());
+    };
+    let fname = flow.name.name.clone();
+
+    let mut inputs = HashMap::new();
+    for (n, e) in &t.inputs {
+        match literal(e) {
+            Ok(v) => {
+                inputs.insert(n.name.clone(), v);
+            }
+            Err(err) => return Outcome::Fail(format!("input `{}`: {err}", n.name)),
+        }
+    }
+    let mut answers: HashMap<StepKey, VecDeque<Value>> = HashMap::new();
+    for pr in &t.pretends {
+        let Some(key) = resolve_step(&names, m, &fname, &pr.target) else {
+            return Outcome::Fail(format!("no question `{}`", pr.target.text()));
+        };
+        for v in &pr.values {
+            match literal(v) {
+                Ok(v) => answers.entry(key.clone()).or_default().push_back(v),
+                Err(err) => return Outcome::Fail(format!("pretend `{}`: {err}", pr.target.text())),
+            }
+        }
+    }
+    let expected: Result<Vec<StepKey>, String> = match &t.expect {
+        Some(Expect::Steps(steps)) => steps
+            .iter()
+            .map(|q| {
+                resolve_step(&names, m, &fname, q)
+                    .ok_or_else(|| format!("no question `{}`", q.text()))
+            })
+            .collect(),
+        _ => Ok(vec![]),
+    };
+    let expected = match expected {
+        Ok(e) => e,
+        Err(e) => return Outcome::Fail(e),
+    };
+    drop(names);
+
+    let mut ai = Pretend { answers, live };
+    let mut rt = Runtime::new(p, &mut ai);
+    let result = rt.run(m, flow, inputs);
+    let path = rt.path.clone();
+    let show = |keys: &[StepKey]| {
+        keys.iter()
+            .map(|k| k.step.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+
+    match (&t.expect, result) {
+        (_, Err(Halt::NeedsAi(step))) => Outcome::Skipped(format!(
+            "`{step}` needs the AI (add `pretend {step} is ...` to run it offline)"
+        )),
+        (_, Err(Halt::Error(e))) => Outcome::Fail(format!("error: {e}")),
+        (Some(Expect::Steps(_)), Ok(_)) => {
+            if path == expected {
+                Outcome::Pass
+            } else {
+                Outcome::Fail(format!(
+                    "expected steps: {}\n     actual steps:   {}",
+                    show(&expected),
+                    show(&path)
+                ))
+            }
+        }
+        (Some(Expect::Steps(_)), Err(Halt::Stop(msg))) => {
+            Outcome::Fail(format!("stopped with \"{msg}\" after: {}", show(&path)))
+        }
+        (Some(Expect::Stop(e)), Err(Halt::Stop(msg))) => match literal(e) {
+            Ok(want) if want.to_string() == msg => Outcome::Pass,
+            Ok(want) => Outcome::Fail(format!("expected stop \"{want}\", got \"{msg}\"")),
+            Err(err) => Outcome::Fail(err),
+        },
+        (Some(Expect::Stop(e)), Ok(v)) => Outcome::Fail(format!(
+            "expected stop {}, but finished with {v} after: {}",
+            literal(e).map(|w| format!("\"{w}\"")).unwrap_or_default(),
+            show(&path)
+        )),
+        (None, _) => Outcome::Fail("no `expect` line".into()),
+    }
+}

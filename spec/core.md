@@ -53,7 +53,7 @@ The project root is the folder that contains `prom.toml`. The runtime finds it b
 
 | Name | Model | Key |
 |---|---|---|
-| `default` | `claude-sonnet-5-5` | environment variable `ANTHROPIC_API_KEY` |
+| `default` | `claude-opus-5-5` | environment variable `ANTHROPIC_API_KEY` |
 | `fast` | `claude-haiku-5-5` | environment variable `ANTHROPIC_API_KEY` |
 
 Create `prom.toml` only when you need a different model or provider:
@@ -64,7 +64,7 @@ name = "support-desk"
 
 [models.default]
 provider = "anthropic"
-model = "claude-sonnet-5-5"
+model = "claude-opus-5-5"
 api_key = { env = "ANTHROPIC_API_KEY" }
 
 [models.fast]

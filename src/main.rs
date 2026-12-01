@@ -1,7 +1,12 @@
+use prom::anthropic::Anthropic;
 use prom::check::{self, FlowSummary};
 use prom::diag::{self, Diagnostic, Severity, Style};
 use prom::project::{self, Project};
+use prom::runtime::{Ai, Halt, Runtime};
 use prom::span::SourceMap;
+use prom::testing::{self, Outcome};
+use prom::value::Value;
+use std::collections::HashMap;
 use std::io::IsTerminal;
 use std::path::Path;
 use std::process::ExitCode;
@@ -10,17 +15,24 @@ const USAGE: &str = "\
 prom: structure is code, content is intent
 
 Usage:
-  prom check [file-or-folder]   Check a project (default: the current folder)
-  prom --version                Print the version
-  prom help                     Show this message
+  prom run <file.prom> [text]           Run the flow in a file. A flow with one input
+                                        takes it as plain text: prom run reply.prom \"Hi\"
+  prom run <file.prom> --input <json>   Give inputs as a JSON object
+           [--flow <name>]              Pick the flow when a file has several
+  prom test [file-or-folder] [--offline]
+                                        Run tests. --offline never calls the AI
+  prom check [file-or-folder]           Check a project (default: the current folder)
+  prom --version                        Print the version
 
-Coming next: prom run, prom test, prom trace, prom replay
+The AI key is read from ANTHROPIC_API_KEY (or the variable named in prom.toml).
 ";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("check") => cmd_check(args.get(1).map(String::as_str).unwrap_or(".")),
+        Some("run") => cmd_run(&args[1..]),
+        Some("test") => cmd_test(&args[1..]),
         Some("--version" | "-V") => {
             println!("prom {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
@@ -133,5 +145,249 @@ fn print_summary(p: &Project, flows: &[FlowSummary], cwd: &Path, color: bool) {
             }
             println!("{line}");
         }
+    }
+}
+
+fn paint(color: bool, code: &str, s: &str) -> String {
+    if color {
+        format!("\x1b[{code}m{s}\x1b[0m")
+    } else {
+        s.to_string()
+    }
+}
+
+/// Load and check a project; print problems. `None` if it has errors.
+fn load_checked(path: &Path) -> Option<Project> {
+    let color = std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none();
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let style = Style { color, root: cwd };
+    let (project, mut diags) = project::load(path);
+    diags.extend(check::check(&project).diagnostics);
+    diags.sort_by_key(|d| (d.span.file, d.span.start));
+    let errors = diags
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .count();
+    if errors > 0 {
+        for d in &diags {
+            eprintln!("{}", render(d, &project.sources, &style));
+        }
+        eprintln!(
+            "{} {errors} error(s); fix them first (`prom check` shows the same list)",
+            paint(color, "1;31", "cannot run:")
+        );
+        return None;
+    }
+    Some(project)
+}
+
+fn cmd_run(args: &[String]) -> ExitCode {
+    let color = std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none();
+    let (mut file, mut flow_name, mut input_json, mut text) = (None, None, None, None);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--flow" => flow_name = it.next().cloned(),
+            "--input" => input_json = it.next().cloned(),
+            _ if file.is_none() => file = Some(a.clone()),
+            _ if text.is_none() => text = Some(a.clone()),
+            _ => {
+                eprintln!("prom run: unexpected `{a}`");
+                return ExitCode::from(2);
+            }
+        }
+    }
+    let Some(file) = file else {
+        eprintln!("prom run: give a .prom file, e.g. `prom run reply.prom \"Hello\"`");
+        return ExitCode::from(2);
+    };
+    let Some(project) = load_checked(Path::new(&file)) else {
+        return ExitCode::FAILURE;
+    };
+    let Some(m) = project.entry else {
+        eprintln!("prom run: {file} is not a .prom file in this project");
+        return ExitCode::from(2);
+    };
+
+    let mut anthropic = Anthropic::default();
+    let mut rt = Runtime::new(&project, &mut anthropic);
+    let flows = rt.flows(m);
+    let flow = match (&flow_name, flows.as_slice()) {
+        (Some(n), _) => rt.flow(m, n),
+        (None, [one]) => Some(*one),
+        _ => None,
+    };
+    let Some(flow) = flow else {
+        let names = flows
+            .iter()
+            .map(|f| f.name.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        eprintln!("prom run: say which flow to run with --flow (flows: {names})");
+        return ExitCode::from(2);
+    };
+
+    let mut inputs: HashMap<String, Value> = HashMap::new();
+    if let Some(j) = &input_json {
+        match serde_json::from_str::<serde_json::Value>(j) {
+            Ok(serde_json::Value::Object(o)) => {
+                for (k, v) in o {
+                    inputs.insert(k, Value::from_json(&v));
+                }
+            }
+            _ => {
+                eprintln!(
+                    "prom run: --input must be a JSON object, like '{{\"message\": \"Hi\"}}'"
+                );
+                return ExitCode::from(2);
+            }
+        }
+    }
+    if let Some(t) = text {
+        match flow.inputs.as_slice() {
+            [one] => {
+                inputs.insert(one.name.name.clone(), Value::Text(t));
+            }
+            _ => {
+                eprintln!(
+                    "prom run: `{}` has {} inputs; give them with --input '{{...}}'",
+                    flow.name.name,
+                    flow.inputs.len()
+                );
+                return ExitCode::from(2);
+            }
+        }
+    }
+
+    let result = rt.run(m, flow, inputs);
+    for t in &rt.trace {
+        let tokens = t
+            .usage
+            .as_ref()
+            .map(|u| {
+                format!(
+                    "{} in / {} out{}",
+                    u.input_tokens,
+                    u.output_tokens,
+                    if u.cache_read_tokens > 0 {
+                        format!(", {} cached", u.cache_read_tokens)
+                    } else {
+                        String::new()
+                    }
+                )
+            })
+            .unwrap_or_default();
+        let answer = t.answer.to_string();
+        let answer = if answer.chars().count() > 60 {
+            format!("{}…", answer.chars().take(60).collect::<String>())
+        } else {
+            answer
+        };
+        eprintln!(
+            "{} {} -> {}  {}",
+            paint(color, "2", "ask"),
+            t.key.step,
+            answer,
+            paint(
+                color,
+                "2",
+                &format!("{}  {tokens}  {} ms", t.model, t.millis)
+            )
+        );
+    }
+    match result {
+        Ok(Value::Missing) => ExitCode::SUCCESS,
+        Ok(Value::Text(s)) => {
+            println!("{s}");
+            ExitCode::SUCCESS
+        }
+        Ok(v) => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&v.to_json()).unwrap_or_default()
+            );
+            ExitCode::SUCCESS
+        }
+        Err(Halt::Stop(msg)) => {
+            eprintln!("{} {msg}", paint(color, "1;33", "stopped:"));
+            ExitCode::FAILURE
+        }
+        Err(Halt::Error(e) | Halt::NeedsAi(e)) => {
+            eprintln!("{} {e}", paint(color, "1;31", "error:"));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn cmd_test(args: &[String]) -> ExitCode {
+    let color = std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none();
+    let offline = args.iter().any(|a| a == "--offline");
+    let target = args
+        .iter()
+        .find(|a| !a.starts_with("--"))
+        .map(String::as_str)
+        .unwrap_or(".");
+    let Some(project) = load_checked(Path::new(target)) else {
+        return ExitCode::FAILURE;
+    };
+
+    let key_env = project
+        .config
+        .models
+        .get("default")
+        .and_then(|m| m.api_key_env.clone())
+        .unwrap_or_else(|| "ANTHROPIC_API_KEY".into());
+    let mut anthropic = Anthropic::default();
+    let live: Option<&mut (dyn Ai + 'static)> = if !offline && Anthropic::has_key(&key_env) {
+        Some(&mut anthropic)
+    } else {
+        None
+    };
+    let mode = if live.is_some() {
+        "questions without `pretend` call the AI"
+    } else {
+        "offline: questions without `pretend` are skipped"
+    };
+    println!("{}", paint(color, "2", &format!("prom test ({mode})")));
+
+    let reports = testing::run_tests(&project, live);
+    let (mut pass, mut fail, mut skip) = (0, 0, 0);
+    for r in &reports {
+        match &r.outcome {
+            Outcome::Pass => {
+                pass += 1;
+                println!(
+                    "{} {}  {}",
+                    paint(color, "32", "pass"),
+                    r.name,
+                    paint(color, "2", &r.module)
+                );
+            }
+            Outcome::Fail(why) => {
+                fail += 1;
+                println!(
+                    "{} {}  {}\n     {why}",
+                    paint(color, "1;31", "FAIL"),
+                    r.name,
+                    paint(color, "2", &r.module)
+                );
+            }
+            Outcome::Skipped(why) => {
+                skip += 1;
+                println!(
+                    "{} {}  {}\n     {}",
+                    paint(color, "33", "skip"),
+                    r.name,
+                    paint(color, "2", &r.module),
+                    paint(color, "2", why)
+                );
+            }
+        }
+    }
+    println!("{pass} passed, {fail} failed, {skip} skipped");
+    if fail > 0 {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
     }
 }

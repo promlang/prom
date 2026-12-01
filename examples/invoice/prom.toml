@@ -3,7 +3,7 @@ name = "invoice-example"
 
 [models.default]
 provider = "anthropic"
-model = "claude-sonnet-5-5"
+model = "claude-opus-5-5"
 api_key = { env = "ANTHROPIC_API_KEY" }
 
 [models.fast]
