@@ -8,6 +8,29 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Added
 
+- Lookup tables, `table of T` (advanced, [core.md §5.12](spec/core.md)):
+  text keys, each with a value of type `T`. `table of number` written as a
+  value makes an empty table; `set t["k"] to v` adds or replaces a key,
+  `remove "k" from t` takes one out (nothing happens when it is not there),
+  `t has "k"` asks whether it is there, and `t["k"]` reads it as an optional
+  value (`missing` when there is no such key). `keys(t)` gives the keys
+  sorted by Unicode code point, so going through a table is deterministic;
+  `count(t)` is the number of keys. Tables are values like lists: changing
+  one never changes it through another name. A table is a JSON object, and
+  a JSON object given with `--input` (or a record written in a test or after
+  `run ... with`) becomes a table where the input's type is one.
+- New error codes: E0256 (`has`, `set t[k] to` or `remove ... from` on
+  something that is not a table) and E0257 (an `ask` whose answer is or
+  holds a table: the AI's answers use structured outputs, which cannot
+  describe an object with keys not known in advance).
+- `table` and `remove` are new contextual words (spec/stability.md §4.2):
+  special only before `of` and at the start of a line, names everywhere
+  else. No token changed.
+- `prom ast` has five new kinds of node: `table_type`, `new_table`, `has`,
+  `set_entry` and `remove` ([spec/ast.md](spec/ast.md)).
+- `prom lsp` knows tables in hovers and completion, and offers `keys` and
+  `integer_of` among the built-ins.
+
 - `prom serve <file-or-folder>` serves a project's flows over HTTP, so a
   prom program can be the backend of an app ([spec/serve.md](spec/serve.md)).
   `GET /` lists the flows with their inputs and result as JSON Schemas;
@@ -42,6 +65,11 @@ These are new fields within trace format 1, which stays at 1. Steps with
 `error` or `failed_block` are not on the run's path. prom 0.2.0 replaying
 the trace of a run that failed this way reports those questions as not
 asked.
+
+### Self-hosting
+
+- `selfhost/parser.prom` reads tables, and still gives exactly the tree of
+  the Rust parser.
 
 ## [0.2.0] - 2026-12-01
 

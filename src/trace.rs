@@ -524,8 +524,8 @@ pub fn literal(v: &Value) -> String {
             "[{}]",
             items.iter().map(literal).collect::<Vec<_>>().join(", ")
         ),
-        Value::Record(fields) if fields.is_empty() => "{}".into(),
-        Value::Record(fields) => format!(
+        Value::Record(fields) | Value::Table(fields) if fields.is_empty() => "{}".into(),
+        Value::Record(fields) | Value::Table(fields) => format!(
             "{{ {} }}",
             fields
                 .iter()

@@ -7,6 +7,7 @@ ticket has:
     text: text "what the customer wrote"
     tags: list of text, optional
     urgent: yes/no
+    seen: table of integer
 
 mood is one of:
     calm "no rush", angry
@@ -38,6 +39,11 @@ flow handle ticket and đơn as b.order, gives reply:
     for each n from 1 to count:
         repeat while n < 3:
             set n to n + 1
+    set prices to table of list of number
+    set prices["a" + tag] to [1]
+    remove "a" from prices
+    if prices has "b":
+        set p to prices["b"]
     finish with reply:
         text: "ok"
 

@@ -41,6 +41,9 @@ Full definitions are in [`core.md`](core.md). Reserved words and what may change
 | `set found to missing` | a variable with no value yet; the first value set later gives its type, and it stays optional |
 | `add item to booked` | appends to the end of a list |
 | `add to tokens:` + fields | appends a record written as a block (advanced) |
+| `set prices to table of number` | a new, empty lookup table (advanced) |
+| `set prices["apple"] to 30000` | adds a key to a table, or replaces its value |
+| `remove "apple" from prices` | takes a key out of a table; nothing happens if it is not there |
 | `if ...:` / `else if ...:` / `else:` | branches on a condition |
 | `when topic is billing: ...` | branches on an answer, must cover every branch or have `otherwise` |
 | `when topic is billing or refund: ...` | one branch for several answers |
@@ -65,6 +68,7 @@ Full definitions are in [`core.md`](core.md). Reserved words and what may change
 | `a is missing`, `a is not missing` | empty, not empty |
 | `a is one of "x", "y"`, `a is not one of ...` | equal to one of the values, or to none |
 | `a is one of names` | `a` is an item of the list `names` |
+| `prices has "apple"` | the table `prices` has the key `"apple"` (advanced) |
 | `> < >= <=` | number comparison |
 | `and or not` | and, or, negation |
 
@@ -76,10 +80,11 @@ Full definitions are in [`core.md`](core.md). Reserved words and what may change
 | `number`, `integer` | `1.5`, `42`, `1_000_000` |
 | `yes/no` | `yes`, `no` |
 | `list of X` | `["a", "b"]` |
+| `table of X` | `table of X` makes an empty one; text keys, values of type `X` (advanced) |
 | empty | `missing` |
 | record | an indented block under the type name, or `{ a: 1, b: "x" }` |
 
-## Text, lists and files (advanced)
+## Text, lists, tables and files (advanced)
 
 Never call the AI. See [`core.md` §5.10](core.md).
 
@@ -102,6 +107,9 @@ Never call the AI. See [`core.md` §5.10](core.md).
 | `item(list, i)`, `list[i]` | item number `i`, counted from 1 |
 | `first(list)`, `last(list)` | the first or last item |
 | `part(list, from, to)` | items `from` to `to`, like `part` on text |
+| `prices["apple"]` | the value of a key of a table, or `missing`: check `is not missing` |
+| `keys(prices)` | the keys of a table, sorted (Unicode code point order) |
+| `count(prices)` | how many keys a table has |
 | `read_file("data/words.txt")` | a UTF-8 file in the project, path from the project root |
 | `set r to run count_down with n: n - 1` | a flow may run itself, up to 1000 levels deep |
 

@@ -143,8 +143,8 @@ cargo test --test selfhost_parser -- --nocapture   # time per input
 
 ## Status
 
-All 81 inputs match: 61 files (14 of them with syntax errors on purpose)
-and 20 inline cases. `KNOWN_MISMATCHES` in the test is empty; as for
+All 85 inputs match: 63 files (14 of them with syntax errors on purpose)
+and 22 inline cases. `KNOWN_MISMATCHES` in the test is empty; as for
 the lexer, the test fails if an input stops matching or if a listed one
 starts to match. Besides the test, about 2,800 randomly broken copies of the
 repository's files (lines deleted, repeated or re-indented, words removed,
@@ -175,5 +175,8 @@ now, and the parser was simplified where it worked around them:
 
 ## Next steps
 
-The checker, written in prom, on top of this tree. The parser's tokens could
+The checker, written in prom, on top of this tree. A checker looks names
+up all the time (the type of each variable, the fields of each record), so
+the language now has lookup tables, `table of T` (`spec/core.md` §5.12),
+and the parser reads them. The parser's tokens could
 also go back to being a list of records, now that a list is checked once.

@@ -59,7 +59,7 @@ Messages are printed in English so they are easy to search for. Each message com
 | E0240 | Name does not exist |
 | E0241 | Name already used in the flow |
 | E0242 | Two `ask` with the same name in one flow |
-| E0243 | Changing the value of an input, an `ask` answer, or a loop variable; or `add` to a list that has not been created |
+| E0243 | Changing the value of an input, an `ask` answer, or a loop variable; or `add` to a list, `set t[k] to` or `remove ... from` a table, that has not been created |
 | E0244 | `about` given something that is not a name, or two values with the same name |
 | E0250 | Wrong type, including a value of the wrong type given to a built-in, text joined with a number by `+` (use `text_of`), or a `for each ... from ... to` with values that are not integers |
 | E0251 | Field does not exist |
@@ -67,6 +67,8 @@ Messages are printed in English so they are easy to search for. Each message com
 | E0253 | Call to a flow or function that does not exist, missing input, or a built-in given the wrong number of values |
 | E0254 | `for each` over something that is not a list |
 | E0255 | Condition is not yes/no |
+| E0256 | `has`, `set t[k] to` or `remove ... from` used on something that is not a table; the items of a list cannot be changed by position |
+| E0257 | An `ask` whose answer is a table, or a list or record holding one: structured outputs cannot describe an object whose keys are not known in advance; ask for a list of records and fill the table from it |
 | E0260 | `when` misses an answer and has no `otherwise` |
 | E0261 | Value in `when` or `is one of` is not a possible answer |
 | E0263 | `when` on text or a number has no `otherwise:` (text and numbers have no closed list of values) |

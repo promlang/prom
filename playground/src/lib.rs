@@ -346,7 +346,7 @@ fn shape(schema: &Schema) -> Json {
                 .map(|(n, d)| json!({"name": n, "description": d}))
                 .collect::<Vec<_>>(),
         }),
-        Schema::List(_) | Schema::Record { .. } => json!({
+        Schema::List(_) | Schema::Table(_) | Schema::Record { .. } => json!({
             "kind": "json",
             "example": example(schema),
         }),
@@ -363,6 +363,7 @@ fn example(schema: &Schema) -> Json {
             options.first().map(|(n, _)| json!(n)).unwrap_or(json!(""))
         }
         Schema::List(inner) => json!([example(inner)]),
+        Schema::Table(inner) => json!({"key": example(inner)}),
         Schema::Record { fields, .. } => Json::Object(
             fields
                 .iter()

@@ -1394,3 +1394,146 @@ flow size items as list of node, gives integer:
         Err(Halt::Error("input `items`: node is missing `kind`".into()))
     );
 }
+
+// ----- tables (core.md §5.12) -----
+
+const TABLES: &str = "flow demo, gives text:
+    set prices to table of number
+    set prices[\"pear\"] to 2
+    set prices[\"apple\"] to 30000
+    set prices[\"Äpfel\"] to 1.5
+    set prices[\"apple\"] to 30001
+    remove \"pear\" from prices
+    remove \"not there\" from prices
+    set out to \"\"
+    for each name in keys(prices):
+        set p to prices[name]
+        if p is not missing:
+            set out to out + name + \"=\" + text_of(p) + \";\"
+    if prices[\"pear\"] is missing and prices has \"apple\" and not (prices has \"pear\"):
+        set out to out + \"ok;\"
+    finish with out + text_of(count(prices))
+
+flow aliasing, gives text:
+    set a to table of integer
+    set a[\"x\"] to 1
+    set b to a
+    set b[\"x\"] to 2
+    set b[\"y\"] to 3
+    remove \"x\" from a
+    set c to b
+    remove \"y\" from c
+    set out to text_of(count(a)) + text_of(count(b)) + text_of(count(c))
+    set bx to b[\"x\"]
+    if bx is not missing:
+        set out to out + text_of(bx)
+    finish with out
+
+flow total prices as table of number, gives number:
+    set sum to 0.0
+    for each k in keys(prices):
+        set v to prices[k]
+        if v is not missing:
+            set sum to sum + v
+    if sum > 4:
+        stop with \"big\"
+    finish with sum
+
+flow nested, gives table of list of text:
+    set t to table of list of text
+    set t[\"b\"] to [\"z\"]
+    set t[\"a\"] to [\"x\", \"y\"]
+    finish with t
+
+line has:
+    key: text
+    value: integer
+
+flow from_records lines as list of line, gives table of integer:
+    set t to table of integer
+    for each l in lines:
+        set t[l.key] to l.value
+    finish with t
+
+flow changed_by_another_flow, gives text:
+    set t to table of integer
+    set t[\"a\"] to 1
+    set more to run grow with t: t
+    finish with text_of(count(t)) + text_of(count(more))
+
+flow grow t as table of integer, gives table of integer:
+    set mine to t
+    set mine[\"b\"] to 2
+    finish with mine
+";
+
+#[test]
+fn tables_add_read_and_remove_keys() {
+    let f = temp_file("tables", TABLES);
+    // Keys come back in Unicode code point order: `Ä` (U+00C4) after `a`.
+    assert_eq!(
+        run_flow_at(&f, "demo", &[]).unwrap(),
+        text("apple=30001;Äpfel=1.5;ok;2")
+    );
+    // A table is a JSON object, its keys in order.
+    let out = run_flow_at(&f, "nested", &[]).unwrap();
+    assert!(matches!(out, Value::Table(_)));
+    assert_eq!(out.to_string(), r#"{"a":["x","y"],"b":["z"]}"#);
+    let lines = Value::from_json(&serde_json::json!([
+        {"key": "b", "value": 2},
+        {"key": "a", "value": 1},
+        {"key": "b", "value": 3},
+    ]));
+    let out = run_flow_at(&f, "from_records", &[("lines", lines)]).unwrap();
+    assert_eq!(out.to_json(), serde_json::json!({"a": 1, "b": 3}));
+}
+
+/// After `set b to a`, changing `b` never changes `a`, and a flow given a
+/// table cannot change the caller's.
+#[test]
+fn a_table_is_not_changed_through_other_names() {
+    let f = temp_file("tables_aliasing", TABLES);
+    assert_eq!(run_flow_at(&f, "aliasing", &[]).unwrap(), text("0212"));
+    assert_eq!(
+        run_flow_at(&f, "changed_by_another_flow", &[]).unwrap(),
+        text("12")
+    );
+}
+
+/// A JSON object (from `--input`, or a record written in a test) given
+/// where a table is expected becomes a table, each value checked.
+#[test]
+fn objects_given_to_a_flow_become_tables() {
+    let f = temp_file("tables_inputs", TABLES);
+    let input = Value::from_json(&serde_json::json!({"a": 1, "b": 2.5}));
+    assert_eq!(
+        run_flow_at(&f, "total", &[("prices", input)]).unwrap(),
+        Value::Num(3.5)
+    );
+    let bad = Value::from_json(&serde_json::json!({"a": "x"}));
+    assert_eq!(
+        run_flow_at(&f, "total", &[("prices", bad)]),
+        Err(Halt::Error(
+            "input `prices`: `a`: expected number, got \"x\"".into()
+        ))
+    );
+    let f = temp_file(
+        "tables_test_input",
+        &format!(
+            "{TABLES}
+test \"big\" for total:
+    prices:
+        apple: 2
+        pear: 3
+    expect stop: \"big\"
+
+test \"small\" for total:
+    prices: {{ apple: 1 }}
+    expect stop: \"big\"
+"
+        ),
+    );
+    let got = outcomes(&f);
+    assert_eq!(got[0], ("big".to_string(), Outcome::Pass));
+    assert!(matches!(&got[1].1, Outcome::Fail(_)), "{got:?}");
+}

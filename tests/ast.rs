@@ -51,10 +51,13 @@ const KINDS: &[&str] = &[
     "yes_no_type",
     "list_type",
     "one_of_type",
+    "table_type",
     // statements
     "ask",
     "set",
     "add",
+    "set_entry",
+    "remove",
     "if",
     "when",
     "when_arm",
@@ -82,6 +85,8 @@ const KINDS: &[&str] = &[
     "binary",
     "one_of",
     "list",
+    "new_table",
+    "has",
     "record",
     "field_value",
 ];

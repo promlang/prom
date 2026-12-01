@@ -468,7 +468,7 @@ impl Parser {
         }
     }
 
-    /// `text`, `yes/no`, `list of X`, `billing.assessment`, and (after
+    /// `text`, `yes/no`, `list of X`, `table of X`, `billing.assessment`, and (after
     /// `answer is` only) `one of a, b, c`.
     fn type_ref(&mut self, allow_one_of: bool) -> PResult<TypeRef> {
         let start = self.span();
@@ -487,6 +487,13 @@ impl Parser {
             let inner = self.type_ref(false)?;
             let span = start.to(inner.span());
             return Ok(TypeRef::List(Box::new(inner), span));
+        }
+        if self.at_word("table") && self.word_at(1, "of") {
+            self.bump();
+            self.bump();
+            let inner = self.type_ref(false)?;
+            let span = start.to(inner.span());
+            return Ok(TypeRef::Table(Box::new(inner), span));
         }
         if self.at_word("one") && self.word_at(1, "of") {
             self.bump();
@@ -582,6 +589,19 @@ impl Parser {
             Tok::Kw(Kw::Set) => {
                 self.bump();
                 let name = self.ident()?;
+                if self.eat(&Tok::LBracket) {
+                    // `set prices["apple"] to 30000` (a key of a table).
+                    let key = self.expr()?;
+                    self.expect(Tok::RBracket)?;
+                    self.expect_word("to")?;
+                    let value = self.value_line()?;
+                    return Ok(Stmt::SetEntry {
+                        table: name,
+                        key,
+                        value,
+                        span: start,
+                    });
+                }
                 self.expect_word("to")?;
                 let value = self.value_line()?;
                 Ok(Stmt::Set { name, value })
@@ -691,6 +711,20 @@ impl Parser {
                 let span = start.to(message.span);
                 self.end_of_line()?;
                 Ok(Stmt::Stop { message, span })
+            }
+            // `remove <key> from <table>`. `remove` is a word like any other
+            // except at the start of a line, followed by a name or a text.
+            Tok::Ident(w)
+                if w == "remove" && matches!(self.peek_at(1), Tok::Ident(_) | Tok::Str(_)) =>
+            {
+                self.bump();
+                self.in_list = false;
+                let key = self.expr()?;
+                self.expect_word("from")?;
+                let table = self.ident()?;
+                let span = start.to(table.span);
+                self.end_of_line()?;
+                Ok(Stmt::Remove { key, table, span })
             }
             Tok::Ident(w) if w == "hand" && self.word_at(1, "over") => {
                 self.bump();
@@ -1272,6 +1306,25 @@ impl Parser {
 
     fn comparison(&mut self) -> PResult<Expr> {
         let l = self.additive()?;
+        // `prices has "apple"`, at the level of a comparison.
+        if self.eat_word("has") {
+            let key = self.additive()?;
+            if matches!(
+                self.peek(),
+                Tok::Kw(Kw::Is) | Tok::EqEq | Tok::Ne | Tok::Lt | Tok::Le | Tok::Gt | Tok::Ge
+            ) {
+                self.diags.push(
+                    Diagnostic::error("E0112", self.span(), "comparisons cannot be chained")
+                        .with_note("combine them with `and`"),
+                );
+                return Err(Bail);
+            }
+            let span = l.span.to(key.span);
+            return Ok(Expr {
+                kind: ExprKind::Has(Box::new(l), Box::new(key)),
+                span,
+            });
+        }
         if let Some(negated) = self.one_of_op() {
             let mut items = vec![self.additive()?];
             // Inside another list of values the comma belongs to that list:
@@ -1414,6 +1467,17 @@ impl Parser {
             Tok::Kw(k) if k.is_reserved() => return Err(self.reserved(k)),
             Tok::Ident(n) if n == "run" && matches!(self.peek_at(1), Tok::Ident(_)) => {
                 return self.run_expr();
+            }
+            // `table of number`: a new, empty table.
+            Tok::Ident(n) if n == "table" && self.word_at(1, "of") => {
+                self.bump();
+                self.bump();
+                let ty = self.type_ref(false)?;
+                let span = span.to(ty.span());
+                return Ok(Expr {
+                    kind: ExprKind::NewTable(ty),
+                    span,
+                });
             }
             Tok::Ident(n) => ExprKind::Var(n),
             Tok::LParen => {

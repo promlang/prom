@@ -114,13 +114,18 @@ pub enum TypeRef {
     List(Box<TypeRef>, Span),
     /// `one of a, b, c` (only after `answer is`)
     OneOf(Vec<Ident>, Span),
+    /// `table of X`: a lookup table from text keys to values of type X.
+    Table(Box<TypeRef>, Span),
 }
 
 impl TypeRef {
     pub fn span(&self) -> Span {
         match self {
             TypeRef::Named(q) => q.span,
-            TypeRef::YesNo(s) | TypeRef::List(_, s) | TypeRef::OneOf(_, s) => *s,
+            TypeRef::YesNo(s)
+            | TypeRef::List(_, s)
+            | TypeRef::OneOf(_, s)
+            | TypeRef::Table(_, s) => *s,
         }
     }
 }
@@ -153,6 +158,20 @@ pub enum Stmt {
     Add {
         value: Expr,
         list: Ident,
+        span: Span,
+    },
+    /// `set prices["apple"] to 30000`: adds or replaces a key of a table
+    /// (advanced). `span` is that of `set`.
+    SetEntry {
+        table: Ident,
+        key: Expr,
+        value: Expr,
+        span: Span,
+    },
+    /// `remove "apple" from prices` (advanced).
+    Remove {
+        key: Expr,
+        table: Ident,
         span: Span,
     },
     If {
@@ -210,6 +229,8 @@ impl Stmt {
             Stmt::Set { name, .. } => name.span,
             Stmt::When(w) => w.span,
             Stmt::Add { span, .. }
+            | Stmt::SetEntry { span, .. }
+            | Stmt::Remove { span, .. }
             | Stmt::If { span, .. }
             | Stmt::ForEach { span, .. }
             | Stmt::ForRange { span, .. }
@@ -315,6 +336,10 @@ pub enum ExprKind {
         negated: bool,
     },
     List(Vec<Expr>),
+    /// `table of number`: a new, empty table (advanced).
+    NewTable(TypeRef),
+    /// `prices has "apple"`: whether a table has a key (advanced).
+    Has(Box<Expr>, Box<Expr>),
     /// `{ a: 1 }` (type from context) or a block under `reply:` (type given).
     Record {
         ty: Option<QualName>,
@@ -365,7 +390,7 @@ impl Expr {
         match &self.kind {
             ExprKind::Var(n) => out.push((n, self.span)),
             ExprKind::Field(base, _) => base.reads(out),
-            ExprKind::Index(a, b) | ExprKind::Binary(_, a, b) => {
+            ExprKind::Index(a, b) | ExprKind::Has(a, b) | ExprKind::Binary(_, a, b) => {
                 a.reads(out);
                 b.reads(out);
             }
@@ -390,7 +415,8 @@ impl Expr {
             | ExprKind::Float(_)
             | ExprKind::Str(_)
             | ExprKind::Bool(_)
-            | ExprKind::Missing => {}
+            | ExprKind::Missing
+            | ExprKind::NewTable(_) => {}
         }
     }
 }

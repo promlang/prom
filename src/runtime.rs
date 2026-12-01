@@ -354,6 +354,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
         match t {
             TypeRef::YesNo(_) => Schema::Bool,
             TypeRef::List(i, _) => Schema::List(Box::new(self.schema(m, i))),
+            TypeRef::Table(i, _) => Schema::Table(Box::new(self.schema(m, i))),
             TypeRef::OneOf(opts, _) => Schema::Choice {
                 name: None,
                 options: opts.iter().map(|o| (o.name.clone(), None)).collect(),
@@ -575,6 +576,37 @@ impl<'p, 'a> Runtime<'p, 'a> {
                     // Copies the items first if another name shares them.
                     Some(Value::List(items)) => Arc::make_mut(items).push(v),
                     _ => return Err(Halt::Error(format!("`{}` is not a list", list.name))),
+                }
+            }
+            Stmt::SetEntry {
+                table, key, value, ..
+            } => {
+                let key = text_arg("set ...[...] to", self.eval(fr, key)?)?;
+                let v = self.eval(fr, value)?;
+                if matches!(v, Value::Missing) {
+                    return Err(Halt::Error(format!(
+                        "cannot keep `missing` in table `{}` (key \"{key}\"); use `remove` to take a key out",
+                        table.name
+                    )));
+                }
+                match fr.vars.get_mut(table.name.as_str()) {
+                    // Copies the entries first if another name shares them.
+                    Some(Value::Table(t)) => {
+                        Arc::make_mut(t).insert(key.to_string(), v);
+                    }
+                    _ => return Err(Halt::Error(format!("`{}` is not a table", table.name))),
+                }
+            }
+            Stmt::Remove { key, table, .. } => {
+                let key = text_arg("remove ... from", self.eval(fr, key)?)?;
+                match fr.vars.get_mut(table.name.as_str()) {
+                    Some(Value::Table(t)) => {
+                        // Nothing to copy when the key is not there.
+                        if t.contains_key(key.as_str()) {
+                            Arc::make_mut(t).remove(key.as_str());
+                        }
+                    }
+                    _ => return Err(Halt::Error(format!("`{}` is not a table", table.name))),
                 }
             }
             Stmt::If {
@@ -1030,9 +1062,30 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 }
             },
             // `list[i]` is `item(list, i)`: items are numbered from 1.
+            // `table[k]` is the value of key `k`, or `missing`.
             ExprKind::Index(base, idx) => {
-                let (list, i) = (self.eval(fr, base)?, self.eval(fr, idx)?);
-                item(&list, &i)?
+                let (base, i) = (self.eval(fr, base)?, self.eval(fr, idx)?);
+                match &base {
+                    Value::Table(t) => {
+                        let key = text_arg("table[...]", i)?;
+                        t.get(key.as_str()).cloned().unwrap_or(Value::Missing)
+                    }
+                    _ => item(&base, &i)?,
+                }
+            }
+            ExprKind::NewTable(_) => Value::table(BTreeMap::new()),
+            ExprKind::Has(table, key) => {
+                let t = self.eval(fr, table)?;
+                let key = text_arg("has", self.eval(fr, key)?)?;
+                match t {
+                    Value::Table(t) => Value::Bool(t.contains_key(key.as_str())),
+                    other => {
+                        return Err(Halt::Error(format!(
+                            "`has` needs a table, got {}",
+                            other.kind()
+                        )));
+                    }
+                }
             }
             ExprKind::Call(callee, args) => self.call(fr, callee, args)?,
             ExprKind::Run(run) => self.run_call(fr, run)?,
@@ -1146,8 +1199,20 @@ impl<'p, 'a> Runtime<'p, 'a> {
             ("count", [x]) => match self.eval(fr, x)? {
                 Value::List(items) => Ok(Value::Int(items.len() as i64)),
                 Value::Text(s) => Ok(Value::Int(s.char_len() as i64)),
+                Value::Table(t) => Ok(Value::Int(t.len() as i64)),
                 other => Err(Halt::Error(format!(
-                    "`count` needs a list or text, got {}",
+                    "`count` needs a list, text or a table, got {}",
+                    other.kind()
+                ))),
+            },
+            // The keys in Unicode code point order (`BTreeMap` keeps them
+            // sorted by their UTF-8 bytes, which is the same order).
+            ("keys", [x]) => match self.eval(fr, x)? {
+                Value::Table(t) => Ok(Value::list(
+                    t.keys().map(|k| Value::text(k.as_str())).collect(),
+                )),
+                other => Err(Halt::Error(format!(
+                    "`keys` needs a table, got {}",
                     other.kind()
                 ))),
             },

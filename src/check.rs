@@ -27,6 +27,8 @@ enum Ty {
     /// What a flow without `gives` returns.
     Nothing,
     List(Box<Ty>),
+    /// `table of T`: text keys to values of type T.
+    Table(Box<Ty>),
     Opt(Box<Ty>),
     Record(usize),
     Choice(usize),
@@ -41,7 +43,7 @@ impl Ty {
     fn has_unknown(&self) -> bool {
         match self {
             Ty::Unknown => true,
-            Ty::List(t) | Ty::Opt(t) => t.has_unknown(),
+            Ty::List(t) | Ty::Table(t) | Ty::Opt(t) => t.has_unknown(),
             _ => false,
         }
     }
@@ -55,6 +57,7 @@ fn assignable(expected: &Ty, actual: &Ty) -> bool {
         (Ty::Opt(e), Ty::Opt(a)) => assignable(e, a),
         (Ty::Opt(e), a) => assignable(e, a),
         (Ty::List(e), Ty::List(a)) => assignable(e, a),
+        (Ty::Table(e), Ty::Table(a)) => assignable(e, a),
         (e, a) => e == a,
     }
 }
@@ -272,6 +275,7 @@ impl<'a> Checker<'a> {
             Ty::Null => "missing".into(),
             Ty::Nothing => "nothing".into(),
             Ty::List(i) => format!("list of {}", self.show(i)),
+            Ty::Table(i) => format!("table of {}", self.show(i)),
             Ty::Opt(i) => format!("{} (optional)", self.show(i)),
             Ty::Record(i) => self.records[*i].decl.name.name.clone(),
             Ty::Choice(i) => self.choices[*i].name.clone(),
@@ -479,6 +483,7 @@ impl<'a> Checker<'a> {
         match t {
             TypeRef::YesNo(_) => Ty::Bool,
             TypeRef::List(i, _) => Ty::List(Box::new(self.resolve_type(m, i, quiet))),
+            TypeRef::Table(i, _) => Ty::Table(Box::new(self.resolve_type(m, i, quiet))),
             TypeRef::OneOf(opts, _) => {
                 if !quiet {
                     let mut seen = HashSet::new();
@@ -532,6 +537,28 @@ impl<'a> Checker<'a> {
                     _ => Ty::Unknown,
                 }
             }
+        }
+    }
+
+    /// Where a table is inside `t`, in words for a message, or `None`.
+    /// `seen` stops at records that hold themselves.
+    fn table_inside(&mut self, t: &Ty, seen: &mut HashSet<usize>) -> Option<String> {
+        match t {
+            Ty::Table(_) => Some(format!("`{}` is one", self.show(t))),
+            Ty::List(i) | Ty::Opt(i) => self.table_inside(i, seen),
+            Ty::Record(idx) if seen.insert(*idx) => {
+                for (name, ft, _) in self.record_fields(*idx) {
+                    if let Some(inside) = self.table_inside(&ft, seen) {
+                        let rname = self.records[*idx].decl.name.name.clone();
+                        return Some(match ft {
+                            Ty::Table(_) => format!("field `{name}` of `{rname}` is one"),
+                            _ => format!("{inside}, in field `{name}` of `{rname}`"),
+                        });
+                    }
+                }
+                None
+            }
+            _ => None,
         }
     }
 
@@ -956,6 +983,26 @@ impl<'a> Checker<'a> {
                 }
                 false
             }
+            Stmt::SetEntry {
+                table, key, value, ..
+            } => {
+                if let Some(inner) = self.changed_table(ctx, table, "set ...[...] to") {
+                    self.check_expr(ctx, key, &Ty::Text);
+                    self.check_expr(ctx, value, &inner);
+                } else {
+                    self.type_of(ctx, key);
+                    self.type_of(ctx, value);
+                }
+                false
+            }
+            Stmt::Remove { key, table, .. } => {
+                if self.changed_table(ctx, table, "remove ... from").is_some() {
+                    self.check_expr(ctx, key, &Ty::Text);
+                } else {
+                    self.type_of(ctx, key);
+                }
+                false
+            }
             Stmt::If {
                 cond,
                 then,
@@ -984,11 +1031,17 @@ impl<'a> Checker<'a> {
                     Ty::Unknown => Ty::Unknown,
                     other => {
                         let shown = self.show(&other);
-                        self.err(
+                        let d = self.err(
                             "E0254",
                             iter.span,
                             format!("`for each` needs a list, found {shown}"),
                         );
+                        if matches!(other, Ty::Table(_)) {
+                            d.notes.push(format!(
+                                "go through its keys: `for each key in keys({})`",
+                                arg_text(iter)
+                            ));
+                        }
                         Ty::Unknown
                     }
                 };
@@ -1093,6 +1146,57 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// The table a `set t[k] to` or `remove k from t` line changes: the type
+    /// of its values. `None` after reporting why it cannot be changed, and
+    /// when its type is not known.
+    fn changed_table(&mut self, ctx: &FlowCtx, table: &Ident, what: &str) -> Option<Ty> {
+        let var = ctx.lookup(&table.name).cloned();
+        if let Some(v) = &var
+            && !matches!(v.ty, Ty::Table(_) | Ty::Unknown)
+        {
+            let shown = self.show(&v.ty);
+            let d = self.err(
+                "E0256",
+                table.span,
+                format!("`{what}` needs a table, but `{}` is {shown}", table.name),
+            );
+            if matches!(v.ty, Ty::List(_)) {
+                d.notes.push("the items of a list cannot be changed by position; build a new list with `add`, or keep the values in a `table of ...`".into());
+            }
+            return None;
+        }
+        match var {
+            None => {
+                self.err(
+                    "E0243",
+                    table.span,
+                    format!("`{}` does not exist yet", table.name),
+                )
+                .notes
+                .push(format!(
+                    "create it first: `set {} to table of <type>`",
+                    table.name
+                ));
+                None
+            }
+            Some(v) if v.kind != VarKind::Set => {
+                self.err(
+                    "E0243",
+                    table.span,
+                    format!("`{}` cannot be changed", table.name),
+                )
+                .notes
+                .push(format!("copy it first: `set my_table to {}`", table.name));
+                None
+            }
+            Some(Var {
+                ty: Ty::Table(inner),
+                ..
+            }) => Some(*inner),
+            Some(_) => None,
+        }
+    }
+
     fn check_ask(&mut self, ctx: &mut FlowCtx, a: &'a AskStmt) {
         let m = ctx.m;
         if let Some(about) = &a.about {
@@ -1123,6 +1227,15 @@ impl<'a> Checker<'a> {
             }
         }
         let ty = self.resolve_type(m, &a.answer, false);
+        if let Some(inside) = self.table_inside(&ty, &mut HashSet::new()) {
+            let d = self.err(
+                "E0257",
+                a.answer.span(),
+                format!("an answer cannot hold a table: {inside}"),
+            );
+            d.notes.push("the AI's answers are checked with structured outputs, which need every key of an object written in the type; the keys of a table are not known in advance".into());
+            d.notes.push("ask for a list of records instead, for example `list of price` with `price has:` `name: text` and `amount: number`, then fill a table from it with `set t[p.name] to p.amount`".into());
+        }
         if let Some(u) = &a.using
             && !self.p.config.models.contains_key(&u.name)
         {
@@ -1349,7 +1462,7 @@ impl<'a> Checker<'a> {
             match fd.inputs.iter().find(|i| i.name.name == n.name) {
                 Some(i) => {
                     let t = self.input_type(fm, i, true);
-                    self.check_expr(ctx, v, &t);
+                    self.check_given(ctx, v, &t);
                 }
                 None => {
                     let names = fd
@@ -1414,7 +1527,7 @@ impl<'a> Checker<'a> {
         };
         match (&e.kind, &target) {
             (ExprKind::Record { ty: None, fields }, Ty::Record(idx)) => {
-                self.check_record_fields(ctx, e, fields, *idx)
+                self.check_record_fields(ctx, e, fields, *idx, false)
             }
             (ExprKind::List(items), Ty::List(inner)) => {
                 for it in items {
@@ -1448,12 +1561,42 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Check a value given to a flow: an argument of `run` or an input of a
+    /// test. It takes the shape of the input's type when the flow starts
+    /// (core.md §5.6), so there a record written out, `{ apple: 3 }` or a
+    /// block of `key: value` lines, can stand for a table.
+    fn check_given(&mut self, ctx: &mut FlowCtx, e: &'a Expr, expected: &Ty) {
+        let target = match expected {
+            Ty::Opt(inner) if !matches!(e.kind, ExprKind::Missing) => inner.as_ref().clone(),
+            t => t.clone(),
+        };
+        match (&e.kind, &target) {
+            (ExprKind::Record { ty: None, fields }, Ty::Table(inner)) => {
+                for (_, v) in fields {
+                    self.check_given(ctx, v, inner);
+                }
+            }
+            (ExprKind::Record { ty: None, fields }, Ty::Record(idx)) => {
+                self.check_record_fields(ctx, e, fields, *idx, true)
+            }
+            (ExprKind::List(items), Ty::List(inner)) => {
+                for it in items {
+                    self.check_given(ctx, it, inner);
+                }
+            }
+            _ => self.check_expr(ctx, e, expected),
+        }
+    }
+
+    /// The fields of a record written out, against its type. `given`: the
+    /// record is given to a flow (see `check_given`).
     fn check_record_fields(
         &mut self,
         ctx: &mut FlowCtx,
         e: &Expr,
         fields: &'a [(Ident, Expr)],
         idx: usize,
+        given: bool,
     ) {
         let decl_fields = self.record_fields(idx);
         let rname = self.records[idx].decl.name.name.clone();
@@ -1462,7 +1605,11 @@ impl<'a> Checker<'a> {
             match decl_fields.iter().find(|(n, _, _)| *n == k.name) {
                 Some((_, fty, _)) => {
                     let fty = fty.clone();
-                    self.check_expr(ctx, v, &fty);
+                    if given {
+                        self.check_given(ctx, v, &fty);
+                    } else {
+                        self.check_expr(ctx, v, &fty);
+                    }
                 }
                 None => {
                     let names = decl_fields
@@ -1567,22 +1714,60 @@ impl<'a> Checker<'a> {
                 };
                 narrow(ctx, e, ft)
             }
-            // Items are numbered from 1, the same as `item(list, i)`.
-            ExprKind::Index(base, idx) => {
-                self.check_expr(ctx, idx, &Ty::Int);
-                match self.type_of(ctx, base) {
-                    Ty::List(t) => *t,
-                    Ty::Unknown => Ty::Unknown,
-                    other => {
-                        let shown = self.show(&other);
-                        self.err(
-                            "E0250",
-                            base.span,
-                            format!("only lists have numbered items, found {shown}"),
-                        );
-                        Ty::Unknown
+            // Items of a list are numbered from 1, the same as
+            // `item(list, i)`. A table gives the value of a key, or
+            // `missing`.
+            ExprKind::Index(base, idx) => match self.type_of(ctx, base) {
+                Ty::Table(t) => {
+                    self.check_expr(ctx, idx, &Ty::Text);
+                    match *t {
+                        t @ Ty::Opt(_) => t,
+                        t => Ty::Opt(Box::new(t)),
                     }
                 }
+                Ty::List(t) => {
+                    self.check_expr(ctx, idx, &Ty::Int);
+                    *t
+                }
+                Ty::Unknown => {
+                    self.type_of(ctx, idx);
+                    Ty::Unknown
+                }
+                other => {
+                    self.check_expr(ctx, idx, &Ty::Int);
+                    let shown = self.show(&other);
+                    self.err(
+                        "E0250",
+                        base.span,
+                        format!("only lists have numbered items and only tables have keys, found {shown}"),
+                    );
+                    Ty::Unknown
+                }
+            },
+            ExprKind::NewTable(t) => Ty::Table(Box::new(self.resolve_type(ctx.m, t, false))),
+            ExprKind::Has(table, key) => {
+                match self.type_of(ctx, table) {
+                    Ty::Table(_) => self.check_expr(ctx, key, &Ty::Text),
+                    Ty::Unknown => {
+                        self.type_of(ctx, key);
+                    }
+                    other => {
+                        let shown = self.show(&other);
+                        let d = self.err(
+                            "E0256",
+                            table.span,
+                            format!("`has` needs a table, found {shown}"),
+                        );
+                        if matches!(other, Ty::List(_)) {
+                            d.notes.push(format!(
+                                "to look for a value in a list, write `<value> is one of {}`",
+                                arg_text(table)
+                            ));
+                        }
+                        self.type_of(ctx, key);
+                    }
+                }
+                Ty::Bool
             }
             ExprKind::Call(callee, args) => self.type_of_call(ctx, e, callee, args),
             ExprKind::Run(run) => self.check_run(ctx, run),
@@ -1646,7 +1831,7 @@ impl<'a> Checker<'a> {
                 fields,
             } => match self.resolve_type_name(ctx.m, q) {
                 Resolved::Found(TypeSym::Record(idx)) => {
-                    self.check_record_fields(ctx, e, fields, idx);
+                    self.check_record_fields(ctx, e, fields, idx, false);
                     Ty::Record(idx)
                 }
                 Resolved::Found(TypeSym::Choice(_)) => {
@@ -1889,15 +2074,27 @@ impl<'a> Checker<'a> {
         }
         if name == "count" {
             let t = self.type_of(ctx, &args[0]);
-            if !matches!(t, Ty::List(_) | Ty::Text | Ty::Unknown) {
+            if !matches!(t, Ty::List(_) | Ty::Text | Ty::Table(_) | Ty::Unknown) {
                 let shown = self.show(&t);
                 self.err(
                     "E0250",
                     args[0].span,
-                    format!("`count` needs a list or text, found {shown}"),
+                    format!("`count` needs a list, text or a table, found {shown}"),
                 );
             }
             return Ty::Int;
+        }
+        if name == "keys" {
+            let t = self.type_of(ctx, &args[0]);
+            if !matches!(t, Ty::Table(_) | Ty::Unknown) {
+                let shown = self.show(&t);
+                self.err(
+                    "E0250",
+                    args[0].span,
+                    format!("`keys` needs a table, found {shown}"),
+                );
+            }
+            return Ty::List(Box::new(Ty::Text));
         }
         // sum(list, field): the second value names a field of the list's items.
         let t = self.type_of(ctx, &args[0]);
@@ -2227,6 +2424,8 @@ impl<'a> Checker<'a> {
             Stmt::When(g) => vec![&g.subject],
             Stmt::ForEach { iter, .. } => vec![iter],
             Stmt::ForRange { from, to, .. } => vec![from, to],
+            Stmt::SetEntry { key, value, .. } => vec![key, value],
+            Stmt::Remove { key, .. } => vec![key],
             Stmt::HandOver { .. } | Stmt::Together { .. } => vec![],
         };
         let mut hit = Asked::new();
@@ -2337,7 +2536,11 @@ impl<'a> Checker<'a> {
                 out.hit.extend(hit);
                 out
             }
-            Stmt::Set { .. } | Stmt::Add { .. } | Stmt::Expr(_) => Paths {
+            Stmt::Set { .. }
+            | Stmt::Add { .. }
+            | Stmt::SetEntry { .. }
+            | Stmt::Remove { .. }
+            | Stmt::Expr(_) => Paths {
                 through: Some(cur),
                 hit,
             },
@@ -2381,7 +2584,7 @@ impl<'a> Checker<'a> {
             match flow.inputs.iter().find(|i| i.name.name == n.name) {
                 Some(i) => {
                     let ty = self.input_type(m, i, true);
-                    self.check_expr(&mut ctx, v, &ty);
+                    self.check_given(&mut ctx, v, &ty);
                     given.insert(n.name.clone());
                 }
                 None => {
@@ -2594,6 +2797,7 @@ const BUILTIN_FNS: &[&str] = &[
     "is_mark",
     "normalize",
     "character_of",
+    "keys",
 ];
 
 fn builtin_fn(name: &str) -> bool {
@@ -2701,7 +2905,7 @@ fn expr_runs<'e>(e: &'e Expr, out: &mut Vec<&'e Run>) {
     match &e.kind {
         ExprKind::Run(r) => out.push(r),
         ExprKind::Field(b, _) | ExprKind::Unary(_, b) => expr_runs(b, out),
-        ExprKind::Index(a, b) | ExprKind::Binary(_, a, b) => {
+        ExprKind::Index(a, b) | ExprKind::Has(a, b) | ExprKind::Binary(_, a, b) => {
             expr_runs(a, out);
             expr_runs(b, out);
         }
@@ -2720,6 +2924,7 @@ fn expr_runs<'e>(e: &'e Expr, out: &mut Vec<&'e Run>) {
         | ExprKind::Str(_)
         | ExprKind::Bool(_)
         | ExprKind::Missing
+        | ExprKind::NewTable(_)
         | ExprKind::Var(_) => {}
     }
 }

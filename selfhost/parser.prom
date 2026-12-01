@@ -214,7 +214,7 @@ flow code_of t as lexer.token, gives text:
     if t.kind is "keyword" or t.kind is "symbol":
         finish with t.text
     if t.kind is "name":
-        if t.text is one of "about", "answer", "as", "each", "from", "gives", "hand", "has", "in", "list", "of", "one", "optional", "over", "run", "steps", "then", "to", "using", "while", "with":
+        if t.text is one of "about", "answer", "as", "each", "from", "gives", "hand", "has", "in", "list", "of", "one", "optional", "over", "remove", "run", "steps", "table", "then", "to", "using", "while", "with":
             finish with t.text
         finish with "name"
     finish with t.kind
@@ -233,7 +233,7 @@ flow peek cur as cursor and at as integer, gives text:
 
 # Whether a token is a name: a word the parser looks for is a name too.
 flow is_name code as text, gives yes/no:
-    finish with code is one of "name", "about", "answer", "as", "each", "from", "gives", "hand", "has", "in", "list", "of", "one", "optional", "over", "run", "steps", "then", "to", "using", "while", "with"
+    finish with code is one of "name", "about", "answer", "as", "each", "from", "gives", "hand", "has", "in", "list", "of", "one", "optional", "over", "remove", "run", "steps", "table", "then", "to", "using", "while", "with"
 
 # The text of the token at `at`: a name, the value of a text, the digits of
 # a number, a whole prompt.
@@ -601,8 +601,8 @@ flow option_line cur as cursor and after as spot, gives parsed:
         finish with ended
     finish with run read_nodes with nodes: options, after: ended.next
 
-# A type: `text`, `yes/no`, `list of x`, `billing.assessment`, and, only
-# after `answer is` (`one_of`), `one of a, b, c`.
+# A type: `text`, `yes/no`, `list of x`, `table of x`, `billing.assessment`,
+# and, only after `answer is` (`one_of`), `one of a, b, c`.
 flow type_of cur as cursor and after as spot and one_of as yes/no, gives parsed:
     set start to run place_of with at: after.at
     set k to run peek with at: after.at
@@ -615,6 +615,12 @@ flow type_of cur as cursor and after as spot and one_of as yes/no, gives parsed:
         if not item.ok:
             finish with item
         set n to { node: "list_type", line: start.line, col: start.col, item: item.node }
+        finish with run read_node with after: item.next
+    if k is "table" and k2 is "of":
+        set item to run type_of with after: { at: after.at + 2, errors: after.errors }, one_of: no
+        if not item.ok:
+            finish with item
+        set n to { node: "table_type", line: start.line, col: start.col, item: item.node }
         finish with run read_node with after: item.next
     if k is "one" and k2 is "of":
         if not one_of:
@@ -727,7 +733,11 @@ flow statement cur as cursor and after as spot, gives parsed:
         # A line that cannot start a statement here (E0113, E0107).
         finish with run error
     otherwise:
-        if k is "hand" and (run peek with at: after.at + 1) is "over":
+        set k2 to run peek with at: after.at + 1
+        # `remove` starts a statement only when a name or a text follows.
+        if k is "remove" and ((run is_name with code: k2) or k2 is "text"):
+            finish with run remove_statement
+        if k is "hand" and k2 is "over":
             finish with run hand_over_statement
         finish with run expression_statement
 
@@ -816,12 +826,28 @@ flow ask_statement cur as cursor and after as spot, gives parsed:
     set n to { node: "ask", line: start.line, col: start.col, name: name.text, about: about, answer: answer_type.node, using: using, with: documents, prompt: prompt }
     finish with run read_node with after: s
 
-# `set total to price * 2`
+# `set total to price * 2`, or `set prices["apple"] to 3` for a key of a
+# table.
 flow set_statement cur as cursor and after as spot, gives parsed:
     set start to run place_of with at: after.at
     set name to run ident with after: { at: after.at + 1, errors: after.errors }
     if not name.ok:
         finish with name
+    if (run peek with at: name.next.at) is "[":
+        set key to run expression with after: { at: name.next.at + 1, errors: name.next.errors }, whole: "", in_list: no
+        if not key.ok:
+            finish with key
+        set close to run expect_token with after: key.next, code: "]"
+        if not close.ok:
+            finish with close
+        set word to run expect_token with after: close.next, code: "to"
+        if not word.ok:
+            finish with word
+        set value to run value_line with after: word.next
+        if not value.ok:
+            finish with value
+        set n to { node: "set_entry", line: start.line, col: start.col, table: name.text, key: key.node, value: value.node }
+        finish with run read_node with after: value.next
     set word to run expect_token with after: name.next, code: "to"
     if not word.ok:
         finish with word
@@ -869,6 +895,24 @@ flow add_statement cur as cursor and after as spot, gives parsed:
     if not ended.ok:
         finish with ended
     set n to { node: "add", line: start.line, col: start.col, value: value.node, list: list_name.text }
+    finish with run read_node with after: ended.next
+
+# `remove "apple" from prices`
+flow remove_statement cur as cursor and after as spot, gives parsed:
+    set start to run place_of with at: after.at
+    set key to run expression with after: { at: after.at + 1, errors: after.errors }, whole: "", in_list: no
+    if not key.ok:
+        finish with key
+    set word to run expect_token with after: key.next, code: "from"
+    if not word.ok:
+        finish with word
+    set table to run ident with after: word.next
+    if not table.ok:
+        finish with table
+    set ended to run end_of_line with after: table.next
+    if not ended.ok:
+        finish with ended
+    set n to { node: "remove", line: start.line, col: start.col, key: key.node, table: table.text }
     finish with run read_node with after: ended.next
 
 # A name, a `:` and the end of the line: a block of fields comes next.
@@ -1324,14 +1368,22 @@ flow not_expression cur as cursor and after as spot and whole as text and in_lis
     set n to { node: "unary", line: start.line, col: start.col, op: "not", value: inner.node }
     finish with run read_node with after: inner.next
 
-# A comparison, or `is one of`, or the value alone. Comparisons cannot be
-# chained (E0112).
+# A comparison, `is one of`, `has`, or the value alone. Comparisons cannot
+# be chained (E0112).
 flow comparison cur as cursor and after as spot and whole as text and in_list as yes/no, gives parsed:
     set left to run additive
     if not left.ok:
         finish with left
     set s to left.next
     set k to run peek with at: s.at
+    if k is "has":
+        set key to run additive with after: { at: s.at + 1, errors: s.errors }, whole: ""
+        if not key.ok:
+            finish with key
+        if run is_comparison with code: (run peek with at: key.next.at):
+            finish with run error with after: key.next
+        set n to { node: "has", line: left.node.line, col: left.node.col, value: left.node, key: key.node }
+        finish with run read_node with after: key.next
     set op to ""
     if k is "is":
         set negated to (run peek with at: s.at + 1) is "not"
@@ -1533,6 +1585,13 @@ flow primary cur as cursor and after as spot and whole as text and in_list as ye
             finish with run error
         if k is "run" and (run is_name with code: (run peek with at: after.at + 1)):
             finish with run run_expression
+        if k is "table" and (run peek with at: after.at + 1) is "of":
+            # `table of number`: a new, empty table.
+            set item to run type_of with after: { at: after.at + 2, errors: after.errors }, one_of: no
+            if not item.ok:
+                finish with item
+            set n to { node: "new_table", line: start.line, col: start.col, item: item.node }
+            finish with run read_node with after: item.next
         set name to run text_at with at: after.at
         set n to { node: "name", line: start.line, col: start.col, name: name }
         finish with parsed:

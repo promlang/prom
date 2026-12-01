@@ -31,7 +31,7 @@ PHP once served the low-cost web: you only needed to understand the structure an
 
 A single `.prom` file runs on its own, with no `prom.toml`. See `examples/reply/reply.prom`, and `examples/shop/shop.prom` for a document.
 
-**Advanced**, as the project grows: record types (`has:`), named choices (`is one of:`), `list of`, `use ... as`, `knowledge` declarations (§4.3), model configuration in `prom.toml`, `run ... with`, `together`, built-ins for text, lists and files (§5.10), and `repeat while` (§5.11).
+**Advanced**, as the project grows: record types (`has:`), named choices (`is one of:`), `list of`, `use ... as`, `knowledge` declarations (§4.3), model configuration in `prom.toml`, `run ... with`, `together`, built-ins for text, lists and files (§5.10), `repeat while` (§5.11), and lookup tables, `table of` (§5.12).
 
 Newcomers do not need the advanced level to get started. The basic level never depends on the advanced level.
 
@@ -157,6 +157,7 @@ Two modules may refer to each other, because name lookup uses the name table of 
 | No value | `missing` |
 | List | `["a", "b"]` |
 | Record | an indented block (§4.5), or `{ message: "Hi", escalate: no }` |
+| Table (advanced) | `table of number` makes an empty one; keys are added with `set t["k"] to v` (§5.12) |
 
 ---
 
@@ -186,6 +187,7 @@ Built-in types:
 | `integer` | whole number |
 | `yes/no` | yes or no |
 | `list of X` | a list of items of type `X` |
+| `table of X` | a lookup table: text keys, each with a value of type `X` (advanced, §5.12) |
 
 ### 4.2. Named choices (advanced)
 
@@ -408,9 +410,9 @@ stop with "Tổng tiền không khớp"
 
 ### 5.8. Expressions
 
-- Values, variables, fields (`a.b`), items (`a[1]`). Items are numbered from 1: `a[1]` is the first item.
+- Values, variables, fields (`a.b`), items (`a[1]`). Items are numbered from 1: `a[1]` is the first item. On a table, `t["k"]` is the value of a key (§5.12).
 - `+ - * /` for numbers, `+` joins text and joins lists. Text joins only with text: `"Total: " + text_of(total)`.
-- Built-in functions: `count(x)`, `sum(list, field)`. More built-ins for text, lists and files are in §5.10 (advanced).
+- Built-in functions: `count(x)` (the items of a list, the characters of a text, the keys of a table), `sum(list, field)`. More built-ins for text, lists and files are in §5.10 (advanced).
 - Expressions never call the AI. Only `ask`, and `run` of a flow that has `ask`, call the AI.
 
 ---
@@ -538,6 +540,82 @@ repeat while col <= length(line):
 
 - Most loops do not need this: `for each ... in` and `for each ... from ... to` always end.
 
+### 5.12. Tables (advanced)
+
+A table looks a value up by a name: the price of a product, the type of a
+variable, the number of times a word was seen. Its keys are always text;
+its values all have one type, given when it is made.
+
+```prom
+set prices to table of number          # a new, empty table
+set prices["apple"] to 30000           # adds the key, or replaces its value
+set prices["pear"] to 12000
+if prices has "apple":                 # whether the key is there
+    set p to prices["apple"]           # number, optional
+    if p is not missing:
+        set total to total + p
+for each name in keys(prices):         # "apple", "pear": always sorted
+    ...
+remove "pear" from prices              # no error if the key is not there
+set n to count(prices)                 # how many keys
+```
+
+- **Type.** `table of X` is a type like `list of X`, wherever a type is
+  written: a field of a record, an input of a flow, `gives`, `list of table
+  of text`, `table of list of order`. `X` can be any type, records, lists and
+  tables included.
+- **Making one.** `table of X` written as a value makes an empty table. There
+  is no other way to write a table in a flow; keys are added one by one.
+- **Reading.** `t["k"]` is the value of key `"k"`, or `missing` when there
+  is no such key, so its type is `X`, optional: check it with
+  `is not missing` before using it (W0280, E0250), like any optional value.
+  The key is text (E0250). On a list, `x[i]` is still item number `i`;
+  which one is meant follows from the type of `x`.
+- **Changing.** `set t["k"] to v` adds the key `"k"`, or replaces its value.
+  `v` must have the table's type, and cannot be `missing`: to take a key
+  out, write `remove "k" from t`, which does nothing when the key is not
+  there. Both lines work only on a table made in this flow with `set`, like
+  `add` on a list (E0243: copy an input first, `set mine to given`). On
+  anything that is not a table they are an error (E0256): the items of a
+  list cannot be changed by position.
+- **Questions.** `t has k` is a yes/no condition: whether `t` has the key
+  `k`. It is a comparison like `is`: `if t has "a" and not (t has "b"):`.
+  `has` needs a table (E0256); to look for a value in a list, use
+  `is one of` (§5.3).
+- **Order.** `keys(t)` gives the keys as a list of text, sorted by Unicode
+  code point (so `"B"` before `"a"`, and `"Ä"` after `"z"`). Going through
+  a table is written `for each k in keys(t):`, and the order is the same on
+  every run. `for each` on the table itself is an error (E0254).
+  `count(t)` is the number of keys.
+- **Values do not change behind your back.** Like lists, tables are values:
+  after `set b to a`, `set b["x"] to 1` changes `b` only, and a flow given a
+  table cannot change the caller's. Copies are made only when needed, so
+  passing a large table around costs nothing.
+- **JSON.** A table is a JSON object, its keys in the order above. A flow's
+  input of type `table of X`, given with `--input`, takes a JSON object
+  whose values all have type `X`; any other value stops the run. In a test,
+  and in `run ... with`, a record written out stands for a table where the
+  input is a table: `prices: { apple: 2, pear: 3 }`, or the block form, whose
+  keys are names.
+- **Not an answer.** An `ask` cannot have a table as its answer, nor a list
+  or record that holds one (E0257). The AI's answers are checked with
+  structured outputs (§6.1), which need every key of an object written out in
+  the schema (`additionalProperties: false`); the keys of a table are not
+  known in advance. Ask for a list of records instead, and fill the table
+  from it:
+
+  ```prom
+  price has:
+      name: text
+      amount: number
+
+  ask found about message, answer is list of price:
+      List every product and price in the message.
+  set prices to table of number
+  for each item in found:
+      set prices[item.name] to item.amount
+  ```
+
 ## 6. Execution semantics
 
 This part is unchanged from M0, only the names are different.
@@ -629,8 +707,12 @@ Contextual keywords, which are special only in their own position and can still 
 
 ```
 as gives has one of list optional about answer using with to
-each in run hand over then steps from while
+each in run hand over then steps from while table remove
 ```
+
+`table` is special before `of` (`table of number`), `remove` at the start of
+a line when a name or a text follows it, and `has` also between two values
+(`prices has "apple"`, §5.12).
 
 The built-in type names `text`, `number` and `integer` are not keywords, but they cannot be redeclared. Built-in function names (`count`, `split`, `read_file`...) are not keywords either; they are special only when called with `(...)`.
 

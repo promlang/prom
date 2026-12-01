@@ -36,6 +36,7 @@ pub enum Ty<'p> {
     /// What a flow without `gives` returns.
     Nothing,
     List(Box<Ty<'p>>),
+    Table(Box<Ty<'p>>),
     Optional(Box<Ty<'p>>),
     Record(usize, &'p RecordDecl),
     Choice(usize, &'p ChoiceDecl),
@@ -54,6 +55,7 @@ impl<'p> Ty<'p> {
             Ty::Missing => "missing".into(),
             Ty::Nothing => "nothing".into(),
             Ty::List(t) => format!("list of {}", t.show()),
+            Ty::Table(t) => format!("table of {}", t.show()),
             Ty::Optional(t) => format!("{}, optional", t.show()),
             Ty::Record(_, r) => r.name.name.clone(),
             Ty::Choice(_, c) => c.name.name.clone(),
@@ -196,6 +198,8 @@ const BUILTIN_FNS: &[&str] = &[
     "is_mark",
     "normalize",
     "character_of",
+    "integer_of",
+    "keys",
 ];
 
 /// Words offered by completion anywhere (spec §9), reserved words left out.
@@ -237,6 +241,8 @@ const KEYWORDS: &[&str] = &[
     "gives",
     "has",
     "list of",
+    "table of",
+    "remove",
     "optional",
 ];
 
@@ -412,6 +418,7 @@ impl<'p> Index<'p> {
         match t {
             TypeRef::YesNo(_) => Ty::YesNo,
             TypeRef::List(i, _) => Ty::List(Box::new(self.type_of_ref(m, i))),
+            TypeRef::Table(i, _) => Ty::Table(Box::new(self.type_of_ref(m, i))),
             TypeRef::OneOf(o, _) => Ty::OneOf(o),
             TypeRef::Named(q) => {
                 if let [one] = q.parts.as_slice() {
@@ -516,7 +523,12 @@ impl<'p> Index<'p> {
             ExprKind::Field(base, f) => self
                 .field(&go(base), &f.name)
                 .map_or(Ty::Unknown, |(t, _, _)| t),
-            ExprKind::Index(a, _) => go(a).element(),
+            ExprKind::Index(a, _) => match go(a).strip() {
+                Ty::Table(t) => Ty::Optional(t.clone()),
+                other => other.element(),
+            },
+            ExprKind::NewTable(t) => Ty::Table(Box::new(self.type_of_ref(m, t))),
+            ExprKind::Has(..) => Ty::YesNo,
             ExprKind::Call(f, args) => {
                 let ExprKind::Var(name) = &f.kind else {
                     return Ty::Unknown;
@@ -525,6 +537,8 @@ impl<'p> Index<'p> {
                 match name.as_str() {
                     "count" | "length" => Ty::Integer,
                     "sum" | "number_of" => Ty::Number,
+                    "integer_of" => Ty::Optional(Box::new(Ty::Integer)),
+                    "keys" => Ty::List(Box::new(Ty::Text)),
                     "characters" | "split" | "lines" => Ty::List(Box::new(Ty::Text)),
                     "starts_with" | "ends_with" | "contains" | "is_letter" | "is_numeric"
                     | "is_mark" => Ty::YesNo,
@@ -1347,6 +1361,7 @@ fn type_text(t: &TypeRef) -> String {
         TypeRef::Named(q) => q.text(),
         TypeRef::YesNo(_) => "yes/no".into(),
         TypeRef::List(i, _) => format!("list of {}", type_text(i)),
+        TypeRef::Table(i, _) => format!("table of {}", type_text(i)),
         TypeRef::OneOf(o, _) => format!("one of {}", names(o)),
     }
 }
@@ -1449,7 +1464,7 @@ impl<'p> Walker<'p> {
     fn ty(&mut self, t: &'p TypeRef) {
         match t {
             TypeRef::Named(q) => self.qual(q, QualKind::Type),
-            TypeRef::List(i, _) => self.ty(i),
+            TypeRef::List(i, _) | TypeRef::Table(i, _) => self.ty(i),
             TypeRef::YesNo(_) | TypeRef::OneOf(..) => {}
         }
     }
@@ -1547,6 +1562,17 @@ impl<'p> Walker<'p> {
                 self.expr(value);
                 self.push(list.span, OccKind::Var(&list.name));
             }
+            Stmt::SetEntry {
+                table, key, value, ..
+            } => {
+                self.push(table.span, OccKind::Var(&table.name));
+                self.expr(key);
+                self.expr(value);
+            }
+            Stmt::Remove { key, table, .. } => {
+                self.expr(key);
+                self.push(table.span, OccKind::Var(&table.name));
+            }
             Stmt::If {
                 cond,
                 then,
@@ -1626,10 +1652,11 @@ impl<'p> Walker<'p> {
                 self.expr(base);
                 self.push(f.span, OccKind::Member(base, f));
             }
-            ExprKind::Index(a, b) | ExprKind::Binary(_, a, b) => {
+            ExprKind::Index(a, b) | ExprKind::Has(a, b) | ExprKind::Binary(_, a, b) => {
                 self.expr(a);
                 self.expr(b);
             }
+            ExprKind::NewTable(t) => self.ty(t),
             ExprKind::Call(f, args) => {
                 if !matches!(f.kind, ExprKind::Var(_)) {
                     self.expr(f);

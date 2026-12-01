@@ -270,6 +270,33 @@ fn hovers() {
 }
 
 #[test]
+fn hovers_on_tables() {
+    const SRC: &str = "\
+flow f given as table of number, gives text:
+    set prices to table of list of text
+    set prices[\"a\"] to [\"x\"]
+    set one to prices[\"a\"]
+    set names to keys(given)
+    finish with \"ok\"
+";
+    let (p, _) = project::from_memory(&[("tables.prom", SRC)]);
+    let ix = Index::new(&p);
+    let hover = |needle: &str| {
+        ix.hover(0, offset_of(SRC, needle, 0))
+            .map(|(t, _)| t)
+            .unwrap_or_default()
+    };
+    let h = hover("given as");
+    assert!(h.contains("given: table of number"), "{h}");
+    let h = hover("prices to");
+    assert!(h.contains("prices: table of list of text"), "{h}");
+    let h = hover("one to");
+    assert!(h.contains("one: list of text, optional"), "{h}");
+    let h = hover("names to");
+    assert!(h.contains("names: list of text"), "{h}");
+}
+
+#[test]
 fn completions() {
     let p = support();
     let ix = Index::new(&p);

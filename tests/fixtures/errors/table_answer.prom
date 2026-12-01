@@ -1,0 +1,14 @@
+# expect: E0257
+# The AI's answers are checked with structured outputs, which cannot say
+# "an object with any keys": no answer may hold a table, directly or inside
+# a list or a record.
+price_list has:
+    shop: text
+    prices: table of number
+
+flow f, gives number:
+    ask direct, answer is table of number:
+        Give the prices.
+    ask inside, answer is list of price_list:
+        Give the price lists.
+    finish with count(direct) + count(inside)

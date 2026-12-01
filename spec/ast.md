@@ -64,7 +64,7 @@ the exceptions marked as quirks below. Concretely:
 - A declaration starts at its first word: `flow`, `test`, `use`,
   `knowledge`, or the name in `ticket has:` and `mood is one of:`.
 - A statement starts at its first word (`ask`, `set`, `add`, `if`, `when`,
-  `for`, `repeat`, `finish`, `stop`, `hand`, `together`). An expression
+  `for`, `repeat`, `finish`, `stop`, `hand`, `together`, `remove`). An expression
   statement (`expression`) starts where its expression starts.
 - `else if`: the `if` after `else` starts at that `if`, not at `else`.
 - A `when` node starts at the `when` of its first arm; each `when_arm` at
@@ -73,8 +73,9 @@ the exceptions marked as quirks below. Concretely:
 - Nodes for parts of a line (inputs, fields, options, arguments, record
   fields, test inputs) start at their name.
 - A type starts at its first word: `yes` of `yes/no`, `list` of `list of x`,
-  `one` of `one of a, b`, the first part of a dotted name.
-- Binary operators, `is one of`, field access (`.x`), indexing (`[i]`) and
+  `table` of `table of x`, `one` of `one of a, b`, the first part of a dotted
+  name. A `new_table` value starts at `table` too.
+- Binary operators, `is one of`, `has`, field access (`.x`), indexing (`[i]`) and
   calls (`(...)`) start where their **left-hand** value starts: `a.b + c`
   starts at `a`.
 - `-x` and `not x` start at the operator. `[...]` and `{...}` start at the
@@ -109,7 +110,7 @@ the exceptions marked as quirks below. Concretely:
 
 ## 4. Nodes
 
-49 kinds. In each table the fields are listed in output order, after `node`,
+54 kinds. In each table the fields are listed in output order, after `node`,
 `line` and `col`. *expr* means any expression node (§4.5), *type* any type
 node (§4.3), *stmt* any statement node (§4.4).
 
@@ -173,6 +174,7 @@ Example: `use /support/billing as b`
 | `yes_no_type` | `yes/no` | (none) |
 | `list_type` | `list of text` | `item`: *type* |
 | `one_of_type` | `one of billing, refund` (only after `answer is`) | `options`: list of names |
+| `table_type` | `table of number` | `item`: *type* (the type of the values) |
 
 Built-in types (`text`, `number`, `integer`) are `named_type` like any other.
 
@@ -199,6 +201,8 @@ Example: `list of text`
 | `ask` | `ask topic about t and o, answer is category, using fast, with faq and b.policy:` + prompt | `name`; `about`: list of *expr*, or `null` without `about`; `answer`: *type*; `using`: name or `null`; `with`: list of dotted names; `prompt`: string |
 | `set` | `set total to price * 2` | `name`; `value`: *expr* |
 | `add` | `add x to seen`, `add to found:` + block, `add token to found:` + block | `value`: *expr* (a `record` for the block forms, with `type` `null` or the type name); `list`: name |
+| `set_entry` | `set prices["apple"] to 3` | `table`: name; `key`: *expr*; `value`: *expr* (a `record` for the block form, as for `set`) |
+| `remove` | `remove "apple" from prices` | `key`: *expr*; `table`: name |
 | `if` | `if c:` + body, `else:` + body | `condition`: *expr*; `body`: list of *stmt*; `else_body`: list of *stmt*, or `null` without `else` |
 | `when` | consecutive `when s is v:` lines on the same subject, then `otherwise:` | `subject`: *expr*; `arms`: list of `when_arm`; `otherwise_body`: list of *stmt*, or `null` |
 | `when_arm` | `when topic is billing or refund:` + body | `values`: list of *expr* (one per `or`); `body`: list of *stmt* |
@@ -218,6 +222,12 @@ Notes:
 - A body written on the same line as its `:` (`when x is a: finish`) is a
   list of one statement, exactly as if it were indented below.
 - `else if c:` is an `else_body` holding a single `if` node.
+- `remove` starts a `remove` statement only when the next token is a name
+  (contextual words included) or a text. Otherwise the line is an
+  expression statement in which `remove` is a name: `remove(x)`,
+  `remove + 1`. The key of `remove` and of `set_entry` is read as a whole
+  expression that does not fill its position, so `run ... with` there needs
+  parentheses (E0117); it ends at `from` and `]`.
 - A `when` arm is part of the group above it only when its subject is the
   same dotted name (compared as text). A
   `when` on another subject starts a new `when` node. `otherwise` belongs to
@@ -309,6 +319,8 @@ Example: `when kind is spam or junk: stop with "no"` + `otherwise: finish`
 | `binary` | `a + b`, `x is not y` | `op`: see below; `left`: *expr*; `right`: *expr* |
 | `one_of` | `c is one of "(", "["`, `c is not one of blanks` | `value`: *expr*; `items`: list of *expr*; `negated`: boolean (`true` for `is not one of`) |
 | `list` | `[1, 2]` | `items`: list of *expr* |
+| `new_table` | `table of number` | `item`: *type* |
+| `has` | `prices has "apple"` | `value`: *expr* (the table); `key`: *expr* |
 | `record` | `{k: 1}`, or a block of `field: value` lines | `type`: dotted name or `null`; `fields`: list of `field_value` |
 | `field_value` | `k: 1` in a record | `name`; `value`: *expr* |
 
@@ -317,8 +329,8 @@ Example: `when kind is spam or junk: stop with "no"` + `otherwise: finish`
 and `!=` are both `"!="`.
 
 Precedence, loosest first: `or`; `and`; `not`; comparison (`is`, `is not`,
-`==`, `!=`, `<`, `<=`, `>`, `>=`, `is one of`, `is not one of`; at most one
-per level, chaining is error E0112); `+` `-`; `*` `/`; unary `-`; then
+`==`, `!=`, `<`, `<=`, `>`, `>=`, `is one of`, `is not one of`, `has`; at
+most one per level, chaining is error E0112); `+` `-`; `*` `/`; unary `-`; then
 `.`, `[...]` and `(...)` after a value. Binary operators group to the left:
 `a - b - c` is `(a - b) - c`.
 
@@ -336,6 +348,10 @@ Notes:
   only, separated by `and`.
 - In a `when` header the subject is read at the `+`/`-` level, and each
   value at the unary level.
+- `table` followed by `of` is always a `new_table` (a value) or a
+  `table_type` (a type); anywhere else `table` is a name. `has` after a value
+  is always the `has` operator; at the top level of a file, `name has:`
+  still starts a `record_type`.
 
 Example: `c is not one of "(", "["` (at column 8)
 

@@ -9,7 +9,7 @@ use std::sync::{Arc, OnceLock};
 /// A value of a prom program.
 ///
 /// Values are immutable from the program's point of view, so the payloads of
-/// text, lists and records are shared (`Arc`) and cloning a value is cheap:
+/// text, lists, records and tables are shared (`Arc`) and cloning a value is cheap:
 /// reading a variable, passing an input to a flow or taking an item of a list
 /// never copies the data. A change, like `add x to list`, first copies a
 /// payload that is shared (`Arc::make_mut`), so it is never visible through
@@ -26,6 +26,10 @@ pub enum Value {
     Record(Arc<BTreeMap<String, Value>>),
     /// One answer of a choice, like `billing`.
     Choice(Text),
+    /// A lookup table (`table of T`): text keys, kept sorted by Unicode code
+    /// point (the byte order of UTF-8), so `keys(t)` and the JSON form are
+    /// always in the same order. Never holds `missing`.
+    Table(Arc<BTreeMap<String, Value>>),
 }
 
 /// A piece of text: a view of a shared, immutable string.
@@ -241,6 +245,10 @@ impl Value {
         Value::Record(Arc::new(fields))
     }
 
+    pub fn table(entries: BTreeMap<String, Value>) -> Value {
+        Value::Table(Arc::new(entries))
+    }
+
     pub fn as_f64(&self) -> Option<f64> {
         match self {
             Value::Int(n) => Some(*n as f64),
@@ -259,6 +267,7 @@ impl Value {
             Value::List(_) => "list",
             Value::Record(_) => "record",
             Value::Choice(_) => "answer",
+            Value::Table(_) => "table",
         }
     }
 
@@ -270,7 +279,7 @@ impl Value {
             Value::Bool(b) => Json::Bool(*b),
             Value::Missing => Json::Null,
             Value::List(items) => Json::Array(items.iter().map(Value::to_json).collect()),
-            Value::Record(fields) => Json::Object(
+            Value::Record(fields) | Value::Table(fields) => Json::Object(
                 fields
                     .iter()
                     .map(|(k, v)| (k.clone(), v.to_json()))
@@ -323,6 +332,7 @@ impl PartialEq for Value {
             (Missing, Missing) => true,
             (List(a), List(b)) => a == b,
             (Record(a), Record(b)) => a == b,
+            (Table(a), Table(b)) => a == b,
             _ => false,
         }
     }
@@ -348,6 +358,8 @@ pub enum Schema {
     Integer,
     Bool,
     List(Box<Schema>),
+    /// `table of T`: a JSON object whose values all have the shape T.
+    Table(Box<Schema>),
     Choice {
         name: Option<String>,
         options: Vec<(String, Option<String>)>,
@@ -378,6 +390,12 @@ impl Schema {
             Schema::Integer => json!({"type": "integer"}),
             Schema::Bool => json!({"type": "boolean"}),
             Schema::List(inner) => json!({"type": "array", "items": inner.to_json_schema()}),
+            // Structured outputs only take `additionalProperties: false`, so
+            // `prom check` never lets a table be (part of) an answer (E0257).
+            // This form is for documentation and other readers.
+            Schema::Table(inner) => {
+                json!({"type": "object", "additionalProperties": inner.to_json_schema()})
+            }
             Schema::Choice { options, .. } => {
                 let names: Vec<&str> = options.iter().map(|(n, _)| n.as_str()).collect();
                 let mut s = json!({"type": "string", "enum": names});
@@ -426,6 +444,17 @@ impl Schema {
                 .map(|i| inner.conform(i))
                 .collect::<Result<_, _>>()
                 .map(Value::list),
+            // A JSON object (read as a record) given where a table is expected.
+            (Schema::Table(inner), Value::Record(r) | Value::Table(r)) => r
+                .iter()
+                .map(|(k, v)| {
+                    inner
+                        .conform(v)
+                        .map(|v| (k.clone(), v))
+                        .map_err(|e| format!("`{k}`: {e}"))
+                })
+                .collect::<Result<_, _>>()
+                .map(Value::table),
             (Schema::Record { name, fields }, Value::Record(r)) => {
                 let mut out = (**r).clone();
                 for f in fields {
@@ -460,13 +489,14 @@ impl Schema {
             (Schema::Any, Value::Text(_) | Value::Int(_) | Value::Bool(_) | Value::Missing) => true,
             (Schema::Any, Value::Num(n)) => n.is_finite(),
             (Schema::Any, Value::List(items)) => items.iter().all(|i| self.fits(i)),
-            (Schema::Any, Value::Record(r)) => r.values().all(|i| self.fits(i)),
+            (Schema::Any, Value::Record(r) | Value::Table(r)) => r.values().all(|i| self.fits(i)),
             (Schema::Text, Value::Text(_)) => true,
             (Schema::Integer, Value::Int(_)) => true,
             (Schema::Number, Value::Int(_)) => true,
             (Schema::Number, Value::Num(n)) => n.is_finite(),
             (Schema::Bool, Value::Bool(_)) => true,
             (Schema::List(inner), Value::List(items)) => items.iter().all(|i| inner.fits(i)),
+            (Schema::Table(inner), Value::Table(t)) => t.values().all(|v| inner.fits(v)),
             (Schema::Choice { options, .. }, Value::Choice(s)) => {
                 options.iter().any(|(n, _)| *s == **n)
             }
@@ -501,6 +531,16 @@ impl Schema {
                 .map(|i| inner.read(i))
                 .collect::<Result<_, _>>()
                 .map(Value::list),
+            (Schema::Table(inner), Json::Object(o)) => o
+                .iter()
+                .map(|(k, v)| {
+                    inner
+                        .read(v)
+                        .map(|v| (k.clone(), v))
+                        .map_err(|e| format!("`{k}`: {e}"))
+                })
+                .collect::<Result<_, _>>()
+                .map(Value::table),
             (Schema::Choice { options, .. }, Json::String(s)) => {
                 if options.iter().any(|(n, _)| n == s) {
                     Ok(Value::Choice(s.as_str().into()))
@@ -540,6 +580,7 @@ impl Schema {
             Schema::Integer => "integer".into(),
             Schema::Bool => "yes/no".into(),
             Schema::List(i) => format!("list of {}", i.describe()),
+            Schema::Table(i) => format!("table of {}", i.describe()),
             Schema::Choice { name: Some(n), .. } => n.clone(),
             Schema::Choice { options, .. } => format!(
                 "one of {}",
@@ -750,6 +791,34 @@ mod tests {
             panic!()
         };
         assert!(Arc::ptr_eq(a, b));
+    }
+
+    #[test]
+    fn tables_are_json_objects() {
+        let s = Schema::Table(Box::new(Schema::List(Box::new(Schema::Integer))));
+        assert_eq!(
+            s.to_json_schema(),
+            json!({"type": "object", "additionalProperties": {"type": "array", "items": {"type": "integer"}}})
+        );
+        let j = json!({"b": [2], "a": [1, 3]});
+        let v = s.read(&j).unwrap();
+        assert!(matches!(&v, Value::Table(t) if t.keys().eq(["a", "b"])));
+        assert_eq!(v.to_json(), j);
+        assert!(s.read(&json!({"a": ["x"]})).is_err());
+        assert!(s.read(&json!([1])).is_err());
+        // An object read without a type is a record; given to a flow where a
+        // table is expected, it becomes one, and a table is kept as it is.
+        let r = Value::from_json(&j);
+        assert!(matches!(r, Value::Record(_)));
+        let t = s.conform(&r).unwrap();
+        assert!(matches!(t, Value::Table(_)));
+        let again = s.conform(&t).unwrap();
+        let (Value::Table(a), Value::Table(b)) = (&t, &again) else {
+            panic!()
+        };
+        assert!(Arc::ptr_eq(a, b));
+        // A table and a record with the same entries are not equal.
+        assert_ne!(t, r);
     }
 
     #[test]

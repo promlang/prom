@@ -278,6 +278,9 @@ impl Dumper<'_> {
             TypeRef::Named(q) => self.node("named_type", q.span, vec![("name", J::Str(q.text()))]),
             TypeRef::YesNo(sp) => self.node("yes_no_type", *sp, vec![]),
             TypeRef::List(inner, sp) => self.node("list_type", *sp, vec![("item", self.ty(inner))]),
+            TypeRef::Table(inner, sp) => {
+                self.node("table_type", *sp, vec![("item", self.ty(inner))])
+            }
             TypeRef::OneOf(opts, sp) => self.node(
                 "one_of_type",
                 *sp,
@@ -320,6 +323,25 @@ impl Dumper<'_> {
                 "add",
                 *span,
                 vec![("value", self.expr(value)), ("list", s(&list.name))],
+            ),
+            Stmt::SetEntry {
+                table,
+                key,
+                value,
+                span,
+            } => self.node(
+                "set_entry",
+                *span,
+                vec![
+                    ("table", s(&table.name)),
+                    ("key", self.expr(key)),
+                    ("value", self.expr(value)),
+                ],
+            ),
+            Stmt::Remove { key, table, span } => self.node(
+                "remove",
+                *span,
+                vec![("key", self.expr(key)), ("table", s(&table.name))],
             ),
             Stmt::If {
                 cond,
@@ -489,6 +511,8 @@ impl Dumper<'_> {
                 ],
             ),
             ExprKind::List(items) => ("list", vec![("items", self.exprs(items))]),
+            ExprKind::NewTable(t) => ("new_table", vec![("item", self.ty(t))]),
+            ExprKind::Has(t, k) => ("has", vec![("value", self.expr(t)), ("key", self.expr(k))]),
             ExprKind::Record { ty, fields } => (
                 "record",
                 vec![

@@ -54,7 +54,7 @@ Like PHP on cheap hosting, the basics are enough to build real things:
 | `hand over to` | pass the work to a flow in another file |
 | `test` / `pretend` / `expect` | testing |
 
-Advanced features (record types, named choices, `use ... as`, `knowledge` declarations, models in `prom.toml`, `together` for asking several questions at once, `repeat while`) are there when a project grows, and never required to start.
+Advanced features (record types, named choices, `use ... as`, `knowledge` declarations, models in `prom.toml`, `together` for asking several questions at once, `repeat while`, lookup tables with `table of`) are there when a project grows, and never required to start.
 
 ## Status
 

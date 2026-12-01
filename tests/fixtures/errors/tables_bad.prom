@@ -1,0 +1,18 @@
+# expect: E0243 E0250 E0254 E0256
+# Tables (core.md §5.12): only a table has keys, keys are text, values have
+# the table's type, and only a table made in the flow can be changed.
+flow f items as list of text and given as table of text, gives text:
+    set items[1] to "x"
+    remove "x" from items
+    if items has "x":
+        finish with "a"
+    set given["a"] to "b"
+    remove "a" from nowhere
+    set t to table of text
+    set t[1] to "b"
+    set t["a"] to 2
+    set t["b"] to missing
+    for each k in t:
+        finish with k
+    set v to t["a"]
+    finish with v

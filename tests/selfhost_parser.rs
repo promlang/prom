@@ -218,6 +218,14 @@ const INLINE: &[(&str, &str)] = &[
         "add blocks",
         "flow f:\n    add to found:\n        a: 1\n    add token to found:\n        b:\n            c: 2\n    add to found\n    add x to\n",
     ),
+    (
+        "tables",
+        "t has:\n    a: table of list of table of t\nflow f p as table of number, gives table of text:\n    set x to table of t.u\n    set x[k + \"a\"] to y:\n        a: 1\n    set x[1 to 2\n    set x[1] 2\n    set x[run g with a: b] to 1\n    remove k.a + \"b\" from x\n    remove \"a\" from\n    remove \"a\" x\n    remove run g with a: b from x\n    if x has \"a\" and not (x has \"b\") or x has k is yes:\n        finish\n    set r to g(x has \"a\", table of number) + [table of one of a, b]\n    set r to x has\n    set r to table of\n",
+    ),
+    (
+        "table, remove and has as names",
+        "table has:\n    remove: table\nflow f table as table and has as text:\n    set remove to table.remove\n    remove\n    remove + 1\n    remove(1)\n    remove.x\n    remove[1]\n    set table to has has has\n    set t to table\n    set t to table.of\n    set u to list of\n",
+    ),
 ];
 
 #[test]

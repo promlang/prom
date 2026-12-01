@@ -164,14 +164,20 @@ together repeat
 
 ### 4.2. Contextual keywords
 
-These 21 words are special only in their own position (`for each`,
-`answer is`, `hand over to`, `repeat while`, ...) and can be used as names
-everywhere else:
+These 23 words are special only in their own position (`for each`,
+`answer is`, `hand over to`, `repeat while`, `table of`, `remove ... from`,
+...) and can be used as names everywhere else:
 
 ```
 as gives has one of list optional about answer using with to
-each in run hand over then steps from while
+each in run hand over then steps from while table remove
 ```
+
+`table` and `remove` were added after 0.2.0 (tables, core.md §5.12) as contextual
+words, not keywords, so no token changed and no program that used them as
+names broke: `table` is special only right before `of`, and `remove` only at
+the start of a line followed by a name or a text, where they were errors
+before.
 
 The built-in type names `text`, `number` and `integer` are not keywords but
 cannot be redeclared (E0210). Built-in function names (`count`, `split`,
