@@ -3,3 +3,4 @@
 .prom-traces/
 .env
 .DS_Store
+.claude/
