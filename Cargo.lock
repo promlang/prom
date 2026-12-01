@@ -431,7 +431,7 @@ dependencies = [
 
 [[package]]
 name = "prom"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "lsp-server",
  "lsp-types",
@@ -442,7 +442,7 @@ dependencies = [
 
 [[package]]
 name = "prom-playground"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "prom",
  "serde_json",
@@ -451,7 +451,7 @@ dependencies = [
 
 [[package]]
 name = "prom-provider-anthropic"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde_json",
  "ureq",
@@ -459,7 +459,7 @@ dependencies = [
 
 [[package]]
 name = "prom-provider-claude-code"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde_json",
 ]
