@@ -1,0 +1,9 @@
+# expect: E0102
+# `break`, `ensure` and `wait` are reserved for future use
+# (spec/stability.md §4.3), so they cannot be names.
+flow tally items as list of text, gives integer:
+    set wait to 0
+    finish with count(items)
+
+flow ensure items as list of text, gives integer:
+    finish with count(items)

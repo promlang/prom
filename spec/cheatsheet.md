@@ -1,6 +1,6 @@
-# Prom: quick reference (v0.2)
+# Prom: quick reference (spec 0.1)
 
-Full definitions are in [`core.md`](core.md).
+Full definitions are in [`core.md`](core.md). Reserved words and what may change during 0.x: [`stability.md`](stability.md).
 
 > The structure is written with English keywords. Prompts (the block under `ask ...:`) and description strings can be in any language.
 
@@ -123,8 +123,9 @@ Never call the AI. See [`core.md` §5.10](core.md).
 | `prom check` | checks the whole project |
 | `prom run <flow> --input <file.json>` | runs a flow |
 | `prom test [--offline]` | runs tests |
-| `prom trace <run-id>` | shows each step of a run |
-| `prom replay <run-id>` | replays a run without calling the AI |
+| `prom tokens <file>`, `prom ast <file>` | prints the tokens or the parse tree as JSON |
+| `prom trace <run-id>` | planned, not in 0.1: shows each step of a run |
+| `prom replay <run-id>` | planned, not in 0.1: replays a run without calling the AI |
 
 ## Template
 

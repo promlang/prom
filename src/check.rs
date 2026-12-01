@@ -1,4 +1,4 @@
-//! Semantic checks behind `prom check` (spec v0.2).
+//! Semantic checks behind `prom check` (spec 0.1).
 //!
 //! Everything here is deterministic and never looks inside prompt text.
 //! What it guarantees is about structure: every name resolves, every `when`

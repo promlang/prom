@@ -245,8 +245,10 @@ flow read_line line as text and line_number as integer and start as integer and 
 flow is_digit c as text, gives yes/no:
     finish with c is one of "0", "1", "2", "3", "4", "5", "6", "7", "8", "9"
 
+# The last three words have no meaning yet: they are reserved for future use
+# (spec/stability.md), and a reserved word is a keyword token too.
 flow is_keyword word as text, gives yes/no:
-    finish with word is one of "use", "flow", "ask", "set", "add", "if", "else", "when", "otherwise", "for", "finish", "stop", "test", "pretend", "expect", "knowledge", "and", "or", "not", "is", "yes", "no", "true", "false", "missing", "together", "repeat"
+    finish with word is one of "use", "flow", "ask", "set", "add", "if", "else", "when", "otherwise", "for", "finish", "stop", "test", "pretend", "expect", "knowledge", "and", "or", "not", "is", "yes", "no", "true", "false", "missing", "together", "repeat", "break", "ensure", "wait"
 
 # The name at the start of `rest`, as written: letters, digits, `_`, and
 # combining marks (so a name typed with separate accents stays whole).

@@ -1,4 +1,4 @@
-//! Syntax tree of a `.prom` file (spec v0.2).
+//! Syntax tree of a `.prom` file (spec 0.1).
 //!
 //! The tree only describes the *structure*. Prompt bodies are kept as opaque
 //! text plus the span they came from; nothing here interprets them.

@@ -62,7 +62,7 @@ Phase 1. The first compiler and runtime are written in Rust, until prom can comp
 
 | Milestone | Scope |
 |---|---|
-| M0 | Core spec ✓ (v0.2: plain-English syntax for everyone) |
+| M0 | Core spec ✓ (plain-English syntax for everyone; frozen for 0.x as spec 0.1) |
 | M1 | Parser and `prom check` ✓ |
 | M2 | Runtime: `prom run`, `prom test` ✓; AI providers as separate packages (`claude-code` verified live; `anthropic` written, not yet run with a key) |
 | M3 | Advanced deterministic features a compiler needs: text functions, maps, recursion, reading files |
@@ -119,12 +119,14 @@ ok: 0 errors, 0 warnings
 
 ## Repository layout
 
-- [`spec/core.md`](spec/core.md): core specification (v0.2)
+- [`spec/core.md`](spec/core.md): core specification (spec version 0.1)
+- [`spec/stability.md`](spec/stability.md): what stays compatible during 0.x, how breaking changes are made, and reserved words
 - [`spec/cheatsheet.md`](spec/cheatsheet.md): quick reference
 - [`spec/errors.md`](spec/errors.md): `prom check` error codes
 - [`spec/providers.md`](spec/providers.md): how prom talks to AI providers
 - [`spec/tokens.md`](spec/tokens.md): the `prom tokens` JSON format, the reference for checking another lexer against this one
 - [`spec/ast.md`](spec/ast.md): the `prom ast` JSON parse tree, the reference for checking another parser against this one
+- [`CHANGELOG.md`](CHANGELOG.md): what each release contains
 - [`src/`](src/): the compiler and runtime, in Rust
 - [`providers/`](providers/): AI providers, each a separate package
 - [`tests/fixtures/errors/`](tests/fixtures/errors/): files that are wrong on purpose; each declares the error codes it must produce

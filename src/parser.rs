@@ -1,4 +1,4 @@
-//! Recursive-descent parser for the structure of a `.prom` file (spec v0.2).
+//! Recursive-descent parser for the structure of a `.prom` file (spec 0.1).
 //!
 //! Errors are collected, not thrown: on a bad line the parser skips to the
 //! next line (and over any block indented under it) and keeps going, so one
@@ -152,6 +152,7 @@ impl Parser {
                 let span = self.bump().span;
                 Ok(Ident { name, span })
             }
+            Tok::Kw(k) if k.is_reserved() => Err(self.reserved(k)),
             Tok::Kw(k) => {
                 let span = self.span();
                 self.diags.push(
@@ -169,6 +170,25 @@ impl Parser {
             }
             _ => Err(self.error_here("a name")),
         }
+    }
+
+    /// A word reserved for future use (spec/stability.md §4.3), wherever it
+    /// appears: as a name, a value or the start of a line. Same code as a
+    /// keyword used as a name, E0102.
+    fn reserved(&mut self, k: Kw) -> Bail {
+        let span = self.span();
+        self.diags.push(
+            Diagnostic::error(
+                "E0102",
+                span,
+                format!("`{}` is reserved for future use", k.as_str()),
+            )
+            .with_note(format!(
+                "prom keeps `{0}` free so a later version can give it a meaning without breaking programs; if it is a name, pick another one, for example `my_{0}`",
+                k.as_str()
+            )),
+        );
+        Bail
     }
 
     fn qual_name(&mut self) -> PResult<QualName> {
@@ -288,6 +308,10 @@ impl Parser {
             Tok::Kw(Kw::Test) => self.test_decl().map(Decl::Test),
             Tok::Ident(_) if self.word_at(1, "has") => self.record_decl().map(Decl::Record),
             Tok::Ident(_) if *self.peek_at(1) == Tok::Kw(Kw::Is) && self.word_at(2, "one") => self.choice_decl().map(Decl::Choice),
+            Tok::Kw(k) if k.is_reserved() => {
+                let k = *k;
+                Err(self.reserved(k))
+            }
             Tok::Kw(k @ (Kw::Ask | Kw::Set | Kw::When | Kw::If | Kw::Finish | Kw::Stop)) => {
                 let k = *k;
                 self.diags.push(
@@ -693,6 +717,7 @@ impl Parser {
                 ));
                 Err(Bail)
             }
+            Tok::Kw(k) if k.is_reserved() => Err(self.reserved(k)),
             _ => {
                 let e = self.whole_expr()?;
                 self.end_of_line()?;
@@ -1386,6 +1411,7 @@ impl Parser {
             Tok::Kw(Kw::Yes | Kw::True) => ExprKind::Bool(true),
             Tok::Kw(Kw::No | Kw::False) => ExprKind::Bool(false),
             Tok::Kw(Kw::Missing) => ExprKind::Missing,
+            Tok::Kw(k) if k.is_reserved() => return Err(self.reserved(k)),
             Tok::Ident(n) if n == "run" && matches!(self.peek_at(1), Tok::Ident(_)) => {
                 return self.run_expr();
             }
@@ -1477,6 +1503,24 @@ mod tests {
 
     fn codes(src: &str) -> Vec<&'static str> {
         parse_src(src).1
+    }
+
+    #[test]
+    fn reserved_words_are_rejected_everywhere() {
+        for word in ["break", "ensure", "wait"] {
+            for src in [
+                format!("flow {word}:\n    finish\n"),
+                format!("{word} has:\n    a: text\n"),
+                format!("flow f:\n    set {word} to 1\n    finish\n"),
+                format!("flow f:\n    set x to {word}\n    finish\n"),
+                format!("flow f:\n    {word}\n    finish\n"),
+                format!("{word}\n"),
+            ] {
+                assert_eq!(codes(&src), vec!["E0102"], "{src}");
+            }
+        }
+        // Only the exact lowercase spelling is reserved.
+        assert!(codes("flow f:\n    set waits to 1\n    set Break to 2\n    finish\n").is_empty());
     }
 
     #[test]

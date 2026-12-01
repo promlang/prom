@@ -1,6 +1,8 @@
-# Prom: core specification (v0.2)
+# Prom: core specification
 
-> Status: **draft**. `prom check`, `prom run` and `prom test` implement this version. This version replaces the M0 syntax (`fn`, `->`, `match`, `provider`, `type {}`), which leaned too far toward programmers.
+Spec version **0.1**, implemented by prom 0.1.0. What may change during 0.x, and how, is described in [stability.md](stability.md).
+
+> `prom check`, `prom run` and `prom test` implement this version. It replaces the early M0 syntax (`fn`, `->`, `match`, `provider`, `type {}`), which leaned too far toward programmers.
 > The semantics (deterministic flow, per-step context, exhaustive branch checking) stay the same. Only the way you write it changes.
 
 Prom is for **anyone who wants to work with AI**, not only programmers. Reading a `.prom` file should feel like reading a set of work instructions written in plain English, with prompts written in the author's own language.
@@ -592,12 +594,18 @@ test "an invoice whose lines do not add up is rejected":
 
 ## 9. Keywords
 
-Reserved keywords, which cannot be used as names:
+Keywords, which cannot be used as names:
 
 ```
 use flow ask set add if else when otherwise for finish stop test
 pretend expect knowledge and or not is yes no true false missing
 together repeat
+```
+
+Words reserved for future use. They have no meaning yet and cannot be used anywhere, as names or otherwise (E0102), so that a later version can give them one without breaking programs. Why these words were chosen is in [stability.md](stability.md) §4.3.
+
+```
+break ensure wait
 ```
 
 Contextual keywords, which are special only in their own position and can still be used as names elsewhere:
@@ -618,8 +626,10 @@ The built-in type names `text`, `number` and `integer` are not keywords, but the
 | `prom check` | Checks the whole project: syntax, names, types, `when` branch coverage, every path ends, tests are valid |
 | `prom run <flow> --input <file.json>` | Runs a flow |
 | `prom test [--offline]` | Runs tests. `--offline` runs only tests that need no AI |
-| `prom trace <run-id>` | Shows the path, context, answer and cost of each question |
-| `prom replay <run-id>` | Replays a run without calling the AI |
+| `prom tokens <file.prom>` | Prints the tokens of one file as JSON Lines ([tokens.md](tokens.md)) |
+| `prom ast <file.prom>` | Prints the parse tree of one file as JSON ([ast.md](ast.md)) |
+| `prom trace <run-id>` | Planned, not in 0.1: shows the path, context, answer and cost of each question |
+| `prom replay <run-id>` | Planned, not in 0.1: replays a run without calling the AI |
 
 ---
 
@@ -630,4 +640,3 @@ The built-in type names `text`, `number` and `integer` are not keywords, but the
 3. **Letting the AI call other flows** from inside a question (tools).
 4. **Large documents**: load only the relevant parts.
 5. **Catching errors** after `stop`.
-6. **Running independent questions in parallel**.

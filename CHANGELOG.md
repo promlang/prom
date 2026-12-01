@@ -1,0 +1,104 @@
+# Changelog
+
+All notable changes to prom are listed here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+the 0.x rules in [spec/stability.md](spec/stability.md).
+
+## [0.1.0] - Unreleased
+
+The first public release. It implements spec version 0.1
+([spec/core.md](spec/core.md)). From this release on, the syntax is frozen
+for 0.x: breaking changes follow [spec/stability.md](spec/stability.md).
+
+### Language: basic
+
+- `flow` declares a process with its inputs (`and`, `as <type>`) and its
+  result (`gives <type>`). A single `.prom` file runs on its own, without
+  `prom.toml` or imports.
+- `ask <name>, answer is <type>:` with a free-text prompt block in any human
+  language. Answer types: `text`, `number`, `integer`, `yes/no`,
+  `one of a, b, c`, `list of X`, and record types.
+- `ask ..., with <document>` gives a question a document found by name
+  (`prices` finds `prices.md` or `prices.txt`); `about` limits what the AI
+  sees; `using` picks a model.
+- `when <answer> is a:` with `or` for several answers and `otherwise` for the
+  rest, including an answer outside the list. `prom check` requires every
+  answer to be handled (E0260).
+- `if` / `else if` / `else`, with `is`, `is not`, `is missing`,
+  `is one of ...`, comparisons, `and`, `or`, `not`.
+- `set ... to`, `add ... to`, `for each ... in`, `for each n from 1 to 10`.
+- `finish with`, `stop with`, `run` another flow (inputs passed by name, or
+  `with name: value`), and `hand over to`.
+- Tests in the same file: `test "name":`, input values, `pretend` to fix an
+  AI answer (`then` for one answer per loop round), `expect steps:` and
+  `expect stop:`.
+- Names may use any script and are compared in Unicode NFC; prompts and
+  description strings may be written in any language.
+
+### Language: advanced
+
+- Record types (`<name> has:`), named choices (`<name> is one of:`),
+  `use /path as name`, and `knowledge` declarations for documents whose file
+  name differs.
+- Models configured in `prom.toml` (`[models.<name>]`, keys read from
+  environment variables).
+- `together:` runs several `ask` and `set` lines at the same time; results,
+  path and trace keep the written order (E0300 to E0302).
+- `repeat while`, limited to 1,000,000 rounds by default
+  (`[run] max_repeat`).
+- `when` on text and numbers, with values written out and a required
+  `otherwise:`.
+- `add to list:` with a record written as a block.
+- Built-ins that never call the AI: text (`length`, `part`, `split`, `join`,
+  `trim`, `lower`, `upper`, `text_of`, `number_of`, ...), characters
+  (`is_letter`, `is_numeric`, `is_mark`, `normalize`, `character_of`), lists
+  (`count`, `sum`, `item`, `first`, `last`, `part`) and `read_file`.
+- Flows may run themselves or each other, up to 1000 levels deep.
+- `break`, `ensure` and `wait` are reserved for future use and rejected as
+  names (E0102).
+
+### Tools
+
+- `prom check [file-or-folder]` checks syntax, names, types, `when`
+  coverage, that every path ends, unchecked optional values (W0280), and
+  tests. It never calls the AI, labels each flow as AI or deterministic, and
+  counts offline tests. Error codes are listed in
+  [spec/errors.md](spec/errors.md).
+- `prom run <file.prom> [text]` runs a flow; `--input <json>` gives several
+  inputs, `--flow <name>` picks a flow.
+- `prom test [file-or-folder] [--offline]` runs tests; `--offline` runs only
+  tests whose questions are all pretended, with no AI call.
+- `prom tokens <file.prom>` prints the lexer's tokens as JSON Lines
+  ([spec/tokens.md](spec/tokens.md)).
+- `prom ast <file.prom>` prints the parse tree as JSON
+  ([spec/ast.md](spec/ast.md)).
+- `selfhost/lexer.prom`, the prom lexer written in prom, produces the same
+  tokens as the Rust lexer on every `.prom` file in the repository.
+
+### Providers
+
+- The core has no AI client. Questions go to a provider, a separate
+  executable (`prom-provider-<name>`) speaking protocol 1
+  ([spec/providers.md](spec/providers.md)).
+- `anthropic`: the Anthropic Messages API, with `ANTHROPIC_API_KEY`.
+- `claude-code`: Claude Code on the local machine, no API key.
+- Without a `provider` setting, prom uses the first ready provider, in the
+  order `anthropic`, `claude-code`.
+
+### Playground
+
+- `prom check`, `prom test` and a step-by-step run compiled to WebAssembly
+  for the browser, at [promlang.dev](https://promlang.dev). The person
+  answers each question, or the answers come from a test's `pretend` lines;
+  no AI is called.
+
+### Installers
+
+- Release builds for macOS (arm64, x86_64), Linux (x86_64, arm64, statically
+  linked) and Windows (x86_64), published with SHA-256 checksums.
+- `install.sh` (macOS, Linux) and `install.ps1` (Windows) download a
+  release, verify its checksum and install `prom` and both providers into
+  `~/.prom/bin`, without sudo. `PROM_HOME` and `PROM_VERSION` choose the
+  location and the version.
+
+[0.1.0]: https://github.com/promlang/prom/releases/tag/v0.1.0

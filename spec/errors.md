@@ -19,7 +19,7 @@ Messages are printed in English so they are easy to search for. Each message com
 | Code | Meaning |
 |---|---|
 | E0100 | Something unexpected at this position |
-| E0102 | Keyword used as a name, for example `ask stop` |
+| E0102 | Keyword used as a name, for example `ask stop`; or a word reserved for future use (`break`, `ensure`, `wait`) used anywhere |
 | E0103 | Indentation at the top level of the file |
 | E0104 | Module path in `use` does not start with `/` |
 | E0107 | `test`, `pretend`, `expect` or `flow` placed inside a flow |

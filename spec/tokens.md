@@ -59,12 +59,18 @@ There are eleven kinds.
 
 ### 2.1. `keyword`
 
-Exactly these 27 words, case-sensitive, are keywords:
+Exactly these 30 words, case-sensitive, are keywords:
 
 ```
 use flow ask set add if else when otherwise for finish stop test pretend
 expect knowledge and or not is yes no true false missing together repeat
+break ensure wait
 ```
+
+The last three, `break`, `ensure` and `wait`, have no meaning yet: they are
+reserved for future use ([`stability.md`](stability.md) §4.3). They are
+`keyword` tokens all the same, so giving one a meaning later changes no
+token. The parser rejects them wherever they appear (E0102).
 
 A word is checked against this list **after** NFC normalization. Anything
 else is a `name`, including words that read like keywords in the grammar but

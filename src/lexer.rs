@@ -40,6 +40,12 @@ pub enum Kw {
     Missing,
     Together,
     Repeat,
+    // Reserved for future use (spec/stability.md §4.3). Lexed as keywords so
+    // that giving them a meaning later changes no token; the parser rejects
+    // them wherever they appear (E0102).
+    Break,
+    Ensure,
+    Wait,
 }
 
 impl Kw {
@@ -72,6 +78,9 @@ impl Kw {
             "missing" => Kw::Missing,
             "together" => Kw::Together,
             "repeat" => Kw::Repeat,
+            "break" => Kw::Break,
+            "ensure" => Kw::Ensure,
+            "wait" => Kw::Wait,
             _ => return None,
         })
     }
@@ -105,7 +114,15 @@ impl Kw {
             Kw::Together => "together",
             Kw::Missing => "missing",
             Kw::Repeat => "repeat",
+            Kw::Break => "break",
+            Kw::Ensure => "ensure",
+            Kw::Wait => "wait",
         }
+    }
+
+    /// A word kept free for a later version: no meaning yet, and not a name.
+    pub fn is_reserved(self) -> bool {
+        matches!(self, Kw::Break | Kw::Ensure | Kw::Wait)
     }
 }
 
@@ -150,6 +167,7 @@ impl Tok {
     pub fn describe(&self) -> String {
         match self {
             Tok::Ident(n) => format!("identifier `{n}`"),
+            Tok::Kw(k) if k.is_reserved() => format!("reserved word `{}`", k.as_str()),
             Tok::Kw(k) => format!("keyword `{}`", k.as_str()),
             Tok::Str(_) => "string".into(),
             Tok::Int(_) | Tok::Float(_) => "number".into(),

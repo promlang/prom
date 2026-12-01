@@ -189,6 +189,12 @@ const INLINE: &[(&str, &str)] = &[
         "control characters in a text",
         "set x to \"a\u{1}b\u{7f}c\"\n",
     ),
+    // Reserved for future use: keyword tokens, unlike the words around them
+    // (spec/stability.md §4.3).
+    (
+        "reserved words",
+        "break ensure wait Break WAIT waits ensured map match return continue\n",
+    ),
     (
         "decomposed keyword",
         // `is` is plain ASCII; this checks that an accented name typed
