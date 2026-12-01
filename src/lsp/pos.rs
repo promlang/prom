@@ -1,0 +1,110 @@
+//! Positions: prom spans are byte offsets, LSP positions are a line and a
+//! column counted in UTF-16 code units.
+
+use lsp_types::{Position, Range};
+
+/// Byte offsets where each line starts, to turn offsets into positions and back.
+pub struct LineIndex<'t> {
+    text: &'t str,
+    starts: Vec<usize>,
+}
+
+impl<'t> LineIndex<'t> {
+    pub fn new(text: &'t str) -> Self {
+        let mut starts = vec![0];
+        starts.extend(text.match_indices('\n').map(|(i, _)| i + 1));
+        LineIndex { text, starts }
+    }
+
+    /// The LSP position of a byte offset. Offsets past the end, or inside a
+    /// character, move back to the nearest character start.
+    pub fn position(&self, offset: usize) -> Position {
+        let offset = floor_char(self.text, offset);
+        let line = match self.starts.binary_search(&offset) {
+            Ok(i) => i,
+            Err(i) => i - 1,
+        };
+        let start = self.starts[line];
+        let character = self.text[start..offset].encode_utf16().count();
+        Position::new(line as u32, character as u32)
+    }
+
+    pub fn range(&self, start: usize, end: usize) -> Range {
+        Range::new(self.position(start), self.position(end.max(start)))
+    }
+
+    /// The byte offset of an LSP position. A column past the end of its line
+    /// means the end of the line; a line past the end means the end of the text.
+    pub fn offset(&self, pos: Position) -> usize {
+        let Some(&start) = self.starts.get(pos.line as usize) else {
+            return self.text.len();
+        };
+        let line = &self.text[start..];
+        let line = &line[..line.find('\n').unwrap_or(line.len())];
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        let mut units = 0u32;
+        for (i, c) in line.char_indices() {
+            if units >= pos.character {
+                return start + i;
+            }
+            units += c.len_utf16() as u32;
+        }
+        start + line.len()
+    }
+
+    /// The text from the start of the line holding `offset` up to `offset`.
+    pub fn line_before(&self, offset: usize) -> &'t str {
+        let offset = floor_char(self.text, offset);
+        let line = match self.starts.binary_search(&offset) {
+            Ok(i) => i,
+            Err(i) => i - 1,
+        };
+        &self.text[self.starts[line]..offset]
+    }
+
+    /// Byte offset of the start of the line holding `offset`.
+    pub fn line_start(&self, offset: usize) -> usize {
+        let offset = offset.min(self.text.len());
+        match self.starts.binary_search(&offset) {
+            Ok(i) => self.starts[i],
+            Err(i) => self.starts[i - 1],
+        }
+    }
+}
+
+fn floor_char(text: &str, offset: usize) -> usize {
+    let mut o = offset.min(text.len());
+    while !text.is_char_boundary(o) {
+        o -= 1;
+    }
+    o
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn utf16_columns() {
+        // `ữ` is 3 bytes and 1 unit; `😀` is 4 bytes and 2 units.
+        let text = "a\nxữ😀b\n";
+        let ix = LineIndex::new(text);
+        let b = text.find('b').unwrap();
+        assert_eq!(ix.position(b), Position::new(1, 4));
+        assert_eq!(ix.offset(Position::new(1, 4)), b);
+        assert_eq!(ix.offset(Position::new(1, 2)), text.find('😀').unwrap());
+        // Past the end of a line or of the text.
+        assert_eq!(ix.offset(Position::new(1, 99)), text.len() - 1);
+        assert_eq!(ix.offset(Position::new(9, 0)), text.len());
+        // Inside a character.
+        assert_eq!(ix.position(b - 1), Position::new(1, 2));
+    }
+
+    #[test]
+    fn crlf() {
+        let text = "ab\r\ncd";
+        let ix = LineIndex::new(text);
+        assert_eq!(ix.offset(Position::new(0, 9)), 2);
+        assert_eq!(ix.position(5), Position::new(1, 1));
+    }
+}

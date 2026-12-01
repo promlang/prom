@@ -8,6 +8,11 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Added
 
+- `prom lsp`: a language server for editors, over stdin and stdout. It shows
+  the problems `prom check` finds while you type (unsaved text included, with
+  the lone-file rule when there is no `prom.toml`), and offers go to
+  definition, hover, document symbols and basic completion. Setup for
+  VS Code, Neovim and Helix is in [editors/README.md](editors/README.md).
 - A variable can start as `missing` and get a value later:
   `set found to missing`, then `set found to word`. It takes the type of the
   first value set after it, in the order the flow is written, and is

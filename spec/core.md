@@ -643,6 +643,7 @@ The built-in type names `text`, `number` and `integer` are not keywords, but the
 | `prom test [--offline]` | Runs tests. `--offline` runs only tests that need no AI |
 | `prom tokens <file.prom>` | Prints the tokens of one file as JSON Lines ([tokens.md](tokens.md)) |
 | `prom ast <file.prom>` | Prints the parse tree of one file as JSON ([ast.md](ast.md)) |
+| `prom lsp` | Starts a language server (Language Server Protocol, over stdin and stdout) for editors: the same diagnostics as `prom check` while you type, go to definition, hover, document symbols and completion. See [editors/README.md](../editors/README.md) |
 | `prom trace <run-id>` | Planned, not in 0.1: shows the path, context, answer and cost of each question |
 | `prom replay <run-id>` | Planned, not in 0.1: replays a run without calling the AI |
 

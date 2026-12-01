@@ -104,7 +104,7 @@ versioned by the `protocol` field of each request, now `1`.
 ### 2.6. Commands and flags
 
 The commands and flags listed by `prom --help` (`check`, `run`, `test`,
-`tokens`, `ast`, `--offline`, `--input`, `--flow`, `--version`) keep their
+`tokens`, `ast`, `lsp`, `--offline`, `--input`, `--flow`, `--version`) keep their
 meaning, and exit codes keep theirs: 0 for success; 1 when a program has
 errors, a test fails or a run stops; 2 for a command used the wrong way. Human-readable
 output (the layout of `prom check`, test reports) may change in any release.
@@ -114,6 +114,9 @@ output (the layout of `prom check`, test reports) may change in any release.
 - The Rust library (`prom` crate) and its API, and the playground's
   JavaScript API. They are internal and change freely.
 - Commands that are planned but not in 0.1 (`prom trace`, `prom replay`).
+- What `prom lsp` offers beyond its diagnostics, which are those of
+  `prom check`: go to definition, hover text, symbols and completion may
+  change in any release.
 - `prom.toml` keys other than those documented in core.md §2.1.
 
 ## 3. How a breaking change is made

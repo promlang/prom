@@ -90,6 +90,17 @@ pub fn name_key(s: &str) -> String {
 }
 
 pub fn load(target: &Path) -> (Project, Vec<Diagnostic>) {
+    load_with(target, &|_| None)
+}
+
+/// Like [`load`], but `overlay` gives the text of a file instead of the disk
+/// when it returns `Some` (an editor's unsaved buffer, for `prom lsp`). A file
+/// given by `overlay` counts as existing even if it is not on disk yet.
+pub fn load_with(
+    target: &Path,
+    overlay: &dyn Fn(&Path) -> Option<String>,
+) -> (Project, Vec<Diagnostic>) {
+    let read = |p: &Path| overlay(p).or_else(|| std::fs::read_to_string(p).ok());
     let mut diags = vec![];
     let target = std::fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
     let start_dir = if target.is_dir() {
@@ -101,12 +112,12 @@ pub fn load(target: &Path) -> (Project, Vec<Diagnostic>) {
     let mut sources = SourceMap::default();
     let config_dir = start_dir
         .ancestors()
-        .find(|d| d.join(CONFIG_FILE).is_file())
+        .find(|d| d.join(CONFIG_FILE).is_file() || overlay(&d.join(CONFIG_FILE)).is_some())
         .map(Path::to_path_buf);
     let (root, config, has_config) = match config_dir {
         Some(dir) => {
             let path = dir.join(CONFIG_FILE);
-            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            let text = read(&path).unwrap_or_default();
             let fid = sources.add(path, text);
             let cfg = parse_config(fid, &sources.get(fid).text, &mut diags);
             (dir, cfg, true)
@@ -127,7 +138,7 @@ pub fn load(target: &Path) -> (Project, Vec<Diagnostic>) {
         &mut files,
         &mut knowledge,
     );
-    if target.is_file() && !files.contains(&target) {
+    if (target.is_file() || overlay(&target).is_some()) && !files.contains(&target) {
         files.push(target.clone());
     }
     files.sort();
@@ -135,7 +146,7 @@ pub fn load(target: &Path) -> (Project, Vec<Diagnostic>) {
     let mut modules = vec![];
     let mut entry = None;
     for path in files {
-        let Ok(text) = std::fs::read_to_string(&path) else {
+        let Some(text) = read(&path) else {
             diags.push(Diagnostic::error(
                 "E0200",
                 Span::new(FileId(u32::MAX), 0, 0),

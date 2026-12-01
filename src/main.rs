@@ -30,6 +30,8 @@ Usage:
                                         (format: spec/tokens.md)
   prom ast <file.prom>                  Print the parse tree of one file as JSON
                                         (format: spec/ast.md)
+  prom lsp                              Start the language server on stdin/stdout
+                                        (for editors; see editors/README.md)
   prom --version                        Print the version
 
 The AI key is read from ANTHROPIC_API_KEY (or the variable named in prom.toml).
@@ -43,6 +45,7 @@ fn main() -> ExitCode {
         Some("test") => cmd_test(&args[1..]),
         Some("tokens") => cmd_tokens(&args[1..]),
         Some("ast") => cmd_ast(&args[1..]),
+        Some("lsp") => cmd_lsp(),
         Some("--version" | "-V") => {
             println!("prom {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
@@ -54,6 +57,16 @@ fn main() -> ExitCode {
         Some(other) => {
             eprintln!("prom: unknown command `{other}`\n\n{USAGE}");
             ExitCode::from(2)
+        }
+    }
+}
+
+fn cmd_lsp() -> ExitCode {
+    match prom::lsp::run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("prom lsp: {e}");
+            ExitCode::FAILURE
         }
     }
 }

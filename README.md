@@ -128,6 +128,7 @@ ok: 0 errors, 0 warnings
 - [`spec/ast.md`](spec/ast.md): the `prom ast` JSON parse tree, the reference for checking another parser against this one
 - [`CHANGELOG.md`](CHANGELOG.md): what each release contains
 - [`src/`](src/): the compiler and runtime, in Rust
+- [`editors/`](editors/): editor support; `prom lsp` is the language server ([setup](editors/README.md))
 - [`providers/`](providers/): AI providers, each a separate package
 - [`tests/fixtures/errors/`](tests/fixtures/errors/): files that are wrong on purpose; each declares the error codes it must produce
 - [`examples/reply/`](examples/reply/): reply to a customer message; one file, basic keywords only

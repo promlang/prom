@@ -16,6 +16,11 @@ serde_json = "1.0.154"
 toml = "0.9"
 unicode-normalization = "0.1.26"
 
+# `prom lsp` (src/lsp/). Not built for the browser playground.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+lsp-server = "0.10"
+lsp-types = "0.97"
+
 [workspace]
 members = [".", "providers/anthropic", "providers/claude-code", "playground"]
 default-members = [".", "providers/anthropic", "providers/claude-code"]
