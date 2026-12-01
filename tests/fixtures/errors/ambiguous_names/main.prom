@@ -1,4 +1,4 @@
-# expect: E0206 E0211
+# expect: E0206
 # `ticket`, `billing` and `faq` are each in more than one file.
 flow f ticket, gives text:
     ask kind, answer is billing.reply, with faq:

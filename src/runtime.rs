@@ -327,12 +327,14 @@ impl<'p, 'a> Runtime<'p, 'a> {
                     .modules
                     .iter()
                     .enumerate()
-                    .flat_map(|(i, x)| {
+                    // The first declaration of each file, as `prom check`
+                    // reads a name declared twice in one file.
+                    .filter_map(|(i, x)| {
                         x.ast
                             .decls
                             .iter()
-                            .filter(|d| is_type(d, &n.name))
-                            .map(move |d| (i, d))
+                            .find(|d| is_type(d, &n.name))
+                            .map(|d| (i, d))
                     })
                     .collect();
                 if hits.len() == 1 { Some(hits[0]) } else { None }

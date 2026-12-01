@@ -1,0 +1,17 @@
+# expect: E0206
+# `ticket` is declared in /orders and /support, whose names say which one is
+# meant: `orders.ticket`. `invoice` is declared in two modules both called
+# `billing`, so `billing.invoice` does not say which one either; `use ... as`
+# gives one of them a name of its own. A record written as a block of an
+# ambiguous type is reported as such, not as an unknown type.
+use /y/billing as later
+
+flow f t as orders.ticket, gives text:
+    set a to ticket:
+        subject: "s"
+    set b to billing.invoice:
+        total: 1
+    set c to table of billing.invoice
+    set d to later.invoice:
+        total: 2
+    finish with t.subject

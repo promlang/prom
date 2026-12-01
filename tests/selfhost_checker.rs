@@ -524,6 +524,7 @@ fn compare_broken() {
         "tests/fixtures/diagnostics/golden",
         "tests/fixtures/errors/ambiguous_names",
         "tests/fixtures/errors/ambiguous_module",
+        "tests/fixtures/errors/ambiguous_types",
         "tests/fixtures/errors/use_twice",
         "selfhost",
     ];

@@ -1,0 +1,14 @@
+# expect: E0207
+# Two questions of a flow whose names become the same without accents: the
+# problem is at the second one, with a note naming the first.
+flow f message as text, gives text:
+    ask chủ_đề about message, answer is text:
+        Topic.
+    if chủ_đề is "x":
+        ask chu_de about message, answer is text:
+            Topic again.
+        finish with chu_de
+    for each word in split(message, " "):
+        ask chũ_đề about word, answer is text:
+            Topic of a word.
+    finish with chủ_đề

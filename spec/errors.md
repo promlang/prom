@@ -41,10 +41,10 @@ Messages are printed in English so they are easy to search for. Each message com
 | E0201 | `use` points to a module that is not in the project |
 | E0204 | Two `use` lines set the same name |
 | E0205 | File or folder name is not lowercase ASCII (a-z, 0-9, `_`, `-`) |
-| E0206 | Name exists in several files; state which file |
+| E0206 | Name exists in several files, or several modules have the same short name; state which one (with `use ... as` for a module) |
 | E0207 | Two names become identical once diacritics are removed (`chủ_đề` and `chu_de`) |
 | E0209 | `prom.toml` is malformed, including a `[run] max_repeat` that is not a whole number above 0 |
-| E0210 | Duplicate declaration name in one file, or same name as a built-in type |
+| E0210 | Duplicate declaration name in one file (the first declaration is the one used), or same name as a built-in type |
 | E0211 | Type does not exist, or a flow input has no type |
 | E0212 | Duplicate field name or duplicate choice |
 | E0213 | Empty set of choices |

@@ -75,7 +75,7 @@ symbols has:
     types: table of table of text        "for each module, its types: name to symbol"
     owners: table of list of text        "for each type name, the modules that declare it"
     aliases: table of table of text      "for each module, the names its `use` lines set, to the module each names"
-    flows: table of table of parser.node "for each module, its flows by name (the last one, for a name used twice)"
+    flows: table of table of parser.node "for each module, its flows by name (the first one, for a name used twice)"
     declared: table of table of text     "for each module, the names of its `knowledge` lines, to their paths"
     records: table of parser.node        "for each record symbol, its declaration"
     documents: table of list of text     "for each document key, the files that have it"
@@ -116,6 +116,7 @@ step has:
     name: text
     ty: text
     in_loop: yes/no    "whether it is asked inside a loop, so a test may give it several answers"
+    at: places.span    "where its name is written, after `ask`"
 
 # What a test refers to as a question: `found`, the question, and its key
 # `<module> <flow> <question>`.
@@ -160,7 +161,11 @@ flow check project as project, gives list of diagnostic:
             if d.node is "flow":
                 set w to run statements.check_flow with scene: here, decl: d
                 set found to found + w.diagnostics
-                set steps[here.module + " " + d.name] to w.steps
+                # A flow declared twice: the first one is the flow of that
+                # name.
+                set key to here.module + " " + d.name
+                if not (steps has key):
+                    set steps[key] to w.steps
                 for each c in w.calls:
                     add first(split(c, " ")) to used
         set uses[here.module] to used
@@ -268,8 +273,9 @@ flow collect project as project, gives collection:
                 if d.name is one of "text", "number", "integer":
                     add (run problem with book: book, code: "E0210", at: at, message: "`" + d.name + "` is a built-in type", notes: []) to found
                 else if local_types has d.name:
+                    # The first declaration is the one used, here as in the
+                    # other files.
                     add (run problem with book: book, code: "E0210", at: at, message: "`" + d.name + "` is declared twice in this file", notes: []) to found
-                    set local_types[d.name] to sym
                 else:
                     set local_types[d.name] to sym
                     set owners[d.name] to (run list_table with t: owners, key: d.name) + [m.name]
@@ -277,12 +283,14 @@ flow collect project as project, gives collection:
                 if local_knowledge has d.name:
                     set at to run places.word_span with book: book, at: d, steps: 1
                     add (run problem with book: book, code: "E0210", at: at, message: "knowledge `" + d.name + "` is declared twice in this file", notes: []) to found
-                set local_knowledge[d.name] to d.path
+                else:
+                    set local_knowledge[d.name] to d.path
             else if d.node is "flow":
                 if local_flows has d.name:
                     set at to run places.word_span with book: book, at: d, steps: 1
                     add (run problem with book: book, code: "E0210", at: at, message: "flow `" + d.name + "` is declared twice in this file", notes: []) to found
-                set local_flows[d.name] to d
+                else:
+                    set local_flows[d.name] to d
         set types[m.name] to local_types
         set aliases[m.name] to local_aliases
         set flows[m.name] to local_flows
@@ -466,11 +474,36 @@ flow resolve_type scene as scene and type as parser.node and quiet as yes/no, gi
         finish with { ty: "unknown", diagnostics: [] }
     set at to run places.type_span with book: book, type: t
     if r.kind is "ambiguous":
-        set note to "write which one, e.g. `" + last(split(first(r.places), "/")) + "." + t.name + "` (found in " + join(r.places, ", ") + ")"
-        set d to run problem with book: book, code: "E0206", at: at, message: "`" + t.name + "` is declared in more than one file", notes: [note]
+        set start to run places.token_at with book: book, line: t.line, col: t.col
+        set d to run ambiguous_type with scene: scene, name: t.name, found_in: r.places, start: start, at: at
         finish with { ty: "unknown", diagnostics: [d] }
     set d to run problem with book: book, code: "E0211", at: at, message: "unknown type `" + t.name + "`", notes: ["built-in types are text, number, integer and yes/no"]
     finish with { ty: "unknown", diagnostics: [d] }
+
+# E0206 for a written type that names more than one declaration
+# (src/check.rs, `ambiguous_type`): `ticket`, declared in several files, or
+# `billing.ticket`, with several modules called `billing`. `start` is the
+# type's first token, `at` its span.
+flow ambiguous_type scene as scene and name as text and found_in as list of text and start as integer and at as places.span, gives diagnostic:
+    set book to scene.book
+    set parts to split(name, ".")
+    if count(parts) is 2:
+        set at_module to run places.token_span with book: book, first: start, last: start
+        finish with run ambiguous_module with book: book, name: parts[1], found_in: found_in, at: at_module
+    set short to last(split(first(found_in), "/"))
+    set listed to join(found_in, ", ")
+    # `billing.ticket` is a way to say which one only when `billing` names
+    # that module.
+    set m to run resolve_module with symbols: scene.symbols, module: scene.module, name: short
+    set note to "write which one: add `use " + first(found_in) + " as <name>` at the top of the file, then write `<name>." + name + "` (found in " + listed + ")"
+    if m.kind is "found" and m.value is first(found_in):
+        set note to "write which one, e.g. `" + short + "." + name + "` (found in " + listed + ")"
+    finish with run problem with book: book, code: "E0206", at: at, message: "`" + name + "` is declared in more than one file", notes: [note]
+
+# E0206 for `billing.x` when more than one module is called `billing`.
+flow ambiguous_module book as places.book and name as text and found_in as list of text and at as places.span, gives diagnostic:
+    set note to "found " + join(found_in, ", ") + "; add `use " + first(found_in) + " as <name>` at the top of the file"
+    finish with run problem with book: book, code: "E0206", at: at, message: "more than one module is called `" + name + "`", notes: [note]
 
 # The type of an input of a flow: written after `as`, or the type with the
 # input's name (spec/core.md §4.4).
@@ -669,7 +702,7 @@ flow find_step symbols as symbols and steps as table of list of step and module 
         set m to run resolve_module with symbols: symbols, module: module, name: parts[1]
         if m.kind is "found":
             finish with run step_in with steps: steps, module: m.value, flow_name: parts[2], name: parts[3]
-    finish with { found: no, key: "", step: { name: "", ty: "unknown", in_loop: no } }
+    finish with { found: no, key: "", step: { name: "", ty: "unknown", in_loop: no, at: { line: 0, col: 0, end_line: 0, end_col: 0 } } }
 
 # The first question called `name` in a flow.
 flow step_in steps as table of list of step and module as text and flow_name as text and name as text, gives step_found:
@@ -677,7 +710,7 @@ flow step_in steps as table of list of step and module as text and flow_name as 
     for each s in run step_table with t: steps, key: key:
         if s.name is name:
             finish with { found: yes, key: key + " " + name, step: s }
-    finish with { found: no, key: "", step: { name: "", ty: "unknown", in_loop: no } }
+    finish with { found: no, key: "", step: { name: "", ty: "unknown", in_loop: no, at: { line: 0, col: 0, end_line: 0, end_col: 0 } } }
 
 
 # ----- problems -----

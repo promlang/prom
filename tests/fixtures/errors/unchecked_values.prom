@@ -1,0 +1,15 @@
+# expect: E0243 E0250 E0264 E0211 E0240
+# A value is looked into for its own problems even when the line is wrong
+# for another reason: added to a list that cannot be changed (E0243) or to
+# something that is not a list (E0250), or compared in `when` on text
+# (E0264). Its problems are its own (E0211, E0240); nothing is reported
+# about whether the list could take it.
+flow f message as text and items as list of text, gives text:
+    add text_of(count(table of nowhere)) to items
+    add unknown_name to items
+    set total to 3
+    add text_of(count(table of elsewhere)) to total
+    when message is text_of(count(table of anywhere)):
+        finish with "same"
+    otherwise:
+        finish with message

@@ -44,6 +44,26 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   record is written once under `$defs` and referred to with `$ref`.
   Structured outputs do not take recursive schemas, so an `ask` whose answer
   holds one is a new error, E0258.
+- `prom check`, bugs found by writing the checker in prom:
+  - A type, flow or `knowledge` line declared twice in one file is still
+    reported (E0210), and now the first declaration is the one used, in
+    that file as in the others and at runtime. The file used the second
+    one before.
+  - `billing.ticket`, where two modules are called `billing`, is now
+    "more than one module is called `billing`" at the module's name,
+    suggesting `use /a/billing as <name>`; it was "`billing.ticket` is
+    declared in more than one file", suggesting `billing.billing.ticket`.
+    A type declared in two modules with the same short name now suggests
+    `use ... as` too, instead of a `billing.ticket` that is just as
+    ambiguous.
+  - A record written as a block of a type declared in more than one file
+    is E0206, as everywhere else, not "unknown type" (E0211).
+  - Two questions whose names become the same without accents (E0207) are
+    reported at the second question, with a note naming the first and its
+    line, not at the flow's name.
+  - The value of `add x to list` is checked when `list` cannot be changed
+    or is not a list, and so is a value that E0264 rejects in `when`; only
+    the value's own problems are reported.
 
 ### Self-hosting
 
@@ -59,7 +79,7 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   reports for 25 codes (names declared twice, modules and documents,
   statements, tests, written types), messages, notes and ranges included.
   `tests/selfhost_checker.rs` compares both checkers on every file and
-  project in the repository (160 inputs, 306 diagnostics, all matching),
+  project in the repository (177 inputs, 352 diagnostics, all matching),
   and, when asked, on randomly broken copies of them.
 - New error fixtures for codes no file showed: `duplicate_names`,
   `empty_choice`, `use_twice`, `ambiguous_names`, `tests_flow`,

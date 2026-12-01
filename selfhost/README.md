@@ -292,16 +292,18 @@ PROM_CASES=3000 PROM_SEED=7 cargo test --release --test selfhost_checker -- --ig
 
 ### Status
 
-All 160 inputs match: 306 diagnostics with the codes of part 1, on 85
-files, 24 projects and 51 error fixtures. Six fixtures were added for codes
+All 177 inputs match: 352 diagnostics with the codes of part 1, on 94
+files, 27 projects and 56 error fixtures. Six fixtures were added for codes
 no file showed (`duplicate_names`, `empty_choice`, `use_twice`,
-`ambiguous_names`, `tests_flow`, `test_without_flow`) and one for the
-ranges of every kind of statement and value (`unreached_lines`).
+`ambiguous_names`, `tests_flow`, `test_without_flow`), one for the
+ranges of every kind of statement and value (`unreached_lines`), and four
+for the bugs of the Rust checker found on the way (`duplicate_first`,
+`ambiguous_types`, `question_slugs`, `unchecked_values`; see below).
 `KNOWN_MISMATCHES` is empty; as for the lexer and the parser, the test
 fails if an input stops matching or if a listed one starts to match. About
 15,000 randomly broken inputs were compared too; all match.
 
-Size: `checker.prom` 730 lines, `statements.prom` 590, `places.prom` 350.
+Size: `checker.prom` 760 lines, `statements.prom` 590, `places.prom` 350.
 Speed: checking the selfhost project itself (5 files, 3,800 lines, 170 KB),
 once the files are read, takes about 0.19 s in a release build and 1.2 s
 in a debug build. The whole test takes about 4.5 s in a release build and
@@ -314,31 +316,38 @@ decomposed name without its marks.
 
 ### What writing the checker showed
 
-In the Rust checker:
+In the Rust checker, all fixed since, in both checkers (each with an error
+fixture):
 
-- A type or a flow declared twice in one file is reported (E0210), but the
-  file then uses the **second** one, while other files use the first: the
-  table of the file's names keeps the last, the project's table the first.
-- `billing.ticket`, where two modules are called `billing`, is reported as
+- A type or a flow declared twice in one file was reported (E0210), but the
+  file then used the **second** one, while other files used the first: the
+  table of the file's names kept the last, the project's table the first.
+  Now the first one is used everywhere, as at runtime (`duplicate_first`).
+- `billing.ticket`, where two modules are called `billing`, was reported as
   "`billing.ticket` is declared in more than one file", with the
   suggestion "write which one, e.g. `billing.billing.ticket`". The problem
-  is the module's name, and the suggestion is ambiguous too. So is
+  is the module's name, and the suggestion was ambiguous too. So was
   "e.g. `billing.ticket`" for a type declared in `/a/billing` and
-  `/b/billing`.
+  `/b/billing`. Now the first is "more than one module is called
+  `billing`", at the module's name, as for `run billing.f`; the second
+  suggests `use /a/billing as <name>` (`ambiguous_types`).
 - A record written as a block of an ambiguous type (`ticket:` + fields)
-  is "unknown type `ticket`" (E0211), not E0206 as everywhere else.
-- Two questions that become the same name without accents are reported at
-  the flow's name, with no note; other E0207s are at the second name, with
-  a note.
-- The value of `add x to list` is not looked at when `list` cannot be
-  changed or is not a list, nor is a value in a `when` line that E0264
-  rejects: a problem inside them is not reported.
+  was "unknown type `ticket`" (E0211), not E0206 as everywhere else
+  (`ambiguous_types`).
+- Two questions that become the same name without accents were reported
+  at the flow's name, with no note; other E0207s are at the second name,
+  with a note. Now they are at the second question, with a note naming the
+  first and its line (`question_slugs`).
+- The value of `add x to list` was not looked at when `list` cannot be
+  changed or is not a list, nor was a value in a `when` line that E0264
+  rejects: a problem inside them was not reported. Now it is, and only
+  the value's own problems (`unchecked_values`).
 
 In the language, the most costly first:
 
 | Gap | What the checker does instead | Suggested fix |
 |---|---|---|
-| A record type cannot hold itself: `stmt has: body: list of stmt` checks, but running a flow with such an input overflows the stack (the runtime builds the input's shape without end) | Every child of a node is the flat `parser.node` (`node`, `line`, `col`) | Build the shape of a record type once, and refer to it by name |
+| A record type could not hold itself: `stmt has: body: list of stmt` checked, but running a flow with such an input overflowed the stack (the runtime built the input's shape without end). **Fixed**: such types now work everywhere but as the answer of an `ask` (E0258) | Every child of a node is the flat `parser.node` (`node`, `line`, `col`) | Done: the shape of a record is built once and referred to where it is met again |
 | No way to read the fields of a node whose kind is only known while running (no variants, no "this `node` is a `set` node") | `{ it: n }.it`: a record written out has no declared type, so every field can be read. Nothing checks those reads, and a misspelt field reads as `missing` | Variant records (`node is one of:` + a `has:` block for each kind), narrowed by `when n is set:`; or a checked conversion |
 | No record update: `walk` has 8 fields, and changing one means writing all 8 | Seven helper flows (`report`, `ending`, `with_var`, `into_loop`, ...), about 120 lines | `w with ends: yes`, or `set w.ends to yes` on a record made in the flow |
 | A value read from a table is optional, and there is no "or this default"; `add` and `set t[k]` need a variable that is a list or a table, not an optional one | Four helper flows that differ only in their types (`list_table`, `text_table`, `flow_table`, `step_table`) | `t[k] or []`, or a built-in `value_or(x, default)` |

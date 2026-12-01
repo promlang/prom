@@ -1,0 +1,20 @@
+# expect: E0210 E0211
+# A type or a flow declared twice in one file is reported (E0210), and the
+# first declaration is the one used, in this file as in the others: `ticket`
+# has `subject`, and `g` takes `a`, whose value is looked into (E0211).
+ticket has:
+    subject: text
+
+ticket has:
+    body: text
+
+flow g a as text, gives text:
+    finish with a
+
+flow g b as integer, gives integer:
+    finish with b
+
+flow f t as ticket, gives text:
+    set s to run g with a: t.subject
+    set u to run g with a: text_of(count(table of nowhere))
+    finish with s

@@ -84,6 +84,8 @@ struct StepInfo {
     name: String,
     ty: Ty,
     in_loop: bool,
+    /// The name after `ask`.
+    span: Span,
 }
 
 /// What `prom check` reports about each flow.
@@ -345,11 +347,11 @@ impl<'a> Checker<'a> {
                         });
                         self.add_type(m, &c.name, TypeSym::Choice(idx));
                     }
+                    // A name declared twice in a file is reported, and the
+                    // first declaration is the one used, in this file as in
+                    // the others (and at runtime).
                     Decl::Knowledge(k) => {
-                        if self.local_knowledge[m]
-                            .insert(k.name.name.clone(), k)
-                            .is_some()
-                        {
+                        if self.local_knowledge[m].contains_key(&k.name.name) {
                             self.err(
                                 "E0210",
                                 k.name.span,
@@ -358,15 +360,19 @@ impl<'a> Checker<'a> {
                                     k.name.name
                                 ),
                             );
+                        } else {
+                            self.local_knowledge[m].insert(k.name.name.clone(), k);
                         }
                     }
                     Decl::Flow(f) => {
-                        if self.flows[m].insert(f.name.name.clone(), f).is_some() {
+                        if self.flows[m].contains_key(&f.name.name) {
                             self.err(
                                 "E0210",
                                 f.name.span,
                                 format!("flow `{}` is declared twice in this file", f.name.name),
                             );
+                        } else {
+                            self.flows[m].insert(f.name.name.clone(), f);
                         }
                     }
                     Decl::Test(_) => {}
@@ -384,7 +390,7 @@ impl<'a> Checker<'a> {
             );
             return;
         }
-        if self.local_types[m].insert(name.name.clone(), sym).is_some() {
+        if self.local_types[m].contains_key(&name.name) {
             self.err(
                 "E0210",
                 name.span,
@@ -392,6 +398,7 @@ impl<'a> Checker<'a> {
             );
             return;
         }
+        self.local_types[m].insert(name.name.clone(), sym);
         self.global_types
             .entry(name.name.clone())
             .or_default()
@@ -514,18 +521,7 @@ impl<'a> Checker<'a> {
                 match self.resolve_type_name(m, q) {
                     Resolved::Found(s) => Self::sym_ty(s),
                     Resolved::Ambiguous(where_) if !quiet => {
-                        self.err(
-                            "E0206",
-                            q.span,
-                            format!("`{}` is declared in more than one file", q.text()),
-                        )
-                        .notes
-                        .push(format!(
-                            "write which one, e.g. `{}.{}` (found in {})",
-                            short_of(&where_[0]),
-                            q.text(),
-                            where_.join(", ")
-                        ));
+                        self.ambiguous_type(m, q, &where_);
                         Ty::Unknown
                     }
                     Resolved::Missing if !quiet => {
@@ -538,6 +534,55 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+    }
+
+    /// E0206 for a written type that names more than one declaration:
+    /// `ticket`, declared in several files, or `billing.ticket`, with several
+    /// modules called `billing`.
+    fn ambiguous_type(&mut self, m: usize, q: &QualName, where_: &[String]) {
+        if let [module, _] = q.parts.as_slice() {
+            self.ambiguous_module(module, where_);
+            return;
+        }
+        let short = short_of(&where_[0]);
+        let found = where_.join(", ");
+        // `billing.ticket` is a way to say which one only when `billing`
+        // names that module.
+        let note = match self.resolve_module(m, short) {
+            Resolved::Found(t) if self.p.modules[t].rel == where_[0] => {
+                format!(
+                    "write which one, e.g. `{short}.{}` (found in {found})",
+                    q.text()
+                )
+            }
+            _ => format!(
+                "write which one: add `use {} as <name>` at the top of the file, then write `<name>.{}` (found in {found})",
+                where_[0],
+                q.text()
+            ),
+        };
+        self.err(
+            "E0206",
+            q.span,
+            format!("`{}` is declared in more than one file", q.text()),
+        )
+        .notes
+        .push(note);
+    }
+
+    /// E0206 for `billing.x` when more than one module is called `billing`.
+    fn ambiguous_module(&mut self, module: &Ident, where_: &[String]) {
+        self.err(
+            "E0206",
+            module.span,
+            format!("more than one module is called `{}`", module.name),
+        )
+        .notes
+        .push(format!(
+            "found {}; add `use {} as <name>` at the top of the file",
+            where_.join(", "),
+            where_[0]
+        ));
     }
 
     /// Where a table is inside `t`, in words for a message, or `None`.
@@ -791,27 +836,38 @@ impl<'a> Checker<'a> {
             .notes
             .push("every input needs a defined outcome; add a `finish with ...` at the end".into());
         }
-        self.check_step_slugs(&ctx.steps, f.name.span);
+        self.check_step_slugs(&ctx.steps);
         let key = (m, f.name.name.clone());
-        self.steps.insert(key.clone(), ctx.steps);
-        self.calls.insert(key, ctx.calls);
+        // A flow declared twice: the first one is the flow of that name.
+        self.steps.entry(key.clone()).or_insert(ctx.steps);
+        self.calls.entry(key).or_insert(ctx.calls);
     }
 
-    fn check_step_slugs(&mut self, steps: &[StepInfo], span: Span) {
-        let mut seen: HashMap<String, String> = HashMap::new();
+    /// Two questions of a flow whose names become the same without accents
+    /// (E0207), reported at the second one.
+    fn check_step_slugs(&mut self, steps: &[StepInfo]) {
+        let mut seen: HashMap<String, &StepInfo> = HashMap::new();
         for s in steps {
             let k = slug(&s.name);
             match seen.get(&k) {
-                Some(prev) if *prev != s.name => {
+                Some(prev) if prev.name != s.name => {
                     let msg = format!(
-                        "questions `{}` and `{prev}` both become `{k}` without accents",
-                        s.name
+                        "questions `{}` and `{}` both become `{k}` without accents",
+                        s.name, prev.name
                     );
-                    self.err("E0207", span, msg);
+                    let (line, _) = self
+                        .p
+                        .sources
+                        .get(prev.span.file)
+                        .line_col(prev.span.start as usize);
+                    let d = self.err("E0207", s.span, msg);
+                    d.notes
+                        .push(format!("`ask {}` is on line {line}", prev.name));
+                    d.notes.push("questions are named without accents in JSON, traces and tests; pick names that stay different".into());
                 }
                 Some(_) => {}
                 None => {
-                    seen.insert(k, s.name.clone());
+                    seen.insert(k, s);
                 }
             }
         }
@@ -1002,6 +1058,10 @@ impl<'a> Checker<'a> {
                         )
                         .notes
                         .push(format!("copy it first: `set my_list to {}`", list.name));
+                        // The value is still looked into, for its own
+                        // problems; not against the list, which cannot
+                        // take it anyway.
+                        self.type_of(ctx, value);
                     }
                     Some(Var {
                         ty: Ty::List(inner),
@@ -1034,6 +1094,7 @@ impl<'a> Checker<'a> {
                             list.span,
                             format!("`add ... to` needs a list, but `{}` is {shown}", list.name),
                         );
+                        self.type_of(ctx, value);
                     }
                 }
                 false
@@ -1331,6 +1392,7 @@ impl<'a> Checker<'a> {
             name: a.name.name.clone(),
             ty: ty.clone(),
             in_loop: ctx.loop_depth > 0,
+            span: a.name.span,
         });
         self.declare(
             ctx,
@@ -1411,6 +1473,8 @@ impl<'a> Checker<'a> {
                             )
                             .notes
                             .push("to compare with a value kept in a name, use `if`".into());
+                            // Looked into for its own problems, not compared.
+                            self.type_of(ctx, value);
                         } else {
                             let want = if base == Ty::Int {
                                 Ty::Num
@@ -1498,17 +1562,7 @@ impl<'a> Checker<'a> {
             [module, f] => match self.resolve_module(ctx.m, &module.name) {
                 Resolved::Found(t) => self.flows[t].get(&f.name).map(|d| (t, *d)),
                 Resolved::Ambiguous(where_) => {
-                    self.err(
-                        "E0206",
-                        module.span,
-                        format!("more than one module is called `{}`", module.name),
-                    )
-                    .notes
-                    .push(format!(
-                        "found {}; add `use {} as <name>` at the top of the file",
-                        where_.join(", "),
-                        where_[0]
-                    ));
+                    self.ambiguous_module(module, &where_);
                     return Ty::Unknown;
                 }
                 Resolved::Missing => None,
@@ -1909,13 +1963,17 @@ impl<'a> Checker<'a> {
                     );
                     Ty::Unknown
                 }
-                _ => {
-                    self.err("E0211", q.span, format!("unknown type `{}`", q.text()))
-                        .notes
-                        .push(format!(
-                            "declare it with `{} has:` and its fields",
-                            q.text()
-                        ));
+                found => {
+                    if let Resolved::Ambiguous(where_) = found {
+                        self.ambiguous_type(ctx.m, q, &where_);
+                    } else {
+                        self.err("E0211", q.span, format!("unknown type `{}`", q.text()))
+                            .notes
+                            .push(format!(
+                                "declare it with `{} has:` and its fields",
+                                q.text()
+                            ));
+                    }
                     for (_, v) in fields {
                         self.type_of(ctx, v);
                     }

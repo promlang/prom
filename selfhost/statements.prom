@@ -80,18 +80,19 @@ flow check_flow scene as checker.scene and decl as parser.node, gives walk:
         ends: no
     set w to run check_block with scene: scene, w: w, statements: f.body
 
-    # Two questions that become the same name without accents (E0207).
-    set flow_at to run places.word_span with book: book, at: f, steps: 1
-    set seen to table of text
+    # Two questions that become the same name without accents (E0207), at
+    # the second one.
+    set seen to table of checker.step
     set found to []
     for each s in w.steps:
         set k to run checker.slug with name: s.name
         set before to seen[k]
         if before is not missing:
-            if before is not s.name:
-                add (run checker.problem with book: book, code: "E0207", at: flow_at, message: "questions `" + s.name + "` and `" + before + "` both become `" + k + "` without accents", notes: []) to found
+            if before.name is not s.name:
+                set notes to ["`ask " + before.name + "` is on line " + text_of(before.at.line), "questions are named without accents in JSON, traces and tests; pick names that stay different"]
+                add (run checker.problem with book: book, code: "E0207", at: s.at, message: "questions `" + s.name + "` and `" + before.name + "` both become `" + k + "` without accents", notes: notes) to found
         else:
-            set seen[k] to s.name
+            set seen[k] to s
     finish with run report with w: w, found: found
 
 # `answer` is a valid name, but reads like `answer is ...` (W0245).
@@ -278,8 +279,9 @@ flow check_statement scene as checker.scene and w as walk and statement as parse
         if v.kind is "":
             set now to run report_one with w: now, problem: (run checker.problem with book: book, code: "E0243", at: at, message: "`" + s.list + "` does not exist yet", notes: ["create it first: `set " + s.list + " to []`"])
         else if v.kind is not "set":
-            # The value is not looked at (src/check.rs does the same).
-            finish with run report_one with w: now, problem: (run checker.problem with book: book, code: "E0243", at: at, message: "`" + s.list + "` cannot be changed", notes: ["copy it first: `set my_list to " + s.list + "`"])
+            set now to run report_one with w: now, problem: (run checker.problem with book: book, code: "E0243", at: at, message: "`" + s.list + "` cannot be changed", notes: ["copy it first: `set my_list to " + s.list + "`"])
+        # The value is looked into for its own problems in every case, even
+        # when the list cannot take it.
         finish with run visit with scene: scene, w: now, value: s.value
 
     if k is "set_entry" or k is "remove":
@@ -411,7 +413,7 @@ flow check_ask scene as checker.scene and w as walk and statement as parser.node
             set now to run report_one with w: now, problem: (run checker.problem with book: book, code: "E0242", at: at, message: "there is already an `ask " + s.name + "` in this flow", notes: [note])
     if s.name is "answer":
         set now to run report_one with w: now, problem: (run answer_warning with book: book, at: at)
-    set now to run with_step with w: now, s: { name: s.name, ty: answer_type.ty, in_loop: now.depth > 0 }
+    set now to run with_step with w: now, s: { name: s.name, ty: answer_type.ty, in_loop: now.depth > 0, at: at }
     set v to run lookup with w: now, name: s.name
     if v.kind is not "":
         finish with run report_one with w: now, problem: (run checker.problem with book: book, code: "E0241", at: at, message: "`" + s.name + "` is already used in this flow", notes: ["give it a different name"])
@@ -492,8 +494,9 @@ flow guess_type scene as checker.scene and w as walk and value as parser.node, g
 # ----- values -----
 
 # Look into a value for the problems part 1 reports there: a record of a
-# type that does not exist (E0211), a `table of` an unknown type, a `run`
-# of a flow in a module whose name is ambiguous (E0206).
+# type that does not exist (E0211) or that more than one file declares
+# (E0206), a `table of` an unknown type, a `run` of a flow in a module whose
+# name is ambiguous (E0206).
 flow visit scene as checker.scene and w as walk and value as parser.node, gives walk:
     set e to { it: value }.it
     set k to e.node
@@ -508,8 +511,12 @@ flow visit scene as checker.scene and w as walk and value as parser.node, gives 
                     # Not a record (E0250, part 2): its fields are not looked into.
                     finish with now
             else:
-                set at to run record_type_span with book: scene.book, record: e
-                set now to run report_one with w: now, problem: (run checker.problem with book: scene.book, code: "E0211", at: at, message: "unknown type `" + e.type + "`", notes: ["declare it with `" + e.type + " has:` and its fields"])
+                set start to run record_type_start with book: scene.book, record: e
+                set at to run places.dotted_span with book: scene.book, i: start
+                if r.kind is "ambiguous":
+                    set now to run report_one with w: now, problem: (run checker.ambiguous_type with scene: scene, name: e.type, found_in: r.places, start: start, at: at)
+                else:
+                    set now to run report_one with w: now, problem: (run checker.problem with book: scene.book, code: "E0211", at: at, message: "unknown type `" + e.type + "`", notes: ["declare it with `" + e.type + " has:` and its fields"])
         for each f in e.fields:
             set now to run visit with scene: scene, w: now, value: f.value
         finish with now
@@ -537,15 +544,15 @@ flow visit scene as checker.scene and w as walk and value as parser.node, gives 
         set now to run visit with scene: scene, w: now, value: part_of
     finish with now
 
-# The span of the type of a record written as a block: `reply:` starts at
-# the type, `add token to found:` at `to`, after the type.
-flow record_type_span book as places.book and record as parser.node, gives places.span:
+# The first token of the type of a record written as a block: `reply:`
+# starts at the type, `add token to found:` at `to`, after the type.
+flow record_type_start book as places.book and record as parser.node, gives integer:
     set r to { it: record }.it
     set i to run places.token_at with book: book, line: r.line, col: r.col
     set parts to split(r.type, ".")
     if book.tokens[i].text is not first(parts):
         set i to i - 1 - 2 * (count(parts) - 1)
-    finish with run places.dotted_span with book: book, i: i
+    finish with i
 
 # `run f with ...` or `hand over to f with ...` (src/check.rs, `check_run`):
 # the flow it names, in this module or in another one. A module named
@@ -567,8 +574,7 @@ flow check_run scene as checker.scene and w as walk and at as parser.node, gives
         set m to run checker.resolve_module with symbols: syms, module: scene.module, name: parts[1]
         if m.kind is "ambiguous":
             set at_module to run places.token_span with book: scene.book, first: target_at, last: target_at
-            set note to "found " + join(m.places, ", ") + "; add `use " + first(m.places) + " as <name>` at the top of the file"
-            finish with run report_one with w: now, problem: (run checker.problem with book: scene.book, code: "E0206", at: at_module, message: "more than one module is called `" + parts[1] + "`", notes: [note])
+            finish with run report_one with w: now, problem: (run checker.ambiguous_module with book: scene.book, name: parts[1], found_in: m.places, at: at_module)
         if m.kind is "found":
             set home to m.value
     set flows to run checker.flow_table with t: syms.flows, key: home
