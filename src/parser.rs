@@ -758,13 +758,9 @@ impl Parser {
 
     fn binary(&mut self, min_prec: u8) -> PResult<Expr> {
         let mut lhs = self.unary()?;
-        loop {
-            let Some((op, prec)) = self.bin_op() else {
-                break;
-            };
-            if prec < min_prec {
-                break;
-            }
+        while let Some((op, prec)) = self.bin_op()
+            && prec >= min_prec
+        {
             self.bump();
             // Comparisons are non-associative: `a < b < c` is rejected.
             let rhs = self.binary(prec + 1)?;
