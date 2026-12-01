@@ -115,6 +115,7 @@ type Ticket {
 ```
 
 - Mỗi trường có dạng `tên: Kiểu`, có thể kèm **chuỗi mô tả** ở cuối.
+- Các trường phân cách bằng xuống dòng hoặc dấu phẩy. Quy tắc này áp dụng cho cả `enum`.
 - Chuỗi mô tả là **nội dung**, viết bằng ngôn ngữ nào cũng được. Nó được gửi cho AI khi kiểu này xuất hiện làm input hoặc output của một `step`.
 
 Kiểu có sẵn:

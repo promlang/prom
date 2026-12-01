@@ -40,5 +40,6 @@ Giai đoạn 1, mốc **M0**: đặc tả, chưa có code. Compiler và runtime 
 ## Cấu trúc thư mục
 
 - [`spec/m0-core.md`](spec/m0-core.md): đặc tả lõi
+- [`spec/cheatsheet.md`](spec/cheatsheet.md): bảng tra keyword nhanh
 - [`examples/support/`](examples/support/): định tuyến ticket hỗ trợ, nhiều module, prompt nhiều ngôn ngữ
 - [`examples/invoice/`](examples/invoice/): xử lý hóa đơn, trộn bước AI với kiểm tra tất định
