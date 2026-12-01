@@ -10,6 +10,7 @@ use crate::value::{FieldSchema, Schema, Text, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Component, Path};
 use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::Instant;
 use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
@@ -126,7 +127,13 @@ impl<'p> Vars<'p> {
 }
 
 /// How deep flows may call each other (or themselves) before the run stops.
+#[cfg(not(target_arch = "wasm32"))]
 const MAX_DEPTH: usize = 1000;
+/// In a browser, WebAssembly shares the JavaScript engine's stack (about
+/// 1 MB in Chrome, enough for some 550 levels), and the host cannot make it
+/// larger.
+#[cfg(target_arch = "wasm32")]
+const MAX_DEPTH: usize = 250;
 
 /// Stack for the thread a run happens on. Each level of `run` takes a few
 /// nested Rust calls (about 8 to 32 KB in a debug build), so `MAX_DEPTH`
@@ -314,7 +321,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
             _ => None,
         };
         let path = path.ok_or_else(|| Halt::Error(format!("document `{}` not found", q.text())))?;
-        let text = std::fs::read_to_string(&path)
+        let text = read_text(p, &path)
             .map_err(|e| Halt::Error(format!("cannot read {}: {e}", path.display())))?;
         Ok((q.text(), text))
     }
@@ -338,7 +345,8 @@ impl<'p, 'a> Runtime<'p, 'a> {
             .iter()
             .map(|i| inputs.get(&i.name.name).cloned())
             .collect();
-        if self.depth > 0 {
+        if self.depth > 0 || cfg!(target_arch = "wasm32") {
+            // In WebAssembly there are no threads; the host sets the stack size.
             return self.run_flow(m, flow, inputs);
         }
         std::thread::scope(|scope| {
@@ -610,6 +618,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
             .ok_or_else(|| Halt::Error(format!("unknown model `{model_name}`")))?;
         let schema = self.schema(fr.m, &a.answer);
 
+        #[cfg(not(target_arch = "wasm32"))]
         let started = Instant::now();
         let req = AskRequest {
             key: &key,
@@ -627,7 +636,11 @@ impl<'p, 'a> Runtime<'p, 'a> {
             answer: answer.value.clone(),
             usage: answer.usage,
             attempts: answer.attempts,
+            #[cfg(not(target_arch = "wasm32"))]
             millis: started.elapsed().as_millis(),
+            // No clock in WebAssembly without a host.
+            #[cfg(target_arch = "wasm32")]
+            millis: 0,
         });
         self.path.push(key);
         Ok(answer.value)
@@ -640,6 +653,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
     /// results, the path and the trace are merged in the order the branches
     /// are written, and when several fail, the first one written decides, so
     /// a run never depends on which branch happened to finish first.
+    #[cfg(not(target_arch = "wasm32"))]
     fn together(
         &mut self,
         fr: &mut Frame<'p, '_>,
@@ -706,6 +720,49 @@ impl<'p, 'a> Runtime<'p, 'a> {
             fr.vars.insert(name, value);
             self.trace.extend(trace);
             self.path.extend(path);
+        }
+        Ok(())
+    }
+
+    /// In WebAssembly there are no threads: the branches run one after the
+    /// other, in the order they are written, with the same rules (each reads
+    /// only the values from before the block; results are merged in written
+    /// order; the first branch written that fails decides).
+    #[cfg(target_arch = "wasm32")]
+    fn together(
+        &mut self,
+        fr: &mut Frame<'p, '_>,
+        branches: &'p [Stmt],
+        rest: &'p [Stmt],
+    ) -> Result<(), Halt> {
+        let mut done = Vec::with_capacity(branches.len());
+        {
+            let shared: &Frame = fr;
+            for s in branches {
+                let mut own = Frame {
+                    m: shared.m,
+                    flow: shared.flow,
+                    vars: Vars::default(),
+                    loops: vec![],
+                    outer: Some(shared),
+                };
+                let (name, value) = match s {
+                    Stmt::Ask(a) => {
+                        let fallback = has_fallback(&a.name.name, rest);
+                        (a.name.name.as_str(), self.ask(&mut own, a, fallback)?)
+                    }
+                    Stmt::Set { name, value } => (name.name.as_str(), self.eval(&mut own, value)?),
+                    _ => {
+                        return Err(Halt::Error(
+                            "each line inside `together` is an `ask` or a `set`".into(),
+                        ));
+                    }
+                };
+                done.push((name, value));
+            }
+        }
+        for (name, value) in done {
+            fr.vars.insert(name, value);
         }
         Ok(())
     }
@@ -924,7 +981,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
             }
             ("read_file", [path]) => {
                 let path = text_arg(name, self.eval(fr, path)?)?;
-                read_project_file(&self.p.root, &path).map(Value::text)
+                read_project_file(self.p, &path).map(Value::text)
             }
             ("first" | "last", [list]) => match self.eval(fr, list)? {
                 Value::List(items) => {
@@ -1213,7 +1270,8 @@ fn every_char(t: &str, test: impl Fn(char) -> bool) -> Value {
 /// Reads a UTF-8 file inside the project. The path is relative to the
 /// project root; absolute paths and paths that leave the root (with `..` or
 /// through a link) are refused, so a flow only ever sees its own project.
-fn read_project_file(root: &Path, rel: &str) -> Result<String, Halt> {
+fn read_project_file(p: &Project, rel: &str) -> Result<String, Halt> {
+    let root = p.root.as_path();
     let refuse = |why: &str| Halt::Error(format!("`read_file(\"{rel}\")`: {why}"));
     let given = Path::new(rel);
     if rel.is_empty() {
@@ -1231,6 +1289,10 @@ fn read_project_file(root: &Path, rel: &str) -> Result<String, Halt> {
         return Err(refuse("the path must stay inside the project (no `..`)"));
     }
     let full = root.join(given);
+    // A project built in memory (see `project::from_memory`) has no folder.
+    if p.in_memory {
+        return read_text(p, &full).map_err(|_| refuse("no such file in the project"));
+    }
     let (Ok(real_root), Ok(real)) = (root.canonicalize(), full.canonicalize()) else {
         return Err(refuse("no such file in the project"));
     };
@@ -1239,6 +1301,18 @@ fn read_project_file(root: &Path, rel: &str) -> Result<String, Halt> {
     }
     let bytes = std::fs::read(&real).map_err(|e| refuse(&format!("cannot read it: {e}")))?;
     String::from_utf8(bytes).map_err(|_| refuse("the file is not UTF-8 text"))
+}
+
+/// The text of a file of the project: from memory for a project built in
+/// memory, otherwise from disk.
+fn read_text(p: &Project, path: &Path) -> std::io::Result<String> {
+    if p.in_memory {
+        return match p.sources.find(path) {
+            Some(id) => Ok(p.sources.get(id).text.clone()),
+            None => Err(std::io::ErrorKind::NotFound.into()),
+        };
+    }
+    std::fs::read_to_string(path)
 }
 
 fn arith(op: BinOp, a: &Value, b: &Value) -> Result<Value, Halt> {

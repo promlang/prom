@@ -17,8 +17,15 @@ toml = "0.9"
 unicode-normalization = "0.1.26"
 
 [workspace]
-members = [".", "providers/anthropic", "providers/claude-code"]
+members = [".", "providers/anthropic", "providers/claude-code", "playground"]
 default-members = [".", "providers/anthropic", "providers/claude-code"]
 
 [profile.release]
 lto = true
+
+# The browser playground (playground/build.sh): small rather than fast.
+[profile.wasm]
+inherits = "release"
+opt-level = "z"
+codegen-units = 1
+panic = "abort"

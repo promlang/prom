@@ -13,8 +13,10 @@ use crate::runtime::{Ai, Answer, AskRequest, Halt, Usage};
 use crate::value::{Schema, Value};
 use serde_json::{Value as Json, json};
 use std::collections::HashMap;
+#[cfg(not(target_arch = "wasm32"))]
 use std::io::Write;
 use std::path::PathBuf;
+#[cfg(not(target_arch = "wasm32"))]
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 
@@ -87,6 +89,7 @@ impl Providers {
 
     /// Whether a provider is installed and says it can answer now
     /// (for example, its key is set).
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn ready(&self, name: &str) -> bool {
         self.find(name).is_some_and(|exe| {
             Command::new(exe)
@@ -97,6 +100,12 @@ impl Providers {
                 .status()
                 .is_ok_and(|s| s.success())
         })
+    }
+
+    /// WebAssembly cannot start programs, so no provider is ever ready.
+    #[cfg(target_arch = "wasm32")]
+    pub fn ready(&self, _name: &str) -> bool {
+        false
     }
 
     /// The provider that answers for `name`, resolving `auto`.
@@ -138,6 +147,14 @@ impl Providers {
         }
     }
 
+    #[cfg(target_arch = "wasm32")]
+    fn call(&self, provider: &str, _request: &Json) -> Result<Json, Halt> {
+        Err(Halt::NeedsAi(format!(
+            "`{provider}` is a program, and programs cannot be started here"
+        )))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn call(&self, provider: &str, request: &Json) -> Result<Json, Halt> {
         let exe = self.find(provider).expect("resolved provider is installed");
         let mut child = Command::new(&exe)

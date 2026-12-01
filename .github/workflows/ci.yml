@@ -32,3 +32,16 @@ jobs:
           cargo run -q -- test examples/support --offline
           cargo run -q -- test examples/invoice --offline
           cargo run -q -- test examples/review/review.prom --offline
+
+  playground:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: clippy
+      - name: build the browser playground (WebAssembly)
+        run: cargo build -p prom-playground --target wasm32-unknown-unknown
+      - name: clippy for WebAssembly
+        run: cargo clippy -p prom-playground --target wasm32-unknown-unknown -- -D warnings

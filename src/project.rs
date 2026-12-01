@@ -80,6 +80,8 @@ pub struct Project {
     pub knowledge: Vec<KnowledgeFile>,
     /// The module for the file the user pointed at, if it was a file.
     pub entry: Option<usize>,
+    /// Built by [`from_memory`]: every file is in `sources`, none on disk.
+    pub in_memory: bool,
 }
 
 /// Normalize a file or folder name so it can be compared with a prom name.
@@ -182,6 +184,7 @@ pub fn load(target: &Path) -> (Project, Vec<Diagnostic>) {
             modules,
             knowledge,
             entry,
+            in_memory: false,
         },
         diags,
     )
@@ -373,4 +376,101 @@ fn parse_config(file: FileId, text: &str, diags: &mut Vec<Diagnostic>) -> Config
             .collect();
     }
     cfg
+}
+
+impl Project {
+    /// Whether the project has a file at `rel` (relative to its root).
+    pub fn has_file(&self, rel: &str) -> bool {
+        let path = self.root.join(rel);
+        if self.in_memory {
+            self.sources.find(&path).is_some()
+        } else {
+            path.is_file()
+        }
+    }
+}
+
+/// A project held in memory instead of a folder, for hosts without a file
+/// system (the browser playground). `files` are `(path, text)` pairs with
+/// `/`-separated paths relative to the project root: `.prom` modules, an
+/// optional `prom.toml`, and `.md` or `.txt` documents. The first `.prom`
+/// file is the entry. Nothing is read from disk, then or later.
+pub fn from_memory(files: &[(&str, &str)]) -> (Project, Vec<Diagnostic>) {
+    let mut diags = vec![];
+    let mut sources = SourceMap::default();
+    let root = PathBuf::new();
+    let (config, has_config) = match files.iter().find(|(p, _)| *p == CONFIG_FILE) {
+        Some((path, text)) => {
+            let fid = sources.add(PathBuf::from(path), text.to_string());
+            (parse_config(fid, &sources.get(fid).text, &mut diags), true)
+        }
+        None => (Config::default(), false),
+    };
+    let mut sorted: Vec<&(&str, &str)> = files.iter().collect();
+    sorted.sort_by_key(|(p, _)| *p);
+    let first = files
+        .iter()
+        .find(|(p, _)| p.ends_with(".prom"))
+        .map(|(p, _)| *p);
+
+    let (mut modules, mut knowledge, mut entry) = (vec![], vec![], None);
+    for (path, text) in sorted {
+        let rel_path = PathBuf::from(path);
+        match rel_path.extension().and_then(|e| e.to_str()) {
+            Some("prom") => {
+                let file = sources.add(rel_path.clone(), text.to_string());
+                check_file_name(file, &rel_path, &mut diags);
+                let (tokens, mut ld) = lexer::lex(file, &sources.get(file).text);
+                let (ast, mut pd) = parser::parse(tokens);
+                diags.append(&mut ld);
+                diags.append(&mut pd);
+                let stemmed = rel_path.with_extension("");
+                let rel: String = stemmed
+                    .components()
+                    .map(|c| format!("/{}", c.as_os_str().to_string_lossy()))
+                    .collect();
+                let short = name_key(
+                    &stemmed
+                        .file_name()
+                        .map(|f| f.to_string_lossy().to_string())
+                        .unwrap_or_default(),
+                );
+                if Some(*path) == first {
+                    entry = Some(modules.len());
+                }
+                modules.push(Module {
+                    file,
+                    path: rel_path,
+                    rel,
+                    short,
+                    ast,
+                });
+            }
+            Some("md" | "txt") => {
+                let stem = rel_path
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                sources.add(rel_path.clone(), text.to_string());
+                knowledge.push(KnowledgeFile {
+                    key: name_key(&stem),
+                    rel: path.to_string(),
+                });
+            }
+            _ => {}
+        }
+    }
+    (
+        Project {
+            root,
+            config,
+            has_config,
+            sources,
+            modules,
+            knowledge,
+            entry,
+            in_memory: true,
+        },
+        diags,
+    )
 }

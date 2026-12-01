@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Build the playground for the browser and copy it into the website.
+#
+#   playground/build.sh [site-dir]      (default: ../promlang.dev next to the repo)
+#
+# Needs: rustup target add wasm32-unknown-unknown
+#        cargo install wasm-bindgen-cli --version 0.2.130   (same as Cargo.toml)
+#        wasm-opt from binaryen (optional, makes the file smaller)
+set -euo pipefail
+
+repo="$(cd "$(dirname "$0")/.." && pwd)"
+site="${1:-$repo/../promlang.dev}"
+out="$repo/target/playground"
+
+cd "$repo"
+cargo build -p prom-playground --target wasm32-unknown-unknown --profile wasm
+wasm-bindgen --target web --no-typescript --out-dir "$out" \
+    target/wasm32-unknown-unknown/wasm/prom_playground.wasm
+
+if command -v wasm-opt >/dev/null; then
+    wasm-opt -Oz --enable-bulk-memory --enable-nontrapping-float-to-int \
+        --enable-sign-ext --enable-mutable-globals \
+        "$out/prom_playground_bg.wasm" -o "$out/prom_playground_bg.wasm"
+else
+    echo "note: wasm-opt not found; the .wasm file is larger than it needs to be" >&2
+fi
+
+mkdir -p "$site/play"
+cp "$out/prom_playground.js" "$out/prom_playground_bg.wasm" "$site/play/"
+cp examples/reply/reply.prom examples/review/review.prom "$site/play/"
+wc -c "$site/play/prom_playground_bg.wasm" | awk '{printf "wasm: %d bytes\n", $1}'
+gzip -9c "$site/play/prom_playground_bg.wasm" | wc -c | awk '{printf "wasm gzipped: %d bytes\n", $1}'

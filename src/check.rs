@@ -615,7 +615,7 @@ impl<'a> Checker<'a> {
                     }
                     self.check_slugs(r.fields.iter().map(|f| &f.name));
                 }
-                Decl::Knowledge(k) if !p.root.join(&k.path).is_file() => {
+                Decl::Knowledge(k) if !p.has_file(&k.path) => {
                     self.err(
                         "E0231",
                         k.path_span,
