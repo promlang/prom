@@ -872,6 +872,17 @@ impl<'a> Checker<'a> {
                         .push("store the new value under another name".into());
                         self.type_of(ctx, value);
                     }
+                    // A variable that starts out missing takes the type of
+                    // the first value it is given, as an optional value
+                    // (spec §5.2).
+                    Some(v) if v.ty == Ty::Null => {
+                        let ty = match self.type_of(ctx, value) {
+                            Ty::Null => Ty::Null,
+                            t @ Ty::Opt(_) => t,
+                            t => Ty::Opt(Box::new(t)),
+                        };
+                        ctx.vars.insert(name.name.clone(), Var { ty, kind: v.kind });
+                    }
                     Some(v) if !v.ty.has_unknown() => self.check_expr(ctx, value, &v.ty),
                     _ => {
                         if ctx.lookup(&name.name).is_none() {
@@ -2037,6 +2048,10 @@ impl<'a> Checker<'a> {
                 self.builtin_arg(ctx, name, &args[0], &text);
                 Ty::Opt(Box::new(Ty::Num))
             }
+            "integer_of" => {
+                self.builtin_arg(ctx, name, &args[0], &text);
+                Ty::Opt(Box::new(Ty::Int))
+            }
             "item" => {
                 let t = self.type_of(ctx, &args[0]);
                 self.builtin_arg(ctx, name, &args[1], &Ty::Int);
@@ -2569,6 +2584,7 @@ const BUILTIN_FNS: &[&str] = &[
     "upper",
     "text_of",
     "number_of",
+    "integer_of",
     "item",
     "first",
     "last",

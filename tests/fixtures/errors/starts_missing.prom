@@ -1,0 +1,11 @@
+# expect: E0250
+# A variable that starts as `missing` takes the type of the first value it is
+# given later, and stays optional: it must be checked before it is used, and
+# it cannot get a value of another type.
+flow pick words as list of text, gives text:
+    set found to missing
+    for each w in words:
+        if starts_with(w, "a"):
+            set found to w
+    set found to 42
+    finish with found

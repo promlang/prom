@@ -1232,3 +1232,67 @@ fn with_finds_a_document_next_to_a_lone_file() {
     assert_eq!(seen[1].0, "quote");
     assert!(seen[1].1.len() == 1 && seen[1].1[0].contains("Latte | $3.50 | $4.25"));
 }
+
+#[test]
+fn integer_of_reads_whole_numbers() {
+    let flow = "flow f t as text, gives text:
+    set n to integer_of(t)
+    if n is not missing:
+        finish with text_of(n * 2)
+    finish with \"not an integer\"
+";
+    for (input, want) in [
+        ("21", "42"),
+        ("-7", "-14"),
+        ("1_000", "2000"),
+        ("007", "14"),
+        ("1.5", "not an integer"),
+        ("2.0", "not an integer"),
+        ("1e5", "not an integer"),
+        ("_1", "not an integer"),
+        ("1_", "not an integer"),
+        (" 7", "not an integer"),
+        ("", "not an integer"),
+        ("-", "not an integer"),
+        ("seven", "not an integer"),
+        ("99999999999999999999", "not an integer"),
+    ] {
+        let out = run_flow("integer_of", flow, "f", &[("t", text(input))]);
+        assert_eq!(out.unwrap(), text(want), "integer_of({input:?})");
+    }
+    let largest = "flow f, gives integer:
+    set n to integer_of(\"9_223_372_036_854_775_807\")
+    if n is not missing:
+        finish with n
+    finish with 0
+";
+    let out = run_flow("integer_of_largest", largest, "f", &[]);
+    assert_eq!(out.unwrap(), Value::Int(i64::MAX));
+}
+
+#[test]
+fn a_variable_that_starts_missing_gets_a_value_later() {
+    let flow = "flow f words as list of text, gives text:
+    set found to missing
+    for each w in words:
+        if found is missing and starts_with(w, \"b\"):
+            set found to w
+    if found is not missing:
+        finish with \"found \" + found
+    finish with \"none\"
+";
+    let out = run_flow(
+        "starts_missing",
+        flow,
+        "f",
+        &[("words", texts(&["a", "bc", "bd"]))],
+    );
+    assert_eq!(out.unwrap(), text("found bc"));
+    let out = run_flow(
+        "starts_missing_none",
+        flow,
+        "f",
+        &[("words", texts(&["a"]))],
+    );
+    assert_eq!(out.unwrap(), text("none"));
+}

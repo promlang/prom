@@ -38,6 +38,7 @@ Full definitions are in [`core.md`](core.md). Reserved words and what may change
 | `..., with prices` | gives this question the document `prices.md` next to the file; nothing to declare |
 | `..., with policy and faq` | adds several documents |
 | `set total to sum(lines, amount)` | assigns a variable |
+| `set found to missing` | a variable with no value yet; the first value set later gives its type, and it stays optional |
 | `add item to booked` | appends to the end of a list |
 | `add to tokens:` + fields | appends a record written as a block (advanced) |
 | `if ...:` / `else if ...:` / `else:` | branches on a condition |
@@ -94,6 +95,7 @@ Never call the AI. See [`core.md` §5.10](core.md).
 | `trim(t)`, `lower(t)`, `upper(t)` | text |
 | `text_of(x)` | a number, yes/no or answer as text |
 | `number_of(t)` | a number, or `missing`; check `is not missing` |
+| `integer_of(t)` | a whole number (`42`, `-7`, `1_000`), or `missing`; check `is not missing` |
 | `is_letter(c)`, `is_numeric(c)`, `is_mark(c)` | yes/no: a letter, a digit, a combining mark (any script) |
 | `normalize(t)` | `t` in Unicode NFC, the form names are compared in |
 | `character_of(13)` | the character with that Unicode number |

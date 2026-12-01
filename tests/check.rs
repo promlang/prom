@@ -298,3 +298,86 @@ flow g message as text, gives text:
     let w: Vec<_> = diags.iter().map(|d| d.code).collect();
     assert_eq!(w, vec!["W0245"; 3], "{diags:?}");
 }
+
+fn diagnostics_of(name: &str, src: &str) -> Vec<String> {
+    let project = temp_project(name);
+    std::fs::write(project.join("main.prom"), src).unwrap();
+    let (p, mut diags) = project::load(&project);
+    diags.extend(check::check(&p).diagnostics);
+    let _ = std::fs::remove_dir_all(&project);
+    diags
+        .iter()
+        .map(|d| format!("{} {}", d.code, d.message))
+        .collect()
+}
+
+/// A variable first set to `missing` takes the type of the first value set
+/// later, as an optional value (core.md §5.2).
+#[test]
+fn a_variable_that_starts_missing_takes_its_first_value() {
+    let ok = "\
+flow f words as list of text, gives text:
+    set found to missing
+    set seen to missing
+    set later to number_of(\"1\")
+    for each w in words:
+        if found is missing and starts_with(w, \"a\"):
+            set found to w
+        set seen to [w]
+    set later to 2
+    if found is not missing:
+        finish with found + \"!\"
+    if seen is not missing and count(seen) > 0 and later is not missing:
+        finish with text_of(later)
+    finish with \"none\"
+";
+    assert_eq!(
+        diagnostics_of("starts-missing-ok", ok),
+        Vec::<String>::new()
+    );
+
+    let unchecked = "\
+flow f words as list of text, gives text:
+    set found to missing
+    for each w in words:
+        set found to w
+    finish with found
+";
+    let got = diagnostics_of("starts-missing-unchecked", unchecked);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(
+        got[0].starts_with("E0250 expected text, found text (optional)"),
+        "{got:?}"
+    );
+
+    let other_type = "\
+flow f, gives integer:
+    set n to missing
+    set n to 1
+    set n to \"one\"
+    finish with 0
+";
+    let got = diagnostics_of("starts-missing-other", other_type);
+    assert_eq!(
+        got,
+        vec!["E0250 expected integer (optional), found text"],
+        "{got:?}"
+    );
+}
+
+#[test]
+fn integer_of_gives_an_optional_integer() {
+    let src = "\
+flow f t as text, gives integer:
+    set n to integer_of(t)
+    if n is not missing:
+        finish with n * 2
+    finish with integer_of(t)
+";
+    let got = diagnostics_of("integer-of", src);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(
+        got[0].starts_with("E0250 expected integer, found integer (optional)"),
+        "{got:?}"
+    );
+}

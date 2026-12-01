@@ -4,6 +4,19 @@ All notable changes to prom are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 the 0.x rules in [spec/stability.md](spec/stability.md).
 
+## Unreleased
+
+### Added
+
+- A variable can start as `missing` and get a value later:
+  `set found to missing`, then `set found to word`. It takes the type of the
+  first value set after it, in the order the flow is written, and is
+  optional, so it is checked with `is not missing` before it is used
+  ([core.md §5.2](spec/core.md)). This used to be an error (E0250).
+- `integer_of(t)`: the whole number written in `t` (`42`, `-7`, `1_000`),
+  or `missing` for anything else, including fractions and numbers too large
+  for an integer ([core.md §5.10](spec/core.md)).
+
 ## [0.1.0] - 2026-12-01
 
 The first public release. It implements spec version 0.1

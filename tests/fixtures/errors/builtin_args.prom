@@ -13,4 +13,5 @@ flow tidy source as text and n as integer, gives text:
     set i to is_letter(n)
     set j to character_of(source)
     set k to normalize(source, source)
+    set l to integer_of(n)
     finish with trim(source)

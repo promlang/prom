@@ -288,6 +288,18 @@ add line to booked
       text: c
   ```
 - Variables are scoped to the whole flow, except variables of a `for each` loop.
+- A variable gets its type from its first value. A variable that starts out without a value takes the type of the first value it gets later (advanced):
+
+  ```prom
+  set found to missing
+  for each word in words:
+      if found is missing and starts_with(word, "re"):
+          set found to word
+  if found is not missing:
+      finish with found
+  ```
+
+  The rule: when a variable is first set to `missing`, the first `set` after it, in the order the flow is written, that gives it a value decides its type, and the variable is **optional** (it may still be missing). So `found` above is optional text. Read it as any optional value: check `is not missing` first (§5.3), and give it only values of that type or `missing` (E0250). A variable first set to an optional value, like `number_of(t)`, has that optional type from the start.
 
 ### 5.3. `if`
 
@@ -455,6 +467,7 @@ flow first_words path as text, gives list of text:
 | `lower(t)`, `upper(t)` | text | `t` in lowercase or uppercase, for every language |
 | `text_of(x)` | text | text, a number, yes/no or an answer of a choice, written as prom shows it: `42`, `1.5`, `yes`, `billing` |
 | `number_of(t)` | number, optional | the number written in `t` (`42`, `-1.5`, `1_000`), or `missing` if `t` is not a number. Check it with `is not missing` before using it (W0280) |
+| `integer_of(t)` | integer, optional | the whole number written in `t` the way prom writes integers (`42`, `-7`, `1_000`), or `missing` if `t` is anything else: a fraction (`1.5`, `2.0`), spaces, or a number too large for an integer. Check it with `is not missing` before using it |
 
 **Characters**
 

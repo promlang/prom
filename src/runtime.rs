@@ -1259,6 +1259,12 @@ fn text_builtin(name: &str, args: Vec<Value>) -> Result<Value, Halt> {
             }
         },
         "number_of" => number_of(&text(0)?).unwrap_or(Value::Missing),
+        // `number_of` gives an integer exactly for a whole number written
+        // without a `.` that fits in 64 bits.
+        "integer_of" => match number_of(&text(0)?) {
+            Some(n @ Value::Int(_)) => n,
+            _ => Value::Missing,
+        },
         // The same Unicode tests the lexer uses for names (spec §5.10).
         "is_letter" => every_char(&text(0)?, char::is_alphabetic),
         "is_numeric" => every_char(&text(0)?, char::is_numeric),
