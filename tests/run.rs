@@ -644,6 +644,18 @@ fn unicode_character_builtins() {
     );
     assert_eq!(out.unwrap(), Value::Int(6));
 
+    // Decomposing gives each accent as its own character.
+    let out = run_flow(
+        "decompose",
+        "flow f t as text, gives list of integer:\n    set d to decompose(t)\n    set marks to 0\n    for each c in characters(d):\n        if is_mark(c):\n            set marks to marks + 1\n    finish with [length(t), length(d), marks, length(normalize(d))]\n",
+        "f",
+        &[("t", text("chủ_đề"))],
+    );
+    assert_eq!(
+        out.unwrap(),
+        Value::list([6, 9, 3, 6].map(Value::Int).to_vec())
+    );
+
     let flow = "flow f n as integer, gives text:\n    finish with character_of(n)\n";
     for bad in [-1, 0xD800, 0x110000] {
         let err = run_flow("character_of", flow, "f", &[("n", Value::Int(bad))]).unwrap_err();

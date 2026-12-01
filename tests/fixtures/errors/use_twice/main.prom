@@ -1,0 +1,6 @@
+# expect: E0204
+use /one as other
+use /two as other
+
+flow f message as text, gives text:
+    finish with run other.g

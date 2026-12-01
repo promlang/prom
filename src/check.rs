@@ -2161,7 +2161,7 @@ impl<'a> Checker<'a> {
                 self.builtin_arg(ctx, name, &args[0], &text);
                 list_of_text
             }
-            "trim" | "lower" | "upper" | "normalize" | "read_file" => {
+            "trim" | "lower" | "upper" | "normalize" | "decompose" | "read_file" => {
                 self.builtin_arg(ctx, name, &args[0], &text);
                 Ty::Text
             }
@@ -2796,6 +2796,7 @@ const BUILTIN_FNS: &[&str] = &[
     "is_numeric",
     "is_mark",
     "normalize",
+    "decompose",
     "character_of",
     "keys",
 ];

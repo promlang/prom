@@ -1,0 +1,8 @@
+ticket has:
+    subject: text
+
+reply has:
+    body: text
+
+flow g:
+    finish

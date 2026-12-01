@@ -16,6 +16,23 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   by file, position and code; same exit codes as `prom check`. It is the
   reference format for the checker written in prom
   ([spec/diagnostics.md](spec/diagnostics.md)).
+- `decompose(t)` gives `t` in Unicode NFD: each letter with accents as the
+  letter followed by its accents, which `is_mark` finds
+  ([core.md §5.10](spec/core.md)).
+
+### Self-hosting
+
+- The checker written in prom, part 1 (`selfhost/checker.prom`,
+  `statements.prom`, `places.prom`): given the files of a project, read by
+  the prom lexer and parser, it reports exactly what `prom check --json`
+  reports for 25 codes (names declared twice, modules and documents,
+  statements, tests, written types), messages, notes and ranges included.
+  `tests/selfhost_checker.rs` compares both checkers on every file and
+  project in the repository (160 inputs, 306 diagnostics, all matching),
+  and, when asked, on randomly broken copies of them.
+- New error fixtures for codes no file showed: `duplicate_names`,
+  `empty_choice`, `use_twice`, `ambiguous_names`, `tests_flow`,
+  `test_without_flow`, `unreached_lines`.
 
 ## [0.3.0] - 2026-12-01
 

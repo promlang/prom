@@ -483,6 +483,7 @@ Rarely needed: these are for programs that read text one character at a time, li
 | `is_numeric(t)` | yes/no | whether `t` is not empty and every character is a digit or number sign in any script (Unicode `Numeric`): `7`, `٣`, `²`, `½` |
 | `is_mark(t)` | yes/no | whether `t` is not empty and every character is a combining mark (Unicode `Mark`), such as an accent typed as its own character |
 | `normalize(t)` | text | `t` in Unicode NFC, the form prom compares names in (§3.3): an accent typed as its own character is joined to its letter |
+| `decompose(t)` | text | `t` in Unicode NFD, the opposite of `normalize`: a letter with accents is written as the letter followed by each accent as its own character, which `is_mark` finds. Leaving the accents out gives a name without them, as JSON writes names (§3.3): `"đề"` has 2 characters, `decompose("đề")` 4 (`đ` is a letter of its own, not `d` with an accent) |
 | `character_of(code)` | text | the character with that Unicode number: `character_of(13)` is a carriage return, `character_of(65279)` a byte order mark. A number that is not a character stops the run with an error |
 
 **Lists**

@@ -197,6 +197,7 @@ const BUILTIN_FNS: &[&str] = &[
     "is_numeric",
     "is_mark",
     "normalize",
+    "decompose",
     "character_of",
     "integer_of",
     "keys",
@@ -543,7 +544,7 @@ impl<'p> Index<'p> {
                     "starts_with" | "ends_with" | "contains" | "is_letter" | "is_numeric"
                     | "is_mark" => Ty::YesNo,
                     "join" | "trim" | "lower" | "upper" | "text_of" | "read_file" | "normalize"
-                    | "character_of" => Ty::Text,
+                    | "decompose" | "character_of" => Ty::Text,
                     "part" => arg(0),
                     "item" | "first" | "last" => arg(0).element(),
                     _ => Ty::Unknown,

@@ -1,0 +1,7 @@
+# expect: E0296
+# A file with no flow has nothing to test.
+ticket has:
+    subject: text
+
+test "nothing to test":
+    expect steps: x

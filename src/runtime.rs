@@ -1509,6 +1509,7 @@ fn text_builtin(name: &str, args: Vec<Value>) -> Result<Value, Halt> {
         "is_numeric" => every_char(&text(0)?, char::is_numeric),
         "is_mark" => every_char(&text(0)?, is_combining_mark),
         "normalize" => Value::text(text(0)?.nfc().collect::<String>()),
+        "decompose" => Value::text(text(0)?.nfd().collect::<String>()),
         "character_of" => {
             let code = int_arg(name, arg(0))?;
             let ch = u32::try_from(code).ok().and_then(char::from_u32);

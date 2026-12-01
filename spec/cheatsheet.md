@@ -103,6 +103,7 @@ Never call the AI. See [`core.md` §5.10](core.md).
 | `integer_of(t)` | a whole number (`42`, `-7`, `1_000`), or `missing`; check `is not missing` |
 | `is_letter(c)`, `is_numeric(c)`, `is_mark(c)` | yes/no: a letter, a digit, a combining mark (any script) |
 | `normalize(t)` | `t` in Unicode NFC, the form names are compared in |
+| `decompose(t)` | `t` in Unicode NFD: each accented letter as its letter and its accents |
 | `character_of(13)` | the character with that Unicode number |
 | `item(list, i)`, `list[i]` | item number `i`, counted from 1 |
 | `first(list)`, `last(list)` | the first or last item |

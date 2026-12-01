@@ -1,0 +1,84 @@
+# expect: W0271 W0272 E0243 E0250 E0253 E0256 E0271
+# A line of each kind that is never reached, lines that do nothing, and
+# `finish` lines that do not fit their flow: what each problem covers.
+reply has:
+    body: text
+
+flow f items as list of text and n as integer, gives text:
+    if n > 0:
+        finish with "a"
+        ask x, answer is text:
+            Hi.
+    if n > 1:
+        stop with "b"
+        set y to 1
+    if n > 2:
+        finish with "c"
+        add "z" to items
+    if n > 3:
+        finish with "c"
+        if n > (4 + 5) * (2):
+            finish with "d"
+    if n > 4:
+        finish with "c"
+        for each i in items:
+            finish with i
+    if n > 5:
+        finish with "c"
+        for each k from 1 to count(items):
+            finish with "e"
+    if n > 6:
+        finish with "c"
+        repeat while n > (count(items)):
+            finish with "f"
+    if n > 7:
+        finish with "c"
+        when n is 1: finish with "g"
+        otherwise: finish with "h"
+    if n > 8:
+        finish with "c"
+        hand over to g with m: (n)
+    if n > 9:
+        finish with "c"
+        stop with "x" + text_of(n)
+    if n > 10:
+        finish with "c"
+        together:
+            set p to 1
+    if n > 11:
+        finish with "c"
+        finish
+    if n > 12:
+        finish with "c"
+        remove "a" from items
+    if n > 13:
+        finish with "c"
+        set t["a"] to 1
+    if n > 14:
+        finish with "c"
+        add to found:
+            body: "x"
+    if n > 15:
+        finish with "c"
+        hand over to g
+    count(items)
+    items[1]
+    (n + 1) * 2
+    [1, 2]
+    {a: 1}
+    not (n > 1)
+    n is one of 1, 2
+    -n
+    lines("a")[(1)]
+    finish with reply:
+        body: "x"
+
+flow g m as integer, gives text:
+    finish with "g"
+
+flow h:
+    finish with reply:
+        body: "x"
+
+flow k:
+    finish with "x" + "y"

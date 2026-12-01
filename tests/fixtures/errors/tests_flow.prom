@@ -1,0 +1,24 @@
+# expect: E0296 E0295 E0290
+# Tests whose flow cannot be told, and an expected stop that is not text.
+flow f message as text, gives text:
+    if message is "":
+        stop with "empty"
+    finish with message
+
+flow g message as text, gives text:
+    finish with message
+
+test "no such flow" for h:
+    message: "a"
+    expect steps: x
+
+test "which flow":
+    message: "a"
+    expect stop: "empty"
+
+test "stop without quotes" for f:
+    message: ""
+    expect stop: message
+
+test "stop with a number" for g:
+    expect stop: 1 + 2

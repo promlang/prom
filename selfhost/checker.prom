@@ -1,0 +1,730 @@
+# The prom checker, written in prom.
+#
+# A checker is the third step of reading a program, after the lexer
+# (lexer.prom) and the parser (parser.prom): it looks at the trees of every
+# file of a project together and finds the problems a tree alone does not
+# show. A name used twice, a type or a document that does not exist, a line
+# that is never reached, a test of a question nobody asks.
+#
+# It reports what the Rust checker reports (src/check.rs), in the shape
+# `prom check --json` prints (spec/diagnostics.md): every problem with its
+# code, its message and notes, its file, and the line and column where it
+# starts and ends. tests/selfhost_checker.rs compares both checkers on every
+# file and project in the repository.
+#
+# This is part 1: the checks of names and declarations, of modules and
+# documents, of the shape of statements, of tests, and the resolution of
+# written types. Which codes that is, is listed in selfhost/README.md.
+# Typing the values of a flow comes next.
+#
+# The flows that walk the statements of a flow are in statements.prom; the
+# flows that find where a part of a file ends are in places.prom.
+#
+# Nothing here asks the AI: every flow is deterministic.
+
+# ----- what the checker is given -----
+
+# A file of the project, already read by the lexer and the parser.
+source_module has:
+    name: text                  "the module, as in `use`: `/billing`, `/orders/status`"
+    short: text                 "the last part of its path, with `-` written `_`: `billing`"
+    file: text                  "its file, relative to the project's root: `orders/status.prom`"
+    source: text                "the text of the file"
+    tree: parser.node           "the tree of the file, from `parser.tree_of`"
+    tokens: list of lexer.token "its tokens, from `lexer.tokens_of`"
+
+# A document a question can be given with `with`: a `.md` or `.txt` file.
+document has:
+    key: text    "the file's name without its extension, with `-` written `_`: `refund_policy`"
+    file: text   "the file, relative to the project's root"
+
+# A project, as `prom check` loads it (spec/core.md §2).
+project has:
+    root: text                    "the project's folder, the way `prom check` writes it in a note"
+    has_config: yes/no            "whether the project has a prom.toml"
+    entry: text, optional         "without a prom.toml, the module of the file being checked; missing when a folder is checked"
+    modules: list of source_module "in the order of their files' paths"
+    documents: list of document
+    files: list of text           "every file under the root, relative to it, to find the file of a `knowledge` line"
+
+# A problem, in the shape of spec/diagnostics.md §2.1.
+diagnostic has:
+    severity: text       "error or warning"
+    code: text           "E0201, W0271, ..."
+    message: text
+    file: text
+    line: integer
+    col: integer
+    end_line: integer
+    end_col: integer
+    label: text, optional
+    notes: list of text
+
+# ----- what the checker knows about the project -----
+
+# The names declared in every file, collected before any flow is checked:
+# a name can be used in a file before, or in another file than, the one
+# that declares it.
+#
+# A type is known by a symbol: `record <module> <name> <line>` or
+# `choice <module> <name> <line>`.
+symbols has:
+    root: text
+    modules: list of text                "every module, in order"
+    shorts: table of list of text        "for each short name, the modules that have it"
+    types: table of table of text        "for each module, its types: name to symbol"
+    owners: table of list of text        "for each type name, the modules that declare it"
+    aliases: table of table of text      "for each module, the names its `use` lines set, to the module each names"
+    flows: table of table of parser.node "for each module, its flows by name (the last one, for a name used twice)"
+    declared: table of table of text     "for each module, the names of its `knowledge` lines, to their paths"
+    records: table of parser.node        "for each record symbol, its declaration"
+    documents: table of list of text     "for each document key, the files that have it"
+    files: table of yes/no               "every file under the root"
+
+# Where the checker is: the module being checked, its file, and the names
+# of the project. Made once per module, so the tokens in it are checked
+# against their type once.
+scene has:
+    module: text
+    book: places.book
+    symbols: symbols
+
+# What collecting the names gives.
+collection has:
+    symbols: symbols
+    diagnostics: list of diagnostic
+
+# A written type, resolved, and the problems found resolving it.
+#
+# Types are written as text: `text`, `number`, `integer`, `yes/no`,
+# `list of ...`, `table of ...`, `optional ...`, a symbol (`record ...`,
+# `choice ...`), `one of a, b, c` for the choices of an `ask`, and
+# `unknown` when the type cannot be told.
+typed has:
+    ty: text
+    diagnostics: list of diagnostic
+
+# How a name was found: `found` (with `value`), `ambiguous` (with the
+# modules that have it, in `places`) or `missing`.
+resolved has:
+    kind: text
+    value: text
+    places: list of text
+
+# A question of a flow, as tests refer to it.
+step has:
+    name: text
+    ty: text
+    in_loop: yes/no    "whether it is asked inside a loop, so a test may give it several answers"
+
+# What a test refers to as a question: `found`, the question, and its key
+# `<module> <flow> <question>`.
+step_found has:
+    found: yes/no
+    key: text
+    step: step
+
+# A table inside a type, for E0257: `where` says where, empty when there is
+# none. `seen` are the records already looked into.
+table_found has:
+    where: text
+    seen: list of text
+
+
+# ----- the whole project -----
+
+# The problems of a project, sorted as spec/diagnostics.md §4 says.
+flow check project as project, gives list of diagnostic:
+    set collected to run collect
+    set syms to collected.symbols
+    set found to collected.diagnostics
+    set units to []
+    for each m in project.modules:
+        set book to { file: m.file, tokens: m.tokens, lines: lines(m.source) }
+        set here to { module: m.name, book: book, symbols: syms }
+        add { scene: here, declarations: { it: m.tree }.it.declarations } to units
+        set found to found + (run check_declarations with scene: here, tree: m.tree)
+
+    # The flows, and what each one asks and runs.
+    set steps to table of list of step
+    set uses to table of list of text
+    for each unit in units:
+        set here to unit.scene
+        set used to []
+        set aliases to run text_table with t: syms.aliases, key: here.module
+        for each a in keys(aliases):
+            set target to aliases[a]
+            if target is not missing:
+                add target to used
+        for each d in unit.declarations:
+            if d.node is "flow":
+                set w to run statements.check_flow with scene: here, decl: d
+                set found to found + w.diagnostics
+                set steps[here.module + " " + d.name] to w.steps
+                for each c in w.calls:
+                    add first(split(c, " ")) to used
+        set uses[here.module] to used
+
+    # The tests.
+    for each unit in units:
+        for each d in unit.declarations:
+            if d.node is "test":
+                set found to found + (run check_test with scene: unit.scene, steps: steps, decl: d)
+
+    finish with run in_order with project: project, uses: uses, found: found
+
+# Without a prom.toml, `prom check file.prom` reports on the file and the
+# modules it uses, at any depth (spec/diagnostics.md §3). Then the problems
+# are sorted by file, place and code, and the same problem found twice is
+# listed once (§4).
+flow in_order project as project and uses as table of list of text and found as list of diagnostic, gives list of diagnostic:
+    set files to table of yes/no
+    set entry to project.entry
+    for each m in project.modules:
+        set files[m.file] to yes
+    if not project.has_config and entry is not missing:
+        set files to table of yes/no
+        set seen to table of yes/no
+        set todo to [entry]
+        repeat while count(todo) > 0:
+            set m to last(todo)
+            set todo to part(todo, 1, count(todo) - 1)
+            if not (seen has m):
+                set seen[m] to yes
+                set todo to todo + (run list_table with t: uses, key: m)
+        for each m in project.modules:
+            if seen has m.name:
+                set files[m.file] to yes
+    set sorted to table of diagnostic
+    for each d in found:
+        if files has d.file:
+            set key to d.file + "\u{1}" + (run padded with n: d.line) + (run padded with n: d.col) + d.code + (run padded with n: d.end_line) + (run padded with n: d.end_col) + d.message
+            if not (sorted has key):
+                set sorted[key] to d
+    set out to []
+    for each key in keys(sorted):
+        set d to sorted[key]
+        if d is not missing:
+            add d to out
+    finish with out
+
+# A number in 9 digits, so that texts sort like the numbers.
+flow padded n as integer, gives text:
+    set t to "000000000" + text_of(n)
+    finish with part(t, length(t) - 8, length(t))
+
+
+# ----- collecting the names -----
+
+# The types, flows, `use` and `knowledge` lines of every file (src/check.rs,
+# `collect`): E0201, E0204, E0210, E0212, E0213 and E0207 for choices.
+flow collect project as project, gives collection:
+    set found to []
+    set names to []
+    set shorts to table of list of text
+    for each m in project.modules:
+        add m.name to names
+        set shorts[m.short] to (run list_table with t: shorts, key: m.short) + [m.name]
+    set documents to table of list of text
+    for each doc in project.documents:
+        set documents[doc.key] to (run list_table with t: documents, key: doc.key) + [doc.file]
+    set files to table of yes/no
+    for each f in project.files:
+        set files[f] to yes
+
+    set types to table of table of text
+    set owners to table of list of text
+    set aliases to table of table of text
+    set flows to table of table of parser.node
+    set declared to table of table of text
+    set records to table of parser.node
+    for each m in project.modules:
+        set book to { file: m.file, tokens: m.tokens, lines: lines(m.source) }
+        set local_types to table of text
+        set local_aliases to table of text
+        set local_flows to table of parser.node
+        set local_knowledge to table of text
+        for each d in { it: m.tree }.it.declarations:
+            if d.node is "use":
+                set at to run use_span with book: book, at: d
+                if d.path is one of names:
+                    set local to d.alias
+                    if local is missing:
+                        set local to last(split(d.path, "/"))
+                    if local_aliases has local:
+                        add (run problem with book: book, code: "E0204", at: at, message: "`" + local + "` is already used for another module", notes: []) to found
+                    set local_aliases[local] to d.path
+                else:
+                    add (run problem with book: book, code: "E0201", at: at, message: "no module " + d.path + " in this project", notes: ["looked for " + project.root + d.path + ".prom"]) to found
+            else if d.node is "record_type" or d.node is "choice_type":
+                set kind to "record"
+                if d.node is "choice_type":
+                    set kind to "choice"
+                    set found to found + (run check_options with book: book, choice: d)
+                set sym to kind + " " + m.name + " " + d.name + " " + text_of(d.line)
+                if kind is "record":
+                    set records[sym] to d
+                set at to run places.word_span with book: book, at: d, steps: 0
+                if d.name is one of "text", "number", "integer":
+                    add (run problem with book: book, code: "E0210", at: at, message: "`" + d.name + "` is a built-in type", notes: []) to found
+                else if local_types has d.name:
+                    add (run problem with book: book, code: "E0210", at: at, message: "`" + d.name + "` is declared twice in this file", notes: []) to found
+                    set local_types[d.name] to sym
+                else:
+                    set local_types[d.name] to sym
+                    set owners[d.name] to (run list_table with t: owners, key: d.name) + [m.name]
+            else if d.node is "knowledge":
+                if local_knowledge has d.name:
+                    set at to run places.word_span with book: book, at: d, steps: 1
+                    add (run problem with book: book, code: "E0210", at: at, message: "knowledge `" + d.name + "` is declared twice in this file", notes: []) to found
+                set local_knowledge[d.name] to d.path
+            else if d.node is "flow":
+                if local_flows has d.name:
+                    set at to run places.word_span with book: book, at: d, steps: 1
+                    add (run problem with book: book, code: "E0210", at: at, message: "flow `" + d.name + "` is declared twice in this file", notes: []) to found
+                set local_flows[d.name] to d
+        set types[m.name] to local_types
+        set aliases[m.name] to local_aliases
+        set flows[m.name] to local_flows
+        set declared[m.name] to local_knowledge
+
+    set syms to symbols:
+        root: project.root
+        modules: names
+        shorts: shorts
+        types: types
+        owners: owners
+        aliases: aliases
+        flows: flows
+        declared: declared
+        records: records
+        documents: documents
+        files: files
+    finish with collection:
+        symbols: syms
+        diagnostics: found
+
+# The span of a `use` line: from `use` to the end of its path or name.
+flow use_span book as places.book and at as parser.node, gives places.span:
+    set first to run places.token_at with book: book, line: at.line, col: at.col
+    finish with run places.token_span with book: book, first: first, last: (run places.line_end with book: book, i: first) - 1
+
+# The options of `name is one of:` (E0212, E0213, E0207).
+flow check_options book as places.book and choice as parser.node, gives list of diagnostic:
+    set c to { it: choice }.it
+    set found to []
+    set seen to table of yes/no
+    set options to []
+    for each o in c.options:
+        set at to run places.word_span with book: book, at: o, steps: 0
+        if seen has o.name:
+            add (run problem with book: book, code: "E0212", at: at, message: "option `" + o.name + "` is listed twice", notes: []) to found
+        set seen[o.name] to yes
+        add { name: o.name, at: at } to options
+    if count(c.options) is 0:
+        set at to run places.word_span with book: book, at: c, steps: 0
+        add (run problem with book: book, code: "E0213", at: at, message: "`" + c.name + "` has no options", notes: []) to found
+    finish with found + (run check_slugs with book: book, names: options)
+
+
+# ----- declarations -----
+
+# Record fields and `knowledge` files (src/check.rs, `check_declarations`):
+# E0212 and E0207 for fields, the types of fields, and E0231.
+flow check_declarations scene as scene and tree as parser.node, gives list of diagnostic:
+    set book to scene.book
+    set found to []
+    for each d in { it: tree }.it.declarations:
+        if d.node is "record_type":
+            set seen to table of yes/no
+            set fields to []
+            for each f in d.fields:
+                set at to run places.word_span with book: book, at: f, steps: 0
+                if seen has f.name:
+                    add (run problem with book: book, code: "E0212", at: at, message: "field `" + f.name + "` is declared twice", notes: []) to found
+                set seen[f.name] to yes
+                set t to run resolve_type with scene: scene, type: f.type, quiet: no
+                set found to found + t.diagnostics
+                add { name: f.name, at: at } to fields
+            set found to found + (run check_slugs with book: book, names: fields)
+        else if d.node is "knowledge":
+            if not (scene.symbols.files has d.path):
+                set at to run places.word_span with book: book, at: d, steps: 3
+                add (run problem with book: book, code: "E0231", at: at, message: "document not found: " + d.path, notes: ["paths are relative to the project root"]) to found
+    finish with found
+
+
+# ----- names without accents -----
+
+# A name as JSON and APIs write it: without accents, `đ` as `d`
+# (spec/core.md §3.3).
+flow slug name as text, gives text:
+    set out to ""
+    for each c in characters(decompose(name)):
+        if c is "đ":
+            set out to out + "d"
+        else if c is "Đ":
+            set out to out + "D"
+        else if not is_mark(c):
+            set out to out + c
+    finish with out
+
+# Two different names that become the same without accents (E0207).
+flow check_slugs book as places.book and names as list of places.named, gives list of diagnostic:
+    set found to []
+    set seen to table of text
+    for each n in names:
+        set s to run slug with name: n.name
+        set before to seen[s]
+        if before is not missing:
+            if before is not n.name:
+                add (run problem with book: book, code: "E0207", at: n.at, message: "`" + n.name + "` and `" + before + "` both become `" + s + "` without accents", notes: ["names are written without accents in JSON and APIs; pick names that stay different"]) to found
+        else:
+            set seen[s] to n.name
+    finish with found
+
+
+# ----- finding names -----
+
+# A module by a name written in a file: a name set by `use`, then a module
+# whose short name is that name and no other module's (spec/core.md §2.3).
+flow resolve_module symbols as symbols and module as text and name as text, gives resolved:
+    set aliases to run text_table with t: symbols.aliases, key: module
+    set alias to aliases[name]
+    if alias is not missing:
+        finish with { kind: "found", value: alias, places: [] }
+    set hits to run list_table with t: symbols.shorts, key: join(split(name, "-"), "_")
+    if count(hits) is 1:
+        finish with { kind: "found", value: first(hits), places: [] }
+    if count(hits) is 0:
+        finish with { kind: "missing", value: "", places: [] }
+    finish with { kind: "ambiguous", value: "", places: hits }
+
+# A type by its written name: `ticket` (this file, then the only file that
+# declares it) or `billing.ticket`. The value found is the type's symbol.
+flow resolve_name symbols as symbols and module as text and name as text, gives resolved:
+    set parts to split(name, ".")
+    if count(parts) is 1:
+        set local to run text_table with t: symbols.types, key: module
+        set sym to local[name]
+        if sym is not missing:
+            finish with { kind: "found", value: sym, places: [] }
+        set owners to run list_table with t: symbols.owners, key: name
+        if count(owners) is 1:
+            set theirs to run text_table with t: symbols.types, key: first(owners)
+            set sym to theirs[name]
+            if sym is not missing:
+                finish with { kind: "found", value: sym, places: [] }
+        if count(owners) > 1:
+            finish with { kind: "ambiguous", value: "", places: owners }
+        finish with { kind: "missing", value: "", places: [] }
+    if count(parts) is 2:
+        set m to run resolve_module with symbols: symbols, module: module, name: parts[1]
+        if m.kind is "found":
+            set theirs to run text_table with t: symbols.types, key: m.value
+            set sym to theirs[parts[2]]
+            if sym is not missing:
+                finish with { kind: "found", value: sym, places: [] }
+            finish with { kind: "missing", value: "", places: [] }
+        finish with m
+    finish with { kind: "missing", value: "", places: [] }
+
+# A written type (spec/ast.md §4.3), resolved. Problems are reported unless
+# `quiet`: E0211, E0206, and E0212 and E0207 for the choices of `one of`.
+flow resolve_type scene as scene and type as parser.node and quiet as yes/no, gives typed:
+    set t to { it: type }.it
+    set book to scene.book
+    if t.node is "yes_no_type":
+        finish with { ty: "yes/no", diagnostics: [] }
+    if t.node is "list_type" or t.node is "table_type":
+        set inner to run resolve_type with scene: scene, type: t.item, quiet: quiet
+        set kind to "list of "
+        if t.node is "table_type":
+            set kind to "table of "
+        finish with { ty: kind + inner.ty, diagnostics: inner.diagnostics }
+    if t.node is "one_of_type":
+        set found to []
+        if not quiet:
+            set seen to table of yes/no
+            set options to []
+            set n to 0
+            for each o in t.options:
+                set n to n + 1
+                set at to run places.option_span with book: book, type: t, n: n
+                if seen has o:
+                    add (run problem with book: book, code: "E0212", at: at, message: "option `" + o + "` is listed twice", notes: []) to found
+                set seen[o] to yes
+                add { name: o, at: at } to options
+            set found to found + (run check_slugs with book: book, names: options)
+        finish with { ty: "one of " + join(t.options, ", "), diagnostics: found }
+    if t.name is one of "text", "number", "integer":
+        finish with { ty: t.name, diagnostics: [] }
+    set r to run resolve_name with symbols: scene.symbols, module: scene.module, name: t.name
+    if r.kind is "found":
+        finish with { ty: r.value, diagnostics: [] }
+    if quiet:
+        finish with { ty: "unknown", diagnostics: [] }
+    set at to run places.type_span with book: book, type: t
+    if r.kind is "ambiguous":
+        set note to "write which one, e.g. `" + last(split(first(r.places), "/")) + "." + t.name + "` (found in " + join(r.places, ", ") + ")"
+        set d to run problem with book: book, code: "E0206", at: at, message: "`" + t.name + "` is declared in more than one file", notes: [note]
+        finish with { ty: "unknown", diagnostics: [d] }
+    set d to run problem with book: book, code: "E0211", at: at, message: "unknown type `" + t.name + "`", notes: ["built-in types are text, number, integer and yes/no"]
+    finish with { ty: "unknown", diagnostics: [d] }
+
+# The type of an input of a flow: written after `as`, or the type with the
+# input's name (spec/core.md §4.4).
+flow input_type scene as scene and input as parser.node and quiet as yes/no, gives typed:
+    set i to { it: input }.it
+    if i.type is not missing:
+        finish with run resolve_type with scene: scene, type: i.type, quiet: quiet
+    set r to run resolve_name with symbols: scene.symbols, module: scene.module, name: i.name
+    if r.kind is "found":
+        finish with { ty: r.value, diagnostics: [] }
+    if quiet:
+        finish with { ty: "unknown", diagnostics: [] }
+    set at to run places.word_span with book: scene.book, at: i, steps: 0
+    if r.kind is "ambiguous":
+        set note to "write `" + i.name + " as <module>." + i.name + "` (found in " + join(r.places, ", ") + ")"
+        set d to run problem with book: scene.book, code: "E0206", at: at, message: "type `" + i.name + "` is declared in more than one file", notes: [note]
+        finish with { ty: "unknown", diagnostics: [d] }
+    set note to "write `" + i.name + " as text` (or number, yes/no), or declare `" + i.name + " has:` with its fields"
+    set d to run problem with book: scene.book, code: "E0211", at: at, message: "input `" + i.name + "` has no type", notes: [note]
+    finish with { ty: "unknown", diagnostics: [d] }
+
+# How a type is written in a message: `text`, `list of ticket`, the name of
+# a record or a choice.
+flow shown ty as text, gives text:
+    if starts_with(ty, "list of "):
+        finish with "list of " + (run shown with ty: part(ty, 9, length(ty)))
+    if starts_with(ty, "table of "):
+        finish with "table of " + (run shown with ty: part(ty, 10, length(ty)))
+    if starts_with(ty, "optional "):
+        finish with (run shown with ty: part(ty, 10, length(ty))) + " (optional)"
+    if starts_with(ty, "record ") or starts_with(ty, "choice "):
+        finish with split(ty, " ")[3]
+    finish with ty
+
+# Where a table is inside a type, in words for E0257 (src/check.rs,
+# `table_inside`): an answer of the AI cannot hold one. A record is looked
+# into once.
+flow table_inside scene as scene and ty as text and seen as list of text, gives table_found:
+    if starts_with(ty, "table of "):
+        finish with { where: "`" + (run shown with ty: ty) + "` is one", seen: seen }
+    if starts_with(ty, "list of "):
+        finish with run table_inside with scene: scene, ty: part(ty, 9, length(ty)), seen: seen
+    if starts_with(ty, "optional "):
+        finish with run table_inside with scene: scene, ty: part(ty, 10, length(ty)), seen: seen
+    if not starts_with(ty, "record ") or ty is one of seen:
+        finish with { where: "", seen: seen }
+    set now_seen to seen + [ty]
+    set decl to scene.symbols.records[ty]
+    if decl is missing:
+        finish with { where: "", seen: now_seen }
+    set parts to split(ty, " ")
+    set rname to parts[3]
+    # A record's fields are resolved in the file that declares it.
+    set home to scene
+    if parts[2] is not scene.module:
+        set home to { module: parts[2], book: scene.book, symbols: scene.symbols }
+    for each f in { it: decl }.it.fields:
+        set ft to (run resolve_type with scene: home, type: f.type, quiet: yes).ty
+        if f.optional:
+            set ft to "optional " + ft
+        set inside to run table_inside with scene: scene, ty: ft, seen: now_seen
+        set now_seen to inside.seen
+        if inside.where is not "":
+            if starts_with(ft, "table of "):
+                finish with { where: "field `" + f.name + "` of `" + rname + "` is one", seen: now_seen }
+            finish with { where: inside.where + ", in field `" + f.name + "` of `" + rname + "`", seen: now_seen }
+    finish with { where: "", seen: now_seen }
+
+# The documents of `ask ..., with a and b.c` (E0232, E0206).
+flow check_documents scene as scene and question as parser.node, gives list of diagnostic:
+    set found to []
+    set book to scene.book
+    set syms to scene.symbols
+    set mine to run text_table with t: syms.declared, key: scene.module
+    for each w in run places.with_spans with book: book, at: question:
+        set parts to split(w.name, ".")
+        if count(parts) is 1:
+            if not (mine has w.name):
+                set hits to run list_table with t: syms.documents, key: join(split(w.name, "-"), "_")
+                if count(hits) is 0:
+                    set note to "add a file `" + join(split(w.name, "_"), "-") + ".md` to the project, or declare `knowledge " + w.name + " from \"path/to/file.md\"`"
+                    add (run problem with book: book, code: "E0232", at: w.at, message: "no document named `" + w.name + "`", notes: [note]) to found
+                else if count(hits) > 1:
+                    set note to "found " + join(hits, ", ") + "; declare which one with `knowledge " + w.name + " from \"...\"`"
+                    add (run problem with book: book, code: "E0206", at: w.at, message: "more than one document is named `" + w.name + "`", notes: [note]) to found
+        else:
+            set known to no
+            if count(parts) is 2:
+                set m to run resolve_module with symbols: syms, module: scene.module, name: parts[1]
+                if m.kind is "found":
+                    set theirs to run text_table with t: syms.declared, key: m.value
+                    set known to theirs has parts[2]
+            if not known:
+                add (run problem with book: book, code: "E0232", at: w.at, message: "unknown document `" + w.name + "`", notes: []) to found
+    finish with found
+
+
+# ----- tests -----
+
+# A test (src/check.rs, `check_test`): E0290 to E0296.
+flow check_test scene as scene and steps as table of list of step and decl as parser.node, gives list of diagnostic:
+    set t to { it: decl }.it
+    set book to scene.book
+    set syms to scene.symbols
+    set found to []
+    set name_at to run places.word_span with book: book, at: t, steps: 1
+    set flows to run flow_table with t: syms.flows, key: scene.module
+    set tested to ""
+    if t.flow_name is not missing:
+        if flows has t.flow_name:
+            set tested to t.flow_name
+        else:
+            set at to run places.word_span with book: book, at: t, steps: 3
+            finish with [(run problem with book: book, code: "E0296", at: at, message: "no flow `" + t.flow_name + "` in this file", notes: [])]
+    else if count(flows) is 1:
+        set tested to first(keys(flows))
+    else if count(flows) is 0:
+        finish with [(run problem with book: book, code: "E0296", at: name_at, message: "this file has no flow to test", notes: [])]
+    else:
+        finish with [(run problem with book: book, code: "E0296", at: name_at, message: "this file has several flows; say which one: `test \"...\" for <flow>:`", notes: [])]
+    set tested_flow to { it: flows[tested] }.it
+
+    # Inputs.
+    set names to []
+    for each i in tested_flow.inputs:
+        add i.name to names
+    set given to []
+    set values to []
+    for each i in t.inputs:
+        if i.name is one of names:
+            add i.name to given
+            add i.value to values
+        else:
+            set at to run places.word_span with book: book, at: i, steps: 0
+            add (run problem with book: book, code: "E0290", at: at, message: "`" + tested + "` has no input `" + i.name + "`", notes: ["inputs: " + join(names, ", ")]) to found
+    for each n in names:
+        if n is not one of given:
+            add (run problem with book: book, code: "E0290", at: name_at, message: "test \"" + t.name + "\" does not give input `" + n + "`", notes: []) to found
+
+    # Pretended answers.
+    for each p in t.pretends:
+        set first_word to run places.token_after with book: book, line: p.line, col: p.col, steps: 1
+        set at to run places.dotted_span with book: book, i: first_word
+        set s to run find_step with symbols: syms, steps: steps, module: scene.module, flow_name: tested, target: p.target
+        if s.found:
+            if not s.step.in_loop and count(p.values) > 1:
+                add (run problem with book: book, code: "E0294", at: at, message: "`" + p.target + "` is asked once, so it takes one answer", notes: []) to found
+            for each v in p.values:
+                add v to values
+        else:
+            add (run problem with book: book, code: "E0291", at: at, message: "no question `" + p.target + "` to pretend", notes: ["write the `ask` name, or `module.name` for a question in another file"]) to found
+
+    # The values written in the test, checked as values of a flow.
+    set w to run statements.blank_walk with scene: scene, gives: ""
+    for each v in values:
+        set w to run statements.visit with scene: scene, w: w, value: v
+    set found to found + w.diagnostics
+
+    # The expected outcome.
+    set e to t.expectation
+    if e is missing:
+        add (run problem with book: book, code: "E0293", at: name_at, message: "test \"" + t.name + "\" has no `expect` line", notes: ["add `expect steps: ...` or `expect stop: \"...\"`"]) to found
+    else if e.node is "expect_steps":
+        # `expect steps: a, b.c`: each step is a dotted name after `,`.
+        set i to run places.token_after with book: book, line: e.line, col: e.col, steps: 3
+        for each q in e.steps:
+            set q_last to run places.dotted_last with book: book, i: i
+            set s to run find_step with symbols: syms, steps: steps, module: scene.module, flow_name: tested, target: q
+            if not s.found:
+                set at to run places.token_span with book: book, first: i, last: q_last
+                add (run problem with book: book, code: "E0292", at: at, message: "no question `" + q + "`", notes: []) to found
+            set i to q_last + 2
+    else if e.message.node is not "text":
+        set at to run places.value_span with book: book, value: e.message
+        add (run problem with book: book, code: "E0295", at: at, message: "write the expected message in quotes", notes: []) to found
+    finish with found
+
+# The question a test names: `q`, `module.q`, `flow.q` or `module.flow.q`
+# (src/check.rs, `find_step`).
+flow find_step symbols as symbols and steps as table of list of step and module as text and flow_name as text and target as text, gives step_found:
+    set parts to split(target, ".")
+    if count(parts) is 1:
+        finish with run step_in with steps: steps, module: module, flow_name: flow_name, name: target
+    if count(parts) is 2:
+        set m to run resolve_module with symbols: symbols, module: module, name: parts[1]
+        if m.kind is "found":
+            set hits to []
+            for each f in keys((run flow_table with t: symbols.flows, key: m.value)):
+                set s to run step_in with steps: steps, module: m.value, flow_name: f, name: parts[2]
+                if s.found:
+                    add s to hits
+            if count(hits) is 1:
+                finish with first(hits)
+        finish with run step_in with steps: steps, module: module, flow_name: parts[1], name: parts[2]
+    if count(parts) is 3:
+        set m to run resolve_module with symbols: symbols, module: module, name: parts[1]
+        if m.kind is "found":
+            finish with run step_in with steps: steps, module: m.value, flow_name: parts[2], name: parts[3]
+    finish with { found: no, key: "", step: { name: "", ty: "unknown", in_loop: no } }
+
+# The first question called `name` in a flow.
+flow step_in steps as table of list of step and module as text and flow_name as text and name as text, gives step_found:
+    set key to module + " " + flow_name
+    for each s in run step_table with t: steps, key: key:
+        if s.name is name:
+            finish with { found: yes, key: key + " " + name, step: s }
+    finish with { found: no, key: "", step: { name: "", ty: "unknown", in_loop: no } }
+
+
+# ----- problems -----
+
+# A problem at a span of a file. Codes that start with W are warnings.
+flow problem book as places.book and code as text and at as places.span and message as text and notes as list of text, gives diagnostic:
+    set severity to "error"
+    if starts_with(code, "W"):
+        set severity to "warning"
+    finish with diagnostic:
+        severity: severity
+        code: code
+        message: message
+        file: book.file
+        line: at.line
+        col: at.col
+        end_line: at.end_line
+        end_col: at.end_col
+        label: missing
+        notes: notes
+
+
+# ----- reading tables -----
+
+# Reading a key of a table gives a value that may be missing. These give an
+# empty value instead, so it can be added to.
+
+flow list_table t as table of list of text and key as text, gives list of text:
+    set v to t[key]
+    if v is not missing:
+        finish with v
+    finish with []
+
+flow text_table t as table of table of text and key as text, gives table of text:
+    set v to t[key]
+    if v is not missing:
+        finish with v
+    finish with table of text
+
+flow flow_table t as table of table of parser.node and key as text, gives table of parser.node:
+    set v to t[key]
+    if v is not missing:
+        finish with v
+    finish with table of parser.node
+
+flow step_table t as table of list of step and key as text, gives list of step:
+    set v to t[key]
+    if v is not missing:
+        finish with v
+    finish with []

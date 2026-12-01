@@ -1,0 +1,13 @@
+# expect: E0206 E0211
+# `ticket`, `billing` and `faq` are each in more than one file.
+flow f ticket, gives text:
+    ask kind, answer is billing.reply, with faq:
+        Classify.
+    set r to run billing.g
+    finish with "x"
+
+flow g order as ticket and other as list of table of ticket, gives text:
+    set x to table of ticket
+    set y to ticket:
+        subject: "s"
+    finish with "x"

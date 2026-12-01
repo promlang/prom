@@ -1,0 +1,33 @@
+# expect: E0210 E0212 E0241 E0207
+# Names declared twice in one file, and names that become the same without
+# accents.
+knowledge policy from "duplicate_names.prom"
+knowledge policy from "duplicate_names.prom"
+
+ticket has:
+    subject: text
+    subject: text
+    đề_mục: text
+    de_muc: text
+
+ticket has:
+    body: text
+
+text has:
+    body: text
+
+mood is one of:
+    calm, angry
+    calm
+
+flow f ticket and ticket, gives text:
+    ask kind about ticket, answer is one of a, b, a, bé, be:
+        Classify.
+    ask chủ_đề, answer is text:
+        Topic.
+    ask chu_đe, answer is text:
+        Topic again.
+    finish with chủ_đề
+
+flow f message as text, gives text:
+    finish with message
