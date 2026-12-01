@@ -119,12 +119,24 @@ pub fn to_json(run: &Run) -> Json {
                         .collect(),
                 );
                 step["request"] = a.request.clone();
+                if !a.retries.is_empty() {
+                    step["retries"] = Json::Array(a.retries.clone());
+                }
             }
-            step["answer"] = t.answer.to_json();
+            step["answer"] = match t.error {
+                Some(_) => Json::Null,
+                None => t.answer.to_json(),
+            };
             step["usage"] = usage.unwrap_or(Json::Null);
             step["attempts"] = json!(t.attempts);
             step["millis"] = json!(t.millis as u64);
             step["source"] = json!(run.source);
+            if let Some(e) = &t.error {
+                step["error"] = json!(e);
+            }
+            if t.failed_block {
+                step["failed_block"] = json!(true);
+            }
             step
         })
         .collect();
@@ -238,10 +250,21 @@ pub struct Step {
     pub flow: String,
     pub step: String,
     pub answer: Json,
+    /// The question got no answer: why (`error` in the file).
+    pub error: Option<String>,
+    /// Asked in a `together` block that failed (`failed_block`).
+    pub failed_block: bool,
     pub json: Json,
 }
 
 impl Step {
+    /// Whether the question is on the run's path: answered, and its answer
+    /// used. Steps of a failed `together` block, and questions that got no
+    /// answer, are recorded but are not on the path.
+    pub fn on_path(&self) -> bool {
+        self.error.is_none() && !self.failed_block
+    }
+
     /// `assess` (flow `handle` in /billing)
     pub fn describe(&self) -> String {
         describe(&self.module, &self.flow, &self.step)
@@ -289,6 +312,8 @@ impl Recorded {
                 flow: text(s, "flow")?,
                 step: text(s, "step")?,
                 answer: s["answer"].clone(),
+                error: s["error"].as_str().map(str::to_string),
+                failed_block: s["failed_block"].as_bool().unwrap_or(false),
                 json: s.clone(),
             });
         }
@@ -347,10 +372,16 @@ impl Recorded {
         out
     }
 
+    /// The steps on the run's path ([`Step::on_path`]), in order.
+    pub fn path_steps(&self) -> impl Iterator<Item = &Step> {
+        self.steps.iter().filter(|s| s.on_path())
+    }
+
     /// The first place where the questions asked by a replay (`path`) part
     /// from the trace, described for a person. `None` when they are the same.
     pub fn divergence(&self, p: &Project, path: &[StepKey]) -> Option<String> {
-        for (i, s) in self.steps.iter().enumerate() {
+        let steps: Vec<&Step> = self.path_steps().collect();
+        for (i, s) in steps.iter().enumerate() {
             let Some(asked) = path.get(i) else {
                 return Some(format!(
                     "question {} in the trace, {}, was not asked",
@@ -367,10 +398,10 @@ impl Recorded {
                 ));
             }
         }
-        path.get(self.steps.len()).map(|asked| {
+        path.get(steps.len()).map(|asked| {
             format!(
                 "question {} is {}, but the trace ends before it",
-                self.steps.len() + 1,
+                steps.len() + 1,
                 describe(&p.modules[asked.module].rel, &asked.flow, &asked.step)
             )
         })
@@ -378,9 +409,11 @@ impl Recorded {
 }
 
 /// Answers each question from a trace, in the order the trace has them for
-/// that question (like `pretend ... then ...`). Never calls the AI.
+/// that question (like `pretend ... then ...`). Never calls the AI. A
+/// question that got no answer in the trace fails again with the same
+/// message, so a run that failed replays the same way.
 pub struct Replay {
-    answers: Mutex<HashMap<StepKey, VecDeque<Json>>>,
+    answers: Mutex<HashMap<StepKey, VecDeque<Result<Json, String>>>>,
     rels: Vec<String>,
     /// The first question that could not be answered from the trace.
     pub diverged: Mutex<Option<String>>,
@@ -388,10 +421,14 @@ pub struct Replay {
 
 impl Replay {
     pub fn new(p: &Project, rec: &Recorded) -> Replay {
-        let mut answers: HashMap<StepKey, VecDeque<Json>> = HashMap::new();
+        let mut answers: HashMap<StepKey, VecDeque<Result<Json, String>>> = HashMap::new();
         for s in &rec.steps {
             if let Some(k) = rec.key(p, s) {
-                answers.entry(k).or_default().push_back(s.answer.clone());
+                let answer = match &s.error {
+                    Some(e) => Err(e.clone()),
+                    None => Ok(s.answer.clone()),
+                };
+                answers.entry(k).or_default().push_back(answer);
             }
         }
         Replay {
@@ -420,10 +457,14 @@ impl Ai for Replay {
             .unwrap()
             .get_mut(key)
             .and_then(VecDeque::pop_front);
-        let Some(j) = next else {
-            return Err(self.diverge(format!(
-                "{name} is asked, but the trace has no answer for it"
-            )));
+        let j = match next {
+            Some(Ok(j)) => j,
+            Some(Err(e)) => return Err(Halt::Error(e)),
+            None => {
+                return Err(self.diverge(format!(
+                    "{name} is asked, but the trace has no answer for it"
+                )));
+            }
         };
         let value = match req.schema.read(&j) {
             Ok(v) => v,

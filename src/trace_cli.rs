@@ -205,11 +205,40 @@ pub fn show(rec: &Recorded, file: &str, color: bool) -> String {
             let names: Vec<&str> = docs.iter().filter_map(Json::as_str).collect();
             line(format!("   {}  {}", dim("documents"), names.join(", ")));
         }
-        line(format!(
-            "   {}   {}",
-            dim("answer"),
-            paint(color, "32", &compact(&s.answer))
-        ));
+        for (n, r) in sj["retries"].as_array().into_iter().flatten().enumerate() {
+            line(format!(
+                "   {}  {} {}",
+                dim(&format!("attempt {}", n + 1)),
+                compact(&r["answer"]),
+                paint(
+                    color,
+                    "33",
+                    &format!("(asked again: {})", r["problem"].as_str().unwrap_or("?"))
+                )
+            ));
+        }
+        match &s.error {
+            Some(e) => line(format!(
+                "   {}    {}",
+                dim("error"),
+                paint(color, "1;31", e)
+            )),
+            None => line(format!(
+                "   {}   {}",
+                dim("answer"),
+                paint(color, "32", &compact(&s.answer))
+            )),
+        }
+        if s.failed_block {
+            line(format!(
+                "   {}",
+                paint(
+                    color,
+                    "33",
+                    "in a `together` block that failed: this answer was not used"
+                )
+            ));
+        }
         let usage = &sj["usage"];
         let tokens = if usage.is_object() {
             let n = |k: &str| usage[k].as_u64().unwrap_or(0);
@@ -353,7 +382,7 @@ pub fn cmd_replay(args: &[String]) -> ExitCode {
     let prefix_same = rt
         .path
         .iter()
-        .zip(&rec.steps)
+        .zip(rec.path_steps())
         .all(|(k, s)| rec.key(&project, s).as_ref() == Some(k));
     let diverged = match (replay.diverged.lock().unwrap().take(), prefix_same) {
         (Some(d), true) => Some(d),
@@ -457,7 +486,11 @@ fn compare_steps(p: &Project, rec: &Recorded, now: &[TraceEntry], color: bool) {
                         &format!("replayed, request changed: {}", changed.join(", ")),
                     )
                 };
-                (format!("{} -> {}", s.step, short(&t.answer)), status)
+                let answer = match &t.error {
+                    Some(_) => "no answer".to_string(),
+                    None => short(&t.answer),
+                };
+                (format!("{} -> {answer}", s.step), status)
             }
             (Some(s), Some(t)) => (
                 t.key.step.clone(),

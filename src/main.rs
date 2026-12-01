@@ -341,7 +341,10 @@ fn cmd_run(args: &[String]) -> ExitCode {
                 )
             })
             .unwrap_or_default();
-        let answer = t.answer.to_string();
+        let answer = match &t.error {
+            Some(_) => "no answer".to_string(),
+            None => t.answer.to_string(),
+        };
         let answer = if answer.chars().count() > 60 {
             format!("{}…", answer.chars().take(60).collect::<String>())
         } else {

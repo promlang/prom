@@ -282,7 +282,11 @@ impl Ai for Providers {
                     attempts: attempt,
                 });
             }
-            body["retry"] = json!({"answer": resp["answer"], "problem": problem});
+            if attempt < ATTEMPTS {
+                let retry = json!({"answer": resp["answer"], "problem": problem});
+                req.retries.borrow_mut().push(retry.clone());
+                body["retry"] = retry;
+            }
         }
         Err(Halt::Error(format!(
             "`{}` got an answer of the wrong shape {ATTEMPTS} times: {problem}",

@@ -90,7 +90,7 @@ relative to the project root.
 | `started`, `ended`, `millis` | Start and end time in UTC, and the length of the run in milliseconds. |
 | `outcome` | How the run ended: `{"kind": "finished", "value": ...}`, `{"kind": "stopped", "message": ...}` (a `stop with`), or `{"kind": "error", "message": ...}`. |
 | `modules` | Every module of the project with a hash of its source, so a replay can tell whether the program changed. The hash (64-bit FNV-1a) only detects changes; it is not a security measure. |
-| `steps` | One entry per question, in path order (core.md §6.2). Questions inside `together` are in the order they are written, not the order they were answered. |
+| `steps` | One entry per question, in path order (core.md §6.2). Questions inside `together` are in the order they are written, not the order they were answered. A run that failed also has the question that got no answer (`error`) and, when a `together` block failed, what its other branches asked (`failed_block`); see below. |
 | `totals` | The number of questions, the tokens of all of them, and the time spent asking. |
 | `replay_of` | Only in the trace of a replay: the trace that was replayed. |
 
@@ -101,15 +101,22 @@ Each step:
 | `module`, `flow`, `step` | Which question: the module, the flow, and the `ask` name. |
 | `model`, `provider` | The model asked, and the provider that carried the question (`auto` resolved to the one used). |
 | `prompt`, `documents`, `values` | What the question showed the AI (core.md §7): its prompt, the names of the documents given `with`, and the values, in order. |
-| `request` | The request exactly as it went to the provider ([providers.md](providers.md)): `system`, `input` and `schema`. When an answer had the wrong shape and was asked again, the later attempts also carried a `retry` field, which is not recorded. |
-| `answer` | The answer, as JSON, after it was checked against its type. |
+| `request` | The request of the first attempt exactly as it went to the provider ([providers.md](providers.md)): `system`, `input` and `schema`. |
+| `retries` | Only when an answer had the wrong shape and the question was asked again: the `retry` field of each later attempt, in order (`{"answer": ..., "problem": ...}`). Attempt *n* + 1 sent `request` plus `"retry": retries[n - 1]`. |
+| `answer` | The answer, as JSON, after it was checked against its type. `null` for a question that got no answer. |
+| `error` | Only for a question that got no answer (three answers of the wrong shape, a provider error): why. The run ended with this error. |
+| `failed_block` | Only `true`, for a question asked in a branch of a `together` block that failed: one branch failed, so the block failed as a whole and this answer was never used. Such steps are in the order the branches are written, after the steps before the block. |
 | `usage` | Tokens, as the provider reported them, summed over attempts; `null` when there were none. |
 | `attempts` | How many times the question was asked (1 to 3). `0` for an answer taken from a trace. |
 | `millis` | How long the question took. |
 | `source` | `ai` when the AI answered, `replay` when the answer came from a trace. |
 
 Within version 1, fields may be added; readers ignore fields they do not
-know. A change that an existing reader could not handle raises `trace`
+know. `retries`, `error` and `failed_block` were added after prom 0.2.0,
+within version 1: a trace without them reads as before. A step with `error` or
+`failed_block` is not on the run's path: `prom replay` matches the path
+without them, and prom 0.2.0 replaying such a trace (only ever of a run that
+failed) reports that those questions were not asked. A change that an existing reader could not handle raises `trace`
 to `2` and is listed in the CHANGELOG.
 
 ## `prom trace <trace.json>`
@@ -154,6 +161,11 @@ question: its answer, and whether the request the AI would see now is the
 same as the recorded one (`replayed, same request`), or which parts changed
 (`request changed: system`, when a prompt or document was edited). Then it
 compares the outcome with the recorded one.
+
+A question the trace recorded with an `error` fails again with the same
+message, and the steps of a failed `together` block are answered from the
+trace like the others, so a run that failed replays the same way: the same
+questions, in the same order, ending with the same error.
 
 The run **diverges** when the program now asks other questions than the trace
 recorded: a question the trace has no answer for, questions in another order,

@@ -283,7 +283,9 @@ fn a_new_question_in_the_program_is_a_divergence() {
         "{stderr}"
     );
     assert!(
-        stderr.contains("2. tone  not in the trace") || stderr.contains("not asked"),
+        stderr.contains("2. tone  not in the trace")
+            || stderr.contains("not asked")
+            || stderr.contains("2. tone  asked instead of `response`"),
         "{stderr}"
     );
     let (out, _, stderr) = prom(&dir, &["replay", &rel(&file, &dir), "--to-test"]);
@@ -490,4 +492,136 @@ fn together_traces_keep_the_written_order_and_replay_the_same() {
         test.contains("expect steps: summary, mood, topic"),
         "{test}"
     );
+}
+
+#[test]
+fn a_failed_together_block_records_every_branch_and_replays_the_same() {
+    // `mood` gets no answer, so the block fails; `summary` and `topic`
+    // were still asked, and the trace says so.
+    let dir = project("together_failed", "review");
+    provider(&dir, &[REVIEW[0], REVIEW[2]]);
+    let (out, stdout, stderr) = prom(&dir, &["run", "review.prom", "Where is my order?"]);
+    assert_eq!(out.status.code(), Some(1), "{stdout}{stderr}");
+    assert!(
+        stderr.contains("error: fake: no answer for this step"),
+        "{stderr}"
+    );
+    let file = traces(&dir)[0].clone();
+    let t = json(&file);
+    let steps = t["steps"].as_array().unwrap();
+    let names: Vec<&str> = steps.iter().map(|s| s["step"].as_str().unwrap()).collect();
+    assert_eq!(names, ["summary", "mood", "topic"], "written order");
+    for s in steps {
+        assert_eq!(s["failed_block"], true, "{s}");
+    }
+    assert_eq!(steps[0]["answer"], "Not delivered yet");
+    assert_eq!(steps[1]["answer"], serde_json::Value::Null);
+    assert_eq!(steps[1]["error"], "fake: no answer for this step");
+    assert_eq!(steps[1]["attempts"], 1);
+    assert_eq!(steps[2]["answer"], "delivery");
+    assert_eq!(t["outcome"]["kind"], "error");
+
+    // Replays end the same way, every time, without the AI.
+    let before = calls(&dir);
+    for _ in 0..5 {
+        let (out, _, stderr) = prom(&dir, &["replay", &rel(&file, &dir), "--no-trace"]);
+        assert!(out.status.success(), "{stderr}");
+        assert!(stderr.contains("outcome: the same as recorded"), "{stderr}");
+        assert!(stderr.contains("2. mood -> no answer"), "{stderr}");
+    }
+    assert_eq!(calls(&dir), before, "no AI call");
+    let (out, _, stderr) = prom(&dir, &["replay", &rel(&file, &dir)]);
+    assert!(out.status.success(), "{stderr}");
+    let again = json(traces(&dir).last().unwrap());
+    let replayed: Vec<(&str, bool)> = again["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| (s["step"].as_str().unwrap(), s["failed_block"] == true))
+        .collect();
+    assert_eq!(
+        replayed,
+        [("summary", true), ("mood", true), ("topic", true)]
+    );
+
+    let (_, shown, _) = prom(&dir, &["trace", &rel(&file, &dir)]);
+    assert!(
+        shown.contains("in a `together` block that failed"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("error    fake: no answer for this step"),
+        "{shown}"
+    );
+}
+
+/// A provider that answers `"seven"` (the wrong shape) to the first
+/// `wrong` calls and `7` after, and logs each request to `bin/requests`.
+fn stubborn_provider(dir: &Path, wrong: usize) {
+    let script = format!(
+        "#!/bin/sh\n[ \"$1\" = ready ] && exit 0\nreq=$(cat)\nprintf '%s\\n' \"$req\" >> '{log}'\nn=$(wc -l < '{log}')\nif [ $n -le {wrong} ]; then echo '{{\"answer\":\"seven\",\"usage\":{{\"input_tokens\":10,\"output_tokens\":1}}}}'; else echo '{{\"answer\":7,\"usage\":{{\"input_tokens\":10,\"output_tokens\":1}}}}'; fi\n",
+        log = dir.join("bin/requests").display()
+    );
+    let exe = dir.join("bin/prom-provider-fake");
+    std::fs::write(&exe, script).unwrap();
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(
+        dir.join("count.prom"),
+        "flow count message as text, gives integer:\n    ask n, answer is integer:\n        How many words?\n    finish with n\n",
+    )
+    .unwrap();
+}
+
+#[test]
+fn every_attempt_of_a_question_asked_again_is_recorded() {
+    let dir = project("retries", "reply");
+    stubborn_provider(&dir, 1);
+    let (out, stdout, stderr) = prom(&dir, &["run", "count.prom", "one two"]);
+    assert!(out.status.success(), "{stdout}{stderr}");
+    assert_eq!(stdout, "7\n");
+    let sent: Vec<serde_json::Value> = std::fs::read_to_string(dir.join("bin/requests"))
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(sent.len(), 2);
+    let file = traces(&dir)[0].clone();
+    let step = &json(&file)["steps"][0];
+    assert_eq!(step["attempts"], 2);
+    assert_eq!(step["answer"], 7);
+    assert_eq!(step["usage"]["input_tokens"], 20);
+    // The second request is the first plus its `retry` field, as sent.
+    let retries = step["retries"].as_array().unwrap();
+    assert_eq!(retries.len(), 1);
+    assert_eq!(retries[0], sent[1]["retry"]);
+    assert_eq!(retries[0]["answer"], "seven");
+    assert!(sent[0].get("retry").is_none());
+    assert_eq!(step["request"]["system"], sent[1]["system"]);
+    let (_, shown, _) = prom(&dir, &["trace", &rel(&file, &dir)]);
+    assert!(
+        shown.contains("attempt 1  \"seven\" (asked again: "),
+        "{shown}"
+    );
+
+    // Three wrong answers: the question fails, and all three are recorded.
+    let dir = project("retries_failed", "reply");
+    stubborn_provider(&dir, 3);
+    let (out, _, stderr) = prom(&dir, &["run", "count.prom", "one two"]);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    let file = traces(&dir)[0].clone();
+    let t = json(&file);
+    let step = &t["steps"][0];
+    assert_eq!(step["attempts"], 3);
+    assert_eq!(step["retries"].as_array().unwrap().len(), 2);
+    assert!(
+        step["error"]
+            .as_str()
+            .unwrap()
+            .contains("got an answer of the wrong shape 3 times"),
+        "{step}"
+    );
+    assert_eq!(t["outcome"]["message"], step["error"]);
+    let (out, _, stderr) = prom(&dir, &["replay", &rel(&file, &dir), "--no-trace"]);
+    assert!(out.status.success(), "{stderr}");
+    assert!(stderr.contains("outcome: the same as recorded"), "{stderr}");
 }

@@ -34,6 +34,9 @@ pub struct AskRequest<'a> {
     /// A `when` right after this question has `otherwise`, so an answer
     /// outside the list goes there instead of being asked again (spec §5.4).
     pub fallback: bool,
+    /// Filled in by the [`Ai`] that answers: the `retry` field of each
+    /// attempt after the first (spec/providers.md), for the trace.
+    pub retries: std::cell::RefCell<Vec<serde_json::Value>>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -76,6 +79,13 @@ pub struct TraceEntry {
     pub millis: u128,
     /// What the AI saw, kept only when [`Runtime::record`] is set.
     pub asked: Option<Asked>,
+    /// The question got no answer: why. Recorded only when
+    /// [`Runtime::record`] is set; `answer` is then `missing`.
+    pub error: Option<String>,
+    /// Asked in a branch of a `together` block that failed as a whole, so
+    /// its answer was never used. Recorded only when [`Runtime::record`] is
+    /// set.
+    pub failed_block: bool,
 }
 
 /// What one question showed the AI (spec §7), for a trace file.
@@ -87,6 +97,8 @@ pub struct Asked {
     /// The request as it goes to a provider: `system`, `input` and `schema`
     /// (spec/providers.md), without provider options.
     pub request: serde_json::Value,
+    /// The `retry` field of each attempt after the first, in order.
+    pub retries: Vec<serde_json::Value>,
 }
 
 enum Next {
@@ -728,8 +740,12 @@ impl<'p, 'a> Runtime<'p, 'a> {
             values,
             model,
             fallback,
+            retries: Default::default(),
         };
-        let answer = self.ai.ask(&req)?;
+        let answer = self.ai.ask(&req);
+        if answer.is_err() && !self.record {
+            return answer.map(|a| a.value);
+        }
         let asked = self.record.then(|| {
             let full = crate::provider::request(&req);
             Asked {
@@ -741,24 +757,40 @@ impl<'p, 'a> Runtime<'p, 'a> {
                     "input": full["input"],
                     "schema": full["schema"],
                 }),
+                retries: req.retries.take(),
             }
         });
+        let tries = asked.as_ref().map_or(0, |a| a.retries.len() as u32);
+        let (value, usage, attempts, failed) = match answer {
+            Ok(a) => (a.value, a.usage, a.attempts, None),
+            Err(h @ (Halt::Error(_) | Halt::NeedsAi(_))) => {
+                (Value::Missing, None, tries + 1, Some(h))
+            }
+            Err(stop) => return Err(stop),
+        };
         self.trace.push(TraceEntry {
             key: key.clone(),
             model: model.model.clone(),
             provider: model.provider.clone(),
-            answer: answer.value.clone(),
+            answer: value.clone(),
             asked,
-            usage: answer.usage,
-            attempts: answer.attempts,
+            usage,
+            attempts,
             #[cfg(not(target_arch = "wasm32"))]
             millis: started.elapsed().as_millis(),
             // No clock in WebAssembly without a host.
             #[cfg(target_arch = "wasm32")]
             millis: 0,
+            error: failed.as_ref().map(|h| match h {
+                Halt::Stop(e) | Halt::Error(e) | Halt::NeedsAi(e) => e.clone(),
+            }),
+            failed_block: false,
         });
+        if let Some(h) = failed {
+            return Err(h);
+        }
         self.path.push(key);
-        Ok(answer.value)
+        Ok(value)
     }
 
     /// Runs each branch of `together` on its own thread and waits for all.
@@ -767,7 +799,9 @@ impl<'p, 'a> Runtime<'p, 'a> {
     /// one new value; `prom check` makes sure no branch reads another's. The
     /// results, the path and the trace are merged in the order the branches
     /// are written, and when several fail, the first one written decides, so
-    /// a run never depends on which branch happened to finish first.
+    /// a run never depends on which branch happened to finish first. When
+    /// one fails, the questions the others asked are still recorded (when
+    /// [`Runtime::record`] is set), in written order, marked `failed_block`.
     #[cfg(not(target_arch = "wasm32"))]
     fn together(
         &mut self,
@@ -778,10 +812,14 @@ impl<'p, 'a> Runtime<'p, 'a> {
         if self.in_order {
             return self.together_in_order(fr, branches, rest);
         }
-        type Done<'p> = (&'p str, Value, Vec<TraceEntry>, Vec<StepKey>);
+        type Done<'p> = (
+            Result<(&'p str, Value), Halt>,
+            Vec<TraceEntry>,
+            Vec<StepKey>,
+        );
         let (p, ai, depth, record) = (self.p, self.ai, self.depth, self.record);
         let shared: &Frame = fr;
-        let results: Vec<Result<Done<'p>, Halt>> = std::thread::scope(|scope| {
+        let results: Vec<Done<'p>> = std::thread::scope(|scope| {
             let handles: Vec<_> = branches
                 .iter()
                 .map(|s| {
@@ -807,38 +845,49 @@ impl<'p, 'a> Runtime<'p, 'a> {
                             loops: vec![],
                             outer: Some(shared),
                         };
-                        let (name, value) = match s {
+                        let done = match s {
                             Stmt::Ask(a) => {
                                 let fallback = has_fallback(&a.name.name, rest);
-                                (a.name.name.as_str(), rt.ask(&mut own, a, fallback)?)
+                                rt.ask(&mut own, a, fallback)
+                                    .map(|v| (a.name.name.as_str(), v))
                             }
                             Stmt::Set { name, value } => {
-                                (name.name.as_str(), rt.eval(&mut own, value)?)
+                                rt.eval(&mut own, value).map(|v| (name.name.as_str(), v))
                             }
-                            _ => {
-                                return Err(Halt::Error(
-                                    "each line inside `together` is an `ask` or a `set`".into(),
-                                ));
-                            }
+                            _ => Err(Halt::Error(
+                                "each line inside `together` is an `ask` or a `set`".into(),
+                            )),
                         };
-                        Ok((name, value, rt.trace, rt.path))
+                        (done, rt.trace, rt.path)
                     })
                 })
                 .collect();
             handles
                 .into_iter()
                 .map(|h| {
-                    h.map_err(|e| Halt::Error(format!("cannot start a branch: {e}")))?
-                        .join()
-                        .unwrap_or_else(|_| {
-                            Err(Halt::Error("a branch of `together` crashed".into()))
-                        })
+                    let failed = |why: String| (Err(Halt::Error(why)), vec![], vec![]);
+                    match h {
+                        Ok(h) => h
+                            .join()
+                            .unwrap_or_else(|_| failed("a branch of `together` crashed".into())),
+                        Err(e) => failed(format!("cannot start a branch: {e}")),
+                    }
                 })
                 .collect()
         });
-        for r in results {
-            let (name, value, trace, path) = r?;
-            fr.vars.insert(name, value);
+        if let Some(halt) = results.iter().find_map(|(r, ..)| r.as_ref().err().cloned()) {
+            for (_, trace, _) in results.into_iter().filter(|_| self.record) {
+                self.trace.extend(trace.into_iter().map(|mut t| {
+                    t.failed_block = true;
+                    t
+                }));
+            }
+            return Err(halt);
+        }
+        for (r, trace, path) in results {
+            if let Ok((name, value)) = r {
+                fr.vars.insert(name, value);
+            }
             self.trace.extend(trace);
             self.path.extend(path);
         }
@@ -866,6 +915,13 @@ impl<'p, 'a> Runtime<'p, 'a> {
         rest: &'p [Stmt],
     ) -> Result<(), Halt> {
         let mut done = Vec::with_capacity(branches.len());
+        let mark = self.trace.len();
+        let failed = |rt: &mut Self, halt: Halt| {
+            for t in &mut rt.trace[mark..] {
+                t.failed_block = rt.record;
+            }
+            Err(halt)
+        };
         {
             let shared: &Frame = fr;
             for s in branches {
@@ -876,19 +932,23 @@ impl<'p, 'a> Runtime<'p, 'a> {
                     loops: vec![],
                     outer: Some(shared),
                 };
-                let (name, value) = match s {
+                let r = match s {
                     Stmt::Ask(a) => {
                         let fallback = has_fallback(&a.name.name, rest);
-                        (a.name.name.as_str(), self.ask(&mut own, a, fallback)?)
+                        self.ask(&mut own, a, fallback)
+                            .map(|v| (a.name.name.as_str(), v))
                     }
-                    Stmt::Set { name, value } => (name.name.as_str(), self.eval(&mut own, value)?),
-                    _ => {
-                        return Err(Halt::Error(
-                            "each line inside `together` is an `ask` or a `set`".into(),
-                        ));
+                    Stmt::Set { name, value } => {
+                        self.eval(&mut own, value).map(|v| (name.name.as_str(), v))
                     }
+                    _ => Err(Halt::Error(
+                        "each line inside `together` is an `ask` or a `set`".into(),
+                    )),
                 };
-                done.push((name, value));
+                match r {
+                    Ok(d) => done.push(d),
+                    Err(halt) => return failed(self, halt),
+                }
             }
         }
         for (name, value) in done {

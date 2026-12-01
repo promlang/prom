@@ -4,6 +4,28 @@ All notable changes to prom are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 the 0.x rules in [spec/stability.md](spec/stability.md).
 
+## [Unreleased]
+
+### Added
+
+- Traces record every attempt of a question that was asked again because
+  its answer had the wrong shape: the new `retries` field of a step holds
+  the `retry` field each later request carried
+  ([spec/trace.md](spec/trace.md)).
+- A question that got no answer (three answers of the wrong shape, a
+  provider error) is now in the trace, with `error` saying why, its
+  attempts and their `retries`. `prom replay` fails it again with the same
+  message, so a failed run replays the same way.
+- When one branch of `together` fails, the questions the other branches
+  asked are now in the trace, in written order, marked `failed_block`.
+  They used to be missing. Replay answers them from the trace, so it stays
+  deterministic.
+
+These are new fields within trace format 1, which stays at 1. Steps with
+`error` or `failed_block` are not on the run's path. prom 0.2.0 replaying
+the trace of a run that failed this way reports those questions as not
+asked.
+
 ## [0.2.0] - 2026-12-01
 
 ### Added
