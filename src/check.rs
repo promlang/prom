@@ -946,6 +946,36 @@ impl<'a> Checker<'a> {
                 ctx.loops.pop();
                 false
             }
+            Stmt::ForRange {
+                var,
+                from,
+                to,
+                body,
+                ..
+            } => {
+                self.check_expr(ctx, from, &Ty::Int);
+                self.check_expr(ctx, to, &Ty::Int);
+                let scope = HashMap::from([(
+                    var.name.clone(),
+                    Var {
+                        ty: Ty::Int,
+                        kind: VarKind::Loop,
+                    },
+                )]);
+                ctx.loops.push(scope);
+                ctx.loop_depth += 1;
+                self.check_block(ctx, body);
+                ctx.loop_depth -= 1;
+                ctx.loops.pop();
+                false
+            }
+            Stmt::RepeatWhile { cond, body, .. } => {
+                self.check_cond(ctx, cond);
+                ctx.loop_depth += 1;
+                self.check_block(ctx, body);
+                ctx.loop_depth -= 1;
+                false
+            }
             Stmt::Finish { value, span } => {
                 match (ctx.gives.clone(), value) {
                     (Some(t), Some(v)) => self.check_expr(ctx, v, &t),
@@ -1124,7 +1154,30 @@ impl<'a> Checker<'a> {
                         "?".into()
                     }
                     _ => {
-                        self.check_expr(ctx, value, &base);
+                        let literal = match &value.kind {
+                            ExprKind::Str(_) | ExprKind::Int(_) | ExprKind::Float(_) => true,
+                            ExprKind::Unary(UnOp::Neg, i) => {
+                                matches!(i.kind, ExprKind::Int(_) | ExprKind::Float(_))
+                            }
+                            _ => false,
+                        };
+                        if matches!(base, Ty::Text | Ty::Int | Ty::Num) && !literal {
+                            let shown = self.show(&base);
+                            self.err(
+                                "E0264",
+                                value.span,
+                                format!("`when` on {shown} takes values written out, like `\"(\"` or `0`"),
+                            )
+                            .notes
+                            .push("to compare with a value kept in a name, use `if`".into());
+                        } else {
+                            let want = if base == Ty::Int {
+                                Ty::Num
+                            } else {
+                                base.clone()
+                            };
+                            self.check_expr(ctx, value, &want);
+                        }
                         literal_key(value)
                     }
                 };
@@ -1167,6 +1220,21 @@ impl<'a> Checker<'a> {
                     }
                 }
                 (Ty::Unknown, _) => {}
+                (t @ (Ty::Text | Ty::Int | Ty::Num), _) => {
+                    let shown = self.show(t);
+                    self.err(
+                        "E0263",
+                        g.span,
+                        format!("`when` on {shown} needs an `otherwise:`"),
+                    )
+                    .notes
+                    .push(format!(
+                        "{shown} has no closed list of values, so say what happens to the others"
+                    ));
+                    // Other values carry on after the group, so lines after it
+                    // are not reported as unreachable.
+                    all_end = false;
+                }
                 (t, _) => {
                     let shown = self.show(t);
                     self.err(
@@ -1482,6 +1550,10 @@ impl<'a> Checker<'a> {
                 }
             }
             ExprKind::Binary(op, l, r) => self.type_of_binary(ctx, *op, l, r),
+            ExprKind::OneOf { value, items, .. } => {
+                self.check_one_of(ctx, value, items);
+                Ty::Bool
+            }
             ExprKind::List(items) => {
                 let mut elem = Ty::Unknown;
                 for it in items {
@@ -1644,6 +1716,52 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// `x is one of a, b, c` compares `x` with each value, like `is`.
+    /// `x is one of names`, with a single list, looks for `x` in the list.
+    fn check_one_of(&mut self, ctx: &mut FlowCtx, value: &'a Expr, items: &'a [Expr]) {
+        let shown = match self.type_of(ctx, value) {
+            Ty::Opt(i) => *i,
+            t => t,
+        };
+        let base = if shown == Ty::Int {
+            Ty::Num
+        } else {
+            shown.clone()
+        };
+        // A bare name that is not a value here is an answer of a choice.
+        let answer_name = |ctx: &FlowCtx, e: &Expr| matches!(&e.kind, ExprKind::Var(n) if ctx.lookup(n).is_none());
+        if let [only] = items
+            && !answer_name(ctx, only)
+            && !matches!(base, Ty::List(_))
+        {
+            let t = self.type_of(ctx, only);
+            if let Ty::List(inner) = &t {
+                if !matches!(base, Ty::Unknown | Ty::Null)
+                    && !assignable(&base, inner)
+                    && !assignable(inner, &base)
+                {
+                    let (a, b) = (self.show(&shown), self.show(&t));
+                    self.err("E0250", only.span, format!("cannot look for {a} in a {b}"));
+                }
+                return;
+            }
+            if !matches!(base, Ty::Unknown | Ty::Null) && !assignable(&base, &t) {
+                let (a, b) = (self.show(&base), self.show(&t));
+                self.err("E0250", only.span, format!("expected {a}, found {b}"));
+            }
+            return;
+        }
+        for it in items {
+            if matches!(base, Ty::Unknown | Ty::Null) {
+                if !answer_name(ctx, it) {
+                    self.type_of(ctx, it);
+                }
+            } else {
+                self.check_expr(ctx, it, &base);
+            }
+        }
+    }
+
     fn numeric_operand(&mut self, e: &Expr, t: &Ty, op: BinOp) {
         match t {
             Ty::Opt(inner) if inner.is_numeric() => {
@@ -1795,11 +1913,35 @@ impl<'a> Checker<'a> {
                 Ty::Text
             }
             "part" => {
-                self.builtin_arg(ctx, name, &args[0], &text);
+                let t = self.type_of(ctx, &args[0]);
                 self.builtin_arg(ctx, name, &args[1], &Ty::Int);
                 self.builtin_arg(ctx, name, &args[2], &Ty::Int);
-                Ty::Text
+                match t {
+                    Ty::Text | Ty::List(_) | Ty::Unknown => t,
+                    other => {
+                        let shown = self.show(&other);
+                        self.err(
+                            "E0250",
+                            args[0].span,
+                            format!("`part` needs text or a list, found {shown}"),
+                        );
+                        Ty::Unknown
+                    }
+                }
             }
+            "first" | "last" => match self.type_of(ctx, &args[0]) {
+                Ty::List(inner) => *inner,
+                Ty::Unknown => Ty::Unknown,
+                other => {
+                    let shown = self.show(&other);
+                    self.err(
+                        "E0250",
+                        args[0].span,
+                        format!("`{name}` needs a list, found {shown}"),
+                    );
+                    Ty::Unknown
+                }
+            },
             "starts_with" | "ends_with" | "contains" => {
                 self.builtin_arg(ctx, name, &args[0], &text);
                 self.builtin_arg(ctx, name, &args[1], &text);
@@ -2152,6 +2294,8 @@ const BUILTIN_FNS: &[&str] = &[
     "text_of",
     "number_of",
     "item",
+    "first",
+    "last",
     "read_file",
     "is_letter",
     "is_numeric",

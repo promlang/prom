@@ -59,11 +59,11 @@ There are eleven kinds.
 
 ### 2.1. `keyword`
 
-Exactly these 26 words, case-sensitive, are keywords:
+Exactly these 27 words, case-sensitive, are keywords:
 
 ```
 use flow ask set add if else when otherwise for finish stop test pretend
-expect knowledge and or not is yes no true false missing together
+expect knowledge and or not is yes no true false missing together repeat
 ```
 
 A word is checked against this list **after** NFC normalization. Anything
@@ -87,7 +87,17 @@ tokens. `Use`, `ASK` are names too.
 ### 2.3. `text` (string literals)
 
 - Starts and ends with `"` on the same line.
-- Escapes: `\"` → `"`, `\\` → `\`, `\n` → newline, `\t` → tab. Nothing else.
+- Escapes: `\"` → `"`, `\\` → `\`, `\n` → newline, `\t` → tab, `\r` →
+  carriage return, and `\u{X}` → the Unicode character with the hex number
+  `X`. `X` is 1 to 6 hex digits (`0-9`, `a-f`, `A-F`) and must name a Unicode
+  scalar value: at most `10FFFF`, and not a surrogate (`D800` to `DFFF`).
+  `\u{0}` is allowed. Nothing else.
+- **Quirk:** a `\u` escape that is not valid (`\u{}`, `\u{110000}`,
+  `\u{D800}`, `\u{12g}`, `\u{1234567}`, `\u41`, a `{` never closed) is an
+  unknown escape: E0007, and only the `\` and the `u` are dropped. The rest
+  is read as ordinary text: `"\u{zz}"` gives `"{zz}"`. The `}` is looked for
+  anywhere after the `{`, so `"\u{41" + "}"` is not valid either (the digits
+  would include `"`).
 - **Quirk:** an unknown escape such as `\q` is reported (E0007) and both
   characters are dropped from the value: `"a\qb"` gives `"ab"`.
 - **Quirk:** a string not closed before the end of the line is reported

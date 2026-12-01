@@ -1,0 +1,15 @@
+# expect: E0252 E0211
+# `add to <list>:` takes the record type from the list; a type can also be
+# named: `add <type> to <list>:`.
+token has:
+    kind: text
+    col: integer
+
+flow f t as text and seed as list of token, gives list of token:
+    set found to seed
+    add to found:
+        kind: t
+    add tokn to found:
+        kind: t
+        col: 2
+    finish with found

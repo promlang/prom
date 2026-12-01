@@ -168,6 +168,21 @@ pub enum Stmt {
         body: Vec<Stmt>,
         span: Span,
     },
+    /// `for each n from 1 to count(items):` counts from `from` to `to`, both
+    /// included.
+    ForRange {
+        var: Ident,
+        from: Expr,
+        to: Expr,
+        body: Vec<Stmt>,
+        span: Span,
+    },
+    /// `repeat while <condition>:` (advanced).
+    RepeatWhile {
+        cond: Expr,
+        body: Vec<Stmt>,
+        span: Span,
+    },
     Finish {
         value: Option<Expr>,
         span: Span,
@@ -197,6 +212,8 @@ impl Stmt {
             Stmt::Add { span, .. }
             | Stmt::If { span, .. }
             | Stmt::ForEach { span, .. }
+            | Stmt::ForRange { span, .. }
+            | Stmt::RepeatWhile { span, .. }
             | Stmt::Finish { span, .. }
             | Stmt::Stop { span, .. }
             | Stmt::HandOver { span, .. }
@@ -287,6 +304,12 @@ pub enum ExprKind {
     Run(Run),
     Unary(UnOp, Box<Expr>),
     Binary(BinOp, Box<Expr>, Box<Expr>),
+    /// `x is one of "(", "["`, or `x is not one of brackets` (a list).
+    OneOf {
+        value: Box<Expr>,
+        items: Vec<Expr>,
+        negated: bool,
+    },
     List(Vec<Expr>),
     /// `{ a: 1 }` (type from context) or a block under `reply:` (type given).
     Record {
@@ -351,6 +374,12 @@ impl Expr {
             }
             ExprKind::Run(r) => r.args.iter().for_each(|(_, a)| a.reads(out)),
             ExprKind::Unary(_, e) => e.reads(out),
+            ExprKind::OneOf { value, items, .. } => {
+                value.reads(out);
+                // A bare name may be an answer of a choice; reading it as a
+                // name is harmless here (only `together` uses this).
+                items.iter().for_each(|i| i.reads(out));
+            }
             ExprKind::List(items) => items.iter().for_each(|i| i.reads(out)),
             ExprKind::Record { fields, .. } => fields.iter().for_each(|(_, v)| v.reads(out)),
             ExprKind::Int(_)

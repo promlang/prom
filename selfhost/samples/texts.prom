@@ -19,4 +19,10 @@ and on \
 set n to ["inside \
 brackets", 2]
     set o to 1
+set q to "carriage \r return, \u{41}\u{e9}\u{1F600}\u{0} and \u{10FFFF}"
+set r to "bad: \u{} \u{1234567} \u{D800} \u{110000} \u{12g} \u{41 \u41 \U{41}"
+set s to "case \u{aBc} and a brace } and \u{feff}"
+set t to "\u{41" + "}"
+set u to "\u
+set v to "\u{
 set p to "the file ends right after a backslash \

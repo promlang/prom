@@ -26,7 +26,13 @@ pub struct Config {
     pub name: Option<String>,
     pub models: BTreeMap<String, Model>,
     pub exclude: Vec<PathBuf>,
+    /// How many times one `repeat while` loop may run before the run stops
+    /// (`[run] max_repeat`).
+    pub max_repeat: u64,
 }
+
+/// The default for `[run] max_repeat`.
+pub const MAX_REPEAT: u64 = 1_000_000;
 
 impl Default for Config {
     /// Used when there is no `prom.toml`: a single file just runs.
@@ -43,6 +49,7 @@ impl Default for Config {
             name: None,
             models,
             exclude: vec![],
+            max_repeat: MAX_REPEAT,
         }
     }
 }
@@ -337,6 +344,23 @@ fn parse_config(file: FileId, text: &str, diags: &mut Vec<Diagnostic>) -> Config
                     api_key_env,
                 },
             );
+        }
+    }
+    if let Some(run) = table.get("run") {
+        match run.as_table().map(|t| t.get("max_repeat")) {
+            None => err(
+                diags,
+                "`run` in prom.toml must be a table like [run]".into(),
+            ),
+            Some(None) => {}
+            Some(Some(v)) => match v.as_integer() {
+                Some(n) if n > 0 => cfg.max_repeat = n as u64,
+                _ => err(
+                    diags,
+                    "[run] max_repeat must be a whole number above 0, like `max_repeat = 5000000`"
+                        .into(),
+                ),
+            },
         }
     }
     if let Some(scan) = table.get("scan").and_then(|v| v.as_table())

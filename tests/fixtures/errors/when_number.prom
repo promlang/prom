@@ -1,0 +1,8 @@
+# expect: E0263 E0250
+# A `when` on a number compares with numbers.
+flow f n as integer, gives text:
+    when n is 0:
+        finish with "zero"
+    when n is "one":
+        finish with "one"
+    finish with "more"

@@ -98,7 +98,9 @@ fn ask_names(stmts: &[Stmt], out: &mut Vec<String>) {
                     ask_names(b, out);
                 }
             }
-            Stmt::ForEach { body, .. } => ask_names(body, out),
+            Stmt::ForEach { body, .. }
+            | Stmt::ForRange { body, .. }
+            | Stmt::RepeatWhile { body, .. } => ask_names(body, out),
             Stmt::Together { branches, .. } => ask_names(branches, out),
             _ => {}
         }

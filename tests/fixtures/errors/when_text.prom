@@ -1,0 +1,9 @@
+# expect: E0263 E0264
+# `when` on text or a number has no closed list of values, so it needs
+# `otherwise:`; and it compares with values written out, not names.
+flow f c as text and open as text, gives text:
+    when c is "(" or "[":
+        finish with "open"
+    when c is open:
+        finish with "named"
+    finish with "other"

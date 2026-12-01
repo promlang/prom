@@ -12,7 +12,7 @@ Messages are printed in English so they are easy to search for. Each message com
 | E0004 | Indentation does not match any enclosing block |
 | E0005 | Number too large |
 | E0006 | String missing its closing double quote |
-| E0007 | Invalid escape character after `\` in a string (only `\" \\ \n \t`) |
+| E0007 | Invalid escape after `\` in a string (only `\" \\ \n \t \r` and `\u{X}` with 1 to 6 hex digits naming a Unicode character) |
 
 ## Syntax (E01xx)
 
@@ -31,6 +31,7 @@ Messages are printed in English so they are easy to search for. Each message com
 | E0114 | `ask`, `set`, `when`... placed outside a flow |
 | E0115 | `one of` used somewhere other than `answer is` |
 | E0116 | `when` does not test a name |
+| E0117 | `run ... with` inside a larger expression without parentheses: write `(run f with a: x) <= level` |
 
 ## Project and declarations (E02xx)
 
@@ -42,7 +43,7 @@ Messages are printed in English so they are easy to search for. Each message com
 | E0205 | File or folder name is not lowercase ASCII (a-z, 0-9, `_`, `-`) |
 | E0206 | Name exists in several files; state which file |
 | E0207 | Two names become identical once diacritics are removed (`chủ_đề` and `chu_de`) |
-| E0209 | `prom.toml` is malformed |
+| E0209 | `prom.toml` is malformed, including a `[run] max_repeat` that is not a whole number above 0 |
 | E0210 | Duplicate declaration name in one file, or same name as a built-in type |
 | E0211 | Type does not exist, or a flow input has no type |
 | E0212 | Duplicate field name or duplicate choice |
@@ -60,14 +61,16 @@ Messages are printed in English so they are easy to search for. Each message com
 | E0242 | Two `ask` with the same name in one flow |
 | E0243 | Changing the value of an input, an `ask` answer, or a loop variable; or `add` to a list that has not been created |
 | E0244 | `about` given something that is not a name, or two values with the same name |
-| E0250 | Wrong type, including a value of the wrong type given to a built-in, or text joined with a number by `+` (use `text_of`) |
+| E0250 | Wrong type, including a value of the wrong type given to a built-in, text joined with a number by `+` (use `text_of`), or a `for each ... from ... to` with values that are not integers |
 | E0251 | Field does not exist |
 | E0252 | Record is missing a required field, has an extra field, or sets a field twice |
 | E0253 | Call to a flow or function that does not exist, missing input, or a built-in given the wrong number of values |
 | E0254 | `for each` over something that is not a list |
 | E0255 | Condition is not yes/no |
 | E0260 | `when` misses an answer and has no `otherwise` |
-| E0261 | Value in `when` is not a possible answer |
+| E0261 | Value in `when` or `is one of` is not a possible answer |
+| E0263 | `when` on text or a number has no `otherwise:` (text and numbers have no closed list of values) |
+| E0264 | `when` on text or a number compares with a name or an expression; write the values out, or use `if` |
 | E0270 | A path in the flow does not end with `finish`, `stop` or `hand over to` |
 | E0271 | `finish` has no value when the flow has `gives`, or has a value when the flow has no `gives` |
 

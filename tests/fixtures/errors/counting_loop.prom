@@ -1,0 +1,10 @@
+# expect: E0250 E0243
+# `for each ... from ... to` counts with whole numbers, and the counter
+# belongs to the loop: it cannot be changed.
+flow f t as text and x as number, gives integer:
+    set total to 0
+    for each n from 1 to t:
+        set total to total + n
+    for each n from x to 3:
+        set n to 1
+    finish with total

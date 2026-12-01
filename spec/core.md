@@ -17,17 +17,18 @@ PHP once served the low-cost web: you only needed to understand the structure an
 |---|---|
 | `flow` | declare a process, its inputs and its result |
 | `ask ..., answer is ...` | ask the AI. The answer is `text`, `number`, `yes/no`, or `one of a, b, c` |
-| `when ... is ...` / `otherwise` | branch on an answer |
-| `if` / `else` | branch on a condition |
+| `when ... is ...` / `otherwise` | branch on an answer, a text or a number |
+| `if` / `else` | branch on a condition, such as `is one of "yes", "y"` |
 | `set ... to ...` | store a value |
-| `for each ... in ...` | loop |
+| `for each ... in ...` | loop over a list |
+| `for each n from 1 to 10` | count |
 | `finish with` / `stop with` | finish, or stop because of an error |
 | `hand over to` | pass the work to a flow in another file |
 | `test` / `pretend` / `expect` | testing |
 
 A single `.prom` file runs on its own, with no `prom.toml`. See `examples/reply/reply.prom`.
 
-**Advanced**, as the project grows: record types (`has:`), named choices (`is one of:`), `list of`, `use ... as`, `knowledge`, model configuration in `prom.toml`, `run ... with`, `together`, and built-ins for text, lists and files (§5.10).
+**Advanced**, as the project grows: record types (`has:`), named choices (`is one of:`), `list of`, `use ... as`, `knowledge`, model configuration in `prom.toml`, `run ... with`, `together`, built-ins for text, lists and files (§5.10), and `repeat while` (§5.11).
 
 Newcomers do not need the advanced level to get started. The basic level never depends on the advanced level.
 
@@ -82,6 +83,7 @@ exclude = ["tests/fixtures"]
 - `api_key = { env = "..." }` names the environment variable holding the key. A key is never written in the file.
 - `[models.<name>]` declares models. A `.prom` file only refers to them by name (`using fast`). A question without `using` uses the `default` model.
 - `[scan] exclude` lists folders not to scan. `.git`, `target`, `node_modules` and hidden folders are always skipped.
+- `[run] max_repeat = N` sets how many times one `repeat while` loop may run before the run stops (§5.11). The default is 1,000,000.
 
 ### 2.2. File and folder names
 
@@ -144,7 +146,7 @@ Two modules may refer to each other, because name lookup uses the name table of 
 
 | Kind | How to write it |
 |---|---|
-| Text | `"Xin chào"` |
+| Text | `"Xin chào"`. Escapes: `\"`, `\\`, `\n` (new line), `\t` (tab), `\r` (carriage return), `\u{1F600}` (any Unicode character by its hex number, 1 to 6 digits) |
 | Number | `42`, `1.5`, `1_000_000` |
 | Yes/no | `yes`, `no` (`true`, `false` also work) |
 | No value | `missing` |
@@ -273,6 +275,13 @@ add line to booked
 
 - `set` creates a new variable or changes the value of an existing one. It cannot change the flow's inputs or the answers of `ask`.
 - `add x to list` appends an item to the end of a list.
+- A record can be added as a block (advanced), like `finish with reply:` (§4.5). `add to list:` takes the record type from the list; `add token to list:` names it:
+
+  ```prom
+  add to tokens:
+      kind: "symbol"
+      text: c
+  ```
 - Variables are scoped to the whole flow, except variables of a `for each` loop.
 
 ### 5.3. `if`
@@ -292,10 +301,14 @@ Comparisons:
 |---|---|
 | `a is b`, `a is not b` | equal, not equal |
 | `a is missing`, `a is not missing` | has no value, has a value |
+| `a is one of x, y, z`, `a is not one of x, y, z` | equal to one of the values, or to none of them. Works for text, numbers and answers of a choice |
+| `a is one of names` | `names` is a list: whether `a` is an item of it |
 | `>`, `<`, `>=`, `<=` | number comparison |
 | `and`, `or`, `not` | and, or, negation |
 
 `==` and `!=` are also accepted and mean the same as `is` and `is not`.
+
+The values after `is one of` run to the end of the condition, separated by commas. Inside the values of a call, a list `[...]` or a record `{...}`, the comma belongs to them, so put the condition in parentheses there: `[(c is one of "a", "b"), yes]`.
 
 ### 5.4. `when` / `otherwise`
 
@@ -313,6 +326,16 @@ otherwise:
 - **Every branch must be covered:** a `when` group on a set of choices must cover every choice, or have `otherwise`. A missing branch is an error (E0260). This way every input has a defined path.
 - **`otherwise` also catches an answer outside the list.** The AI is held to the listed answers, but a model can still reply with something else. If the first `when` group on a question's answer has `otherwise`, such a reply goes there at once. Without `otherwise`, the runtime asks again, and stops with an error after 3 wrong answers. So `otherwise` is useful even when every answer has its own `when`: it says what to do when the AI does not keep to the list.
 - On a single line, `ask` cannot follow the `:`, because `ask` needs a prompt block below it.
+- **`when` on text or a number** works the same way, with the values written out: `when c is "(" or "[":`, `when n is 0:`. Text and numbers have no closed list of values, so such a group must have `otherwise:` (E0263). Only values written out are allowed after `is` (E0264); to compare with a value kept in a name, use `if`.
+
+```prom
+when c is "(" or "[":
+    set depth to depth + 1
+when c is ")" or "]":
+    set depth to depth - 1
+otherwise:
+    add c to rest
+```
 
 ```prom
 when kind is question:   ...
@@ -335,6 +358,10 @@ for each line in extracted.lines:
 
 Each loop iteration asks the AI once, each time with its own context.
 
+- **Counting:** `for each n from 1 to count(items):` runs the block once for each whole number from the first value to the second, both included. Both values are integers (E0250). If the first is larger than the second, the block does not run.
+- The loop's item, or its number, belongs to the loop: it cannot be changed with `set` (E0243).
+- To repeat while a condition holds, see `repeat while` (§5.11, advanced).
+
 ### 5.6. Calling another flow
 
 ```prom
@@ -346,6 +373,7 @@ hand over to billing.handle
 - `run X` runs flow `X` and takes its result.
 - **Passing by name:** any input of the called flow that has the same name as a variable in the current flow is passed automatically. To pass something else, write `with name: value`.
 - `hand over to X` is short for `finish with run X`: it hands the work over to the other flow completely and uses its result as the current flow's result.
+- **Parentheses.** The values after `with` run to the end of the line, so `run ... with` stands on its own only when it is the whole value: of `set ... to`, `finish with`, `add ... to`, `stop with`, `for each ... in`, an `if` or `repeat while` condition, or a line of its own. Anywhere else, inside a larger expression, put it in parentheses: `if (run size with line: x) <= level:`, `set n to 1 + (run size with line: x)`. Without them it is an error (E0117), since `run size with line: x <= level` could mean either thing. A `run` without `with` needs no parentheses.
 
 ### 5.7. `finish` and `stop`
 
@@ -440,6 +468,8 @@ Rarely needed: these are for programs that read text one character at a time, li
 | Written | Gives | Meaning |
 |---|---|---|
 | `item(list, i)` | an item | item number `i`, counted from 1. The same as `list[i]`. A number outside the list stops the run with an error |
+| `first(list)`, `last(list)` | an item | the first or the last item. An empty list stops the run with an error |
+| `part(list, from, to)` | a list | items `from` to `to`, with the same rules as `part` on text: counted from 1, both included, clamped to the list; `from` after `to` gives `[]` |
 
 **Files**
 
@@ -464,6 +494,29 @@ flow count_down n as integer, gives list of integer:
 
 - Flows can call each other up to 1000 levels deep. Deeper than that, the run stops with an error. Every recursive flow needs a case that finishes without running itself again.
 - Each level is a normal `run`: its own values, its own result (§5.6).
+
+### 5.11. `repeat while` (advanced)
+
+When the number of rounds is not known in advance, `repeat while` runs its block again and again for as long as its condition is `yes`:
+
+```prom
+set col to 1
+repeat while col <= length(line):
+    set c to part(line, col, col)
+    ...
+    set col to col + 1
+```
+
+- The condition is checked before each round, so the block may not run at all. It is a yes/no condition, like `if` (E0255).
+- There is no `break` or `continue`. To leave early, make the condition `no`, or end the flow with `finish` or `stop`.
+- **Limit.** A loop whose condition never becomes `no` would run forever. Each `repeat while` may run at most 1,000,000 rounds per time it is reached; one more stops the run with an error naming the loop's line. Raise the limit in `prom.toml`:
+
+  ```toml
+  [run]
+  max_repeat = 5000000
+  ```
+
+- Most loops do not need this: `for each ... in` and `for each ... from ... to` always end.
 
 ## 6. Execution semantics
 
@@ -540,14 +593,14 @@ Reserved keywords, which cannot be used as names:
 ```
 use flow ask set add if else when otherwise for finish stop test
 pretend expect knowledge and or not is yes no true false missing
-together
+together repeat
 ```
 
 Contextual keywords, which are special only in their own position and can still be used as names elsewhere:
 
 ```
 as gives has one of list optional about answer using with to
-each in run hand over then steps from
+each in run hand over then steps from while
 ```
 
 The built-in type names `text`, `number` and `integer` are not keywords, but they cannot be redeclared. Built-in function names (`count`, `split`, `read_file`...) are not keywords either; they are special only when called with `(...)`.

@@ -39,6 +39,7 @@ pub enum Kw {
     False,
     Missing,
     Together,
+    Repeat,
 }
 
 impl Kw {
@@ -70,6 +71,7 @@ impl Kw {
             "false" => Kw::False,
             "missing" => Kw::Missing,
             "together" => Kw::Together,
+            "repeat" => Kw::Repeat,
             _ => return None,
         })
     }
@@ -102,6 +104,7 @@ impl Kw {
             Kw::False => "false",
             Kw::Together => "together",
             Kw::Missing => "missing",
+            Kw::Repeat => "repeat",
         }
     }
 }
@@ -508,6 +511,14 @@ impl<'a> Lexer<'a> {
                         Some('\\') => '\\',
                         Some('n') => '\n',
                         Some('t') => '\t',
+                        Some('r') => '\r',
+                        Some('u')
+                            if let Some((c, len)) = unicode_escape(&self.src[self.pos + 2..]) =>
+                        {
+                            out.push(c);
+                            self.pos += 2 + len;
+                            continue;
+                        }
                         _ => {
                             let len = 1 + esc.map_or(0, |c| c.len_utf8());
                             self.diags.push(Diagnostic::error(
@@ -622,6 +633,20 @@ impl<'a> Lexer<'a> {
     }
 }
 
+/// The `{XXXX}` part of a `\u{XXXX}` escape at the start of `rest`: 1 to 6
+/// hex digits naming a Unicode scalar value. Gives the character and how many
+/// bytes the braces and digits take, or `None` when it is not valid.
+fn unicode_escape(rest: &str) -> Option<(char, usize)> {
+    let body = rest.strip_prefix('{')?;
+    let close = body.find('}')?;
+    let digits = &body[..close];
+    if digits.is_empty() || digits.len() > 6 || !digits.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let c = char::from_u32(u32::from_str_radix(digits, 16).ok()?)?;
+    Some((c, close + 2))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -709,6 +734,38 @@ mod tests {
         let nfd = "chu\u{309}_\u{111}e\u{302}\u{300}\n";
         let t = toks(nfd);
         assert_eq!(t[0], Tok::Ident("chủ_đề".into()));
+    }
+
+    fn one_string(src: &str) -> (Tok, Vec<&'static str>) {
+        let (t, d) = lex(FileId(0), src);
+        (t[0].tok.clone(), d.iter().map(|d| d.code).collect())
+    }
+
+    #[test]
+    fn text_escapes() {
+        for (src, want) in [
+            (r#""a\rb""#, "a\rb"),
+            (r#""\u{41}\u{1F600}\u{0}""#, "A\u{1F600}\0"),
+            (r#""\u{00e9}\u{10FFFF}""#, "\u{e9}\u{10FFFF}"),
+        ] {
+            assert_eq!(one_string(src), (Tok::Str(want.into()), vec![]), "{src}");
+        }
+        // Not valid: E0007, and only `\u` is dropped (the unknown-escape rule).
+        for (src, want) in [
+            (r#""\u{}""#, "{}"),
+            (r#""\u{1234567}""#, "{1234567}"),
+            (r#""\u{D800}""#, "{D800}"),
+            (r#""\u{110000}""#, "{110000}"),
+            (r#""\u{12g}""#, "{12g}"),
+            (r#""\u{41""#, "{41"),
+            (r#""\u41""#, "41"),
+        ] {
+            assert_eq!(
+                one_string(src),
+                (Tok::Str(want.into()), vec!["E0007"]),
+                "{src}"
+            );
+        }
     }
 
     #[test]

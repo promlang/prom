@@ -38,13 +38,18 @@ Full definitions are in [`core.md`](core.md).
 | `..., with policy and faq` | adds documents for this question |
 | `set total to sum(lines, amount)` | assigns a variable |
 | `add item to booked` | appends to the end of a list |
+| `add to tokens:` + fields | appends a record written as a block (advanced) |
 | `if ...:` / `else if ...:` / `else:` | branches on a condition |
 | `when topic is billing: ...` | branches on an answer, must cover every branch or have `otherwise` |
 | `when topic is billing or refund: ...` | one branch for several answers |
+| `when c is "(" or "[": ...` | branch on text or a number; needs `otherwise:` |
 | `otherwise:` | all remaining cases, and any answer the AI gives outside the list |
-| `for each line in invoice.lines:` | loop |
+| `for each line in invoice.lines:` | loop over a list |
+| `for each n from 1 to count(items):` | count from 1 to `count(items)`, both included |
+| `repeat while col <= size:` | repeat while the condition is yes, at most 1,000,000 rounds (advanced) |
 | `set r to run billing.handle` | runs another flow, passing inputs with the same name automatically |
 | `run billing.handle with ticket: t` | passes an input with a different name |
+| `if (run size with line: x) <= level:` | inside a larger expression, `run ... with` goes in parentheses |
 | `together:` + `ask`/`set` lines | runs those lines at the same time, then waits for all (advanced) |
 | `hand over to billing.handle` | hands over to another flow completely, takes its result |
 | `finish with reply` | finishes, returns the result |
@@ -56,6 +61,8 @@ Full definitions are in [`core.md`](core.md).
 |---|---|
 | `a is b`, `a is not b` | equal, not equal (`==`, `!=` also work) |
 | `a is missing`, `a is not missing` | empty, not empty |
+| `a is one of "x", "y"`, `a is not one of ...` | equal to one of the values, or to none |
+| `a is one of names` | `a` is an item of the list `names` |
 | `> < >= <=` | number comparison |
 | `and or not` | and, or, negation |
 
@@ -63,7 +70,7 @@ Full definitions are in [`core.md`](core.md).
 
 | Type | Value |
 |---|---|
-| `text` | `"Xin chào"` |
+| `text` | `"Xin chào"`; escapes `\" \\ \n \t \r \u{1F600}` |
 | `number`, `integer` | `1.5`, `42`, `1_000_000` |
 | `yes/no` | `yes`, `no` |
 | `list of X` | `["a", "b"]` |
@@ -90,6 +97,8 @@ Never call the AI. See [`core.md` §5.10](core.md).
 | `normalize(t)` | `t` in Unicode NFC, the form names are compared in |
 | `character_of(13)` | the character with that Unicode number |
 | `item(list, i)`, `list[i]` | item number `i`, counted from 1 |
+| `first(list)`, `last(list)` | the first or last item |
+| `part(list, from, to)` | items `from` to `to`, like `part` on text |
 | `read_file("data/words.txt")` | a UTF-8 file in the project, path from the project root |
 | `set r to run count_down with n: n - 1` | a flow may run itself, up to 1000 levels deep |
 

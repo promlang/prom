@@ -794,3 +794,293 @@ flow both n as integer, gives integer:
     );
     assert_eq!(out.unwrap(), Value::Int(910));
 }
+
+#[test]
+fn counting_loops_include_both_ends() {
+    let flow = "flow f items as list of text and from as integer, gives list of text:
+    set out to []
+    for each n from from to count(items):
+        add text_of(n) + \"=\" + items[n] to out
+    for each n from 3 to 2:
+        add \"never\" to out
+    finish with out
+";
+    let items = texts(&["a", "b", "c"]);
+    let run = |from: i64| {
+        run_flow(
+            "for_range",
+            flow,
+            "f",
+            &[("items", items.clone()), ("from", Value::Int(from))],
+        )
+    };
+    assert_eq!(run(1).unwrap(), texts(&["1=a", "2=b", "3=c"]));
+    assert_eq!(run(3).unwrap(), texts(&["3=c"]));
+    assert_eq!(run(4).unwrap(), texts(&[]));
+}
+
+const REPEAT: &str = "flow doublings n as integer, gives integer:
+    set steps to 0
+    set x to 1
+    repeat while x < n:
+        set x to x * 2
+        set steps to steps + 1
+    finish with steps
+
+flow forever, gives integer:
+    set i to 0
+    repeat while yes:
+        set i to i + 1
+    finish with i
+
+flow first_big limit as integer, gives integer:
+    set i to 1
+    repeat while i < 100:
+        if i * i > limit:
+            finish with i
+        set i to i + 1
+    finish with -1
+";
+
+#[test]
+fn repeat_while_runs_until_the_condition_is_no() {
+    let run = |flow: &str, inputs: &[(&str, Value)]| run_flow("repeat", REPEAT, flow, inputs);
+    assert_eq!(
+        run("doublings", &[("n", Value::Int(1))]).unwrap(),
+        Value::Int(0)
+    );
+    assert_eq!(
+        run("doublings", &[("n", Value::Int(100))]).unwrap(),
+        Value::Int(7)
+    );
+    // `finish` inside the loop ends the flow at once.
+    assert_eq!(
+        run("first_big", &[("limit", Value::Int(50))]).unwrap(),
+        Value::Int(8)
+    );
+}
+
+#[test]
+fn repeat_while_stops_at_the_limit_from_prom_toml() {
+    let f = temp_file("repeat_limit", REPEAT);
+    std::fs::write(
+        f.parent().unwrap().join("prom.toml"),
+        "[project]\nname = \"limit\"\n\n[run]\nmax_repeat = 10\n",
+    )
+    .unwrap();
+    let err = run_flow_at(&f, "forever", &[]).unwrap_err();
+    assert!(
+        matches!(&err, Halt::Error(e) if e.contains("line 11") && e.contains("ran 10 times") && e.contains("max_repeat")),
+        "{err:?}"
+    );
+    // A loop that needs exactly the limit still finishes.
+    assert_eq!(
+        run_flow_at(&f, "first_big", &[("limit", Value::Int(99))]).unwrap(),
+        Value::Int(10)
+    );
+}
+
+#[test]
+fn the_default_repeat_limit_is_a_million() {
+    assert_eq!(project::Config::default().max_repeat, 1_000_000);
+}
+
+#[test]
+fn when_on_text_and_numbers() {
+    let flow = "flow kind c as text, gives text:
+    when c is \"(\" or \"[\":
+        finish with \"open\"
+    when c is \")\":
+        finish with \"close\"
+    otherwise:
+        finish with \"other\"
+
+flow size n as number, gives text:
+    set label to \"many\"
+    when n is 0:
+        set label to \"zero\"
+    when n is -1 or 1.5:
+        set label to \"odd one\"
+    otherwise:
+        set label to label + \"!\"
+    finish with label
+";
+    for (c, want) in [("(", "open"), ("[", "open"), (")", "close"), ("x", "other")] {
+        let out = run_flow("when_text", flow, "kind", &[("c", text(c))]);
+        assert_eq!(out.unwrap(), text(want), "{c}");
+    }
+    for (n, want) in [
+        (Value::Int(0), "zero"),
+        (Value::Num(0.0), "zero"),
+        (Value::Int(-1), "odd one"),
+        (Value::Num(1.5), "odd one"),
+        (Value::Int(7), "many!"),
+    ] {
+        let out = run_flow("when_number", flow, "size", &[("n", n.clone())]);
+        assert_eq!(out.unwrap(), text(want), "{n}");
+    }
+}
+
+#[test]
+fn is_one_of_checks_membership() {
+    let flow = "flow f c as text and n as integer, gives list of yes/no:
+    set brackets to [\"(\", \"[\", \"{\"]
+    set out to []
+    add c is one of \"(\", \"[\", \"{\" to out
+    add c is not one of \"(\", \"[\" to out
+    add c is one of brackets to out
+    add n is one of 1, 2.0, 3 to out
+    add n is not one of [4, 5] to out
+    add contains(\"x\", \"y\") or (c is one of \"a\", \"{\") to out
+    finish with out
+
+flow g, gives text:
+    ask kind, answer is one of question, complaint, spam:
+        Classify.
+    if kind is one of question, complaint:
+        finish with \"reply\"
+    finish with \"ignore\"
+";
+    let run = |c: &str, n: i64| {
+        run_flow("one_of", flow, "f", &[("c", text(c)), ("n", Value::Int(n))]).unwrap()
+    };
+    let bools = |b: &[bool]| Value::List(b.iter().map(|b| Value::Bool(*b)).collect());
+    assert_eq!(run("{", 2), bools(&[true, true, true, true, true, true]));
+    assert_eq!(
+        run("x", 5),
+        bools(&[false, true, false, false, false, false])
+    );
+
+    let f = temp_file("one_of_choice", flow);
+    let (p, diags) = project::load(&f);
+    assert!(diags.is_empty(), "{diags:?}");
+    for (answer, want) in [
+        ("question", "reply"),
+        ("complaint", "reply"),
+        ("spam", "ignore"),
+    ] {
+        let ai = Scripted::new(vec![text(answer)]);
+        let mut rt = Runtime::new(&p, &ai);
+        let g = rt.flow(0, "g").unwrap();
+        assert_eq!(rt.run(0, g, HashMap::new()).unwrap(), text(want));
+    }
+}
+
+#[test]
+fn add_takes_a_record_block() {
+    let flow = "token has:
+    kind: text
+    col: integer
+
+flow f t as text and seed as list of token, gives list of token:
+    set found to seed
+    add to found:
+        kind: t
+        col: count(found) + 1
+    set more to []
+    add token to more:
+        kind: upper(t)
+        col: 9
+    finish with found + more
+";
+    let tok = |k: &str, c: i64| {
+        Value::Record(
+            [
+                ("kind".to_string(), text(k)),
+                ("col".to_string(), Value::Int(c)),
+            ]
+            .into_iter()
+            .collect(),
+        )
+    };
+    let out = run_flow(
+        "add_block",
+        flow,
+        "f",
+        &[("t", text("x")), ("seed", Value::List(vec![tok("a", 1)]))],
+    );
+    assert_eq!(
+        out.unwrap(),
+        Value::List(vec![tok("a", 1), tok("x", 2), tok("X", 9)])
+    );
+}
+
+#[test]
+fn list_builtins_first_last_and_part() {
+    let flow =
+        "flow f items as list of text and from as integer and to as integer, gives list of text:
+    finish with [first(items), last(items)] + part(items, from, to)
+
+flow empty items as list of text, gives text:
+    finish with last(items)
+";
+    let items = texts(&["p", "r", "o", "m"]);
+    let run = |from: i64, to: i64| {
+        run_flow(
+            "list_part",
+            flow,
+            "f",
+            &[
+                ("items", items.clone()),
+                ("from", Value::Int(from)),
+                ("to", Value::Int(to)),
+            ],
+        )
+        .unwrap()
+    };
+    assert_eq!(run(2, 3), texts(&["p", "m", "r", "o"]));
+    assert_eq!(run(0, 99), texts(&["p", "m", "p", "r", "o", "m"]));
+    assert_eq!(run(3, 2), texts(&["p", "m"]));
+    let err = run_flow("list_part", flow, "empty", &[("items", texts(&[]))]).unwrap_err();
+    assert!(
+        matches!(&err, Halt::Error(e) if e.contains("empty list")),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn run_with_arguments_in_parentheses() {
+    let flow = "flow f line as text and level as integer, gives list of yes/no:
+    set out to []
+    if (run size with line: line) <= level:
+        add yes to out
+    if run is_short with line: line:
+        add yes to out
+    add (run size with line: line) > level or (run is_short with line: line + \"x\") to out
+    finish with out
+
+flow size line as text, gives integer:
+    finish with length(line)
+
+flow is_short line as text, gives yes/no:
+    finish with length(line) < 3
+";
+    let out = run_flow(
+        "run_parens",
+        flow,
+        "f",
+        &[("line", text("ab")), ("level", Value::Int(2))],
+    );
+    assert_eq!(
+        out.unwrap(),
+        Value::List(vec![
+            Value::Bool(true),
+            Value::Bool(true),
+            Value::Bool(false)
+        ])
+    );
+}
+
+#[test]
+fn text_escapes_reach_the_value() {
+    let out = run_flow(
+        "escapes",
+        "flow f, gives list of integer:\n    finish with [length(\"a\\r\\u{1F600}\"), length(\"\\u{41}\\u{e9}\")]\n",
+        "f",
+        &[],
+    );
+    assert_eq!(
+        out.unwrap(),
+        Value::List(vec![Value::Int(3), Value::Int(2)])
+    );
+}

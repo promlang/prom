@@ -48,12 +48,12 @@ Like PHP on cheap hosting, the basics are enough to build real things:
 | `when ... is ...` / `otherwise` | branch on an answer |
 | `if` / `else` | branch on a condition |
 | `set ... to ...` | keep a value |
-| `for each ... in ...` | repeat |
+| `for each ... in ...`, `for each n from 1 to 10` | repeat for each item, or count |
 | `finish with` / `stop with` | end with a result, or stop with an error |
 | `hand over to` | pass the work to a flow in another file |
 | `test` / `pretend` / `expect` | testing |
 
-Advanced features (record types, named choices, `use ... as`, documents, models in `prom.toml`, `together` for asking several questions at once) are there when a project grows, and never required to start.
+Advanced features (record types, named choices, `use ... as`, documents, models in `prom.toml`, `together` for asking several questions at once, `repeat while`) are there when a project grows, and never required to start.
 
 ## Status
 

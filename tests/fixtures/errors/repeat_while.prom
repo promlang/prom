@@ -1,0 +1,8 @@
+# expect: E0255 E0102
+# `repeat while` needs a yes/no condition, and `repeat` is a keyword.
+flow f n as integer, gives integer:
+    set i to 0
+    repeat while n:
+        set i to i + 1
+    set repeat to 2
+    finish with i

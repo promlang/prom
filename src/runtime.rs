@@ -443,6 +443,44 @@ impl<'p, 'a> Runtime<'p, 'a> {
                     }
                 }
             }
+            Stmt::ForRange {
+                var,
+                from,
+                to,
+                body,
+                ..
+            } => {
+                let from = int_arg("for each ... from", self.eval(fr, from)?)?;
+                let to = int_arg("for each ... to", self.eval(fr, to)?)?;
+                for n in from..=to {
+                    fr.loops
+                        .push(HashMap::from([(var.name.clone(), Value::Int(n))]));
+                    let r = self.block(fr, body);
+                    fr.loops.pop();
+                    if let Next::Done(v) = r? {
+                        return Ok(Next::Done(v));
+                    }
+                }
+            }
+            Stmt::RepeatWhile { cond, body, span } => {
+                let limit = self.p.config.max_repeat;
+                let mut rounds: u64 = 0;
+                while self.truthy(fr, cond)? {
+                    if rounds >= limit {
+                        let file = self.p.sources.get(span.file);
+                        let (line, _) = file.line_col(span.start as usize);
+                        return Err(Halt::Error(format!(
+                            "the `repeat while` loop on line {line} of {} ran {limit} times and was stopped; \
+                             check that its condition becomes `no`, or raise `max_repeat` under `[run]` in prom.toml",
+                            file.path.display()
+                        )));
+                    }
+                    rounds += 1;
+                    if let Next::Done(v) = self.block(fr, body)? {
+                        return Ok(Next::Done(v));
+                    }
+                }
+            }
             Stmt::Finish { value, .. } => {
                 let v = match value {
                     Some(e) => self.eval(fr, e)?,
@@ -701,6 +739,30 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 }
             },
             ExprKind::Binary(op, l, r) => self.binary(fr, *op, l, r)?,
+            ExprKind::OneOf {
+                value,
+                items,
+                negated,
+            } => {
+                let v = self.eval(fr, value)?;
+                let mut found = false;
+                if let [only] = items.as_slice() {
+                    match self.eval(fr, only)? {
+                        Value::List(list) if !matches!(v, Value::List(_)) => {
+                            found = list.contains(&v);
+                        }
+                        other => found = other == v,
+                    }
+                } else {
+                    for it in items {
+                        if self.eval(fr, it)? == v {
+                            found = true;
+                            break;
+                        }
+                    }
+                }
+                Value::Bool(found != *negated)
+            }
             ExprKind::List(items) => Value::List(
                 items
                     .iter()
@@ -801,6 +863,36 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 let path = text_arg(name, self.eval(fr, path)?)?;
                 read_project_file(&self.p.root, &path).map(Value::Text)
             }
+            ("first" | "last", [list]) => match self.eval(fr, list)? {
+                Value::List(items) => {
+                    let pick = if name == "first" {
+                        items.into_iter().next()
+                    } else {
+                        items.into_iter().last()
+                    };
+                    pick.ok_or_else(|| {
+                        Halt::Error(format!("`{name}` of an empty list: the list has no items"))
+                    })
+                }
+                other => Err(Halt::Error(format!(
+                    "`{name}` needs a list, got {}",
+                    other.kind()
+                ))),
+            },
+            ("part", [list, from, to]) => {
+                let v = self.eval(fr, list)?;
+                let from = int_arg(name, self.eval(fr, from)?)?;
+                let to = int_arg(name, self.eval(fr, to)?)?;
+                match v {
+                    Value::List(items) => {
+                        let (skip, take) = part_range(from, to);
+                        Ok(Value::List(
+                            items.into_iter().skip(skip).take(take).collect(),
+                        ))
+                    }
+                    other => Ok(Value::Text(part(&text_arg(name, other)?, from, to))),
+                }
+            }
             ("item", [list, i]) => {
                 let (list, i) = (self.eval(fr, list)?, self.eval(fr, i)?);
                 item(list, i)
@@ -865,14 +957,18 @@ fn item(list: Value, i: Value) -> Result<Value, Halt> {
 /// Characters `from` to `to` of `t`, both counted from 1 and included,
 /// clamped to the text. `from > to` gives "".
 fn part(t: &str, from: i64, to: i64) -> String {
+    let (skip, take) = part_range(from, to);
+    t.chars().skip(skip).take(take).collect()
+}
+
+/// How many items to skip and take for `part(x, from, to)`, on text or a
+/// list: counted from 1, both ends included, clamped; `from > to` takes none.
+fn part_range(from: i64, to: i64) -> (usize, usize) {
     let from = from.max(1);
     if to < from {
-        return String::new();
+        return (0, 0);
     }
-    t.chars()
-        .skip((from - 1) as usize)
-        .take((to - from + 1) as usize)
-        .collect()
+    ((from - 1) as usize, (to - from + 1) as usize)
 }
 
 /// Reads a number the way prom writes one: `42`, `-1.5`, `1_000_000`.
@@ -925,11 +1021,6 @@ fn text_builtin(name: &str, args: Vec<Value>) -> Result<Value, Halt> {
             }
             text_list(t.split(&sep).map(String::from))
         }
-        "part" => Value::Text(part(
-            &text(0)?,
-            int_arg(name, arg(1))?,
-            int_arg(name, arg(2))?,
-        )),
         "join" => {
             let Value::List(items) = arg(0) else {
                 return Err(Halt::Error("`join` needs a list of text".into()));

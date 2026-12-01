@@ -1,0 +1,11 @@
+# expect: E0117
+# Inside an expression, `run ... with` goes in parentheses: otherwise it is
+# not clear where its last argument ends.
+flow f line as text and level as integer, gives yes/no:
+    if run size with line: line <= level:
+        finish with yes
+    set big to 1 + run size with line: line
+    finish with (run size with line: line) <= level
+
+flow size line as text, gives integer:
+    finish with length(line)

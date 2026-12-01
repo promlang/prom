@@ -50,10 +50,25 @@ removes characters, like the prom lexer (`spec/tokens.md` §5, step 5).
 The lexer uses five built-ins added for it, all general text tools (see
 `spec/core.md` §5.10, "Characters"): `is_letter`, `is_numeric`, `is_mark`
 (the Unicode tests the Rust lexer uses for names), `normalize` (NFC, the form
-names are compared in) and `character_of` (prom texts have no escape for a
-carriage return or a byte order mark).
+names are compared in) and `character_of` (to turn the number in a
+`\u{...}` escape into its character).
 
-Speed: the whole test takes under a second in a debug build. `lexer.prom`
-itself (17 KB, about 3,000 tokens) lexes in about 0.3 s in a debug build and
-0.05 s in a release build, and the time grows linearly with the size of the
-file.
+Writing the lexer showed what the language was missing. These were added
+for it, and the lexer now uses them (`spec/core.md` §5):
+
+| Feature | Where the lexer uses it |
+|---|---|
+| `for each n from 1 to count(x)` | walking a line or a text by column |
+| `repeat while` (advanced) | the lines of a file and the characters of a line, where a token decides how far to jump |
+| `when c is "(" or "[":` | the kinds of character in `read_line` |
+| `x is one of "a", "b"`, `x is not one of blanks` | keywords, digits, symbols, blank characters |
+| `add token to found:` + a block | a token with a long field |
+| `(run f with a: x) <= level` | a `run` inside a comparison |
+| `"\r"`, `"\u{feff}"` | a carriage return and a byte order mark, instead of `character_of(13)` |
+| `first(list)`, `last(list)` | the innermost block, the last line, the last token |
+
+Speed: the whole test takes about a second in a debug build. `lexer.prom`
+itself (18 KB, about 3,200 tokens) lexes in about 0.4 s in a debug build and
+0.2 s in a release build. The time grows linearly with the number of lines;
+within a line it grows faster, since each character is read with `part`,
+which counts from the start of the line.

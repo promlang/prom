@@ -14,6 +14,8 @@ pub fn parse(tokens: Vec<Token>) -> (File, Vec<Diagnostic>) {
         tokens,
         pos: 0,
         diags: vec![],
+        whole_at: None,
+        in_list: false,
     };
     let file = p.file();
     (file, p.diags)
@@ -23,6 +25,23 @@ struct Parser {
     tokens: Vec<Token>,
     pos: usize,
     diags: Vec<Diagnostic>,
+    /// Where a value that fills a whole position starts (the value of `set`,
+    /// `finish with`, an `if` condition, the inside of `(...)`), and whether
+    /// that position is a condition. Only there can `run ... with` go without
+    /// parentheses (spec §5.6).
+    whole_at: Option<(usize, Whole)>,
+    /// Inside a list of values separated by commas (the values of a call,
+    /// `[...]`, `{...}`, the arguments of `run ... with`), where a comma
+    /// belongs to that list, not to `is one of`.
+    in_list: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Whole {
+    /// The value of a line: arguments of `run` take the rest of it.
+    Value,
+    /// A condition: arguments of `run` stop at a comparison, `and` and `or`.
+    Condition,
 }
 
 /// Marker for "an error was already reported, unwind to the line level".
@@ -539,12 +558,24 @@ impl Parser {
             }
             Tok::Kw(Kw::Add) => {
                 self.bump();
-                let value = self.expr()?;
+                if let Some(add) = self.add_block(start)? {
+                    return Ok(add);
+                }
+                let value = self.whole_expr()?;
                 self.expect_word("to")?;
                 let list = self.ident()?;
                 let span = start.to(list.span);
                 self.end_of_line()?;
                 Ok(Stmt::Add { value, list, span })
+            }
+            Tok::Kw(Kw::Repeat) => {
+                self.bump();
+                self.expect_word("while")?;
+                let cond = self.condition()?;
+                let span = start.to(cond.span);
+                self.expect(Tok::Colon)?;
+                let body = self.body()?;
+                Ok(Stmt::RepeatWhile { cond, body, span })
             }
             Tok::Kw(Kw::If) => self.if_stmt(),
             Tok::Kw(Kw::When) => self.when_group().map(Stmt::When),
@@ -577,8 +608,25 @@ impl Parser {
                 self.bump();
                 self.expect_word("each")?;
                 let var = self.ident()?;
-                self.expect_word("in")?;
-                let iter = self.expr()?;
+                if self.eat_word("from") {
+                    let from = self.expr()?;
+                    self.expect_word("to")?;
+                    let to = self.expr()?;
+                    let span = start.to(to.span);
+                    self.expect(Tok::Colon)?;
+                    let body = self.body()?;
+                    return Ok(Stmt::ForRange {
+                        var,
+                        from,
+                        to,
+                        body,
+                        span,
+                    });
+                }
+                if !self.eat_word("in") {
+                    return Err(self.error_here("`in` or `from`"));
+                }
+                let iter = self.whole_expr()?;
                 let span = start.to(iter.span);
                 self.expect(Tok::Colon)?;
                 let body = self.body()?;
@@ -609,7 +657,7 @@ impl Parser {
             Tok::Kw(Kw::Stop) => {
                 self.bump();
                 self.expect_word("with")?;
-                let message = self.expr()?;
+                let message = self.whole_expr()?;
                 let span = start.to(message.span);
                 self.end_of_line()?;
                 Ok(Stmt::Stop { message, span })
@@ -640,7 +688,7 @@ impl Parser {
                 Err(Bail)
             }
             _ => {
-                let e = self.expr()?;
+                let e = self.whole_expr()?;
                 self.end_of_line()?;
                 Ok(Stmt::Expr(e))
             }
@@ -716,7 +764,7 @@ impl Parser {
 
     fn if_stmt(&mut self) -> PResult<Stmt> {
         let start = self.expect_kw(Kw::If)?;
-        let cond = self.expr()?;
+        let cond = self.condition()?;
         let span = start.to(cond.span);
         self.expect(Tok::Colon)?;
         let then = self.body()?;
@@ -807,14 +855,70 @@ impl Parser {
         })
     }
 
+    /// `run f` or `run f with a: x` inside an expression. With arguments it
+    /// must fill a whole position or be in parentheses (spec §5.6), since
+    /// otherwise it is not clear where the last argument ends.
+    fn run_expr(&mut self) -> PResult<Expr> {
+        let start = self.span();
+        let whole = match self.whole_at {
+            Some((at, w)) if at == self.pos => Some(w),
+            _ => None,
+        };
+        self.bump();
+        let target = self.qual_name()?;
+        let has_args = self.at_word("with");
+        let run = match whole {
+            Some(Whole::Condition) => self.run_args(target, |p| p.additive())?,
+            _ => self.run_args(target, |p| p.expr())?,
+        };
+        let span = start.to(self.prev_span());
+        let operator_after = matches!(
+            self.peek(),
+            Tok::Kw(Kw::Is | Kw::And | Kw::Or)
+                | Tok::EqEq
+                | Tok::Ne
+                | Tok::Lt
+                | Tok::Le
+                | Tok::Gt
+                | Tok::Ge
+                | Tok::Plus
+                | Tok::Minus
+                | Tok::Star
+                | Tok::Slash
+        );
+        if has_args && (whole.is_none() || (whole == Some(Whole::Condition) && operator_after)) {
+            let call = format!("run {} with ...", run.target.text());
+            self.diags.push(
+                Diagnostic::error("E0117", span, format!("put `{call}` in parentheses here"))
+                    .with_label("it is not clear where its last argument ends")
+                    .with_note(format!(
+                        "write `({call})`, for example `if (run check with line: x) <= level:`"
+                    )),
+            );
+            return Err(Bail);
+        }
+        Ok(Expr {
+            kind: ExprKind::Run(run),
+            span,
+        })
+    }
+
     fn run_target(&mut self) -> PResult<Run> {
         let target = self.qual_name()?;
+        self.run_args(target, |p| p.expr())
+    }
+
+    fn run_args(
+        &mut self,
+        target: QualName,
+        mut value: impl FnMut(&mut Self) -> PResult<Expr>,
+    ) -> PResult<Run> {
         let mut args = vec![];
         if self.eat_word("with") {
             loop {
                 let n = self.ident()?;
                 self.expect(Tok::Colon)?;
-                let v = self.expr()?;
+                let v = self.in_list(&mut value)?;
                 args.push((n, v));
                 if !self.eat(&Tok::Comma) {
                     break;
@@ -830,9 +934,67 @@ impl Parser {
         if let Some(e) = self.try_record_block()? {
             return Ok(e);
         }
-        let e = self.expr()?;
+        let e = self.whole_expr()?;
         self.end_of_line()?;
         Ok(e)
+    }
+
+    /// An expression that fills a whole position, such as the value of
+    /// `set`: a `run ... with` here needs no parentheses.
+    fn whole_expr(&mut self) -> PResult<Expr> {
+        self.whole_at = Some((self.pos, Whole::Value));
+        self.in_list = false;
+        self.expr()
+    }
+
+    /// The condition of `if` or `repeat while`.
+    fn condition(&mut self) -> PResult<Expr> {
+        self.whole_at = Some((self.pos, Whole::Condition));
+        self.in_list = false;
+        self.expr()
+    }
+
+    /// One value of a list separated by commas.
+    fn in_list(&mut self, value: &mut impl FnMut(&mut Self) -> PResult<Expr>) -> PResult<Expr> {
+        let was = std::mem::replace(&mut self.in_list, true);
+        let v = value(self);
+        self.in_list = was;
+        v
+    }
+
+    /// `add to <list>:` or `add <type> to <list>:`, each followed by an
+    /// indented block of `field: value` lines (spec §5.2). `None` when the
+    /// line is a plain `add <value> to <list>`.
+    fn add_block(&mut self, start: Span) -> PResult<Option<Stmt>> {
+        let block_after = |p: &Self, n: usize| {
+            matches!(p.peek_at(n), Tok::Ident(_))
+                && *p.peek_at(n + 1) == Tok::Colon
+                && *p.peek_at(n + 2) == Tok::Newline
+        };
+        let ty = if self.at_word("to") && block_after(self, 1) {
+            None
+        } else if matches!(self.peek(), Tok::Ident(_))
+            && self.word_at(1, "to")
+            && block_after(self, 2)
+        {
+            Some(self.qual_name()?)
+        } else {
+            return Ok(None);
+        };
+        let value_start = self.span();
+        self.expect_word("to")?;
+        let list = self.ident()?;
+        self.expect(Tok::Colon)?;
+        let fields = self.record_fields()?;
+        let value = Expr {
+            kind: ExprKind::Record { ty, fields },
+            span: value_start.to(self.prev_span()),
+        };
+        Ok(Some(Stmt::Add {
+            value,
+            span: start.to(list.span),
+            list,
+        }))
     }
 
     /// `reply:` followed by an indented block of `field: value` lines.
@@ -1034,6 +1196,22 @@ impl Parser {
         self.comparison()
     }
 
+    /// `is one of` (gives `false`) or `is not one of` (gives `true`).
+    fn one_of_op(&mut self) -> Option<bool> {
+        if !self.at_kw(Kw::Is) {
+            return None;
+        }
+        let negated = *self.peek_at(1) == Tok::Kw(Kw::Not);
+        let n = negated as usize;
+        if !(self.word_at(1 + n, "one") && self.word_at(2 + n, "of")) {
+            return None;
+        }
+        for _ in 0..3 + n {
+            self.bump();
+        }
+        Some(negated)
+    }
+
     fn cmp_op(&mut self) -> Option<BinOp> {
         let op = match self.peek() {
             Tok::Kw(Kw::Is) => {
@@ -1058,6 +1236,34 @@ impl Parser {
 
     fn comparison(&mut self) -> PResult<Expr> {
         let l = self.additive()?;
+        if let Some(negated) = self.one_of_op() {
+            let mut items = vec![self.additive()?];
+            // Inside another list of values the comma belongs to that list:
+            // there, several values need parentheses, `(c is one of a, b)`.
+            while !self.in_list && self.at(&Tok::Comma) {
+                self.bump();
+                items.push(self.additive()?);
+            }
+            let span = l.span.to(items.last().unwrap().span);
+            if matches!(
+                self.peek(),
+                Tok::Kw(Kw::Is) | Tok::EqEq | Tok::Ne | Tok::Lt | Tok::Le | Tok::Gt | Tok::Ge
+            ) {
+                self.diags.push(
+                    Diagnostic::error("E0112", self.span(), "comparisons cannot be chained")
+                        .with_note("combine them with `and`"),
+                );
+                return Err(Bail);
+            }
+            return Ok(Expr {
+                kind: ExprKind::OneOf {
+                    value: Box::new(l),
+                    items,
+                    negated,
+                },
+                span,
+            });
+        }
         let Some(op) = self.cmp_op() else {
             return Ok(l);
         };
@@ -1143,7 +1349,7 @@ impl Parser {
                     self.bump();
                     let mut args = vec![];
                     while !self.at(&Tok::RParen) {
-                        args.push(self.expr()?);
+                        args.push(self.in_list(&mut |p| p.expr())?);
                         if !self.eat(&Tok::Comma) {
                             break;
                         }
@@ -1170,17 +1376,15 @@ impl Parser {
             Tok::Kw(Kw::No | Kw::False) => ExprKind::Bool(false),
             Tok::Kw(Kw::Missing) => ExprKind::Missing,
             Tok::Ident(n) if n == "run" && matches!(self.peek_at(1), Tok::Ident(_)) => {
-                self.bump();
-                let run = self.run_target()?;
-                return Ok(Expr {
-                    kind: ExprKind::Run(run),
-                    span: span.to(self.prev_span()),
-                });
+                return self.run_expr();
             }
             Tok::Ident(n) => ExprKind::Var(n),
             Tok::LParen => {
                 self.bump();
-                let e = self.expr()?;
+                let was = self.in_list;
+                let e = self.whole_expr();
+                self.in_list = was;
+                let e = e?;
                 self.expect(Tok::RParen)?;
                 return Ok(e);
             }
@@ -1188,7 +1392,7 @@ impl Parser {
                 self.bump();
                 let mut items = vec![];
                 while !self.at(&Tok::RBracket) {
-                    items.push(self.expr()?);
+                    items.push(self.in_list(&mut |p| p.expr())?);
                     if !self.eat(&Tok::Comma) {
                         break;
                     }
@@ -1205,7 +1409,7 @@ impl Parser {
                 while !self.at(&Tok::RBrace) {
                     let key = self.ident()?;
                     self.expect(Tok::Colon)?;
-                    let value = self.expr()?;
+                    let value = self.in_list(&mut |p| p.expr())?;
                     fields.push((key, value));
                     if !self.eat(&Tok::Comma) {
                         break;
@@ -1235,5 +1439,133 @@ fn bin(op: BinOp, l: Expr, r: Expr) -> Expr {
     Expr {
         kind: ExprKind::Binary(op, Box::new(l), Box::new(r)),
         span,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lexer::lex;
+    use crate::span::FileId;
+
+    fn parse_src(src: &str) -> (File, Vec<&'static str>) {
+        let (tokens, lex_diags) = lex(FileId(0), src);
+        assert!(lex_diags.is_empty(), "{lex_diags:?}");
+        let (file, diags) = parse(tokens);
+        (file, diags.iter().map(|d| d.code).collect())
+    }
+
+    fn body(src: &str) -> Vec<Stmt> {
+        let (file, codes) = parse_src(src);
+        assert!(codes.is_empty(), "{codes:?}");
+        match file.decls.into_iter().next() {
+            Some(Decl::Flow(f)) => f.body,
+            _ => panic!("not a flow"),
+        }
+    }
+
+    fn codes(src: &str) -> Vec<&'static str> {
+        parse_src(src).1
+    }
+
+    #[test]
+    fn run_with_arguments_needs_parentheses_inside_expressions() {
+        // A whole value or a whole condition is fine.
+        for ok in [
+            "flow f:\n    set r to run g with a: x <= 1\n",
+            "flow f:\n    if run g with a: x:\n        finish\n",
+            "flow f:\n    if (run g with a: x) <= level:\n        finish\n",
+            "flow f:\n    set r to 1 + (run g with a: x, b: y + 1)\n",
+            // Without `with` there is nothing to end.
+            "flow f:\n    if run g <= level:\n        finish\n",
+        ] {
+            assert!(codes(ok).is_empty(), "{ok}");
+        }
+        // Followed by an operator in a condition, or inside a larger value.
+        for bad in [
+            "flow f:\n    if run g with a: x <= level:\n        finish\n",
+            "flow f:\n    if run g with a: x and y:\n        finish\n",
+            "flow f:\n    set r to 1 + run g with a: x\n",
+            "flow f:\n    set r to [run g with a: x]\n",
+        ] {
+            assert_eq!(codes(bad), ["E0117"], "{bad}");
+        }
+    }
+
+    #[test]
+    fn parentheses_end_the_arguments_of_run() {
+        let stmts = body("flow f:\n    if (run g with a: x) <= level:\n        finish\n");
+        let Stmt::If { cond, .. } = &stmts[0] else {
+            panic!("not an if")
+        };
+        assert!(matches!(
+            &cond.kind,
+            ExprKind::Binary(BinOp::Le, l, _) if matches!(&l.kind, ExprKind::Run(r) if r.args.len() == 1)
+        ));
+    }
+
+    #[test]
+    fn is_one_of_reads_a_list_of_values() {
+        let stmts =
+            body("flow f:\n    if c is not one of \"(\", \"[\", n + 1 and ok:\n        finish\n");
+        let Stmt::If { cond, .. } = &stmts[0] else {
+            panic!("not an if")
+        };
+        let ExprKind::Binary(BinOp::And, l, _) = &cond.kind else {
+            panic!("{cond:?}")
+        };
+        assert!(matches!(
+            &l.kind,
+            ExprKind::OneOf { items, negated: true, .. } if items.len() == 3
+        ));
+        // Inside a call the comma belongs to the call ...
+        let stmts = body("flow f:\n    set r to g(c is one of 1, 2)\n");
+        let Stmt::Set { value, .. } = &stmts[0] else {
+            panic!("not a set")
+        };
+        assert!(matches!(&value.kind, ExprKind::Call(_, args) if args.len() == 2));
+        // ... and in parentheses the list is whole again.
+        let stmts = body("flow f:\n    set r to g((c is one of 1, 2))\n");
+        let Stmt::Set { value, .. } = &stmts[0] else {
+            panic!("not a set")
+        };
+        assert!(matches!(&value.kind, ExprKind::Call(_, args) if args.len() == 1));
+    }
+
+    #[test]
+    fn loops_and_add_blocks() {
+        let stmts = body(
+            "flow f:
+    for each n from 1 to count(items):
+        add to found:
+            kind: \"x\"
+            col: n
+    repeat while n < 3:
+        add token to found:
+            kind: \"y\"
+        add n to seen
+",
+        );
+        let Stmt::ForRange { var, body, .. } = &stmts[0] else {
+            panic!("{:?}", stmts[0])
+        };
+        assert_eq!(var.name, "n");
+        assert!(matches!(
+            &body[0],
+            Stmt::Add { value: Expr { kind: ExprKind::Record { ty: None, fields }, .. }, list, .. }
+                if fields.len() == 2 && list.name == "found"
+        ));
+        let Stmt::RepeatWhile { body, .. } = &stmts[1] else {
+            panic!("{:?}", stmts[1])
+        };
+        assert!(matches!(
+            &body[0],
+            Stmt::Add { value: Expr { kind: ExprKind::Record { ty: Some(t), .. }, .. }, .. }
+                if t.text() == "token"
+        ));
+        assert!(matches!(
+            &body[1],
+            Stmt::Add { value: Expr { kind: ExprKind::Var(n), .. }, .. } if n == "n"
+        ));
     }
 }

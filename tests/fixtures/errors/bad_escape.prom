@@ -1,0 +1,4 @@
+# expect: E0007
+# `\u{...}` takes 1 to 6 hex digits naming a Unicode character.
+flow f, gives text:
+    finish with "\u{D800}"

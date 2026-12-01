@@ -1,0 +1,14 @@
+# expect: E0250 E0261
+# `is one of` compares like `is`: the values must have the type of the left
+# side, and a choice only has its own answers.
+flow f c as text and n as integer, gives yes/no:
+    ask kind, answer is one of question, complaint:
+        Classify.
+    set digits to ["1", "2"]
+    if c is one of 1, 2:
+        finish with yes
+    if n is one of digits:
+        finish with yes
+    if kind is not one of question, praise:
+        finish with no
+    finish with n is one of 1, 2
