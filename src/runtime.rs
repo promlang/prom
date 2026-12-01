@@ -668,7 +668,9 @@ impl<'p, 'a> Runtime<'p, 'a> {
                     }
                 }
             }
-            Stmt::RepeatWhile { cond, body, span } => {
+            Stmt::RepeatWhile {
+                cond, body, span, ..
+            } => {
                 let limit = self.p.config.max_repeat;
                 let mut rounds: u64 = 0;
                 while self.truthy(fr, cond)? {

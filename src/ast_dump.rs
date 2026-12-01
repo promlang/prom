@@ -5,8 +5,9 @@
 //! documented in `spec/ast.md`; keep the two in sync.
 //!
 //! Every node is an object whose first keys are `node` (its kind), `line` and
-//! `col` (1-based, columns in characters) of where it starts, followed by its
-//! own fields in a fixed order. Names are plain strings, dotted names are
+//! `col` (1-based, columns in characters) of where it starts, `end_line` and
+//! `end_col` of the character just after it, followed by its own fields in a
+//! fixed order. Names are plain strings, dotted names are
 //! joined with `.`, and an absent optional part is `null`.
 
 use crate::ast::*;
@@ -86,21 +87,41 @@ fn opt<T>(x: Option<T>, f: impl FnOnce(T) -> J) -> J {
 
 struct Dumper<'a> {
     file: &'a SourceFile,
-    /// The tokens that hold text (no layout tokens), in source order.
+    /// The tokens that hold text (no layout tokens, no empty prompt), in
+    /// source order.
     tokens: Vec<&'a Token>,
 }
 
 impl Dumper<'_> {
-    /// A node: `node`, `line`, `col`, then `fields`.
-    fn node(&self, kind: &'static str, at: Span, fields: Vec<(&'static str, J)>) -> J {
+    /// A node: `node`, `line`, `col`, `end_line`, `end_col`, then `fields`.
+    /// It starts where `at` starts and ends where `end` ends.
+    fn node(&self, kind: &'static str, at: Span, end: Span, fields: Vec<(&'static str, J)>) -> J {
         let (line, col) = self.file.line_col(at.start as usize);
+        let (end_line, end_col) = self.file.line_col(end.end as usize);
         let mut all = vec![
             ("node", s(kind)),
             ("line", J::Int(line as i64)),
             ("col", J::Int(col as i64)),
+            ("end_line", J::Int(end_line as i64)),
+            ("end_col", J::Int(end_col as i64)),
         ];
         all.extend(fields);
         J::Obj(all)
+    }
+
+    /// Where a value ends: its span, except for a record written as a block,
+    /// whose span runs on to the end of the block (the start of the next
+    /// line) and which ends at the last token inside the block.
+    fn expr_end(&self, e: &Expr) -> Span {
+        if matches!(e.kind, ExprKind::Record { .. }) {
+            let i = self.tokens.partition_point(|t| t.span.start < e.span.start);
+            let braces = self.tokens.get(i).is_some_and(|t| t.tok == Tok::LBrace);
+            if !braces {
+                let j = self.tokens.partition_point(|t| t.span.start < e.span.end);
+                return self.tokens[j - 1].span;
+            }
+        }
+        e.span
     }
 
     /// The keyword token right before `span`. The tree keeps the position of
@@ -114,10 +135,13 @@ impl Dumper<'_> {
 
     fn file(&self, f: &File) -> J {
         let decls = f.decls.iter().map(|d| self.decl(d)).collect();
+        let (end_line, end_col) = self.file.line_col(self.file.text.len());
         J::Obj(vec![
             ("node", s("file")),
             ("line", J::Int(1)),
             ("col", J::Int(1)),
+            ("end_line", J::Int(end_line as i64)),
+            ("end_col", J::Int(end_col as i64)),
             ("declarations", J::Arr(decls)),
         ])
     }
@@ -127,6 +151,7 @@ impl Dumper<'_> {
             Decl::Use(u) => self.node(
                 "use",
                 u.span,
+                u.span,
                 vec![
                     ("path", J::Str(u.path())),
                     ("alias", opt(u.alias.as_ref(), |a| s(&a.name))),
@@ -135,6 +160,7 @@ impl Dumper<'_> {
             Decl::Record(r) => self.node(
                 "record_type",
                 r.name.span,
+                r.end,
                 vec![
                     ("name", s(&r.name.name)),
                     (
@@ -146,6 +172,7 @@ impl Dumper<'_> {
                                     self.node(
                                         "field_decl",
                                         f.name.span,
+                                        f.end,
                                         vec![
                                             ("name", s(&f.name.name)),
                                             ("type", self.ty(&f.ty)),
@@ -162,6 +189,7 @@ impl Dumper<'_> {
             Decl::Choice(c) => self.node(
                 "choice_type",
                 c.name.span,
+                c.end,
                 vec![
                     ("name", s(&c.name.name)),
                     (
@@ -173,6 +201,7 @@ impl Dumper<'_> {
                                     self.node(
                                         "option",
                                         o.name.span,
+                                        o.end,
                                         vec![
                                             ("name", s(&o.name.name)),
                                             ("description", opt(o.desc.as_deref(), s)),
@@ -187,11 +216,13 @@ impl Dumper<'_> {
             Decl::Knowledge(k) => self.node(
                 "knowledge",
                 self.keyword_before(k.name.span, Kw::Knowledge),
+                k.path_span,
                 vec![("name", s(&k.name.name)), ("path", s(&k.path))],
             ),
             Decl::Flow(f) => self.node(
                 "flow",
                 self.keyword_before(f.name.span, Kw::Flow),
+                f.end,
                 vec![
                     ("name", s(&f.name.name)),
                     (
@@ -203,6 +234,7 @@ impl Dumper<'_> {
                                     self.node(
                                         "input",
                                         i.name.span,
+                                        i.ty.as_ref().map_or(i.name.span, |t| t.span()),
                                         vec![
                                             ("name", s(&i.name.name)),
                                             ("type", opt(i.ty.as_ref(), |t| self.ty(t))),
@@ -229,6 +261,7 @@ impl Dumper<'_> {
                 self.node(
                     "test_input",
                     n.span,
+                    self.expr_end(v),
                     vec![("name", s(&n.name)), ("value", self.expr(v))],
                 )
             })
@@ -240,6 +273,7 @@ impl Dumper<'_> {
                 self.node(
                     "pretend",
                     self.keyword_before(p.target.span, Kw::Pretend),
+                    p.values.last().map_or(p.target.span, |v| self.expr_end(v)),
                     vec![
                         ("target", J::Str(p.target.text())),
                         ("values", self.exprs(&p.values)),
@@ -251,19 +285,24 @@ impl Dumper<'_> {
             (Some(Expect::Steps(steps)), Some(at)) => self.node(
                 "expect_steps",
                 at,
+                steps.last().map_or(at, |q| q.span),
                 vec![(
                     "steps",
                     J::Arr(steps.iter().map(|q| J::Str(q.text())).collect()),
                 )],
             ),
-            (Some(Expect::Stop(e)), Some(at)) => {
-                self.node("expect_stop", at, vec![("message", self.expr(e))])
-            }
+            (Some(Expect::Stop(e)), Some(at)) => self.node(
+                "expect_stop",
+                at,
+                self.expr_end(e),
+                vec![("message", self.expr(e))],
+            ),
             _ => J::Null,
         };
         self.node(
             "test",
             self.keyword_before(t.span, Kw::Test),
+            t.end,
             vec![
                 ("name", s(&t.name)),
                 ("flow_name", opt(t.flow.as_ref(), |f| s(&f.name))),
@@ -276,14 +315,22 @@ impl Dumper<'_> {
 
     fn ty(&self, t: &TypeRef) -> J {
         match t {
-            TypeRef::Named(q) => self.node("named_type", q.span, vec![("name", J::Str(q.text()))]),
-            TypeRef::YesNo(sp) => self.node("yes_no_type", *sp, vec![]),
-            TypeRef::List(inner, sp) => self.node("list_type", *sp, vec![("item", self.ty(inner))]),
+            TypeRef::Named(q) => self.node(
+                "named_type",
+                q.span,
+                q.span,
+                vec![("name", J::Str(q.text()))],
+            ),
+            TypeRef::YesNo(sp) => self.node("yes_no_type", *sp, *sp, vec![]),
+            TypeRef::List(inner, sp) => {
+                self.node("list_type", *sp, *sp, vec![("item", self.ty(inner))])
+            }
             TypeRef::Table(inner, sp) => {
-                self.node("table_type", *sp, vec![("item", self.ty(inner))])
+                self.node("table_type", *sp, *sp, vec![("item", self.ty(inner))])
             }
             TypeRef::OneOf(opts, sp) => self.node(
                 "one_of_type",
+                *sp,
                 *sp,
                 vec![("options", J::Arr(opts.iter().map(|o| s(&o.name)).collect()))],
             ),
@@ -303,6 +350,7 @@ impl Dumper<'_> {
             Stmt::Ask(a) => self.node(
                 "ask",
                 self.keyword_before(a.name.span, Kw::Ask),
+                a.end,
                 vec![
                     ("name", s(&a.name.name)),
                     ("about", opt(a.about.as_deref(), |v| self.exprs(v))),
@@ -318,11 +366,18 @@ impl Dumper<'_> {
             Stmt::Set { name, value } => self.node(
                 "set",
                 self.keyword_before(name.span, Kw::Set),
+                self.expr_end(value),
                 vec![("name", s(&name.name)), ("value", self.expr(value))],
             ),
             Stmt::Add { value, list, span } => self.node(
                 "add",
                 *span,
+                if value.span.end > list.span.end {
+                    // `add to found:` + a block: the record comes last.
+                    self.expr_end(value)
+                } else {
+                    list.span
+                },
                 vec![("value", self.expr(value)), ("list", s(&list.name))],
             ),
             Stmt::SetEntry {
@@ -333,6 +388,7 @@ impl Dumper<'_> {
             } => self.node(
                 "set_entry",
                 *span,
+                self.expr_end(value),
                 vec![
                     ("table", s(&table.name)),
                     ("key", self.expr(key)),
@@ -342,6 +398,7 @@ impl Dumper<'_> {
             Stmt::Remove { key, table, span } => self.node(
                 "remove",
                 *span,
+                *span,
                 vec![("key", self.expr(key)), ("table", s(&table.name))],
             ),
             Stmt::If {
@@ -349,9 +406,11 @@ impl Dumper<'_> {
                 then,
                 otherwise,
                 span,
+                end,
             } => self.node(
                 "if",
                 *span,
+                *end,
                 vec![
                     ("condition", self.expr(cond)),
                     ("body", self.stmts(then)),
@@ -361,6 +420,7 @@ impl Dumper<'_> {
             Stmt::When(g) => self.node(
                 "when",
                 g.span,
+                g.end,
                 vec![
                     ("subject", self.expr(&g.subject)),
                     (
@@ -372,6 +432,7 @@ impl Dumper<'_> {
                                     self.node(
                                         "when_arm",
                                         arm.start,
+                                        arm.end,
                                         vec![
                                             ("values", self.exprs(&arm.values)),
                                             ("body", self.stmts(&arm.body)),
@@ -389,9 +450,11 @@ impl Dumper<'_> {
                 iter,
                 body,
                 span,
+                end,
             } => self.node(
                 "for_each",
                 *span,
+                *end,
                 vec![
                     ("variable", s(&var.name)),
                     ("in", self.expr(iter)),
@@ -404,9 +467,11 @@ impl Dumper<'_> {
                 to,
                 body,
                 span,
+                end,
             } => self.node(
                 "for_range",
                 *span,
+                *end,
                 vec![
                     ("variable", s(&var.name)),
                     ("from", self.expr(from)),
@@ -414,24 +479,46 @@ impl Dumper<'_> {
                     ("body", self.stmts(body)),
                 ],
             ),
-            Stmt::RepeatWhile { cond, body, span } => self.node(
+            Stmt::RepeatWhile {
+                cond,
+                body,
+                span,
+                end,
+            } => self.node(
                 "repeat_while",
                 *span,
+                *end,
                 vec![("condition", self.expr(cond)), ("body", self.stmts(body))],
             ),
             Stmt::Finish { value, span } => self.node(
                 "finish",
                 *span,
+                value.as_ref().map_or(*span, |v| self.expr_end(v)),
                 vec![("value", opt(value.as_ref(), |v| self.expr(v)))],
             ),
-            Stmt::Stop { message, span } => {
-                self.node("stop", *span, vec![("message", self.expr(message))])
-            }
-            Stmt::HandOver { run, span } => self.node("hand_over", *span, self.run(run)),
-            Stmt::Together { branches, span } => {
-                self.node("together", *span, vec![("branches", self.stmts(branches))])
-            }
-            Stmt::Expr(e) => self.node("expression", e.span, vec![("value", self.expr(e))]),
+            Stmt::Stop { message, span } => self.node(
+                "stop",
+                *span,
+                self.expr_end(message),
+                vec![("message", self.expr(message))],
+            ),
+            Stmt::HandOver { run, span } => self.node("hand_over", *span, *span, self.run(run)),
+            Stmt::Together {
+                branches,
+                span,
+                end,
+            } => self.node(
+                "together",
+                *span,
+                *end,
+                vec![("branches", self.stmts(branches))],
+            ),
+            Stmt::Expr(e) => self.node(
+                "expression",
+                e.span,
+                self.expr_end(e),
+                vec![("value", self.expr(e))],
+            ),
         }
     }
 
@@ -452,6 +539,7 @@ impl Dumper<'_> {
                     self.node(
                         kind,
                         n.span,
+                        self.expr_end(v),
                         vec![("name", s(&n.name)), ("value", self.expr(v))],
                     )
                 })
@@ -522,7 +610,7 @@ impl Dumper<'_> {
                 ],
             ),
         };
-        self.node(kind, e.span, fields)
+        self.node(kind, e.span, self.expr_end(e), fields)
     }
 }
 
@@ -551,7 +639,11 @@ pub fn bin_op(op: BinOp) -> &'static str {
 pub fn json(file: &SourceFile, tokens: &[Token], tree: &File) -> String {
     let tokens = tokens
         .iter()
-        .filter(|t| !matches!(t.tok, Tok::Newline | Tok::Indent | Tok::Dedent | Tok::Eof))
+        .filter(|t| match &t.tok {
+            Tok::Newline | Tok::Indent | Tok::Dedent | Tok::Eof => false,
+            Tok::Prompt(text) => !text.is_empty(),
+            _ => true,
+        })
         .collect();
     let d = Dumper { file, tokens };
     let mut out = String::new();

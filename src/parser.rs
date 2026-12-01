@@ -68,6 +68,22 @@ impl Parser {
         self.tokens[self.pos.saturating_sub(1)].span
     }
 
+    /// The last token read that holds text: not the end of a line, the start
+    /// or end of a block, or the empty prompt of an `ask` with none. Where a
+    /// node ends (`spec/ast.md` §2).
+    fn last_read(&self) -> Span {
+        let mut i = self.pos;
+        while i > 0 {
+            i -= 1;
+            match &self.tokens[i].tok {
+                Tok::Newline | Tok::Indent | Tok::Dedent | Tok::Eof => {}
+                Tok::Prompt(text) if text.is_empty() => {}
+                _ => return self.tokens[i].span,
+            }
+        }
+        self.tokens[0].span
+    }
+
     fn bump(&mut self) -> Token {
         let t = self.tokens[self.pos].clone();
         if self.pos < self.tokens.len() - 1 {
@@ -423,15 +439,18 @@ impl Parser {
             if desc.is_none() {
                 desc = p.opt_desc();
             }
+            let end = p.last_read();
             p.end_of_line()?;
             Ok(Field {
                 name: fname,
                 ty,
                 optional,
                 desc,
+                end,
             })
         })?;
-        Ok(RecordDecl { name, fields })
+        let end = self.last_read();
+        Ok(RecordDecl { name, fields, end })
     }
 
     fn choice_decl(&mut self) -> PResult<ChoiceDecl> {
@@ -445,7 +464,12 @@ impl Parser {
             loop {
                 let oname = p.ident()?;
                 let desc = p.opt_desc();
-                opts.push(ChoiceOption { name: oname, desc });
+                let end = p.last_read();
+                opts.push(ChoiceOption {
+                    name: oname,
+                    desc,
+                    end,
+                });
                 if !p.eat(&Tok::Comma) {
                     break;
                 }
@@ -456,6 +480,7 @@ impl Parser {
         Ok(ChoiceDecl {
             name,
             options: lines.into_iter().flatten().collect(),
+            end: self.last_read(),
         })
     }
 
@@ -554,6 +579,7 @@ impl Parser {
             gives,
             body,
             has_syntax_errors,
+            end: self.last_read(),
         })
     }
 
@@ -625,7 +651,12 @@ impl Parser {
                 let span = start.to(cond.span);
                 self.expect(Tok::Colon)?;
                 let body = self.body()?;
-                Ok(Stmt::RepeatWhile { cond, body, span })
+                Ok(Stmt::RepeatWhile {
+                    cond,
+                    body,
+                    span,
+                    end: self.last_read(),
+                })
             }
             Tok::Kw(Kw::If) => self.if_stmt(),
             Tok::Kw(Kw::When) => self.when_group().map(Stmt::When),
@@ -636,6 +667,7 @@ impl Parser {
                 Ok(Stmt::Together {
                     branches,
                     span: start,
+                    end: self.last_read(),
                 })
             }
             Tok::Kw(Kw::Otherwise) => {
@@ -671,6 +703,7 @@ impl Parser {
                         to,
                         body,
                         span,
+                        end: self.last_read(),
                     });
                 }
                 if !self.eat_word("in") {
@@ -685,6 +718,7 @@ impl Parser {
                     iter,
                     body,
                     span,
+                    end: self.last_read(),
                 })
             }
             Tok::Kw(Kw::Finish) => {
@@ -824,6 +858,7 @@ impl Parser {
             with,
             prompt,
             prompt_span,
+            end: self.last_read(),
         })
     }
 
@@ -849,6 +884,7 @@ impl Parser {
             then,
             otherwise,
             span,
+            end: self.last_read(),
         })
     }
 
@@ -880,10 +916,12 @@ impl Parser {
                 .with_note("for other conditions use `if`"),
             );
         }
+        let body = self.body()?;
         let mut arms = vec![WhenArm {
             values,
-            body: self.body()?,
+            body,
             start,
+            end: self.last_read(),
         }];
         loop {
             if !self.at_kw(Kw::When) {
@@ -901,10 +939,12 @@ impl Parser {
                 break;
             }
             let (_, values) = next.ok().unwrap();
+            let body = self.body()?;
             arms.push(WhenArm {
                 values,
-                body: self.body()?,
+                body,
                 start: arm_start,
+                end: self.last_read(),
             });
         }
         let otherwise = if self.at_kw(Kw::Otherwise) {
@@ -920,6 +960,7 @@ impl Parser {
             arms,
             otherwise,
             span,
+            end: self.last_read(),
         })
     }
 
@@ -1140,9 +1181,11 @@ impl Parser {
             pretends: vec![],
             expect: None,
             expect_start: None,
+            end: span,
         };
         let mut expect_span: Option<Span> = None;
         let entries = self.indented(|p| p.test_entry())?;
+        t.end = self.last_read();
         for (entry, at) in entries {
             match entry {
                 TestEntry::Input(n, v) => t.inputs.push((n, v)),

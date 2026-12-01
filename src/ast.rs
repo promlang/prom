@@ -73,6 +73,8 @@ impl UseDecl {
 pub struct RecordDecl {
     pub name: Ident,
     pub fields: Vec<Field>,
+    /// The last token of the node, its indented block included (spec/ast.md §2).
+    pub end: Span,
 }
 
 #[derive(Debug)]
@@ -81,6 +83,8 @@ pub struct Field {
     pub ty: TypeRef,
     pub optional: bool,
     pub desc: Option<String>,
+    /// The last token of the line: the type, the description or `optional`.
+    pub end: Span,
 }
 
 /// `category is one of:` + options
@@ -88,12 +92,16 @@ pub struct Field {
 pub struct ChoiceDecl {
     pub name: Ident,
     pub options: Vec<ChoiceOption>,
+    /// The last token of the node, its indented block included (spec/ast.md §2).
+    pub end: Span,
 }
 
 #[derive(Debug)]
 pub struct ChoiceOption {
     pub name: Ident,
     pub desc: Option<String>,
+    /// The name, or the description after it.
+    pub end: Span,
 }
 
 /// `knowledge policy from "docs/policy.md"`
@@ -139,6 +147,8 @@ pub struct FlowDecl {
     pub body: Vec<Stmt>,
     /// The body had syntax errors, so checks about its shape would mislead.
     pub has_syntax_errors: bool,
+    /// The last token of the node, its indented block included (spec/ast.md §2).
+    pub end: Span,
 }
 
 #[derive(Debug)]
@@ -179,6 +189,8 @@ pub enum Stmt {
         then: Vec<Stmt>,
         otherwise: Option<Vec<Stmt>>,
         span: Span,
+        /// The last token of the statement, its block included.
+        end: Span,
     },
     When(WhenGroup),
     ForEach {
@@ -186,6 +198,8 @@ pub enum Stmt {
         iter: Expr,
         body: Vec<Stmt>,
         span: Span,
+        /// The last token of the statement, its block included.
+        end: Span,
     },
     /// `for each n from 1 to count(items):` counts from `from` to `to`, both
     /// included.
@@ -195,12 +209,16 @@ pub enum Stmt {
         to: Expr,
         body: Vec<Stmt>,
         span: Span,
+        /// The last token of the statement, its block included.
+        end: Span,
     },
     /// `repeat while <condition>:` (advanced).
     RepeatWhile {
         cond: Expr,
         body: Vec<Stmt>,
         span: Span,
+        /// The last token of the statement, its block included.
+        end: Span,
     },
     Finish {
         value: Option<Expr>,
@@ -218,6 +236,8 @@ pub enum Stmt {
     Together {
         branches: Vec<Stmt>,
         span: Span,
+        /// The last token of the statement, its block included.
+        end: Span,
     },
     Expr(Expr),
 }
@@ -255,6 +275,8 @@ pub struct AskStmt {
     pub with: Vec<QualName>,
     pub prompt: String,
     pub prompt_span: Span,
+    /// The end of the prompt block, or the `:` when there is none.
+    pub end: Span,
 }
 
 /// Consecutive `when <subject> is <value>:` lines on the same subject, plus an
@@ -265,6 +287,8 @@ pub struct WhenGroup {
     pub arms: Vec<WhenArm>,
     pub otherwise: Option<Vec<Stmt>>,
     pub span: Span,
+    /// The last token of the node, its indented block included (spec/ast.md §2).
+    pub end: Span,
 }
 
 #[derive(Debug)]
@@ -274,6 +298,8 @@ pub struct WhenArm {
     pub body: Vec<Stmt>,
     /// The `when` keyword of this arm.
     pub start: Span,
+    /// The last token of the node, its indented block included (spec/ast.md §2).
+    pub end: Span,
 }
 
 /// `run billing.handle with ticket: t`
@@ -294,6 +320,8 @@ pub struct TestDecl {
     pub expect: Option<Expect>,
     /// The `expect` keyword of the (last) `expect` line.
     pub expect_start: Option<Span>,
+    /// The last token of the node, its indented block included (spec/ast.md §2).
+    pub end: Span,
 }
 
 /// `pretend account is office then software`

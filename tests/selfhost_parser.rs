@@ -223,6 +223,26 @@ const INLINE: &[(&str, &str)] = &[
         "t has:\n    a: table of list of table of t\nflow f p as table of number, gives table of text:\n    set x to table of t.u\n    set x[k + \"a\"] to y:\n        a: 1\n    set x[1 to 2\n    set x[1] 2\n    set x[run g with a: b] to 1\n    remove k.a + \"b\" from x\n    remove \"a\" from\n    remove \"a\" x\n    remove run g with a: b from x\n    if x has \"a\" and not (x has \"b\") or x has k is yes:\n        finish\n    set r to g(x has \"a\", table of number) + [table of one of a, b]\n    set r to x has\n    set r to table of\n",
     ),
     (
+        "where tokens end: names, numbers and texts written longer than their text",
+        "flow f:\n    set chu\u{309}_\u{111}e\u{300} to 1_000 + 2_5.0_1 + 1_\n    set b to \"a\\\"b\\\\c\\u{e9}\" + \"\u{e9}\"\n    set c to {k: (1), j: [x, (y)]}\n    finish with (c)\n",
+    ),
+    (
+        "where blocks end: prompts, blank lines, comments, a block at the end of the file",
+        "flow f:\n    ask a, answer is text:\n\n        Hi\n          there  \n\n    # a comment\n    if a:\n        finish with r:\n            k: (1)\n\n    else:\n        when a is b: set x to (1)\n        otherwise:\n            together:\n                set y to 2\n\n\n# the end",
+    ),
+    (
+        "where blocks end: carriage returns and a byte order mark",
+        "\u{feff}flow f:\r\n    ask a, answer is text:\r\n        Hi\r\n\r\n    finish\r\n",
+    ),
+    (
+        "where blocks end: a prompt of white space, a prompt at the end of the file",
+        "flow f:\n    ask a, answer is text:\n        \u{a0}\n    ask b, answer is text:\n        last",
+    ),
+    (
+        "where blocks end: bad lines at the end of a block",
+        "flow f:\n    if a:\n        finish\n        set x to\n    for each i in x:\n        when a is b: ask c, answer is text:\n            hi\n    finish with r:\n        k: 1\n        k k\n",
+    ),
+    (
         "table, remove and has as names",
         "table has:\n    remove: table\nflow f table as table and has as text:\n    set remove to table.remove\n    remove\n    remove + 1\n    remove(1)\n    remove.x\n    remove[1]\n    set table to has has has\n    set t to table\n    set t to table.of\n    set u to list of\n",
     ),
@@ -295,6 +315,168 @@ fn compare_all() {
     assert!(
         fixed.is_empty(),
         "these known mismatches match now; remove them from KNOWN_MISMATCHES and selfhost/README.md: {fixed:?}"
+    );
+}
+
+// ----- randomly broken inputs -----
+
+/// A small deterministic random number generator, so a failing case can be
+/// found again from its seed.
+fn next(seed: &mut u64) -> usize {
+    *seed = seed
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(1442695040888963407);
+    (*seed >> 33) as usize
+}
+
+/// `src` broken in one to three places: a line deleted, repeated, copied
+/// from elsewhere, indented or dedented, a word replaced by another word of
+/// the file, or a character that matters to the parser (a bracket, a quote,
+/// a `:`, white space) put in or taken out.
+fn broken(src: &str, seed: &mut u64) -> String {
+    let words: Vec<&str> = src
+        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .filter(|w| !w.is_empty())
+        .collect();
+    let mut lines: Vec<String> = src.lines().map(String::from).collect();
+    for _ in 0..1 + next(seed) % 3 {
+        if lines.is_empty() {
+            break;
+        }
+        let i = next(seed) % lines.len();
+        match next(seed) % 8 {
+            0 => {
+                lines.remove(i);
+            }
+            1 => lines.insert(i, lines[i].clone()),
+            2 => {
+                let j = next(seed) % lines.len();
+                lines.insert(i, lines[j].clone());
+            }
+            3 => lines[i] = format!("    {}", lines[i]),
+            4 => {
+                if let Some(rest) = lines[i].strip_prefix("    ") {
+                    lines[i] = rest.to_string();
+                }
+            }
+            5 => {
+                let mine: Vec<&str> = lines[i]
+                    .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .filter(|w| !w.is_empty())
+                    .collect();
+                if !mine.is_empty() && !words.is_empty() {
+                    let from = mine[next(seed) % mine.len()].to_string();
+                    let to = words[next(seed) % words.len()];
+                    lines[i] = lines[i].replacen(&from, to, 1);
+                }
+            }
+            6 => {
+                let chars: Vec<char> = lines[i].chars().collect();
+                let at = next(seed) % (chars.len() + 1);
+                let put = [
+                    '(', ')', '[', ']', '{', '}', '"', ':', ',', ' ', '\r', '\\', '_',
+                ];
+                let c = put[next(seed) % put.len()];
+                let mut line: String = chars[..at].iter().collect();
+                line.push(c);
+                line.extend(&chars[at..]);
+                lines[i] = line;
+            }
+            _ => {
+                let mut chars: Vec<char> = lines[i].chars().collect();
+                if !chars.is_empty() {
+                    chars.remove(next(seed) % chars.len());
+                    lines[i] = chars.into_iter().collect();
+                }
+            }
+        }
+    }
+    lines.join("\n") + "\n"
+}
+
+/// Where a node starts and ends, as (line, column) pairs.
+type Range = ((u64, u64), (u64, u64));
+
+/// Every node ends at or after its start, inside the node that holds it
+/// (`spec/ast.md` §2.2).
+fn nested(v: &Json, parent: Option<Range>) -> Result<(), String> {
+    match v {
+        Json::Object(o) => {
+            let n = |k: &str| o[k].as_u64().unwrap();
+            let (start, end) = ((n("line"), n("col")), (n("end_line"), n("end_col")));
+            let kind = &o["node"];
+            if start > end {
+                return Err(format!("{kind} {start:?}..{end:?} ends before it starts"));
+            }
+            if let Some((p_start, p_end)) = parent
+                && !(p_start <= start && end <= p_end)
+            {
+                return Err(format!(
+                    "{kind} {start:?}..{end:?} is not inside {p_start:?}..{p_end:?}"
+                ));
+            }
+            o.values().try_for_each(|c| nested(c, Some((start, end))))
+        }
+        Json::Array(items) => items.iter().try_for_each(|i| nested(i, parent)),
+        _ => Ok(()),
+    }
+}
+
+/// Randomly broken copies of the repository's files, compared the same way.
+/// Slow, so not run by default:
+///
+/// ```sh
+/// PROM_CASES=3000 PROM_SEED=7 cargo test --release --test selfhost_parser -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore]
+fn the_prom_parser_matches_on_broken_inputs() {
+    let run = std::thread::Builder::new()
+        .stack_size(512 * 1024 * 1024)
+        .spawn(compare_broken)
+        .unwrap();
+    if let Err(e) = run.join() {
+        std::panic::resume_unwind(e);
+    }
+}
+
+fn compare_broken() {
+    let parser = load_parser();
+    let setting = |name: &str, default: u64| {
+        std::env::var(name)
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(default)
+    };
+    let cases = setting("PROM_CASES", 300) as usize;
+    let mut seed = setting("PROM_SEED", 7);
+    let mut files = vec![];
+    for dir in ["examples", "tests/fixtures", "selfhost"] {
+        prom_files(&root().join(dir), &mut files);
+    }
+    files.sort();
+    // The parser itself is large and slow to parse; its pieces are in the
+    // other files already.
+    files.retain(|f| !f.ends_with("selfhost/parser.prom"));
+    let mut failures = vec![];
+    for k in 0..cases {
+        let f = &files[next(&mut seed) % files.len()];
+        let src = broken(&std::fs::read_to_string(f).unwrap(), &mut seed);
+        if let Err(d) = nested(&rust_tree(&src), None) {
+            failures.push(format!("case {k}: {d}\n--- input ---\n{src}"));
+        }
+        if let Some(d) = compare(&parser, &src) {
+            failures.push(format!(
+                "case {k}, from {}:\n{d}\n--- input ---\n{src}",
+                f.strip_prefix(root()).unwrap().display()
+            ));
+        }
+    }
+    eprintln!("{cases} broken inputs, {} differ", failures.len());
+    assert!(
+        failures.is_empty(),
+        "the prom parser differs from the Rust parser:\n\n{}",
+        failures.join("\n\n")
     );
 }
 

@@ -20,7 +20,27 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   letter followed by its accents, which `is_mark` finds
   ([core.md §5.10](spec/core.md)).
 
+### Changed
+
+- `prom ast` gives every node two more fields after `line` and `col`:
+  `end_line` and `end_col`, the line and column just after the node,
+  half-open like the ranges of `prom check --json`. A value or a line ends
+  where its last part ends (parentheses around a value are not part of
+  it); a node that owns an indented block (a flow, `if`, a `when` arm, a
+  loop, `together`, the prompt of an `ask`, a record written as a block)
+  ends at the last token of that block; the `file` node ends at the end of
+  the file ([spec/ast.md §2.2](spec/ast.md)). This is a change to a
+  reference format, which [spec/stability.md §2.4](spec/stability.md)
+  allows in any minor release: a program that reads `prom ast` and expects
+  exactly the old keys needs updating.
+
 ### Self-hosting
+
+- The parser written in prom (`selfhost/parser.prom`) gives the same end
+  positions as `prom ast`, so the checker written in prom can take the
+  range of a problem from the tree. `tests/selfhost_parser.rs` has new
+  inline cases for where nodes end, and an ignored test that compares both
+  parsers on randomly broken copies of the repository's files.
 
 - The checker written in prom, part 1 (`selfhost/checker.prom`,
   `statements.prom`, `places.prom`): given the files of a project, read by

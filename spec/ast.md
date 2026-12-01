@@ -20,7 +20,7 @@ verbatim and never read.
 
 - One JSON document: the `file` node (§4.1), pretty-printed with an indent of
   two spaces, followed by a newline. An empty list is written `[]`.
-- Every **node** is a JSON object. Its first three keys are always, in this
+- Every **node** is a JSON object. Its first five keys are always, in this
   order:
 
   | Key | Type | Meaning |
@@ -28,6 +28,8 @@ verbatim and never read.
   | `node` | string | The kind of node, one of §4 |
   | `line` | integer | 1-based line where the node starts |
   | `col` | integer | 1-based column where the node starts, in Unicode characters, counted like `prom tokens` (`tokens.md` §3) |
+  | `end_line` | integer | Line where the node ends |
+  | `end_col` | integer | Column just **after** the node's last character, counted like `col`: the range is half-open, as in `prom check --json` (`diagnostics.md` §2.1), so the name `total` at column 9 has `end_col` 14 |
 
   The node's own fields follow, in the order listed in §4. Every field is
   always present; a part the source left out is `null` (a single optional
@@ -57,6 +59,8 @@ arbitrary keys. (The flow a `test` is for is in `flow_name`, not `flow`,
 because `flow` is a keyword.)
 
 ## 2. Positions
+
+### 2.1. Where a node starts
 
 A node's `line` and `col` are those of the **first token of the node**, with
 the exceptions marked as quirks below. Concretely:
@@ -92,6 +96,103 @@ the exceptions marked as quirks below. Concretely:
   `test_input` node holding it then have the same position.
 - The `file` node is always at line 1, column 1.
 
+### 2.2. Where a node ends
+
+A node's `end_line` and `end_col` are the position just after the **last
+token of the node**: where that token ends in the source, which for a name
+typed decomposed, `1_000` or a text with escapes is further than its
+`text` in `prom tokens` suggests. The end is never before the start, and a
+node lies inside the node that holds it. There are three rules, by the
+shape of the node.
+
+**Values and types** end where their last part ends, which is where the
+range of a problem about them in `prom check --json` ends: `a.b + c` ends
+after `c`, `f(x)` and `items[0]` after the bracket, `list of text` after
+`text`, `yes/no` after `no`.
+
+- **Quirk:** parentheses are not part of a value, at its end as at its
+  start (§2.1): `(a + b)` is a `binary` that ends after `b`, and
+  `a * (b + c)` ends after `c`, one column before the `)`.
+- `run` ends with the last token it reads: its target, or the value of its
+  last argument with any `)` that closes right after it, so
+  `run g with a: (x)` ends after the `)` (but `(run g with a: x)` after
+  `x`).
+- A `record` written as a block (`reply:` + fields) ends at the last token
+  of its block. **Note:** the range `prom check --json` gives a problem
+  about such a record runs on to where the next line starts (the block's
+  `dedent` token); the tree does not.
+
+**Lines and statements without a block** end where their last part ends:
+the last value (by the rule above, so parentheses around it are left out),
+type, name or text of the line. For `finish`, `stop`, `add`, `remove`,
+`hand over` and an expression statement written on one line, this is also
+where the range of a problem about the statement ends (`this line is never
+reached`).
+
+**Nodes that own an indented block** end at the end of the last token of
+that block: the last token before the block's `newline` and `dedent`
+tokens. Blank lines, comments and the indentation after the block are not
+part of the node. These are `flow`, `record_type`, `choice_type`, `test`,
+`ask` (its prompt is its block), `if`, `when`, `when_arm`, `for_each`,
+`for_range`, `repeat_while` and `together`, and a `record` written as a
+block.
+
+- A body written on the same line as its `:` (`when x is a: finish`) is the
+  block: the node ends at the last token of that line, or of the block
+  under it (`when x is a: finish with reply:` + fields).
+- The last token is the last one of the block in the source, also when it
+  is on a line the parser left out after an error (§6): a `flow` whose last
+  line is wrong still ends at the end of that line.
+- An `ask` ends at the end of the last non-blank line of its prompt, which
+  is where the `newline` token after the prompt is (`tokens.md` §3).
+  **Quirk:** when that line ends in `\r\n`, the `\r` is counted, so the end
+  is one column further than for `\n`. An `ask` with no prompt block ends
+  after its `:`.
+- A range of a problem about a statement with a block (`prom check --json`)
+  covers only its first line, up to the value that decides it (the
+  condition of `if` and `repeat while`, the subject of `when`, the list of
+  `for each`, the `to` value of a counting loop) or the word `together`.
+  The node goes on to the end of its block.
+
+The **`file`** node ends at the end of the file, where `prom tokens` puts
+the `eof` token: for a file ending in `\n`, line = number of lines + 1,
+column 1.
+
+Where each kind ends, in short:
+
+| Kind | Ends after |
+|---|---|
+| `file` | the end of the file |
+| `flow`, `record_type`, `choice_type`, `test`, `if`, `when`, `when_arm`, `for_each`, `for_range`, `repeat_while`, `together` | the last token of its block (for `if`, of its `else` part when there is one; for `when`, of its last arm or `otherwise`) |
+| `ask` | the last non-blank line of its prompt, or its `:` |
+| `use` | the last path segment, or the alias |
+| `knowledge` | the path |
+| `field_decl` | the type, or the description or `optional` after it, whichever comes last |
+| `option` | the name, or its description |
+| `input` | the type, or the name when there is no type |
+| `test_input`, `field_value`, `argument`, `set`, `set_entry`, `expression` | the value |
+| `pretend` | its last value |
+| `expect_steps` | the last step |
+| `expect_stop`, `stop` | the message |
+| `add` | the list's name, or the record of the block forms |
+| `remove` | the table's name |
+| `finish` | the value, or `finish` |
+| `hand_over` | as `run` |
+| `named_type` | the last part of the name |
+| `yes_no_type` | `no` |
+| `list_type`, `table_type`, `new_table` | the item type |
+| `one_of_type` | the last option |
+| `integer`, `number`, `text`, `yes_no`, `missing`, `name` | the token |
+| `field` | the field's name |
+| `index`, `list` | the `]` |
+| `call` | the `)` |
+| `record` | the `}`, or the last token of its block |
+| `run` | the last token it reads (above) |
+| `unary` | its value |
+| `binary` | its right side |
+| `one_of` | its last item |
+| `has` | the key |
+
 ## 3. Values
 
 | Source | Node | Value field |
@@ -111,7 +212,8 @@ the exceptions marked as quirks below. Concretely:
 ## 4. Nodes
 
 54 kinds. In each table the fields are listed in output order, after `node`,
-`line` and `col`. *expr* means any expression node (§4.5), *type* any type
+`line`, `col`, `end_line` and `end_col`; where each kind ends is in §2.2.
+*expr* means any expression node (§4.5), *type* any type
 node (§4.3), *stmt* any statement node (§4.4).
 
 ### 4.1. File
@@ -161,6 +263,8 @@ Example: `use /support/billing as b`
   "node": "use",
   "line": 1,
   "col": 1,
+  "end_line": 1,
+  "end_col": 26,
   "path": "/support/billing",
   "alias": "b"
 }
@@ -185,10 +289,14 @@ Example: `list of text`
   "node": "list_type",
   "line": 8,
   "col": 11,
+  "end_line": 8,
+  "end_col": 23,
   "item": {
     "node": "named_type",
     "line": 8,
     "col": 19,
+    "end_line": 8,
+    "end_col": 23,
     "name": "text"
   }
 }
@@ -243,22 +351,30 @@ Example: `set count to n + 1` (indented by 4)
   "node": "set",
   "line": 3,
   "col": 5,
+  "end_line": 3,
+  "end_col": 23,
   "name": "count",
   "value": {
     "node": "binary",
     "line": 3,
     "col": 18,
+    "end_line": 3,
+    "end_col": 23,
     "op": "+",
     "left": {
       "node": "name",
       "line": 3,
       "col": 18,
+      "end_line": 3,
+      "end_col": 19,
       "name": "n"
     },
     "right": {
       "node": "integer",
       "line": 3,
       "col": 22,
+      "end_line": 3,
+      "end_col": 23,
       "value": 1
     }
   }
@@ -272,28 +388,34 @@ Example: `when kind is spam or junk: stop with "no"` + `otherwise: finish`
   "node": "when",
   "line": 4,
   "col": 5,
-  "subject": { "node": "name", "line": 4, "col": 10, "name": "kind" },
+  "end_line": 5,
+  "end_col": 22,
+  "subject": { "node": "name", "line": 4, "col": 10, "end_line": 4, "end_col": 14, "name": "kind" },
   "arms": [
     {
       "node": "when_arm",
       "line": 4,
       "col": 5,
+      "end_line": 4,
+      "end_col": 46,
       "values": [
-        { "node": "name", "line": 4, "col": 18, "name": "spam" },
-        { "node": "name", "line": 4, "col": 26, "name": "junk" }
+        { "node": "name", "line": 4, "col": 18, "end_line": 4, "end_col": 22, "name": "spam" },
+        { "node": "name", "line": 4, "col": 26, "end_line": 4, "end_col": 30, "name": "junk" }
       ],
       "body": [
         {
           "node": "stop",
           "line": 4,
           "col": 32,
-          "message": { "node": "text", "line": 4, "col": 42, "value": "no" }
+          "end_line": 4,
+          "end_col": 46,
+          "message": { "node": "text", "line": 4, "col": 42, "end_line": 4, "end_col": 46, "value": "no" }
         }
       ]
     }
   ],
   "otherwise_body": [
-    { "node": "finish", "line": 5, "col": 16, "value": null }
+    { "node": "finish", "line": 5, "col": 16, "end_line": 5, "end_col": 22, "value": null }
   ]
 }
 ```
@@ -360,10 +482,12 @@ Example: `c is not one of "(", "["` (at column 8)
   "node": "one_of",
   "line": 2,
   "col": 8,
-  "value": { "node": "name", "line": 2, "col": 8, "name": "c" },
+  "end_line": 2,
+  "end_col": 32,
+  "value": { "node": "name", "line": 2, "col": 8, "end_line": 2, "end_col": 9, "name": "c" },
   "items": [
-    { "node": "text", "line": 2, "col": 24, "value": "(" },
-    { "node": "text", "line": 2, "col": 29, "value": "[" }
+    { "node": "text", "line": 2, "col": 24, "end_line": 2, "end_col": 27, "value": "(" },
+    { "node": "text", "line": 2, "col": 29, "end_line": 2, "end_col": 32, "value": "[" }
   ],
   "negated": true
 }
@@ -387,22 +511,30 @@ and `prom ast examples/reply/reply.prom` starts:
   "node": "file",
   "line": 1,
   "col": 1,
+  "end_line": 48,
+  "end_col": 1,
   "declarations": [
     {
       "node": "flow",
       "line": 5,
       "col": 1,
+      "end_line": 24,
+      "end_col": 63,
       "name": "reply",
       "inputs": [
         {
           "node": "input",
           "line": 5,
           "col": 12,
+          "end_line": 5,
+          "end_col": 27,
           "name": "message",
           "type": {
             "node": "named_type",
             "line": 5,
             "col": 23,
+            "end_line": 5,
+            "end_col": 27,
             "name": "text"
           }
         }
@@ -411,6 +543,8 @@ and `prom ast examples/reply/reply.prom` starts:
         "node": "named_type",
         "line": 5,
         "col": 35,
+        "end_line": 5,
+        "end_col": 39,
         "name": "text"
       },
       "has_syntax_errors": false,
@@ -419,12 +553,16 @@ and `prom ast examples/reply/reply.prom` starts:
           "node": "ask",
           "line": 7,
           "col": 5,
+          "end_line": 8,
+          "end_col": 70,
           "name": "kind",
           "about": null,
           "answer": {
             "node": "one_of_type",
             "line": 7,
             "col": 25,
+            "end_line": 7,
+            "end_col": 57,
             "options": [
               "question",
               "complaint",

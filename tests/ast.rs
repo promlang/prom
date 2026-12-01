@@ -91,33 +91,58 @@ const KINDS: &[&str] = &[
     "field_value",
 ];
 
-/// Checks the shape every node shares, and collects the kinds seen.
+/// Where a node starts and where it ends, as (line, column) pairs.
+type Range = ((u64, u64), (u64, u64));
+
+fn range(o: &serde_json::Map<String, Value>) -> Range {
+    let n = |k: &str| o[k].as_u64().unwrap();
+    ((n("line"), n("col")), (n("end_line"), n("end_col")))
+}
+
+/// Checks the shape every node shares, and collects the kinds seen. A node
+/// ends at or after its start, and lies inside the node that holds it.
 fn walk(v: &Value, seen: &mut BTreeSet<String>, at: &str) {
+    walk_in(v, None, seen, at);
+}
+
+fn walk_in(v: &Value, parent: Option<Range>, seen: &mut BTreeSet<String>, at: &str) {
     match v {
         Value::Object(o) => {
             let kind = o["node"].as_str().unwrap();
             assert!(KINDS.contains(&kind), "{at}: unknown node kind {kind}");
             assert!(o["line"].as_u64().unwrap() >= 1, "{at}: {kind}");
             assert!(o["col"].as_u64().unwrap() >= 1, "{at}: {kind}");
+            let (start, end) = range(o);
+            assert!(start <= end, "{at}: {kind} ends before it starts");
+            if let Some((p_start, p_end)) = parent {
+                assert!(
+                    p_start <= start && end <= p_end,
+                    "{at}: {kind} {start:?}..{end:?} is not inside {p_start:?}..{p_end:?}"
+                );
+            }
             seen.insert(kind.to_string());
-            o.values().for_each(|child| walk(child, seen, at));
+            o.values()
+                .for_each(|child| walk_in(child, Some((start, end)), seen, at));
         }
-        Value::Array(items) => items.iter().for_each(|i| walk(i, seen, at)),
+        Value::Array(items) => items.iter().for_each(|i| walk_in(i, parent, seen, at)),
         _ => {}
     }
 }
 
 /// In the printed text, every object starts with the keys `node`, `line`,
-/// `col` in that order (serde_json sorts keys, so this reads the text).
+/// `col`, `end_line`, `end_col` in that order (serde_json sorts keys, so
+/// this reads the text).
 fn node_keys_first(text: &str, at: &str) {
     let lines: Vec<&str> = text.lines().map(str::trim_start).collect();
     for (i, l) in lines.iter().enumerate() {
         if l.ends_with('{') {
-            let next = &lines[i + 1..i + 4];
+            let next = &lines[i + 1..i + 6];
             assert!(
                 next[0].starts_with("\"node\": ")
                     && next[1].starts_with("\"line\": ")
-                    && next[2].starts_with("\"col\": "),
+                    && next[2].starts_with("\"col\": ")
+                    && next[3].starts_with("\"end_line\": ")
+                    && next[4].starts_with("\"end_col\": "),
                 "{at}: line {}: {next:?}",
                 i + 2
             );

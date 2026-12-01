@@ -89,7 +89,8 @@ cargo test --release --test selfhost_bench -- --ignored --nocapture
 `tree_of` takes the text of a file, runs the lexer's `tokens_of` on it, and
 gives the tree of the file as nested records and lists, in exactly the shape
 `prom ast` prints, documented in [`spec/ast.md`](../spec/ast.md): every node
-a record with `node`, `line` and `col`, then its own fields.
+a record with `node`, `line` and `col` where it starts, `end_line` and
+`end_col` just after where it ends, then its own fields.
 
 ```sh
 prom check selfhost
@@ -118,9 +119,16 @@ How it is built, since prom values cannot be changed in place:
   reads one token cost about 0.2 ms per call in a release build, and the
   parser makes hundreds of thousands of calls. So the parser keeps its
   tokens in three texts (`cursor`), which are checked in one step: what each
-  token is, in 9 characters; its line, column and where its text is, in 28
-  digits; and the texts of all tokens one after the other. A list given to
-  flows again and again is now checked once (`spec/core.md` §5.6).
+  token is, in 9 characters; its line, column, where its text is and where
+  it ends, in 40 digits; and the texts of all tokens one after the other. A
+  list given to flows again and again is now checked once (`spec/core.md`
+  §5.6).
+- **Where a node ends** (`spec/ast.md` §2.2) comes from its last token or
+  from its last part. Where a token ends is measured once, when the cursor
+  is made (`token_end`): a name typed decomposed, `1_000` or a text with
+  escapes is longer in the source than its text, so those are read in the
+  source lines. A node that owns a block ends at the last token before the
+  spot it stops at, passing over ends of lines and blocks (`last_end`).
 - **The file is read in chunks.** Each chunk is one line at the top level
   with the blocks under it, so the texts passed around stay small. A chunk
   ends where the Rust parser, after an error, stops skipping; when a
@@ -137,30 +145,42 @@ as JSON values, with the Rust parser's tree (`prom ast`). Inputs: every
 parser and the lexer included), and short inline cases for error recovery
 (a flow line with no block, a bad `else` line, `when` groups on different
 subjects, `ask` after a `:`, `run` without parentheses, indentation at the
-top level, unmatched indentation, ...). On a mismatch it names the input and
-the JSON path of the first difference, with both values.
+top level, unmatched indentation, ...) and for where nodes end (names typed
+decomposed, texts with escapes, prompts ending in `\r\n` or at the end of
+the file, bad lines at the end of a block, ...). On a mismatch it names the
+input and the JSON path of the first difference, with both values.
 
 ```sh
 cargo test --test selfhost_parser -- --nocapture   # time per input
 ```
 
+A second test, ignored by default, breaks copies of the repository's files
+at random (lines deleted, repeated, copied or re-indented, words replaced,
+brackets, quotes, `:` and white space put in or taken out), compares the two
+trees on them, and checks that every node of the Rust tree lies inside the
+node that holds it:
+
+```sh
+PROM_CASES=3000 PROM_SEED=7 cargo test --release --test selfhost_parser -- --ignored --nocapture
+```
+
 ## Status
 
-All 88 inputs match: 66 files (14 of them with syntax errors on purpose)
-and 22 inline cases. `KNOWN_MISMATCHES` in the test is empty; as for
+All 112 inputs match: 85 files (18 of them with syntax errors on purpose)
+and 27 inline cases. `KNOWN_MISMATCHES` in the test is empty; as for
 the lexer, the test fails if an input stops matching or if a listed one
-starts to match. Besides the test, about 2,800 randomly broken copies of the
-repository's files (lines deleted, repeated or re-indented, words removed,
-added or replaced) were compared the same way while writing the parser; all
-matched.
+starts to match. About 10,000 randomly broken inputs were compared with
+the second test (seeds 7, 99 and 12345); all match.
 
-`prom ast` changed in one place for it: the field of a `test` node naming its
-flow is now `flow_name`, since `flow` is a keyword and cannot be a field name
-in prom.
+`prom ast` changed twice for it: the field of a `test` node naming its flow
+is now `flow_name`, since `flow` is a keyword and cannot be a field name in
+prom; and every node has `end_line` and `end_col`, which the checker needs
+for the range of a problem.
 
-Speed: `parser.prom` (72 KB, about 17,000 tokens) parses itself in about
-0.24 s in a release build and 3 s in a debug build, lexing included. The
-whole test takes about 0.4 s in a release build and 5 s in a debug build.
+Speed: `parser.prom` (83 KB, about 19,000 tokens) parses itself in about
+0.4 s in a release build and 3 s in a debug build, lexing included. Finding
+where nodes end made it about a quarter slower, most of it measuring tokens.
+The whole test takes about 1 s in a release build and 7 s in a debug build.
 `tests/selfhost_bench.rs` times it too (`parser_timings`), together with a
 flow given the 3,200 tokens of `lexer.prom` 1,000 times.
 
@@ -200,13 +220,20 @@ It is written in three files:
   made so far and their kind, the loops it is in, the questions asked, the
   flows run, the problems found, whether the lines above always end the
   flow) is a `walk` record that each flow takes and gives back.
-- `places.prom`: ranges. The tree only says where a node starts; a problem
-  also needs where it ends. These flows find the node's first token among
-  the lexer's tokens, walk to the node's last token the way the Rust
-  parser's spans end (a statement ends with the value that decides it,
-  parentheses are not part of a value, `run ... with` ends after its last
-  argument's closing parentheses, a record written as a block ends where
-  the block does), and read the source to measure that token.
+- `places.prom`: ranges. When it was written, the tree only said where a
+  node starts; a problem also needs where it ends. These flows find the
+  node's first token among the lexer's tokens, walk to the node's last
+  token the way the Rust parser's spans end (a statement ends with the
+  value that decides it, parentheses are not part of a value,
+  `run ... with` ends after its last argument's closing parentheses, a
+  record written as a block ends where the block does), and read the
+  source to measure that token. Every node of the tree now has `end_line`
+  and `end_col` (`spec/ast.md` §2.2), so `places.prom` can be simplified
+  to read them; that is left for a later change. Two differences to keep
+  in mind: a range of a problem about a statement with a block covers only
+  its first line, and one about a record written as a block runs on to the
+  start of the next line, while the node ends at the last token of the
+  block.
 
 What the project is made of is given to `check` as a `project` record:
 the modules (path, short name, file, source, tokens, tree), the documents
@@ -316,7 +343,7 @@ In the language, the most costly first:
 | No record update: `walk` has 8 fields, and changing one means writing all 8 | Seven helper flows (`report`, `ending`, `with_var`, `into_loop`, ...), about 120 lines | `w with ends: yes`, or `set w.ends to yes` on a record made in the flow |
 | A value read from a table is optional, and there is no "or this default"; `add` and `set t[k]` need a variable that is a list or a table, not an optional one | Four helper flows that differ only in their types (`list_table`, `text_table`, `flow_table`, `step_table`) | `t[k] or []`, or a built-in `value_or(x, default)` |
 | A new record holding a long list is checked item by item each time it is given to a flow, even when the list was checked before | The `scene` (module, tokens, names) is made once per module, never per flow or per call | Let the check of a record skip a list or record already known to have the field's type |
-| The tree says where a node starts, not where it ends | `places.prom` (350 lines) walks the tokens and reads the source again | `end_line` and `end_col` on every node of `prom ast` (and of `parser.prom`) |
+| The tree says where a node starts, not where it ends | `places.prom` (350 lines) walks the tokens and reads the source again | Done: every node of `prom ast` and of `parser.prom` has `end_line` and `end_col` (`spec/ast.md` §2.2). `places.prom` can now be simplified to read them; it does not yet |
 | No integer division | The binary search over tokens halves with powers of two, made by doubling | `a // b`, or `floor(x)` |
 | No sort | Problems are sorted by a text key (numbers padded to 9 digits) read back with `keys` of a table | `sorted(list)` for texts and numbers |
 | `flow`, `test`, `ask`, `knowledge` and `stop` cannot be names, though they name what a checker looks at | `decl`, `question`, `declared`, `after` | none needed; worth knowing |
@@ -329,4 +356,5 @@ W0280), records and calls (E0252, E0253, E0244, E0224). Part 3: the rest
 (`when` coverage E0260, E0262, E0263, E0264; `together` E0300 to E0302;
 paths E0270) and the summary of each module (`uses_ai`, `steps`, test
 counts, offline tests), so the whole of `prom check --json` comes from
-prom.
+prom. Smaller: simplify `places.prom` to read the `end_line` and `end_col`
+of the tree instead of walking tokens.
