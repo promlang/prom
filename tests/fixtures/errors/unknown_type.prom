@@ -1,0 +1,5 @@
+# expect: E0211
+module M
+type T { a: Strin }
+fn f(t: T) -> int:
+    return 1

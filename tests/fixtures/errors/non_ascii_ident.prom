@@ -1,0 +1,4 @@
+# expect: E0002
+module M
+fn đặt_hàng() -> int:
+    return 1

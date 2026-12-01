@@ -69,6 +69,10 @@ Tra nhanh. Định nghĩa đầy đủ ở [`m0-core.md`](m0-core.md).
 | Hàm có sẵn | `len(x)`, `sum(list, "field")`, `env("NAME")`, `file("./path")` |
 | Chú thích | `# …` (chỉ trong phần cấu trúc, không có tác dụng trong khối prompt) |
 
+## Keyword theo ngữ cảnh
+
+`examples`, `input`, `given`, `path`, `fails` chỉ đặc biệt khi nằm trong khối `examples` (và `examples:` ở đầu dòng trong thân hàm). Ở chỗ khác chúng là tên bình thường.
+
 ## Keyword giữ chỗ (chưa định nghĩa)
 
 | Keyword | Hướng dự kiến |

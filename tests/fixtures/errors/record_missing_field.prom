@@ -1,0 +1,5 @@
+# expect: E0252
+module M
+type R { message: string, escalate: bool }
+fn f() -> R:
+    return { message: "hi" }

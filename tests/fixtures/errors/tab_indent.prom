@@ -1,0 +1,4 @@
+# expect: E0003
+module M
+fn f(x: int) -> int:
+	return x

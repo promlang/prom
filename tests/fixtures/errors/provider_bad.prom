@@ -1,0 +1,5 @@
+# expect: E0222 E0223
+module M
+use prom.aiProvider
+provider a = prom.aiProvider.openia({ model: "x" })
+provider b = prom.aiProvider.anthropic({ apiKey: env("K") })

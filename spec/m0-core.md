@@ -48,11 +48,16 @@ Một khối prompt kéo dài từ dòng đầu tiên thụt sâu hơn header ch
 
 ### 2.6. Keyword dành riêng
 
-Đang dùng trong M0:
+Keyword cứng, không dùng làm tên được:
 ```
 module use from provider type enum knowledge fn step using with
-let if else match for in return fail examples given input path fails
-true false null and or not
+let if else match for in return fail true false null and or not
+```
+
+Keyword theo ngữ cảnh. Chúng chỉ có nghĩa đặc biệt khi đứng đầu dòng và theo sau là dấu `:`, ở những vị trí sau. Ở mọi chỗ khác chúng là tên bình thường, ví dụ `fn run(input: Input)` vẫn hợp lệ.
+```
+examples                   # đầu một dòng trong thân hàm
+input given path fails     # bên trong một ví dụ của khối examples
 ```
 
 Giữ chỗ cho sau này, chưa định nghĩa:
@@ -262,6 +267,7 @@ M0 chỉ cần một tập biểu thức nhỏ, hoàn toàn tất định:
 - Số học `+ - * /`, so sánh `== != < <= > >=`, logic `and or not`
 - Gọi hàm: `f(x)`, `Module.f(x)`
 - Hàm có sẵn tối thiểu: `len`, `sum`, `env`, `file`
+- Tùy chọn của `prom.aiProvider.anthropic({...})`: `model` (bắt buộc, string), `apiKey` (string), `baseUrl` (string), `maxTokens` (int), `temperature` (number).
 - `and`, `or` đánh giá ngắn mạch (bên phải chỉ được tính khi cần).
 - `null` chỉ dùng được với `==` và `!=`. Dùng `<`, `+`... với `null` là lỗi lúc chạy. `prom check` cảnh báo khi toán hạng có kiểu `T?` mà chưa được kiểm tra `!= null` ở trước trong cùng biểu thức hoặc điều kiện bao ngoài.
 - Literal bản ghi và danh sách lấy kiểu từ ngữ cảnh: kiểu trả về của hàm khi dùng với `return`, hoặc kiểu của biến khi dùng để gán. `return { message: "...", escalate: true }` được kiểm tra theo kiểu trả về của hàm.

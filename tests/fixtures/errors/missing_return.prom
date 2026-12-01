@@ -1,0 +1,9 @@
+# expect: E0270
+module M
+use prom.aiProvider
+
+provider default = prom.aiProvider.anthropic({ model: "m", apiKey: env("K") })
+
+fn f(x: int) -> int:
+    if x > 1:
+        return 1

@@ -1,0 +1,6 @@
+# expect: E0225
+module M
+fn f(x: string) -> string:
+    step s(x) -> string:
+        Viết lại câu này.
+    return s

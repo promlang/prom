@@ -26,20 +26,43 @@ fn handle(ticket: Ticket) -> Reply:
 
 ## Trạng thái
 
-Giai đoạn 1, mốc **M0**: đặc tả, chưa có code. Compiler và runtime đầu tiên sẽ viết bằng Rust, cho tới khi prom tự biên dịch được chính nó.
+Giai đoạn 1. Compiler và runtime đầu tiên viết bằng Rust, cho tới khi prom tự biên dịch được chính nó.
 
 | Mốc | Nội dung |
 |---|---|
-| M0 | Đặc tả lõi ← *đang ở đây* |
-| M1 | Parser, `prom check` |
-| M2 | Runtime, `prom run` |
+| M0 | Đặc tả lõi ✓ |
+| M1 | Parser, `prom check` ✓ |
+| M2 | Runtime, `prom run` ← *tiếp theo* |
 | M3 | Import, nạp context theo nhu cầu |
 | M4 | Trace, replay |
 | M5 | `prom test` |
+
+## Dùng thử `prom check`
+
+```sh
+cargo build --release
+./target/release/prom check examples/support/support.prom
+```
+
+```
+Common  examples/support/common.prom
+Billing  examples/support/billing.prom
+  fn handle         ai            steps: assess, reply
+Bugs  examples/support/bugs.prom
+  fn handle         ai            steps: summarize
+Support  examples/support/support.prom
+  fn handle         ai            steps: classify, general  examples: 3 (2 offline)
+ok: 0 errors, 0 warnings
+```
+
+`prom check` không gọi AI và không đọc nội dung prompt. Nó kiểm tra phần khung: tên và kiểu, import, provider, `match` có đủ nhánh không, mọi đường trong hàm có kết thúc bằng `return`/`fail` không, giá trị có thể `null` đã được kiểm tra chưa, và các `examples` có tham chiếu đúng step không. Danh sách mã lỗi ở [`spec/errors.md`](spec/errors.md).
 
 ## Cấu trúc thư mục
 
 - [`spec/m0-core.md`](spec/m0-core.md): đặc tả lõi
 - [`spec/cheatsheet.md`](spec/cheatsheet.md): bảng tra keyword nhanh
+- [`spec/errors.md`](spec/errors.md): mã lỗi của `prom check`
+- [`src/`](src/): compiler viết bằng Rust, không dùng thư viện ngoài
+- [`tests/fixtures/errors/`](tests/fixtures/errors/): các file sai cố ý, mỗi file ghi trước mã lỗi phải bắt được
 - [`examples/support/`](examples/support/): định tuyến ticket hỗ trợ, nhiều module, prompt nhiều ngôn ngữ
 - [`examples/invoice/`](examples/invoice/): xử lý hóa đơn, trộn bước AI với kiểm tra tất định

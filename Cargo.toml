@@ -1,0 +1,15 @@
+[package]
+name = "prom"
+version = "0.1.0"
+edition = "2024"
+description = "Compiler and runtime for the prom language"
+repository = "https://github.com/promlang/prom"
+
+[[bin]]
+name = "prom"
+path = "src/main.rs"
+
+[dependencies]
+
+[profile.release]
+lto = true

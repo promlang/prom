@@ -1,0 +1,3 @@
+# expect: E0202
+module A
+use B from "./b.prom"

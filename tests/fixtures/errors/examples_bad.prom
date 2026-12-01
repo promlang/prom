@@ -1,0 +1,31 @@
+# expect: E0290 E0291 E0292 E0293 E0294
+module M
+use prom.aiProvider
+
+provider default = prom.aiProvider.anthropic({ model: "m", apiKey: env("K") })
+
+enum Kind { a, b }
+
+fn f(items: [string]) -> int:
+    for it in items:
+        step k(it) -> Kind:
+            Phân loại.
+    return 1
+
+    examples:
+        "unknown param":
+            input: { item: [] }
+            path: k
+        "unknown given step":
+            input: { items: [] }
+            given: { nope: a }
+            path: k
+        "unknown path step":
+            input: { items: [] }
+            path: k > ghost
+        "no expectation":
+            input: { items: [] }
+        "loop given not a list":
+            input: { items: ["x"] }
+            given: { k: a }
+            path: k

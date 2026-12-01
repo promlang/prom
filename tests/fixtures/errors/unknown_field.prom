@@ -1,0 +1,5 @@
+# expect: E0251
+module M
+type T { a: int }
+fn f(t: T) -> int:
+    return t.b
