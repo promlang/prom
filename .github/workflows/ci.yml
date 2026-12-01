@@ -23,6 +23,10 @@ jobs:
           cargo run -q -- check examples/reply/reply.prom
           cargo run -q -- check examples/shop/shop.prom
           cargo run -q -- check examples/review/review.prom
+          cargo run -q -- check examples/email-triage/email-triage.prom
+          cargo run -q -- check examples/invoice-check/invoice-check.prom
+          cargo run -q -- check examples/moderation
+          cargo run -q -- check examples/faq-bot/faq-bot.prom
       - name: prom check selfhost (the prom lexer and parser, written in prom)
         run: cargo run -q -- check selfhost
       - name: prom test examples (offline)
@@ -32,6 +36,10 @@ jobs:
           cargo run -q -- test examples/support --offline
           cargo run -q -- test examples/invoice --offline
           cargo run -q -- test examples/review/review.prom --offline
+          cargo run -q -- test examples/email-triage/email-triage.prom --offline
+          cargo run -q -- test examples/invoice-check/invoice-check.prom --offline
+          cargo run -q -- test examples/moderation --offline
+          cargo run -q -- test examples/faq-bot/faq-bot.prom --offline
 
   playground:
     runs-on: ubuntu-latest

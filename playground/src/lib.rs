@@ -603,6 +603,69 @@ mod tests {
         documents(Some(&json!({"prices.md": PRICES}).to_string()))
     }
 
+    /// An example in the playground's picker: file, source, documents, and
+    /// how many tests it has.
+    type Example = (&'static str, &'static str, Vec<(String, String)>, u64);
+
+    /// Every example in the playground's picker (promlang.dev/play and the
+    /// gallery at promlang.dev/examples).
+    fn picker() -> Vec<Example> {
+        let faq = include_str!("../../examples/faq-bot/faq.md");
+        vec![
+            ("reply.prom", REPLY, vec![], 4),
+            ("review.prom", REVIEW, vec![], 1),
+            ("shop.prom", SHOP, shop_docs(), 3),
+            (
+                "email-triage.prom",
+                include_str!("../../examples/email-triage/email-triage.prom"),
+                vec![],
+                5,
+            ),
+            (
+                "invoice-check.prom",
+                include_str!("../../examples/invoice-check/invoice-check.prom"),
+                vec![],
+                3,
+            ),
+            (
+                "moderation.prom",
+                include_str!("../../examples/moderation/moderation.prom"),
+                vec![],
+                4,
+            ),
+            (
+                "moderation-vi.prom",
+                include_str!("../../examples/moderation/moderation-vi.prom"),
+                vec![],
+                4,
+            ),
+            (
+                "faq-bot.prom",
+                include_str!("../../examples/faq-bot/faq-bot.prom"),
+                documents(Some(&json!({ "faq.md": faq }).to_string())),
+                3,
+            ),
+            (
+                "invoice.prom",
+                include_str!("../../examples/invoice/invoice.prom"),
+                vec![],
+                2,
+            ),
+        ]
+    }
+
+    #[test]
+    fn every_picker_example_checks_and_passes_its_tests() {
+        for (file, source, docs, tests) in picker() {
+            let c = check_json(file, source, &docs);
+            assert_eq!(c["errors"], 0, "{file}: {}", c["text"]);
+            assert_eq!(c["warnings"], 0, "{file}: {}", c["text"]);
+            let t = test_json(file, source, &docs);
+            assert_eq!(t["pass"], tests, "{file}: {}", t["text"]);
+            assert_eq!(t["fail"], 0, "{file}: {}", t["text"]);
+        }
+    }
+
     #[test]
     fn the_shop_example_uses_its_document() {
         let docs = shop_docs();

@@ -67,6 +67,11 @@ fn examples_are_clean() {
         "examples/invoice",
         "examples/reply/reply.prom",
         "examples/shop/shop.prom",
+        "examples/review/review.prom",
+        "examples/email-triage/email-triage.prom",
+        "examples/invoice-check/invoice-check.prom",
+        "examples/moderation",
+        "examples/faq-bot/faq-bot.prom",
     ] {
         let got = codes(&root().join(f));
         assert!(got.is_empty(), "{f} should check cleanly, got {got:?}");

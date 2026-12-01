@@ -1,0 +1,57 @@
+# Check a pasted invoice before you pay it.
+# For a small business owner or a bookkeeper: the AI reads the vendor, the
+# date and the total from the invoice text; a fixed rule, not the AI, flags
+# any total over your approval limit, and only then is a note drafted for
+# whoever approves payments.
+# One advanced feature: the record type `invoice` below, so the AI hands back
+# three named values in one answer. Everything else is basic.
+# Run: prom run invoice-check.prom "ACME Supplies, 3 Nov 2026, 40 boxes of paper, total due $1,240.00"
+
+invoice has:
+    vendor: text      "The company that sent the invoice"
+    date: text        "The invoice date, as printed"
+    total: number     "The amount to pay, including tax, as a plain number"
+
+flow check document as text, gives text:
+
+    ask details, answer is invoice:
+        Read this invoice and find who sent it, its date, and the total to pay.
+        Copy the numbers as printed; do not add anything up yourself.
+
+    # Change this number to your own approval limit.
+    set limit to 1000
+
+    if details.total > limit:
+        ask note about details and limit, answer is text:
+            Write a two-line note asking the manager to approve this invoice,
+            because its total is over the approval limit. Mention the vendor,
+            the date and the total.
+        finish with "Needs approval. " + note
+
+    finish with "OK to pay: " + details.vendor + ", dated " + details.date
+
+
+test "a small invoice is OK to pay":
+    document: "ACME Supplies, 3 Nov 2026, 2 boxes of paper, total due $62.00"
+    pretend details is invoice:
+        vendor: "ACME Supplies"
+        date: "3 Nov 2026"
+        total: 62
+    expect steps: details
+
+test "a total over the limit is flagged for approval":
+    document: "Bright Signs Ltd, invoice 2026-118, 28 Oct 2026, 1 shop sign, total $4,800.00"
+    pretend details is invoice:
+        vendor: "Bright Signs Ltd"
+        date: "28 Oct 2026"
+        total: 4800
+    pretend note is "Please approve Bright Signs Ltd's invoice of 28 Oct 2026: $4,800, over our $1,000 limit."
+    expect steps: details, note
+
+test "a total right at the limit is not flagged":
+    document: "Clean Co, 1 Dec 2026, monthly cleaning, total $1,000.00"
+    pretend details is invoice:
+        vendor: "Clean Co"
+        date: "1 Dec 2026"
+        total: 1000
+    expect steps: details

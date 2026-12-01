@@ -1,0 +1,56 @@
+# Moderate a comment before it goes up on your page.
+# For community managers and shop owners: fine comments are published,
+# unclear ones go to a person with a short reason, and abusive ones are
+# removed with a short reason you can show the author.
+# Basic keywords only. moderation-vi.prom is the same flow with Vietnamese prompts.
+# Run: prom run moderation.prom "Great tips, thanks! Tried the recipe last night."
+
+flow moderate comment as text, gives text:
+
+    ask decision, answer is one of fine, needs_human, remove:
+        Decide what to do with this comment on our public page.
+        - fine: friendly, critical, or off-topic but harmless
+        - needs_human: could be fine or not depending on context, such as sarcasm,
+          a complaint naming a staff member, a link, or a medical or legal claim
+        - remove: insults, threats, hate, spam, or someone's private details
+        Honest criticism of us is fine.
+
+    when decision is fine:
+        finish with "Published"
+
+    when decision is needs_human:
+        ask note about comment, answer is text:
+            In one short sentence, tell a moderator what to look at in this comment.
+        finish with "For a moderator: " + note
+
+    when decision is remove:
+        ask reason about comment, answer is text:
+            In one short, polite sentence, tell the author why their comment was removed.
+            Name the rule it broke, not the person.
+        finish with "Removed: " + reason
+
+    otherwise:
+        stop with "No clear decision: a moderator will look at it"
+
+
+test "a friendly comment is published":
+    comment: "Great tips, thanks! Tried the recipe last night."
+    pretend decision is fine
+    expect steps: decision
+
+test "an unclear comment goes to a person with a reason":
+    comment: "Wow, Jenny at the front desk was REALLY helpful today..."
+    pretend decision is needs_human
+    pretend note is "Possibly sarcastic, and it names a staff member."
+    expect steps: decision, note
+
+test "an abusive comment is removed with a reason":
+    comment: "You are all idiots and I know where you live"
+    pretend decision is remove
+    pretend reason is "Your comment was removed because it contains a threat."
+    expect steps: decision, reason
+
+test "an answer outside the list goes to a person":
+    comment: "???"
+    pretend decision is "not sure"
+    expect stop: "No clear decision: a moderator will look at it"

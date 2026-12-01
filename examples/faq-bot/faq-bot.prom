@@ -1,0 +1,38 @@
+# Answer customer questions from your own FAQ, and never make anything up.
+# For a shop or a small team: put your answers in faq.md next to this file;
+# `with faq` gives that document to the AI. A yes/no question checks first
+# whether the FAQ has the answer at all; if not, a colleague takes over.
+# Basic keywords only. Run: prom run faq-bot.prom "Do you deliver on Sundays?"
+
+flow answer question as text, gives text:
+
+    ask covered, answer is yes/no, with faq:
+        Does the FAQ contain the information needed to answer this question?
+        Answer no if you would have to guess or use anything outside the FAQ.
+
+    if not covered:
+        finish with "Good question! I'll ask a colleague and get back to you."
+
+    ask reply, answer is text, with faq:
+        Answer the customer's question using only the FAQ.
+        Keep it short and friendly, in the language the customer wrote in.
+
+    finish with reply
+
+
+test "a question the FAQ covers is answered":
+    question: "When are you open on Sunday?"
+    pretend covered is yes
+    pretend reply is "On Sundays we're open from 10am to 4pm."
+    expect steps: covered, reply
+
+test "a question the FAQ does not cover goes to a colleague":
+    question: "Can you design my whole back garden?"
+    pretend covered is no
+    expect steps: covered
+
+test "a question in another language is answered in that language":
+    question: "Thẻ quà tặng có hết hạn không?"
+    pretend covered is yes
+    pretend reply is "Thẻ quà tặng không bao giờ hết hạn, nhưng chỉ dùng được tại cửa hàng."
+    expect steps: covered, reply

@@ -28,7 +28,11 @@ fi
 mkdir -p "$site/play"
 cp "$out/prom_playground.js" "$out/prom_playground_bg.wasm" "$site/play/"
 cp examples/reply/reply.prom examples/review/review.prom \
-    examples/shop/shop.prom examples/shop/prices.md "$site/play/"
+    examples/shop/shop.prom examples/shop/prices.md \
+    examples/email-triage/email-triage.prom examples/invoice-check/invoice-check.prom \
+    examples/moderation/moderation.prom examples/moderation/moderation-vi.prom \
+    examples/faq-bot/faq-bot.prom examples/faq-bot/faq.md \
+    examples/invoice/invoice.prom "$site/play/"
 # Code blocks on the other pages are colored by the same lexer, ahead of time.
 if [ -f "$site/tools/highlight.mjs" ] && command -v node >/dev/null; then
     node "$site/tools/highlight.mjs" "$site"

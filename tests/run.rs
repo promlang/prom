@@ -37,6 +37,11 @@ fn example_tests_pass_offline() {
         "examples/shop/shop.prom",
         "examples/support",
         "examples/invoice",
+        "examples/review/review.prom",
+        "examples/email-triage/email-triage.prom",
+        "examples/invoice-check/invoice-check.prom",
+        "examples/moderation",
+        "examples/faq-bot/faq-bot.prom",
     ] {
         for (name, outcome) in outcomes(&root().join(ex)) {
             assert!(

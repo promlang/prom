@@ -1,0 +1,58 @@
+# Sort an incoming email, and draft a reply only when one is needed.
+# For anyone with a busy inbox: urgent mail and mail that needs an answer
+# get a draft to check and send; newsletters are filed; spam is dropped.
+# Basic keywords only. Run: prom run email-triage.prom "Hi, can we move Friday's call to 3pm?"
+
+flow triage email as text, gives text:
+
+    ask kind, answer is one of urgent, needs_reply, newsletter, spam:
+        Sort this email into one of four groups:
+        - urgent: something is broken, late, or due today, and the sender needs help now
+        - needs_reply: a real person asks a question or wants an answer, but it can wait
+        - newsletter: a mailing list, an announcement, or a promotion I signed up for
+        - spam: unwanted mail, scams, or messages that push me to click a link
+
+    when kind is urgent or needs_reply:
+        ask draft about email and kind, answer is text:
+            Draft a short, friendly reply to this email.
+            If it is urgent, say I have seen it and will update them within two hours.
+            If I would need to check something first, say I will get back to them
+            by the end of the week. Do not promise anything else. Sign it "Best, Sam".
+        finish with draft
+
+    when kind is newsletter:
+        finish with "Newsletter: filed, no reply needed"
+
+    when kind is spam:
+        stop with "Spam: deleted"
+
+    otherwise:
+        stop with "Could not sort this email: leave it for a person"
+
+
+test "urgent mail gets a draft reply":
+    email: "The checkout page has been down since 9am and customers can't pay!"
+    pretend kind is urgent
+    pretend draft is "Thanks for flagging this. I'm on it and will update you within two hours. Best, Sam"
+    expect steps: kind, draft
+
+test "a question gets a draft reply":
+    email: "Hi Sam, could we move Friday's call to 3pm?"
+    pretend kind is needs_reply
+    pretend draft is "3pm on Friday works for me. Best, Sam"
+    expect steps: kind, draft
+
+test "newsletters are filed without a reply":
+    email: "This week in gardening: 10 plants for shady corners"
+    pretend kind is newsletter
+    expect steps: kind
+
+test "spam stops the flow":
+    email: "You have won $1,000,000! Click here to claim"
+    pretend kind is spam
+    expect stop: "Spam: deleted"
+
+test "an answer outside the list goes to a person":
+    email: "Re: re: fwd: (no subject)"
+    pretend kind is "unsure"
+    expect stop: "Could not sort this email: leave it for a person"
