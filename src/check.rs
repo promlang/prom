@@ -1782,8 +1782,16 @@ impl<'a> Checker<'a> {
                 self.builtin_arg(ctx, name, &args[0], &text);
                 list_of_text
             }
-            "trim" | "lower" | "upper" | "read_file" => {
+            "trim" | "lower" | "upper" | "normalize" | "read_file" => {
                 self.builtin_arg(ctx, name, &args[0], &text);
+                Ty::Text
+            }
+            "is_letter" | "is_numeric" | "is_mark" => {
+                self.builtin_arg(ctx, name, &args[0], &text);
+                Ty::Bool
+            }
+            "character_of" => {
+                self.builtin_arg(ctx, name, &args[0], &Ty::Int);
                 Ty::Text
             }
             "part" => {
@@ -2145,6 +2153,11 @@ const BUILTIN_FNS: &[&str] = &[
     "number_of",
     "item",
     "read_file",
+    "is_letter",
+    "is_numeric",
+    "is_mark",
+    "normalize",
+    "character_of",
 ];
 
 fn builtin_fn(name: &str) -> bool {

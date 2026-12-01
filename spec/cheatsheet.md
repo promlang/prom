@@ -86,6 +86,9 @@ Never call the AI. See [`core.md` §5.10](core.md).
 | `trim(t)`, `lower(t)`, `upper(t)` | text |
 | `text_of(x)` | a number, yes/no or answer as text |
 | `number_of(t)` | a number, or `missing`; check `is not missing` |
+| `is_letter(c)`, `is_numeric(c)`, `is_mark(c)` | yes/no: a letter, a digit, a combining mark (any script) |
+| `normalize(t)` | `t` in Unicode NFC, the form names are compared in |
+| `character_of(13)` | the character with that Unicode number |
 | `item(list, i)`, `list[i]` | item number `i`, counted from 1 |
 | `read_file("data/words.txt")` | a UTF-8 file in the project, path from the project root |
 | `set r to run count_down with n: n - 1` | a flow may run itself, up to 1000 levels deep |

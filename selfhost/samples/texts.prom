@@ -1,0 +1,22 @@
+# Text literals (spec/tokens.md §2.3). Not a valid program.
+
+set a to "plain"
+set b to ""
+set c to "with \"quotes\" and \\ backslash"
+set d to "new\nline and\ttab"
+set e to "unknown \q escape \x and \" kept"
+set f to "# not a comment" # but this is
+set g to "{braces} [brackets] (parens) -> == != stay text"
+set h to "chào bạn, 你好, 😀"
+set i to "unterminated
+set j to "two" "texts" "side""by""side"
+set k to "ends with a backslash \\"
+set l to "a backslash at the end of a line goes on to the next line\
+    here" + 1
+set m to "and on \
+and on \
+" + "done"
+set n to ["inside \
+brackets", 2]
+    set o to 1
+set p to "the file ends right after a backslash \

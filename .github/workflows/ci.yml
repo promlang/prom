@@ -13,7 +13,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
-      - run: cargo fmt --check
+      - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
       - name: prom check examples
@@ -22,6 +22,8 @@ jobs:
           cargo run -q -- check examples/invoice
           cargo run -q -- check examples/reply/reply.prom
           cargo run -q -- check examples/review/review.prom
+      - name: prom check selfhost (the prom lexer, written in prom)
+        run: cargo run -q -- check selfhost
       - name: prom test examples (offline)
         run: |
           cargo run -q -- test examples/reply/reply.prom --offline

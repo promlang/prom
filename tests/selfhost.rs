@@ -1,0 +1,284 @@
+//! The prom lexer written in prom (`selfhost/lexer.prom`) gives exactly the
+//! tokens of the Rust lexer (`src/lexer.rs`), compared token by token in the
+//! `prom tokens` format (`spec/tokens.md`).
+//!
+//! The prom lexer runs in-process on the interpreter. It never asks the AI:
+//! the `Ai` given to the runtime fails the test if it is ever called.
+
+use prom::lexer;
+use prom::project::{self, Project};
+use prom::runtime::{Ai, Answer, AskRequest, Halt, Runtime};
+use prom::span::{FileId, SourceFile};
+use prom::tokens::json_line;
+use prom::value::Value;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+/// Inputs on which the two lexers are known to disagree, by name. Each one is
+/// explained in `selfhost/README.md`. The test fails if one of these starts to
+/// match (so the entry can be removed) or if anything else stops matching.
+const KNOWN_MISMATCHES: &[&str] = &["inline: prompt line of other blank characters"];
+
+fn root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+struct NoAi;
+
+impl Ai for NoAi {
+    fn ask(&self, req: &AskRequest) -> Result<Answer, Halt> {
+        panic!("the prom lexer asked the AI ({})", req.key.step)
+    }
+}
+
+fn load_lexer() -> Project {
+    let (p, mut diags) = project::load(&root().join("selfhost/lexer.prom"));
+    diags.extend(prom::check::check(&p).diagnostics);
+    assert!(
+        diags.is_empty(),
+        "selfhost/lexer.prom does not check: {diags:?}"
+    );
+    p
+}
+
+/// The tokens of `src` from the Rust lexer, one `prom tokens` line each.
+fn rust_tokens(src: &str) -> Vec<String> {
+    let file = SourceFile::new(PathBuf::from("sample.prom"), src.to_string());
+    let (tokens, _diags) = lexer::lex(FileId(0), &file.text);
+    tokens.iter().map(|t| json_line(&file, t)).collect()
+}
+
+/// The tokens of `src` from the prom lexer, in the same format.
+fn prom_tokens(p: &Project, src: &str) -> Result<Vec<String>, String> {
+    let mut rt = Runtime::new(p, &NoAi);
+    let m = p.entry.expect("the lexer is the entry module");
+    let flow = rt.flow(m, "tokens_of").expect("flow tokens_of");
+    let inputs = HashMap::from([("source".to_string(), Value::Text(src.to_string()))]);
+    let out = rt.run(m, flow, inputs).map_err(|h| format!("{h:?}"))?;
+    let Value::List(items) = out else {
+        return Err(format!("not a list: {out}"));
+    };
+    items.iter().map(token_line).collect()
+}
+
+/// One token record as a `prom tokens` line: keys in the fixed order, `text`
+/// escaped the way `src/tokens.rs` escapes it.
+fn token_line(v: &Value) -> Result<String, String> {
+    let Value::Record(r) = v else {
+        return Err(format!("not a token record: {v}"));
+    };
+    let text = |k: &str| match r.get(k) {
+        Some(Value::Text(s)) => Ok(s.clone()),
+        other => Err(format!("`{k}` is not text: {other:?}")),
+    };
+    let int = |k: &str| match r.get(k) {
+        Some(Value::Int(n)) => Ok(*n),
+        other => Err(format!("`{k}` is not an integer: {other:?}")),
+    };
+    Ok(format!(
+        "{{\"kind\":\"{}\",\"text\":{},\"line\":{},\"col\":{}}}",
+        text("kind")?,
+        serde_json::Value::String(text("text")?),
+        int("line")?,
+        int("col")?,
+    ))
+}
+
+/// `None` when both lexers agree, otherwise where and how they first differ.
+fn compare(p: &Project, src: &str) -> (usize, Option<String>) {
+    let want = rust_tokens(src);
+    let got = match prom_tokens(p, src) {
+        Ok(t) => t,
+        Err(e) => return (want.len(), Some(format!("the prom lexer failed: {e}"))),
+    };
+    let first_diff = (0..want.len().max(got.len())).find(|&i| want.get(i) != got.get(i));
+    let report = first_diff.map(|i| {
+        let show = |t: Option<&String>| t.cloned().unwrap_or_else(|| "(no token)".into());
+        format!(
+            "token #{}\n    rust: {}\n    prom: {}",
+            i + 1,
+            show(want.get(i)),
+            show(got.get(i)),
+        )
+    });
+    (want.len(), report)
+}
+
+fn prom_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            prom_files(&path, out);
+        } else if path.extension().is_some_and(|e| e == "prom") {
+            out.push(path);
+        }
+    }
+}
+
+/// Inputs that are easier to write here than as files: byte order marks,
+/// `\r\n`, tabs, a file that ends without a newline. Each name says what it
+/// pins; the rules are in `spec/tokens.md`.
+const INLINE: &[(&str, &str)] = &[
+    ("empty file", ""),
+    ("only a newline", "\n"),
+    ("only a comment", "# nothing here"),
+    ("no final newline", "set x to 1"),
+    ("no final newline, indented", "flow f:\n    finish"),
+    ("byte order mark", "\u{feff}set x to 1\n"),
+    ("byte order mark alone", "\u{feff}"),
+    (
+        "byte order mark, indented",
+        "\u{feff}  set x to 1\nset y to 2\n",
+    ),
+    (
+        "byte order mark later is a bad character",
+        "set x\u{feff} to 1\n",
+    ),
+    (
+        "windows line ends",
+        "flow f x, gives text:\r\n    set y to \"a\"\r\n\r\n    finish with y\r\n",
+    ),
+    (
+        "windows line ends in a prompt",
+        "flow f, gives text:\r\n    ask a, answer is text:\r\n        One\r\n\r\n        Two\r\n    finish with a\r\n",
+    ),
+    ("carriage return in indentation", "if x:\n\r    y\n"),
+    ("lone carriage returns", "a\rb\r\r c\n"),
+    ("tab indentation", "if x:\n\ty\n\tz\n"),
+    ("tab and spaces", "if x:\n    y\n\t  z\n"),
+    (
+        "tab-indented prompt",
+        "flow f:\n    ask a, answer is text:\n\tline one\n\t\tline two\n    finish\n",
+    ),
+    (
+        "prompt with tab-only and space-only lines",
+        "flow f:\n    ask a, answer is text:\n        one\n\t\n          \n        two\n    finish\n",
+    ),
+    (
+        "prompt header at the end of the file",
+        "ask a, answer is text:\n",
+    ),
+    ("prompt header without newline", "ask a, answer is text:"),
+    ("prompt header then blank lines only", "ask a:\n\n   \n\n"),
+    (
+        "prompt runs to the end without newline",
+        "ask a:\n    one\n    two",
+    ),
+    (
+        "prompt with lines of carriage returns",
+        "ask a:\n    one\n  \r\n\r  \n    two\n",
+    ),
+    // Known mismatch: the Rust lexer cuts the common indentation from this
+    // line in bytes, not characters (see selfhost/README.md).
+    (
+        "prompt line of other blank characters",
+        "ask a:\n   one\n \u{a0}\u{a0}\n",
+    ),
+    ("backslash at the very end", "set x to \"abc\\"),
+    (
+        "backslash before carriage return",
+        "set x to \"abc\\\r\nset y to 1\n",
+    ),
+    ("form feed and vertical tab", "set\u{c} x\u{b} to 1\n"),
+    ("non-breaking space", "set\u{a0}x to 1\n"),
+    (
+        "control characters in a text",
+        "set x to \"a\u{1}b\u{7f}c\"\n",
+    ),
+    (
+        "decomposed keyword",
+        // `is` is plain ASCII; this checks that an accented name typed
+        // decomposed is normalized and compared after normalization.
+        "set to\u{300}n to 1\nset t\u{1ead}p to 2\n",
+    ),
+];
+
+/// The golden sample of `tests/tokens.rs`.
+const GOLDEN: &str = "# sample\n\
+flow chào_khách tên as text, gives text:\n    \
+    ask lời_chào, answer is text:\n        \
+        Chào {tên} -> \"bạn\"\n\
+\n          \
+          # not a comment\n    \
+    if chu\u{309}_\u{111}e\u{302}\u{300} != [1_000, 2.50]:\n        \
+        finish with \"Xin chào\\n\\\"bạn\\\"\"\n    \
+    stop with lời_chào\n";
+
+#[test]
+fn the_prom_lexer_matches_the_rust_lexer() {
+    let lexer = load_lexer();
+    let started = Instant::now();
+
+    let mut cases: Vec<(String, String)> = vec![];
+    let mut files = vec![];
+    for dir in ["examples", "tests/fixtures", "selfhost"] {
+        prom_files(&root().join(dir), &mut files);
+    }
+    files.sort();
+    assert!(files.len() > 30, "found only {} files", files.len());
+    for f in &files {
+        let name = f.strip_prefix(root()).unwrap().display().to_string();
+        cases.push((name, std::fs::read_to_string(f).unwrap()));
+    }
+    cases.push(("golden sample".into(), GOLDEN.into()));
+    for (name, src) in INLINE {
+        cases.push((format!("inline: {name}"), src.to_string()));
+    }
+
+    let mut tokens = 0;
+    let mut mismatched = vec![];
+    let mut reports = vec![];
+    for (name, src) in &cases {
+        let one = Instant::now();
+        let (count, diff) = compare(&lexer, src);
+        tokens += count;
+        eprintln!(
+            "{:>6} ms  {count:>5} tokens  {name}",
+            one.elapsed().as_millis()
+        );
+        if let Some(d) = diff {
+            mismatched.push(name.clone());
+            if !KNOWN_MISMATCHES.contains(&name.as_str()) {
+                reports.push(format!("{name}: {d}"));
+            }
+        }
+    }
+    eprintln!(
+        "{} inputs, {tokens} tokens, {} matched, in {:.1} s",
+        cases.len(),
+        cases.len() - mismatched.len(),
+        started.elapsed().as_secs_f64()
+    );
+
+    assert!(
+        reports.is_empty(),
+        "the prom lexer differs from the Rust lexer:\n\n{}",
+        reports.join("\n\n")
+    );
+    let fixed: Vec<&&str> = KNOWN_MISMATCHES
+        .iter()
+        .filter(|k| !mismatched.iter().any(|m| m == **k))
+        .collect();
+    assert!(
+        fixed.is_empty(),
+        "these known mismatches match now; remove them from KNOWN_MISMATCHES and selfhost/README.md: {fixed:?}"
+    );
+}
+
+/// The prom lexer is a deterministic program: `prom check` finds no question
+/// to the AI in it, and it checks cleanly with the project's own settings.
+#[test]
+fn the_prom_lexer_never_asks_the_ai() {
+    let text = std::fs::read_to_string(root().join("selfhost/lexer.prom")).unwrap();
+    let file = SourceFile::new(PathBuf::from("lexer.prom"), text.clone());
+    let (tokens, diags) = lexer::lex(FileId(0), &file.text);
+    assert!(diags.is_empty(), "{diags:?}");
+    assert!(
+        !tokens
+            .iter()
+            .any(|t| prom::tokens::kind(&t.tok) == "prompt"),
+        "selfhost/lexer.prom has a prompt block"
+    );
+    load_lexer();
+}

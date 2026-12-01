@@ -1,0 +1,28 @@
+# Lines, indentation and brackets (spec/tokens.md §4). Not a valid program.
+
+flow f x, gives text:
+    set y to [
+        1,
+          2,
+
+        # a comment inside brackets
+        3
+    ]
+    set z to f(a, (b,
+c), {
+  k: 1 })
+    if y:
+        if z:
+            finish with y
+          set bad to 1
+        set w to 2
+      set bad2 to 3
+    finish with "x"   # comment after code
+        
+    # comment at a deeper level
+            # and another
+x
+set p to ) ] }
+set q to (
+    1 ) ) )
+    set r to 1

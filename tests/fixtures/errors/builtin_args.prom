@@ -10,4 +10,7 @@ flow tidy source as text and n as integer, gives text:
     set f to read_file(n)
     set g to text_of([source])
     set h to shout(source)
+    set i to is_letter(n)
+    set j to character_of(source)
+    set k to normalize(source, source)
     finish with trim(source)

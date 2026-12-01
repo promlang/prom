@@ -1,0 +1,11 @@
+# Names and keywords (spec/tokens.md §2.1, §2.2). Not a valid program.
+
+use flow ask set add if else when otherwise for finish stop test pretend
+expect knowledge and or not is yes no true false missing together
+as gives answer one of with to each in has text number list optional
+Use ASK Flow TOGETHER _ _x x_ __init__ snake_case CamelCase x1 x_1_
+chủ_đề Đơn_hàng tiếng_Việt naïve straße ÆON œuvre
+chủ_đề_typed_decomposed: chủ_đề tiếng_Việt Đơn_hàng khách hàng iś
+名前 データ 이름 ชื่อ नाम اسم שם имя όνομα
+x٣ x² xⅫ ٣x ²x
+a·b a‿b a﹏b

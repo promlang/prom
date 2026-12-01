@@ -10,6 +10,8 @@ use crate::value::{FieldSchema, Schema, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Component, Path};
 use std::time::Instant;
+use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::char::is_combining_mark;
 
 /// Which question: module index, flow name, question name.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -952,8 +954,30 @@ fn text_builtin(name: &str, args: Vec<Value>) -> Result<Value, Halt> {
             }
         },
         "number_of" => number_of(&text(0)?).unwrap_or(Value::Missing),
+        // The same Unicode tests the lexer uses for names (spec §5.10).
+        "is_letter" => every_char(&text(0)?, char::is_alphabetic),
+        "is_numeric" => every_char(&text(0)?, char::is_numeric),
+        "is_mark" => every_char(&text(0)?, is_combining_mark),
+        "normalize" => Value::Text(text(0)?.nfc().collect()),
+        "character_of" => {
+            let code = int_arg(name, arg(0))?;
+            let ch = u32::try_from(code).ok().and_then(char::from_u32);
+            match ch {
+                Some(c) => Value::Text(c.to_string()),
+                None => {
+                    return Err(Halt::Error(format!(
+                        "`character_of`: {code} is not the number of a Unicode character"
+                    )));
+                }
+            }
+        }
         _ => return Err(Halt::Error(format!("unknown function `{name}`"))),
     })
+}
+
+/// `yes` when `t` is not empty and every character passes `test`.
+fn every_char(t: &str, test: impl Fn(char) -> bool) -> Value {
+    Value::Bool(!t.is_empty() && t.chars().all(test))
 }
 
 /// Reads a UTF-8 file inside the project. The path is relative to the

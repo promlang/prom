@@ -1,0 +1,7 @@
+[project]
+name = "selfhost"
+
+# The samples are lexer inputs, some of them wrong on purpose: not part of
+# the project.
+[scan]
+exclude = ["samples"]

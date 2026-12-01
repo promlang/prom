@@ -588,6 +588,67 @@ flow f k as kind, gives text:
 }
 
 #[test]
+fn unicode_character_builtins() {
+    let flow = "flow f t as text, gives list of text:
+    set out to []
+    for each c in characters(t):
+        set kinds to \"\"
+        if is_letter(c):
+            set kinds to kinds + \"L\"
+        if is_numeric(c):
+            set kinds to kinds + \"N\"
+        if is_mark(c):
+            set kinds to kinds + \"M\"
+        add c + \"=\" + kinds to out
+    add text_of(is_letter(\"\")) + text_of(is_letter(\"abc\")) + text_of(is_letter(\"ab1\")) to out
+    add text_of(is_numeric(\"2024\")) to out
+    add text_of(length(normalize(t))) + \"/\" + text_of(length(t)) to out
+    add normalize(\"chu\" + character_of(777)) to out
+    add character_of(65) + character_of(7911) + \"[\" + character_of(13) + \"]\" to out
+    finish with out
+";
+    // a, the Arabic-Indic digit three, a combining hook above, CJK, `_`,
+    // the superscript two, a space.
+    let input = "a\u{663}\u{309}名_\u{b2} ";
+    let out = run_flow("unicode_chars", flow, "f", &[("t", text(input))]);
+    assert_eq!(
+        out.unwrap(),
+        texts(&[
+            "a=L",
+            "\u{663}=N",
+            "\u{309}=M",
+            "名=L",
+            "_=",
+            "\u{b2}=N",
+            " =",
+            "noyesno",
+            "yes",
+            "7/7",
+            "chủ",
+            "Aủ[\r]",
+        ])
+    );
+
+    // Composing a decomposed name makes it shorter.
+    let out = run_flow(
+        "normalize",
+        "flow f t as text, gives integer:\n    finish with length(normalize(t))\n",
+        "f",
+        &[("t", text("chu\u{309}_\u{111}e\u{302}\u{300}"))],
+    );
+    assert_eq!(out.unwrap(), Value::Int(6));
+
+    let flow = "flow f n as integer, gives text:\n    finish with character_of(n)\n";
+    for bad in [-1, 0xD800, 0x110000] {
+        let err = run_flow("character_of", flow, "f", &[("n", Value::Int(bad))]).unwrap_err();
+        assert!(
+            matches!(&err, Halt::Error(e) if e.contains("not the number of a Unicode character")),
+            "{bad}: {err:?}"
+        );
+    }
+}
+
+#[test]
 fn items_are_numbered_from_one() {
     let flow = "flow f i as integer, gives text:
     finish with item([\"a\", \"b\"], i) + [\"a\", \"b\"][i]

@@ -1,0 +1,8 @@
+# Symbols and bad characters (spec/tokens.md §2.5). Not a valid program.
+
+-> >= <= == != ( ) [ ] { } , : . > < = + - * / ?
+->> >== <== === !== --> <-
+a->b a>=b a<=b a==b a!=b a=b a!b
+! @ ; $ % & ' ` ^ | ~ \ !
+x ! = y
+a;b@c

@@ -1,0 +1,43 @@
+# Prompt blocks (spec/tokens.md §5). Not a valid program.
+
+flow f message as text, gives text:
+    ask plain, answer is text:
+        One line.
+    ask spaced, answer is text:  # a comment after the header
+
+        Leading blank line kept.
+
+          Indented more.
+        # not a comment, "not a text", {not a name} -> not a symbol \q
+
+
+    ask split_header, answer is one of a,
+            b, c:
+        The header line ends at `a,`, so this is not a prompt.
+    ask (split
+       ), answer is text:
+        The header goes over two lines inside brackets.
+    ask whitespace_lines, answer is text:
+        first
+          
+            
+        last
+    ask nothing_below, answer is text:
+    ask shallow, answer is text:
+      Indented less than usual but deeper than the header.
+     Even less.
+    set after to 1
+    ask a, answer is text: still the header
+        Not a header: the line does not end with `:`.
+    set x to ask
+    ask:
+        Header with no name.
+ask top, answer is text:
+Not indented: the block is empty.
+ask top_level, answer is text:
+ One space is enough.
+    ask deeper_than_the_next:
+            twelve
+        eight
+    ask last, answer is text:
+        The file ends inside a prompt.

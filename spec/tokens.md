@@ -93,6 +93,13 @@ tokens. `Use`, `ASK` are names too.
 - **Quirk:** a string not closed before the end of the line is reported
   (E0006); the token is still produced with the characters read so far, and
   the line's `newline` token follows as usual.
+- **Quirk:** a `\` that is the last character of a line escapes the line
+  break: it is an unknown escape (E0007), both characters are dropped, and
+  the string goes on on the next line. That line gets no indentation
+  handling, like a line inside brackets, and the tokens after the closing
+  `"` keep their real line and column. `"ab\` + newline + `cd"` is one
+  `text` token `"abcd"`. At the very end of the file the `\` is dropped and
+  the string is unterminated.
 
 ### 2.4. `integer` and `number`
 
@@ -227,6 +234,12 @@ header's level as usual.
 - Step 2 counts a tab as 1 while the indentation stack counts it as 4, so a
   tab-indented prompt can end at a different place than the width rules of
   §4 suggest. Tabs are an error anyway (E0003), but only where §4 reads them.
+- Step 4 skips lines that hold only Unicode white space (`trim` would make
+  them empty), such as a line of spaces and a non-breaking space, even though
+  step 2 counts them as content. Step 5 then removes *common* **bytes**, not
+  characters, from such a line: ` ` + two U+00A0 with common indentation 3
+  keeps the second U+00A0, and with a cut that falls inside a character the
+  lexer panics (a bug, see `selfhost/README.md`).
 
 ## 6. Example
 

@@ -423,6 +423,18 @@ flow first_words path as text, gives list of text:
 | `text_of(x)` | text | text, a number, yes/no or an answer of a choice, written as prom shows it: `42`, `1.5`, `yes`, `billing` |
 | `number_of(t)` | number, optional | the number written in `t` (`42`, `-1.5`, `1_000`), or `missing` if `t` is not a number. Check it with `is not missing` before using it (W0280) |
 
+**Characters**
+
+Rarely needed: these are for programs that read text one character at a time, like prom's own lexer (`selfhost/lexer.prom`). They follow Unicode, so they work the same for every language.
+
+| Written | Gives | Meaning |
+|---|---|---|
+| `is_letter(t)` | yes/no | whether `t` is not empty and every character is a letter in any script (Unicode `Alphabetic`): `a`, `đ`, `名` |
+| `is_numeric(t)` | yes/no | whether `t` is not empty and every character is a digit or number sign in any script (Unicode `Numeric`): `7`, `٣`, `²`, `½` |
+| `is_mark(t)` | yes/no | whether `t` is not empty and every character is a combining mark (Unicode `Mark`), such as an accent typed as its own character |
+| `normalize(t)` | text | `t` in Unicode NFC, the form prom compares names in (§3.3): an accent typed as its own character is joined to its letter |
+| `character_of(code)` | text | the character with that Unicode number: `character_of(13)` is a carriage return, `character_of(65279)` a byte order mark. A number that is not a character stops the run with an error |
+
 **Lists**
 
 | Written | Gives | Meaning |
