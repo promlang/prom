@@ -1,0 +1,6 @@
+# expect: E0260
+flow f message as text, gives text:
+    ask kind, answer is one of question, complaint, spam:
+        Phân loại tin nhắn.
+    when kind is question:  finish with "q"
+    when kind is complaint: finish with "c"

@@ -1,4 +1,4 @@
-//! Recursive-descent parser for the structure of a `.prom` file.
+//! Recursive-descent parser for the structure of a `.prom` file (spec v0.2).
 //!
 //! Errors are collected, not thrown: on a bad line the parser skips to the
 //! next line (and over any block indented under it) and keeps going, so one
@@ -9,14 +9,14 @@ use crate::diag::Diagnostic;
 use crate::lexer::{Kw, Tok, Token};
 use crate::span::Span;
 
-pub fn parse(tokens: Vec<Token>) -> (Option<Module>, Vec<Diagnostic>) {
+pub fn parse(tokens: Vec<Token>) -> (File, Vec<Diagnostic>) {
     let mut p = Parser {
         tokens,
         pos: 0,
         diags: vec![],
     };
-    let module = p.module();
-    (module, p.diags)
+    let file = p.file();
+    (file, p.diags)
 }
 
 struct Parser {
@@ -28,8 +28,6 @@ struct Parser {
 /// Marker for "an error was already reported, unwind to the line level".
 struct Bail;
 type PResult<T> = Result<T, Bail>;
-
-const EXAMPLE_KEYS: [&str; 4] = ["input", "given", "path", "fails"];
 
 impl Parser {
     // ---------- token helpers ----------
@@ -45,6 +43,10 @@ impl Parser {
 
     fn span(&self) -> Span {
         self.tokens[self.pos].span
+    }
+
+    fn prev_span(&self) -> Span {
+        self.tokens[self.pos.saturating_sub(1)].span
     }
 
     fn bump(&mut self) -> Token {
@@ -63,8 +65,30 @@ impl Parser {
         *self.peek() == Tok::Kw(k)
     }
 
+    /// Contextual keyword: an identifier spelled `w`.
+    fn at_word(&self, w: &str) -> bool {
+        matches!(self.peek(), Tok::Ident(n) if n == w)
+    }
+
+    fn word_at(&self, n: usize, w: &str) -> bool {
+        matches!(self.peek_at(n), Tok::Ident(x) if x == w)
+    }
+
     fn eat(&mut self, t: &Tok) -> bool {
         if self.at(t) {
+            self.bump();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn eat_kw(&mut self, k: Kw) -> bool {
+        self.eat(&Tok::Kw(k))
+    }
+
+    fn eat_word(&mut self, w: &str) -> bool {
+        if self.at_word(w) {
             self.bump();
             true
         } else {
@@ -75,17 +99,11 @@ impl Parser {
     fn error_here(&mut self, expected: &str) -> Bail {
         let found = self.peek().describe();
         let span = self.span();
-        let mut d = Diagnostic::error("E0100", span, format!("expected {expected}, found {found}"));
-        if let Tok::Kw(k) = self.peek()
-            && k.is_reserved()
-        {
-            d = Diagnostic::error(
-                "E0102",
-                span,
-                format!("`{}` is reserved for a future version of prom", k.as_str()),
-            );
-        }
-        self.diags.push(d);
+        self.diags.push(Diagnostic::error(
+            "E0100",
+            span,
+            format!("expected {expected}, found {found}"),
+        ));
         Bail
     }
 
@@ -101,11 +119,34 @@ impl Parser {
         self.expect(Tok::Kw(k))
     }
 
+    fn expect_word(&mut self, w: &str) -> PResult<Span> {
+        if self.at_word(w) {
+            Ok(self.bump().span)
+        } else {
+            Err(self.error_here(&format!("`{w}`")))
+        }
+    }
+
     fn ident(&mut self) -> PResult<Ident> {
         match self.peek().clone() {
             Tok::Ident(name) => {
                 let span = self.bump().span;
                 Ok(Ident { name, span })
+            }
+            Tok::Kw(k) => {
+                let span = self.span();
+                self.diags.push(
+                    Diagnostic::error(
+                        "E0102",
+                        span,
+                        format!("`{}` is a keyword and cannot be used as a name", k.as_str()),
+                    )
+                    .with_note(
+                        "pick another name, for example by adding a word: `my_{}`"
+                            .replace("{}", k.as_str()),
+                    ),
+                );
+                Err(Bail)
             }
             _ => Err(self.error_here("a name")),
         }
@@ -115,7 +156,7 @@ impl Parser {
         let first = self.ident()?;
         let mut span = first.span;
         let mut parts = vec![first];
-        while self.at(&Tok::Dot) {
+        while self.at(&Tok::Dot) && matches!(self.peek_at(1), Tok::Ident(_)) {
             self.bump();
             let next = self.ident()?;
             span = span.to(next.span);
@@ -125,7 +166,7 @@ impl Parser {
     }
 
     fn end_of_line(&mut self) -> PResult<()> {
-        if self.eat(&Tok::Newline) || self.at(&Tok::Eof) {
+        if self.eat(&Tok::Newline) || self.at(&Tok::Eof) || self.at(&Tok::Dedent) {
             Ok(())
         } else {
             Err(self.error_here("end of line"))
@@ -138,8 +179,13 @@ impl Parser {
             self.bump();
         }
         self.eat(&Tok::Newline);
-        if self.at(&Tok::Indent) {
-            self.skip_block();
+        while matches!(self.peek(), Tok::Indent | Tok::Prompt(_)) {
+            if self.at(&Tok::Indent) {
+                self.skip_block();
+            } else {
+                self.bump();
+                self.eat(&Tok::Newline);
+            }
         }
     }
 
@@ -162,31 +208,31 @@ impl Parser {
         }
     }
 
-    // ---------- module & declarations ----------
-
-    fn module(&mut self) -> Option<Module> {
-        while self.eat(&Tok::Newline) {}
-        let name = if self.at_kw(Kw::Module) {
-            self.bump();
-            let n = self.ident().ok();
-            if n.is_some() {
-                let _ = self.end_of_line();
-            } else {
-                self.recover_line();
+    /// Run `item` for each line of an indented block. Expects to be right
+    /// after the `:` that opens the block.
+    fn indented<T>(&mut self, mut item: impl FnMut(&mut Self) -> PResult<T>) -> PResult<Vec<T>> {
+        self.expect(Tok::Newline)?;
+        if !self.at(&Tok::Indent) {
+            return Err(self.error_here("an indented block"));
+        }
+        self.bump();
+        let mut out = vec![];
+        while !self.at(&Tok::Dedent) && !self.at(&Tok::Eof) {
+            if self.eat(&Tok::Newline) {
+                continue;
             }
-            n
-        } else {
-            self.diags.push(
-                Diagnostic::error(
-                    "E0101",
-                    self.span(),
-                    "file must start with a `module` declaration",
-                )
-                .with_note("add a first line such as `module Support`"),
-            );
-            None
-        };
+            match item(self) {
+                Ok(x) => out.push(x),
+                Err(Bail) => self.recover_line(),
+            }
+        }
+        self.eat(&Tok::Dedent);
+        Ok(out)
+    }
 
+    // ---------- file & declarations ----------
+
+    fn file(&mut self) -> File {
         let mut decls = vec![];
         while !self.at(&Tok::Eof) {
             if self.eat(&Tok::Newline) {
@@ -206,106 +252,162 @@ impl Parser {
                 Err(Bail) => self.recover_line(),
             }
         }
-        name.map(|name| Module { name, decls })
+        File { decls }
     }
 
     fn decl(&mut self) -> PResult<Decl> {
         match self.peek() {
             Tok::Kw(Kw::Use) => self.use_decl().map(Decl::Use),
-            Tok::Kw(Kw::Provider) => {
-                self.bump();
-                let name = self.ident()?;
-                self.expect(Tok::Eq)?;
-                let value = self.expr()?;
-                self.end_of_line()?;
-                Ok(Decl::Provider(ProviderDecl { name, value }))
+            Tok::Kw(Kw::Knowledge) => self.knowledge_decl().map(Decl::Knowledge),
+            Tok::Kw(Kw::Flow) => self.flow_decl().map(Decl::Flow),
+            Tok::Kw(Kw::Test) => self.test_decl().map(Decl::Test),
+            Tok::Ident(_) if self.word_at(1, "has") => self.record_decl().map(Decl::Record),
+            Tok::Ident(_) if *self.peek_at(1) == Tok::Kw(Kw::Is) && self.word_at(2, "one") => self.choice_decl().map(Decl::Choice),
+            Tok::Kw(k @ (Kw::Ask | Kw::Set | Kw::When | Kw::If | Kw::Finish | Kw::Stop)) => {
+                let k = *k;
+                self.diags.push(
+                    Diagnostic::error("E0114", self.span(), format!("`{}` can only be used inside a flow", k.as_str()))
+                        .with_note("start a flow with `flow <name> <inputs>, gives <type>:` and indent the steps under it"),
+                );
+                Err(Bail)
             }
-            Tok::Kw(Kw::Knowledge) => {
-                self.bump();
-                let name = self.ident()?;
-                self.expect(Tok::Eq)?;
-                let value = self.expr()?;
-                self.end_of_line()?;
-                Ok(Decl::Knowledge(KnowledgeDecl { name, value }))
-            }
-            Tok::Kw(Kw::Type) => self.type_decl().map(Decl::Type),
-            Tok::Kw(Kw::Enum) => self.enum_decl().map(Decl::Enum),
-            Tok::Kw(Kw::Fn) => self.fn_decl().map(Decl::Fn),
-            _ => Err(self.error_here(
-                "a declaration (`use`, `provider`, `type`, `enum`, `knowledge` or `fn`)",
-            )),
+            _ => Err(self.error_here("a declaration (`flow`, `test`, `use`, `knowledge`, `<name> has:` or `<name> is one of:`)")),
         }
+    }
+
+    /// A file or folder name inside a `use` path: `refund-policy`, `v2`.
+    fn path_segment(&mut self) -> PResult<Ident> {
+        let mut seg = match self.peek().clone() {
+            Tok::Ident(n) => Ident {
+                name: n,
+                span: self.bump().span,
+            },
+            Tok::Int(n) => Ident {
+                name: n.to_string(),
+                span: self.bump().span,
+            },
+            _ => return Err(self.error_here("a folder or file name")),
+        };
+        while self.at(&Tok::Minus) {
+            self.bump();
+            let next = match self.peek().clone() {
+                Tok::Ident(n) => Ident {
+                    name: n,
+                    span: self.bump().span,
+                },
+                Tok::Int(n) => Ident {
+                    name: n.to_string(),
+                    span: self.bump().span,
+                },
+                _ => return Err(self.error_here("a name after `-`")),
+            };
+            seg = Ident {
+                name: format!("{}-{}", seg.name, next.name),
+                span: seg.span.to(next.span),
+            };
+        }
+        Ok(seg)
     }
 
     fn use_decl(&mut self) -> PResult<UseDecl> {
-        self.expect_kw(Kw::Use)?;
-        let path = self.qual_name()?;
-        if self.at_kw(Kw::From) {
-            self.bump();
-            let (file, path_span) = match self.peek().clone() {
-                Tok::Str(s) => (s, self.bump().span),
-                _ => return Err(self.error_here("a file path string")),
-            };
-            if path.parts.len() != 1 {
-                self.diags.push(
-                    Diagnostic::error("E0104", path.span, "a local import needs a single name")
-                        .with_label("use a name like `Billing`"),
-                );
-            }
-            self.end_of_line()?;
-            Ok(UseDecl::Local {
-                alias: path.parts.into_iter().next().unwrap(),
-                path: file,
-                path_span,
-            })
-        } else {
-            self.end_of_line()?;
-            Ok(UseDecl::Std { path })
+        let start = self.expect_kw(Kw::Use)?;
+        if !self.at(&Tok::Slash) {
+            self.diags.push(
+                Diagnostic::error(
+                    "E0104",
+                    self.span(),
+                    "a module path starts with `/` (the project root)",
+                )
+                .with_note("for example `use /support/billing`"),
+            );
+            return Err(Bail);
         }
+        let mut segments = vec![];
+        while self.eat(&Tok::Slash) {
+            segments.push(self.path_segment()?);
+        }
+        let alias = if self.eat_word("as") {
+            Some(self.ident()?)
+        } else {
+            None
+        };
+        let span = start.to(self.prev_span());
+        self.end_of_line()?;
+        Ok(UseDecl {
+            segments,
+            alias,
+            span,
+        })
     }
 
-    fn type_decl(&mut self) -> PResult<TypeDecl> {
-        self.expect_kw(Kw::Type)?;
+    fn knowledge_decl(&mut self) -> PResult<KnowledgeDecl> {
+        self.expect_kw(Kw::Knowledge)?;
         let name = self.ident()?;
-        self.expect(Tok::LBrace)?;
-        let mut fields = vec![];
-        while !self.at(&Tok::RBrace) {
-            let fname = self.ident()?;
-            self.expect(Tok::Colon)?;
-            let ty = self.type_ref()?;
-            let desc = self.opt_desc();
-            fields.push(Field {
+        self.expect_word("from")?;
+        let (path, path_span) = match self.peek().clone() {
+            Tok::Str(s) => (s, self.bump().span),
+            _ => return Err(self.error_here("a file path in quotes")),
+        };
+        self.end_of_line()?;
+        Ok(KnowledgeDecl {
+            name,
+            path,
+            path_span,
+        })
+    }
+
+    fn record_decl(&mut self) -> PResult<RecordDecl> {
+        let name = self.ident()?;
+        self.expect_word("has")?;
+        self.expect(Tok::Colon)?;
+        let fields = self.indented(|p| {
+            let fname = p.ident()?;
+            p.expect(Tok::Colon)?;
+            let ty = p.type_ref(false)?;
+            let mut optional = false;
+            let mut desc = p.opt_desc();
+            if p.at(&Tok::Comma) && p.word_at(1, "optional") {
+                p.bump();
+                p.bump();
+                optional = true;
+            }
+            if desc.is_none() {
+                desc = p.opt_desc();
+            }
+            p.end_of_line()?;
+            Ok(Field {
                 name: fname,
                 ty,
+                optional,
                 desc,
-            });
-            self.eat(&Tok::Comma);
-            if self.at(&Tok::Eof) {
-                return Err(self.error_here("`}`"));
-            }
-        }
-        self.bump();
-        self.end_of_line()?;
-        Ok(TypeDecl { name, fields })
+            })
+        })?;
+        Ok(RecordDecl { name, fields })
     }
 
-    fn enum_decl(&mut self) -> PResult<EnumDecl> {
-        self.expect_kw(Kw::Enum)?;
+    fn choice_decl(&mut self) -> PResult<ChoiceDecl> {
         let name = self.ident()?;
-        self.expect(Tok::LBrace)?;
-        let mut variants = vec![];
-        while !self.at(&Tok::RBrace) {
-            let vname = self.ident()?;
-            let desc = self.opt_desc();
-            variants.push(Variant { name: vname, desc });
-            self.eat(&Tok::Comma);
-            if self.at(&Tok::Eof) {
-                return Err(self.error_here("`}`"));
+        self.expect_kw(Kw::Is)?;
+        self.expect_word("one")?;
+        self.expect_word("of")?;
+        self.expect(Tok::Colon)?;
+        let lines = self.indented(|p| {
+            let mut opts = vec![];
+            loop {
+                let oname = p.ident()?;
+                let desc = p.opt_desc();
+                opts.push(ChoiceOption { name: oname, desc });
+                if !p.eat(&Tok::Comma) {
+                    break;
+                }
             }
-        }
-        self.bump();
-        self.end_of_line()?;
-        Ok(EnumDecl { name, variants })
+            p.end_of_line()?;
+            Ok(opts)
+        })?;
+        Ok(ChoiceDecl {
+            name,
+            options: lines.into_iter().flatten().collect(),
+        })
     }
 
     fn opt_desc(&mut self) -> Option<String> {
@@ -317,197 +419,214 @@ impl Parser {
         }
     }
 
-    fn type_ref(&mut self) -> PResult<TypeRef> {
-        let mut ty = if self.at(&Tok::LBracket) {
-            let start = self.bump().span;
-            let inner = self.type_ref()?;
-            let end = self.expect(Tok::RBracket)?;
-            TypeRef::List(Box::new(inner), start.to(end))
-        } else {
-            TypeRef::Named(self.qual_name()?)
-        };
-        while self.at(&Tok::Question) {
+    /// `text`, `yes/no`, `list of X`, `billing.assessment`, and (after
+    /// `answer is` only) `one of a, b, c`.
+    fn type_ref(&mut self, allow_one_of: bool) -> PResult<TypeRef> {
+        let start = self.span();
+        if self.at_kw(Kw::Yes)
+            && *self.peek_at(1) == Tok::Slash
+            && *self.peek_at(2) == Tok::Kw(Kw::No)
+        {
+            self.bump();
+            self.bump();
             let end = self.bump().span;
-            let span = ty.span().to(end);
-            ty = TypeRef::Optional(Box::new(ty), span);
+            return Ok(TypeRef::YesNo(start.to(end)));
         }
-        Ok(ty)
-    }
-
-    fn fn_decl(&mut self) -> PResult<FnDecl> {
-        self.expect_kw(Kw::Fn)?;
-        let name = self.ident()?;
-        self.expect(Tok::LParen)?;
-        let mut params = vec![];
-        while !self.at(&Tok::RParen) {
-            let pname = self.ident()?;
-            self.expect(Tok::Colon)?;
-            let ty = self.type_ref()?;
-            params.push(Param { name: pname, ty });
-            if !self.eat(&Tok::Comma) {
-                break;
-            }
+        if self.at_word("list") && self.word_at(1, "of") {
+            self.bump();
+            self.bump();
+            let inner = self.type_ref(false)?;
+            let span = start.to(inner.span());
+            return Ok(TypeRef::List(Box::new(inner), span));
         }
-        self.expect(Tok::RParen)?;
-        self.expect(Tok::Arrow)?;
-        let ret = self.type_ref()?;
-        self.expect(Tok::Colon)?;
-        self.expect(Tok::Newline)?;
-        let (body, examples) = self.fn_body()?;
-        Ok(FnDecl {
-            name,
-            params,
-            ret,
-            body,
-            examples,
-        })
-    }
-
-    /// Function body: statements, optionally followed by an `examples:` block.
-    fn fn_body(&mut self) -> PResult<(Vec<Stmt>, Vec<Example>)> {
-        self.expect(Tok::Indent)?;
-        let mut body = vec![];
-        let mut examples = vec![];
-        let mut examples_seen: Option<Span> = None;
-        while !self.at(&Tok::Dedent) && !self.at(&Tok::Eof) {
-            if self.eat(&Tok::Newline) {
-                continue;
-            }
-            if self.is_contextual("examples") {
-                let span = self.span();
-                if examples_seen.is_some() {
-                    self.diags.push(Diagnostic::error(
-                        "E0105",
-                        span,
-                        "a function can only have one `examples` block",
-                    ));
-                }
-                examples_seen = Some(span);
-                match self.examples() {
-                    Ok(mut ex) => examples.append(&mut ex),
-                    Err(Bail) => self.recover_line(),
-                }
-                continue;
-            }
-            if examples_seen.is_some() {
+        if self.at_word("one") && self.word_at(1, "of") {
+            self.bump();
+            self.bump();
+            if !allow_one_of {
                 self.diags.push(
-                    Diagnostic::error("E0106", self.span(), "statement after the `examples` block")
-                        .with_note("`examples` must be the last part of a function"),
+                    Diagnostic::error("E0115", start, "`one of` here needs its own declaration")
+                        .with_note("declare it with `<name> is one of:` and use the name; inline `one of` is only for `answer is`"),
                 );
+                return Err(Bail);
             }
-            match self.stmt() {
-                Ok(s) => body.push(s),
-                Err(Bail) => self.recover_line(),
+            let mut opts = vec![self.ident()?];
+            // Options are comma separated; a comma followed by `using`/`with` ends the list.
+            while self.at(&Tok::Comma)
+                && matches!(self.peek_at(1), Tok::Ident(n) if n != "using" && n != "with")
+            {
+                self.bump();
+                opts.push(self.ident()?);
             }
+            let span = start.to(self.prev_span());
+            return Ok(TypeRef::OneOf(opts, span));
         }
-        self.eat(&Tok::Dedent);
-        Ok((body, examples))
+        Ok(TypeRef::Named(self.qual_name()?))
     }
 
-    /// `name:` where `name` is a contextual keyword (not reserved, so it can still be used as a variable).
-    fn is_contextual(&self, word: &str) -> bool {
-        matches!(self.peek(), Tok::Ident(n) if n == word) && *self.peek_at(1) == Tok::Colon
+    fn flow_decl(&mut self) -> PResult<FlowDecl> {
+        self.expect_kw(Kw::Flow)?;
+        let name = self.ident()?;
+        let mut inputs = vec![];
+        if matches!(self.peek(), Tok::Ident(_)) {
+            loop {
+                let iname = self.ident()?;
+                let ty = if self.eat_word("as") {
+                    Some(self.type_ref(false)?)
+                } else {
+                    None
+                };
+                inputs.push(Input { name: iname, ty });
+                if !self.eat_kw(Kw::And) {
+                    break;
+                }
+            }
+        }
+        let gives = if self.at(&Tok::Comma) {
+            self.bump();
+            self.expect_word("gives")?;
+            Some(self.type_ref(false)?)
+        } else {
+            None
+        };
+        self.expect(Tok::Colon)?;
+        let before = self.diags.len();
+        let body = self.stmts_block()?;
+        let has_syntax_errors = self.diags.len() > before;
+        Ok(FlowDecl {
+            name,
+            inputs,
+            gives,
+            body,
+            has_syntax_errors,
+        })
     }
 
     // ---------- statements ----------
 
-    fn block(&mut self) -> PResult<Vec<Stmt>> {
-        self.expect(Tok::Colon)?;
-        self.expect(Tok::Newline)?;
-        self.expect(Tok::Indent)?;
-        let mut stmts = vec![];
-        while !self.at(&Tok::Dedent) && !self.at(&Tok::Eof) {
-            if self.eat(&Tok::Newline) {
-                continue;
+    /// After a `:`: either an indented block or one statement on the same line.
+    fn body(&mut self) -> PResult<Vec<Stmt>> {
+        if self.at(&Tok::Newline) {
+            self.stmts_block()
+        } else {
+            if self.at_kw(Kw::Ask) {
+                self.diags.push(
+                    Diagnostic::error("E0108", self.span(), "`ask` cannot follow `:` on the same line")
+                        .with_note("put the `ask` on its own line in an indented block, with its prompt under it"),
+                );
+                // Skip just this line so the surrounding `when` group stays intact.
+                self.recover_line();
+                return Ok(vec![]);
             }
-            match self.stmt() {
-                Ok(s) => stmts.push(s),
-                Err(Bail) => self.recover_line(),
-            }
+            Ok(vec![self.stmt()?])
         }
-        self.eat(&Tok::Dedent);
-        Ok(stmts)
+    }
+
+    /// An indented block of statements, grouping consecutive `when` lines.
+    fn stmts_block(&mut self) -> PResult<Vec<Stmt>> {
+        self.indented(|p| p.stmt())
     }
 
     fn stmt(&mut self) -> PResult<Stmt> {
         let start = self.span();
         match self.peek().clone() {
-            Tok::Kw(Kw::Step) => self.step().map(Stmt::Step),
-            Tok::Kw(Kw::Let) => {
+            Tok::Kw(Kw::Ask) => self.ask().map(Stmt::Ask),
+            Tok::Kw(Kw::Set) => {
                 self.bump();
                 let name = self.ident()?;
-                self.expect(Tok::Eq)?;
+                self.expect_word("to")?;
+                let value = self.value_line()?;
+                Ok(Stmt::Set { name, value })
+            }
+            Tok::Kw(Kw::Add) => {
+                self.bump();
                 let value = self.expr()?;
+                self.expect_word("to")?;
+                let list = self.ident()?;
+                let span = start.to(list.span);
                 self.end_of_line()?;
-                Ok(Stmt::Let { name, value })
+                Ok(Stmt::Add { value, list, span })
             }
             Tok::Kw(Kw::If) => self.if_stmt(),
-            Tok::Kw(Kw::Match) => {
-                self.bump();
-                let subject = self.expr()?;
-                let span = start.to(subject.span);
-                self.expect(Tok::Colon)?;
-                self.expect(Tok::Newline)?;
-                self.expect(Tok::Indent)?;
-                let mut arms = vec![];
-                while !self.at(&Tok::Dedent) && !self.at(&Tok::Eof) {
-                    if self.eat(&Tok::Newline) {
-                        continue;
-                    }
-                    match self.arm() {
-                        Ok(a) => arms.push(a),
-                        Err(Bail) => self.recover_line(),
-                    }
-                }
-                self.eat(&Tok::Dedent);
-                Ok(Stmt::Match {
-                    subject,
-                    arms,
-                    span,
-                })
+            Tok::Kw(Kw::When) => self.when_group().map(Stmt::When),
+            Tok::Kw(Kw::Otherwise) => {
+                self.diags.push(Diagnostic::error(
+                    "E0113",
+                    start,
+                    "`otherwise` without `when` lines right above it",
+                ));
+                Err(Bail)
+            }
+            Tok::Kw(Kw::Else) => {
+                self.diags.push(Diagnostic::error(
+                    "E0113",
+                    start,
+                    "`else` without an `if` right above it",
+                ));
+                Err(Bail)
             }
             Tok::Kw(Kw::For) => {
                 self.bump();
+                self.expect_word("each")?;
                 let var = self.ident()?;
-                self.expect_kw(Kw::In)?;
+                self.expect_word("in")?;
                 let iter = self.expr()?;
                 let span = start.to(iter.span);
-                let body = self.block()?;
-                Ok(Stmt::For {
+                self.expect(Tok::Colon)?;
+                let body = self.body()?;
+                Ok(Stmt::ForEach {
                     var,
                     iter,
                     body,
                     span,
                 })
             }
-            Tok::Kw(Kw::Return) => {
+            Tok::Kw(Kw::Finish) => {
                 self.bump();
-                let value = self.expr()?;
-                let span = start.to(value.span);
-                self.end_of_line()?;
-                Ok(Stmt::Return { value, span })
+                if self.eat_word("with") {
+                    let value = self.value_line()?;
+                    let span = start.to(value.span);
+                    Ok(Stmt::Finish {
+                        value: Some(value),
+                        span,
+                    })
+                } else {
+                    self.end_of_line()?;
+                    Ok(Stmt::Finish {
+                        value: None,
+                        span: start,
+                    })
+                }
             }
-            Tok::Kw(Kw::Fail) => {
+            Tok::Kw(Kw::Stop) => {
                 self.bump();
+                self.expect_word("with")?;
                 let message = self.expr()?;
                 let span = start.to(message.span);
                 self.end_of_line()?;
-                Ok(Stmt::Fail { message, span })
+                Ok(Stmt::Stop { message, span })
             }
-            Tok::Ident(_) if *self.peek_at(1) == Tok::Eq => {
-                let name = self.ident()?;
+            Tok::Ident(w) if w == "hand" && self.word_at(1, "over") => {
                 self.bump();
-                let value = self.expr()?;
+                self.bump();
+                self.expect_word("to")?;
+                let run = self.run_target()?;
+                let span = start.to(self.prev_span());
                 self.end_of_line()?;
-                Ok(Stmt::Assign { name, value })
+                Ok(Stmt::HandOver { run, span })
             }
-            Tok::Ident(n)
-                if EXAMPLE_KEYS.contains(&n.as_str()) && *self.peek_at(1) == Tok::Colon =>
-            {
+            Tok::Kw(k @ (Kw::Test | Kw::Pretend | Kw::Expect)) => {
                 self.diags.push(Diagnostic::error(
                     "E0107",
                     start,
-                    format!("`{n}:` is only allowed inside an `examples` block"),
+                    format!("`{}` belongs in a `test`, not inside a flow", k.as_str()),
+                ));
+                Err(Bail)
+            }
+            Tok::Kw(Kw::Flow) => {
+                self.diags.push(Diagnostic::error(
+                    "E0107",
+                    start,
+                    "a flow cannot be declared inside another flow",
                 ));
                 Err(Bail)
             }
@@ -519,103 +638,36 @@ impl Parser {
         }
     }
 
-    fn if_stmt(&mut self) -> PResult<Stmt> {
-        let start = self.expect_kw(Kw::If)?;
-        let cond = self.expr()?;
-        let span = start.to(cond.span);
-        let then = self.block()?;
-        let otherwise = if self.at_kw(Kw::Else) {
-            self.bump();
-            if self.at_kw(Kw::If) {
-                Some(vec![self.if_stmt()?])
-            } else {
-                Some(self.block()?)
-            }
-        } else {
-            None
-        };
-        Ok(Stmt::If {
-            cond,
-            then,
-            otherwise,
-            span,
-        })
-    }
-
-    fn arm(&mut self) -> PResult<Arm> {
-        let pattern = match self.peek().clone() {
-            Tok::Ident(n) if n == "_" => Pattern::Wildcard(self.bump().span),
-            Tok::Ident(_) => Pattern::Variant(self.ident()?),
-            Tok::Str(_)
-            | Tok::Int(_)
-            | Tok::Float(_)
-            | Tok::Minus
-            | Tok::Kw(Kw::True | Kw::False | Kw::Null) => Pattern::Literal(self.unary()?),
-            _ => return Err(self.error_here("a match pattern (enum value, literal or `_`)")),
-        };
-        let body = if self.at(&Tok::Arrow) {
-            self.bump();
-            if self.at_kw(Kw::Step) {
-                self.diags.push(
-                    Diagnostic::error(
-                        "E0108",
-                        self.span(),
-                        "a `step` cannot be written on a one-line match arm",
-                    )
-                    .with_note(
-                        "use `pattern:` and put the step on its own line in the indented block",
-                    ),
-                );
-                return Err(Bail);
-            }
-            vec![self.stmt()?]
-        } else {
-            self.block()?
-        };
-        Ok(Arm { pattern, body })
-    }
-
-    fn step(&mut self) -> PResult<StepStmt> {
-        self.expect_kw(Kw::Step)?;
+    fn ask(&mut self) -> PResult<AskStmt> {
+        self.expect_kw(Kw::Ask)?;
         let name = self.ident()?;
-        self.expect(Tok::LParen)?;
-        let mut args = vec![];
-        while !self.at(&Tok::RParen) {
-            let arg = if matches!(self.peek(), Tok::Ident(_)) && *self.peek_at(1) == Tok::Eq {
-                let n = self.ident()?;
-                self.bump();
-                StepArg {
-                    name: Some(n),
-                    value: self.expr()?,
-                }
-            } else {
-                StepArg {
-                    name: None,
-                    value: self.expr()?,
-                }
-            };
-            args.push(arg);
-            if !self.eat(&Tok::Comma) {
-                break;
+        let about = if self.eat_word("about") {
+            let mut vals = vec![self.postfix()?];
+            while self.eat_kw(Kw::And) {
+                vals.push(self.postfix()?);
             }
-        }
-        self.expect(Tok::RParen)?;
-        self.expect(Tok::Arrow)?;
-        let ret = self.type_ref()?;
-        let using = if self.at_kw(Kw::Using) {
-            self.bump();
-            Some(self.qual_name()?)
+            Some(vals)
         } else {
             None
         };
+        self.expect(Tok::Comma)?;
+        self.expect_word("answer")?;
+        self.expect_kw(Kw::Is)?;
+        let answer = self.type_ref(true)?;
+        let mut using = None;
         let mut with = vec![];
-        if self.at_kw(Kw::With) {
-            self.bump();
-            loop {
-                with.push(self.qual_name()?);
-                if !self.eat(&Tok::Comma) {
-                    break;
+        while self.eat(&Tok::Comma) {
+            if self.eat_word("using") {
+                using = Some(self.ident()?);
+            } else if self.eat_word("with") {
+                loop {
+                    with.push(self.qual_name()?);
+                    if !self.eat_kw(Kw::And) {
+                        break;
+                    }
                 }
+            } else {
+                return Err(self.error_here("`using` or `with`"));
             }
         }
         self.expect(Tok::Colon)?;
@@ -631,9 +683,9 @@ impl Parser {
                     Diagnostic::error(
                         "E0109",
                         name.span,
-                        format!("step `{}` has no prompt", name.name),
+                        format!("`ask {}` has no prompt", name.name),
                     )
-                    .with_note("write the prompt as an indented block under the step header"),
+                    .with_note("write the prompt as an indented block under the `ask` line"),
                 );
                 if matches!(self.peek(), Tok::Prompt(_)) {
                     self.bump();
@@ -642,10 +694,10 @@ impl Parser {
                 (String::new(), name.span)
             }
         };
-        Ok(StepStmt {
+        Ok(AskStmt {
             name,
-            args,
-            ret,
+            about,
+            answer,
             using,
             with,
             prompt,
@@ -653,167 +705,402 @@ impl Parser {
         })
     }
 
-    // ---------- examples ----------
-
-    fn examples(&mut self) -> PResult<Vec<Example>> {
-        self.bump(); // `examples`
+    fn if_stmt(&mut self) -> PResult<Stmt> {
+        let start = self.expect_kw(Kw::If)?;
+        let cond = self.expr()?;
+        let span = start.to(cond.span);
         self.expect(Tok::Colon)?;
-        self.expect(Tok::Newline)?;
-        self.expect(Tok::Indent)?;
-        let mut out = vec![];
-        while !self.at(&Tok::Dedent) && !self.at(&Tok::Eof) {
-            if self.eat(&Tok::Newline) {
-                continue;
+        let then = self.body()?;
+        let otherwise = if self.at_kw(Kw::Else) {
+            self.bump();
+            if self.at_kw(Kw::If) {
+                Some(vec![self.if_stmt()?])
+            } else {
+                self.expect(Tok::Colon)?;
+                Some(self.body()?)
             }
-            match self.example() {
-                Ok(e) => out.push(e),
-                Err(Bail) => self.recover_line(),
-            }
-        }
-        self.eat(&Tok::Dedent);
-        Ok(out)
-    }
-
-    fn example(&mut self) -> PResult<Example> {
-        let (name, span) = match self.peek().clone() {
-            Tok::Str(s) => (s, self.bump().span),
-            _ => return Err(self.error_here("an example name in quotes")),
+        } else {
+            None
         };
-        self.expect(Tok::Colon)?;
-        self.expect(Tok::Newline)?;
-        self.expect(Tok::Indent)?;
-        let mut ex = Example {
-            name,
+        Ok(Stmt::If {
+            cond,
+            then,
+            otherwise,
             span,
-            input: None,
-            given: None,
-            path: None,
-            fails: None,
-        };
-        while !self.at(&Tok::Dedent) && !self.at(&Tok::Eof) {
-            if self.eat(&Tok::Newline) {
-                continue;
-            }
-            if let Err(Bail) = self.example_entry(&mut ex) {
-                self.recover_line();
-            }
-        }
-        self.eat(&Tok::Dedent);
-        Ok(ex)
+        })
     }
 
-    fn example_entry(&mut self, ex: &mut Example) -> PResult<()> {
-        let key = self.ident()?;
+    /// `when <subject> is <value>:` header. Returns (subject, value).
+    fn when_header(&mut self) -> PResult<(Expr, Expr)> {
+        self.expect_kw(Kw::When)?;
+        let subject = self.additive()?;
+        self.expect_kw(Kw::Is)?;
+        let value = self.unary()?;
         self.expect(Tok::Colon)?;
-        let dup = |slot_set: bool, p: &mut Parser| {
-            if slot_set {
-                p.diags.push(Diagnostic::error(
-                    "E0110",
-                    key.span,
-                    format!("`{}` is given twice in this example", key.name),
+        Ok((subject, value))
+    }
+
+    fn when_group(&mut self) -> PResult<WhenGroup> {
+        let start = self.span();
+        let (subject, value) = self.when_header()?;
+        let key = subject.as_path().map(|p| p.join("."));
+        if key.is_none() {
+            self.diags.push(
+                Diagnostic::error(
+                    "E0116",
+                    subject.span,
+                    "`when` tests a name, like `when topic is billing:`",
+                )
+                .with_note("for other conditions use `if`"),
+            );
+        }
+        let mut arms = vec![WhenArm {
+            value,
+            body: self.body()?,
+        }];
+        loop {
+            if !self.at_kw(Kw::When) {
+                break;
+            }
+            // Same subject? Otherwise this `when` starts a new group.
+            let save = self.pos;
+            let saved_diags = self.diags.len();
+            let next = self.when_header();
+            let same = matches!(&next, Ok((s, _)) if s.as_path().map(|p| p.join(".")) == key);
+            if !same {
+                self.pos = save;
+                self.diags.truncate(saved_diags);
+                break;
+            }
+            let (_, value) = next.ok().unwrap();
+            arms.push(WhenArm {
+                value,
+                body: self.body()?,
+            });
+        }
+        let otherwise = if self.at_kw(Kw::Otherwise) {
+            self.bump();
+            self.expect(Tok::Colon)?;
+            Some(self.body()?)
+        } else {
+            None
+        };
+        let span = start.to(subject.span);
+        Ok(WhenGroup {
+            subject,
+            arms,
+            otherwise,
+            span,
+        })
+    }
+
+    fn run_target(&mut self) -> PResult<Run> {
+        let target = self.qual_name()?;
+        let mut args = vec![];
+        if self.eat_word("with") {
+            loop {
+                let n = self.ident()?;
+                self.expect(Tok::Colon)?;
+                let v = self.expr()?;
+                args.push((n, v));
+                if !self.eat(&Tok::Comma) {
+                    break;
+                }
+            }
+        }
+        Ok(Run { target, args })
+    }
+
+    /// The rest of a line that holds a value, in either form:
+    /// `expr` + end of line, or `typename:` + an indented block of fields.
+    fn value_line(&mut self) -> PResult<Expr> {
+        if let Some(e) = self.try_record_block()? {
+            return Ok(e);
+        }
+        let e = self.expr()?;
+        self.end_of_line()?;
+        Ok(e)
+    }
+
+    /// `reply:` followed by an indented block of `field: value` lines.
+    fn try_record_block(&mut self) -> PResult<Option<Expr>> {
+        let save = self.pos;
+        if !matches!(self.peek(), Tok::Ident(_)) {
+            return Ok(None);
+        }
+        let saved_diags = self.diags.len();
+        let Ok(ty) = self.qual_name() else {
+            self.pos = save;
+            self.diags.truncate(saved_diags);
+            return Ok(None);
+        };
+        if !(self.at(&Tok::Colon)
+            && *self.peek_at(1) == Tok::Newline
+            && *self.peek_at(2) == Tok::Indent)
+        {
+            self.pos = save;
+            return Ok(None);
+        }
+        self.bump();
+        let start = ty.span;
+        let fields = self.record_fields()?;
+        Ok(Some(Expr {
+            kind: ExprKind::Record {
+                ty: Some(ty),
+                fields,
+            },
+            span: start.to(self.prev_span()),
+        }))
+    }
+
+    /// Lines of `field: value` (or `field:` + nested block) after a `:`.
+    fn record_fields(&mut self) -> PResult<Vec<(Ident, Expr)>> {
+        self.indented(|p| {
+            let name = p.ident()?;
+            p.expect(Tok::Colon)?;
+            if p.at(&Tok::Newline) {
+                let start = name.span;
+                let fields = p.record_fields()?;
+                let span = start.to(p.prev_span());
+                return Ok((
+                    name,
+                    Expr {
+                        kind: ExprKind::Record { ty: None, fields },
+                        span,
+                    },
                 ));
             }
+            let v = p.value_line()?;
+            Ok((name, v))
+        })
+    }
+
+    // ---------- tests ----------
+
+    fn test_decl(&mut self) -> PResult<TestDecl> {
+        self.expect_kw(Kw::Test)?;
+        let (name, span) = match self.peek().clone() {
+            Tok::Str(s) => (s, self.bump().span),
+            _ => return Err(self.error_here("a test name in quotes")),
         };
-        match key.name.as_str() {
-            "input" => {
-                dup(ex.input.is_some(), self);
-                ex.input = Some(self.expr()?);
-            }
-            "given" => {
-                dup(ex.given.is_some(), self);
-                ex.given = Some(self.expr()?);
-            }
-            "fails" => {
-                dup(ex.fails.is_some(), self);
-                ex.fails = Some(self.expr()?);
-            }
-            "path" => {
-                dup(ex.path.is_some(), self);
-                let mut steps = vec![self.qual_name()?];
-                while self.eat(&Tok::Gt) {
-                    steps.push(self.qual_name()?);
+        let flow = if self.eat_kw(Kw::For) {
+            Some(self.ident()?)
+        } else {
+            None
+        };
+        self.expect(Tok::Colon)?;
+        let mut t = TestDecl {
+            name,
+            span,
+            flow,
+            inputs: vec![],
+            pretends: vec![],
+            expect: None,
+        };
+        let mut expect_span: Option<Span> = None;
+        let entries = self.indented(|p| p.test_entry())?;
+        for (entry, at) in entries {
+            match entry {
+                TestEntry::Input(n, v) => t.inputs.push((n, v)),
+                TestEntry::Pretend(pr) => t.pretends.push(pr),
+                TestEntry::Expect(e) => {
+                    if expect_span.is_some() {
+                        self.diags.push(Diagnostic::error(
+                            "E0110",
+                            at,
+                            "a test has exactly one `expect` line",
+                        ));
+                    }
+                    expect_span = Some(at);
+                    t.expect = Some(e);
                 }
-                ex.path = Some(steps);
-            }
-            other => {
-                self.diags.push(
-                    Diagnostic::error(
-                        "E0111",
-                        key.span,
-                        format!("unknown example field `{other}`"),
-                    )
-                    .with_note("an example can contain `input`, `given`, `path` and `fails`"),
-                );
-                return Err(Bail);
             }
         }
-        self.end_of_line()
+        Ok(t)
+    }
+
+    fn test_entry(&mut self) -> PResult<(TestEntry, Span)> {
+        let start = self.span();
+        match self.peek().clone() {
+            Tok::Kw(Kw::Pretend) => {
+                self.bump();
+                let target = self.qual_name()?;
+                self.expect_kw(Kw::Is)?;
+                if let Some(e) = self.try_record_block()? {
+                    return Ok((
+                        TestEntry::Pretend(Pretend {
+                            target,
+                            values: vec![e],
+                        }),
+                        start,
+                    ));
+                }
+                let mut values = vec![self.expr()?];
+                while self.eat_word("then") {
+                    values.push(self.expr()?);
+                }
+                self.end_of_line()?;
+                Ok((TestEntry::Pretend(Pretend { target, values }), start))
+            }
+            Tok::Kw(Kw::Expect) => {
+                self.bump();
+                let e = if self.eat_word("steps") {
+                    self.expect(Tok::Colon)?;
+                    let mut steps = vec![self.qual_name()?];
+                    while self.eat(&Tok::Comma) {
+                        steps.push(self.qual_name()?);
+                    }
+                    Expect::Steps(steps)
+                } else if self.eat_kw(Kw::Stop) {
+                    self.expect(Tok::Colon)?;
+                    Expect::Stop(self.expr()?)
+                } else {
+                    return Err(self.error_here("`steps:` or `stop:`"));
+                };
+                self.end_of_line()?;
+                Ok((TestEntry::Expect(e), start))
+            }
+            Tok::Ident(_) => {
+                let name = self.ident()?;
+                self.expect(Tok::Colon)?;
+                if self.at(&Tok::Newline) {
+                    let fields = self.record_fields()?;
+                    let span = name.span.to(self.prev_span());
+                    return Ok((
+                        TestEntry::Input(
+                            name,
+                            Expr {
+                                kind: ExprKind::Record { ty: None, fields },
+                                span,
+                            },
+                        ),
+                        start,
+                    ));
+                }
+                let v = self.value_line()?;
+                Ok((TestEntry::Input(name, v), start))
+            }
+            _ => Err(self.error_here("an input (`name: value`), `pretend` or `expect`")),
+        }
     }
 
     // ---------- expressions ----------
 
     pub fn expr(&mut self) -> PResult<Expr> {
-        self.binary(0)
+        self.or_expr()
     }
 
-    fn binary(&mut self, min_prec: u8) -> PResult<Expr> {
-        let mut lhs = self.unary()?;
-        while let Some((op, prec)) = self.bin_op()
-            && prec >= min_prec
-        {
-            self.bump();
-            // Comparisons are non-associative: `a < b < c` is rejected.
-            let rhs = self.binary(prec + 1)?;
-            if prec == 3
-                && let Some((_, 3)) = self.bin_op()
-            {
-                self.diags.push(
-                    Diagnostic::error("E0112", self.span(), "comparisons cannot be chained")
-                        .with_note("combine them with `and`"),
-                );
-                return Err(Bail);
-            }
-            let span = lhs.span.to(rhs.span);
-            lhs = Expr {
-                kind: ExprKind::Binary(op, Box::new(lhs), Box::new(rhs)),
-                span,
-            };
+    fn or_expr(&mut self) -> PResult<Expr> {
+        let mut l = self.and_expr()?;
+        while self.eat_kw(Kw::Or) {
+            let r = self.and_expr()?;
+            l = bin(BinOp::Or, l, r);
         }
-        Ok(lhs)
+        Ok(l)
     }
 
-    fn bin_op(&self) -> Option<(BinOp, u8)> {
-        Some(match self.peek() {
-            Tok::Kw(Kw::Or) => (BinOp::Or, 1),
-            Tok::Kw(Kw::And) => (BinOp::And, 2),
-            Tok::EqEq => (BinOp::Eq, 3),
-            Tok::Ne => (BinOp::Ne, 3),
-            Tok::Lt => (BinOp::Lt, 3),
-            Tok::Le => (BinOp::Le, 3),
-            Tok::Gt => (BinOp::Gt, 3),
-            Tok::Ge => (BinOp::Ge, 3),
-            Tok::Plus => (BinOp::Add, 4),
-            Tok::Minus => (BinOp::Sub, 4),
-            Tok::Star => (BinOp::Mul, 5),
-            Tok::Slash => (BinOp::Div, 5),
+    fn and_expr(&mut self) -> PResult<Expr> {
+        let mut l = self.not_expr()?;
+        while self.eat_kw(Kw::And) {
+            let r = self.not_expr()?;
+            l = bin(BinOp::And, l, r);
+        }
+        Ok(l)
+    }
+
+    fn not_expr(&mut self) -> PResult<Expr> {
+        if self.at_kw(Kw::Not) {
+            let start = self.bump().span;
+            let inner = self.not_expr()?;
+            let span = start.to(inner.span);
+            return Ok(Expr {
+                kind: ExprKind::Unary(UnOp::Not, Box::new(inner)),
+                span,
+            });
+        }
+        self.comparison()
+    }
+
+    fn cmp_op(&mut self) -> Option<BinOp> {
+        let op = match self.peek() {
+            Tok::Kw(Kw::Is) => {
+                self.bump();
+                return Some(if self.eat_kw(Kw::Not) {
+                    BinOp::Ne
+                } else {
+                    BinOp::Eq
+                });
+            }
+            Tok::EqEq => BinOp::Eq,
+            Tok::Ne => BinOp::Ne,
+            Tok::Lt => BinOp::Lt,
+            Tok::Le => BinOp::Le,
+            Tok::Gt => BinOp::Gt,
+            Tok::Ge => BinOp::Ge,
             _ => return None,
-        })
+        };
+        self.bump();
+        Some(op)
+    }
+
+    fn comparison(&mut self) -> PResult<Expr> {
+        let l = self.additive()?;
+        let Some(op) = self.cmp_op() else {
+            return Ok(l);
+        };
+        let r = self.additive()?;
+        if matches!(
+            self.peek(),
+            Tok::Kw(Kw::Is) | Tok::EqEq | Tok::Ne | Tok::Lt | Tok::Le | Tok::Gt | Tok::Ge
+        ) {
+            self.diags.push(
+                Diagnostic::error("E0112", self.span(), "comparisons cannot be chained")
+                    .with_note("combine them with `and`"),
+            );
+            return Err(Bail);
+        }
+        Ok(bin(op, l, r))
+    }
+
+    fn additive(&mut self) -> PResult<Expr> {
+        let mut l = self.multiplicative()?;
+        loop {
+            let op = match self.peek() {
+                Tok::Plus => BinOp::Add,
+                Tok::Minus => BinOp::Sub,
+                _ => return Ok(l),
+            };
+            self.bump();
+            let r = self.multiplicative()?;
+            l = bin(op, l, r);
+        }
+    }
+
+    fn multiplicative(&mut self) -> PResult<Expr> {
+        let mut l = self.unary()?;
+        loop {
+            let op = match self.peek() {
+                Tok::Star => BinOp::Mul,
+                Tok::Slash => BinOp::Div,
+                _ => return Ok(l),
+            };
+            self.bump();
+            let r = self.unary()?;
+            l = bin(op, l, r);
+        }
     }
 
     fn unary(&mut self) -> PResult<Expr> {
-        let start = self.span();
-        let op = match self.peek() {
-            Tok::Minus => UnOp::Neg,
-            Tok::Kw(Kw::Not) => UnOp::Not,
-            _ => return self.postfix(),
-        };
-        self.bump();
-        let inner = self.unary()?;
-        let span = start.to(inner.span);
-        Ok(Expr {
-            kind: ExprKind::Unary(op, Box::new(inner)),
-            span,
-        })
+        if self.at(&Tok::Minus) {
+            let start = self.bump().span;
+            let inner = self.unary()?;
+            let span = start.to(inner.span);
+            return Ok(Expr {
+                kind: ExprKind::Unary(UnOp::Neg, Box::new(inner)),
+                span,
+            });
+        }
+        self.postfix()
     }
 
     fn postfix(&mut self) -> PResult<Expr> {
@@ -866,9 +1153,17 @@ impl Parser {
             Tok::Int(n) => ExprKind::Int(n),
             Tok::Float(f) => ExprKind::Float(f),
             Tok::Str(s) => ExprKind::Str(s),
-            Tok::Kw(Kw::True) => ExprKind::Bool(true),
-            Tok::Kw(Kw::False) => ExprKind::Bool(false),
-            Tok::Kw(Kw::Null) => ExprKind::Null,
+            Tok::Kw(Kw::Yes | Kw::True) => ExprKind::Bool(true),
+            Tok::Kw(Kw::No | Kw::False) => ExprKind::Bool(false),
+            Tok::Kw(Kw::Missing) => ExprKind::Missing,
+            Tok::Ident(n) if n == "run" && matches!(self.peek_at(1), Tok::Ident(_)) => {
+                self.bump();
+                let run = self.run_target()?;
+                return Ok(Expr {
+                    kind: ExprKind::Run(run),
+                    span: span.to(self.prev_span()),
+                });
+            }
             Tok::Ident(n) => ExprKind::Var(n),
             Tok::LParen => {
                 self.bump();
@@ -895,7 +1190,7 @@ impl Parser {
                 self.bump();
                 let mut fields = vec![];
                 while !self.at(&Tok::RBrace) {
-                    let key = self.qual_name()?;
+                    let key = self.ident()?;
                     self.expect(Tok::Colon)?;
                     let value = self.expr()?;
                     fields.push((key, value));
@@ -905,13 +1200,27 @@ impl Parser {
                 }
                 let end = self.expect(Tok::RBrace)?;
                 return Ok(Expr {
-                    kind: ExprKind::Record(fields),
+                    kind: ExprKind::Record { ty: None, fields },
                     span: span.to(end),
                 });
             }
-            _ => return Err(self.error_here("an expression")),
+            _ => return Err(self.error_here("a value")),
         };
         self.bump();
         Ok(Expr { kind, span })
+    }
+}
+
+enum TestEntry {
+    Input(Ident, Expr),
+    Pretend(Pretend),
+    Expect(Expect),
+}
+
+fn bin(op: BinOp, l: Expr, r: Expr) -> Expr {
+    let span = l.span.to(r.span);
+    Expr {
+        kind: ExprKind::Binary(op, Box::new(l), Box::new(r)),
+        span,
     }
 }

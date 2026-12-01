@@ -1,0 +1,12 @@
+[project]
+name = "support-example"
+
+[models.default]
+provider = "anthropic"
+model = "claude-sonnet-5-5"
+api_key = { env = "ANTHROPIC_API_KEY" }
+
+[models.fast]
+provider = "anthropic"
+model = "claude-haiku-5-5"
+api_key = { env = "ANTHROPIC_API_KEY" }

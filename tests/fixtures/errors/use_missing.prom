@@ -1,0 +1,4 @@
+# expect: E0201
+use /nowhere/billing
+flow f message as text, gives text:
+    finish with message

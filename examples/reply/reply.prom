@@ -1,0 +1,32 @@
+# Trả lời tin nhắn khách: một file, không cần cấu hình gì thêm.
+# Chạy: prom run reply.prom --input '{"message": "Shop ơi, áo size M còn không?"}'
+
+flow reply message as text, gives text:
+
+    ask kind, answer is one of question, complaint, spam:
+        Tin nhắn này của khách là câu hỏi, lời phàn nàn, hay tin rác?
+
+    when kind is spam:
+        stop with "Bỏ qua tin rác"
+
+    when kind is complaint:
+        ask apology, answer is text:
+            Viết lời xin lỗi ngắn, chân thành, hứa sẽ kiểm tra và phản hồi trong ngày.
+        finish with apology
+
+    otherwise:
+        ask response, answer is text:
+            Trả lời câu hỏi của khách thật ngắn gọn, thân thiện.
+        finish with response
+
+
+test "tin rác bị bỏ qua":
+    message: "Trúng thưởng 100 triệu, bấm link ngay"
+    pretend kind is spam
+    expect stop: "Bỏ qua tin rác"
+
+test "phàn nàn thì xin lỗi":
+    message: "Giao hàng trễ 3 ngày rồi"
+    pretend kind is complaint
+    pretend apology is "Shop xin lỗi bạn..."
+    expect steps: kind, apology

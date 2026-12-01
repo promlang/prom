@@ -1,125 +1,109 @@
-# Prom: bảng tra keyword (M0)
+# Prom: bảng tra nhanh (v0.2)
 
-Tra nhanh. Định nghĩa đầy đủ ở [`m0-core.md`](m0-core.md).
+Định nghĩa đầy đủ ở [`core.md`](core.md).
 
-> **Quy tắc vàng:** keyword và khung cấu trúc dùng tiếng Anh, cố định. Khối prompt (sau `step ...:`) và chuỗi mô tả viết bằng ngôn ngữ nào cũng được.
+> Khung viết bằng từ khóa tiếng Anh. Prompt (khối dưới `ask ...:`) và chuỗi mô tả viết bằng ngôn ngữ nào cũng được.
 
-## Khai báo cấp file
+## Dự án
 
-| Keyword | Công dụng | Cú pháp |
-|---|---|---|
-| `module` | Tên module, dòng đầu file, mỗi file một module | `module Support` |
-| `use` | Import thư viện chuẩn | `use prom.aiProvider` |
-| `use … from` | Import module khác (chỉ đọc khung, không nạp prompt) | `use Billing from "./billing.prom"` |
-| `provider` | Khai báo nhà cung cấp AI | `provider fast = prom.aiProvider.anthropic({ model: "…", apiKey: env("…") })` |
-| | Bí danh tới provider khác | `provider default = Common.main` |
-| `type` | Kiểu bản ghi, trường có thể kèm mô tả | `type Ticket { subject: string, body: string "Nguyên văn" }` |
-| `enum` | Tập giá trị hữu hạn, giá trị có thể kèm mô tả | `enum Category { billing "Thanh toán", bug, other }` |
-| `knowledge` | Khai báo tài liệu, chỉ nạp khi step ghi `with` | `knowledge faq = file("./faq.md")` |
-| `fn` | Hàm, bắt buộc có kiểu tham số và kiểu trả về | `fn handle(ticket: Ticket) -> Reply:` |
-
-## Câu lệnh trong hàm
-
-| Keyword | Công dụng | Cú pháp |
-|---|---|---|
-| `step` | Bước AI. Kết quả gán vào biến cùng tên | `step classify(ticket) -> Category:` + khối prompt |
-| `using` | Chọn provider cho step (mặc định: `default` của module) | `step x(a) -> T using fast:` |
-| `with` | Nạp knowledge vào context của step | `step x(a) -> T with faq, policy:` |
-| `let` | Khai báo biến (tất định) | `let total = sum(lines, "amount")` |
-| *(gán lại)* | Gán lại biến đã khai báo bằng `let` | `total = total + 1` |
-| `if` / `else` | Rẽ nhánh theo điều kiện tất định | `if total > 1_000_000:` … `else:` … |
-| `match` | Rẽ nhánh theo giá trị, phải phủ đủ mọi giá trị enum hoặc có `_` | `match classify:` |
-| `->` *(trong match)* | Nhánh một dòng | `billing -> return Billing.handle(ticket)` |
-| `_` | Nhánh mặc định của `match` | `_ -> fail "Không hỗ trợ"` |
-| `for … in` | Lặp. Step bên trong chạy mỗi vòng một context riêng | `for line in invoice.lines:` |
-| `return` | Trả về giá trị | `return reply` |
-| `fail` | Dừng hàm với lỗi | `fail "Tổng tiền không khớp"` |
-
-## Test: `examples`
-
-| Keyword | Công dụng | Cú pháp |
-|---|---|---|
-| `examples` | Khối test, đặt cuối thân hàm | `examples:` |
-| `"tên"` | Một ví dụ | `"Khách bị trừ tiền 2 lần":` |
-| `input` | Đối số đầu vào | `input: { ticket: { subject: "…", body: "…" } }` |
-| `given` | Cố định output của step, không gọi AI. Step trong vòng lặp dùng danh sách | `given: { classify: billing, Billing.handle.assess: { … } }` |
-| `path` | Đường đi mong đợi | `path: classify > Billing.handle.assess` |
-| `fails` | Mong đợi hàm `fail` với thông báo này | `fails: "Tổng tiền không khớp"` |
-
-## Kiểu dữ liệu
-
-| Kiểu | Ý nghĩa | Ví dụ |
-|---|---|---|
-| `string` | Chuỗi | `"xin chào"` |
-| `int` | Số nguyên | `42`, `1_000_000` |
-| `number` | Số thực | `1.5` |
-| `bool` | Đúng/sai | `true`, `false` |
-| `[T]` | Danh sách | `[1, 2, 3]` |
-| `T?` | Có thể `null` | `email: string?` |
-| `{ … }` | Literal bản ghi, kiểu lấy theo ngữ cảnh | `{ message: "…", escalate: true }` |
-
-## Toán tử và hàm có sẵn
-
-| Nhóm | Ký hiệu |
+| Thứ | Ở đâu |
 |---|---|
-| Số học | `+ - * /` (`+` cũng nối danh sách) |
-| So sánh | `== != < <= > >=` (`null` chỉ dùng với `==`, `!=`) |
-| Logic | `and or not` (ngắn mạch) |
-| Truy cập | `a.b`, `a[0]`, `Module.name` |
-| Hàm có sẵn | `len(x)`, `sum(list, "field")`, `env("NAME")`, `file("./path")` |
-| Chú thích | `# …` (chỉ trong phần cấu trúc, không có tác dụng trong khối prompt) |
+| Model, API key | `prom.toml`, mục `[models.<tên>]` |
+| Module | mỗi file `.prom`, tên là đường dẫn từ gốc dự án: `/support/billing` |
+| Tên file, thư mục | chỉ ASCII: chữ thường, số, `_`, `-` |
+| Import | không bắt buộc, tên được tự tìm trong dự án |
 
-## Keyword theo ngữ cảnh
+## Khai báo
 
-`examples`, `input`, `given`, `path`, `fails` chỉ đặc biệt khi nằm trong khối `examples` (và `examples:` ở đầu dòng trong thân hàm). Ở chỗ khác chúng là tên bình thường.
-
-## Keyword giữ chỗ (chưa định nghĩa)
-
-| Keyword | Hướng dự kiến |
+| Viết | Nghĩa |
 |---|---|
-| `ensure` | Bất biến bằng ngôn ngữ tự nhiên |
-| `rule` | Bước được AI dịch một lần thành logic tất định rồi cache lại |
-| `state` | Trạng thái dùng chung giữa các bước, khai báo tường minh |
-| `tools` | Cho AI trong step gọi hàm khác (chỉ thấy chữ ký) |
-| `serve` | Biến hàm thành HTTP endpoint |
+| `use /support/billing` | đặt tên ngắn `billing` cho module (không bắt buộc) |
+| `use /finance/vat as vat` | đặt tên ngắn tùy ý |
+| `ticket has:` + các trường | kiểu bản ghi |
+| `email: text, optional "mô tả"` | một trường: kiểu, có thể trống, mô tả cho AI |
+| `category is one of:` + các lựa chọn | tập lựa chọn đặt tên, dùng lại nhiều nơi (nâng cao) |
+| `knowledge policy from "docs/policy.md"` | tài liệu (không bắt buộc nếu tên trùng tên file) |
+| `flow handle ticket, gives reply:` | một quy trình |
+| `flow refund ticket and order, gives reply:` | nhiều đầu vào |
+| `flow process document as text, gives result:` | đầu vào có kiểu khác tên |
+
+## Câu lệnh trong flow
+
+| Viết | Nghĩa |
+|---|---|
+| `ask topic, answer is one of a, b, c:` + prompt | hỏi AI chọn một trong các lựa chọn, câu trả lời vào biến `topic` |
+| `ask note, answer is text:` + prompt | hỏi AI, trả lời bằng chữ |
+| `ask x about ticket and order, answer is T:` | chỉ cho AI thấy `ticket` và `order` |
+| `..., using fast` | dùng model `fast` trong `prom.toml` |
+| `..., with policy and faq` | đưa thêm tài liệu cho câu hỏi này |
+| `set total to sum(lines, amount)` | gán biến |
+| `add item to booked` | thêm vào cuối danh sách |
+| `if ...:` / `else if ...:` / `else:` | rẽ nhánh theo điều kiện |
+| `when topic is billing: ...` | rẽ nhánh theo câu trả lời, phải đủ nhánh hoặc có `otherwise` |
+| `otherwise:` | các trường hợp còn lại |
+| `for each line in invoice.lines:` | lặp |
+| `set r to run billing.handle` | chạy flow khác, tự truyền đầu vào cùng tên |
+| `run billing.handle with ticket: t` | truyền đầu vào khác tên |
+| `hand over to billing.handle` | chuyển hẳn cho flow khác, lấy kết quả của nó |
+| `finish with reply` | kết thúc, trả kết quả |
+| `stop with "Lý do"` | dừng với lỗi |
+
+## Điều kiện
+
+| Viết | Nghĩa |
+|---|---|
+| `a is b`, `a is not b` | bằng, khác (`==`, `!=` cũng được) |
+| `a is missing`, `a is not missing` | trống, không trống |
+| `> < >= <=` | so sánh số |
+| `and or not` | và, hoặc, phủ định |
+
+## Kiểu và giá trị
+
+| Kiểu | Giá trị |
+|---|---|
+| `text` | `"Xin chào"` |
+| `number`, `integer` | `1.5`, `42`, `1_000_000` |
+| `yes/no` | `yes`, `no` |
+| `list of X` | `["a", "b"]` |
+| trống | `missing` |
+| bản ghi | khối thụt lề dưới tên kiểu, hoặc `{ a: 1, b: "x" }` |
+
+## Test
+
+| Viết | Nghĩa |
+|---|---|
+| `test "tên":` | một test (thêm `for <flow>` nếu file có nhiều flow) |
+| `ticket:` + các trường | dữ liệu đầu vào |
+| `pretend topic is billing` | cố định câu trả lời, không gọi AI |
+| `pretend billing.assess is assessment:` + các trường | cố định câu trả lời ở module khác |
+| `pretend account is office then software` | câu hỏi trong vòng lặp, mỗi vòng một câu trả lời |
+| `expect steps: topic, billing.assess` | đường đi mong đợi |
+| `expect stop: "Lý do"` | lỗi mong đợi |
 
 ## Dòng lệnh
 
-| Lệnh | Mốc | Việc làm |
-|---|---|---|
-| `prom check <file>` | M1 | Kiểm tra cú pháp, kiểu, `match` đủ nhánh, mọi đường đều `return`/`fail` |
-| `prom run <file> --input <json>` | M2 | Chạy hàm |
-| `prom trace <run-id>` | M4 | Xem đường đi, context, output, chi phí từng step |
-| `prom replay <run-id>` | M4 | Phát lại một lần chạy, không gọi AI |
-| `prom test [--offline]` | M5 | Chạy `examples`. `--offline` chỉ chạy ví dụ đã `given` đủ |
+| Lệnh | Việc làm |
+|---|---|
+| `prom check` | kiểm tra cả dự án |
+| `prom run <flow> --input <file.json>` | chạy một flow |
+| `prom test [--offline]` | chạy test |
+| `prom trace <run-id>` | xem từng bước của một lần chạy |
+| `prom replay <run-id>` | phát lại một lần chạy, không gọi AI |
 
 ## Khung mẫu
 
 ```prom
-module MyFlow
+flow review request as text, gives text:
 
-use prom.aiProvider
-
-provider default = prom.aiProvider.anthropic({
-    model: "claude-sonnet-5-5",
-    apiKey: env("ANTHROPIC_API_KEY")
-})
-
-type Input { text: string }
-enum Kind { a, b }
-
-fn run(input: Input) -> string:
-
-    step decide(input) -> Kind:
+    ask verdict, answer is one of approve, reject:
         <prompt viết bằng ngôn ngữ bất kỳ>
 
-    match decide:
-        a -> return "A"
-        b -> return "B"
+    when verdict is approve:  finish with "Đã duyệt"
+    when verdict is reject:   finish with "Từ chối"
 
-    examples:
-        "định tuyến a":
-            input: { input: { text: "…" } }
-            given: { decide: a }
-            path: decide
+
+test "duyệt (offline)":
+    request: "..."
+    pretend verdict is approve
+    expect steps: verdict
 ```

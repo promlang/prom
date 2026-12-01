@@ -1,0 +1,7 @@
+# expect: E0242 E0241
+flow f message as text, gives text:
+    ask s, answer is text:
+        Một.
+    ask s, answer is text:
+        Hai.
+    finish with s

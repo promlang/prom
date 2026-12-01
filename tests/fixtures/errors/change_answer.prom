@@ -1,0 +1,6 @@
+# expect: E0243
+flow f message as text, gives text:
+    ask summary, answer is text:
+        Tóm tắt.
+    set summary to "khác"
+    finish with summary

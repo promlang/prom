@@ -1,4 +1,3 @@
 # expect: E0003
-module M
-fn f(x: int) -> int:
-	return x
+flow f message as text, gives text:
+	finish with message

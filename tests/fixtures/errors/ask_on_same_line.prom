@@ -1,0 +1,6 @@
+# expect: E0108
+flow f message as text, gives text:
+    ask kind, answer is one of a, b:
+        Phân loại tin nhắn.
+    when kind is a: ask x, answer is text:
+    otherwise: finish with "b"

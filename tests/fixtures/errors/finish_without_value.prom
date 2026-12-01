@@ -1,0 +1,3 @@
+# expect: E0271
+flow f message as text, gives text:
+    finish

@@ -1,0 +1,3 @@
+# expect: E0253
+flow f message as text, gives text:
+    hand over to other.g

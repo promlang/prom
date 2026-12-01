@@ -1,100 +1,82 @@
 # Ví dụ 2: đọc và kiểm tra hóa đơn.
-# Minh họa: trộn bước AI (trích xuất, phân loại) với bước tất định (tính tổng, đối chiếu),
-# step bên trong vòng lặp, và fail có thể test được.
+# Trộn câu hỏi AI (trích xuất, phân loại) với kiểm tra cố định (tính tổng, đối chiếu).
 
-module Invoice
-
-use prom.aiProvider
-
-provider default = prom.aiProvider.anthropic({
-    model: "claude-sonnet-5-5",
-    apiKey: env("ANTHROPIC_API_KEY")
-})
-
-provider fast = prom.aiProvider.anthropic({
-    model: "claude-haiku-5-5",
-    apiKey: env("ANTHROPIC_API_KEY")
-})
-
-type Line {
-    description: string
+line has:
+    description: text
     quantity: number
-    unitPrice: number   "Đơn giá chưa VAT, đơn vị VND"
-    amount: number      "Thành tiền chưa VAT, đơn vị VND"
-}
+    unit_price: number    "Đơn giá chưa VAT, đơn vị VND"
+    amount: number        "Thành tiền chưa VAT, đơn vị VND"
 
-type Extracted {
-    vendor: string
-    taxCode: string?    "Mã số thuế người bán"
-    lines: [Line]
-    subtotal: number    "Cộng tiền hàng chưa VAT"
-    vat: number         "Tiền thuế GTGT"
-    total: number       "Tổng tiền thanh toán"
-}
+invoice has:
+    vendor: text
+    tax_code: text, optional   "Mã số thuế người bán"
+    lines: list of line
+    subtotal: number      "Cộng tiền hàng chưa VAT"
+    vat: number           "Tiền thuế GTGT"
+    total: number         "Tổng tiền thanh toán"
 
-enum Account {
+account_type is one of:
     office      "Văn phòng phẩm, thiết bị văn phòng"
     software    "Phần mềm, dịch vụ đám mây, bản quyền"
     travel      "Đi lại, công tác, khách sạn"
     other
-}
 
-type BookedLine {
-    line: Line
-    account: Account
-}
+booked_line has:
+    line: line
+    account: account_type
 
-type Result {
-    vendor: string
+result has:
+    vendor: text
     total: number
-    booked: [BookedLine]
-}
+    booked: list of booked_line
 
-fn process(document: string) -> Result:
+flow process document as text, gives result:
 
-    step extract(document) -> Extracted:
+    ask extracted, answer is invoice:
         Trích xuất thông tin từ hóa đơn GTGT bên dưới.
         Giữ nguyên số liệu như in trên hóa đơn, không tự tính lại.
-        Nếu một trường không có trên hóa đơn, để null.
+        Trường nào không có trên hóa đơn thì để trống.
 
-    # Kiểm tra tất định: không gọi AI, luôn tái lập.
-    let computed = sum(extract.lines, "amount")
-    if computed != extract.subtotal:
-        fail "Tổng các dòng không khớp với cộng tiền hàng"
-    if extract.subtotal + extract.vat != extract.total:
-        fail "Cộng tiền hàng và thuế không khớp với tổng thanh toán"
+    # Kiểm tra cố định: không gọi AI, lần nào chạy cũng ra cùng kết quả.
+    if sum(extracted.lines, amount) is not extracted.subtotal:
+        stop with "Tổng các dòng không khớp với cộng tiền hàng"
+    if extracted.subtotal + extracted.vat is not extracted.total:
+        stop with "Cộng tiền hàng và thuế không khớp với tổng thanh toán"
 
-    let booked = []
-    for line in extract.lines:
-        step categorize(line, vendor = extract.vendor) -> Account using fast:
+    set booked to []
+    for each item in extracted.lines:
+        ask account about item and extracted.vendor, answer is account_type, using fast:
             Xếp dòng hàng này vào tài khoản chi phí phù hợp nhất.
-        booked = booked + [{ line: line, account: categorize }]
+        add { line: item, account: account } to booked
 
-    return { vendor: extract.vendor, total: extract.total, booked: booked }
+    finish with result:
+        vendor: extracted.vendor
+        total: extracted.total
+        booked: booked
 
-    examples:
-        "Hóa đơn sai tổng bị từ chối (không gọi AI)":
-            input: { document: "..." }
-            given: {
-                extract: {
-                    vendor: "Công ty A", taxCode: null,
-                    lines: [{ description: "Giấy A4", quantity: 10, unitPrice: 50_000, amount: 500_000 }],
-                    subtotal: 600_000, vat: 60_000, total: 660_000
-                }
-            }
-            fails: "Tổng các dòng không khớp với cộng tiền hàng"
 
-        "Hóa đơn hai dòng đi qua hai lần categorize":
-            input: { document: "..." }
-            given: {
-                extract: {
-                    vendor: "Công ty B", taxCode: "0101234567",
-                    lines: [
-                        { description: "Giấy A4", quantity: 10, unitPrice: 50_000, amount: 500_000 },
-                        { description: "Bản quyền phần mềm 1 năm", quantity: 1, unitPrice: 2_000_000, amount: 2_000_000 }
-                    ],
-                    subtotal: 2_500_000, vat: 250_000, total: 2_750_000
-                },
-                categorize: [office, software]
-            }
-            path: extract > categorize > categorize
+test "Hóa đơn sai tổng bị từ chối (offline)":
+    document: "..."
+    pretend extracted is invoice:
+        vendor: "Công ty A"
+        tax_code: missing
+        lines: [{ description: "Giấy A4", quantity: 10, unit_price: 50_000, amount: 500_000 }]
+        subtotal: 600_000
+        vat: 60_000
+        total: 660_000
+    expect stop: "Tổng các dòng không khớp với cộng tiền hàng"
+
+test "Hóa đơn hai dòng hỏi phân loại hai lần (offline)":
+    document: "..."
+    pretend extracted is invoice:
+        vendor: "Công ty B"
+        tax_code: "0101234567"
+        lines: [
+            { description: "Giấy A4", quantity: 10, unit_price: 50_000, amount: 500_000 },
+            { description: "Bản quyền phần mềm 1 năm", quantity: 1, unit_price: 2_000_000, amount: 2_000_000 }
+        ]
+        subtotal: 2_500_000
+        vat: 250_000
+        total: 2_750_000
+    pretend account is office then software
+    expect steps: extracted, account, account

@@ -1,14 +1,8 @@
-module Bugs
+flow handle ticket, gives reply:
 
-use Common from "./common.prom"
-
-provider default = Common.main
-
-fn handle(ticket: Common.Ticket) -> Common.Reply:
-
-    step summarize(ticket) -> Common.Reply:
+    ask summary, answer is reply:
         Tóm tắt lỗi khách gặp phải. Nếu ticket chưa có các bước để tái hiện lỗi,
         thiết bị hoặc phiên bản ứng dụng, hãy hỏi thêm những thông tin đó.
-        Luôn đặt escalate = true để đội kỹ thuật xem xét.
+        Luôn đặt escalate là yes để đội kỹ thuật xem xét.
 
-    return summarize
+    finish with summary

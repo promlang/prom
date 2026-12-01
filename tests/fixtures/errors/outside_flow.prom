@@ -1,0 +1,3 @@
+# expect: E0114
+ask x, answer is text:
+    Trả lời.

@@ -1,0 +1,6 @@
+# expect: E0207
+phiếu has:
+    chủ_đề: text
+    chu_de: text
+flow f phiếu, gives text:
+    finish with phiếu.chu_de

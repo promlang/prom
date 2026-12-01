@@ -1,57 +1,58 @@
 # Ví dụ 1: tiếp nhận và định tuyến ticket hỗ trợ khách hàng.
-# Minh họa: import nhiều module, provider theo từng bước, match bắt buộc đầy đủ,
-# knowledge nạp theo nhu cầu, và prompt viết bằng nhiều ngôn ngữ.
+# Không có dòng import nào: billing, bugs và tài liệu faq được tự tìm trong dự án.
 
-module Support
+ticket has:
+    subject: text
+    body: text            "Nội dung khách gửi, giữ nguyên văn"
+    email: text, optional
 
-use Common from "./common.prom"
-use Billing from "./billing.prom"
-use Bugs from "./bugs.prom"
+reply has:
+    message: text         "Câu trả lời gửi cho khách, cùng ngôn ngữ với ticket"
+    escalate: yes/no      "yes nếu cần chuyển cho nhân viên xử lý"
 
-provider default = Common.main
+flow handle ticket, gives reply:
 
-knowledge faq = file("./faq.md")
-
-enum Category {
-    billing   "Thanh toán, hóa đơn, trừ tiền, hoàn tiền"
-    bug       "Ứng dụng lỗi, crash, không hoạt động đúng"
-    other     "Mọi vấn đề còn lại"
-}
-
-fn handle(ticket: Common.Ticket) -> Common.Reply:
-
-    step classify(ticket) -> Category using Common.fast:
-        Đọc ticket và xác định khách đang gặp vấn đề thuộc nhóm nào.
+    ask topic, answer is one of billing, bug, other, using fast:
+        Đọc ticket và xác định khách đang gặp vấn đề thuộc nhóm nào:
+        - billing: thanh toán, hóa đơn, trừ tiền, hoàn tiền
+        - bug: ứng dụng lỗi, crash, không hoạt động đúng
+        - other: mọi vấn đề còn lại
         Chỉ dựa vào nội dung khách viết, không suy đoán thêm.
         Nếu ticket đề cập nhiều vấn đề, chọn vấn đề khách bức xúc nhất.
 
-    match classify:
-        billing -> return Billing.handle(ticket)
-        bug     -> return Bugs.handle(ticket)
-        other:
-            step general(ticket) -> Common.Reply with faq:
-                Trả lời khách dựa trên FAQ đính kèm.
-                Nếu FAQ không có câu trả lời, nói rõ là sẽ chuyển cho nhân viên
-                và đặt escalate = true. Không bịa thông tin ngoài FAQ.
-            return general
+    when topic is billing:  hand over to billing.handle
+    when topic is bug:      hand over to bugs.handle
+    otherwise:
+        ask faq_reply, answer is reply, with faq:
+            Trả lời khách dựa trên FAQ đính kèm.
+            Nếu FAQ không có câu trả lời, nói rõ là sẽ chuyển cho nhân viên
+            và đặt escalate là yes. Không bịa thông tin ngoài FAQ.
+        finish with faq_reply
 
-    examples:
-        "Hoàn tiền lớn luôn chuyển cho người (không gọi AI)":
-            input: { ticket: { subject: "Hoàn tiền", body: "..." } }
-            given: {
-                classify: billing,
-                Billing.handle.assess: { eligible: true, reason: "Trừ tiền 2 lần", amount: 8_000_000 }
-            }
-            path: classify > Billing.handle.assess
 
-        "Định tuyến lỗi (không gọi AI)":
-            input: { ticket: { subject: "App crash", body: "..." } }
-            given: {
-                classify: bug,
-                Bugs.handle.summarize: { message: "...", escalate: true }
-            }
-            path: classify > Bugs.handle.summarize
+test "Hoàn tiền lớn luôn chuyển cho người (offline)":
+    ticket:
+        subject: "Hoàn tiền"
+        body: "Tôi bị trừ 2 lần cho đơn #1234"
+    pretend topic is billing
+    pretend billing.assess is assessment:
+        eligible: yes
+        reason: "Trừ tiền 2 lần cho cùng một đơn"
+        amount: 8_000_000
+    expect steps: topic, billing.assess
 
-        "Phân loại thật bằng AI":
-            input: { ticket: { subject: "Hoàn tiền", body: "Tôi bị trừ 2 lần cho cùng một đơn hàng #1234, giá 300.000đ, nhờ shop hoàn lại giúp." } }
-            path: classify > Billing.handle.assess > Billing.handle.reply
+test "Báo lỗi đi sang bugs (offline)":
+    ticket:
+        subject: "App crash"
+        body: "Mở app là bị thoát ra"
+    pretend topic is bug
+    pretend bugs.summary is reply:
+        message: "Bạn cho mình xin phiên bản app và dòng máy nhé."
+        escalate: yes
+    expect steps: topic, bugs.summary
+
+test "Phân loại thật bằng AI":
+    ticket:
+        subject: "Hoàn tiền"
+        body: "Tôi bị trừ 2 lần cho cùng một đơn hàng #1234, giá 300.000đ, nhờ shop hoàn lại giúp."
+    expect steps: topic, billing.assess, billing.response

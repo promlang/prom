@@ -3,123 +3,102 @@
 //! Prom has two reading modes (spec §2.2):
 //! - **structure**: normal tokens, `#` comments, indentation produces
 //!   `Indent`/`Dedent` like Python, newlines inside brackets are ignored;
-//! - **prompt**: the indented block right after a `step ...:` header is taken
+//! - **prompt**: the indented block right after an `ask ...:` header is taken
 //!   verbatim as a single [`Tok::Prompt`] token. No comments, no escapes.
 
 use crate::diag::Diagnostic;
 use crate::span::{FileId, Span};
+use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::char::is_combining_mark;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kw {
-    Module,
     Use,
-    From,
-    Provider,
-    Type,
-    Enum,
-    Knowledge,
-    Fn,
-    Step,
-    Using,
-    With,
-    Let,
+    Flow,
+    Ask,
+    Set,
+    Add,
     If,
     Else,
-    Match,
+    When,
+    Otherwise,
     For,
-    In,
-    Return,
-    Fail,
-    True,
-    False,
-    Null,
+    Finish,
+    Stop,
+    Test,
+    Pretend,
+    Expect,
+    Knowledge,
     And,
     Or,
     Not,
-    // Reserved for later milestones (spec §2.6).
-    Ensure,
-    Rule,
-    State,
-    Tools,
-    Serve,
+    Is,
+    Yes,
+    No,
+    True,
+    False,
+    Missing,
 }
 
 impl Kw {
     fn from_str(s: &str) -> Option<Kw> {
         Some(match s {
-            "module" => Kw::Module,
             "use" => Kw::Use,
-            "from" => Kw::From,
-            "provider" => Kw::Provider,
-            "type" => Kw::Type,
-            "enum" => Kw::Enum,
-            "knowledge" => Kw::Knowledge,
-            "fn" => Kw::Fn,
-            "step" => Kw::Step,
-            "using" => Kw::Using,
-            "with" => Kw::With,
-            "let" => Kw::Let,
+            "flow" => Kw::Flow,
+            "ask" => Kw::Ask,
+            "set" => Kw::Set,
+            "add" => Kw::Add,
             "if" => Kw::If,
             "else" => Kw::Else,
-            "match" => Kw::Match,
+            "when" => Kw::When,
+            "otherwise" => Kw::Otherwise,
             "for" => Kw::For,
-            "in" => Kw::In,
-            "return" => Kw::Return,
-            "fail" => Kw::Fail,
-            "true" => Kw::True,
-            "false" => Kw::False,
-            "null" => Kw::Null,
+            "finish" => Kw::Finish,
+            "stop" => Kw::Stop,
+            "test" => Kw::Test,
+            "pretend" => Kw::Pretend,
+            "expect" => Kw::Expect,
+            "knowledge" => Kw::Knowledge,
             "and" => Kw::And,
             "or" => Kw::Or,
             "not" => Kw::Not,
-            "ensure" => Kw::Ensure,
-            "rule" => Kw::Rule,
-            "state" => Kw::State,
-            "tools" => Kw::Tools,
-            "serve" => Kw::Serve,
+            "is" => Kw::Is,
+            "yes" => Kw::Yes,
+            "no" => Kw::No,
+            "true" => Kw::True,
+            "false" => Kw::False,
+            "missing" => Kw::Missing,
             _ => return None,
         })
     }
 
-    pub fn is_reserved(self) -> bool {
-        matches!(
-            self,
-            Kw::Ensure | Kw::Rule | Kw::State | Kw::Tools | Kw::Serve
-        )
-    }
-
     pub fn as_str(self) -> &'static str {
         match self {
-            Kw::Module => "module",
             Kw::Use => "use",
-            Kw::From => "from",
-            Kw::Provider => "provider",
-            Kw::Type => "type",
-            Kw::Enum => "enum",
-            Kw::Knowledge => "knowledge",
-            Kw::Fn => "fn",
-            Kw::Step => "step",
-            Kw::Using => "using",
-            Kw::With => "with",
-            Kw::Let => "let",
+            Kw::Flow => "flow",
+            Kw::Ask => "ask",
+            Kw::Set => "set",
+            Kw::Add => "add",
             Kw::If => "if",
             Kw::Else => "else",
-            Kw::Match => "match",
+            Kw::When => "when",
+            Kw::Otherwise => "otherwise",
             Kw::For => "for",
-            Kw::In => "in",
-            Kw::Return => "return",
-            Kw::Fail => "fail",
-            Kw::True => "true",
-            Kw::False => "false",
-            Kw::Null => "null",
+            Kw::Finish => "finish",
+            Kw::Stop => "stop",
+            Kw::Test => "test",
+            Kw::Pretend => "pretend",
+            Kw::Expect => "expect",
+            Kw::Knowledge => "knowledge",
             Kw::And => "and",
             Kw::Or => "or",
             Kw::Not => "not",
-            Kw::Ensure => "ensure",
-            Kw::Rule => "rule",
-            Kw::State => "state",
-            Kw::Tools => "tools",
-            Kw::Serve => "serve",
+            Kw::Is => "is",
+            Kw::Yes => "yes",
+            Kw::No => "no",
+            Kw::True => "true",
+            Kw::False => "false",
+            Kw::Missing => "missing",
         }
     }
 }
@@ -440,25 +419,21 @@ impl<'a> Lexer<'a> {
 
     fn ident(&mut self) {
         let start = self.pos;
-        let mut ascii = true;
         for ch in self.src[self.pos..].chars() {
-            if ch == '_' || ch.is_alphanumeric() {
-                ascii &= ch.is_ascii();
+            // Combining marks keep accented names whole when typed decomposed (NFD).
+            if ch == '_' || ch.is_alphanumeric() || is_combining_mark(ch) {
                 self.pos += ch.len_utf8();
             } else {
                 break;
             }
         }
-        let text = &self.src[start..self.pos];
-        if !ascii {
-            self.diags.push(
-                Diagnostic::error("E0002", self.span(start, self.pos), format!("identifier `{text}` is not ASCII"))
-                    .with_note("names in the structure must be ASCII; write non-English text inside prompts and descriptions instead"),
-            );
-        }
-        let tok = match Kw::from_str(text) {
+        let raw = &self.src[start..self.pos];
+        // Names are compared in NFC so the same accented name typed on
+        // different systems (composed or decomposed) is one name.
+        let text: String = raw.nfc().collect();
+        let tok = match Kw::from_str(&text) {
             Some(k) => Tok::Kw(k),
-            None => Tok::Ident(text.to_string()),
+            None => Tok::Ident(text),
         };
         self.push(tok, start, self.pos);
     }
@@ -560,7 +535,7 @@ impl<'a> Lexer<'a> {
         );
     }
 
-    /// If the logical line just lexed is a `step ...:` header, capture the
+    /// If the logical line just lexed is an `ask ...:` header, capture the
     /// following indented block verbatim as a prompt.
     fn maybe_prompt(&mut self, first: usize) {
         let toks = &self.tokens[first..];
@@ -568,7 +543,7 @@ impl<'a> Lexer<'a> {
             toks.iter()
                 .find(|t| t.tok != Tok::Indent && t.tok != Tok::Dedent)
                 .map(|t| &t.tok),
-            Some(Tok::Kw(Kw::Step))
+            Some(Tok::Kw(Kw::Ask))
         ) && toks.len() >= 2
             && toks[toks.len() - 1].tok == Tok::Newline
             && toks[toks.len() - 2].tok == Tok::Colon;
@@ -653,7 +628,7 @@ mod tests {
 
     #[test]
     fn prompt_block_is_verbatim() {
-        let src = "fn f(x: T) -> U:\n    step s(x) -> U:\n        # not a comment\n        Xin chào {x} -> \"quoted\"\n\n          indented more\n    return s\n";
+        let src = "flow f x, gives u:\n    ask s, answer is u:\n        # not a comment\n        Xin chào {x} -> \"quoted\"\n\n          indented more\n    finish with s\n";
         let t = toks(src);
         let prompt = t
             .iter()
@@ -669,20 +644,22 @@ mod tests {
             prompt,
             "# not a comment\nXin chào {x} -> \"quoted\"\n\n  indented more"
         );
-        assert!(t.contains(&Tok::Kw(Kw::Return)));
+        assert!(t.contains(&Tok::Kw(Kw::Finish)));
     }
 
     #[test]
     fn newlines_inside_brackets_are_ignored() {
-        let t = toks("module M\nprovider p = f({\n    a: 1,\n    b: 2\n})\n");
-        assert_eq!(t.iter().filter(|t| **t == Tok::Newline).count(), 2);
+        let t = toks("set p to f({\n    a: 1,\n    b: 2\n})\n");
+        assert_eq!(t.iter().filter(|t| **t == Tok::Newline).count(), 1);
         assert!(!t.contains(&Tok::Indent));
     }
 
     #[test]
-    fn non_ascii_identifier_is_an_error() {
-        let (_, d) = lex(FileId(0), "fn đặt_hàng() -> T:\n");
-        assert_eq!(d[0].code, "E0002");
+    fn unicode_names_are_nfc_normalized() {
+        // "chủ_đề" typed decomposed (NFD) and composed (NFC) is the same name.
+        let nfd = "chu\u{309}_\u{111}e\u{302}\u{300}\n";
+        let t = toks(nfd);
+        assert_eq!(t[0], Tok::Ident("chủ_đề".into()));
     }
 
     #[test]

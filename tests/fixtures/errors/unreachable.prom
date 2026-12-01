@@ -1,5 +1,4 @@
 # expect: W0271
-module M
-fn f(x: int) -> int:
-    return 1
-    return 2
+flow f message as text, gives text:
+    finish with "a"
+    finish with "b"

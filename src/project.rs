@@ -1,0 +1,350 @@
+//! A prom project: its root, optional `prom.toml`, and every module in it.
+//!
+//! Loading reads the *structure* of every `.prom` file so names can be found
+//! without imports. Prompt bodies are kept as text and never interpreted here.
+
+use crate::ast::File;
+use crate::diag::Diagnostic;
+use crate::span::{FileId, SourceMap, Span};
+use crate::{lexer, parser};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+pub const CONFIG_FILE: &str = "prom.toml";
+const PROVIDERS: [&str; 1] = ["anthropic"];
+const ALWAYS_SKIPPED: [&str; 3] = ["target", "node_modules", "dist"];
+
+#[derive(Clone, Debug)]
+pub struct Model {
+    pub provider: String,
+    pub model: String,
+    /// Environment variable holding the API key.
+    pub api_key_env: Option<String>,
+}
+
+#[derive(Debug)]
+pub struct Config {
+    pub name: Option<String>,
+    pub models: BTreeMap<String, Model>,
+    pub exclude: Vec<PathBuf>,
+}
+
+impl Default for Config {
+    /// Used when there is no `prom.toml`: a single file just runs.
+    fn default() -> Self {
+        let m = |model: &str| Model {
+            provider: "anthropic".into(),
+            model: model.into(),
+            api_key_env: Some("ANTHROPIC_API_KEY".into()),
+        };
+        let mut models = BTreeMap::new();
+        models.insert("default".to_string(), m("claude-sonnet-5-5"));
+        models.insert("fast".to_string(), m("claude-haiku-5-5"));
+        Config {
+            name: None,
+            models,
+            exclude: vec![],
+        }
+    }
+}
+
+pub struct Module {
+    pub file: FileId,
+    pub path: PathBuf,
+    /// `/support/billing`
+    pub rel: String,
+    /// `billing` (with `-` written as `_`, so it can be used as a name)
+    pub short: String,
+    pub ast: File,
+}
+
+pub struct KnowledgeFile {
+    /// File stem with `-` written as `_`: `refund_policy`.
+    pub key: String,
+    /// Path relative to the root, with `/` separators.
+    pub rel: String,
+}
+
+pub struct Project {
+    pub root: PathBuf,
+    pub config: Config,
+    pub has_config: bool,
+    pub sources: SourceMap,
+    pub modules: Vec<Module>,
+    pub knowledge: Vec<KnowledgeFile>,
+    /// The module for the file the user pointed at, if it was a file.
+    pub entry: Option<usize>,
+}
+
+/// Normalize a file or folder name so it can be compared with a prom name.
+pub fn name_key(s: &str) -> String {
+    s.replace('-', "_")
+}
+
+pub fn load(target: &Path) -> (Project, Vec<Diagnostic>) {
+    let mut diags = vec![];
+    let target = std::fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
+    let start_dir = if target.is_dir() {
+        target.clone()
+    } else {
+        target.parent().unwrap_or(Path::new(".")).to_path_buf()
+    };
+
+    let mut sources = SourceMap::default();
+    let config_dir = start_dir
+        .ancestors()
+        .find(|d| d.join(CONFIG_FILE).is_file())
+        .map(Path::to_path_buf);
+    let (root, config, has_config) = match config_dir {
+        Some(dir) => {
+            let path = dir.join(CONFIG_FILE);
+            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            let fid = sources.add(path, text);
+            let cfg = parse_config(fid, &sources.get(fid).text, &mut diags);
+            (dir, cfg, true)
+        }
+        None => (start_dir.clone(), Config::default(), false),
+    };
+
+    let mut files = vec![];
+    let mut knowledge = vec![];
+    // Without prom.toml the project is just the file's folder (not its
+    // subfolders): its siblings and documents, like a .php file on a host.
+    let recursive = has_config || target.is_dir();
+    scan(
+        &root,
+        &root,
+        &config.exclude,
+        recursive,
+        &mut files,
+        &mut knowledge,
+    );
+    if target.is_file() && !files.contains(&target) {
+        files.push(target.clone());
+    }
+    files.sort();
+
+    let mut modules = vec![];
+    let mut entry = None;
+    for path in files {
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            diags.push(Diagnostic::error(
+                "E0200",
+                Span::new(FileId(u32::MAX), 0, 0),
+                format!("cannot read {}", path.display()),
+            ));
+            continue;
+        };
+        let rel_path = path.strip_prefix(&root).unwrap_or(&path).to_path_buf();
+        let file = sources.add(path.clone(), text);
+        check_file_name(file, &rel_path, &mut diags);
+
+        let (tokens, mut ld) = lexer::lex(file, &sources.get(file).text);
+        let (ast, mut pd) = parser::parse(tokens);
+        diags.append(&mut ld);
+        diags.append(&mut pd);
+
+        let stemmed = rel_path.with_extension("");
+        let rel: String = stemmed
+            .components()
+            .map(|c| format!("/{}", c.as_os_str().to_string_lossy()))
+            .collect();
+        let short = name_key(
+            &stemmed
+                .file_name()
+                .map(|f| f.to_string_lossy().to_string())
+                .unwrap_or_default(),
+        );
+        if path == target {
+            entry = Some(modules.len());
+        }
+        modules.push(Module {
+            file,
+            path,
+            rel,
+            short,
+            ast,
+        });
+    }
+
+    (
+        Project {
+            root,
+            config,
+            has_config,
+            sources,
+            modules,
+            knowledge,
+            entry,
+        },
+        diags,
+    )
+}
+
+fn scan(
+    root: &Path,
+    dir: &Path,
+    exclude: &[PathBuf],
+    recursive: bool,
+    files: &mut Vec<PathBuf>,
+    knowledge: &mut Vec<KnowledgeFile>,
+) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') {
+            continue;
+        }
+        let rel = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
+        if exclude.iter().any(|e| rel.starts_with(e)) {
+            continue;
+        }
+        let Ok(ft) = entry.file_type() else { continue };
+        if ft.is_dir() {
+            if recursive && !ALWAYS_SKIPPED.contains(&name.as_str()) {
+                scan(root, &path, exclude, recursive, files, knowledge);
+            }
+        } else if ft.is_file() {
+            match path.extension().and_then(|e| e.to_str()) {
+                Some("prom") => files.push(path),
+                Some("md" | "txt") => {
+                    let stem = path
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().to_string())
+                        .unwrap_or_default();
+                    let rel_s = rel
+                        .components()
+                        .map(|c| c.as_os_str().to_string_lossy().to_string())
+                        .collect::<Vec<_>>()
+                        .join("/");
+                    knowledge.push(KnowledgeFile {
+                        key: name_key(&stem),
+                        rel: rel_s,
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// File and folder names of modules must be lowercase ASCII (spec §2.2).
+fn check_file_name(file: FileId, rel: &Path, diags: &mut Vec<Diagnostic>) {
+    let stemmed = rel.with_extension("");
+    for comp in stemmed.components() {
+        let part = comp.as_os_str().to_string_lossy();
+        let ok = !part.is_empty()
+            && part
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-');
+        if !ok {
+            diags.push(
+                Diagnostic::error("E0205", Span::new(file, 0, 0), format!("`{}` is not a valid module path", rel.display()))
+                    .with_note(format!(
+                        "file and folder names may only use lowercase a-z, 0-9, `_` and `-`; rename `{part}` (names with accents break across git, operating systems and URLs)"
+                    )),
+            );
+            return;
+        }
+    }
+}
+
+fn parse_config(file: FileId, text: &str, diags: &mut Vec<Diagnostic>) -> Config {
+    let mut cfg = Config::default();
+    let whole = Span::new(file, 0, 0);
+    let table: toml::Table = match text.parse() {
+        Ok(t) => t,
+        Err(e) => {
+            let span = e
+                .span()
+                .map(|r| Span::new(file, r.start, r.end.max(r.start + 1)))
+                .unwrap_or(whole);
+            diags.push(Diagnostic::error(
+                "E0209",
+                span,
+                format!("prom.toml is not valid TOML: {}", e.message()),
+            ));
+            return cfg;
+        }
+    };
+    let err = |diags: &mut Vec<Diagnostic>, msg: String| {
+        diags.push(Diagnostic::error("E0209", whole, msg))
+    };
+
+    if let Some(p) = table.get("project").and_then(|v| v.as_table()) {
+        cfg.name = p.get("name").and_then(|v| v.as_str()).map(String::from);
+    }
+    if let Some(models) = table.get("models") {
+        let Some(models) = models.as_table() else {
+            err(
+                diags,
+                "`models` in prom.toml must be a table like [models.default]".into(),
+            );
+            return cfg;
+        };
+        for (name, v) in models {
+            let Some(m) = v.as_table() else {
+                err(diags, format!("[models.{name}] must be a table"));
+                continue;
+            };
+            let provider = m
+                .get("provider")
+                .and_then(|v| v.as_str())
+                .unwrap_or("anthropic")
+                .to_string();
+            if !PROVIDERS.contains(&provider.as_str()) {
+                err(
+                    diags,
+                    format!(
+                        "[models.{name}]: unknown provider `{provider}` (available: {})",
+                        PROVIDERS.join(", ")
+                    ),
+                );
+            }
+            let Some(model) = m.get("model").and_then(|v| v.as_str()) else {
+                err(diags, format!("[models.{name}] needs `model = \"...\"`"));
+                continue;
+            };
+            let api_key_env = match m.get("api_key") {
+                None => Some("ANTHROPIC_API_KEY".to_string()),
+                Some(v) => match v
+                    .as_table()
+                    .and_then(|t| t.get("env"))
+                    .and_then(|e| e.as_str())
+                {
+                    Some(env) => Some(env.to_string()),
+                    None => {
+                        err(
+                            diags,
+                            format!(
+                                "[models.{name}]: write the key as `api_key = {{ env = \"VARIABLE\" }}` so it is never stored in the file"
+                            ),
+                        );
+                        None
+                    }
+                },
+            };
+            cfg.models.insert(
+                name.clone(),
+                Model {
+                    provider,
+                    model: model.to_string(),
+                    api_key_env,
+                },
+            );
+        }
+    }
+    if let Some(scan) = table.get("scan").and_then(|v| v.as_table())
+        && let Some(ex) = scan.get("exclude").and_then(|v| v.as_array())
+    {
+        cfg.exclude = ex
+            .iter()
+            .filter_map(|v| v.as_str())
+            .map(PathBuf::from)
+            .collect();
+    }
+    cfg
+}

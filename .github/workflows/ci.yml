@@ -18,5 +18,6 @@ jobs:
       - run: cargo test
       - name: prom check examples
         run: |
-          cargo run -q -- check examples/support/support.prom
-          cargo run -q -- check examples/invoice/invoice.prom
+          cargo run -q -- check examples/support
+          cargo run -q -- check examples/invoice
+          cargo run -q -- check examples/reply/reply.prom

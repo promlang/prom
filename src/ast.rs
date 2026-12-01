@@ -1,4 +1,4 @@
-//! Syntax tree of a `.prom` file.
+//! Syntax tree of a `.prom` file (spec v0.2).
 //!
 //! The tree only describes the *structure*. Prompt bodies are kept as opaque
 //! text plus the span they came from; nothing here interprets them.
@@ -11,7 +11,7 @@ pub struct Ident {
     pub span: Span,
 }
 
-/// A dotted name such as `Billing.handle` or `prom.aiProvider`.
+/// A dotted name such as `billing.handle` or `billing.handle.assess`.
 #[derive(Clone, Debug)]
 pub struct QualName {
     pub parts: Vec<Ident>,
@@ -28,42 +28,49 @@ impl QualName {
     }
 }
 
-#[derive(Debug)]
-pub struct Module {
-    pub name: Ident,
+#[derive(Debug, Default)]
+pub struct File {
     pub decls: Vec<Decl>,
 }
 
 #[derive(Debug)]
 pub enum Decl {
     Use(UseDecl),
-    Provider(ProviderDecl),
-    Type(TypeDecl),
-    Enum(EnumDecl),
+    Record(RecordDecl),
+    Choice(ChoiceDecl),
     Knowledge(KnowledgeDecl),
-    Fn(FnDecl),
+    Flow(FlowDecl),
+    Test(TestDecl),
 }
 
+/// `use /support/billing as b`
 #[derive(Debug)]
-pub enum UseDecl {
-    /// `use prom.aiProvider`
-    Std { path: QualName },
-    /// `use Billing from "./billing.prom"`
-    Local {
-        alias: Ident,
-        path: String,
-        path_span: Span,
-    },
+pub struct UseDecl {
+    pub segments: Vec<Ident>,
+    pub alias: Option<Ident>,
+    pub span: Span,
 }
 
-#[derive(Debug)]
-pub struct ProviderDecl {
-    pub name: Ident,
-    pub value: Expr,
+impl UseDecl {
+    /// `/support/billing`
+    pub fn path(&self) -> String {
+        self.segments
+            .iter()
+            .map(|s| format!("/{}", s.name))
+            .collect()
+    }
+
+    /// The name the module is known by in this file.
+    pub fn local_name(&self) -> &Ident {
+        self.alias
+            .as_ref()
+            .unwrap_or_else(|| self.segments.last().unwrap())
+    }
 }
 
+/// `ticket has:` + fields
 #[derive(Debug)]
-pub struct TypeDecl {
+pub struct RecordDecl {
     pub name: Ident,
     pub fields: Vec<Field>,
 }
@@ -72,68 +79,81 @@ pub struct TypeDecl {
 pub struct Field {
     pub name: Ident,
     pub ty: TypeRef,
+    pub optional: bool,
     pub desc: Option<String>,
 }
 
+/// `category is one of:` + options
 #[derive(Debug)]
-pub struct EnumDecl {
+pub struct ChoiceDecl {
     pub name: Ident,
-    pub variants: Vec<Variant>,
+    pub options: Vec<ChoiceOption>,
 }
 
 #[derive(Debug)]
-pub struct Variant {
+pub struct ChoiceOption {
     pub name: Ident,
     pub desc: Option<String>,
 }
 
+/// `knowledge policy from "docs/policy.md"`
 #[derive(Debug)]
 pub struct KnowledgeDecl {
     pub name: Ident,
-    pub value: Expr,
+    pub path: String,
+    pub path_span: Span,
 }
 
 #[derive(Clone, Debug)]
 pub enum TypeRef {
+    /// `text`, `ticket`, `billing.assessment`
     Named(QualName),
+    /// `yes/no`
+    YesNo(Span),
+    /// `list of X`
     List(Box<TypeRef>, Span),
-    Optional(Box<TypeRef>, Span),
+    /// `one of a, b, c` (only after `answer is`)
+    OneOf(Vec<Ident>, Span),
 }
 
 impl TypeRef {
     pub fn span(&self) -> Span {
         match self {
             TypeRef::Named(q) => q.span,
-            TypeRef::List(_, s) | TypeRef::Optional(_, s) => *s,
+            TypeRef::YesNo(s) | TypeRef::List(_, s) | TypeRef::OneOf(_, s) => *s,
         }
     }
 }
 
+/// `flow handle ticket and order, gives reply:`
 #[derive(Debug)]
-pub struct FnDecl {
+pub struct FlowDecl {
     pub name: Ident,
-    pub params: Vec<Param>,
-    pub ret: TypeRef,
+    pub inputs: Vec<Input>,
+    pub gives: Option<TypeRef>,
     pub body: Vec<Stmt>,
-    pub examples: Vec<Example>,
+    /// The body had syntax errors, so checks about its shape would mislead.
+    pub has_syntax_errors: bool,
 }
 
 #[derive(Debug)]
-pub struct Param {
+pub struct Input {
     pub name: Ident,
-    pub ty: TypeRef,
+    /// `None`: the type with the same name as the input.
+    pub ty: Option<TypeRef>,
 }
 
 #[derive(Debug)]
 pub enum Stmt {
-    Step(StepStmt),
-    Let {
+    Ask(AskStmt),
+    Set {
         name: Ident,
         value: Expr,
     },
-    Assign {
-        name: Ident,
+    Add {
         value: Expr,
+        list: Ident,
+        span: Span,
     },
     If {
         cond: Expr,
@@ -141,23 +161,23 @@ pub enum Stmt {
         otherwise: Option<Vec<Stmt>>,
         span: Span,
     },
-    Match {
-        subject: Expr,
-        arms: Vec<Arm>,
-        span: Span,
-    },
-    For {
+    When(WhenGroup),
+    ForEach {
         var: Ident,
         iter: Expr,
         body: Vec<Stmt>,
         span: Span,
     },
-    Return {
-        value: Expr,
+    Finish {
+        value: Option<Expr>,
         span: Span,
     },
-    Fail {
+    Stop {
         message: Expr,
+        span: Span,
+    },
+    HandOver {
+        run: Run,
         span: Span,
     },
     Expr(Expr),
@@ -166,67 +186,78 @@ pub enum Stmt {
 impl Stmt {
     pub fn span(&self) -> Span {
         match self {
-            Stmt::Step(s) => s.name.span,
-            Stmt::Let { name, .. } | Stmt::Assign { name, .. } => name.span,
-            Stmt::If { span, .. }
-            | Stmt::Match { span, .. }
-            | Stmt::For { span, .. }
-            | Stmt::Return { span, .. }
-            | Stmt::Fail { span, .. } => *span,
+            Stmt::Ask(a) => a.name.span,
+            Stmt::Set { name, .. } => name.span,
+            Stmt::When(w) => w.span,
+            Stmt::Add { span, .. }
+            | Stmt::If { span, .. }
+            | Stmt::ForEach { span, .. }
+            | Stmt::Finish { span, .. }
+            | Stmt::Stop { span, .. }
+            | Stmt::HandOver { span, .. } => *span,
             Stmt::Expr(e) => e.span,
         }
     }
 }
 
+/// `ask topic about ticket, answer is category, using fast, with faq:` + prompt
 #[derive(Debug)]
-pub struct StepStmt {
+pub struct AskStmt {
     pub name: Ident,
-    pub args: Vec<StepArg>,
-    pub ret: TypeRef,
-    pub using: Option<QualName>,
+    /// `None`: the model sees every input of the flow.
+    pub about: Option<Vec<Expr>>,
+    pub answer: TypeRef,
+    pub using: Option<Ident>,
     pub with: Vec<QualName>,
     pub prompt: String,
     pub prompt_span: Span,
 }
 
+/// Consecutive `when <subject> is <value>:` lines on the same subject, plus an
+/// optional `otherwise:`.
 #[derive(Debug)]
-pub struct StepArg {
-    /// Explicit name (`total = a + b`); `None` means the argument is a plain variable.
-    pub name: Option<Ident>,
-    pub value: Expr,
+pub struct WhenGroup {
+    pub subject: Expr,
+    pub arms: Vec<WhenArm>,
+    pub otherwise: Option<Vec<Stmt>>,
+    pub span: Span,
 }
 
 #[derive(Debug)]
-pub struct Arm {
-    pub pattern: Pattern,
+pub struct WhenArm {
+    pub value: Expr,
     pub body: Vec<Stmt>,
 }
 
+/// `run billing.handle with ticket: t`
 #[derive(Debug)]
-pub enum Pattern {
-    Wildcard(Span),
-    Variant(Ident),
-    Literal(Expr),
+pub struct Run {
+    pub target: QualName,
+    pub args: Vec<(Ident, Expr)>,
 }
 
-impl Pattern {
-    pub fn span(&self) -> Span {
-        match self {
-            Pattern::Wildcard(s) => *s,
-            Pattern::Variant(i) => i.span,
-            Pattern::Literal(e) => e.span,
-        }
-    }
-}
-
+/// `test "name" for handle:`
 #[derive(Debug)]
-pub struct Example {
+pub struct TestDecl {
     pub name: String,
     pub span: Span,
-    pub input: Option<Expr>,
-    pub given: Option<Expr>,
-    pub path: Option<Vec<QualName>>,
-    pub fails: Option<Expr>,
+    pub flow: Option<Ident>,
+    pub inputs: Vec<(Ident, Expr)>,
+    pub pretends: Vec<Pretend>,
+    pub expect: Option<Expect>,
+}
+
+/// `pretend account is office then software`
+#[derive(Debug)]
+pub struct Pretend {
+    pub target: QualName,
+    pub values: Vec<Expr>,
+}
+
+#[derive(Debug)]
+pub enum Expect {
+    Steps(Vec<QualName>),
+    Stop(Expr),
 }
 
 #[derive(Debug)]
@@ -241,16 +272,20 @@ pub enum ExprKind {
     Float(f64),
     Str(String),
     Bool(bool),
-    Null,
+    Missing,
     Var(String),
     Field(Box<Expr>, Ident),
     Index(Box<Expr>, Box<Expr>),
     Call(Box<Expr>, Vec<Expr>),
+    Run(Run),
     Unary(UnOp, Box<Expr>),
     Binary(BinOp, Box<Expr>, Box<Expr>),
     List(Vec<Expr>),
-    /// Keys may be dotted (`Billing.handle.assess`) inside `given`.
-    Record(Vec<(QualName, Expr)>),
+    /// `{ a: 1 }` (type from context) or a block under `reply:` (type given).
+    Record {
+        ty: Option<QualName>,
+        fields: Vec<(Ident, Expr)>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -276,7 +311,7 @@ pub enum BinOp {
 }
 
 impl Expr {
-    /// `a.b.c` as a list of names, if the expression is only variables and field accesses.
+    /// `a.b.c` as a list of names, if the expression is only a variable and field accesses.
     pub fn as_path(&self) -> Option<Vec<&str>> {
         match &self.kind {
             ExprKind::Var(n) => Some(vec![n.as_str()]),

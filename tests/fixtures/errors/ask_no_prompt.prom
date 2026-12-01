@@ -1,0 +1,4 @@
+# expect: E0109
+flow f message as text, gives text:
+    ask summary, answer is text:
+    finish with summary

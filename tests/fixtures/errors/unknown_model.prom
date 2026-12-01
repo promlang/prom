@@ -1,0 +1,5 @@
+# expect: E0224
+flow f message as text, gives text:
+    ask x, answer is text, using turbo:
+        Viết lại.
+    finish with x

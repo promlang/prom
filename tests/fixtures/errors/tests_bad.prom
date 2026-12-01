@@ -1,0 +1,25 @@
+# expect: E0290 E0291 E0292 E0293 E0294
+flow f items as list of text, gives integer:
+    for each item in items:
+        ask kind about item, answer is one of a, b:
+            Phân loại.
+    ask total, answer is integer:
+        Đếm.
+    finish with total
+
+test "unknown input":
+    things: []
+    expect steps: kind
+test "unknown pretend":
+    items: []
+    pretend nope is a
+    expect steps: kind
+test "unknown step in expect":
+    items: []
+    expect steps: kind, ghost
+test "no expect":
+    items: []
+test "two answers for a single ask":
+    items: ["x"]
+    pretend total is 1 then 2
+    expect steps: kind, total

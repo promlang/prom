@@ -1,0 +1,6 @@
+# expect: E0231 E0232
+knowledge policy from "nope.md"
+flow f message as text, gives text:
+    ask x, answer is text, with faq:
+        Trả lời.
+    finish with x

@@ -1,0 +1,5 @@
+# expect: E0115
+order has:
+    status: one of new, paid
+flow f order, gives text:
+    finish with "x"

@@ -1,5 +1,0 @@
-# expect: E0102
-module M
-fn f(x: int) -> int:
-    ensure x > 0
-    return x

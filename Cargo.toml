@@ -10,6 +10,8 @@ name = "prom"
 path = "src/main.rs"
 
 [dependencies]
+toml = "0.9"
+unicode-normalization = "0.1.26"
 
 [profile.release]
 lto = true

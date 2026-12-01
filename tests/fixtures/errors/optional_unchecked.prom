@@ -1,11 +1,11 @@
 # expect: W0280
-module M
-type A { amount: number? }
-fn risky(a: A) -> bool:
-    return a.amount > 5
-fn safe(a: A) -> bool:
-    return a.amount != null and a.amount > 5
-fn safe_if(a: A) -> number:
-    if a.amount != null:
-        return a.amount + 1
-    return 0
+assessment has:
+    amount: number, optional
+flow risky assessment, gives yes/no:
+    finish with assessment.amount > 5
+flow safe assessment, gives yes/no:
+    finish with assessment.amount is not missing and assessment.amount > 5
+flow safe_if assessment, gives number:
+    if assessment.amount is not missing:
+        finish with assessment.amount + 1
+    finish with 0

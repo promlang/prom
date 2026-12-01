@@ -1,65 +1,52 @@
-//! Semantic checks behind `prom check`.
+//! Semantic checks behind `prom check` (spec v0.2).
 //!
 //! Everything here is deterministic and never looks inside prompt text.
-//! What it guarantees (spec §5.3) is about structure: every name resolves,
-//! every `match` covers all cases, every path ends in `return` or `fail`,
-//! and examples refer to steps that exist.
+//! What it guarantees is about structure: every name resolves, every `when`
+//! covers all answers, every path through a flow ends, and tests refer to
+//! questions that exist.
 
 use crate::ast::*;
 use crate::diag::Diagnostic;
-use crate::loader::{LoadedModule, Program};
+use crate::project::{Project, name_key};
 use crate::span::Span;
 use std::collections::{HashMap, HashSet};
-use std::fmt;
-
-const STD_MODULES: [&str; 1] = ["prom.aiProvider"];
-const PROVIDER_KINDS: [&str; 1] = ["anthropic"];
+use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::char::is_combining_mark;
 
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug, PartialEq)]
-enum Ty<'a> {
-    Str,
-    Int,
+enum Ty {
+    Text,
     Num,
+    Int,
     Bool,
     Null,
-    List(Box<Ty<'a>>),
-    Opt(Box<Ty<'a>>),
-    Record(usize, &'a str),
-    Enum(usize, &'a str),
-    Provider,
-    Knowledge,
+    /// What a flow without `gives` returns.
+    Nothing,
+    List(Box<Ty>),
+    Opt(Box<Ty>),
+    Record(usize),
+    Choice(usize),
     Unknown,
 }
 
-impl Ty<'_> {
+impl Ty {
     fn is_numeric(&self) -> bool {
         matches!(self, Ty::Int | Ty::Num | Ty::Unknown)
     }
-}
 
-impl fmt::Display for Ty<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+    fn has_unknown(&self) -> bool {
         match self {
-            Ty::Str => write!(f, "string"),
-            Ty::Int => write!(f, "int"),
-            Ty::Num => write!(f, "number"),
-            Ty::Bool => write!(f, "bool"),
-            Ty::Null => write!(f, "null"),
-            Ty::List(t) => write!(f, "[{t}]"),
-            Ty::Opt(t) => write!(f, "{t}?"),
-            Ty::Record(_, n) | Ty::Enum(_, n) => write!(f, "{n}"),
-            Ty::Provider => write!(f, "provider"),
-            Ty::Knowledge => write!(f, "knowledge"),
-            Ty::Unknown => write!(f, "unknown"),
+            Ty::Unknown => true,
+            Ty::List(t) | Ty::Opt(t) => t.has_unknown(),
+            _ => false,
         }
     }
 }
 
-/// Can a value of type `actual` be used where `expected` is required?
 fn assignable(expected: &Ty, actual: &Ty) -> bool {
     match (expected, actual) {
         (Ty::Unknown, _) | (_, Ty::Unknown) => true,
@@ -72,123 +59,164 @@ fn assignable(expected: &Ty, actual: &Ty) -> bool {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Symbols
-// ---------------------------------------------------------------------------
-
-// Provider and knowledge declarations are read by the runtime (M2+).
-#[allow(dead_code)]
-#[derive(Clone, Copy)]
-enum Sym<'a> {
-    Type(&'a TypeDecl),
-    Enum(&'a EnumDecl),
-    Provider(&'a ProviderDecl),
-    Knowledge(&'a KnowledgeDecl),
-    Fn(&'a FnDecl),
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum TypeSym {
+    Record(usize),
+    Choice(usize),
 }
 
-impl Sym<'_> {
-    fn kind(&self) -> &'static str {
-        match self {
-            Sym::Type(_) => "type",
-            Sym::Enum(_) => "enum",
-            Sym::Provider(_) => "provider",
-            Sym::Knowledge(_) => "knowledge",
-            Sym::Fn(_) => "function",
-        }
-    }
+struct RecordInfo<'a> {
+    module: usize,
+    decl: &'a RecordDecl,
+}
+
+struct ChoiceInfo {
+    /// `category`, or `one of a, b, c` for an inline choice.
+    name: String,
+    options: Vec<String>,
 }
 
 #[derive(Clone)]
-struct StepInfo<'a> {
-    name: &'a str,
-    ty: Ty<'a>,
+struct StepInfo {
+    name: String,
+    ty: Ty,
     in_loop: bool,
 }
 
-/// What `prom check` reports about each function.
+/// What `prom check` reports about each flow.
 #[derive(Clone, Debug)]
-pub struct FnSummary {
+pub struct FlowSummary {
     pub module: String,
     pub name: String,
     pub steps: Vec<String>,
-    /// Uses AI, directly through a `step` or by calling a function that does.
+    /// Uses AI, directly through `ask` or by running a flow that does.
     pub uses_ai: bool,
-    pub examples: usize,
-    /// Examples whose every step is pinned with `given` (runnable offline).
-    pub offline_examples: usize,
+    pub tests: usize,
+    /// Tests whose every question is pinned with `pretend`.
+    pub offline_tests: usize,
 }
 
 pub struct CheckResult {
     pub diagnostics: Vec<Diagnostic>,
-    pub functions: Vec<FnSummary>,
+    pub flows: Vec<FlowSummary>,
 }
 
-pub fn check(program: &Program) -> CheckResult {
+pub fn check(project: &Project) -> CheckResult {
+    let n = project.modules.len();
     let mut c = Checker {
-        mods: &program.modules,
-        syms: vec![],
+        p: project,
         diags: vec![],
+        records: vec![],
+        choices: vec![],
+        local_types: vec![HashMap::new(); n],
+        global_types: HashMap::new(),
+        aliases: vec![HashMap::new(); n],
+        flows: vec![HashMap::new(); n],
+        local_knowledge: vec![HashMap::new(); n],
         steps: HashMap::new(),
         calls: HashMap::new(),
     };
-    c.collect_symbols();
-    for m in 0..c.mods.len() {
-        c.check_module(m);
+    c.collect();
+    for m in 0..n {
+        c.check_declarations(m);
     }
-    for m in 0..c.mods.len() {
-        c.check_examples(m);
+    for (m, module) in project.modules.iter().enumerate() {
+        for d in &module.ast.decls {
+            if let Decl::Flow(f) = d {
+                c.check_flow(m, f);
+            }
+        }
     }
-    let functions = c.summaries();
+    let mut test_counts: HashMap<(usize, String), (usize, usize)> = HashMap::new();
+    for (m, module) in project.modules.iter().enumerate() {
+        for d in &module.ast.decls {
+            if let Decl::Test(t) = d
+                && let Some((flow, offline)) = c.check_test(m, t)
+            {
+                let e = test_counts.entry((m, flow)).or_default();
+                e.0 += 1;
+                e.1 += offline as usize;
+            }
+        }
+    }
+    let flows = c.summaries(&test_counts);
     CheckResult {
         diagnostics: c.diags,
-        functions,
+        flows,
     }
 }
 
 struct Checker<'a> {
-    mods: &'a [LoadedModule],
-    syms: Vec<HashMap<&'a str, Sym<'a>>>,
+    p: &'a Project,
     diags: Vec<Diagnostic>,
-    /// Steps of each function, in source order: (module, fn) -> steps.
-    steps: HashMap<(usize, &'a str), Vec<StepInfo<'a>>>,
-    /// Functions each function calls.
-    calls: HashMap<(usize, &'a str), Vec<(usize, &'a str)>>,
+    records: Vec<RecordInfo<'a>>,
+    choices: Vec<ChoiceInfo>,
+    local_types: Vec<HashMap<String, TypeSym>>,
+    global_types: HashMap<String, Vec<(usize, TypeSym)>>,
+    aliases: Vec<HashMap<String, usize>>,
+    flows: Vec<HashMap<String, &'a FlowDecl>>,
+    local_knowledge: Vec<HashMap<String, &'a KnowledgeDecl>>,
+    steps: HashMap<(usize, String), Vec<StepInfo>>,
+    calls: HashMap<(usize, String), Vec<(usize, String)>>,
 }
 
 // ---------------------------------------------------------------------------
-// Per-function context
+// Per-flow context
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy, PartialEq)]
 enum VarKind {
-    Param,
-    Let,
-    Step,
+    Input,
+    Ask,
+    Set,
     Loop,
 }
 
 #[derive(Clone)]
-struct Var<'a> {
-    ty: Ty<'a>,
+struct Var {
+    ty: Ty,
     kind: VarKind,
 }
 
-struct FnCtx<'a> {
+struct FlowCtx {
     m: usize,
-    ret: Ty<'a>,
-    scopes: Vec<HashMap<&'a str, Var<'a>>>,
-    /// Paths known to be non-null here (`x.y != null` was checked).
+    gives: Option<Ty>,
+    vars: HashMap<String, Var>,
+    loops: Vec<HashMap<String, Var>>,
+    /// Paths known to have a value here (`x is not missing` was checked).
     nonnull: Vec<String>,
     loop_depth: usize,
-    steps: Vec<StepInfo<'a>>,
-    calls: Vec<(usize, &'a str)>,
+    steps: Vec<StepInfo>,
+    calls: Vec<(usize, String)>,
 }
 
-impl<'a> FnCtx<'a> {
-    fn lookup(&self, name: &str) -> Option<&Var<'a>> {
-        self.scopes.iter().rev().find_map(|s| s.get(name))
+impl FlowCtx {
+    fn new(m: usize) -> Self {
+        FlowCtx {
+            m,
+            gives: None,
+            vars: HashMap::new(),
+            loops: vec![],
+            nonnull: vec![],
+            loop_depth: 0,
+            steps: vec![],
+            calls: vec![],
+        }
     }
+
+    fn lookup(&self, name: &str) -> Option<&Var> {
+        self.loops
+            .iter()
+            .rev()
+            .find_map(|s| s.get(name))
+            .or_else(|| self.vars.get(name))
+    }
+}
+
+enum Resolved<T> {
+    Found(T),
+    Ambiguous(Vec<String>),
+    Missing,
 }
 
 impl<'a> Checker<'a> {
@@ -202,497 +230,598 @@ impl<'a> Checker<'a> {
         self.diags.last_mut().unwrap()
     }
 
-    // ----- symbol collection -----
-
-    fn collect_symbols(&mut self) {
-        for (mi, m) in self.mods.iter().enumerate() {
-            let mut table: HashMap<&'a str, Sym<'a>> = HashMap::new();
-            for d in &m.ast.decls {
-                let (name, sym) = match d {
-                    Decl::Use(_) => continue,
-                    Decl::Provider(p) => (&p.name, Sym::Provider(p)),
-                    Decl::Type(t) => (&t.name, Sym::Type(t)),
-                    Decl::Enum(e) => (&e.name, Sym::Enum(e)),
-                    Decl::Knowledge(k) => (&k.name, Sym::Knowledge(k)),
-                    Decl::Fn(f) => (&f.name, Sym::Fn(f)),
-                };
-                if let Some(prev) = table.get(name.name.as_str()) {
-                    let kind = prev.kind();
-                    self.err(
-                        "E0210",
-                        name.span,
-                        format!(
-                            "`{}` is already declared in this module (as a {kind})",
-                            name.name
-                        ),
-                    );
-                    continue;
-                }
-                if m.imports.contains_key(&name.name) {
-                    self.err(
-                        "E0210",
-                        name.span,
-                        format!("`{}` is already used as an import name", name.name),
-                    );
-                    continue;
-                }
-                if matches!(sym, Sym::Type(_) | Sym::Enum(_)) && builtin_type(&name.name).is_some()
-                {
-                    self.err(
-                        "E0210",
-                        name.span,
-                        format!("`{}` is a built-in type", name.name),
-                    );
-                    continue;
-                }
-                table.insert(name.name.as_str(), sym);
-            }
-            let _ = mi;
-            self.syms.push(table);
-        }
-    }
-
-    /// Resolve `Name` or `Alias.Name` to (module, symbol).
-    fn resolve(&self, m: usize, q: &QualName) -> Option<(usize, Sym<'a>)> {
-        match q.parts.as_slice() {
-            [n] => self.syms[m].get(n.name.as_str()).map(|s| (m, *s)),
-            [alias, n] => {
-                let target = *self.mods[m].imports.get(&alias.name)?;
-                self.syms[target].get(n.name.as_str()).map(|s| (target, *s))
-            }
-            _ => None,
-        }
-    }
-
-    fn has_std(&self, m: usize, path: &str) -> bool {
-        self.mods[m]
-            .ast
-            .decls
-            .iter()
-            .any(|d| matches!(d, Decl::Use(UseDecl::Std { path: p }) if p.text() == path))
-    }
-
-    // ----- types -----
-
-    fn resolve_type(&mut self, m: usize, t: &'a TypeRef) -> Ty<'a> {
+    fn show(&self, t: &Ty) -> String {
         match t {
-            TypeRef::List(inner, _) => Ty::List(Box::new(self.resolve_type(m, inner))),
-            TypeRef::Optional(inner, _) => Ty::Opt(Box::new(self.resolve_type(m, inner))),
-            TypeRef::Named(q) => {
-                if q.parts.len() == 1
-                    && let Some(b) = builtin_type(&q.parts[0].name)
-                {
-                    return b;
-                }
-                match self.resolve(m, q) {
-                    Some((tm, Sym::Type(td))) => Ty::Record(tm, td.name.name.as_str()),
-                    Some((tm, Sym::Enum(ed))) => Ty::Enum(tm, ed.name.name.as_str()),
-                    Some((_, other)) => {
-                        let kind = other.kind();
-                        self.err(
-                            "E0211",
-                            q.span,
-                            format!("`{}` is a {kind}, not a type", q.text()),
-                        );
-                        Ty::Unknown
-                    }
-                    None => {
-                        let d = self.err("E0211", q.span, format!("unknown type `{}`", q.text()));
-                        if q.parts.len() == 1 {
-                            d.notes
-                                .push("built-in types are string, int, number and bool".into());
+            Ty::Text => "text".into(),
+            Ty::Num => "number".into(),
+            Ty::Int => "integer".into(),
+            Ty::Bool => "yes/no".into(),
+            Ty::Null => "missing".into(),
+            Ty::Nothing => "nothing".into(),
+            Ty::List(i) => format!("list of {}", self.show(i)),
+            Ty::Opt(i) => format!("{} (optional)", self.show(i)),
+            Ty::Record(i) => self.records[*i].decl.name.name.clone(),
+            Ty::Choice(i) => self.choices[*i].name.clone(),
+            Ty::Unknown => "unknown".into(),
+        }
+    }
+
+    // ----- collection -----
+
+    fn collect(&mut self) {
+        let p = self.p;
+        for (m, module) in p.modules.iter().enumerate() {
+            for d in &module.ast.decls {
+                match d {
+                    Decl::Use(u) => {
+                        let path = u.path();
+                        match p.modules.iter().position(|x| x.rel == path) {
+                            Some(target) => {
+                                let local = u.local_name().name.clone();
+                                if self.aliases[m].insert(local.clone(), target).is_some() {
+                                    self.err(
+                                        "E0204",
+                                        u.span,
+                                        format!("`{local}` is already used for another module"),
+                                    );
+                                }
+                            }
+                            None => {
+                                self.err(
+                                    "E0201",
+                                    u.span,
+                                    format!("no module {path} in this project"),
+                                )
+                                .notes
+                                .push(format!("looked for {}{path}.prom", p.root.display()));
+                            }
                         }
-                        Ty::Unknown
                     }
+                    Decl::Record(r) => {
+                        let idx = self.records.len();
+                        self.records.push(RecordInfo { module: m, decl: r });
+                        self.add_type(m, &r.name, TypeSym::Record(idx));
+                    }
+                    Decl::Choice(c) => {
+                        let idx = self.choices.len();
+                        let mut seen = HashSet::new();
+                        for o in &c.options {
+                            if !seen.insert(o.name.name.clone()) {
+                                self.err(
+                                    "E0212",
+                                    o.name.span,
+                                    format!("option `{}` is listed twice", o.name.name),
+                                );
+                            }
+                        }
+                        if c.options.is_empty() {
+                            self.err(
+                                "E0213",
+                                c.name.span,
+                                format!("`{}` has no options", c.name.name),
+                            );
+                        }
+                        self.check_slugs(c.options.iter().map(|o| &o.name));
+                        self.choices.push(ChoiceInfo {
+                            name: c.name.name.clone(),
+                            options: c.options.iter().map(|o| o.name.name.clone()).collect(),
+                        });
+                        self.add_type(m, &c.name, TypeSym::Choice(idx));
+                    }
+                    Decl::Knowledge(k) => {
+                        if self.local_knowledge[m]
+                            .insert(k.name.name.clone(), k)
+                            .is_some()
+                        {
+                            self.err(
+                                "E0210",
+                                k.name.span,
+                                format!(
+                                    "knowledge `{}` is declared twice in this file",
+                                    k.name.name
+                                ),
+                            );
+                        }
+                    }
+                    Decl::Flow(f) => {
+                        if self.flows[m].insert(f.name.name.clone(), f).is_some() {
+                            self.err(
+                                "E0210",
+                                f.name.span,
+                                format!("flow `{}` is declared twice in this file", f.name.name),
+                            );
+                        }
+                    }
+                    Decl::Test(_) => {}
                 }
             }
         }
     }
 
-    fn record_decl(&self, m: usize, name: &str) -> Option<&'a TypeDecl> {
-        match self.syms[m].get(name) {
-            Some(Sym::Type(t)) => Some(t),
-            _ => None,
+    fn add_type(&mut self, m: usize, name: &Ident, sym: TypeSym) {
+        if builtin_type(&name.name).is_some() {
+            self.err(
+                "E0210",
+                name.span,
+                format!("`{}` is a built-in type", name.name),
+            );
+            return;
+        }
+        if self.local_types[m].insert(name.name.clone(), sym).is_some() {
+            self.err(
+                "E0210",
+                name.span,
+                format!("`{}` is declared twice in this file", name.name),
+            );
+            return;
+        }
+        self.global_types
+            .entry(name.name.clone())
+            .or_default()
+            .push((m, sym));
+    }
+
+    /// Names that become the same ASCII key in JSON (spec §3.3).
+    fn check_slugs<'b>(&mut self, names: impl Iterator<Item = &'b Ident>) {
+        let mut seen: HashMap<String, String> = HashMap::new();
+        for n in names {
+            let s = slug(&n.name);
+            match seen.get(&s) {
+                Some(prev) if *prev != n.name => {
+                    let prev = prev.clone();
+                    self.err("E0207", n.span, format!("`{}` and `{prev}` both become `{s}` without accents", n.name))
+                        .notes
+                        .push("names are written without accents in JSON and APIs; pick names that stay different".into());
+                }
+                Some(_) => {}
+                None => {
+                    seen.insert(s, n.name.clone());
+                }
+            }
         }
     }
 
-    fn enum_decl(&self, m: usize, name: &str) -> Option<&'a EnumDecl> {
-        match self.syms[m].get(name) {
-            Some(Sym::Enum(e)) => Some(e),
-            _ => None,
-        }
-    }
+    // ----- resolution -----
 
-    /// Field types of a record, resolved without reporting (the declaration is
-    /// checked once on its own).
-    fn record_fields(&self, m: usize, name: &str) -> Vec<(&'a str, Ty<'a>, Span)> {
-        let Some(td) = self.record_decl(m, name) else {
-            return vec![];
-        };
-        td.fields
+    fn resolve_module(&self, m: usize, name: &str) -> Resolved<usize> {
+        if let Some(&t) = self.aliases[m].get(name) {
+            return Resolved::Found(t);
+        }
+        let key = name_key(name);
+        let hits: Vec<usize> = self
+            .p
+            .modules
             .iter()
-            .map(|f| (f.name.name.as_str(), self.quiet_type(m, &f.ty), f.name.span))
-            .collect()
+            .enumerate()
+            .filter(|(_, x)| x.short == key)
+            .map(|(i, _)| i)
+            .collect();
+        match hits.as_slice() {
+            [one] => Resolved::Found(*one),
+            [] => Resolved::Missing,
+            many => Resolved::Ambiguous(
+                many.iter()
+                    .map(|&i| self.p.modules[i].rel.clone())
+                    .collect(),
+            ),
+        }
     }
 
-    fn quiet_type(&self, m: usize, t: &'a TypeRef) -> Ty<'a> {
+    fn resolve_type_name(&self, m: usize, q: &QualName) -> Resolved<TypeSym> {
+        match q.parts.as_slice() {
+            [n] => {
+                if let Some(s) = self.local_types[m].get(&n.name) {
+                    return Resolved::Found(*s);
+                }
+                match self.global_types.get(&n.name).map(Vec::as_slice) {
+                    Some([(_, s)]) => Resolved::Found(*s),
+                    Some(many) if !many.is_empty() => Resolved::Ambiguous(
+                        many.iter()
+                            .map(|(mm, _)| self.p.modules[*mm].rel.clone())
+                            .collect(),
+                    ),
+                    _ => Resolved::Missing,
+                }
+            }
+            [module, n] => match self.resolve_module(m, &module.name) {
+                Resolved::Found(t) => self.local_types[t]
+                    .get(&n.name)
+                    .map_or(Resolved::Missing, |s| Resolved::Found(*s)),
+                Resolved::Ambiguous(v) => Resolved::Ambiguous(v),
+                Resolved::Missing => Resolved::Missing,
+            },
+            _ => Resolved::Missing,
+        }
+    }
+
+    fn sym_ty(s: TypeSym) -> Ty {
+        match s {
+            TypeSym::Record(i) => Ty::Record(i),
+            TypeSym::Choice(i) => Ty::Choice(i),
+        }
+    }
+
+    /// Resolve a written type. Reports problems unless `quiet`.
+    fn resolve_type(&mut self, m: usize, t: &TypeRef, quiet: bool) -> Ty {
         match t {
-            TypeRef::List(i, _) => Ty::List(Box::new(self.quiet_type(m, i))),
-            TypeRef::Optional(i, _) => Ty::Opt(Box::new(self.quiet_type(m, i))),
+            TypeRef::YesNo(_) => Ty::Bool,
+            TypeRef::List(i, _) => Ty::List(Box::new(self.resolve_type(m, i, quiet))),
+            TypeRef::OneOf(opts, _) => {
+                if !quiet {
+                    let mut seen = HashSet::new();
+                    for o in opts {
+                        if !seen.insert(o.name.clone()) {
+                            self.err(
+                                "E0212",
+                                o.span,
+                                format!("option `{}` is listed twice", o.name),
+                            );
+                        }
+                    }
+                    self.check_slugs(opts.iter());
+                }
+                let names: Vec<String> = opts.iter().map(|o| o.name.clone()).collect();
+                self.choices.push(ChoiceInfo {
+                    name: format!("one of {}", names.join(", ")),
+                    options: names,
+                });
+                Ty::Choice(self.choices.len() - 1)
+            }
             TypeRef::Named(q) => {
                 if q.parts.len() == 1
                     && let Some(b) = builtin_type(&q.parts[0].name)
                 {
                     return b;
                 }
-                match self.resolve(m, q) {
-                    Some((tm, Sym::Type(td))) => Ty::Record(tm, td.name.name.as_str()),
-                    Some((tm, Sym::Enum(ed))) => Ty::Enum(tm, ed.name.name.as_str()),
+                match self.resolve_type_name(m, q) {
+                    Resolved::Found(s) => Self::sym_ty(s),
+                    Resolved::Ambiguous(where_) if !quiet => {
+                        self.err(
+                            "E0206",
+                            q.span,
+                            format!("`{}` is declared in more than one file", q.text()),
+                        )
+                        .notes
+                        .push(format!(
+                            "write which one, e.g. `{}.{}` (found in {})",
+                            short_of(&where_[0]),
+                            q.text(),
+                            where_.join(", ")
+                        ));
+                        Ty::Unknown
+                    }
+                    Resolved::Missing if !quiet => {
+                        self.err("E0211", q.span, format!("unknown type `{}`", q.text()))
+                            .notes
+                            .push("built-in types are text, number, integer and yes/no".into());
+                        Ty::Unknown
+                    }
                     _ => Ty::Unknown,
                 }
             }
         }
     }
 
-    // ----- module level -----
+    fn record_fields(&mut self, idx: usize) -> Vec<(String, Ty, bool)> {
+        let RecordInfo { module, decl } = self.records[idx];
+        decl.fields
+            .iter()
+            .map(|f| {
+                let t = self.resolve_type(module, &f.ty, true);
+                let t = if f.optional { Ty::Opt(Box::new(t)) } else { t };
+                (f.name.name.clone(), t, f.optional)
+            })
+            .collect()
+    }
 
-    fn check_module(&mut self, m: usize) {
-        let module: &'a LoadedModule = &self.mods[m];
-        for d in &module.ast.decls {
-            match d {
-                Decl::Use(UseDecl::Std { path }) => {
-                    let p = path.text();
-                    if !STD_MODULES.contains(&p.as_str()) {
-                        self.err("E0203", path.span, format!("unknown standard module `{p}`"))
+    fn resolve_knowledge(&mut self, m: usize, q: &QualName) {
+        let p = self.p;
+        match q.parts.as_slice() {
+            [n] => {
+                if self.local_knowledge[m].contains_key(&n.name) {
+                    return;
+                }
+                let key = name_key(&n.name);
+                let hits: Vec<&str> = p
+                    .knowledge
+                    .iter()
+                    .filter(|k| k.key == key)
+                    .map(|k| k.rel.as_str())
+                    .collect();
+                match hits.as_slice() {
+                    [_] => {}
+                    [] => {
+                        self.err("E0232", q.span, format!("no document named `{}`", n.name))
                             .notes
-                            .push(format!("available: {}", STD_MODULES.join(", ")));
+                            .push(format!("add a file `{}.md` to the project, or declare `knowledge {} from \"path/to/file.md\"`", n.name.replace('_', "-"), n.name));
+                    }
+                    many => {
+                        let list = many.join(", ");
+                        self.err(
+                            "E0206",
+                            q.span,
+                            format!("more than one document is named `{}`", n.name),
+                        )
+                        .notes
+                        .push(format!(
+                            "found {list}; declare which one with `knowledge {} from \"...\"`",
+                            n.name
+                        ));
                     }
                 }
-                Decl::Use(UseDecl::Local { .. }) => {}
-                Decl::Type(t) => {
+            }
+            [module, n] => match self.resolve_module(m, &module.name) {
+                Resolved::Found(t) if self.local_knowledge[t].contains_key(&n.name) => {}
+                _ => {
+                    self.err("E0232", q.span, format!("unknown document `{}`", q.text()));
+                }
+            },
+            _ => {
+                self.err("E0232", q.span, format!("unknown document `{}`", q.text()));
+            }
+        }
+    }
+
+    // ----- declarations -----
+
+    fn check_declarations(&mut self, m: usize) {
+        let p = self.p;
+        for d in &p.modules[m].ast.decls {
+            match d {
+                Decl::Record(r) => {
                     let mut seen = HashSet::new();
-                    for f in &t.fields {
-                        if !seen.insert(f.name.name.as_str()) {
+                    for f in &r.fields {
+                        if !seen.insert(f.name.name.clone()) {
                             self.err(
                                 "E0212",
                                 f.name.span,
                                 format!("field `{}` is declared twice", f.name.name),
                             );
                         }
-                        self.resolve_type(m, &f.ty);
+                        self.resolve_type(m, &f.ty, false);
                     }
+                    self.check_slugs(r.fields.iter().map(|f| &f.name));
                 }
-                Decl::Enum(e) => {
-                    let mut seen = HashSet::new();
-                    for v in &e.variants {
-                        if !seen.insert(v.name.name.as_str()) {
-                            self.err(
-                                "E0212",
-                                v.name.span,
-                                format!("value `{}` is declared twice", v.name.name),
-                            );
-                        }
-                    }
-                    if e.variants.is_empty() {
-                        self.err(
-                            "E0213",
-                            e.name.span,
-                            format!("enum `{}` has no values", e.name.name),
-                        );
-                    }
-                }
-                Decl::Provider(p) => self.check_provider(m, p, 0),
-                Decl::Knowledge(k) => self.check_knowledge(m, k),
-                Decl::Fn(f) => self.check_fn(m, f),
-            }
-        }
-    }
-
-    fn check_provider(&mut self, m: usize, p: &'a ProviderDecl, _depth: usize) {
-        let v = &p.value;
-        // Alias: `provider default = Common.main`
-        if let Some(path) = v.as_path() {
-            let q = QualName {
-                parts: path
-                    .iter()
-                    .map(|n| Ident {
-                        name: n.to_string(),
-                        span: v.span,
-                    })
-                    .collect(),
-                span: v.span,
-            };
-            match self.resolve(m, &q) {
-                Some((_, Sym::Provider(_))) => {
-                    if q.parts.len() == 1 && q.parts[0].name == p.name.name {
-                        self.err("E0226", v.span, "a provider cannot be an alias of itself");
-                    }
-                }
-                _ => {
-                    self.err("E0224", v.span, format!("unknown provider `{}`", q.text()));
-                }
-            }
-            return;
-        }
-        let ExprKind::Call(callee, args) = &v.kind else {
-            self.err(
-                "E0220",
-                v.span,
-                "a provider must be `prom.aiProvider.<kind>({ ... })` or another provider's name",
-            );
-            return;
-        };
-        let Some(path) = callee.as_path() else {
-            self.err(
-                "E0220",
-                v.span,
-                "a provider must be `prom.aiProvider.<kind>({ ... })` or another provider's name",
-            );
-            return;
-        };
-        if path.len() != 3 || path[0] != "prom" || path[1] != "aiProvider" {
-            self.err(
-                "E0220",
-                callee.span,
-                "a provider must be created with `prom.aiProvider.<kind>(...)`",
-            );
-            return;
-        }
-        if !self.has_std(m, "prom.aiProvider") {
-            self.err("E0221", callee.span, "`prom.aiProvider` is not imported")
-                .notes
-                .push("add `use prom.aiProvider` near the top of the file".into());
-        }
-        if !PROVIDER_KINDS.contains(&path[2]) {
-            self.err(
-                "E0222",
-                callee.span,
-                format!("unknown provider kind `{}`", path[2]),
-            )
-            .notes
-            .push(format!("available: {}", PROVIDER_KINDS.join(", ")));
-            return;
-        }
-        let [arg] = args.as_slice() else {
-            self.err(
-                "E0223",
-                v.span,
-                "a provider takes exactly one configuration record",
-            );
-            return;
-        };
-        let ExprKind::Record(fields) = &arg.kind else {
-            self.err(
-                "E0223",
-                arg.span,
-                "provider configuration must be a record like `{ model: \"...\" }`",
-            );
-            return;
-        };
-        let mut ctx = self.empty_ctx(m);
-        let mut has_model = false;
-        for (k, val) in fields {
-            let key = k.text();
-            let expected = match key.as_str() {
-                "model" => {
-                    has_model = true;
-                    Ty::Str
-                }
-                "apiKey" | "baseUrl" => Ty::Str,
-                "maxTokens" => Ty::Int,
-                "temperature" => Ty::Num,
-                other => {
+                Decl::Knowledge(k) if !p.root.join(&k.path).is_file() => {
                     self.err(
-                        "E0223",
-                        k.span,
-                        format!("unknown provider option `{other}`"),
+                        "E0231",
+                        k.path_span,
+                        format!("document not found: {}", k.path),
                     )
                     .notes
-                    .push("options: model, apiKey, baseUrl, maxTokens, temperature".into());
-                    continue;
+                    .push("paths are relative to the project root".into());
                 }
-            };
-            self.check_expr(&mut ctx, val, &expected);
-        }
-        if !has_model {
-            self.err("E0223", arg.span, "provider configuration needs a `model`");
+                _ => {}
+            }
         }
     }
 
-    fn check_knowledge(&mut self, m: usize, k: &'a KnowledgeDecl) {
-        let ok = match &k.value.kind {
-            ExprKind::Call(callee, args) if callee.as_path().as_deref() == Some(&["file"][..]) => {
-                match args.as_slice() {
-                    [
-                        Expr {
-                            kind: ExprKind::Str(rel),
-                            span,
-                        },
-                    ] => {
-                        let dir = self.mods[m]
-                            .path
-                            .parent()
-                            .map(|p| p.to_path_buf())
-                            .unwrap_or_default();
-                        if !dir.join(rel).is_file() {
-                            self.err("E0231", *span, format!("knowledge file not found: {rel}"));
-                        }
-                        true
+    // ----- flows -----
+
+    fn input_type(&mut self, m: usize, input: &Input, quiet: bool) -> Ty {
+        match &input.ty {
+            Some(t) => self.resolve_type(m, t, quiet),
+            None => {
+                let q = QualName {
+                    parts: vec![input.name.clone()],
+                    span: input.name.span,
+                };
+                match self.resolve_type_name(m, &q) {
+                    Resolved::Found(s) => Self::sym_ty(s),
+                    _ if quiet => Ty::Unknown,
+                    Resolved::Ambiguous(where_) => {
+                        self.err(
+                            "E0206",
+                            input.name.span,
+                            format!(
+                                "type `{}` is declared in more than one file",
+                                input.name.name
+                            ),
+                        )
+                        .notes
+                        .push(format!(
+                            "write `{} as <module>.{}` (found in {})",
+                            input.name.name,
+                            input.name.name,
+                            where_.join(", ")
+                        ));
+                        Ty::Unknown
                     }
-                    _ => false,
+                    Resolved::Missing => {
+                        let n = &input.name.name;
+                        self.err("E0211", input.name.span, format!("input `{n}` has no type"))
+                            .notes
+                            .push(format!("write `{n} as text` (or number, yes/no), or declare `{n} has:` with its fields"));
+                        Ty::Unknown
+                    }
                 }
             }
-            _ => false,
-        };
-        if !ok {
-            self.err("E0230", k.value.span, "knowledge must be `file(\"path\")`");
         }
     }
 
-    // ----- functions -----
-
-    fn empty_ctx(&self, m: usize) -> FnCtx<'a> {
-        FnCtx {
-            m,
-            ret: Ty::Unknown,
-            scopes: vec![HashMap::new()],
-            nonnull: vec![],
-            loop_depth: 0,
-            steps: vec![],
-            calls: vec![],
-        }
-    }
-
-    fn check_fn(&mut self, m: usize, f: &'a FnDecl) {
-        let ret = self.resolve_type(m, &f.ret);
-        let mut ctx = FnCtx {
-            m,
-            ret,
-            scopes: vec![HashMap::new()],
-            nonnull: vec![],
-            loop_depth: 0,
-            steps: vec![],
-            calls: vec![],
-        };
-        for p in &f.params {
-            let ty = self.resolve_type(m, &p.ty);
-            if ctx.scopes[0]
+    fn check_flow(&mut self, m: usize, f: &'a FlowDecl) {
+        let mut ctx = FlowCtx::new(m);
+        ctx.gives = f.gives.as_ref().map(|g| self.resolve_type(m, g, false));
+        for i in &f.inputs {
+            let ty = self.input_type(m, i, false);
+            if ctx
+                .vars
                 .insert(
-                    p.name.name.as_str(),
+                    i.name.name.clone(),
                     Var {
                         ty,
-                        kind: VarKind::Param,
+                        kind: VarKind::Input,
                     },
                 )
                 .is_some()
             {
                 self.err(
                     "E0241",
-                    p.name.span,
-                    format!("parameter `{}` is declared twice", p.name.name),
+                    i.name.span,
+                    format!("input `{}` is listed twice", i.name.name),
                 );
             }
         }
-        let terminates = self.check_block(&mut ctx, &f.body, false);
-        if !terminates {
+        let ends = self.check_block(&mut ctx, &f.body);
+        if ctx.gives.is_some() && !ends && !f.has_syntax_errors {
             self.err(
                 "E0270",
                 f.name.span,
                 format!(
-                    "not every path through `{}` ends in `return` or `fail`",
+                    "not every path through `{}` ends with `finish`, `stop` or `hand over to`",
                     f.name.name
                 ),
             )
             .notes
-            .push(
-                "every input must have a defined outcome; add a `return` or `fail` at the end"
-                    .into(),
-            );
+            .push("every input needs a defined outcome; add a `finish with ...` at the end".into());
         }
-        let key = (m, f.name.name.as_str());
-        self.steps.insert(key, ctx.steps);
+        self.check_step_slugs(&ctx.steps, f.name.span);
+        let key = (m, f.name.name.clone());
+        self.steps.insert(key.clone(), ctx.steps);
         self.calls.insert(key, ctx.calls);
     }
 
-    /// Checks a block in a new scope. Returns whether it always ends in `return`/`fail`.
-    fn check_block(&mut self, ctx: &mut FnCtx<'a>, stmts: &'a [Stmt], new_scope: bool) -> bool {
-        if new_scope {
-            ctx.scopes.push(HashMap::new());
+    fn check_step_slugs(&mut self, steps: &[StepInfo], span: Span) {
+        let mut seen: HashMap<String, String> = HashMap::new();
+        for s in steps {
+            let k = slug(&s.name);
+            match seen.get(&k) {
+                Some(prev) if *prev != s.name => {
+                    let msg = format!(
+                        "questions `{}` and `{prev}` both become `{k}` without accents",
+                        s.name
+                    );
+                    self.err("E0207", span, msg);
+                }
+                Some(_) => {}
+                None => {
+                    seen.insert(k, s.name.clone());
+                }
+            }
         }
-        let mut terminated = false;
+    }
+
+    /// Returns whether the block always ends (`finish`, `stop`, `hand over to`).
+    fn check_block(&mut self, ctx: &mut FlowCtx, stmts: &'a [Stmt]) -> bool {
+        let mut ended = false;
         let mut warned = false;
         for s in stmts {
-            if terminated && !warned {
-                self.warn("W0271", s.span(), "unreachable code").label =
-                    Some("the statement above always returns or fails".into());
+            if ended && !warned {
+                self.warn("W0271", s.span(), "this line is never reached")
+                    .label = Some("the flow has already finished or stopped above".into());
                 warned = true;
             }
             if self.check_stmt(ctx, s) {
-                terminated = true;
+                ended = true;
             }
         }
-        if new_scope {
-            ctx.scopes.pop();
-        }
-        terminated
+        ended
     }
 
-    fn declare(&mut self, ctx: &mut FnCtx<'a>, name: &'a Ident, var: Var<'a>) {
-        let scope = ctx.scopes.last_mut().unwrap();
-        if scope.contains_key(name.name.as_str()) {
+    fn declare(&mut self, ctx: &mut FlowCtx, name: &Ident, var: Var) {
+        if ctx.lookup(&name.name).is_some() {
             self.err(
                 "E0241",
                 name.span,
-                format!("`{}` is already declared in this scope", name.name),
-            );
+                format!("`{}` is already used in this flow", name.name),
+            )
+            .notes
+            .push("give it a different name".into());
             return;
         }
-        scope.insert(name.name.as_str(), var);
+        ctx.vars.insert(name.name.clone(), var);
     }
 
-    fn check_stmt(&mut self, ctx: &mut FnCtx<'a>, s: &'a Stmt) -> bool {
+    fn check_stmt(&mut self, ctx: &mut FlowCtx, s: &'a Stmt) -> bool {
         match s {
-            Stmt::Step(st) => {
-                self.check_step(ctx, st);
+            Stmt::Ask(a) => {
+                self.check_ask(ctx, a);
                 false
             }
-            Stmt::Let { name, value } => {
-                let ty = self.type_of(ctx, value);
-                self.declare(
-                    ctx,
-                    name,
-                    Var {
-                        ty,
-                        kind: VarKind::Let,
-                    },
-                );
-                false
-            }
-            Stmt::Assign { name, value } => {
+            Stmt::Set { name, value } => {
                 match ctx.lookup(&name.name).cloned() {
-                    None => {
-                        self.err(
-                            "E0243",
-                            name.span,
-                            format!("`{}` is not declared", name.name),
-                        )
-                        .notes
-                        .push(format!("declare it first with `let {} = ...`", name.name));
-                        self.type_of(ctx, value);
-                    }
-                    Some(v) if v.kind != VarKind::Let => {
+                    Some(v) if v.kind != VarKind::Set => {
                         let what = match v.kind {
-                            VarKind::Param => "a parameter",
-                            VarKind::Step => "the result of a step",
-                            _ => "a loop variable",
+                            VarKind::Input => "an input of the flow",
+                            VarKind::Ask => "the answer of an `ask`",
+                            _ => "the item of a `for each` loop",
                         };
                         self.err(
                             "E0243",
                             name.span,
-                            format!("`{}` is {what} and cannot be reassigned", name.name),
+                            format!("`{}` is {what} and cannot be changed", name.name),
+                        )
+                        .notes
+                        .push("store the new value under another name".into());
+                        self.type_of(ctx, value);
+                    }
+                    Some(v) if !v.ty.has_unknown() => self.check_expr(ctx, value, &v.ty),
+                    _ => {
+                        let t = self.type_of(ctx, value);
+                        ctx.vars.insert(
+                            name.name.clone(),
+                            Var {
+                                ty: t,
+                                kind: VarKind::Set,
+                            },
                         );
                     }
-                    Some(v) => self.check_expr(ctx, value, &v.ty),
+                }
+                false
+            }
+            Stmt::Add { value, list, .. } => {
+                match ctx.lookup(&list.name).cloned() {
+                    None => {
+                        self.err(
+                            "E0243",
+                            list.span,
+                            format!("`{}` does not exist yet", list.name),
+                        )
+                        .notes
+                        .push(format!("create it first: `set {} to []`", list.name));
+                        self.type_of(ctx, value);
+                    }
+                    Some(v) if v.kind != VarKind::Set => {
+                        self.err(
+                            "E0243",
+                            list.span,
+                            format!("`{}` cannot be changed", list.name),
+                        )
+                        .notes
+                        .push(format!("copy it first: `set my_list to {}`", list.name));
+                    }
+                    Some(Var {
+                        ty: Ty::List(inner),
+                        ..
+                    }) => {
+                        if inner.has_unknown() {
+                            let t = self.type_of(ctx, value);
+                            if t != Ty::Unknown {
+                                ctx.vars.insert(
+                                    list.name.clone(),
+                                    Var {
+                                        ty: Ty::List(Box::new(t)),
+                                        kind: VarKind::Set,
+                                    },
+                                );
+                            }
+                        } else {
+                            self.check_expr(ctx, value, &inner);
+                        }
+                    }
+                    Some(Var {
+                        ty: Ty::Unknown, ..
+                    }) => {
+                        self.type_of(ctx, value);
+                    }
+                    Some(v) => {
+                        let shown = self.show(&v.ty);
+                        self.err(
+                            "E0250",
+                            list.span,
+                            format!("`add ... to` needs a list, but `{}` is {shown}", list.name),
+                        );
+                    }
                 }
                 false
             }
@@ -706,20 +835,16 @@ impl<'a> Checker<'a> {
                 let facts = nonnull_facts(cond);
                 let n = facts.len();
                 ctx.nonnull.extend(facts);
-                let t = self.check_block(ctx, then, true);
+                let t = self.check_block(ctx, then);
                 ctx.nonnull.truncate(ctx.nonnull.len() - n);
                 let e = match otherwise {
-                    Some(b) => self.check_block(ctx, b, true),
+                    Some(b) => self.check_block(ctx, b),
                     None => false,
                 };
                 t && e
             }
-            Stmt::Match {
-                subject,
-                arms,
-                span,
-            } => self.check_match(ctx, subject, arms, *span),
-            Stmt::For {
+            Stmt::When(g) => self.check_when(ctx, g),
+            Stmt::ForEach {
                 var, iter, body, ..
             } => {
                 let it = self.type_of(ctx, iter);
@@ -727,429 +852,516 @@ impl<'a> Checker<'a> {
                     Ty::List(e) => *e,
                     Ty::Unknown => Ty::Unknown,
                     other => {
+                        let shown = self.show(&other);
                         self.err(
                             "E0254",
                             iter.span,
-                            format!("`for` needs a list, found {other}"),
+                            format!("`for each` needs a list, found {shown}"),
                         );
                         Ty::Unknown
                     }
                 };
-                ctx.scopes.push(HashMap::new());
-                ctx.scopes.last_mut().unwrap().insert(
-                    var.name.as_str(),
+                let mut scope = HashMap::new();
+                scope.insert(
+                    var.name.clone(),
                     Var {
                         ty: elem,
                         kind: VarKind::Loop,
                     },
                 );
+                ctx.loops.push(scope);
                 ctx.loop_depth += 1;
-                self.check_block(ctx, body, false);
+                self.check_block(ctx, body);
                 ctx.loop_depth -= 1;
-                ctx.scopes.pop();
+                ctx.loops.pop();
                 false
             }
-            Stmt::Return { value, .. } => {
-                let ret = ctx.ret.clone();
-                self.check_expr(ctx, value, &ret);
+            Stmt::Finish { value, span } => {
+                match (ctx.gives.clone(), value) {
+                    (Some(t), Some(v)) => self.check_expr(ctx, v, &t),
+                    (Some(t), None) => {
+                        let shown = self.show(&t);
+                        self.err(
+                            "E0271",
+                            *span,
+                            format!("this flow gives {shown}; write `finish with <value>`"),
+                        );
+                    }
+                    (None, Some(v)) => {
+                        self.type_of(ctx, v);
+                        self.err("E0271", v.span, "this flow gives nothing")
+                            .notes
+                            .push(
+                                "remove `with ...`, or add `, gives <type>` to the flow line"
+                                    .into(),
+                            );
+                    }
+                    (None, None) => {}
+                }
                 true
             }
-            Stmt::Fail { message, .. } => {
-                self.check_expr(ctx, message, &Ty::Str);
+            Stmt::Stop { message, .. } => {
+                self.check_expr(ctx, message, &Ty::Text);
+                true
+            }
+            Stmt::HandOver { run, span } => {
+                let rt = self.check_run(ctx, run);
+                if let Some(g) = ctx.gives.clone()
+                    && !assignable(&g, &rt)
+                {
+                    let (a, b) = (self.show(&g), self.show(&rt));
+                    self.err(
+                        "E0250",
+                        *span,
+                        format!("this flow gives {a}, but `{}` gives {b}", run.target.text()),
+                    );
+                }
                 true
             }
             Stmt::Expr(e) => {
                 self.type_of(ctx, e);
-                if !matches!(e.kind, ExprKind::Call(..)) {
-                    self.warn("W0272", e.span, "this expression has no effect");
+                if !matches!(e.kind, ExprKind::Run(_)) {
+                    self.warn("W0272", e.span, "this line does nothing")
+                        .notes
+                        .push("to keep a value, write `set name to ...`".into());
                 }
                 false
             }
         }
     }
 
-    fn check_cond(&mut self, ctx: &mut FnCtx<'a>, cond: &'a Expr) {
-        let t = self.type_of(ctx, cond);
-        if !matches!(t, Ty::Bool | Ty::Unknown) {
-            self.err(
-                "E0255",
-                cond.span,
-                format!("condition must be bool, found {t}"),
-            );
-        }
-    }
-
-    fn check_step(&mut self, ctx: &mut FnCtx<'a>, st: &'a StepStmt) {
+    fn check_ask(&mut self, ctx: &mut FlowCtx, a: &'a AskStmt) {
         let m = ctx.m;
-        let mut arg_names = HashSet::new();
-        for a in &st.args {
-            self.type_of(ctx, &a.value);
-            let name = match (&a.name, &a.value.kind) {
-                (Some(n), _) => Some(n.name.as_str()),
-                (None, ExprKind::Var(v)) => Some(v.as_str()),
-                (None, ExprKind::Field(_, f)) => Some(f.name.as_str()),
-                _ => {
-                    self.err("E0244", a.value.span, "give this step argument a name")
+        if let Some(about) = &a.about {
+            let mut names = HashSet::new();
+            for e in about {
+                self.type_of(ctx, e);
+                match e.as_path() {
+                    Some(path) => {
+                        let last = path.last().unwrap().to_string();
+                        if !names.insert(last.clone()) {
+                            self.err(
+                                "E0244",
+                                e.span,
+                                format!("two values after `about` are both called `{last}`"),
+                            );
+                        }
+                    }
+                    None => {
+                        self.err(
+                            "E0244",
+                            e.span,
+                            "`about` takes names, like `ticket` or `order.items`",
+                        )
                         .notes
-                        .push(
-                            "write it as `name = expression`; the name is what the model sees"
-                                .into(),
-                        );
-                    None
-                }
-            };
-            if let Some(n) = name
-                && !arg_names.insert(n)
-            {
-                self.err(
-                    "E0244",
-                    a.value.span,
-                    format!("two arguments of this step are both named `{n}`"),
-                );
-            }
-        }
-        let ty = self.resolve_type(m, &st.ret);
-        if matches!(ty, Ty::Provider | Ty::Knowledge) {
-            self.err("E0250", st.ret.span(), "a step must return data");
-        }
-
-        match &st.using {
-            Some(q) => {
-                if !matches!(self.resolve(m, q), Some((_, Sym::Provider(_)))) {
-                    self.err("E0224", q.span, format!("unknown provider `{}`", q.text()));
-                }
-            }
-            None => {
-                if !matches!(self.syms[m].get("default"), Some(Sym::Provider(_))) {
-                    self.err("E0225", st.name.span, format!("step `{}` has no provider", st.name.name))
-                        .notes
-                        .push("add `using <provider>` to the step, or declare `provider default = ...` in this module".into());
+                        .push("compute the value first with `set`, then pass its name".into());
+                    }
                 }
             }
         }
-        for k in &st.with {
-            if !matches!(self.resolve(m, k), Some((_, Sym::Knowledge(_)))) {
-                self.err("E0232", k.span, format!("unknown knowledge `{}`", k.text()));
-            }
+        let ty = self.resolve_type(m, &a.answer, false);
+        if let Some(u) = &a.using
+            && !self.p.config.models.contains_key(&u.name)
+        {
+            let known = self
+                .p
+                .config
+                .models
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ");
+            let d = self.err("E0224", u.span, format!("unknown model `{}`", u.name));
+            d.notes.push(format!("models: {known}"));
+            d.notes.push(format!(
+                "add `[models.{}]` to prom.toml to define it",
+                u.name
+            ));
         }
-
-        if ctx.steps.iter().any(|s| s.name == st.name.name) {
-            self.err(
-                "E0242",
-                st.name.span,
-                format!(
-                    "step name `{}` is already used in this function",
-                    st.name.name
-                ),
-            )
-            .notes
-            .push(
-                "step names must be unique within a function so paths and traces are unambiguous"
-                    .into(),
-            );
+        for k in &a.with {
+            self.resolve_knowledge(m, k);
+        }
+        if ctx.steps.iter().any(|s| s.name == a.name.name) {
+            self.err("E0242", a.name.span, format!("there is already an `ask {}` in this flow", a.name.name))
+                .notes
+                .push("each question in a flow needs its own name so tests and traces can tell them apart".into());
         }
         ctx.steps.push(StepInfo {
-            name: st.name.name.as_str(),
+            name: a.name.name.clone(),
             ty: ty.clone(),
             in_loop: ctx.loop_depth > 0,
         });
         self.declare(
             ctx,
-            &st.name,
+            &a.name,
             Var {
                 ty,
-                kind: VarKind::Step,
+                kind: VarKind::Ask,
             },
         );
     }
 
-    fn check_match(
-        &mut self,
-        ctx: &mut FnCtx<'a>,
-        subject: &'a Expr,
-        arms: &'a [Arm],
-        span: Span,
-    ) -> bool {
-        let st = self.type_of(ctx, subject);
-        let base = match &st {
+    fn check_cond(&mut self, ctx: &mut FlowCtx, cond: &'a Expr) {
+        let t = self.type_of(ctx, cond);
+        if !matches!(t, Ty::Bool | Ty::Unknown) {
+            let shown = self.show(&t);
+            self.err(
+                "E0255",
+                cond.span,
+                format!("a condition must be yes/no, found {shown}"),
+            );
+        }
+    }
+
+    fn check_when(&mut self, ctx: &mut FlowCtx, g: &'a WhenGroup) -> bool {
+        let st = self.type_of(ctx, &g.subject);
+        let base = match st {
             Ty::Opt(inner) => {
-                self.warn(
-                    "W0280",
-                    subject.span,
-                    format!("`match` subject may be null ({st})"),
-                );
-                (**inner).clone()
+                self.warn("W0280", g.subject.span, "this value may be missing")
+                    .notes
+                    .push("add `otherwise:` or check `is not missing` first".into());
+                *inner
             }
-            t => t.clone(),
+            t => t,
         };
-        let variants: Option<Vec<&'a str>> = match &base {
-            Ty::Enum(em, en) => self
-                .enum_decl(*em, en)
-                .map(|e| e.variants.iter().map(|v| v.name.name.as_str()).collect()),
+        let options: Option<Vec<String>> = match &base {
+            Ty::Choice(c) => Some(self.choices[*c].options.clone()),
             _ => None,
         };
-
         let mut covered: HashSet<String> = HashSet::new();
-        let mut wildcard = false;
-        let mut all_terminate = true;
-        for arm in arms {
-            if wildcard {
-                self.warn("W0263", arm.pattern.span(), "unreachable arm")
-                    .label = Some("`_` above already matches everything".into());
-            }
-            let key = match &arm.pattern {
-                Pattern::Wildcard(_) => {
-                    wildcard = true;
-                    None
-                }
-                Pattern::Variant(id) => {
-                    match &variants {
-                        Some(vs) if !vs.contains(&id.name.as_str()) => {
-                            self.err(
-                                "E0261",
-                                id.span,
-                                format!("`{}` is not a value of {base}", id.name),
-                            )
-                            .notes
-                            .push(format!("values: {}", vs.join(", ")));
-                        }
-                        Some(_) => {}
-                        None if base != Ty::Unknown => {
-                            self.err(
-                                "E0261",
-                                id.span,
-                                format!("`{}` is not a valid pattern for {base}", id.name),
-                            )
-                            .notes
-                            .push("use a literal or `_`; only enums match by value name".into());
-                        }
-                        None => {}
+        let mut all_end = true;
+        for arm in &g.arms {
+            let key = match (&arm.value.kind, &options) {
+                (ExprKind::Var(n), Some(opts)) => {
+                    if !opts.contains(n) {
+                        let shown = self.show(&base);
+                        self.err(
+                            "E0261",
+                            arm.value.span,
+                            format!("`{n}` is not one of the answers ({shown})"),
+                        );
                     }
-                    Some(id.name.clone())
+                    n.clone()
                 }
-                Pattern::Literal(e) => {
-                    self.check_expr(ctx, e, &base);
-                    Some(literal_key(e))
+                (_, Some(_)) => {
+                    let shown = self.show(&base);
+                    self.err(
+                        "E0261",
+                        arm.value.span,
+                        format!("write one of the answers: {shown}"),
+                    );
+                    "?".into()
+                }
+                _ => {
+                    self.check_expr(ctx, &arm.value, &base);
+                    literal_key(&arm.value)
                 }
             };
-            if let Some(k) = key
-                && !covered.insert(k.clone())
-            {
+            if !covered.insert(key.clone()) {
                 self.warn(
                     "W0262",
-                    arm.pattern.span(),
-                    format!("`{k}` is matched twice"),
+                    arm.value.span,
+                    format!("`{key}` is handled twice; only the first one runs"),
                 );
             }
-            if !self.check_block(ctx, &arm.body, true) {
-                all_terminate = false;
+            if !self.check_block(ctx, &arm.body) {
+                all_end = false;
             }
         }
-
-        let exhaustive = wildcard
-            || match (&base, &variants) {
-                (_, Some(vs)) => {
-                    let missing: Vec<&str> = vs
-                        .iter()
-                        .copied()
-                        .filter(|v| !covered.contains(*v))
-                        .collect();
+        let otherwise_ends = g.otherwise.as_ref().map(|b| self.check_block(ctx, b));
+        if g.otherwise.is_none() {
+            match (&base, &options) {
+                (_, Some(opts)) => {
+                    let missing: Vec<&String> =
+                        opts.iter().filter(|o| !covered.contains(*o)).collect();
                     if !missing.is_empty() {
                         let list = missing
                             .iter()
-                            .map(|v| format!("`{v}`"))
+                            .map(|o| format!("`{o}`"))
                             .collect::<Vec<_>>()
                             .join(", ");
-                        self.err(
-                            "E0260",
-                            span,
-                            format!("`match` on {base} does not handle {list}"),
-                        )
-                        .notes
-                        .push(
-                            "every input needs a defined path: add the missing arms or a `_` arm"
-                                .into(),
-                        );
+                        self.err("E0260", g.span, format!("no `when` for {list}"))
+                            .notes
+                            .push("every answer needs a path: add the missing `when` lines or an `otherwise:`".into());
                     }
-                    missing.is_empty()
                 }
                 (Ty::Bool, _) => {
-                    let ok = covered.contains("true") && covered.contains("false");
-                    if !ok {
+                    if !(covered.contains("yes") && covered.contains("no")) {
                         self.err(
                             "E0260",
-                            span,
-                            "`match` on bool must handle both `true` and `false`, or use `_`",
+                            g.span,
+                            "handle both `yes` and `no`, or add `otherwise:`",
                         );
                     }
-                    ok
                 }
-                (Ty::Unknown, _) => true,
+                (Ty::Unknown, _) => {}
                 (t, _) => {
-                    self.err("E0260", span, format!("`match` on {t} needs a `_` arm"));
-                    false
+                    let shown = self.show(t);
+                    self.err(
+                        "E0260",
+                        g.span,
+                        format!("`when` on {shown} needs an `otherwise:`"),
+                    );
                 }
-            };
-        // A non-exhaustive match was already reported as E0260 above; treating
-        // it as terminating avoids a second, derived E0270 for the same cause.
-        let _ = exhaustive;
-        all_terminate && !arms.is_empty()
+            }
+        }
+        // A non-exhaustive group was reported above (E0260); treating it as
+        // ending avoids a second, derived E0270 for the same cause.
+        all_end && otherwise_ends.unwrap_or(true)
+    }
+
+    fn check_run(&mut self, ctx: &mut FlowCtx, run: &'a Run) -> Ty {
+        let q = &run.target;
+        let found: Option<(usize, &'a FlowDecl)> = match q.parts.as_slice() {
+            [f] => self.flows[ctx.m].get(&f.name).map(|d| (ctx.m, *d)),
+            [module, f] => match self.resolve_module(ctx.m, &module.name) {
+                Resolved::Found(t) => self.flows[t].get(&f.name).map(|d| (t, *d)),
+                Resolved::Ambiguous(where_) => {
+                    self.err(
+                        "E0206",
+                        module.span,
+                        format!("more than one module is called `{}`", module.name),
+                    )
+                    .notes
+                    .push(format!(
+                        "found {}; add `use {} as <name>` at the top of the file",
+                        where_.join(", "),
+                        where_[0]
+                    ));
+                    return Ty::Unknown;
+                }
+                Resolved::Missing => None,
+            },
+            _ => None,
+        };
+        let Some((fm, fd)) = found else {
+            self.err("E0253", q.span, format!("no flow `{}`", q.text()));
+            for (_, v) in &run.args {
+                self.type_of(ctx, v);
+            }
+            return Ty::Unknown;
+        };
+        for (n, v) in &run.args {
+            match fd.inputs.iter().find(|i| i.name.name == n.name) {
+                Some(i) => {
+                    let t = self.input_type(fm, i, true);
+                    self.check_expr(ctx, v, &t);
+                }
+                None => {
+                    let names = fd
+                        .inputs
+                        .iter()
+                        .map(|i| i.name.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    self.err(
+                        "E0253",
+                        n.span,
+                        format!("`{}` has no input `{}`", q.text(), n.name),
+                    )
+                    .notes
+                    .push(format!("inputs: {names}"));
+                }
+            }
+        }
+        // Inputs not given explicitly are passed by name.
+        for i in &fd.inputs {
+            if run.args.iter().any(|(n, _)| n.name == i.name.name) {
+                continue;
+            }
+            let want = self.input_type(fm, i, true);
+            match ctx.lookup(&i.name.name).cloned() {
+                Some(v) => {
+                    if !assignable(&want, &v.ty) {
+                        let (a, b) = (self.show(&want), self.show(&v.ty));
+                        self.err(
+                            "E0250",
+                            q.span,
+                            format!(
+                                "`{}` needs `{}` as {a}, but here it is {b}",
+                                q.text(),
+                                i.name.name
+                            ),
+                        );
+                    }
+                }
+                None => {
+                    self.err("E0253", q.span, format!("`{}` needs an input `{}`", q.text(), i.name.name))
+                        .notes
+                        .push(format!("pass it with `with {}: <value>`; inputs with the same name as a value here are passed automatically", i.name.name));
+                }
+            }
+        }
+        ctx.calls.push((fm, fd.name.name.clone()));
+        match &fd.gives {
+            Some(g) => self.resolve_type(fm, g, true),
+            None => Ty::Nothing,
+        }
     }
 
     // ----- expressions -----
 
-    /// Check `e` against an expected type. Record and list literals take their
-    /// type from here; a bare name can stand for a value of an expected enum.
-    fn check_expr(&mut self, ctx: &mut FnCtx<'a>, e: &'a Expr, expected: &Ty<'a>) {
+    /// Check `e` against an expected type. Untyped records and lists take
+    /// their type from here; a bare name can stand for an answer of a choice.
+    fn check_expr(&mut self, ctx: &mut FlowCtx, e: &'a Expr, expected: &Ty) {
         let target = match expected {
-            Ty::Opt(inner) if !matches!(e.kind, ExprKind::Null) => inner.as_ref(),
-            t => t,
+            Ty::Opt(inner) if !matches!(e.kind, ExprKind::Missing) => inner.as_ref().clone(),
+            t => t.clone(),
         };
-        match (&e.kind, target) {
-            (ExprKind::Record(fields), Ty::Record(rm, rn)) => {
-                let decl_fields = self.record_fields(*rm, rn);
-                let mut seen = HashSet::new();
-                for (k, v) in fields {
-                    let key = k.text();
-                    match decl_fields.iter().find(|(n, _, _)| *n == key) {
-                        Some((_, fty, _)) => {
-                            let fty = fty.clone();
-                            self.check_expr(ctx, v, &fty);
-                        }
-                        None => {
-                            let names = decl_fields
-                                .iter()
-                                .map(|(n, _, _)| *n)
-                                .collect::<Vec<_>>()
-                                .join(", ");
-                            self.err("E0252", k.span, format!("{rn} has no field `{key}`"))
-                                .notes
-                                .push(format!("fields: {names}"));
-                            self.type_of(ctx, v);
-                        }
-                    }
-                    if !seen.insert(key.clone()) {
-                        self.err("E0252", k.span, format!("field `{key}` is set twice"));
-                    }
-                }
-                let missing: Vec<&str> = decl_fields
-                    .iter()
-                    .filter(|(n, t, _)| !matches!(t, Ty::Opt(_)) && !seen.contains(*n))
-                    .map(|(n, _, _)| *n)
-                    .collect();
-                if !missing.is_empty() {
-                    let list = missing
-                        .iter()
-                        .map(|n| format!("`{n}`"))
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    self.err("E0252", e.span, format!("{rn} is missing {list}"));
-                }
+        match (&e.kind, &target) {
+            (ExprKind::Record { ty: None, fields }, Ty::Record(idx)) => {
+                self.check_record_fields(ctx, e, fields, *idx)
             }
             (ExprKind::List(items), Ty::List(inner)) => {
                 for it in items {
                     self.check_expr(ctx, it, inner);
                 }
             }
-            (ExprKind::Var(name), Ty::Enum(em, en)) if ctx.lookup(name).is_none() => {
-                if let Some(ed) = self.enum_decl(*em, en)
-                    && !ed.variants.iter().any(|v| v.name.name == *name)
-                {
-                    let vs = ed
-                        .variants
-                        .iter()
-                        .map(|v| v.name.name.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    self.err("E0261", e.span, format!("`{name}` is not a value of {en}"))
-                        .notes
-                        .push(format!("values: {vs}"));
+            (ExprKind::Var(name), Ty::Choice(c)) if ctx.lookup(name).is_none() => {
+                if !self.choices[*c].options.contains(name) {
+                    let shown = self.show(&target);
+                    self.err(
+                        "E0261",
+                        e.span,
+                        format!("`{name}` is not one of the answers ({shown})"),
+                    );
                 }
             }
             _ => {
                 let actual = self.type_of(ctx, e);
                 if !assignable(expected, &actual) {
-                    let d = self.err(
-                        "E0250",
-                        e.span,
-                        format!("expected {expected}, found {actual}"),
-                    );
+                    let (a, b) = (self.show(expected), self.show(&actual));
+                    let d = self.err("E0250", e.span, format!("expected {a}, found {b}"));
                     if let Ty::Opt(inner) = &actual
                         && assignable(expected, inner)
                     {
-                        d.notes
-                            .push("the value may be null; check it with `!= null` first".into());
+                        d.notes.push(
+                            "the value may be missing; check it with `is not missing` first".into(),
+                        );
                     }
                 }
             }
         }
     }
 
-    fn type_of(&mut self, ctx: &mut FnCtx<'a>, e: &'a Expr) -> Ty<'a> {
+    fn check_record_fields(
+        &mut self,
+        ctx: &mut FlowCtx,
+        e: &Expr,
+        fields: &'a [(Ident, Expr)],
+        idx: usize,
+    ) {
+        let decl_fields = self.record_fields(idx);
+        let rname = self.records[idx].decl.name.name.clone();
+        let mut seen = HashSet::new();
+        for (k, v) in fields {
+            match decl_fields.iter().find(|(n, _, _)| *n == k.name) {
+                Some((_, fty, _)) => {
+                    let fty = fty.clone();
+                    self.check_expr(ctx, v, &fty);
+                }
+                None => {
+                    let names = decl_fields
+                        .iter()
+                        .map(|(n, _, _)| n.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    self.err(
+                        "E0252",
+                        k.span,
+                        format!("{rname} has no field `{}`", k.name),
+                    )
+                    .notes
+                    .push(format!("fields: {names}"));
+                    self.type_of(ctx, v);
+                }
+            }
+            if !seen.insert(k.name.clone()) {
+                self.err("E0252", k.span, format!("field `{}` is set twice", k.name));
+            }
+        }
+        let missing: Vec<&str> = decl_fields
+            .iter()
+            .filter(|(n, _, opt)| !opt && !seen.contains(n))
+            .map(|(n, _, _)| n.as_str())
+            .collect();
+        if !missing.is_empty() {
+            let list = missing
+                .iter()
+                .map(|n| format!("`{n}`"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            self.err("E0252", e.span, format!("{rname} is missing {list}"));
+        }
+    }
+
+    fn type_of(&mut self, ctx: &mut FlowCtx, e: &'a Expr) -> Ty {
         match &e.kind {
             ExprKind::Int(_) => Ty::Int,
             ExprKind::Float(_) => Ty::Num,
-            ExprKind::Str(_) => Ty::Str,
+            ExprKind::Str(_) => Ty::Text,
             ExprKind::Bool(_) => Ty::Bool,
-            ExprKind::Null => Ty::Null,
+            ExprKind::Missing => Ty::Null,
             ExprKind::Var(name) => match ctx.lookup(name) {
-                Some(v) => self.narrow(ctx, e, v.ty.clone()),
+                Some(v) => {
+                    let t = v.ty.clone();
+                    narrow(ctx, e, t)
+                }
                 None => {
                     let d = self.err("E0240", e.span, format!("unknown name `{name}`"));
                     if builtin_fn(name) {
                         d.notes.push(format!(
-                            "`{name}` is a built-in function; call it with parentheses"
+                            "`{name}` is a built-in; call it like `{name}(...)`"
                         ));
                     }
                     Ty::Unknown
                 }
             },
             ExprKind::Field(base, field) => {
-                let bt = self.type_of(ctx, base);
-                let (bt, was_opt) = match bt {
-                    Ty::Opt(inner) => (*inner, true),
-                    t => (t, false),
-                };
-                if was_opt {
-                    self.warn("W0280", base.span, "this value may be null")
-                        .notes
-                        .push(format!(
-                            "check `{} != null` before reading `.{}`",
-                            expr_text(base),
-                            field.name
-                        ));
-                }
-                let ft = match &bt {
-                    Ty::Record(rm, rn) => match self
-                        .record_fields(*rm, rn)
-                        .into_iter()
-                        .find(|(n, _, _)| *n == field.name)
-                    {
-                        Some((_, t, _)) => t,
-                        None => {
-                            let names = self
-                                .record_fields(*rm, rn)
-                                .iter()
-                                .map(|(n, _, _)| *n)
-                                .collect::<Vec<_>>()
-                                .join(", ");
-                            self.err(
-                                "E0251",
-                                field.span,
-                                format!("{rn} has no field `{}`", field.name),
-                            )
+                let bt = match self.type_of(ctx, base) {
+                    Ty::Opt(inner) => {
+                        let path = expr_text(base);
+                        self.warn("W0280", base.span, "this value may be missing")
                             .notes
-                            .push(format!("fields: {names}"));
-                            Ty::Unknown
+                            .push(format!(
+                                "check `{path} is not missing` before reading `.{}`",
+                                field.name
+                            ));
+                        *inner
+                    }
+                    t => t,
+                };
+                let ft = match &bt {
+                    Ty::Record(idx) => {
+                        let fields = self.record_fields(*idx);
+                        match fields.iter().find(|(n, _, _)| *n == field.name) {
+                            Some((_, t, _)) => t.clone(),
+                            None => {
+                                let rname = self.records[*idx].decl.name.name.clone();
+                                let names = fields
+                                    .iter()
+                                    .map(|(n, _, _)| n.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join(", ");
+                                self.err(
+                                    "E0251",
+                                    field.span,
+                                    format!("{rname} has no field `{}`", field.name),
+                                )
+                                .notes
+                                .push(format!("fields: {names}"));
+                                Ty::Unknown
+                            }
                         }
-                    },
+                    }
                     Ty::Unknown => Ty::Unknown,
                     other => {
-                        self.err("E0251", field.span, format!("{other} has no fields"));
+                        let shown = self.show(other);
+                        self.err("E0251", field.span, format!("{shown} has no fields"));
                         Ty::Unknown
                     }
                 };
-                self.narrow(ctx, e, ft)
+                narrow(ctx, e, ft)
             }
             ExprKind::Index(base, idx) => {
                 self.check_expr(ctx, idx, &Ty::Int);
@@ -1157,35 +1369,39 @@ impl<'a> Checker<'a> {
                     Ty::List(t) => *t,
                     Ty::Unknown => Ty::Unknown,
                     other => {
+                        let shown = self.show(&other);
                         self.err(
                             "E0250",
                             base.span,
-                            format!("only lists can be indexed, found {other}"),
+                            format!("only lists have numbered items, found {shown}"),
                         );
                         Ty::Unknown
                     }
                 }
             }
             ExprKind::Call(callee, args) => self.type_of_call(ctx, e, callee, args),
+            ExprKind::Run(run) => self.check_run(ctx, run),
             ExprKind::Unary(op, inner) => {
                 let t = self.type_of(ctx, inner);
                 match op {
                     UnOp::Not => {
                         if !matches!(t, Ty::Bool | Ty::Unknown) {
+                            let shown = self.show(&t);
                             self.err(
                                 "E0250",
                                 inner.span,
-                                format!("`not` needs a bool, found {t}"),
+                                format!("`not` needs yes/no, found {shown}"),
                             );
                         }
                         Ty::Bool
                     }
                     UnOp::Neg => {
                         if !t.is_numeric() {
+                            let shown = self.show(&t);
                             self.err(
                                 "E0250",
                                 inner.span,
-                                format!("`-` needs a number, found {t}"),
+                                format!("`-` needs a number, found {shown}"),
                             );
                         }
                         if t == Ty::Int { Ty::Int } else { Ty::Num }
@@ -1203,11 +1419,12 @@ impl<'a> Checker<'a> {
                         if assignable(&t, &elem) {
                             elem = t;
                         } else {
+                            let (a, b) = (self.show(&elem), self.show(&t));
                             self.err(
                                 "E0250",
                                 it.span,
                                 format!(
-                                    "list items must have one type: expected {elem}, found {t}"
+                                    "items of a list must have one type: expected {a}, found {b}"
                                 ),
                             );
                         }
@@ -1215,8 +1432,39 @@ impl<'a> Checker<'a> {
                 }
                 Ty::List(Box::new(elem))
             }
-            ExprKind::Record(fields) => {
-                // Without an expected type the record's type is not known yet.
+            ExprKind::Record {
+                ty: Some(q),
+                fields,
+            } => match self.resolve_type_name(ctx.m, q) {
+                Resolved::Found(TypeSym::Record(idx)) => {
+                    self.check_record_fields(ctx, e, fields, idx);
+                    Ty::Record(idx)
+                }
+                Resolved::Found(TypeSym::Choice(_)) => {
+                    self.err(
+                        "E0250",
+                        q.span,
+                        format!(
+                            "`{}` is a set of answers, not a record with fields",
+                            q.text()
+                        ),
+                    );
+                    Ty::Unknown
+                }
+                _ => {
+                    self.err("E0211", q.span, format!("unknown type `{}`", q.text()))
+                        .notes
+                        .push(format!(
+                            "declare it with `{} has:` and its fields",
+                            q.text()
+                        ));
+                    for (_, v) in fields {
+                        self.type_of(ctx, v);
+                    }
+                    Ty::Unknown
+                }
+            },
+            ExprKind::Record { ty: None, fields } => {
                 for (_, v) in fields {
                     self.type_of(ctx, v);
                 }
@@ -1225,24 +1473,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Strip `?` from a path that was checked against null in an enclosing condition.
-    fn narrow(&self, ctx: &FnCtx<'a>, e: &Expr, t: Ty<'a>) -> Ty<'a> {
-        if let Ty::Opt(inner) = &t
-            && let Some(p) = e.as_path()
-            && ctx.nonnull.contains(&p.join("."))
-        {
-            return (**inner).clone();
-        }
-        t
-    }
-
-    fn type_of_binary(
-        &mut self,
-        ctx: &mut FnCtx<'a>,
-        op: BinOp,
-        l: &'a Expr,
-        r: &'a Expr,
-    ) -> Ty<'a> {
+    fn type_of_binary(&mut self, ctx: &mut FlowCtx, op: BinOp, l: &'a Expr, r: &'a Expr) -> Ty {
         match op {
             BinOp::And | BinOp::Or => {
                 self.check_cond(ctx, l);
@@ -1259,17 +1490,15 @@ impl<'a> Checker<'a> {
             }
             BinOp::Eq | BinOp::Ne => {
                 let lt = self.type_of(ctx, l);
-                if lt == Ty::Unknown || lt == Ty::Null {
+                if matches!(lt, Ty::Unknown | Ty::Null) {
                     self.type_of(ctx, r);
-                } else {
-                    // Null is always comparable; check the rest against the left side.
-                    if !matches!(r.kind, ExprKind::Null) {
-                        let lt = match lt {
-                            Ty::Opt(i) => *i,
-                            t => t,
-                        };
-                        self.check_expr(ctx, r, &lt);
-                    }
+                } else if !matches!(r.kind, ExprKind::Missing) {
+                    let lt = match lt {
+                        Ty::Opt(i) => *i,
+                        Ty::Int => Ty::Num,
+                        t => t,
+                    };
+                    self.check_expr(ctx, r, &lt);
                 }
                 Ty::Bool
             }
@@ -1284,12 +1513,13 @@ impl<'a> Checker<'a> {
                 let lt = self.type_of(ctx, l);
                 let rt = self.type_of(ctx, r);
                 match (&lt, &rt) {
-                    (Ty::Str, Ty::Str) => Ty::Str,
+                    (Ty::Text, Ty::Text) => Ty::Text,
                     (Ty::List(a), Ty::List(b)) => {
                         if !assignable(a, b) && !assignable(b, a) {
-                            self.err("E0250", r.span, format!("cannot join {lt} and {rt}"));
+                            let (x, y) = (self.show(&lt), self.show(&rt));
+                            self.err("E0250", r.span, format!("cannot join {x} and {y}"));
                         }
-                        if **a == Ty::Unknown {
+                        if a.has_unknown() {
                             rt.clone()
                         } else {
                             lt.clone()
@@ -1320,27 +1550,21 @@ impl<'a> Checker<'a> {
     fn numeric_operand(&mut self, e: &Expr, t: &Ty, op: BinOp) {
         match t {
             Ty::Opt(inner) if inner.is_numeric() => {
-                self.warn("W0280", e.span, "this value may be null")
+                let path = expr_text(e);
+                self.warn("W0280", e.span, "this value may be missing")
                     .notes
                     .push(format!(
-                        "using null with `{}` fails at run time; check `{} != null` first",
-                        op_text(op),
-                        expr_text(e)
+                        "`{}` fails when it is missing; check `{path} is not missing` first",
+                        op_text(op)
                     ));
             }
             t if t.is_numeric() => {}
-            Ty::Null => {
-                self.err(
-                    "E0250",
-                    e.span,
-                    format!("`{}` cannot be used with null", op_text(op)),
-                );
-            }
             t => {
+                let shown = self.show(t);
                 self.err(
                     "E0250",
                     e.span,
-                    format!("`{}` needs numbers, found {t}", op_text(op)),
+                    format!("`{}` needs numbers, found {shown}", op_text(op)),
                 );
             }
         }
@@ -1348,462 +1572,355 @@ impl<'a> Checker<'a> {
 
     fn type_of_call(
         &mut self,
-        ctx: &mut FnCtx<'a>,
+        ctx: &mut FlowCtx,
         e: &'a Expr,
         callee: &'a Expr,
         args: &'a [Expr],
-    ) -> Ty<'a> {
-        let Some(path) = callee.as_path() else {
-            self.err("E0253", callee.span, "only named functions can be called");
-            return Ty::Unknown;
-        };
-        // Built-ins.
-        if path.len() == 1 && ctx.lookup(path[0]).is_none() {
-            let name = path[0];
-            if builtin_fn(name) {
-                return self.builtin_call(ctx, e, name, args);
-            }
-        }
-        // prom.aiProvider.* is only valid in a provider declaration.
-        if path.first() == Some(&"prom") {
-            self.err(
-                "E0220",
-                callee.span,
-                "providers can only be created in a `provider` declaration",
-            );
-            return Ty::Provider;
-        }
-        let q = QualName {
-            parts: path
-                .iter()
-                .map(|n| Ident {
-                    name: n.to_string(),
-                    span: callee.span,
-                })
-                .collect(),
-            span: callee.span,
-        };
-        let (fm, fd) = match self.resolve(ctx.m, &q) {
-            Some((fm, Sym::Fn(fd))) => (fm, fd),
-            Some((_, other)) => {
-                let kind = other.kind();
-                self.err(
-                    "E0253",
-                    callee.span,
-                    format!("`{}` is a {kind}, not a function", q.text()),
-                );
-                return Ty::Unknown;
-            }
-            None => {
-                self.err(
-                    "E0253",
-                    callee.span,
-                    format!("unknown function `{}`", q.text()),
-                );
+    ) -> Ty {
+        let name = match &callee.kind {
+            ExprKind::Var(n) if builtin_fn(n) => n.as_str(),
+            _ => {
+                let shown = expr_text(callee);
+                self.err("E0253", callee.span, format!("unknown function `{shown}`")).notes.push("to run a flow, write `run module.flow`; built-ins are count(...) and sum(...)".into());
                 for a in args {
                     self.type_of(ctx, a);
                 }
                 return Ty::Unknown;
             }
         };
-        if args.len() != fd.params.len() {
-            self.err(
-                "E0253",
-                e.span,
-                format!(
-                    "`{}` takes {} argument(s), got {}",
-                    q.text(),
-                    fd.params.len(),
-                    args.len()
-                ),
-            );
-        }
-        for (a, p) in args.iter().zip(&fd.params) {
-            let pt = self.quiet_type(fm, &p.ty);
-            self.check_expr(ctx, a, &pt);
-        }
-        for a in args.iter().skip(fd.params.len()) {
-            self.type_of(ctx, a);
-        }
-        ctx.calls.push((fm, fd.name.name.as_str()));
-        self.quiet_type(fm, &fd.ret)
-    }
-
-    fn builtin_call(
-        &mut self,
-        ctx: &mut FnCtx<'a>,
-        e: &'a Expr,
-        name: &str,
-        args: &'a [Expr],
-    ) -> Ty<'a> {
-        let want = match name {
-            "sum" => 2,
-            _ => 1,
-        };
+        let want = if name == "sum" { 2 } else { 1 };
         if args.len() != want {
             self.err(
                 "E0253",
                 e.span,
-                format!("`{name}` takes {want} argument(s), got {}", args.len()),
+                format!("`{name}` takes {want} value(s), got {}", args.len()),
             );
-            for a in args {
-                self.type_of(ctx, a);
-            }
             return Ty::Unknown;
         }
-        match name {
-            "len" => {
-                let t = self.type_of(ctx, &args[0]);
-                if !matches!(t, Ty::List(_) | Ty::Str | Ty::Unknown) {
-                    self.err(
-                        "E0250",
-                        args[0].span,
-                        format!("`len` needs a list or string, found {t}"),
-                    );
-                }
-                Ty::Int
+        if name == "count" {
+            let t = self.type_of(ctx, &args[0]);
+            if !matches!(t, Ty::List(_) | Ty::Text | Ty::Unknown) {
+                let shown = self.show(&t);
+                self.err(
+                    "E0250",
+                    args[0].span,
+                    format!("`count` needs a list or text, found {shown}"),
+                );
             }
-            "sum" => {
-                let t = self.type_of(ctx, &args[0]);
-                match (&t, &args[1].kind) {
-                    (Ty::List(inner), ExprKind::Str(field)) => {
-                        if let Ty::Record(rm, rn) = inner.as_ref() {
-                            match self
-                                .record_fields(*rm, rn)
-                                .into_iter()
-                                .find(|(n, _, _)| n == field)
-                            {
-                                Some((_, ft, _)) if ft.is_numeric() => {}
-                                Some((_, ft, _)) => {
-                                    self.err(
-                                        "E0250",
-                                        args[1].span,
-                                        format!("field `{field}` is {ft}, not a number"),
-                                    );
-                                }
-                                None => {
-                                    self.err(
-                                        "E0251",
-                                        args[1].span,
-                                        format!("{rn} has no field `{field}`"),
-                                    );
-                                }
-                            }
-                        }
-                    }
-                    (Ty::Unknown, ExprKind::Str(_)) => {}
-                    (_, ExprKind::Str(_)) => {
-                        self.err(
-                            "E0250",
-                            args[0].span,
-                            format!("`sum` needs a list, found {t}"),
-                        );
-                    }
-                    _ => {
-                        self.err(
-                            "E0250",
-                            args[1].span,
-                            "the second argument of `sum` is a field name in quotes",
-                        );
-                    }
-                }
-                Ty::Num
-            }
-            "env" => {
-                self.check_expr(ctx, &args[0], &Ty::Str);
-                Ty::Str
-            }
-            "file" => {
-                self.check_expr(ctx, &args[0], &Ty::Str);
-                Ty::Knowledge
-            }
-            _ => unreachable!(),
+            return Ty::Int;
         }
-    }
-
-    // ----- examples -----
-
-    fn check_examples(&mut self, m: usize) {
-        let module: &'a LoadedModule = &self.mods[m];
-        for d in &module.ast.decls {
-            let Decl::Fn(f) = d else { continue };
-            for ex in &f.examples {
-                self.check_example(m, f, ex);
+        // sum(list, field): the second value names a field of the list's items.
+        let t = self.type_of(ctx, &args[0]);
+        let field = match &args[1].kind {
+            ExprKind::Var(f) | ExprKind::Str(f) => f.clone(),
+            _ => {
+                self.err(
+                    "E0250",
+                    args[1].span,
+                    "the second value of `sum` is a field name, like `sum(lines, amount)`",
+                );
+                return Ty::Num;
             }
-        }
-    }
-
-    /// Resolve a step reference used in `given`/`path`:
-    /// `step`, `fn.step`, or `Alias.fn.step`.
-    fn find_step(&self, m: usize, f: &'a FnDecl, q: &QualName) -> Option<StepInfo<'a>> {
-        let (fm, fname, sname) = match q.parts.as_slice() {
-            [s] => (m, f.name.name.as_str(), s.name.as_str()),
-            [fnm, s] => (m, fnm.name.as_str(), s.name.as_str()),
-            [alias, fnm, s] => (
-                *self.mods[m].imports.get(&alias.name)?,
-                fnm.name.as_str(),
-                s.name.as_str(),
-            ),
-            _ => return None,
         };
-        let key = self.syms[fm].get_key_value(fname).map(|(k, _)| *k)?;
-        self.steps
-            .get(&(fm, key))?
-            .iter()
-            .find(|s| s.name == sname)
-            .cloned()
-    }
-
-    fn check_example(&mut self, m: usize, f: &'a FnDecl, ex: &'a Example) {
-        let mut ctx = self.empty_ctx(m);
-
-        // input
-        match &ex.input {
-            None => {
-                if !f.params.is_empty() {
-                    self.err(
-                        "E0290",
-                        ex.span,
-                        format!("example \"{}\" has no `input`", ex.name),
-                    );
-                }
-            }
-            Some(Expr {
-                kind: ExprKind::Record(fields),
-                ..
-            }) => {
-                let mut seen = HashSet::new();
-                for (k, v) in fields {
-                    let key = k.text();
-                    match f.params.iter().find(|p| p.name.name == key) {
-                        Some(p) => {
-                            let pt = self.quiet_type(m, &p.ty);
-                            self.check_expr(&mut ctx, v, &pt);
-                            seen.insert(key);
+        match &t {
+            Ty::List(inner) => {
+                if let Ty::Record(idx) = inner.as_ref() {
+                    let fields = self.record_fields(*idx);
+                    match fields.iter().find(|(n, _, _)| *n == field) {
+                        Some((_, ft, _)) if ft.is_numeric() => {}
+                        Some((_, ft, _)) => {
+                            let shown = self.show(ft);
+                            self.err(
+                                "E0250",
+                                args[1].span,
+                                format!("field `{field}` is {shown}, not a number"),
+                            );
                         }
                         None => {
+                            let rname = self.records[*idx].decl.name.name.clone();
                             self.err(
-                                "E0290",
-                                k.span,
-                                format!("`{}` has no parameter `{key}`", f.name.name),
+                                "E0251",
+                                args[1].span,
+                                format!("{rname} has no field `{field}`"),
                             );
                         }
                     }
                 }
-                for p in &f.params {
-                    let optional = matches!(p.ty, TypeRef::Optional(..));
-                    if !optional && !seen.contains(&p.name.name) {
-                        self.err(
-                            "E0290",
-                            ex.input.as_ref().unwrap().span,
-                            format!("`input` is missing parameter `{}`", p.name.name),
-                        );
+            }
+            Ty::Unknown => {}
+            other => {
+                let shown = self.show(other);
+                self.err(
+                    "E0250",
+                    args[0].span,
+                    format!("`sum` needs a list, found {shown}"),
+                );
+            }
+        }
+        Ty::Num
+    }
+
+    // ----- tests -----
+
+    /// Find a question referenced from a test of `flow` in module `m`:
+    /// `q`, `module.q`, `flow.q`, or `module.flow.q`.
+    fn find_step(&self, m: usize, flow: &str, q: &QualName) -> Option<(String, StepInfo)> {
+        let in_flow = |mm: usize, f: &str, s: &str| -> Option<(String, StepInfo)> {
+            self.steps
+                .get(&(mm, f.to_string()))?
+                .iter()
+                .find(|x| x.name == s)
+                .map(|x| (format!("{mm}.{f}.{s}"), x.clone()))
+        };
+        match q.parts.as_slice() {
+            [s] => in_flow(m, flow, &s.name),
+            [a, s] => {
+                if let Resolved::Found(t) = self.resolve_module(m, &a.name) {
+                    let hits: Vec<_> = self.flows[t]
+                        .keys()
+                        .filter_map(|f| in_flow(t, f, &s.name))
+                        .collect();
+                    if hits.len() == 1 {
+                        return hits.into_iter().next();
+                    }
+                }
+                in_flow(m, &a.name, &s.name)
+            }
+            [a, f, s] => match self.resolve_module(m, &a.name) {
+                Resolved::Found(t) => in_flow(t, &f.name, &s.name),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Returns the flow tested and whether the test runs offline.
+    fn check_test(&mut self, m: usize, t: &'a TestDecl) -> Option<(String, bool)> {
+        let flow: &'a FlowDecl = match &t.flow {
+            Some(n) => match self.flows[m].get(&n.name) {
+                Some(f) => f,
+                None => {
+                    self.err(
+                        "E0296",
+                        n.span,
+                        format!("no flow `{}` in this file", n.name),
+                    );
+                    return None;
+                }
+            },
+            None => {
+                let all: Vec<&'a FlowDecl> = self.flows[m].values().copied().collect();
+                match all.as_slice() {
+                    [one] => one,
+                    [] => {
+                        self.err("E0296", t.span, "this file has no flow to test");
+                        return None;
+                    }
+                    _ => {
+                        self.err("E0296", t.span, "this file has several flows; say which one: `test \"...\" for <flow>:`");
+                        return None;
                     }
                 }
             }
-            Some(other) => {
+        };
+        let fname = flow.name.name.clone();
+        let mut ctx = FlowCtx::new(m);
+
+        let mut given = HashSet::new();
+        for (n, v) in &t.inputs {
+            match flow.inputs.iter().find(|i| i.name.name == n.name) {
+                Some(i) => {
+                    let ty = self.input_type(m, i, true);
+                    self.check_expr(&mut ctx, v, &ty);
+                    given.insert(n.name.clone());
+                }
+                None => {
+                    let names = flow
+                        .inputs
+                        .iter()
+                        .map(|i| i.name.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    self.err(
+                        "E0290",
+                        n.span,
+                        format!("`{fname}` has no input `{}`", n.name),
+                    )
+                    .notes
+                    .push(format!("inputs: {names}"));
+                }
+            }
+        }
+        for i in &flow.inputs {
+            if !given.contains(&i.name.name) {
                 self.err(
                     "E0290",
-                    other.span,
-                    "`input` must be a record of parameter values, like `{ ticket: { ... } }`",
+                    t.span,
+                    format!("test \"{}\" does not give input `{}`", t.name, i.name.name),
                 );
             }
         }
 
-        // given
-        if let Some(g) = &ex.given {
-            match &g.kind {
-                ExprKind::Record(fields) => {
-                    for (k, v) in fields {
-                        match self.find_step(m, f, k) {
-                            Some(step) => {
-                                if step.in_loop {
-                                    match &v.kind {
-                                        ExprKind::List(items) => {
-                                            for it in items {
-                                                self.check_expr(&mut ctx, it, &step.ty);
-                                            }
-                                        }
-                                        _ => {
-                                            self.err("E0294", v.span, format!("step `{}` runs inside a loop; give a list with one value per iteration", k.text()));
-                                        }
-                                    }
-                                } else {
-                                    self.check_expr(&mut ctx, v, &step.ty);
-                                }
-                            }
-                            None => {
-                                self.err("E0291", k.span, format!("no step `{}` to pin with `given`", k.text()))
-                                    .notes
-                                    .push("write `step` for this function, or `Module.function.step` for another".into());
-                            }
+        let mut pinned = HashSet::new();
+        for pr in &t.pretends {
+            match self.find_step(m, &fname, &pr.target) {
+                Some((key, step)) => {
+                    if !step.in_loop && pr.values.len() > 1 {
+                        self.err(
+                            "E0294",
+                            pr.target.span,
+                            format!(
+                                "`{}` is asked once, so it takes one answer",
+                                pr.target.text()
+                            ),
+                        );
+                    }
+                    for v in &pr.values {
+                        self.check_expr(&mut ctx, v, &step.ty);
+                    }
+                    pinned.insert(key);
+                }
+                None => {
+                    self.err(
+                        "E0291",
+                        pr.target.span,
+                        format!("no question `{}` to pretend", pr.target.text()),
+                    )
+                    .notes
+                    .push(
+                        "write the `ask` name, or `module.name` for a question in another file"
+                            .into(),
+                    );
+                }
+            }
+        }
+
+        let offline = match &t.expect {
+            None => {
+                self.err(
+                    "E0293",
+                    t.span,
+                    format!("test \"{}\" has no `expect` line", t.name),
+                )
+                .notes
+                .push("add `expect steps: ...` or `expect stop: \"...\"`".into());
+                false
+            }
+            Some(Expect::Steps(steps)) => {
+                let mut all_pinned = true;
+                for q in steps {
+                    match self.find_step(m, &fname, q) {
+                        Some((key, _)) => all_pinned &= pinned.contains(&key),
+                        None => {
+                            self.err("E0292", q.span, format!("no question `{}`", q.text()));
+                            all_pinned = false;
                         }
                     }
                 }
-                _ => {
-                    self.err(
-                        "E0291",
-                        g.span,
-                        "`given` must be a record mapping steps to outputs",
-                    );
+                all_pinned
+            }
+            Some(Expect::Stop(e)) => {
+                if !matches!(e.kind, ExprKind::Str(_)) {
+                    self.err("E0295", e.span, "write the expected message in quotes");
                 }
+                let own = self
+                    .steps
+                    .get(&(m, fname.clone()))
+                    .cloned()
+                    .unwrap_or_default();
+                own.iter()
+                    .all(|s| pinned.contains(&format!("{m}.{fname}.{}", s.name)))
             }
-        }
-
-        // path
-        if let Some(path) = &ex.path {
-            for q in path {
-                if self.find_step(m, f, q).is_none() {
-                    self.err(
-                        "E0292",
-                        q.span,
-                        format!("unknown step `{}` in path", q.text()),
-                    );
-                }
-            }
-        }
-
-        // fails
-        if let Some(fl) = &ex.fails
-            && !matches!(fl.kind, ExprKind::Str(_))
-        {
-            self.err(
-                "E0295",
-                fl.span,
-                "`fails` must be the expected error message in quotes",
-            );
-        }
-
-        match (&ex.path, &ex.fails) {
-            (None, None) => {
-                self.err(
-                    "E0293",
-                    ex.span,
-                    format!("example \"{}\" needs a `path` or `fails`", ex.name),
-                );
-            }
-            (Some(_), Some(_)) => {
-                self.err(
-                    "E0293",
-                    ex.span,
-                    format!(
-                        "example \"{}\" has both `path` and `fails`; use one",
-                        ex.name
-                    ),
-                );
-            }
-            _ => {}
-        }
+        };
+        Some((fname, offline))
     }
 
     // ----- summary -----
 
-    fn summaries(&self) -> Vec<FnSummary> {
-        // A function uses AI if it has a step or calls a function that does.
-        let mut ai: HashSet<(usize, &str)> = self
+    fn summaries(&self, tests: &HashMap<(usize, String), (usize, usize)>) -> Vec<FlowSummary> {
+        let mut ai: HashSet<(usize, String)> = self
             .steps
             .iter()
             .filter(|(_, s)| !s.is_empty())
-            .map(|(k, _)| *k)
+            .map(|(k, _)| k.clone())
             .collect();
         loop {
             let before = ai.len();
             for (k, callees) in &self.calls {
                 if callees.iter().any(|c| ai.contains(c)) {
-                    ai.insert(*k);
+                    ai.insert(k.clone());
                 }
             }
             if ai.len() == before {
                 break;
             }
         }
-
         let mut out = vec![];
-        for (mi, m) in self.mods.iter().enumerate() {
-            for d in &m.ast.decls {
-                let Decl::Fn(f) = d else { continue };
-                let key = (mi, f.name.name.as_str());
-                let steps = self
-                    .steps
-                    .get(&key)
-                    .map(|s| s.iter().map(|s| s.name.to_string()).collect())
-                    .unwrap_or_default();
-                let offline_examples = f
-                    .examples
-                    .iter()
-                    .filter(|ex| self.example_is_offline(mi, f, ex))
-                    .count();
-                out.push(FnSummary {
-                    module: m.ast.name.name.clone(),
+        for (m, module) in self.p.modules.iter().enumerate() {
+            for d in &module.ast.decls {
+                let Decl::Flow(f) = d else { continue };
+                let key = (m, f.name.name.clone());
+                let (n, off) = tests.get(&key).copied().unwrap_or((0, 0));
+                out.push(FlowSummary {
+                    module: module.rel.clone(),
                     name: f.name.name.clone(),
-                    steps,
+                    steps: self
+                        .steps
+                        .get(&key)
+                        .map(|s| s.iter().map(|s| s.name.clone()).collect())
+                        .unwrap_or_default(),
                     uses_ai: ai.contains(&key),
-                    examples: f.examples.len(),
-                    offline_examples,
+                    tests: n,
+                    offline_tests: off,
                 });
             }
         }
         out
     }
-
-    /// An example is offline if every step on its path is pinned by `given`
-    /// (or it expects a failure and pins every step of the function).
-    fn example_is_offline(&self, m: usize, f: &'a FnDecl, ex: &Example) -> bool {
-        let pinned: HashSet<String> = match &ex.given {
-            Some(Expr {
-                kind: ExprKind::Record(fields),
-                ..
-            }) => fields
-                .iter()
-                .map(|(k, _)| canonical_step(m, f, k, self))
-                .collect(),
-            _ => HashSet::new(),
-        };
-        match &ex.path {
-            Some(path) => path
-                .iter()
-                .all(|q| pinned.contains(&canonical_step(m, f, q, self))),
-            None => {
-                let own = self
-                    .steps
-                    .get(&(m, f.name.name.as_str()))
-                    .map(|s| s.as_slice())
-                    .unwrap_or(&[]);
-                own.iter()
-                    .all(|s| pinned.contains(&format!("{m}.{}.{}", f.name.name, s.name)))
-            }
-        }
-    }
 }
 
-fn canonical_step(m: usize, f: &FnDecl, q: &QualName, c: &Checker) -> String {
-    match q.parts.as_slice() {
-        [s] => format!("{m}.{}.{}", f.name.name, s.name),
-        [fnm, s] => format!("{m}.{}.{}", fnm.name, s.name),
-        [alias, fnm, s] => match c.mods[m].imports.get(&alias.name) {
-            Some(t) => format!("{t}.{}.{}", fnm.name, s.name),
-            None => q.text(),
-        },
-        _ => q.text(),
+/// Strip "optional" from a path that was checked with `is not missing`.
+fn narrow(ctx: &FlowCtx, e: &Expr, t: Ty) -> Ty {
+    if let Ty::Opt(inner) = &t
+        && let Some(p) = e.as_path()
+        && ctx.nonnull.contains(&p.join("."))
+    {
+        return (**inner).clone();
     }
+    t
 }
 
-fn builtin_type(name: &str) -> Option<Ty<'static>> {
+fn builtin_type(name: &str) -> Option<Ty> {
     Some(match name {
-        "string" => Ty::Str,
-        "int" => Ty::Int,
+        "text" => Ty::Text,
         "number" => Ty::Num,
-        "bool" => Ty::Bool,
+        "integer" => Ty::Int,
         _ => return None,
     })
 }
 
 fn builtin_fn(name: &str) -> bool {
-    matches!(name, "len" | "sum" | "env" | "file")
+    matches!(name, "count" | "sum")
 }
 
-fn arith_result<'a>(l: &Ty<'a>, r: &Ty<'a>) -> Ty<'a> {
-    let strip = |t: &Ty<'a>| match t {
+fn short_of(rel: &str) -> &str {
+    rel.rsplit('/').next().unwrap_or(rel)
+}
+
+/// ASCII form of a name for JSON and APIs: accents removed, `đ` -> `d`.
+pub fn slug(name: &str) -> String {
+    name.nfd()
+        .filter(|c| !is_combining_mark(*c))
+        .map(|c| match c {
+            'đ' => 'd',
+            'Đ' => 'D',
+            c => c,
+        })
+        .collect()
+}
+
+fn arith_result(l: &Ty, r: &Ty) -> Ty {
+    let strip = |t: &Ty| match t {
         Ty::Opt(i) => (**i).clone(),
         t => t.clone(),
     };
@@ -1814,7 +1931,7 @@ fn arith_result<'a>(l: &Ty<'a>, r: &Ty<'a>) -> Ty<'a> {
     }
 }
 
-/// Paths proven non-null by a condition: `a != null and b.c != null`.
+/// Paths proven present by a condition: `a is not missing and b.c is not missing`.
 fn nonnull_facts(e: &Expr) -> Vec<String> {
     match &e.kind {
         ExprKind::Binary(BinOp::And, l, r) => {
@@ -1823,8 +1940,8 @@ fn nonnull_facts(e: &Expr) -> Vec<String> {
             v
         }
         ExprKind::Binary(BinOp::Ne, l, r) => match (&l.kind, &r.kind) {
-            (_, ExprKind::Null) => l.as_path().map(|p| vec![p.join(".")]).unwrap_or_default(),
-            (ExprKind::Null, _) => r.as_path().map(|p| vec![p.join(".")]).unwrap_or_default(),
+            (_, ExprKind::Missing) => l.as_path().map(|p| vec![p.join(".")]).unwrap_or_default(),
+            (ExprKind::Missing, _) => r.as_path().map(|p| vec![p.join(".")]).unwrap_or_default(),
             _ => vec![],
         },
         _ => vec![],
@@ -1836,8 +1953,10 @@ fn literal_key(e: &Expr) -> String {
         ExprKind::Str(s) => format!("{s:?}"),
         ExprKind::Int(n) => n.to_string(),
         ExprKind::Float(f) => f.to_string(),
-        ExprKind::Bool(b) => b.to_string(),
-        ExprKind::Null => "null".into(),
+        ExprKind::Bool(true) => "yes".into(),
+        ExprKind::Bool(false) => "no".into(),
+        ExprKind::Missing => "missing".into(),
+        ExprKind::Var(n) => n.clone(),
         ExprKind::Unary(UnOp::Neg, i) => format!("-{}", literal_key(i)),
         _ => "?".into(),
     }
@@ -1861,7 +1980,16 @@ fn op_text(op: BinOp) -> &'static str {
         BinOp::Div => "/",
         BinOp::And => "and",
         BinOp::Or => "or",
-        BinOp::Eq => "==",
-        BinOp::Ne => "!=",
+        BinOp::Eq => "is",
+        BinOp::Ne => "is not",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn slug_removes_vietnamese_accents() {
+        assert_eq!(super::slug("chủ_đề"), "chu_de");
+        assert_eq!(super::slug("Đơn_hàng"), "Don_hang");
     }
 }

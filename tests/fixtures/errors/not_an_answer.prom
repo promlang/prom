@@ -1,0 +1,6 @@
+# expect: E0261
+flow f message as text, gives text:
+    ask kind, answer is one of a, b:
+        Phân loại.
+    when kind is maybe: finish with "?"
+    otherwise: finish with "ok"

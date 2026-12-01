@@ -1,5 +1,7 @@
 # expect: E0252
-module M
-type R { message: string, escalate: bool }
-fn f() -> R:
-    return { message: "hi" }
+reply has:
+    message: text
+    escalate: yes/no
+flow f message as text, gives reply:
+    finish with reply:
+        message: "hi"

@@ -2,18 +2,17 @@
 
 **Cấu trúc là code, nội dung là ý định.**
 
-Prom là một ngôn ngữ lập trình cho thời AI và Agent. Mỗi file `.prom` có một khung cấu trúc hình thức: module, kiểu, hàm, rẽ nhánh, input/output. Phần nội dung bên trong khung là các prompt viết bằng ngôn ngữ tự nhiên, ngôn ngữ nào cũng được.
+Prom là ngôn ngữ để làm việc với AI, dành cho bất kỳ ai muốn học, không riêng lập trình viên. Mỗi file `.prom` có một khung cấu trúc hình thức: module, kiểu, hàm, rẽ nhánh, input/output. Phần nội dung bên trong khung là các prompt viết bằng ngôn ngữ tự nhiên, ngôn ngữ nào cũng được.
 
 ```prom
-fn handle(ticket: Ticket) -> Reply:
+flow handle ticket, gives reply:
 
-    step classify(ticket) -> Category using fast:
+    ask topic, answer is category, using fast:
         Đọc ticket và xác định khách đang gặp vấn đề thuộc nhóm nào.
 
-    match classify:
-        billing -> return Billing.handle(ticket)
-        bug     -> return Bugs.handle(ticket)
-        other   -> return General.handle(ticket)
+    when topic is billing:  hand over to billing.handle
+    when topic is bug:      hand over to bugs.handle
+    otherwise:              hand over to general.handle
 ```
 
 ## Ý tưởng cốt lõi
@@ -30,10 +29,10 @@ Giai đoạn 1. Compiler và runtime đầu tiên viết bằng Rust, cho tới 
 
 | Mốc | Nội dung |
 |---|---|
-| M0 | Đặc tả lõi ✓ |
+| M0 | Đặc tả lõi ✓ (v0.2: cú pháp bằng từ ngữ, cho mọi người) |
 | M1 | Parser, `prom check` ✓ |
 | M2 | Runtime, `prom run` ← *tiếp theo* |
-| M3 | Import, nạp context theo nhu cầu |
+| M3 | Nạp context theo nhu cầu, cache bảng tên |
 | M4 | Trace, replay |
 | M5 | `prom test` |
 
@@ -41,28 +40,30 @@ Giai đoạn 1. Compiler và runtime đầu tiên viết bằng Rust, cho tới 
 
 ```sh
 cargo build --release
-./target/release/prom check examples/support/support.prom
+./target/release/prom check examples/reply/reply.prom    # một file, không cần cấu hình
+./target/release/prom check examples/support             # cả dự án
 ```
 
 ```
-Common  examples/support/common.prom
-Billing  examples/support/billing.prom
-  fn handle         ai            steps: assess, reply
-Bugs  examples/support/bugs.prom
-  fn handle         ai            steps: summarize
-Support  examples/support/support.prom
-  fn handle         ai            steps: classify, general  examples: 3 (2 offline)
+project examples/support (prom.toml)
+/billing
+  flow handle       ai     asks: assess, response
+/bugs
+  flow handle       ai     asks: summary
+/support
+  flow handle       ai     asks: topic, faq_reply  tests: 3 (2 offline)
 ok: 0 errors, 0 warnings
 ```
 
-`prom check` không gọi AI và không đọc nội dung prompt. Nó kiểm tra phần khung: tên và kiểu, import, provider, `match` có đủ nhánh không, mọi đường trong hàm có kết thúc bằng `return`/`fail` không, giá trị có thể `null` đã được kiểm tra chưa, và các `examples` có tham chiếu đúng step không. Danh sách mã lỗi ở [`spec/errors.md`](spec/errors.md).
+`prom check` không gọi AI và không đọc nội dung prompt. Nó kiểm tra phần khung: tên và kiểu, module và tài liệu có tìm thấy không, `when` có xử lý đủ mọi câu trả lời không, mọi đường trong flow có kết thúc không, giá trị có thể trống đã được kiểm tra chưa, và các test có nhắc đúng câu hỏi không. Danh sách mã lỗi ở [`spec/errors.md`](spec/errors.md).
 
 ## Cấu trúc thư mục
 
-- [`spec/m0-core.md`](spec/m0-core.md): đặc tả lõi
+- [`spec/core.md`](spec/core.md): đặc tả lõi (v0.2)
 - [`spec/cheatsheet.md`](spec/cheatsheet.md): bảng tra keyword nhanh
 - [`spec/errors.md`](spec/errors.md): mã lỗi của `prom check`
-- [`src/`](src/): compiler viết bằng Rust, không dùng thư viện ngoài
+- [`src/`](src/): compiler viết bằng Rust
 - [`tests/fixtures/errors/`](tests/fixtures/errors/): các file sai cố ý, mỗi file ghi trước mã lỗi phải bắt được
+- [`examples/reply/`](examples/reply/): trả lời tin nhắn khách, một file, chỉ dùng từ khóa cơ bản
 - [`examples/support/`](examples/support/): định tuyến ticket hỗ trợ, nhiều module, prompt nhiều ngôn ngữ
 - [`examples/invoice/`](examples/invoice/): xử lý hóa đơn, trộn bước AI với kiểm tra tất định

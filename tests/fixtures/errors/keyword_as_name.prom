@@ -1,0 +1,5 @@
+# expect: E0102
+flow f message as text, gives text:
+    ask stop, answer is text:
+        Viết lại.
+    finish with "x"

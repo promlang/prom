@@ -1,5 +1,3 @@
 # expect: E0211
-module M
-type T { a: Strin }
-fn f(t: T) -> int:
-    return 1
+flow f ticket, gives reply:
+    finish with "x"

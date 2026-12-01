@@ -1,0 +1,4 @@
+# expect: E0113
+flow f message as text, gives text:
+    otherwise:
+        finish with "x"
