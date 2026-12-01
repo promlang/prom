@@ -125,7 +125,7 @@ project examples/support (prom.toml)
 ok: 0 errors, 0 warnings
 ```
 
-`prom check` never calls the AI and never reads prompt text. It checks the structure: names and types, whether modules and documents can be found, whether `when` handles every answer, whether every path through a flow ends, whether optional values are checked before use, and whether tests refer to real questions. Error codes are listed in [`spec/errors.md`](spec/errors.md).
+`prom check` never calls the AI and never reads prompt text. It checks the structure: names and types, whether modules and documents can be found, whether `when` handles every answer, whether every path through a flow ends, whether optional values are checked before use, and whether tests refer to real questions. Error codes are listed in [`spec/errors.md`](spec/errors.md). `prom check --json` prints the same problems and summary as one JSON document for tools ([`spec/diagnostics.md`](spec/diagnostics.md)).
 
 ## Repository layout
 
@@ -138,6 +138,7 @@ ok: 0 errors, 0 warnings
 - [`spec/serve.md`](spec/serve.md): `prom serve`, the flows of a project over HTTP
 - [`spec/tokens.md`](spec/tokens.md): the `prom tokens` JSON format, the reference for checking another lexer against this one
 - [`spec/ast.md`](spec/ast.md): the `prom ast` JSON parse tree, the reference for checking another parser against this one
+- [`spec/diagnostics.md`](spec/diagnostics.md): the `prom check --json` diagnostics and project summary, the reference for checking another checker against this one
 - [`CHANGELOG.md`](CHANGELOG.md): what each release contains
 - [`src/`](src/): the compiler and runtime, in Rust
 - [`editors/`](editors/): editor support; `prom lsp` is the language server ([setup](editors/README.md))

@@ -14,7 +14,8 @@ use crate::lexer::{Kw, Tok, Token};
 use crate::span::{SourceFile, Span};
 
 /// A JSON value whose objects keep their keys in the order they were added.
-enum J {
+/// Also used by `prom check --json` (`check_json.rs`).
+pub(crate) enum J {
     Null,
     Bool(bool),
     Int(i64),
@@ -25,7 +26,7 @@ enum J {
 }
 
 impl J {
-    fn write(&self, out: &mut String, depth: usize) {
+    pub(crate) fn write(&self, out: &mut String, depth: usize) {
         match self {
             J::Null => out.push_str("null"),
             J::Bool(b) => out.push_str(if *b { "true" } else { "false" }),

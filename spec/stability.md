@@ -29,7 +29,7 @@ runs.
 | Syntax and keywords | **Yes** | §2.1 |
 | Meaning of programs | **Yes** | §2.2 |
 | Error and warning codes | **Yes**, the codes; not the wording | §2.3 |
-| `prom tokens` and `prom ast` formats | **No**, reference formats; changes are announced | §2.4 |
+| `prom tokens`, `prom ast` and `prom check --json` formats | **No**, reference formats; changes are announced | §2.4 |
 | Provider protocol | **Yes**, versioned (`protocol: 1`) | §2.5 |
 | Trace file format | **Yes**, versioned (`trace: 1`) | §2.5 |
 | Commands and flags | **Yes**, those listed by `prom --help` | §2.6 |
@@ -76,12 +76,14 @@ What prom never promised, and still does not:
 
 The codes are listed in [errors.md](errors.md).
 
-### 2.4. `prom tokens` and `prom ast`
+### 2.4. `prom tokens`, `prom ast` and `prom check --json`
 
-The JSON formats of [tokens.md](tokens.md) and [ast.md](ast.md) are
-**reference formats**: they describe the Rust lexer and parser so that the
-lexer and parser written in prom (`selfhost/`) can be checked against them.
-They follow the implementation, odd corners included.
+The JSON formats of [tokens.md](tokens.md), [ast.md](ast.md) and
+[diagnostics.md](diagnostics.md) are **reference formats**: they describe
+the Rust lexer, parser and checker so that the lexer, parser and checker
+written in prom (`selfhost/`) can be checked against them. They follow the
+implementation, odd corners included. In `prom check --json`, the codes keep
+the promise of §2.3; the wording of messages does not.
 
 They may change in any minor release (a new node kind, a new field, a quirk
 fixed) without a warning period. Each change is listed in the CHANGELOG, and
@@ -110,7 +112,7 @@ version it does not know.
 ### 2.6. Commands and flags
 
 The commands and flags listed by `prom --help` (`check`, `run`, `test`,
-`tokens`, `ast`, `lsp`, `trace`, `replay`, `serve`, `--offline`, `--input`,
+`tokens`, `ast`, `lsp`, `trace`, `replay`, `serve`, `--json`, `--offline`, `--input`,
 `--flow`, `--no-trace`, `--to-test`, `--port`, `--host`, `--workers`,
 `--max-body`, `--timeout`, `--version`) keep their meaning, and so do the
 endpoints and status codes of `prom serve` ([serve.md](serve.md)). Exit

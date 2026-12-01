@@ -1,0 +1,14 @@
+# Billing, used by main.prom.
+
+assessment has:
+    amount: number, optional
+
+flow refund message as text, gives text:
+    ask decide, answer is yes/no:
+        Should this message get a refund?
+    if decide:
+        finish with "Đã hoàn tiền"
+    finish with "No refund"
+
+flow large assessment, gives yes/no:
+    finish with assessment.amount > 5_000_000

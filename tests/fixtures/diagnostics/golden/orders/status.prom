@@ -1,0 +1,4 @@
+# In a subfolder: its `file` is `orders/status.prom`, its module `/orders/status`.
+
+flow status answer as text, gives text:
+    finish with answer

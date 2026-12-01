@@ -1,0 +1,126 @@
+{
+  "root": ".",
+  "has_config": true,
+  "errors": 2,
+  "warnings": 3,
+  "diagnostics": [
+    {
+      "severity": "warning",
+      "code": "W0280",
+      "message": "this value may be missing",
+      "file": "billing.prom",
+      "line": 14,
+      "col": 17,
+      "end_line": 14,
+      "end_col": 34,
+      "label": null,
+      "notes": [
+        "`>` fails when it is missing; check `assessment.amount is not missing` first"
+      ]
+    },
+    {
+      "severity": "error",
+      "code": "E0260",
+      "message": "no `when` for `spam`",
+      "file": "main.prom",
+      "line": 8,
+      "col": 5,
+      "end_line": 8,
+      "end_col": 14,
+      "label": null,
+      "notes": [
+        "every answer needs a path: add the missing `when` lines or an `otherwise:`"
+      ]
+    },
+    {
+      "severity": "error",
+      "code": "E0240",
+      "message": "unknown name `nobody`",
+      "file": "main.prom",
+      "line": 11,
+      "col": 39,
+      "end_line": 11,
+      "end_col": 45,
+      "label": null,
+      "notes": []
+    },
+    {
+      "severity": "warning",
+      "code": "W0271",
+      "message": "this line is never reached",
+      "file": "main.prom",
+      "line": 13,
+      "col": 9,
+      "end_line": 13,
+      "end_col": 31,
+      "label": "the flow has already finished or stopped above",
+      "notes": []
+    },
+    {
+      "severity": "warning",
+      "code": "W0245",
+      "message": "`answer` is easy to confuse with `answer is ...`",
+      "file": "orders/status.prom",
+      "line": 3,
+      "col": 13,
+      "end_line": 3,
+      "end_col": 19,
+      "label": null,
+      "notes": [
+        "pick a name that says what it holds, like `reply`, `price` or `topic`"
+      ]
+    }
+  ],
+  "modules": [
+    {
+      "name": "/billing",
+      "file": "billing.prom",
+      "flows": [
+        {
+          "name": "refund",
+          "uses_ai": true,
+          "steps": [
+            "decide"
+          ],
+          "tests": 0,
+          "offline_tests": 0
+        },
+        {
+          "name": "large",
+          "uses_ai": false,
+          "steps": [],
+          "tests": 0,
+          "offline_tests": 0
+        }
+      ]
+    },
+    {
+      "name": "/main",
+      "file": "main.prom",
+      "flows": [
+        {
+          "name": "route",
+          "uses_ai": true,
+          "steps": [
+            "kind"
+          ],
+          "tests": 1,
+          "offline_tests": 1
+        }
+      ]
+    },
+    {
+      "name": "/orders/status",
+      "file": "orders/status.prom",
+      "flows": [
+        {
+          "name": "status",
+          "uses_ai": false,
+          "steps": [],
+          "tests": 0,
+          "offline_tests": 0
+        }
+      ]
+    }
+  ]
+}

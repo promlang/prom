@@ -1,9 +1,10 @@
 use prom::ast_dump;
-use prom::check::{self, FlowSummary};
+use prom::check::FlowSummary;
+use prom::check_json;
 use prom::diag::{self, Diagnostic, Severity, Style};
 use prom::lexer;
 use prom::parser;
-use prom::project::{self, Project};
+use prom::project::Project;
 use prom::provider::Providers;
 use prom::runtime::{Ai, Halt, Runtime};
 use prom::span::SourceMap;
@@ -42,6 +43,8 @@ Usage:
   prom test [file-or-folder] [--offline]
                                         Run tests. --offline never calls the AI
   prom check [file-or-folder]           Check a project (default: the current folder)
+           [--json]                     Print the problems and the summary as one
+                                        JSON document (format: spec/diagnostics.md)
   prom tokens <file.prom>               Print the tokens of one file as JSON Lines
                                         (format: spec/tokens.md)
   prom ast <file.prom>                  Print the parse tree of one file as JSON
@@ -56,7 +59,7 @@ The AI key is read from ANTHROPIC_API_KEY (or the variable named in prom.toml).
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
-        Some("check") => cmd_check(args.get(1).map(String::as_str).unwrap_or(".")),
+        Some("check") => cmd_check(&args[1..]),
         Some("run") => cmd_run(&args[1..]),
         Some("test") => cmd_test(&args[1..]),
         Some("tokens") => cmd_tokens(&args[1..]),
@@ -91,7 +94,28 @@ fn cmd_lsp() -> ExitCode {
     }
 }
 
-fn cmd_check(target: &str) -> ExitCode {
+fn cmd_check(args: &[String]) -> ExitCode {
+    let mut json = false;
+    let mut target = None;
+    for a in args {
+        match a.as_str() {
+            "--json" => json = true,
+            "--help" | "-h" => {
+                print!("{USAGE}");
+                return ExitCode::SUCCESS;
+            }
+            _ if a.starts_with("--") => {
+                eprintln!("prom check: unknown option `{a}`");
+                return ExitCode::from(2);
+            }
+            _ if target.is_none() => target = Some(a.as_str()),
+            _ => {
+                eprintln!("prom check: unexpected `{a}`");
+                return ExitCode::from(2);
+            }
+        }
+    }
+    let target = target.unwrap_or(".");
     let path = Path::new(target);
     if !path.exists() {
         eprintln!("prom check: {target} does not exist");
@@ -104,23 +128,39 @@ fn cmd_check(target: &str) -> ExitCode {
         root: cwd.clone(),
     };
 
-    let (project, mut diags) = project::load(path);
-    let result = check::check(&project);
-    let focus = result.focus(&project);
-    diags.extend(result.diagnostics);
-    diags.retain(|d| in_focus(&project, focus.as_ref(), d));
-    diags.sort_by_key(|d| (d.span.file, d.span.start));
-    diags.dedup_by(|a, b| a.code == b.code && a.span == b.span && a.message == b.message);
+    let report = check_json::run(path);
+    if json {
+        let doc = check_json::json(&report, &shown_root(&report.project, &cwd));
+        let mut out = std::io::stdout().lock();
+        if out
+            .write_all(doc.as_bytes())
+            .and_then(|()| out.flush())
+            .is_err()
+        {
+            return ExitCode::FAILURE;
+        }
+        return if report.errors() == 0 {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
+    let (project, result, focus, diags) = (
+        &report.project,
+        &report.result,
+        report.focus.as_ref(),
+        &report.diagnostics,
+    );
 
     let (mut errors, mut warnings) = (0, 0);
-    for d in &diags {
+    for d in diags {
         eprintln!("{}", render(d, &project.sources, &style));
         match d.severity {
             Severity::Error => errors += 1,
             Severity::Warning => warnings += 1,
         }
     }
-    print_summary(&project, &result.flows, focus.as_ref(), &cwd, color);
+    print_summary(project, &result.flows, focus, &cwd, color);
 
     let paint = |code: &str, s: &str| {
         if color {
@@ -150,17 +190,19 @@ fn render(d: &Diagnostic, sources: &SourceMap, style: &Style) -> String {
     diag::render(d, sources, style)
 }
 
-/// Whether a problem is in a module being reported on (see
-/// `CheckResult::focus`). Problems with no file are always shown.
-fn in_focus(p: &Project, focus: Option<&HashSet<usize>>, d: &Diagnostic) -> bool {
-    let Some(focus) = focus else { return true };
-    if d.span.file.0 == u32::MAX {
-        return true;
+/// The project's folder as `prom check` shows it: relative to the current
+/// folder when it is inside it, `.` when it is the current folder.
+fn shown_root(p: &Project, cwd: &Path) -> String {
+    let root = p
+        .root
+        .strip_prefix(cwd)
+        .map(|r| r.display().to_string())
+        .unwrap_or_else(|_| p.root.display().to_string());
+    if root.is_empty() {
+        ".".to_string()
+    } else {
+        root
     }
-    p.modules
-        .iter()
-        .position(|m| m.file == d.span.file)
-        .is_none_or(|m| focus.contains(&m))
 }
 
 fn print_summary(
@@ -177,16 +219,7 @@ fn print_summary(
             s.to_string()
         }
     };
-    let root = p
-        .root
-        .strip_prefix(cwd)
-        .map(|r| r.display().to_string())
-        .unwrap_or_else(|_| p.root.display().to_string());
-    let root = if root.is_empty() {
-        ".".to_string()
-    } else {
-        root
-    };
+    let root = shown_root(p, cwd);
     let config = if p.has_config {
         "prom.toml"
     } else {
@@ -228,18 +261,11 @@ fn load_checked(path: &Path) -> Option<Project> {
     let color = std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none();
     let cwd = std::env::current_dir().unwrap_or_default();
     let style = Style { color, root: cwd };
-    let (project, mut diags) = project::load(path);
-    let result = check::check(&project);
-    let focus = result.focus(&project);
-    diags.extend(result.diagnostics);
-    diags.retain(|d| in_focus(&project, focus.as_ref(), d));
-    diags.sort_by_key(|d| (d.span.file, d.span.start));
-    let errors = diags
-        .iter()
-        .filter(|d| d.severity == Severity::Error)
-        .count();
+    let report = check_json::run(path);
+    let errors = report.errors();
+    let project = report.project;
     if errors > 0 {
-        for d in &diags {
+        for d in &report.diagnostics {
             eprintln!("{}", render(d, &project.sources, &style));
         }
         eprintln!(

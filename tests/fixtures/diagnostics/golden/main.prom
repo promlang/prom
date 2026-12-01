@@ -1,0 +1,19 @@
+# expect: E0240 E0260 W0245 W0271 W0280
+# The golden project of tests/diagnostics.rs: `prom check --json` on this
+# folder must print exactly ../golden.json. Wrong on purpose, in three files.
+
+flow route message as text, gives text:
+    ask kind, answer is one of refund, question, spam:
+        Classify the message.
+    when kind is refund:
+        hand over to billing.refund
+    when kind is question:
+        set reply to "Cảm ơn bạn, " + nobody
+        finish with reply
+        stop with "never here"
+
+test "refunds go to billing":
+    message: "Tôi muốn hoàn tiền"
+    pretend kind is refund
+    pretend billing.decide is yes
+    expect steps: kind, billing.decide

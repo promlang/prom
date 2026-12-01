@@ -722,7 +722,7 @@ The built-in type names `text`, `number` and `integer` are not keywords, but the
 
 | Command | What it does |
 |---|---|
-| `prom check` | Checks the whole project: syntax, names, types, `when` branch coverage, every path ends, tests are valid |
+| `prom check` | Checks the whole project: syntax, names, types, `when` branch coverage, every path ends, tests are valid. `--json` prints the problems and the summary as one JSON document ([diagnostics.md](diagnostics.md)) |
 | `prom run <file.prom> [text]`, `--input <json>`, `--flow <name>` | Runs a flow and saves its trace in `.prom-traces/` (`--no-trace` to skip) |
 | `prom test [--offline]` | Runs tests. `--offline` runs only tests that need no AI |
 | `prom tokens <file.prom>` | Prints the tokens of one file as JSON Lines ([tokens.md](tokens.md)) |

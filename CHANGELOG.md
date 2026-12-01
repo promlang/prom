@@ -4,6 +4,19 @@ All notable changes to prom are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 the 0.x rules in [spec/stability.md](spec/stability.md).
 
+## [Unreleased]
+
+### Added
+
+- `prom check --json [file-or-folder]` prints what `prom check` finds as one
+  JSON document: every diagnostic with its severity, code, message, file
+  (relative to the project), start and end line and column (columns in
+  characters, as in `prom tokens`), label and notes; and the project
+  summary (modules, flows, their questions, `uses_ai`, test counts). Sorted
+  by file, position and code; same exit codes as `prom check`. It is the
+  reference format for the checker written in prom
+  ([spec/diagnostics.md](spec/diagnostics.md)).
+
 ## [0.3.0] - 2026-12-01
 
 ### Added
