@@ -121,7 +121,8 @@ Never call the AI. See [`core.md` §5.10](core.md).
 | Command | What it does |
 |---|---|
 | `prom check` | checks the whole project |
-| `prom run <flow> --input <file.json>` | runs a flow |
+| `prom run <file.prom> "text"` | runs the file's flow with one text input |
+| `prom run <file.prom> --input '{"a": 1}' [--flow name]` | runs a flow with inputs given as JSON |
 | `prom test [--offline]` | runs tests |
 | `prom tokens <file>`, `prom ast <file>` | prints the tokens or the parse tree as JSON |
 | `prom trace <run-id>` | planned, not in 0.1: shows each step of a run |

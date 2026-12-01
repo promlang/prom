@@ -35,7 +35,7 @@ Every listed answer has its branch; leave one out and `prom check` reports it. `
 - **Context on demand.** Each `ask` sees its own prompt, the values you name with `about`, and the documents you add `with`. Nothing else. A project with a hundred questions still sends the AI one question at a time.
 - **English keywords, any human language for prompts.** Write prompts in Vietnamese, English, Japanese, or mix them in one project.
 - **Test paths, not words.** A `test` says which questions an input goes through. `pretend` fixes the AI's answer, so tests run offline, free, and always the same.
-- **Trace and replay.** Every question is recorded with what the AI saw, what it answered, and what it cost. Replaying those answers reproduces a run exactly, without calling the AI.
+- **Trace and replay (planned).** `prom run` already prints each question's answer, model, tokens and time. Saving that trace and replaying it to reproduce a run without calling the AI is planned after 0.1.
 
 ## Basic and advanced
 
