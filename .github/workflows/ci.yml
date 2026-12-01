@@ -21,12 +21,14 @@ jobs:
           cargo run -q -- check examples/support
           cargo run -q -- check examples/invoice
           cargo run -q -- check examples/reply/reply.prom
+          cargo run -q -- check examples/shop/shop.prom
           cargo run -q -- check examples/review/review.prom
       - name: prom check selfhost (the prom lexer, written in prom)
         run: cargo run -q -- check selfhost
       - name: prom test examples (offline)
         run: |
           cargo run -q -- test examples/reply/reply.prom --offline
+          cargo run -q -- test examples/shop/shop.prom --offline
           cargo run -q -- test examples/support --offline
           cargo run -q -- test examples/invoice --offline
           cargo run -q -- test examples/review/review.prom --offline

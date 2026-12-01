@@ -10,7 +10,7 @@ use prom::span::SourceMap;
 use prom::testing::{self, Outcome};
 use prom::tokens;
 use prom::value::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{IsTerminal, Write};
 use std::path::Path;
 use std::process::ExitCode;
@@ -73,7 +73,9 @@ fn cmd_check(target: &str) -> ExitCode {
 
     let (project, mut diags) = project::load(path);
     let result = check::check(&project);
+    let focus = result.focus(&project);
     diags.extend(result.diagnostics);
+    diags.retain(|d| in_focus(&project, focus.as_ref(), d));
     diags.sort_by_key(|d| (d.span.file, d.span.start));
     diags.dedup_by(|a, b| a.code == b.code && a.span == b.span && a.message == b.message);
 
@@ -85,7 +87,7 @@ fn cmd_check(target: &str) -> ExitCode {
             Severity::Warning => warnings += 1,
         }
     }
-    print_summary(&project, &result.flows, &cwd, color);
+    print_summary(&project, &result.flows, focus.as_ref(), &cwd, color);
 
     let paint = |code: &str, s: &str| {
         if color {
@@ -115,7 +117,26 @@ fn render(d: &Diagnostic, sources: &SourceMap, style: &Style) -> String {
     diag::render(d, sources, style)
 }
 
-fn print_summary(p: &Project, flows: &[FlowSummary], cwd: &Path, color: bool) {
+/// Whether a problem is in a module being reported on (see
+/// `CheckResult::focus`). Problems with no file are always shown.
+fn in_focus(p: &Project, focus: Option<&HashSet<usize>>, d: &Diagnostic) -> bool {
+    let Some(focus) = focus else { return true };
+    if d.span.file.0 == u32::MAX {
+        return true;
+    }
+    p.modules
+        .iter()
+        .position(|m| m.file == d.span.file)
+        .is_none_or(|m| focus.contains(&m))
+}
+
+fn print_summary(
+    p: &Project,
+    flows: &[FlowSummary],
+    focus: Option<&HashSet<usize>>,
+    cwd: &Path,
+    color: bool,
+) {
     let dim = |s: &str| {
         if color {
             format!("\x1b[2m{s}\x1b[0m")
@@ -139,7 +160,10 @@ fn print_summary(p: &Project, flows: &[FlowSummary], cwd: &Path, color: bool) {
         "no prom.toml, built-in models"
     };
     println!("{}", dim(&format!("project {root} ({config})")));
-    for m in &p.modules {
+    for (i, m) in p.modules.iter().enumerate() {
+        if focus.is_some_and(|f| !f.contains(&i)) {
+            continue;
+        }
         println!("{}", m.rel);
         for f in flows.iter().filter(|f| f.module == m.rel) {
             let kind = if f.uses_ai { "ai" } else { "fixed" };
@@ -172,7 +196,10 @@ fn load_checked(path: &Path) -> Option<Project> {
     let cwd = std::env::current_dir().unwrap_or_default();
     let style = Style { color, root: cwd };
     let (project, mut diags) = project::load(path);
-    diags.extend(check::check(&project).diagnostics);
+    let result = check::check(&project);
+    let focus = result.focus(&project);
+    diags.extend(result.diagnostics);
+    diags.retain(|d| in_focus(&project, focus.as_ref(), d));
     diags.sort_by_key(|d| (d.span.file, d.span.start));
     let errors = diags
         .iter()
@@ -447,7 +474,13 @@ fn cmd_test(args: &[String]) -> ExitCode {
     };
     println!("{}", paint(color, "2", &format!("prom test ({mode})")));
 
-    let reports = testing::run_tests(&project, live);
+    // `prom test reply.prom` with no prom.toml runs only that file's tests.
+    let only = if project.has_config {
+        None
+    } else {
+        project.entry
+    };
+    let reports = testing::run_tests_in(&project, live, |m| only.is_none_or(|e| e == m));
     let (mut pass, mut fail, mut skip) = (0, 0, 0);
     for r in &reports {
         match &r.outcome {

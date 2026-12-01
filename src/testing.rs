@@ -141,8 +141,20 @@ fn resolve_step(rt: &Runtime, m: usize, flow: &str, q: &QualName) -> Option<Step
 }
 
 pub fn run_tests(p: &Project, live: Option<&dyn Ai>) -> Vec<TestReport> {
+    run_tests_in(p, live, |_| true)
+}
+
+/// Run the tests of the modules `only` accepts.
+pub fn run_tests_in(
+    p: &Project,
+    live: Option<&dyn Ai>,
+    only: impl Fn(usize) -> bool,
+) -> Vec<TestReport> {
     let mut reports = vec![];
     for (m, module) in p.modules.iter().enumerate() {
+        if !only(m) {
+            continue;
+        }
         for d in &module.ast.decls {
             let Decl::Test(t) = d else { continue };
             let outcome = run_one(p, m, t, live);

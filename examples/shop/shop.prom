@@ -1,0 +1,43 @@
+# Answer customers with your own prices: one .prom file and one document.
+# `with prices` finds prices.md next to this file. No setup, no declaration.
+# Run: prom run shop.prom "How much is a large latte with oat milk?"
+
+flow reply message as text, gives text:
+
+    ask kind, answer is one of price, order, other:
+        Is this customer message asking about a price, placing an order,
+        or about something else?
+
+    when kind is price:
+        ask quote, answer is text, with prices:
+            Answer the customer's question using only the price list.
+            If something is not on the list, say we don't sell it.
+            Keep it short and friendly.
+        finish with quote
+
+    when kind is order:
+        ask summary, answer is text, with prices:
+            Repeat the order back to the customer: each item with its price
+            from the price list, then the total. Ask them to confirm.
+        finish with summary
+
+    otherwise:
+        stop with "Not about prices or orders: pass it to a person"
+
+
+test "price questions are answered from the price list":
+    message: "How much is a large latte?"
+    pretend kind is price
+    pretend quote is "A large latte is $4.25."
+    expect steps: kind, quote
+
+test "orders are read back with a total":
+    message: "Two croissants and a small espresso, please"
+    pretend kind is order
+    pretend summary is "2 croissants ($6.00) and a small espresso ($2.50): $8.50. Shall I go ahead?"
+    expect steps: kind, summary
+
+test "anything else goes to a person":
+    message: "Are you hiring?"
+    pretend kind is other
+    expect stop: "Not about prices or orders: pass it to a person"

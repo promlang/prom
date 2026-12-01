@@ -22,7 +22,7 @@ Full definitions are in [`core.md`](core.md).
 | `ticket has:` + fields | record type |
 | `email: text, optional "description"` | one field: type, may be empty, description for the AI |
 | `category is one of:` + choices | named choices, reused in several places (advanced) |
-| `knowledge policy from "docs/policy.md"` | document (optional if the name matches the file name) |
+| `knowledge policy from "docs/policy.md"` | document whose file name differs (advanced; not needed when the name matches) |
 | `flow handle ticket, gives reply:` | a process |
 | `flow refund ticket and order, gives reply:` | multiple inputs |
 | `flow process document as text, gives result:` | input with a type different from its name |
@@ -35,7 +35,8 @@ Full definitions are in [`core.md`](core.md).
 | `ask note, answer is text:` + prompt | asks the AI, answer is text |
 | `ask x about ticket and order, answer is T:` | lets the AI see only `ticket` and `order` |
 | `..., using fast` | uses the `fast` model from `prom.toml` |
-| `..., with policy and faq` | adds documents for this question |
+| `..., with prices` | gives this question the document `prices.md` next to the file; nothing to declare |
+| `..., with policy and faq` | adds several documents |
 | `set total to sum(lines, amount)` | assigns a variable |
 | `add item to booked` | appends to the end of a list |
 | `add to tokens:` + fields | appends a record written as a block (advanced) |

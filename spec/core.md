@@ -17,6 +17,7 @@ PHP once served the low-cost web: you only needed to understand the structure an
 |---|---|
 | `flow` | declare a process, its inputs and its result |
 | `ask ..., answer is ...` | ask the AI. The answer is `text`, `number`, `yes/no`, or `one of a, b, c` |
+| `ask ..., with prices` | give the AI a document of your own: `prices.md` next to the file is found by name, nothing to declare |
 | `when ... is ...` / `otherwise` | branch on an answer, a text or a number |
 | `if` / `else` | branch on a condition, such as `is one of "yes", "y"` |
 | `set ... to ...` | store a value |
@@ -26,9 +27,9 @@ PHP once served the low-cost web: you only needed to understand the structure an
 | `hand over to` | pass the work to a flow in another file |
 | `test` / `pretend` / `expect` | testing |
 
-A single `.prom` file runs on its own, with no `prom.toml`. See `examples/reply/reply.prom`.
+A single `.prom` file runs on its own, with no `prom.toml`. See `examples/reply/reply.prom`, and `examples/shop/shop.prom` for a document.
 
-**Advanced**, as the project grows: record types (`has:`), named choices (`is one of:`), `list of`, `use ... as`, `knowledge`, model configuration in `prom.toml`, `run ... with`, `together`, built-ins for text, lists and files (§5.10), and `repeat while` (§5.11).
+**Advanced**, as the project grows: record types (`has:`), named choices (`is one of:`), `list of`, `use ... as`, `knowledge` declarations (§4.3), model configuration in `prom.toml`, `run ... with`, `together`, built-ins for text, lists and files (§5.10), and `repeat while` (§5.11).
 
 Newcomers do not need the advanced level to get started. The basic level never depends on the advanced level.
 
@@ -58,6 +59,8 @@ The project root is the folder that contains `prom.toml`. The runtime finds it b
 | `fast` | `claude-haiku-5-5` |
 
 The core has no AI client in it. Questions go to a **provider**, a separate package installed only when needed (see [providers.md](providers.md)). The built-in models use the first provider that is installed and ready: `anthropic` (needs `ANTHROPIC_API_KEY`), then `claude-code` (uses Claude Code on this computer).
+
+Without `prom.toml`, `prom check <file>` still loads the whole folder so names resolve, but reports only on that file and the modules it uses through `use`, `run` or `hand over to`: problems in other files of the folder are not shown and do not block `prom run`. `prom test <file>` runs only that file's tests. Give the folder (`prom check .`) to report on everything.
 
 Create `prom.toml` only when you need a different model or provider:
 
@@ -199,7 +202,7 @@ then write `answer is category`. Both ways give the same result: `when` must sti
 
 ### 4.3. Documents: `knowledge`
 
-Optional if the file name matches the document name (§2.3).
+Basic use needs no declaration: `ask ..., with prices` gives the question the file `prices.md` (or `prices.txt`) found in the project (§2.3). Declare `knowledge` (advanced) only when the file name does not match, or the file is ambiguous:
 
 ```prom
 knowledge policy from "docs/refund-policy-2026.md"
@@ -583,6 +586,7 @@ test "an invoice whose lines do not add up is rejected":
 - `pretend <question> is <answer>` fixes an answer without calling the AI. A question in another flow is written `module.question`, or `module.flow.question` if needed to tell them apart. A question inside a loop takes several answers joined with `then`: `pretend account is office then software`.
 - `expect steps: a, b, c` is the expected path. `expect stop: "..."` is the expected error. Each test has exactly one `expect` line.
 - A test where every question on the path is covered by `pretend` is an **offline test**: it runs without a network, costs nothing, and always gives the same result.
+- `prom check` counts offline tests without running them. For `expect steps`, every listed question needs a `pretend`. For `expect stop`, only the questions on a path to that stop do: a `when` on a question with one pretended answer follows the branch it picks, while `if`, loops and flows called with `run` count every question they may ask.
 
 ---
 

@@ -34,6 +34,7 @@ fn temp_file(name: &str, text: &str) -> PathBuf {
 fn example_tests_pass_offline() {
     for ex in [
         "examples/reply/reply.prom",
+        "examples/shop/shop.prom",
         "examples/support",
         "examples/invoice",
     ] {
@@ -1190,4 +1191,44 @@ fn parts_of_parts_count_characters() {
             "yes",
         ])
     );
+}
+
+/// Records the documents each question is given.
+struct Documents(Mutex<Vec<(String, Vec<String>)>>);
+
+impl Ai for Documents {
+    fn ask(&self, req: &AskRequest) -> Result<Answer, Halt> {
+        let docs = req.documents.iter().map(|(_, text)| text.clone()).collect();
+        self.0.lock().unwrap().push((req.key.step.clone(), docs));
+        let v = if req.key.step == "kind" {
+            Value::Text("price".into())
+        } else {
+            Value::Text("$4.25".into())
+        };
+        Ok(Answer {
+            value: req.schema.read(&v.to_json()).map_err(Halt::Error)?,
+            usage: None,
+            attempts: 1,
+        })
+    }
+}
+
+#[test]
+fn with_finds_a_document_next_to_a_lone_file() {
+    // examples/shop: `with prices` finds prices.md, with no declaration.
+    let (p, diags) = project::load(&root().join("examples/shop/shop.prom"));
+    assert!(diags.is_empty(), "{diags:?}");
+    let ai = Documents(Mutex::new(vec![]));
+    let mut rt = Runtime::new(&p, &ai);
+    let m = p.entry.unwrap();
+    let flow = rt.flows(m)[0];
+    let inputs = HashMap::from([("message".to_string(), Value::Text("Large latte?".into()))]);
+    assert_eq!(
+        rt.run(m, flow, inputs).unwrap(),
+        Value::Text("$4.25".into())
+    );
+    let seen = ai.0.lock().unwrap();
+    assert_eq!(seen[0], ("kind".to_string(), vec![]));
+    assert_eq!(seen[1].0, "quote");
+    assert!(seen[1].1.len() == 1 && seen[1].1[0].contains("Latte | $3.50 | $4.25"));
 }

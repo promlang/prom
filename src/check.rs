@@ -99,6 +99,8 @@ pub struct FlowSummary {
 pub struct CheckResult {
     pub diagnostics: Vec<Diagnostic>,
     pub flows: Vec<FlowSummary>,
+    /// For each module, the modules it uses (`use`, `run`, `hand over to`).
+    pub uses: Vec<HashSet<usize>>,
 }
 
 pub fn check(project: &Project) -> CheckResult {
@@ -140,9 +142,40 @@ pub fn check(project: &Project) -> CheckResult {
         }
     }
     let flows = c.summaries(&test_counts);
+    let mut uses: Vec<HashSet<usize>> = c
+        .aliases
+        .iter()
+        .map(|a| a.values().copied().collect())
+        .collect();
+    for ((m, _), callees) in &c.calls {
+        uses[*m].extend(callees.iter().map(|(t, _)| *t));
+    }
     CheckResult {
         diagnostics: c.diags,
         flows,
+        uses,
+    }
+}
+
+impl CheckResult {
+    /// The modules `prom check <file>` and `prom test <file>` report on when
+    /// there is no `prom.toml`: the file and every module it uses, through
+    /// `use`, `run` or `hand over to` (spec §2.1). `None`: the whole project.
+    pub fn focus(&self, p: &Project) -> Option<HashSet<usize>> {
+        if p.has_config {
+            return None;
+        }
+        let entry = p.entry?;
+        let mut seen = HashSet::from([entry]);
+        let mut todo = vec![entry];
+        while let Some(m) = todo.pop() {
+            for &t in self.uses.get(m).into_iter().flatten() {
+                if seen.insert(t) {
+                    todo.push(t);
+                }
+            }
+        }
+        Some(seen)
     }
 }
 
@@ -643,6 +676,7 @@ impl<'a> Checker<'a> {
         let mut ctx = FlowCtx::new(m);
         ctx.gives = f.gives.as_ref().map(|g| self.resolve_type(m, g, false));
         for i in &f.inputs {
+            self.warn_answer_name(&i.name);
             let ty = self.input_type(m, i, false);
             if ctx
                 .vars
@@ -716,6 +750,19 @@ impl<'a> Checker<'a> {
             }
         }
         ended
+    }
+
+    /// `ask answer, answer is text` is valid but reads badly (spec errors W0245).
+    fn warn_answer_name(&mut self, name: &Ident) {
+        if name.name == "answer" {
+            self.warn(
+                "W0245",
+                name.span,
+                "`answer` is easy to confuse with `answer is ...`",
+            )
+            .notes
+            .push("pick a name that says what it holds, like `reply`, `price` or `topic`".into());
+        }
     }
 
     fn declare(&mut self, ctx: &mut FlowCtx, name: &Ident, var: Var) {
@@ -827,6 +874,9 @@ impl<'a> Checker<'a> {
                     }
                     Some(v) if !v.ty.has_unknown() => self.check_expr(ctx, value, &v.ty),
                     _ => {
+                        if ctx.lookup(&name.name).is_none() {
+                            self.warn_answer_name(name);
+                        }
                         let t = self.type_of(ctx, value);
                         ctx.vars.insert(
                             name.name.clone(),
@@ -931,6 +981,7 @@ impl<'a> Checker<'a> {
                         Ty::Unknown
                     }
                 };
+                self.warn_answer_name(var);
                 let mut scope = HashMap::new();
                 scope.insert(
                     var.name.clone(),
@@ -955,6 +1006,7 @@ impl<'a> Checker<'a> {
             } => {
                 self.check_expr(ctx, from, &Ty::Int);
                 self.check_expr(ctx, to, &Ty::Int);
+                self.warn_answer_name(var);
                 let scope = HashMap::from([(
                     var.name.clone(),
                     Var {
@@ -1086,6 +1138,7 @@ impl<'a> Checker<'a> {
                 .notes
                 .push("each question in a flow needs its own name so tests and traces can tell them apart".into());
         }
+        self.warn_answer_name(&a.name);
         ctx.steps.push(StepInfo {
             name: a.name.name.clone(),
             ty: ty.clone(),
@@ -2064,6 +2117,218 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// The flow a `run` or `hand over to` names, without reporting problems
+    /// (`check_run` does that).
+    fn run_target(&self, m: usize, q: &QualName) -> Option<(usize, &'a FlowDecl)> {
+        match q.parts.as_slice() {
+            [f] => self.flows[m].get(&f.name).map(|d| (m, *d)),
+            [module, f] => match self.resolve_module(m, &module.name) {
+                Resolved::Found(t) => self.flows[t].get(&f.name).map(|d| (t, *d)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The questions on the paths through `stmts` that start with `acc`
+    /// asked. A `when` on a question with one pretended answer follows only
+    /// the branch it picks; `if` and loops follow every branch (spec §8).
+    fn paths(
+        &self,
+        m: usize,
+        f: &str,
+        stmts: &'a [Stmt],
+        acc: Asked,
+        cx: &mut PathCx<'_, 'a>,
+    ) -> Paths {
+        let mut hit = Asked::new();
+        let mut cur = acc;
+        for s in stmts {
+            let p = self.paths_stmt(m, f, s, cur, cx);
+            hit.extend(p.hit);
+            match p.through {
+                Some(t) => cur = t,
+                None => return Paths { through: None, hit },
+            }
+        }
+        Paths {
+            through: Some(cur),
+            hit,
+        }
+    }
+
+    /// Every question a run of `fd` may ask, through any ending.
+    fn callee_asks(&self, fm: usize, fd: &'a FlowDecl, cx: &mut PathCx<'_, 'a>) -> Asked {
+        let key = (fm, fd.name.name.clone());
+        if !cx.visiting.insert(key.clone()) {
+            return Asked::new();
+        }
+        let target = cx.target.take();
+        let p = self.paths(fm, &fd.name.name, &fd.body, Asked::new(), cx);
+        cx.target = target;
+        cx.visiting.remove(&key);
+        let mut all = p.hit;
+        all.extend(p.through.unwrap_or_default());
+        all
+    }
+
+    /// Questions asked by every `run` inside `e`.
+    fn run_asks(&self, m: usize, e: &'a Expr, cx: &mut PathCx<'_, 'a>) -> Asked {
+        let mut runs = vec![];
+        expr_runs(e, &mut runs);
+        let mut out = Asked::new();
+        for r in runs {
+            out.extend(self.one_run_asks(m, r, cx));
+        }
+        out
+    }
+
+    fn one_run_asks(&self, m: usize, r: &'a Run, cx: &mut PathCx<'_, 'a>) -> Asked {
+        let mut out = Asked::new();
+        for (_, a) in &r.args {
+            out.extend(self.run_asks(m, a, cx));
+        }
+        if let Some((fm, fd)) = self.run_target(m, &r.target) {
+            out.extend(self.callee_asks(fm, fd, cx));
+        }
+        out
+    }
+
+    fn paths_stmt(
+        &self,
+        m: usize,
+        f: &str,
+        s: &'a Stmt,
+        mut cur: Asked,
+        cx: &mut PathCx<'_, 'a>,
+    ) -> Paths {
+        // A flow run along the way asks its own questions, and may stop.
+        let exprs: Vec<&'a Expr> = match s {
+            Stmt::Ask(a) => a.about.iter().flatten().collect(),
+            Stmt::Set { value, .. } | Stmt::Add { value, .. } | Stmt::Expr(value) => vec![value],
+            Stmt::Finish { value, .. } => value.iter().collect(),
+            Stmt::Stop { message, .. } => vec![message],
+            Stmt::If { cond, .. } | Stmt::RepeatWhile { cond, .. } => vec![cond],
+            Stmt::When(g) => vec![&g.subject],
+            Stmt::ForEach { iter, .. } => vec![iter],
+            Stmt::ForRange { from, to, .. } => vec![from, to],
+            Stmt::HandOver { .. } | Stmt::Together { .. } => vec![],
+        };
+        let mut hit = Asked::new();
+        for e in exprs {
+            let asked = self.run_asks(m, e, cx);
+            if !asked.is_empty() {
+                cur.extend(asked);
+                hit.extend(cur.iter().cloned());
+            }
+        }
+        let ends = |hit: Asked| Paths { through: None, hit };
+        match s {
+            Stmt::Ask(a) => {
+                cur.insert(format!("{m}.{f}.{}", a.name.name));
+                Paths {
+                    through: Some(cur),
+                    hit,
+                }
+            }
+            Stmt::Finish { .. } => {
+                if cx.target.is_none() {
+                    hit.extend(cur);
+                }
+                ends(hit)
+            }
+            Stmt::Stop { message, .. } => {
+                let matches = match (&cx.target, &message.kind) {
+                    (Some(want), ExprKind::Str(got)) => want == got,
+                    _ => true,
+                };
+                if matches {
+                    hit.extend(cur);
+                }
+                ends(hit)
+            }
+            Stmt::HandOver { run, .. } => {
+                cur.extend(self.one_run_asks(m, run, cx));
+                hit.extend(cur);
+                ends(hit)
+            }
+            Stmt::If {
+                then, otherwise, ..
+            } => {
+                let mut out = self.paths(m, f, then, cur.clone(), cx);
+                let other = match otherwise {
+                    Some(b) => self.paths(m, f, b, cur, cx),
+                    None => Paths {
+                        through: Some(cur),
+                        hit: Asked::new(),
+                    },
+                };
+                out.merge(other);
+                out.hit.extend(hit);
+                out
+            }
+            Stmt::When(g) => {
+                let pretended = match g.subject.as_path().as_deref() {
+                    Some([name]) => cx.answers.get(&format!("{m}.{f}.{name}")).copied(),
+                    _ => None,
+                };
+                let mut out = match pretended {
+                    Some(answer) => {
+                        let picked = g
+                            .arms
+                            .iter()
+                            .find(|arm| arm.values.iter().any(|v| same_answer(v, answer)));
+                        match (picked, &g.otherwise) {
+                            (Some(arm), _) => self.paths(m, f, &arm.body, cur, cx),
+                            (None, Some(b)) => self.paths(m, f, b, cur, cx),
+                            // No branch matches: the run ends with an error.
+                            (None, None) => ends(Asked::new()),
+                        }
+                    }
+                    None => {
+                        let mut out = ends(Asked::new());
+                        for arm in &g.arms {
+                            let p = self.paths(m, f, &arm.body, cur.clone(), cx);
+                            out.merge(p);
+                        }
+                        if let Some(b) = &g.otherwise {
+                            let p = self.paths(m, f, b, cur, cx);
+                            out.merge(p);
+                        }
+                        out
+                    }
+                };
+                out.hit.extend(hit);
+                out
+            }
+            Stmt::ForEach { body, .. }
+            | Stmt::ForRange { body, .. }
+            | Stmt::RepeatWhile { body, .. } => {
+                // Any round may follow any other: start the second one with
+                // what every earlier round could have asked.
+                let once = self.paths(m, f, body, cur.clone(), cx);
+                let mut rounds = cur;
+                rounds.extend(once.hit);
+                rounds.extend(once.through.unwrap_or_default());
+                let again = self.paths(m, f, body, rounds.clone(), cx);
+                hit.extend(again.hit);
+                Paths {
+                    through: Some(rounds),
+                    hit,
+                }
+            }
+            Stmt::Together { branches, .. } => {
+                let mut out = self.paths(m, f, branches, cur, cx);
+                out.hit.extend(hit);
+                out
+            }
+            Stmt::Set { .. } | Stmt::Add { .. } | Stmt::Expr(_) => Paths {
+                through: Some(cur),
+                hit,
+            },
+        }
+    }
+
     /// Returns the flow tested and whether the test runs offline.
     fn check_test(&mut self, m: usize, t: &'a TestDecl) -> Option<(String, bool)> {
         let flow: &'a FlowDecl = match &t.flow {
@@ -2132,6 +2397,7 @@ impl<'a> Checker<'a> {
         }
 
         let mut pinned = HashSet::new();
+        let mut answers: HashMap<String, &'a Expr> = HashMap::new();
         for pr in &t.pretends {
             match self.find_step(m, &fname, &pr.target) {
                 Some((key, step)) => {
@@ -2152,6 +2418,12 @@ impl<'a> Checker<'a> {
                             continue;
                         }
                         self.check_expr(&mut ctx, v, &step.ty);
+                    }
+                    // One answer to a question asked once picks a `when` branch.
+                    if let [v] = pr.values.as_slice()
+                        && !step.in_loop
+                    {
+                        answers.insert(key.clone(), v);
                     }
                     pinned.insert(key);
                 }
@@ -2198,13 +2470,17 @@ impl<'a> Checker<'a> {
                 if !matches!(e.kind, ExprKind::Str(_)) {
                     self.err("E0295", e.span, "write the expected message in quotes");
                 }
-                let own = self
-                    .steps
-                    .get(&(m, fname.clone()))
-                    .cloned()
-                    .unwrap_or_default();
-                own.iter()
-                    .all(|s| pinned.contains(&format!("{m}.{fname}.{}", s.name)))
+                // Only the questions on a path to this stop need a `pretend`.
+                let mut cx = PathCx {
+                    answers: &answers,
+                    target: match &e.kind {
+                        ExprKind::Str(want) => Some(want.clone()),
+                        _ => None,
+                    },
+                    visiting: HashSet::from([(m, fname.clone())]),
+                };
+                let p = self.paths(m, &fname, &flow.body, Asked::new(), &mut cx);
+                p.hit.iter().all(|k| pinned.contains(k))
             }
         };
         Some((fname, offline))
@@ -2359,6 +2635,76 @@ fn nonnull_facts(e: &Expr) -> Vec<String> {
             _ => vec![],
         },
         _ => vec![],
+    }
+}
+
+/// Question keys, written `m.flow.step` like `find_step` writes them.
+type Asked = HashSet<String>;
+
+/// The questions a test may ask through part of a flow.
+struct Paths {
+    /// On paths that go on past this part; `None` if every path ends here.
+    through: Option<Asked>,
+    /// On paths that end here the way the test expects.
+    hit: Asked,
+}
+
+impl Paths {
+    fn merge(&mut self, other: Paths) {
+        self.hit.extend(other.hit);
+        self.through = match (self.through.take(), other.through) {
+            (Some(mut a), Some(b)) => {
+                a.extend(b);
+                Some(a)
+            }
+            (a, b) => a.or(b),
+        };
+    }
+}
+
+struct PathCx<'c, 'a> {
+    /// One pretended answer per question asked once.
+    answers: &'c HashMap<String, &'a Expr>,
+    /// The expected stop message; `None` counts every ending.
+    target: Option<String>,
+    /// Flows being walked, so a flow that runs itself ends.
+    visiting: HashSet<(usize, String)>,
+}
+
+/// Whether a `when` value matches a pretended answer. Quoted text in a
+/// `pretend` may also name an answer of a choice.
+fn same_answer(when_value: &Expr, answer: &Expr) -> bool {
+    match (&when_value.kind, &answer.kind) {
+        (ExprKind::Var(a), ExprKind::Str(b)) => a == b,
+        _ => literal_key(when_value) == literal_key(answer),
+    }
+}
+
+/// Every `run` inside an expression.
+fn expr_runs<'e>(e: &'e Expr, out: &mut Vec<&'e Run>) {
+    match &e.kind {
+        ExprKind::Run(r) => out.push(r),
+        ExprKind::Field(b, _) | ExprKind::Unary(_, b) => expr_runs(b, out),
+        ExprKind::Index(a, b) | ExprKind::Binary(_, a, b) => {
+            expr_runs(a, out);
+            expr_runs(b, out);
+        }
+        ExprKind::Call(f, args) => {
+            expr_runs(f, out);
+            args.iter().for_each(|a| expr_runs(a, out));
+        }
+        ExprKind::OneOf { value, items, .. } => {
+            expr_runs(value, out);
+            items.iter().for_each(|i| expr_runs(i, out));
+        }
+        ExprKind::List(items) => items.iter().for_each(|i| expr_runs(i, out)),
+        ExprKind::Record { fields, .. } => fields.iter().for_each(|(_, v)| expr_runs(v, out)),
+        ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::Str(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Missing
+        | ExprKind::Var(_) => {}
     }
 }
 

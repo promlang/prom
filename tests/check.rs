@@ -66,6 +66,7 @@ fn examples_are_clean() {
         "examples/support",
         "examples/invoice",
         "examples/reply/reply.prom",
+        "examples/shop/shop.prom",
     ] {
         let got = codes(&root().join(f));
         assert!(got.is_empty(), "{f} should check cleanly, got {got:?}");
@@ -128,4 +129,172 @@ fn single_file_runs_without_config() {
     let _ = std::fs::remove_dir_all(&dir);
     assert!(!p.has_config);
     assert!(diags.is_empty(), "{diags:?}");
+}
+
+/// Check `text` as a lone file; return each flow's (tests, offline tests).
+fn test_counts(name: &str, text: &str) -> Vec<(String, usize, usize)> {
+    let project = temp_project(name);
+    std::fs::write(project.join("main.prom"), text).unwrap();
+    let (p, mut diags) = project::load(&project);
+    let result = check::check(&p);
+    diags.extend(result.diagnostics);
+    let _ = std::fs::remove_dir_all(&project);
+    assert!(diags.is_empty(), "{name}: {diags:?}");
+    result
+        .flows
+        .into_iter()
+        .map(|f| (f.name, f.tests, f.offline_tests))
+        .collect()
+}
+
+#[test]
+fn examples_count_offline_tests_honestly() {
+    // Every one of these runs with `prom test --offline`.
+    for (f, flow, n) in [
+        ("examples/reply/reply.prom", "reply", 4),
+        ("examples/invoice", "process", 2),
+    ] {
+        let (p, _) = project::load(&root().join(f));
+        let flows = check::check(&p).flows;
+        let s = flows.iter().find(|s| s.name == flow).unwrap();
+        assert_eq!((s.tests, s.offline_tests), (n, n), "{f}");
+    }
+}
+
+#[test]
+fn expect_stop_needs_only_the_questions_on_its_path() {
+    let src = "\
+flow route message as text, gives text:
+    ask kind, answer is one of question, spam:
+        Classify it.
+    when kind is question:
+        ask reply, answer is text:
+            Answer it.
+        finish with reply
+    when kind is spam:
+        stop with \"spam\"
+
+test \"spam stops\":
+    message: \"win\"
+    pretend kind is spam
+    expect stop: \"spam\"
+
+test \"quoted answer picks the branch too\":
+    message: \"win\"
+    pretend kind is \"spam\"
+    expect stop: \"spam\"
+
+test \"no pretend\":
+    message: \"win\"
+    expect stop: \"spam\"
+";
+    assert_eq!(test_counts("stop-path", src), vec![("route".into(), 3, 2)]);
+}
+
+#[test]
+fn if_and_loops_count_every_branch() {
+    let src = "\
+flow f message as text, gives text:
+    ask kind, answer is one of a, b:
+        Pick.
+    if message is \"x\":
+        ask extra, answer is text:
+            More.
+    for each w in split(message, \" \"):
+        ask word, answer is text:
+            Word.
+    stop with \"done\"
+
+test \"if may ask extra\":
+    message: \"x\"
+    pretend kind is a
+    pretend word is \"w\"
+    expect stop: \"done\"
+
+test \"every question pinned\":
+    message: \"x\"
+    pretend kind is a
+    pretend extra is \"e\"
+    pretend word is \"w\"
+    expect stop: \"done\"
+";
+    assert_eq!(test_counts("stop-if", src), vec![("f".into(), 2, 1)]);
+}
+
+#[test]
+fn only_paths_to_the_expected_stop_count() {
+    // Like examples/invoice: a check stops before the later questions.
+    let src = "\
+flow f message as text, gives text:
+    ask kind, answer is text:
+        Pick.
+    if kind is \"bad\":
+        stop with \"bad input\"
+    ask more, answer is text:
+        More.
+    if more is \"\":
+        stop with \"empty\"
+    finish with more
+
+test \"bad input stops early\":
+    message: \"x\"
+    pretend kind is \"bad\"
+    expect stop: \"bad input\"
+
+test \"empty needs more\":
+    message: \"x\"
+    pretend kind is \"ok\"
+    expect stop: \"empty\"
+";
+    assert_eq!(test_counts("stop-target", src), vec![("f".into(), 2, 1)]);
+}
+
+#[test]
+fn questions_of_a_flow_run_on_the_way_count() {
+    let src = "\
+flow helper message as text, gives text:
+    ask tone, answer is text:
+        Tone.
+    finish with tone
+
+flow f message as text, gives text:
+    set t to run helper
+    stop with \"after helper\"
+
+test \"helper unpinned\" for f:
+    message: \"x\"
+    expect stop: \"after helper\"
+
+test \"helper pinned\" for f:
+    message: \"x\"
+    pretend helper.tone is \"calm\"
+    expect stop: \"after helper\"
+";
+    let counts = test_counts("stop-run", src);
+    assert!(counts.contains(&("f".into(), 2, 1)), "{counts:?}");
+}
+
+#[test]
+fn answer_as_a_name_is_a_warning_everywhere() {
+    let src = "\
+flow f answer as text, gives text:
+    ask a, answer is text:
+        Hi.
+    finish with a
+
+flow g message as text, gives text:
+    ask answer, answer is text:
+        Hi.
+    set n to 0
+    for each answer in [\"x\"]:
+        set n to n + 1
+    finish with answer
+";
+    let project = temp_project("answer-name");
+    std::fs::write(project.join("main.prom"), src).unwrap();
+    let (p, mut diags) = project::load(&project);
+    diags.extend(check::check(&p).diagnostics);
+    let _ = std::fs::remove_dir_all(&project);
+    let w: Vec<_> = diags.iter().map(|d| d.code).collect();
+    assert_eq!(w, vec!["W0245"; 3], "{diags:?}");
 }

@@ -1,0 +1,11 @@
+# expect: W0245
+# `answer` works as a name, but reads like `answer is ...`.
+
+flow reply message as text, gives text:
+    ask answer, answer is text:
+        Reply to the customer.
+    finish with answer
+
+flow shout message as text, gives text:
+    set answer to message + "!"
+    finish with answer

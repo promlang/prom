@@ -98,6 +98,7 @@ Messages are printed in English so they are easy to search for. Each message com
 
 | Code | Meaning |
 |---|---|
+| W0245 | A question, input or variable is named `answer`, which reads like `answer is ...`; pick a name that says what it holds |
 | W0262 | An answer is handled twice in `when` |
 | W0271 | Line after `finish` or `stop` that can never be reached |
 | W0272 | Line that does nothing |
