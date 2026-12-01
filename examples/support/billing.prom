@@ -1,0 +1,34 @@
+# Billing module. Prompts here are written in English on purpose:
+# the structure is the same language-agnostic skeleton, only the content differs.
+
+module Billing
+
+use Common from "./common.prom"
+
+provider default = Common.main
+
+knowledge refundPolicy = file("./refund-policy.md")
+
+type Assessment {
+    eligible: bool
+    reason: string    "Short justification, citing the policy rule that applies"
+    amount: number?   "Refund amount in VND, if eligible"
+}
+
+fn handle(ticket: Common.Ticket) -> Common.Reply:
+
+    step assess(ticket) -> Assessment with refundPolicy:
+        Decide whether this customer is eligible for a refund under the attached policy.
+        Only use rules stated in the policy. If the ticket lacks information needed
+        to decide (e.g. no order number), mark as not eligible and say what is missing.
+
+    if assess.eligible and assess.amount != null and assess.amount > 5_000_000:
+        # Large refunds always go to a human. Deterministic rule, not an AI decision.
+        return { message: "Yêu cầu của bạn đã được chuyển cho bộ phận kế toán.", escalate: true }
+
+    step reply(ticket, assess) -> Common.Reply:
+        Write a reply to the customer explaining the assessment result.
+        Reply in the same language the customer used. Be warm and concise.
+        Set escalate = true only if information is missing.
+
+    return reply
