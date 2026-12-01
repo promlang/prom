@@ -69,6 +69,7 @@ Messages are printed in English so they are easy to search for. Each message com
 | E0255 | Condition is not yes/no |
 | E0256 | `has`, `set t[k] to` or `remove ... from` used on something that is not a table; the items of a list cannot be changed by position |
 | E0257 | An `ask` whose answer is a table, or a list or record holding one: structured outputs cannot describe an object whose keys are not known in advance; ask for a list of records and fill the table from it |
+| E0258 | An `ask` whose answer holds a record type that holds itself (`stmt has:` with `body: list of stmt`), directly or inside a list or another record: structured outputs do not take a recursive schema; give the answer a fixed depth |
 | E0260 | `when` misses an answer and has no `otherwise` |
 | E0261 | Value in `when` or `is one of` is not a possible answer |
 | E0263 | `when` on text or a number has no `otherwise:` (text and numbers have no closed list of values) |

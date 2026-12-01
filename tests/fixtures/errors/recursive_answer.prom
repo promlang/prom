@@ -1,0 +1,25 @@
+# expect: E0258
+# A record type may hold itself, and a flow may take or make one, but the
+# AI's answers are checked with structured outputs, which do not take a type
+# that holds itself: an `ask` cannot answer with one, directly, through
+# another record, or inside a list.
+stmt has:
+    name: text
+    body: list of stmt
+
+section has:
+    title: text
+    parts: list of part
+
+part has:
+    text: text
+    inside: section, optional
+
+flow f s as stmt, gives integer:
+    ask tree, answer is stmt:
+        Give a tree.
+    ask outline, answer is list of section:
+        Give an outline.
+    ask piece, answer is part:
+        Give a part.
+    finish with count(s.body) + count(tree.body) + count(outline) + length(piece.text)

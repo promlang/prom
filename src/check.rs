@@ -562,6 +562,61 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// The records right inside `t`, through lists, tables and optional
+    /// values.
+    fn records_of(t: &Ty, out: &mut Vec<usize>) {
+        match t {
+            Ty::List(i) | Ty::Table(i) | Ty::Opt(i) => Self::records_of(i, out),
+            Ty::Record(r) => out.push(*r),
+            _ => {}
+        }
+    }
+
+    /// A record inside `t` that holds itself, in words for a message, or
+    /// `None`: `` `stmt.body` holds `stmt` again ``.
+    fn record_inside_itself(&mut self, t: &Ty) -> Option<String> {
+        let mut todo = vec![];
+        Self::records_of(t, &mut todo);
+        let mut seen = HashSet::new();
+        let mut i = 0;
+        while i < todo.len() {
+            let r = todo[i];
+            i += 1;
+            if !seen.insert(r) {
+                continue;
+            }
+            if let Some(path) = self.path_back(r, r, &mut HashSet::new()) {
+                let name = &self.records[r].decl.name.name;
+                return Some(format!("`{name}.{path}` holds `{name}` again"));
+            }
+            for (_, ft, _) in self.record_fields(r) {
+                Self::records_of(&ft, &mut todo);
+            }
+        }
+        None
+    }
+
+    /// The fields that lead from the record `from` to the record `to`,
+    /// joined with dots, or `None`.
+    fn path_back(&mut self, from: usize, to: usize, seen: &mut HashSet<usize>) -> Option<String> {
+        if !seen.insert(from) {
+            return None;
+        }
+        for (name, ft, _) in self.record_fields(from) {
+            let mut inside = vec![];
+            Self::records_of(&ft, &mut inside);
+            for r in inside {
+                if r == to {
+                    return Some(name);
+                }
+                if let Some(rest) = self.path_back(r, to, seen) {
+                    return Some(format!("{name}.{rest}"));
+                }
+            }
+        }
+        None
+    }
+
     fn record_fields(&mut self, idx: usize) -> Vec<(String, Ty, bool)> {
         let RecordInfo { module, decl } = self.records[idx];
         decl.fields
@@ -1235,6 +1290,15 @@ impl<'a> Checker<'a> {
             );
             d.notes.push("the AI's answers are checked with structured outputs, which need every key of an object written in the type; the keys of a table are not known in advance".into());
             d.notes.push("ask for a list of records instead, for example `list of price` with `price has:` `name: text` and `amount: number`, then fill a table from it with `set t[p.name] to p.amount`".into());
+        }
+        if let Some(inside) = self.record_inside_itself(&ty) {
+            let d = self.err(
+                "E0258",
+                a.answer.span(),
+                format!("an answer cannot hold a record inside itself: {inside}"),
+            );
+            d.notes.push("the AI's answers are checked with structured outputs, which do not take a type that holds itself".into());
+            d.notes.push("give the answer a fixed depth, for example `section has:` with `items: list of point`, where `point` holds no `section`".into());
         }
         if let Some(u) = &a.using
             && !self.p.config.models.contains_key(&u.name)

@@ -34,6 +34,17 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   allows in any minor release: a program that reads `prom ast` and expects
   exactly the old keys needs updating.
 
+### Fixed
+
+- Record types that hold themselves, directly or through each other
+  (`stmt has:` with `body: list of stmt`), passed `prom check` but running a
+  flow that used one overflowed the stack while building its shape. They
+  now work everywhere: as inputs and results of flows, in `run ... with`,
+  in tests, in `prom serve` and in the playground. In JSON Schema such a
+  record is written once under `$defs` and referred to with `$ref`.
+  Structured outputs do not take recursive schemas, so an `ask` whose answer
+  holds one is a new error, E0258.
+
 ### Self-hosting
 
 - The parser written in prom (`selfhost/parser.prom`) gives the same end

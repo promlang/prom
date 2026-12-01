@@ -62,7 +62,7 @@ prom runs the provider once per question:
 
 - `system` is the fixed part of the question, in order. It is the same on every run of the same question, so a provider can cache it.
 - `input` holds the values named with `about`. It is the only part that changes between runs.
-- `schema` is the JSON Schema of the reply: an object whose `answer` field has the shape the question expects. Every object in it is closed, and every field is required (optional fields allow `null`).
+- `schema` is the JSON Schema of the reply: an object whose `answer` field has the shape the question expects. Every object in it is closed, and every field is required (optional fields allow `null`). A record type that holds itself is written once under `$defs`, at the root of `schema`, and referred to with `$ref`; `prom check` does not let the answer of an `ask` hold one (E0258), so a provider never receives such a schema today.
 - `options` holds settings from the model's entry in `prom.toml`. `api_key_env` names the environment variable with the key; the value of a key never passes through prom.
 - `retry` is present only when the previous answer had the wrong shape. It holds that answer and what was wrong with it.
 

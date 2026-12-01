@@ -227,6 +227,18 @@ pub fn request(req: &AskRequest) -> Json {
     if let Some(env) = &req.model.api_key_env {
         options.insert("api_key_env".into(), Json::String(env.clone()));
     }
+    let mut answer = req.schema.to_json_schema();
+    let mut schema = json!({
+        "type": "object",
+        "properties": {},
+        "required": ["answer"],
+        "additionalProperties": false
+    });
+    // `$ref`s point to `#/$defs/...`, the root of the whole schema.
+    if let Some(defs) = answer.as_object_mut().and_then(|a| a.remove("$defs")) {
+        schema["$defs"] = defs;
+    }
+    schema["properties"]["answer"] = answer;
     json!({
         "protocol": PROTOCOL,
         "step": format!("{}.{}", req.key.flow, req.key.step),
@@ -234,12 +246,7 @@ pub fn request(req: &AskRequest) -> Json {
         "options": options,
         "system": system,
         "input": input.trim_end(),
-        "schema": {
-            "type": "object",
-            "properties": {"answer": req.schema.to_json_schema()},
-            "required": ["answer"],
-            "additionalProperties": false
-        },
+        "schema": schema,
     })
 }
 
@@ -292,5 +299,61 @@ impl Ai for Providers {
             "`{}` got an answer of the wrong shape {ATTEMPTS} times: {problem}",
             req.key.step
         )))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::project::Model;
+    use crate::runtime::StepKey;
+    use crate::value::FieldSchema;
+    use std::sync::{Arc, Weak};
+
+    /// `$defs` go to the root of the schema, where `#/$defs/...` points.
+    #[test]
+    fn defs_are_at_the_root() {
+        let fields = Arc::new_cyclic(|me: &Weak<Vec<FieldSchema>>| {
+            vec![FieldSchema {
+                name: "body".into(),
+                schema: Schema::List(Box::new(Schema::Again {
+                    name: "stmt".into(),
+                    fields: me.clone(),
+                })),
+                optional: false,
+                desc: None,
+            }]
+        });
+        let schema = Schema::Record {
+            name: "stmt".into(),
+            fields,
+        };
+        let key = StepKey {
+            module: 0,
+            flow: "f".into(),
+            step: "q".into(),
+        };
+        let model = Model {
+            provider: "anthropic".into(),
+            model: "m".into(),
+            api_key_env: None,
+        };
+        let req = AskRequest {
+            key: &key,
+            prompt: "Give a tree.",
+            schema: &schema,
+            documents: vec![],
+            values: vec![],
+            model: &model,
+            fallback: false,
+            retries: Default::default(),
+        };
+        let s = &request(&req)["schema"];
+        assert_eq!(s["properties"]["answer"], json!({"$ref": "#/$defs/stmt"}));
+        assert_eq!(
+            s["$defs"]["stmt"]["properties"]["body"]["items"],
+            json!({"$ref": "#/$defs/stmt"})
+        );
+        assert_eq!(s["required"], json!(["answer"]));
     }
 }

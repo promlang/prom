@@ -346,16 +346,22 @@ fn shape(schema: &Schema) -> Json {
                 .map(|(n, d)| json!({"name": n, "description": d}))
                 .collect::<Vec<_>>(),
         }),
-        Schema::List(_) | Schema::Table(_) | Schema::Record { .. } => json!({
-            "kind": "json",
-            "example": example(schema),
-        }),
+        Schema::List(_) | Schema::Table(_) | Schema::Record { .. } | Schema::Again { .. } => {
+            json!({
+                "kind": "json",
+                "example": example(schema),
+            })
+        }
     }
 }
 
-/// A value of this shape to start from when typing JSON by hand.
+/// A value of this shape to start from when typing JSON by hand. A record
+/// met again inside itself stops there: an empty list or table, or `null`.
 fn example(schema: &Schema) -> Json {
     match schema {
+        Schema::List(inner) if matches!(**inner, Schema::Again { .. }) => json!([]),
+        Schema::Table(inner) if matches!(**inner, Schema::Again { .. }) => json!({}),
+        Schema::Again { .. } => Json::Null,
         Schema::Text | Schema::Any => json!(""),
         Schema::Number | Schema::Integer => json!(0),
         Schema::Bool => json!(false),
@@ -768,6 +774,31 @@ mod tests {
         req["answers"] = json!(["spam"]);
         let r = run_json("x.prom", REPLY, &[], &req);
         assert_eq!(r["status"], "stopped");
+    }
+
+    /// A record type that holds itself shows, and runs, without going round
+    /// forever.
+    #[test]
+    fn a_recursive_input_shows_and_runs() {
+        let src = "stmt has:\n    name: text\n    body: list of stmt\n    parent: stmt, optional\n\n\
+                   flow size s as stmt, gives integer:\n    set n to 1\n    for each c in s.body:\n        \
+                   set n to n + (run size with s: c)\n    finish with n\n";
+        let f = flows_json("x.prom", src, &[]);
+        assert_eq!(f["ok"], true, "{f}");
+        let input = &f["flows"][0]["inputs"][0];
+        assert_eq!(input["type"], "stmt");
+        assert_eq!(
+            input["shape"]["example"],
+            json!({"name": "", "body": [], "parent": null})
+        );
+        let tree = json!({"name": "a", "body": [
+            {"name": "b", "body": [{"name": "c", "body": []}]},
+            {"name": "d", "body": []},
+        ]});
+        let req = json!({"inputs": {"s": tree}, "answers": []});
+        let r = run_json("x.prom", src, &[], &req);
+        assert_eq!(r["status"], "finished", "{r}");
+        assert_eq!(r["result"], 4, "{r}");
     }
 
     #[test]

@@ -1554,3 +1554,104 @@ test \"small\" for total:
     assert_eq!(got[0], ("big".to_string(), Outcome::Pass));
     assert!(matches!(&got[1].1, Outcome::Fail(_)), "{got:?}");
 }
+
+/// Record types that hold themselves, directly or through each other: a
+/// flow takes one, builds one, and walks it, and a test gives one.
+const TREES: &str = "stmt has:
+    name: text
+    body: list of stmt
+
+section has:
+    title: text
+    parts: list of part
+
+part has:
+    text: text
+    inside: section, optional
+
+flow size s as stmt, gives integer:
+    set n to 1
+    for each c in s.body:
+        set n to n + (run size with s: c)
+    finish with n
+
+flow names s as stmt, gives list of text:
+    set out to [s.name]
+    for each c in s.body:
+        set out to out + (run names with s: c)
+    finish with out
+
+flow grow depth as integer, gives stmt:
+    set body to []
+    if depth > 0:
+        add (run grow with depth: depth - 1) to body
+        add (run grow with depth: depth - 1) to body
+    finish with stmt:
+        name: \"d\" + text_of(depth)
+        body: body
+
+flow grown depth as integer, gives integer:
+    finish with run size with s: (run grow with depth: depth)
+
+flow titles s as section, gives list of text:
+    set out to [s.title]
+    for each p in s.parts:
+        if p.inside is not missing:
+            set out to out + (run titles with s: p.inside)
+    finish with out
+
+flow three s as stmt:
+    if (run size with s: s) is 3:
+        stop with \"three\"
+    stop with \"not three\"
+
+test \"a tree of three\" for three:
+    s:
+        name: \"a\"
+        body: [{ name: \"b\", body: [{ name: \"c\", body: [] }] }]
+    expect stop: \"three\"
+";
+
+#[test]
+fn a_recursive_tree_is_walked() {
+    let f = temp_file("recursive_tree", TREES);
+    let tree = Value::from_json(&serde_json::json!({"name": "a", "body": [
+        {"name": "b", "body": [{"name": "c", "body": []}]},
+        {"name": "d", "body": []},
+    ]}));
+    assert_eq!(
+        run_flow_at(&f, "size", &[("s", tree.clone())]).unwrap(),
+        Value::Int(4)
+    );
+    assert_eq!(
+        run_flow_at(&f, "names", &[("s", tree)]).unwrap(),
+        texts(&["a", "b", "c", "d"])
+    );
+    // 1 + 2 + 4 + 8 + 16 records, built in prom and given back.
+    assert_eq!(
+        run_flow_at(&f, "grown", &[("depth", Value::Int(4))]).unwrap(),
+        Value::Int(31)
+    );
+    let outline = Value::from_json(&serde_json::json!({"title": "1", "parts": [
+        {"text": "x", "inside": {"title": "1.1", "parts": [
+            {"text": "y", "inside": {"title": "1.1.1", "parts": []}},
+        ]}},
+        {"text": "z", "inside": null},
+    ]}));
+    assert_eq!(
+        run_flow_at(&f, "titles", &[("s", outline)]).unwrap(),
+        texts(&["1", "1.1", "1.1.1"])
+    );
+    // Deep inside, a record still has to have the shape of its type.
+    let bad = Value::from_json(&serde_json::json!({"name": "a", "body": [
+        {"name": "b", "body": [{"name": "c"}]},
+    ]}));
+    assert_eq!(
+        run_flow_at(&f, "size", &[("s", bad)]),
+        Err(Halt::Error(
+            "input `s`: body: body: stmt is missing `body`".into()
+        ))
+    );
+    let got = outcomes(&f);
+    assert_eq!(got, [("a tree of three".to_string(), Outcome::Pass)]);
+}

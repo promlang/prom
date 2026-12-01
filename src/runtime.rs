@@ -351,10 +351,22 @@ impl<'p, 'a> Runtime<'p, 'a> {
     }
 
     pub fn schema(&self, m: usize, t: &TypeRef) -> Schema {
+        self.schema_in(m, t, &mut vec![])
+    }
+
+    /// The shape of a written type. `above` are the records being built
+    /// around it: a record met again inside itself points back to the one
+    /// above ([`Schema::Again`]) instead of being built again, forever.
+    fn schema_in(
+        &self,
+        m: usize,
+        t: &TypeRef,
+        above: &mut Vec<(*const RecordDecl, Weak<Vec<FieldSchema>>)>,
+    ) -> Schema {
         match t {
             TypeRef::YesNo(_) => Schema::Bool,
-            TypeRef::List(i, _) => Schema::List(Box::new(self.schema(m, i))),
-            TypeRef::Table(i, _) => Schema::Table(Box::new(self.schema(m, i))),
+            TypeRef::List(i, _) => Schema::List(Box::new(self.schema_in(m, i, above))),
+            TypeRef::Table(i, _) => Schema::Table(Box::new(self.schema_in(m, i, above))),
             TypeRef::OneOf(opts, _) => Schema::Choice {
                 name: None,
                 options: opts.iter().map(|o| (o.name.clone(), None)).collect(),
@@ -369,19 +381,34 @@ impl<'p, 'a> Runtime<'p, 'a> {
                     }
                 }
                 match self.type_decl(m, q) {
-                    Some((dm, Decl::Record(r))) => Schema::Record {
-                        name: r.name.name.clone(),
-                        fields: r
-                            .fields
-                            .iter()
-                            .map(|f| FieldSchema {
-                                name: f.name.name.clone(),
-                                schema: self.schema(dm, &f.ty),
-                                optional: f.optional,
-                                desc: f.desc.clone(),
-                            })
-                            .collect(),
-                    },
+                    Some((dm, Decl::Record(r))) => {
+                        let at: *const RecordDecl = r;
+                        if let Some((_, fields)) = above.iter().find(|(a, _)| *a == at) {
+                            return Schema::Again {
+                                name: r.name.name.clone(),
+                                fields: fields.clone(),
+                            };
+                        }
+                        let fields = Arc::new_cyclic(|me| {
+                            above.push((at, me.clone()));
+                            let fields = r
+                                .fields
+                                .iter()
+                                .map(|f| FieldSchema {
+                                    name: f.name.name.clone(),
+                                    schema: self.schema_in(dm, &f.ty, above),
+                                    optional: f.optional,
+                                    desc: f.desc.clone(),
+                                })
+                                .collect();
+                            above.pop();
+                            fields
+                        });
+                        Schema::Record {
+                            name: r.name.name.clone(),
+                            fields,
+                        }
+                    }
                     Some((_, Decl::Choice(c))) => Schema::Choice {
                         name: Some(c.name.name.clone()),
                         options: c

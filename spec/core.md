@@ -177,6 +177,7 @@ ticket has:
 
 - Each line is a field: `name: type`, optionally followed by `, optional` and a description string.
 - The description string can be in any language. It is sent to the AI when this type is the answer or the input of a question.
+- A record type may hold itself, directly or through other records: `stmt has:` with `body: list of stmt`, or `section` holding a `list of part` whose `inside` is a `section, optional`. Such values are trees; a flow walks one by running itself on each part. A record cannot hold itself without a list or `optional` in between, or no value could ever be written. Such a type cannot be the answer of an `ask` (E0258): the AI's answers are checked with structured outputs (§6.1), which do not take a schema that refers to itself.
 
 Built-in types:
 

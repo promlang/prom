@@ -1,10 +1,10 @@
 //! Runtime values, answer schemas, and their JSON forms.
 
 use serde_json::{Map, Value as Json, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::ops::Deref;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, Weak};
 
 /// A value of a prom program.
 ///
@@ -351,6 +351,13 @@ impl fmt::Display for Value {
 }
 
 /// The shape an answer must have.
+///
+/// A record type may hold itself, directly or through other records
+/// (`stmt has:` with `body: list of stmt`). Its shape is then a graph, not
+/// a tree: where the record is met again inside itself, the shape is
+/// [`Schema::Again`], which points back to the record above it. The pointer
+/// is weak, so a shape owns its parts and is freed like any other value;
+/// only the record at the top holds its fields.
 #[derive(Clone, Debug)]
 pub enum Schema {
     Text,
@@ -366,7 +373,13 @@ pub enum Schema {
     },
     Record {
         name: String,
-        fields: Vec<FieldSchema>,
+        fields: Arc<Vec<FieldSchema>>,
+    },
+    /// A record met again inside itself: the fields of the
+    /// [`Schema::Record`] of the same name above it.
+    Again {
+        name: String,
+        fields: Weak<Vec<FieldSchema>>,
     },
     /// Shape not known (only for values that never reach the AI).
     Any,
@@ -380,21 +393,112 @@ pub struct FieldSchema {
     pub desc: Option<String>,
 }
 
+/// The records that hold themselves in a shape, for `$defs`: the name each
+/// is given there, by the address of its fields.
+#[derive(Default)]
+struct Defs {
+    names: HashMap<usize, String>,
+    taken: HashSet<String>,
+    out: Map<String, Json>,
+}
+
 impl Schema {
+    /// The shape of a record with these fields.
+    pub fn record(name: impl Into<String>, fields: Vec<FieldSchema>) -> Schema {
+        Schema::Record {
+            name: name.into(),
+            fields: Arc::new(fields),
+        }
+    }
+
+    /// The fields of a record, for a [`Schema::Record`] or a
+    /// [`Schema::Again`].
+    pub fn fields(&self) -> Option<Arc<Vec<FieldSchema>>> {
+        match self {
+            Schema::Record { fields, .. } => Some(fields.clone()),
+            Schema::Again { fields, .. } => fields.upgrade(),
+            _ => None,
+        }
+    }
+
+    /// Whether the shape holds a record inside itself.
+    pub fn is_recursive(&self) -> bool {
+        match self {
+            Schema::Again { .. } => true,
+            Schema::List(i) | Schema::Table(i) => i.is_recursive(),
+            Schema::Record { fields, .. } => fields.iter().any(|f| f.schema.is_recursive()),
+            _ => false,
+        }
+    }
+
+    /// [`Schema::Again`] as the record it points back to. A record whose
+    /// top is gone (it never is while the shape is used) has no known
+    /// shape.
+    fn again(&self) -> Option<Schema> {
+        match self {
+            Schema::Again { name, fields } => Some(match fields.upgrade() {
+                Some(fields) => Schema::Record {
+                    name: name.clone(),
+                    fields,
+                },
+                None => Schema::Any,
+            }),
+            _ => None,
+        }
+    }
+
     /// JSON Schema for structured outputs: every object closed, every field
-    /// listed as required, optional fields nullable.
+    /// listed as required, optional fields nullable. A record that holds
+    /// itself is written once under `$defs` and referred to with `$ref`.
     pub fn to_json_schema(&self) -> Json {
+        let mut defs = Defs::default();
+        self.find_again(&mut defs, &mut HashSet::new());
+        let mut out = self.json_schema(&mut defs);
+        if !defs.out.is_empty() {
+            out["$defs"] = Json::Object(defs.out);
+        }
+        out
+    }
+
+    /// Name, for `$defs`, every record a [`Schema::Again`] points to.
+    fn find_again(&self, defs: &mut Defs, seen: &mut HashSet<usize>) {
+        match self {
+            Schema::List(i) | Schema::Table(i) => i.find_again(defs, seen),
+            Schema::Record { fields, .. } => {
+                if seen.insert(Arc::as_ptr(fields) as usize) {
+                    for f in fields.iter() {
+                        f.schema.find_again(defs, seen);
+                    }
+                }
+            }
+            Schema::Again { name, fields } => {
+                let at = Weak::as_ptr(fields) as usize;
+                if !defs.names.contains_key(&at) {
+                    let mut key = name.clone();
+                    let mut n = 1;
+                    while !defs.taken.insert(key.clone()) {
+                        n += 1;
+                        key = format!("{name}_{n}");
+                    }
+                    defs.names.insert(at, key);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn json_schema(&self, defs: &mut Defs) -> Json {
         match self {
             Schema::Text | Schema::Any => json!({"type": "string"}),
             Schema::Number => json!({"type": "number"}),
             Schema::Integer => json!({"type": "integer"}),
             Schema::Bool => json!({"type": "boolean"}),
-            Schema::List(inner) => json!({"type": "array", "items": inner.to_json_schema()}),
+            Schema::List(inner) => json!({"type": "array", "items": inner.json_schema(defs)}),
             // Structured outputs only take `additionalProperties: false`, so
             // `prom check` never lets a table be (part of) an answer (E0257).
             // This form is for documentation and other readers.
             Schema::Table(inner) => {
-                json!({"type": "object", "additionalProperties": inner.to_json_schema()})
+                json!({"type": "object", "additionalProperties": inner.json_schema(defs)})
             }
             Schema::Choice { options, .. } => {
                 let names: Vec<&str> = options.iter().map(|(n, _)| n.as_str()).collect();
@@ -409,21 +513,43 @@ impl Schema {
                 s
             }
             Schema::Record { fields, .. } => {
-                let mut props = Map::new();
-                for f in fields {
-                    let mut fs = f.schema.to_json_schema();
-                    if f.optional {
-                        fs = json!({"anyOf": [fs, {"type": "null"}]});
-                    }
-                    if let Some(d) = &f.desc {
-                        fs["description"] = Json::String(d.clone());
-                    }
-                    props.insert(f.name.clone(), fs);
+                let at = Arc::as_ptr(fields) as usize;
+                let Some(key) = defs.names.get(&at).cloned() else {
+                    return Schema::object(fields, defs);
+                };
+                if !defs.out.contains_key(&key) {
+                    // Taken before the fields are written, so the record
+                    // inside itself is a `$ref`.
+                    defs.out.insert(key.clone(), Json::Null);
+                    let body = Schema::object(fields, defs);
+                    defs.out.insert(key.clone(), body);
                 }
-                let required: Vec<&str> = fields.iter().map(|f| f.name.as_str()).collect();
-                json!({"type": "object", "properties": props, "required": required, "additionalProperties": false})
+                json!({"$ref": format!("#/$defs/{key}")})
+            }
+            Schema::Again { fields, .. } => {
+                let at = Weak::as_ptr(fields) as usize;
+                match defs.names.get(&at) {
+                    Some(key) => json!({"$ref": format!("#/$defs/{key}")}),
+                    None => json!({"type": "string"}),
+                }
             }
         }
+    }
+
+    fn object(fields: &[FieldSchema], defs: &mut Defs) -> Json {
+        let mut props = Map::new();
+        for f in fields {
+            let mut fs = f.schema.json_schema(defs);
+            if f.optional {
+                fs = json!({"anyOf": [fs, {"type": "null"}]});
+            }
+            if let Some(d) = &f.desc {
+                fs["description"] = Json::String(d.clone());
+            }
+            props.insert(f.name.clone(), fs);
+        }
+        let required: Vec<&str> = fields.iter().map(|f| f.name.as_str()).collect();
+        json!({"type": "object", "properties": props, "required": required, "additionalProperties": false})
     }
 
     /// Give a value of the program this shape, for an input of a flow
@@ -435,6 +561,9 @@ impl Schema {
     /// Answers of the AI are read with [`Schema::read`] instead, which keeps
     /// only the declared fields.
     pub fn conform(&self, v: &Value) -> Result<Value, String> {
+        if let Some(s) = self.again() {
+            return s.conform(v);
+        }
         if self.fits(v) {
             return Ok(v.clone());
         }
@@ -457,7 +586,7 @@ impl Schema {
                 .map(Value::table),
             (Schema::Record { name, fields }, Value::Record(r)) => {
                 let mut out = (**r).clone();
-                for f in fields {
+                for f in fields.iter() {
                     match r.get(&f.name) {
                         None | Some(Value::Missing) if f.optional => {
                             out.insert(f.name.clone(), Value::Missing);
@@ -484,6 +613,7 @@ impl Schema {
     /// of every value inside. `false` when in doubt.
     fn fits(&self, v: &Value) -> bool {
         match (self, v) {
+            (Schema::Again { .. }, _) => self.again().is_some_and(|s| s.fits(v)),
             // Untyped: JSON turns answers into text and numbers that are not
             // finite into `missing`.
             (Schema::Any, Value::Text(_) | Value::Int(_) | Value::Bool(_) | Value::Missing) => true,
@@ -515,6 +645,7 @@ impl Schema {
     /// Read an answer in this shape, rejecting anything else.
     pub fn read(&self, j: &Json) -> Result<Value, String> {
         match (self, j) {
+            (Schema::Again { .. }, _) => self.again().unwrap_or(Schema::Any).read(j),
             (Schema::Any, _) => Ok(Value::from_json(j)),
             (Schema::Text, Json::String(s)) => Ok(Value::text(s.as_str())),
             (Schema::Integer, Json::Number(n)) => n
@@ -551,7 +682,7 @@ impl Schema {
             }
             (Schema::Record { name, fields }, Json::Object(o)) => {
                 let mut out = BTreeMap::new();
-                for f in fields {
+                for f in fields.iter() {
                     match o.get(&f.name) {
                         None | Some(Json::Null) if f.optional => {
                             out.insert(f.name.clone(), Value::Missing);
@@ -590,7 +721,7 @@ impl Schema {
                     .collect::<Vec<_>>()
                     .join(", ")
             ),
-            Schema::Record { name, .. } => name.clone(),
+            Schema::Record { name, .. } | Schema::Again { name, .. } => name.clone(),
             Schema::Any => "any value".into(),
         }
     }
@@ -602,9 +733,9 @@ mod tests {
 
     #[test]
     fn optional_fields_are_nullable_and_required() {
-        let s = Schema::Record {
-            name: "assessment".into(),
-            fields: vec![
+        let s = Schema::record(
+            "assessment",
+            vec![
                 FieldSchema {
                     name: "eligible".into(),
                     schema: Schema::Bool,
@@ -618,7 +749,7 @@ mod tests {
                     desc: Some("VND".into()),
                 },
             ],
-        };
+        );
         let j = s.to_json_schema();
         assert_eq!(j["required"], json!(["eligible", "amount"]));
         assert_eq!(
@@ -628,6 +759,79 @@ mod tests {
         let v = s.read(&json!({"eligible": true, "amount": null})).unwrap();
         let Value::Record(r) = v else { panic!() };
         assert_eq!(r["amount"], Value::Missing);
+    }
+
+    /// `stmt has:` with `body: list of stmt`, built as the runtime builds it.
+    fn stmt() -> Schema {
+        let fields = Arc::new_cyclic(|me: &Weak<Vec<FieldSchema>>| {
+            vec![
+                field("name", Schema::Text, false),
+                field(
+                    "body",
+                    Schema::List(Box::new(Schema::Again {
+                        name: "stmt".into(),
+                        fields: me.clone(),
+                    })),
+                    false,
+                ),
+            ]
+        });
+        Schema::Record {
+            name: "stmt".into(),
+            fields,
+        }
+    }
+
+    #[test]
+    fn a_record_inside_itself_is_a_ref() {
+        let s = stmt();
+        assert!(s.is_recursive());
+        let item = json!({
+            "type": "object",
+            "properties": {
+                "name": {"type": "string"},
+                "body": {"type": "array", "items": {"$ref": "#/$defs/stmt"}},
+            },
+            "required": ["name", "body"],
+            "additionalProperties": false,
+        });
+        assert_eq!(
+            s.to_json_schema(),
+            json!({"$ref": "#/$defs/stmt", "$defs": {"stmt": item}})
+        );
+        let list = Schema::List(Box::new(s));
+        assert_eq!(
+            list.to_json_schema(),
+            json!({"type": "array", "items": {"$ref": "#/$defs/stmt"}, "$defs": {"stmt": item}})
+        );
+        // A record that does not hold itself is written in place.
+        let flat = Schema::record("pair", vec![field("x", Schema::Integer, false)]);
+        assert!(!flat.is_recursive());
+        assert!(flat.to_json_schema().get("$defs").is_none());
+    }
+
+    #[test]
+    fn a_record_inside_itself_conforms_and_reads() {
+        let s = stmt();
+        let j = json!({"name": "a", "body": [
+            {"name": "b", "body": [{"name": "c", "body": []}]},
+            {"name": "d", "body": [], "extra": 1},
+        ]});
+        let v = Value::from_json(&j);
+        let out = s.conform(&v).unwrap();
+        assert_eq!(out, v);
+        assert_eq!(s.read(&j).unwrap().to_json()["body"][0], j["body"][0]);
+        let err = s
+            .conform(&Value::from_json(
+                &json!({"name": "a", "body": [{"name": "b"}]}),
+            ))
+            .unwrap_err();
+        assert_eq!(err, "body: stmt is missing `body`");
+        assert!(
+            s.read(&json!({"name": "a", "body": [{"name": 1, "body": []}]}))
+                .is_err()
+        );
+        assert_eq!(Schema::List(Box::new(s)).describe(), "list of stmt");
     }
 
     #[test]
@@ -677,13 +881,13 @@ mod tests {
             name: Some("kind".into()),
             options: vec![("a".into(), None), ("b".into(), None)],
         };
-        let record = Schema::Record {
-            name: "pair".into(),
-            fields: vec![
+        let record = Schema::record(
+            "pair",
+            vec![
                 field("x", Schema::Integer, false),
                 field("note", Schema::Text, true),
             ],
-        };
+        );
         let schemas = [
             Schema::Any,
             Schema::Text,
@@ -745,13 +949,13 @@ mod tests {
 
     #[test]
     fn conform_keeps_fields_the_type_does_not_declare() {
-        let record = Schema::Record {
-            name: "pair".into(),
-            fields: vec![
+        let record = Schema::record(
+            "pair",
+            vec![
                 field("x", Schema::Integer, false),
                 field("note", Schema::Text, true),
             ],
-        };
+        );
         let extra = Value::list(vec![Value::Choice("a".into()), Value::Num(1.5)]);
         let v = Value::record(BTreeMap::from([
             ("x".to_string(), Value::Int(1)),
