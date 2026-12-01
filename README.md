@@ -63,7 +63,7 @@ Phase 1. The first compiler and runtime are written in Rust, until prom can comp
 |---|---|
 | M0 | Core spec ✓ (v0.2: plain-English syntax for everyone) |
 | M1 | Parser and `prom check` ✓ |
-| M2 | Runtime: `prom run`, `prom test` ✓ (runs live through Claude Code; the direct API client is written, not yet run with a key) |
+| M2 | Runtime: `prom run`, `prom test` ✓; AI providers as separate packages (`claude-code` verified live; `anthropic` written, not yet run with a key) |
 | M3 | Advanced deterministic features a compiler needs: text functions, maps, recursion, reading files |
 | M4 | Lexer and parser written in prom, checked against the Rust version on every fixture |
 | M5 | Checker written in prom; Rust stays as the runtime kernel |
@@ -79,7 +79,7 @@ cargo build --release
 ./target/release/prom run examples/reply/reply.prom "Is size M still in stock?"
 ```
 
-`prom run` asks Claude with `ANTHROPIC_API_KEY` when it is set. Without a key, it asks through Claude Code (the `claude` command) if it is installed and signed in.
+The core has no AI client in it. Asking the AI is the job of a provider, a separate package you install only if you need it ([spec/providers.md](spec/providers.md)). Two are maintained here: `providers/anthropic` (the Claude API, needs `ANTHROPIC_API_KEY`) and `providers/claude-code` (Claude Code on your computer, no key). `cargo build` builds both, and `prom` finds them next to itself; `prom run` uses the first one that is ready.
 
 ```
 project examples/support (prom.toml)
@@ -99,7 +99,9 @@ ok: 0 errors, 0 warnings
 - [`spec/core.md`](spec/core.md): core specification (v0.2)
 - [`spec/cheatsheet.md`](spec/cheatsheet.md): quick reference
 - [`spec/errors.md`](spec/errors.md): `prom check` error codes
-- [`src/`](src/): the compiler, in Rust
+- [`spec/providers.md`](spec/providers.md): how prom talks to AI providers
+- [`src/`](src/): the compiler and runtime, in Rust
+- [`providers/`](providers/): AI providers, each a separate package
 - [`tests/fixtures/errors/`](tests/fixtures/errors/): files that are wrong on purpose; each declares the error codes it must produce
 - [`examples/reply/`](examples/reply/): reply to a customer message; one file, basic keywords only
 - [`examples/support/`](examples/support/): route support tickets across several files, prompts in more than one language

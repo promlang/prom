@@ -11,14 +11,13 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 pub const CONFIG_FILE: &str = "prom.toml";
-const PROVIDERS: [&str; 2] = ["anthropic", "claude-code"];
 const ALWAYS_SKIPPED: [&str; 3] = ["target", "node_modules", "dist"];
 
 #[derive(Clone, Debug)]
 pub struct Model {
     pub provider: String,
     pub model: String,
-    /// Environment variable holding the API key.
+    /// Environment variable holding the API key; the provider has its own default.
     pub api_key_env: Option<String>,
 }
 
@@ -33,9 +32,9 @@ impl Default for Config {
     /// Used when there is no `prom.toml`: a single file just runs.
     fn default() -> Self {
         let m = |model: &str| Model {
-            provider: "anthropic".into(),
+            provider: crate::provider::AUTO.into(),
             model: model.into(),
-            api_key_env: Some("ANTHROPIC_API_KEY".into()),
+            api_key_env: None,
         };
         let mut models = BTreeMap::new();
         models.insert("default".to_string(), m("claude-opus-5-5"));
@@ -293,14 +292,17 @@ fn parse_config(file: FileId, text: &str, diags: &mut Vec<Diagnostic>) -> Config
             let provider = m
                 .get("provider")
                 .and_then(|v| v.as_str())
-                .unwrap_or("anthropic")
+                .unwrap_or(crate::provider::AUTO)
                 .to_string();
-            if !PROVIDERS.contains(&provider.as_str()) {
+            if provider.is_empty()
+                || !provider
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+            {
                 err(
                     diags,
                     format!(
-                        "[models.{name}]: unknown provider `{provider}` (available: {})",
-                        PROVIDERS.join(", ")
+                        "[models.{name}]: a provider name is lowercase letters, digits and `-`, like \"anthropic\""
                     ),
                 );
             }
@@ -309,8 +311,7 @@ fn parse_config(file: FileId, text: &str, diags: &mut Vec<Diagnostic>) -> Config
                 continue;
             };
             let api_key_env = match m.get("api_key") {
-                None if provider == "claude-code" => None,
-                None => Some("ANTHROPIC_API_KEY".to_string()),
+                None => None,
                 Some(v) => match v
                     .as_table()
                     .and_then(|t| t.get("env"))

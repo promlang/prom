@@ -176,34 +176,82 @@ fn a_choice_answer_outside_the_list_is_rejected() {
     assert!(matches!(err, Halt::Error(e) if e.contains("not one of")));
 }
 
-/// Claude Code is driven through its command line; a stand-in script plays it here.
+/// Providers are separate programs; a stand-in script plays one here and
+/// records the request it was sent.
 #[cfg(unix)]
 #[test]
-fn claude_code_answers_are_read_and_checked() {
-    use prom::claude_code::ClaudeCode;
+fn providers_are_separate_programs() {
+    use prom::provider::Providers;
     use std::os::unix::fs::PermissionsExt;
-    let f = temp_file("claude_code", FLOW);
-    let fake = f.with_file_name("fake-claude");
+    let f = temp_file("provider", FLOW);
+    let dir = f.parent().unwrap().to_path_buf();
+    std::fs::write(
+        f.with_file_name("prom.toml"),
+        "[models.default]\nprovider = \"fake\"\nmodel = \"m1\"\n",
+    )
+    .unwrap();
+    let fake = dir.join("prom-provider-fake");
+    let log = dir.join("requests.jsonl");
     std::fs::write(
         &fake,
-        "#!/bin/sh\ncat >/dev/null\necho '{\"is_error\":false,\"structured_output\":{\"answer\":\"a\"},\"usage\":{\"input_tokens\":3,\"output_tokens\":2}}'\n",
+        format!(
+            "#!/bin/sh\ncat >> {}\necho >> {}\necho '{{\"answer\":\"a\",\"usage\":{{\"input_tokens\":3,\"output_tokens\":2}}}}'\n",
+            log.display(),
+            log.display()
+        ),
     )
     .unwrap();
     std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let (p, _) = project::load(&f);
-    let mut ai = ClaudeCode {
-        program: Some(fake.to_string_lossy().into()),
-    };
+
+    let (p, diags) = project::load(&f);
+    assert!(diags.is_empty(), "{diags:?}");
+    let mut ai = Providers::in_dirs(vec![dir]);
     let mut rt = Runtime::new(&p, &mut ai);
     let flow = rt.flows(0)[0];
     let out = rt
         .run(
             0,
             flow,
-            HashMap::from([("message".to_string(), Value::Text("x".into()))]),
+            HashMap::from([("message".to_string(), Value::Text("hi".into()))]),
         )
         .unwrap();
     // `kind` is the choice `a`, then `detail` is the text "a".
     assert_eq!(out, Value::Text("a".into()));
-    assert_eq!(rt.trace.len(), 2);
+
+    let requests: Vec<serde_json::Value> = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(requests.len(), 2);
+    let first = &requests[0];
+    assert_eq!(first["protocol"], 1);
+    assert_eq!(first["model"], "m1");
+    assert_eq!(first["step"], "f.kind");
+    assert!(first["system"][1].as_str().unwrap().contains("Classify."));
+    assert_eq!(
+        first["schema"]["properties"]["answer"]["enum"],
+        serde_json::json!(["a", "b"])
+    );
+}
+
+#[test]
+fn a_missing_provider_is_reported() {
+    use prom::provider::Providers;
+    let f = temp_file("no_provider", FLOW);
+    let (p, _) = project::load(&f);
+    let mut ai = Providers::in_dirs(vec![]);
+    let mut rt = Runtime::new(&p, &mut ai);
+    let flow = rt.flows(0)[0];
+    let err = rt
+        .run(
+            0,
+            flow,
+            HashMap::from([("message".to_string(), Value::Text("x".into()))]),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(&err, Halt::NeedsAi(e) if e.contains("no AI provider")),
+        "{err:?}"
+    );
 }

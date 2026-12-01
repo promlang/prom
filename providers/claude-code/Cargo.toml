@@ -1,0 +1,9 @@
+[package]
+name = "prom-provider-claude-code"
+version = "0.1.0"
+edition = "2024"
+description = "prom provider: asks Claude through Claude Code (the `claude` command)"
+repository = "https://github.com/promlang/prom"
+
+[dependencies]
+serde_json = "1.0.154"

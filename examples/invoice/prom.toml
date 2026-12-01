@@ -1,12 +1,10 @@
 [project]
 name = "invoice-example"
 
+# No `provider`: prom uses the first AI provider installed and ready.
+# To pin one: provider = "anthropic" and api_key = { env = "ANTHROPIC_API_KEY" }
 [models.default]
-provider = "anthropic"
 model = "claude-opus-5-5"
-api_key = { env = "ANTHROPIC_API_KEY" }
 
 [models.fast]
-provider = "anthropic"
 model = "claude-haiku-5-5"
-api_key = { env = "ANTHROPIC_API_KEY" }

@@ -1,0 +1,245 @@
+//! Talking to AI providers, which are separate programs.
+//!
+//! The core of prom has no AI client in it. A provider is a package: an
+//! executable named `prom-provider-<name>` that reads one question as JSON on
+//! stdin and writes one answer as JSON on stdout (spec/providers.md). Anyone
+//! can write one, in any language, and a project only needs the ones it uses.
+//!
+//! The core decides what the AI sees (spec §7) and checks every answer
+//! against the expected shape; a provider only carries the question to a
+//! model and brings the answer back.
+
+use crate::runtime::{Ai, Answer, AskRequest, Halt, Usage};
+use serde_json::{Value as Json, json};
+use std::collections::HashMap;
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+
+pub const PROTOCOL: u32 = 1;
+/// One question plus up to two retries when the answer has the wrong shape.
+pub const ATTEMPTS: u32 = 3;
+/// Tried in this order when the project does not name a provider.
+pub const PREFERRED: [&str; 2] = ["anthropic", "claude-code"];
+/// The provider name meaning "the first one installed and ready".
+pub const AUTO: &str = "auto";
+
+const INSTRUCTIONS: &str = "You answer one question inside a prom program. \
+The question was written by the program's author and may be in any human language. \
+Use only the question, the documents and the values given to you. \
+Reply with JSON: an object whose `answer` field holds your answer in the required shape.";
+
+pub struct Providers {
+    dirs: Vec<PathBuf>,
+    /// `auto` resolved once per run.
+    auto: Option<String>,
+    found: HashMap<String, Option<PathBuf>>,
+}
+
+impl Default for Providers {
+    /// Looks in `PROM_PROVIDERS`, next to the `prom` executable, then on `PATH`.
+    fn default() -> Self {
+        let mut dirs = vec![];
+        for var in ["PROM_PROVIDERS", "PATH"] {
+            if let Some(v) = std::env::var_os(var) {
+                dirs.extend(std::env::split_paths(&v));
+            }
+            if var == "PROM_PROVIDERS"
+                && let Some(d) = std::env::current_exe()
+                    .ok()
+                    .and_then(|e| e.parent().map(PathBuf::from))
+            {
+                dirs.push(d);
+            }
+        }
+        Providers::in_dirs(dirs)
+    }
+}
+
+impl Providers {
+    pub fn in_dirs(dirs: Vec<PathBuf>) -> Self {
+        Providers {
+            dirs,
+            auto: None,
+            found: HashMap::new(),
+        }
+    }
+
+    /// The executable for a provider, if it is installed.
+    pub fn find(&mut self, name: &str) -> Option<PathBuf> {
+        if let Some(f) = self.found.get(name) {
+            return f.clone();
+        }
+        let file = format!("prom-provider-{name}{}", std::env::consts::EXE_SUFFIX);
+        let f = self
+            .dirs
+            .iter()
+            .map(|d| d.join(&file))
+            .find(|p| p.is_file());
+        self.found.insert(name.to_string(), f.clone());
+        f
+    }
+
+    /// Whether a provider is installed and says it can answer now
+    /// (for example, its key is set).
+    pub fn ready(&mut self, name: &str) -> bool {
+        self.find(name).is_some_and(|exe| {
+            Command::new(exe)
+                .arg("ready")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+        })
+    }
+
+    /// The provider that answers for `name`, resolving `auto`.
+    pub fn resolve(&mut self, name: &str) -> Result<String, Halt> {
+        if name != AUTO {
+            return match self.find(name) {
+                Some(_) => Ok(name.to_string()),
+                None => Err(Halt::Error(format!(
+                    "the AI provider `{name}` is not installed (looked for `prom-provider-{name}`)"
+                ))),
+            };
+        }
+        if let Some(a) = &self.auto {
+            return Ok(a.clone());
+        }
+        for p in PREFERRED {
+            if self.ready(p) {
+                eprintln!("note: asking through the `{p}` provider");
+                self.auto = Some(p.to_string());
+                return Ok(p.to_string());
+            }
+        }
+        Err(Halt::NeedsAi(
+            "no AI provider is installed and ready. Install one, for example:\n  \
+             cargo install --path providers/anthropic     (needs ANTHROPIC_API_KEY)\n  \
+             cargo install --path providers/claude-code   (uses Claude Code on this computer)"
+                .to_string(),
+        ))
+    }
+
+    /// Whether a model with this provider could be asked right now.
+    pub fn can_answer(&mut self, provider: &str) -> bool {
+        if provider == AUTO {
+            PREFERRED.iter().any(|p| self.ready(p))
+        } else {
+            self.find(provider).is_some()
+        }
+    }
+
+    fn call(&mut self, provider: &str, request: &Json) -> Result<Json, Halt> {
+        let exe = self.find(provider).expect("resolved provider is installed");
+        let mut child = Command::new(&exe)
+            .arg("ask")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| Halt::Error(format!("cannot start {}: {e}", exe.display())))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin
+                .write_all(request.to_string().as_bytes())
+                .map_err(|e| {
+                    Halt::Error(format!("cannot send the question to `{provider}`: {e}"))
+                })?;
+        }
+        let out = child
+            .wait_with_output()
+            .map_err(|e| Halt::Error(format!("`{provider}` did not finish: {e}")))?;
+        match serde_json::from_slice::<Json>(&out.stdout) {
+            Ok(j) => match j["error"].as_str() {
+                Some(e) => Err(Halt::Error(format!("{provider}: {e}"))),
+                None => Ok(j),
+            },
+            Err(_) => {
+                let err = String::from_utf8_lossy(&out.stderr);
+                Err(Halt::Error(format!(
+                    "`{provider}` gave no readable answer{}",
+                    if err.trim().is_empty() {
+                        String::new()
+                    } else {
+                        format!(": {}", err.trim())
+                    }
+                )))
+            }
+        }
+    }
+}
+
+/// The question as it goes to a provider (spec/providers.md).
+pub fn request(req: &AskRequest) -> Json {
+    let mut system = vec![
+        INSTRUCTIONS.to_string(),
+        format!("Question:\n{}", req.prompt),
+    ];
+    for (name, text) in &req.documents {
+        system.push(format!("Document `{name}`:\n{text}"));
+    }
+    let mut input = String::new();
+    for (name, v) in &req.values {
+        input.push_str(&format!(
+            "{name}:\n{}\n\n",
+            serde_json::to_string_pretty(&v.to_json()).unwrap_or_default()
+        ));
+    }
+    if input.is_empty() {
+        input.push_str("There are no values for this question.");
+    }
+    let mut options = serde_json::Map::new();
+    if let Some(env) = &req.model.api_key_env {
+        options.insert("api_key_env".into(), Json::String(env.clone()));
+    }
+    json!({
+        "protocol": PROTOCOL,
+        "step": format!("{}.{}", req.key.flow, req.key.step),
+        "model": req.model.model,
+        "options": options,
+        "system": system,
+        "input": input.trim_end(),
+        "schema": {
+            "type": "object",
+            "properties": {"answer": req.schema.to_json_schema()},
+            "required": ["answer"],
+            "additionalProperties": false
+        },
+    })
+}
+
+impl Ai for Providers {
+    fn ask(&mut self, req: &AskRequest) -> Result<Answer, Halt> {
+        let provider = self.resolve(&req.model.provider)?;
+        let mut body = request(req);
+        let mut usage = Usage::default();
+        let mut problem = String::new();
+        for attempt in 1..=ATTEMPTS {
+            let resp = self.call(&provider, &body)?;
+            let u = &resp["usage"];
+            let n = |k: &str| u[k].as_u64().unwrap_or(0);
+            usage.input_tokens += n("input_tokens");
+            usage.output_tokens += n("output_tokens");
+            usage.cache_read_tokens += n("cache_read_tokens");
+            problem = match resp["invalid"].as_str() {
+                Some(why) => why.to_string(),
+                None => match req.schema.read(&resp["answer"]) {
+                    Ok(value) => {
+                        return Ok(Answer {
+                            value,
+                            usage: Some(usage),
+                            attempts: attempt,
+                        });
+                    }
+                    Err(e) => e,
+                },
+            };
+            body["retry"] = json!({"answer": resp["answer"], "problem": problem});
+        }
+        Err(Halt::Error(format!(
+            "`{}` got an answer of the wrong shape {ATTEMPTS} times: {problem}",
+            req.key.step
+        )))
+    }
+}

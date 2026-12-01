@@ -51,12 +51,12 @@ The project root is the folder that contains `prom.toml`. The runtime finds it b
 
 **`prom.toml` is optional.** If none is found, the project root is the folder that contains the file being run, and the runtime uses two built-in models:
 
-| Name | Model | Key |
-|---|---|---|
-| `default` | `claude-opus-5-5` | environment variable `ANTHROPIC_API_KEY` |
-| `fast` | `claude-haiku-5-5` | environment variable `ANTHROPIC_API_KEY` |
+| Name | Model |
+|---|---|
+| `default` | `claude-opus-5-5` |
+| `fast` | `claude-haiku-5-5` |
 
-If `ANTHROPIC_API_KEY` is not set, these built-in models are asked through Claude Code instead (the `claude` command, using the account it is signed in with), so a single file runs on a computer that only has Claude Code.
+The core has no AI client in it. Questions go to a **provider**, a separate package installed only when needed (see [providers.md](providers.md)). The built-in models use the first provider that is installed and ready: `anthropic` (needs `ANTHROPIC_API_KEY`), then `claude-code` (uses Claude Code on this computer).
 
 Create `prom.toml` only when you need a different model or provider:
 
@@ -78,14 +78,8 @@ api_key = { env = "ANTHROPIC_API_KEY" }
 exclude = ["tests/fixtures"]
 ```
 
-- Providers: `anthropic` calls the Claude API with a key from the environment. `claude-code` runs the `claude` command on this computer, needs no key, and suits learning and running flows on your own machine; a service that answers other people should use `anthropic`.
-
-```toml
-[models.default]
-provider = "claude-code"
-model = "claude-opus-5-5"
-```
-
+- `provider` names the provider package that answers for this model (`prom-provider-<name>`). Without it, prom picks the first one installed and ready. See [providers.md](providers.md).
+- `api_key = { env = "..." }` names the environment variable holding the key. A key is never written in the file.
 - `[models.<name>]` declares models. A `.prom` file only refers to them by name (`using fast`). A question without `using` uses the `default` model.
 - `[scan] exclude` lists folders not to scan. `.git`, `target`, `node_modules` and hidden folders are always skipped.
 

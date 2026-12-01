@@ -1,8 +1,7 @@
-use prom::anthropic::Anthropic;
 use prom::check::{self, FlowSummary};
-use prom::claude_code::{ClaudeCode, Live};
 use prom::diag::{self, Diagnostic, Severity, Style};
 use prom::project::{self, Project};
+use prom::provider::Providers;
 use prom::runtime::{Ai, Halt, Runtime};
 use prom::span::SourceMap;
 use prom::testing::{self, Outcome};
@@ -210,8 +209,8 @@ fn cmd_run(args: &[String]) -> ExitCode {
         return ExitCode::from(2);
     };
 
-    let mut live = Live::new(!project.has_config);
-    let mut rt = Runtime::new(&project, &mut live);
+    let mut providers = Providers::default();
+    let mut rt = Runtime::new(&project, &mut providers);
     let flows = rt.flows(m);
     let flow = match (&flow_name, flows.as_slice()) {
         (Some(n), _) => rt.flow(m, n),
@@ -332,25 +331,15 @@ fn cmd_test(args: &[String]) -> ExitCode {
         return ExitCode::FAILURE;
     };
 
-    let key_env = project
+    let mut ai = Providers::default();
+    let default_provider = project
         .config
         .models
         .get("default")
-        .and_then(|m| m.api_key_env.clone())
-        .unwrap_or_else(|| "ANTHROPIC_API_KEY".into());
-    let mut ai = Live::new(!project.has_config);
-    let can_ask = Anthropic::has_key(&key_env)
-        || project
-            .config
-            .models
-            .values()
-            .any(|m| m.provider == "claude-code")
-        || (!project.has_config && ClaudeCode::available());
-    let live: Option<&mut (dyn Ai + 'static)> = if !offline && can_ask {
-        Some(&mut ai)
-    } else {
-        None
-    };
+        .map(|m| m.provider.clone())
+        .unwrap_or_else(|| prom::provider::AUTO.into());
+    let can_ask = !offline && ai.can_answer(&default_provider);
+    let live: Option<&mut (dyn Ai + 'static)> = if can_ask { Some(&mut ai) } else { None };
     let mode = if live.is_some() {
         "questions without `pretend` call the AI"
     } else {
