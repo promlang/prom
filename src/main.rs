@@ -1,13 +1,15 @@
 use prom::check::{self, FlowSummary};
 use prom::diag::{self, Diagnostic, Severity, Style};
+use prom::lexer;
 use prom::project::{self, Project};
 use prom::provider::Providers;
 use prom::runtime::{Ai, Halt, Runtime};
 use prom::span::SourceMap;
 use prom::testing::{self, Outcome};
+use prom::tokens;
 use prom::value::Value;
 use std::collections::HashMap;
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -22,6 +24,8 @@ Usage:
   prom test [file-or-folder] [--offline]
                                         Run tests. --offline never calls the AI
   prom check [file-or-folder]           Check a project (default: the current folder)
+  prom tokens <file.prom>               Print the tokens of one file as JSON Lines
+                                        (format: spec/tokens.md)
   prom --version                        Print the version
 
 The AI key is read from ANTHROPIC_API_KEY (or the variable named in prom.toml).
@@ -33,6 +37,7 @@ fn main() -> ExitCode {
         Some("check") => cmd_check(args.get(1).map(String::as_str).unwrap_or(".")),
         Some("run") => cmd_run(&args[1..]),
         Some("test") => cmd_test(&args[1..]),
+        Some("tokens") => cmd_tokens(&args[1..]),
         Some("--version" | "-V") => {
             println!("prom {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
@@ -316,6 +321,50 @@ fn cmd_run(args: &[String]) -> ExitCode {
             eprintln!("{} {e}", paint(color, "1;31", "error:"));
             ExitCode::FAILURE
         }
+    }
+}
+
+/// Print the lexer's tokens for one file, one JSON object per line.
+/// Lexer problems go to stderr and make the exit code non-zero, but the tokens
+/// produced are still printed.
+fn cmd_tokens(args: &[String]) -> ExitCode {
+    let [file] = args else {
+        eprintln!("prom tokens: give exactly one file, e.g. `prom tokens reply.prom`");
+        return ExitCode::from(2);
+    };
+    let path = Path::new(file);
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("prom tokens: cannot read {file}: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let mut sources = SourceMap::default();
+    let id = sources.add(path.to_path_buf(), text);
+    let (tokens, diags) = lexer::lex(id, &sources.get(id).text);
+
+    let mut out = std::io::stdout().lock();
+    if out
+        .write_all(tokens::json_lines(sources.get(id), &tokens).as_bytes())
+        .and_then(|()| out.flush())
+        .is_err()
+    {
+        return ExitCode::FAILURE;
+    }
+
+    let color = std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none();
+    let style = Style {
+        color,
+        root: std::env::current_dir().unwrap_or_default(),
+    };
+    for d in &diags {
+        eprintln!("{}", render(d, &sources, &style));
+    }
+    if diags.iter().any(|d| d.severity == Severity::Error) {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
     }
 }
 

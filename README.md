@@ -100,6 +100,7 @@ ok: 0 errors, 0 warnings
 - [`spec/cheatsheet.md`](spec/cheatsheet.md): quick reference
 - [`spec/errors.md`](spec/errors.md): `prom check` error codes
 - [`spec/providers.md`](spec/providers.md): how prom talks to AI providers
+- [`spec/tokens.md`](spec/tokens.md): the `prom tokens` JSON format, the reference for checking another lexer against this one
 - [`src/`](src/): the compiler and runtime, in Rust
 - [`providers/`](providers/): AI providers, each a separate package
 - [`tests/fixtures/errors/`](tests/fixtures/errors/): files that are wrong on purpose; each declares the error codes it must produce
