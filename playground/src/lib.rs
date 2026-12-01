@@ -2,7 +2,8 @@
 //! at the keyboard answers each question, all inside a browser tab.
 //!
 //! Nothing here calls an AI. Every function takes the name and text of one
-//! `.prom` file and returns JSON as text, so the page needs no
+//! `.prom` file, and the documents next to it (`prices.md`, ...) as a JSON
+//! object of name to text, and returns JSON as text, so the page needs no
 //! other glue than the one `wasm-bindgen` writes. Text meant for the output
 //! panel carries terminal colors (ANSI escapes), exactly as `prom` prints
 //! them; the page turns them into HTML.
@@ -19,6 +20,8 @@ use std::fmt::Write;
 use std::sync::Mutex;
 use wasm_bindgen::prelude::*;
 
+pub mod highlight;
+
 /// The name used when the page gives none, or one that is not a module name.
 pub const FILE: &str = "main.prom";
 
@@ -30,6 +33,32 @@ fn file_name(name: &str) -> &str {
                 .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
     });
     if ok { name } else { FILE }
+}
+
+/// Whether a document name is one the playground accepts: a plain file name
+/// ending in `.md` or `.txt`, like the documents of a project folder.
+fn doc_name(name: &str) -> bool {
+    [".md", ".txt"].iter().any(|ext| {
+        name.strip_suffix(ext).is_some_and(|stem| {
+            !stem.is_empty()
+                && stem
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
+        })
+    })
+}
+
+/// The documents the page sends: a JSON object of file name to text.
+/// Anything else (no documents, bad JSON, a name that is not a document) is
+/// left out.
+pub fn documents(docs: Option<&str>) -> Vec<(String, String)> {
+    let Some(Ok(Json::Object(map))) = docs.map(serde_json::from_str::<Json>) else {
+        return vec![];
+    };
+    map.into_iter()
+        .filter_map(|(name, text)| Some((name, text.as_str()?.to_string())))
+        .filter(|(name, _)| doc_name(name))
+        .collect()
 }
 
 static LAST_PANIC: Mutex<String> = Mutex::new(String::new());
@@ -56,23 +85,32 @@ pub fn version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
 }
 
+/// The colored ranges of a file for the editor: `[class, start, end, ...]`
+/// with offsets in UTF-16 code units. See [`highlight::Class`] for the
+/// classes. Made by the real lexer, so prompt blocks, strings and comments
+/// are exactly where `prom` reads them.
+#[wasm_bindgen]
+pub fn tokens(source: &str) -> Vec<u32> {
+    highlight::utf16(source)
+}
+
 /// `prom check main.prom`: `{text, errors, warnings, diagnostics}`.
 #[wasm_bindgen]
-pub fn check(file: &str, source: &str) -> String {
-    check_json(file, source).to_string()
+pub fn check(file: &str, source: &str, docs: Option<String>) -> String {
+    check_json(file, source, &documents(docs.as_deref())).to_string()
 }
 
 /// `prom test main.prom --offline`: `{text, pass, fail, skip, tests}`.
 #[wasm_bindgen]
-pub fn test(file: &str, source: &str) -> String {
-    test_json(file, source).to_string()
+pub fn test(file: &str, source: &str, docs: Option<String>) -> String {
+    test_json(file, source, &documents(docs.as_deref())).to_string()
 }
 
 /// The flows of the file, their inputs and the tests for each, so the page
 /// can build the form for a run.
 #[wasm_bindgen]
-pub fn flows(file: &str, source: &str) -> String {
-    flows_json(file, source).to_string()
+pub fn flows(file: &str, source: &str, docs: Option<String>) -> String {
+    flows_json(file, source, &documents(docs.as_deref())).to_string()
 }
 
 /// One step of a run. `request` is JSON:
@@ -86,9 +124,9 @@ pub fn flows(file: &str, source: &str) -> String {
 /// order the questions came. It returns `status: "question"` with the next
 /// question when it needs one more answer, or the end of the run.
 #[wasm_bindgen]
-pub fn run(file: &str, source: &str, request: &str) -> String {
+pub fn run(file: &str, source: &str, request: &str, docs: Option<String>) -> String {
     match serde_json::from_str::<Json>(request) {
-        Ok(r) => run_json(file, source, &r).to_string(),
+        Ok(r) => run_json(file, source, &documents(docs.as_deref()), &r).to_string(),
         Err(e) => json!({"status": "error", "message": format!("bad request: {e}")}).to_string(),
     }
 }
@@ -109,8 +147,13 @@ struct Loaded {
     diags: Vec<Diagnostic>,
 }
 
-fn load(file: &str, source: &str) -> Loaded {
-    let (project, mut diags) = project::from_memory(&[(file_name(file), source)]);
+/// Documents given to a function: `(file name, text)`.
+pub type Docs = [(String, String)];
+
+fn load(file: &str, source: &str, docs: &Docs) -> Loaded {
+    let mut files = vec![(file_name(file), source)];
+    files.extend(docs.iter().map(|(n, t)| (n.as_str(), t.as_str())));
+    let (project, mut diags) = project::from_memory(&files);
     let result = check::check(&project);
     diags.extend(result.diagnostics.iter().cloned());
     diags.sort_by_key(|d| (d.span.file, d.span.start));
@@ -171,8 +214,8 @@ impl Loaded {
     }
 }
 
-pub fn check_json(file: &str, source: &str) -> Json {
-    let l = load(file, source);
+pub fn check_json(file: &str, source: &str, docs: &Docs) -> Json {
+    let l = load(file, source, docs);
     let errors = l.errors();
     let warnings = l.diags.len() - errors;
     let mut text = l.rendered();
@@ -226,8 +269,8 @@ fn cannot_run(l: &Loaded) -> String {
 
 // ----- test -----
 
-pub fn test_json(file: &str, source: &str) -> Json {
-    let l = load(file, source);
+pub fn test_json(file: &str, source: &str, docs: &Docs) -> Json {
+    let l = load(file, source, docs);
     if l.errors() > 0 {
         return json!({
             "text": cannot_run(&l), "pass": 0, "fail": 0, "skip": 0,
@@ -335,8 +378,8 @@ fn literal_json(e: &prom::ast::Expr) -> Json {
         .unwrap_or(Json::Null)
 }
 
-pub fn flows_json(file: &str, source: &str) -> Json {
-    let l = load(file, source);
+pub fn flows_json(file: &str, source: &str, docs: &Docs) -> Json {
+    let l = load(file, source, docs);
     let ok = l.errors() == 0;
     let Some(m) = l.project.entry else {
         return json!({"ok": ok, "flows": []});
@@ -472,8 +515,8 @@ fn queue(j: &Json) -> VecDeque<Json> {
     }
 }
 
-pub fn run_json(file: &str, source: &str, request: &Json) -> Json {
-    let l = load(file, source);
+pub fn run_json(file: &str, source: &str, docs: &Docs, request: &Json) -> Json {
+    let l = load(file, source, docs);
     if l.errors() > 0 {
         return json!({"status": "error", "text": cannot_run(&l), "steps": []});
     }
@@ -552,18 +595,63 @@ mod tests {
 
     const REPLY: &str = include_str!("../../examples/reply/reply.prom");
     const REVIEW: &str = include_str!("../../examples/review/review.prom");
+    const SHOP: &str = include_str!("../../examples/shop/shop.prom");
+    const PRICES: &str = include_str!("../../examples/shop/prices.md");
+
+    fn shop_docs() -> Vec<(String, String)> {
+        documents(Some(&json!({"prices.md": PRICES}).to_string()))
+    }
+
+    #[test]
+    fn the_shop_example_uses_its_document() {
+        let docs = shop_docs();
+        assert_eq!(docs.len(), 1);
+        let c = check_json("shop.prom", SHOP, &docs);
+        assert_eq!(c["errors"], 0, "{}", c["text"]);
+        // Without the document, `with prices` points at nothing.
+        let c = check_json("shop.prom", SHOP, &[]);
+        assert!(c["errors"].as_u64().unwrap() > 0, "{}", c["text"]);
+
+        let t = test_json("shop.prom", SHOP, &docs);
+        assert_eq!(t["pass"], 3, "{}", t["text"]);
+
+        let req = json!({"inputs": {"message": "A large latte?"}, "answers": ["price"]});
+        let r = run_json("shop.prom", SHOP, &docs, &req);
+        assert_eq!(r["status"], "question", "{r}");
+        assert_eq!(r["question"]["step"], "quote");
+        assert_eq!(r["question"]["documents"], json!(["prices"]));
+    }
+
+    #[test]
+    fn only_document_names_are_kept() {
+        let docs = documents(Some(
+            &json!({"a.md": "x", "b.txt": "y", "c.prom": "z", "../d.md": "w", "e.md": 1})
+                .to_string(),
+        ));
+        let names: Vec<&str> = docs.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["a.md", "b.txt"]);
+        assert!(documents(Some("not json")).is_empty());
+        assert!(documents(None).is_empty());
+    }
+
+    #[test]
+    fn tokens_are_utf16_ranges() {
+        let t = tokens("flow f:\n    ask a:\n        Say hi.\n");
+        assert_eq!(&t[..3], &[1, 0, 4]);
+        assert!(t.chunks(3).any(|c| c[0] == highlight::Class::Prompt as u32));
+    }
 
     #[test]
     fn examples_check_clean() {
         for src in [REPLY, REVIEW] {
-            let c = check_json("x.prom", src);
+            let c = check_json("x.prom", src, &[]);
             assert_eq!(c["errors"], 0, "{}", c["text"]);
         }
     }
 
     #[test]
     fn diagnostics_have_positions() {
-        let c = check_json("x.prom", "flow f, gives text:\n    finish with nope\n");
+        let c = check_json("x.prom", "flow f, gives text:\n    finish with nope\n", &[]);
         assert!(c["errors"].as_u64().unwrap() > 0);
         assert_eq!(c["diagnostics"][0]["line"], 2);
         assert!(c["text"].as_str().unwrap().contains("x.prom:2"));
@@ -571,23 +659,23 @@ mod tests {
 
     #[test]
     fn example_tests_pass_offline() {
-        let t = test_json("x.prom", REPLY);
+        let t = test_json("x.prom", REPLY, &[]);
         assert_eq!((t["pass"].clone(), t["fail"].clone()), (json!(4), json!(0)));
-        let t = test_json("x.prom", REVIEW);
+        let t = test_json("x.prom", REVIEW, &[]);
         assert_eq!(t["pass"], 1, "{}", t["text"]);
     }
 
     #[test]
     fn a_question_without_pretend_is_skipped() {
         let src = REPLY.replace("    pretend apology is \"Shop xin lỗi bạn...\"\n", "");
-        let t = test_json("x.prom", &src);
+        let t = test_json("x.prom", &src, &[]);
         assert_eq!(t["skip"], 1, "{}", t["text"]);
         assert!(t["text"].as_str().unwrap().contains("needs AI"));
     }
 
     #[test]
     fn flows_lists_inputs_and_tests() {
-        let f = flows_json("x.prom", REPLY);
+        let f = flows_json("x.prom", REPLY, &[]);
         assert_eq!(f["flows"][0]["name"], "reply");
         assert_eq!(f["flows"][0]["inputs"][0]["shape"]["kind"], "text");
         assert_eq!(f["flows"][0]["tests"].as_array().unwrap().len(), 4);
@@ -597,24 +685,24 @@ mod tests {
     #[test]
     fn a_run_asks_then_finishes() {
         let mut req = json!({"inputs": {"message": "Hi"}, "answers": []});
-        let r = run_json("x.prom", REPLY, &req);
+        let r = run_json("x.prom", REPLY, &[], &req);
         assert_eq!(r["status"], "question");
         assert_eq!(r["question"]["step"], "kind");
         assert_eq!(r["question"]["shape"]["kind"], "choice");
         assert_eq!(r["question"]["otherwise"], true);
 
         req["answers"] = json!(["complaint"]);
-        let r = run_json("x.prom", REPLY, &req);
+        let r = run_json("x.prom", REPLY, &[], &req);
         assert_eq!(r["question"]["step"], "apology");
 
         req["answers"] = json!(["complaint", "Sorry!"]);
-        let r = run_json("x.prom", REPLY, &req);
+        let r = run_json("x.prom", REPLY, &[], &req);
         assert_eq!(r["status"], "finished");
         assert_eq!(r["text"], "Sorry!");
         assert_eq!(r["steps"][1]["from"], "you");
 
         req["answers"] = json!(["spam"]);
-        let r = run_json("x.prom", REPLY, &req);
+        let r = run_json("x.prom", REPLY, &[], &req);
         assert_eq!(r["status"], "stopped");
     }
 
@@ -625,7 +713,7 @@ mod tests {
             "pretend": {"summary": ["s"], "mood": ["upset"]},
             "answers": ["delivery"],
         });
-        let r = run_json("x.prom", REVIEW, &req);
+        let r = run_json("x.prom", REVIEW, &[], &req);
         assert_eq!(r["status"], "finished", "{r}");
         assert_eq!(r["result"]["topic"], "delivery");
         let from: Vec<&str> = r["steps"]

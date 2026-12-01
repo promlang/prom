@@ -27,6 +27,11 @@ fi
 
 mkdir -p "$site/play"
 cp "$out/prom_playground.js" "$out/prom_playground_bg.wasm" "$site/play/"
-cp examples/reply/reply.prom examples/review/review.prom "$site/play/"
+cp examples/reply/reply.prom examples/review/review.prom \
+    examples/shop/shop.prom examples/shop/prices.md "$site/play/"
+# Code blocks on the other pages are colored by the same lexer, ahead of time.
+if [ -f "$site/tools/highlight.mjs" ] && command -v node >/dev/null; then
+    node "$site/tools/highlight.mjs" "$site"
+fi
 wc -c "$site/play/prom_playground_bg.wasm" | awk '{printf "wasm: %d bytes\n", $1}'
 gzip -9c "$site/play/prom_playground_bg.wasm" | wc -c | awk '{printf "wasm gzipped: %d bytes\n", $1}'
