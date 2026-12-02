@@ -1,0 +1,65 @@
+# expect: W0280 E0259
+# Where an early exit proves nothing, values that may be missing are still
+# reported (W0280), and fields of a choice with fields too (E0259).
+person has:
+    name: text
+
+box has:
+    who: person, optional
+    other: person, optional
+
+step is one of:
+    question has:
+        name: text
+    result has:
+        value: text
+    done
+
+flow no_exit b as box, gives text:
+    if b.who is missing:
+        set note to "nobody"
+    finish with b.who.name
+
+flow exit_when_present b as box, gives text:
+    if b.who is not missing:
+        finish with "somebody"
+    finish with b.who.name
+
+flow joined_with_and b as box, gives text:
+    if b.who is missing and b.other is missing:
+        finish with "nobody"
+    finish with b.who.name
+
+flow set_again b as box, gives text:
+    set p to b.who
+    if p is missing:
+        finish with "nobody"
+    set p to b.other
+    finish with p.name
+
+flow out_of_a_loop b as box and items as list of text, gives text:
+    for each item in items:
+        if b.who is missing:
+            finish with item
+    finish with b.who.name
+
+flow out_of_a_branch b as box and flag as yes/no, gives text:
+    if flag:
+        if b.who is missing:
+            finish with "nobody"
+    finish with b.who.name
+
+flow set_in_a_loop b as box and items as list of text, gives text:
+    set p to b.who
+    if p is missing:
+        finish with "nobody"
+    set out to ""
+    for each item in items:
+        set out to out + p.name
+        set p to b.other
+    finish with out
+
+flow variant_and s as step, gives text:
+    if s is not question and s is not result:
+        finish with "done"
+    finish with s.name

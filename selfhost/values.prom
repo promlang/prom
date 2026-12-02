@@ -877,13 +877,40 @@ flow nonnull_facts value as expr, gives list of text:
         if value.op is "and":
             finish with (run nonnull_facts with value: value.left) + (run nonnull_facts with value: value.right)
         if value.op is "!=":
-            set p to ""
-            if value.right is "missing":
-                set p to run path_of with value: value.left
-            else if value.left is "missing":
-                set p to run path_of with value: value.right
-            if p is not "":
-                finish with [p]
+            finish with run compared_with_missing with value: value
+    when value is "unary":
+        if value.op is "not":
+            finish with run missing_facts with value: value.value
+    otherwise:
+        finish with []
+    finish with []
+
+# The paths a condition proves present when it is no:
+# `a is missing or b.c is missing`.
+flow missing_facts value as expr, gives list of text:
+    when value is "binary":
+        if value.op is "or":
+            finish with (run missing_facts with value: value.left) + (run missing_facts with value: value.right)
+        if value.op is "==":
+            finish with run compared_with_missing with value: value
+    when value is "unary":
+        if value.op is "not":
+            finish with run nonnull_facts with value: value.value
+    otherwise:
+        finish with []
+    finish with []
+
+# The path compared with `missing` in `path is missing` or `path is not
+# missing`, alone in a list; none otherwise.
+flow compared_with_missing value as expr, gives list of text:
+    when value is "binary":
+        set p to ""
+        if value.right is "missing":
+            set p to run path_of with value: value.left
+        else if value.left is "missing":
+            set p to run path_of with value: value.right
+        if p is not "":
+            finish with [p]
     otherwise:
         finish with []
     finish with []
@@ -895,8 +922,35 @@ flow variant_facts scene as checker.scene and w as statements.walk and value as 
     when value is "binary":
         if value.op is "and":
             finish with (run variant_facts with scene: scene, w: w, value: value.left) + (run variant_facts with scene: scene, w: w, value: value.right)
-        if value.op is not "==":
-            finish with []
+        if value.op is "==":
+            finish with run variant_fact with scene: scene, w: w, value: value
+    when value is "unary":
+        if value.op is "not":
+            finish with run variant_facts_when_no with scene: scene, w: w, value: value.value
+    otherwise:
+        finish with []
+    finish with []
+
+# What a condition says about choices with fields when it is no: `n is
+# not ask`, alone or joined with `or`.
+flow variant_facts_when_no scene as checker.scene and w as statements.walk and value as expr, gives list of text:
+    when value is "binary":
+        if value.op is "or":
+            finish with (run variant_facts_when_no with scene: scene, w: w, value: value.left) + (run variant_facts_when_no with scene: scene, w: w, value: value.right)
+        if value.op is "!=":
+            finish with run variant_fact with scene: scene, w: w, value: value
+    when value is "unary":
+        if value.op is "not":
+            finish with run variant_facts with scene: scene, w: w, value: value.value
+    otherwise:
+        finish with []
+    finish with []
+
+# The left side of `is` or `is not` holds the option the right side names,
+# when it is a value of a choice with fields and the right side one of its
+# options; none otherwise.
+flow variant_fact scene as checker.scene and w as statements.walk and value as expr, gives list of text:
+    when value is "binary":
         set path to run path_of with value: value.left
         set opt to run option_named with w: w, value: value.right
         if path is "" or opt is "":
@@ -953,8 +1007,12 @@ flow type_of_binary scene as checker.scene and w as statements.walk and value as
             set now to run check_cond with scene: scene, w: w, value: value.left
             set nonnull to now.nonnull
             set narrowed to now.narrowed
+            # The right side of `and` is looked at only when the left one is
+            # yes, and of `or` only when it is no.
             if op is "and":
                 set now to now with nonnull: nonnull + (run nonnull_facts with value: value.left), narrowed: narrowed + (run variant_facts with scene: scene, w: now, value: value.left)
+            else:
+                set now to now with nonnull: nonnull + (run missing_facts with value: value.left), narrowed: narrowed + (run variant_facts_when_no with scene: scene, w: now, value: value.left)
             set now to run check_cond with scene: scene, w: now, value: value.right
             finish with now with nonnull: nonnull, narrowed: narrowed, ty: "yes/no"
         if op is one of "==", "!=":

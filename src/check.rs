@@ -318,12 +318,43 @@ impl FlowCtx {
         self.groups
     }
 
+    /// What is known here about values that may be missing and about
+    /// options of choices with fields.
+    fn facts(&self) -> Facts {
+        Facts {
+            nonnull: self.nonnull.clone(),
+            narrowed: self.narrowed.clone(),
+        }
+    }
+
+    fn restore(&mut self, f: Facts) {
+        self.nonnull = f.nonnull;
+        self.narrowed = f.narrowed;
+    }
+
     fn lookup(&self, name: &str) -> Option<&Var> {
         self.loops
             .iter()
             .rev()
             .find_map(|s| s.get(name))
             .or_else(|| self.vars.get(name))
+    }
+}
+
+/// What the walk knows at one point of a flow: the paths checked with `is
+/// not missing` and the options values are known to hold (`FlowCtx`).
+#[derive(Clone)]
+struct Facts {
+    nonnull: Vec<String>,
+    narrowed: Vec<(String, usize, String)>,
+}
+
+impl Facts {
+    /// What holds on both of two paths that meet again.
+    fn meet(mut self, other: &Facts) -> Facts {
+        self.nonnull.retain(|p| other.nonnull.contains(p));
+        self.narrowed.retain(|n| other.narrowed.contains(n));
+        self
     }
 }
 
@@ -1338,7 +1369,7 @@ impl<'a> Checker<'a> {
                 false
             }
             Stmt::Set { name, value } => {
-                forget_narrowed(ctx, &name.name);
+                forget(ctx, &name.name);
                 if ctx.lookup(&name.name).is_some()
                     && let Some(other) = ctx.made_elsewhere(&name.name)
                 {
@@ -1486,26 +1517,40 @@ impl<'a> Checker<'a> {
                 ..
             } => {
                 self.check_cond(ctx, cond);
-                let facts = nonnull_facts(cond);
-                let n = facts.len();
-                ctx.nonnull.extend(facts);
-                let narrowed = ctx.narrowed.clone();
-                let facts = self.variant_facts(ctx, cond);
-                ctx.narrowed.extend(facts);
+                let entry = ctx.facts();
+                // What the condition says when it is `yes`, for the first
+                // branch, and when it is `no`, for the other one.
+                let yes = self.variant_facts(ctx, cond);
+                let no = self.variant_facts_when_no(ctx, cond);
+                ctx.nonnull.extend(nonnull_facts(cond));
+                ctx.narrowed.extend(yes);
                 let parent = ctx.branch.clone();
                 let g = ctx.open_group();
                 ctx.branch.push((g, 0));
                 let t = self.check_block(ctx, then);
-                ctx.narrowed = narrowed;
-                ctx.nonnull.truncate(ctx.nonnull.len() - n);
+                let after_then = ctx.facts();
+                ctx.restore(entry.clone());
+                ctx.nonnull.extend(missing_facts(cond));
+                ctx.narrowed.extend(no);
                 ctx.branch = parent.clone();
                 ctx.branch.push((g, 1));
                 let e = match otherwise {
                     Some(b) => self.check_block(ctx, b),
                     None => false,
                 };
+                let after_else = ctx.facts();
                 ctx.branch = parent.clone();
                 self.close_group(ctx, g, &parent, &[!t, !e]);
+                // After the `if`, what holds at the end of each branch that
+                // goes on: when one branch always ends the flow
+                // (`if x is missing: finish`), what the other one knows
+                // holds for the rest of the block (spec §5.3).
+                ctx.restore(match (t, e) {
+                    (true, false) => after_else,
+                    (false, true) => after_then,
+                    (false, false) => after_then.meet(&after_else),
+                    (true, true) => entry,
+                });
                 t && e
             }
             Stmt::When(g) => self.check_when(ctx, g),
@@ -1543,9 +1588,10 @@ impl<'a> Checker<'a> {
                 );
                 ctx.loops.push(scope);
                 ctx.loop_depth += 1;
-                let narrowed = forget_set_in(ctx, body);
+                forget_set_in(ctx, body);
+                let entry = ctx.facts();
                 self.check_block(ctx, body);
-                ctx.narrowed = narrowed;
+                ctx.restore(entry);
                 ctx.loop_depth -= 1;
                 ctx.loops.pop();
                 false
@@ -1569,21 +1615,23 @@ impl<'a> Checker<'a> {
                 )]);
                 ctx.loops.push(scope);
                 ctx.loop_depth += 1;
-                let narrowed = forget_set_in(ctx, body);
+                forget_set_in(ctx, body);
+                let entry = ctx.facts();
                 self.check_block(ctx, body);
-                ctx.narrowed = narrowed;
+                ctx.restore(entry);
                 ctx.loop_depth -= 1;
                 ctx.loops.pop();
                 false
             }
             Stmt::RepeatWhile { cond, body, .. } => {
                 // The condition is checked again after each round.
-                let narrowed = forget_set_in(ctx, body);
+                forget_set_in(ctx, body);
                 self.check_cond(ctx, cond);
+                let entry = ctx.facts();
                 ctx.loop_depth += 1;
                 self.check_block(ctx, body);
                 ctx.loop_depth -= 1;
-                ctx.narrowed = narrowed;
+                ctx.restore(entry);
                 false
             }
             Stmt::Finish { value, span } => {
@@ -1823,6 +1871,10 @@ impl<'a> Checker<'a> {
         let parent = ctx.branch.clone();
         let group = ctx.open_group();
         let mut carry_on = vec![];
+        // What is known after the group: what was known before it and is
+        // still known at the end of each arm that goes on.
+        let entry = ctx.facts();
+        let mut after = entry.clone();
         for (i, arm) in g.arms.iter().enumerate() {
             for value in &arm.values {
                 let key = match (&value.kind, &options) {
@@ -1909,7 +1961,7 @@ impl<'a> Checker<'a> {
                 }
             }
             ctx.branch.push((group, i as u32));
-            let narrowed = ctx.narrowed.clone();
+            ctx.restore(entry.clone());
             if let (Ty::Choice(c), Some(path), [value]) =
                 (&base, g.subject.as_path(), arm.values.as_slice())
                 && self.is_variant(*c)
@@ -1920,15 +1972,20 @@ impl<'a> Checker<'a> {
                 ctx.narrowed.push((path.join("."), *c, opt.clone()));
             }
             let ends = self.check_block(ctx, &arm.body);
-            ctx.narrowed = narrowed;
             ctx.branch = parent.clone();
             carry_on.push(!ends);
             if !ends {
                 all_end = false;
+                after = after.meet(&ctx.facts());
             }
         }
+        ctx.restore(entry.clone());
         ctx.branch.push((group, g.arms.len() as u32));
         let otherwise_ends = g.otherwise.as_ref().map(|b| self.check_block(ctx, b));
+        if otherwise_ends == Some(false) {
+            after = after.meet(&ctx.facts());
+        }
+        ctx.restore(after);
         ctx.branch = parent.clone();
         if let Some(ends) = otherwise_ends {
             carry_on.push(!ends);
@@ -2816,27 +2873,44 @@ impl<'a> Checker<'a> {
                 v.extend(self.variant_facts(ctx, r));
                 v
             }
-            ExprKind::Binary(BinOp::Eq, l, r) => {
-                let (Some(path), ExprKind::Var(opt) | ExprKind::Str(opt)) = (l.as_path(), &r.kind)
-                else {
-                    return vec![];
-                };
-                if matches!(r.kind, ExprKind::Var(_)) && ctx.lookup(opt).is_some() {
-                    return vec![];
-                }
-                let t = match self.path_ty(ctx, l) {
-                    Some(Ty::Opt(i)) => *i,
-                    Some(t) => t,
-                    None => return vec![],
-                };
-                match t {
-                    Ty::Choice(c)
-                        if self.is_variant(c) && self.choices[c].options.contains(opt) =>
-                    {
-                        vec![(path.join("."), c, opt.clone())]
-                    }
-                    _ => vec![],
-                }
+            ExprKind::Binary(BinOp::Eq, l, r) => self.variant_fact(ctx, l, r),
+            ExprKind::Unary(UnOp::Not, inner) => self.variant_facts_when_no(ctx, inner),
+            _ => vec![],
+        }
+    }
+
+    /// What a condition says about choices with fields when it is `no`:
+    /// `n is not ask`, alone or joined with `or`.
+    fn variant_facts_when_no(&mut self, ctx: &FlowCtx, e: &Expr) -> Vec<(String, usize, String)> {
+        match &e.kind {
+            ExprKind::Binary(BinOp::Or, l, r) => {
+                let mut v = self.variant_facts_when_no(ctx, l);
+                v.extend(self.variant_facts_when_no(ctx, r));
+                v
+            }
+            ExprKind::Binary(BinOp::Ne, l, r) => self.variant_fact(ctx, l, r),
+            ExprKind::Unary(UnOp::Not, inner) => self.variant_facts(ctx, inner),
+            _ => vec![],
+        }
+    }
+
+    /// `l` holds the option `r` names, when `l` is a value of a choice with
+    /// fields and `r` one of its options.
+    fn variant_fact(&mut self, ctx: &FlowCtx, l: &Expr, r: &Expr) -> Vec<(String, usize, String)> {
+        let (Some(path), ExprKind::Var(opt) | ExprKind::Str(opt)) = (l.as_path(), &r.kind) else {
+            return vec![];
+        };
+        if matches!(r.kind, ExprKind::Var(_)) && ctx.lookup(opt).is_some() {
+            return vec![];
+        }
+        let t = match self.path_ty(ctx, l) {
+            Some(Ty::Opt(i)) => *i,
+            Some(t) => t,
+            None => return vec![],
+        };
+        match t {
+            Ty::Choice(c) if self.is_variant(c) && self.choices[c].options.contains(opt) => {
+                vec![(path.join("."), c, opt.clone())]
             }
             _ => vec![],
         }
@@ -2873,21 +2947,20 @@ impl<'a> Checker<'a> {
         match op {
             BinOp::And | BinOp::Or => {
                 self.check_cond(ctx, l);
-                let facts = if op == BinOp::And {
-                    nonnull_facts(l)
-                } else {
-                    vec![]
-                };
-                let n = facts.len();
-                ctx.nonnull.extend(facts);
-                let narrowed = ctx.narrowed.clone();
+                let before = ctx.facts();
+                // The right side of `and` is looked at only when the left
+                // one is `yes`, and of `or` only when it is `no`.
                 if op == BinOp::And {
                     let facts = self.variant_facts(ctx, l);
+                    ctx.nonnull.extend(nonnull_facts(l));
+                    ctx.narrowed.extend(facts);
+                } else {
+                    let facts = self.variant_facts_when_no(ctx, l);
+                    ctx.nonnull.extend(missing_facts(l));
                     ctx.narrowed.extend(facts);
                 }
                 self.check_cond(ctx, r);
-                ctx.narrowed = narrowed;
-                ctx.nonnull.truncate(ctx.nonnull.len() - n);
+                ctx.restore(before);
                 Ty::Bool
             }
             BinOp::Eq | BinOp::Ne => {
@@ -3931,23 +4004,23 @@ impl<'a> Checker<'a> {
     }
 }
 
-/// `name` changed: what was known about which option it holds is gone.
-fn forget_narrowed(ctx: &mut FlowCtx, name: &str) {
+/// `name` changed: what was known about whether it (or a field of it) is
+/// missing, and about which option it holds, is gone.
+fn forget(ctx: &mut FlowCtx, name: &str) {
     let inside = format!("{name}.");
+    ctx.nonnull.retain(|p| p != name && !p.starts_with(&inside));
     ctx.narrowed
         .retain(|(p, _, _)| p != name && !p.starts_with(&inside));
 }
 
-/// Entering a loop: a name the loop's body sets may hold another option in
-/// the next round. Returns what was known before, to restore after it.
-fn forget_set_in(ctx: &mut FlowCtx, body: &[Stmt]) -> Vec<(String, usize, String)> {
-    let before = ctx.narrowed.clone();
+/// Entering a loop: a name the loop's body sets may be missing, or hold
+/// another option, in the next round.
+fn forget_set_in(ctx: &mut FlowCtx, body: &[Stmt]) {
     let mut names = vec![];
     set_names(body, &mut names);
     for n in names {
-        forget_narrowed(ctx, n);
+        forget(ctx, n);
     }
-    before
 }
 
 /// The names set anywhere in `stmts`.
@@ -4075,7 +4148,8 @@ fn arith_result(l: &Ty, r: &Ty) -> Ty {
     }
 }
 
-/// Paths proven present by a condition: `a is not missing and b.c is not missing`.
+/// Paths proven present by a condition when it is `yes`:
+/// `a is not missing and b.c is not missing`.
 fn nonnull_facts(e: &Expr) -> Vec<String> {
     match &e.kind {
         ExprKind::Binary(BinOp::And, l, r) => {
@@ -4083,11 +4157,33 @@ fn nonnull_facts(e: &Expr) -> Vec<String> {
             v.extend(nonnull_facts(r));
             v
         }
-        ExprKind::Binary(BinOp::Ne, l, r) => match (&l.kind, &r.kind) {
-            (_, ExprKind::Missing) => l.as_path().map(|p| vec![p.join(".")]).unwrap_or_default(),
-            (ExprKind::Missing, _) => r.as_path().map(|p| vec![p.join(".")]).unwrap_or_default(),
-            _ => vec![],
-        },
+        ExprKind::Binary(BinOp::Ne, l, r) => compared_with_missing(l, r),
+        ExprKind::Unary(UnOp::Not, inner) => missing_facts(inner),
+        _ => vec![],
+    }
+}
+
+/// Paths proven present by a condition when it is `no`:
+/// `a is missing or b.c is missing`.
+fn missing_facts(e: &Expr) -> Vec<String> {
+    match &e.kind {
+        ExprKind::Binary(BinOp::Or, l, r) => {
+            let mut v = missing_facts(l);
+            v.extend(missing_facts(r));
+            v
+        }
+        ExprKind::Binary(BinOp::Eq, l, r) => compared_with_missing(l, r),
+        ExprKind::Unary(UnOp::Not, inner) => nonnull_facts(inner),
+        _ => vec![],
+    }
+}
+
+/// The path compared with `missing` in `path is missing` or
+/// `path is not missing`.
+fn compared_with_missing(l: &Expr, r: &Expr) -> Vec<String> {
+    match (&l.kind, &r.kind) {
+        (_, ExprKind::Missing) => l.as_path().map(|p| vec![p.join(".")]).unwrap_or_default(),
+        (ExprKind::Missing, _) => r.as_path().map(|p| vec![p.join(".")]).unwrap_or_default(),
         _ => vec![],
     }
 }

@@ -6,7 +6,25 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ## [Unreleased]
 
+### Changed
+
+- Fewer W0280 warnings ("this value may be missing"): when one branch of
+  an `if` always ends the flow (`finish`, `stop`, `hand over to`), what the
+  other branch knows holds for the rest of the block (spec §5.3). After
+  `if x is missing: finish`, `x.name` needs no nested
+  `if x is not missing:`. This covers an `else:` that ends, conditions
+  joined with `or` (`if a is missing or b is missing: finish`), the rest of
+  an `or` (`x is missing or x.name is ""`), and `is not <option>` on a
+  choice with fields. It only removes warnings, so it is not a breaking
+  change.
+
 ### Fixed
+
+- `set x to ...` now cancels a check of `x is not missing` made before it,
+  and a value set inside a branch or a loop is no longer taken to hold the
+  option it was known to hold before (E0259). Before, `if x is not
+  missing:`, then `set x to <optional value>`, then `x.name` gave no
+  warning.
 
 - `prom check` looks into the values given to a flow when the flow cannot
   be told (`run billing.g`, with two modules called `billing`) and when it

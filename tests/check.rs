@@ -470,3 +470,41 @@ test \"b\":
     );
     assert!(got.is_empty(), "{got:?}");
 }
+
+/// After an `if` whose branch always ends the flow, what the other branch
+/// knows holds for the rest of the block (core.md §5.3): the first fixture
+/// is clean, and the second one still warns on exactly these lines.
+#[test]
+fn facts_after_an_early_exit() {
+    let clean = root().join("tests/fixtures/errors/narrow_early_exit.prom");
+    let got = diagnostics_of("early_exit", &std::fs::read_to_string(clean).unwrap());
+    assert!(got.is_empty(), "{got:?}");
+
+    let path = root().join("tests/fixtures/errors/narrow_early_exit_warns.prom");
+    let src = std::fs::read_to_string(&path).unwrap();
+    let project = temp_project("early_exit_warns");
+    std::fs::write(project.join("main.prom"), &src).unwrap();
+    let (p, mut diags) = project::load(&project);
+    diags.extend(check::check(&p).diagnostics);
+    let _ = std::fs::remove_dir_all(&project);
+    let lines: Vec<(&str, usize)> = diags
+        .iter()
+        .map(|d| {
+            let line = src[..d.span.start as usize].matches('\n').count() + 1;
+            (d.code, line)
+        })
+        .collect();
+    assert_eq!(
+        lines,
+        vec![
+            ("W0280", 21), // no branch ends
+            ("W0280", 26), // the branch that ends is the one with the value
+            ("W0280", 31), // `and`: only one of them may be missing
+            ("W0280", 38), // set again
+            ("W0280", 44), // the check was inside a loop
+            ("W0280", 50), // the check was inside one branch only
+            ("W0280", 58), // set again later in the loop
+            ("E0259", 65), // `and` of two `is not`: either option may be left
+        ]
+    );
+}

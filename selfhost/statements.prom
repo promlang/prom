@@ -245,14 +245,15 @@ flow into_loop w as walk and name as text and var as variable, gives walk:
     set scope[name] to var
     finish with w with loops: w.loops + [scope], depth: w.depth + 1
 
-# The walk after a loop: its item is gone, and what was known about the
-# options of values before it holds again. A `repeat while` loop has no
-# item: `scoped` is no.
-flow out_of_loop w as walk and scoped as yes/no and narrowed as list of text, gives walk:
+# The walk after a loop: its item is gone, and what was known when the
+# body started (`entry`) holds again: nothing the body found out is known
+# after it, since the body may not run. A `repeat while` loop has no item:
+# `scoped` is no.
+flow out_of_loop w as walk and scoped as yes/no and entry as walk, gives walk:
     set loops to w.loops
     if scoped:
         set loops to part(loops, 1, count(loops) - 1)
-    finish with w with loops: loops, depth: w.depth - 1, ends: no, narrowed: narrowed
+    finish with (run restore with w: w, facts: entry) with loops: loops, depth: w.depth - 1, ends: no
 
 # The walk with a question asked, where the walk is.
 flow with_step w as walk and s as checker.step, gives walk:
@@ -271,22 +272,46 @@ flow lookup w as walk and name as text, gives variable:
         finish with v
     finish with { kind: "", ty: "unknown" }
 
-# `name` changed: what was known about which option it holds is gone.
-flow forget_narrowed w as walk and name as text, gives walk:
+# `name` changed: what was known about whether it (or a field of it) is
+# missing, and about which option it holds, is gone (src/check.rs,
+# `forget`).
+flow forget w as walk and name as text, gives walk:
+    set present to []
+    for each p in w.nonnull:
+        if p is not name and not starts_with(p, name + "."):
+            add p to present
     set kept to []
     for each n in w.narrowed:
         set path to first(split(n, "\u{1}"))
         if path is not name and not starts_with(path, name + "."):
             add n to kept
-    finish with w with narrowed: kept
+    finish with w with nonnull: present, narrowed: kept
 
-# Entering a loop: a name the loop's body sets may hold another option in
-# the next round.
+# Entering a loop: a name the loop's body sets may be missing, or hold
+# another option, in the next round.
 flow forget_set_in w as walk and body as list of statement, gives walk:
     set now to w
     for each name in run set_names with body: body:
-        set now to run forget_narrowed with w: now, name: name
+        set now to run forget with w: now, name: name
     finish with now
+
+# The walk knowing what `facts` knows: the paths not missing and the
+# options known (src/check.rs, `FlowCtx::restore`).
+flow restore w as walk and facts as walk, gives walk:
+    finish with w with nonnull: facts.nonnull, narrowed: facts.narrowed
+
+# What holds on both of two paths that meet again: what `a` knows that `b`
+# knows too (src/check.rs, `Facts::meet`).
+flow meet a as walk and b as walk, gives walk:
+    set present to []
+    for each p in a.nonnull:
+        if p is one of b.nonnull:
+            add p to present
+    set kept to []
+    for each n in a.narrowed:
+        if n is one of b.narrowed:
+            add n to kept
+    finish with a with nonnull: present, narrowed: kept
 
 # The names set anywhere in `body`.
 flow set_names body as list of statement, gives list of text:
@@ -530,24 +555,40 @@ flow check_statement scene as checker.scene and w as walk and s as statement, gi
         finish with run values.type_of with scene: scene, w: now, value: s.key
     when s is "if":
         set now to run values.check_cond with scene: scene, w: now, value: s.condition
-        set nonnull to now.nonnull
-        set narrowed to now.narrowed
-        set now to now with nonnull: nonnull + (run values.nonnull_facts with value: s.condition), narrowed: narrowed + (run values.variant_facts with scene: scene, w: now, value: s.condition)
+        set entry to now
+        # What the condition says when it is yes, for the first branch, and
+        # when it is no, for the other one.
+        set yes_facts to run values.variant_facts with scene: scene, w: now, value: s.condition
+        set no_facts to run values.variant_facts_when_no with scene: scene, w: now, value: s.condition
+        set now to now with nonnull: entry.nonnull + (run values.nonnull_facts with value: s.condition), narrowed: entry.narrowed + yes_facts
         set parent to now.where.branch
         set now to run into_group with w: now
         set group to now.where.groups
         set now to run at_branch with w: now, branch: (run inside_branch with parent: parent, group: group, i: 0)
         set now to run check_block with scene: scene, w: now, statements: s.body
         set then_ends to now.ends
-        set now to now with nonnull: nonnull, narrowed: narrowed
+        set after_then to now
+        set now to now with nonnull: entry.nonnull + (run values.missing_facts with value: s.condition), narrowed: entry.narrowed + no_facts
         set else_ends to no
         set now to run at_branch with w: now, branch: (run inside_branch with parent: parent, group: group, i: 1)
         if s.else_body is not missing:
             set now to run check_block with scene: scene, w: now, statements: s.else_body
             set else_ends to now.ends
+        set after_else to now
         set now to run at_branch with w: now, branch: parent
         set now to run close_group with w: now, group: group, parent: parent, carry_on: [not then_ends, not else_ends]
-        finish with now with ends: then_ends and else_ends
+        # After the `if`, what holds at the end of each branch that goes
+        # on: when one branch always ends the flow (`if x is missing:
+        # finish`), what the other one knows holds for the rest of the block
+        # (spec/core.md §5.3).
+        set facts to entry
+        if then_ends and not else_ends:
+            set facts to after_else
+        else if else_ends and not then_ends:
+            set facts to after_then
+        else if not then_ends:
+            set facts to run meet with a: after_then, b: after_else
+        finish with (run restore with w: now, facts: facts) with ends: then_ends and else_ends
     when s is "when":
         finish with run check_when with scene: scene, w: now, s: s
     when s is for_each:
@@ -563,28 +604,28 @@ flow check_statement scene as checker.scene and w as walk and s as statement, gi
             set now to run values.err with scene: scene, w: now, code: "E0254", at: (run values.span_of with scene: scene, value: s.in), message: "`for each` needs a list, found " + (run values.shown with ty: it), notes: notes
         if s.variable is "answer":
             set now to run report_one with w: now, problem: (run answer_warning with book: book, at: (run places.word_span with book: book, line: s.line, col: s.col, steps: 2))
-        set narrowed to now.narrowed
         set now to run into_loop with w: now, name: s.variable, var: { kind: "loop", ty: item }
         set now to run forget_set_in with w: now, body: s.body
+        set entry to now
         set now to run check_block with scene: scene, w: now, statements: s.body
-        finish with run out_of_loop with w: now, scoped: yes, narrowed: narrowed
+        finish with run out_of_loop with w: now, scoped: yes, entry: entry
     when s is for_range:
         set now to run values.check_expr with scene: scene, w: now, value: s.from, expected: "integer"
         set now to run values.check_expr with scene: scene, w: now, value: s.to, expected: "integer"
         if s.variable is "answer":
             set now to run report_one with w: now, problem: (run answer_warning with book: book, at: (run places.word_span with book: book, line: s.line, col: s.col, steps: 2))
-        set narrowed to now.narrowed
         set now to run into_loop with w: now, name: s.variable, var: { kind: "loop", ty: "integer" }
         set now to run forget_set_in with w: now, body: s.body
+        set entry to now
         set now to run check_block with scene: scene, w: now, statements: s.body
-        finish with run out_of_loop with w: now, scoped: yes, narrowed: narrowed
+        finish with run out_of_loop with w: now, scoped: yes, entry: entry
     when s is repeat_while:
         # The condition is checked again after each round.
-        set narrowed to now.narrowed
         set now to run forget_set_in with w: now, body: s.body
         set now to run values.check_cond with scene: scene, w: now, value: s.condition
+        set entry to now
         set now to run check_block with scene: scene, w: (now with depth: now.depth + 1), statements: s.body
-        finish with run out_of_loop with w: now, scoped: no, narrowed: narrowed
+        finish with run out_of_loop with w: now, scoped: no, entry: entry
     when s is "finish":
         if now.gives is not "":
             if s.value is not missing:
@@ -694,7 +735,7 @@ flow check_set scene as checker.scene and w as walk and s as statement, gives wa
     when s is "set":
         set book to scene.book
         set at to run places.word_span with book: book, line: s.line, col: s.col, steps: 1
-        set now to run forget_narrowed with w: w, name: s.name
+        set now to run forget with w: w, name: s.name
         set v to run lookup with w: now, name: s.name
         # Made again in a branch that never runs with the ones that made it.
         if v.kind is not "" and (run made_elsewhere with w: now, name: s.name):
@@ -840,6 +881,10 @@ flow check_when scene as checker.scene and w as walk and s as statement, gives w
         set group to now.where.groups
         set carry_on to []
         set covered to []
+        # What is known after the group: what was known before it and is
+        # still known at the end of each arm that goes on.
+        set entry to now
+        set after to now
         set i to 0
         for each arm in s.arms:
             for each v in arm.values:
@@ -852,24 +897,29 @@ flow check_when scene as checker.scene and w as walk and s as statement, gives w
                     set now to run values.err with scene: scene, w: now, code: "W0262", at: (run values.span_of with scene: scene, value: v), message: "`" + shown + "` is handled twice; only the first one runs", notes: []
                 else:
                     add key to covered
-            set now to run at_branch with w: now, branch: (run inside_branch with parent: parent, group: group, i: i)
+            set now to run at_branch with w: (run restore with w: now, facts: entry), branch: (run inside_branch with parent: parent, group: group, i: i)
             set narrowed to now.narrowed
             if choice and path is not "" and count(arm.values) is 1 and (run values.is_variant with symbols: syms, ty: base):
                 set label to run when_label with w: now, value: first(arm.values)
                 if label is not missing and value_or(label, "") is one of options:
                     set now to now with narrowed: narrowed + [path + "\u{1}" + base + "\u{1}" + value_or(label, "")]
             set now to run check_block with scene: scene, w: now, statements: arm.body
-            set now to run at_branch with w: (now with narrowed: narrowed), branch: parent
+            set now to run at_branch with w: now, branch: parent
             add not now.ends to carry_on
             if not now.ends:
                 set all_end to no
+                set after to run meet with a: after, b: now
             set i to i + 1
+        set now to run restore with w: now, facts: entry
         if s.otherwise_body is not missing:
             set now to run at_branch with w: now, branch: (run inside_branch with parent: parent, group: group, i: i)
             set now to run check_block with scene: scene, w: now, statements: s.otherwise_body
             set now to run at_branch with w: now, branch: parent
             add not now.ends to carry_on
             set all_end to all_end and now.ends
+            if not now.ends:
+                set after to run meet with a: after, b: now
+        set now to run restore with w: now, facts: after
         set now to run close_group with w: now, group: group, parent: parent, carry_on: carry_on
         if s.otherwise_body is missing:
             set at to run places.statement_span with book: book, statement: s

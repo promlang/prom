@@ -352,6 +352,16 @@ Comparisons:
 
 The values after `is one of` run to the end of the condition, separated by commas. Inside the values of a call, a list `[...]` or a record `{...}`, the comma belongs to them, so put the condition in parentheses there: `[(c is one of "a", "b"), yes]`.
 
+**Checking first, then going on.** A value that may be missing is read only where a check says it has a value (W0280): inside `if x is not missing:`, in the rest of an `and` after `x is not missing`, or in the rest of an `or` after `x is missing`. When one branch of an `if` always ends the flow (`finish`, `stop`, `hand over to`), what the other branch knows holds for the rest of the block, so there is no need to nest:
+
+```prom
+if order.customer is missing:
+    finish with "no customer"
+set name to order.customer.name     # no warning: the value is there
+```
+
+The same goes for an `else:` that ends the flow, and for `is not <option>` on a choice with fields (§5.13). Setting the value again (`set x to ...`) cancels what was known about it, and a check inside a loop says nothing after the loop.
+
 ### 5.4. `when` / `otherwise`
 
 Branches on the answer of an `ask` that has a set of choices:
@@ -682,7 +692,8 @@ depends on what it is, like the nodes of a tree or the steps of a plan.
 - **Reading the fields.** A value of `step` may be any of its options, so
   its fields are read where the option is known: inside
   `when s is question:`, or after `if s is question` (also in the rest of
-  an `and`). There, `s.name` is text and `s.size` is an error (E0251).
+  an `and`), or after `if s is not question:` with a branch that ends the
+  flow (§5.3). There, `s.name` is text and `s.size` is an error (E0251).
   Anywhere else, reading a field is an error (E0259), except a field that
   every option has with the same type, which can be read whatever the
   option is (`s.line`, when every option has a `line`).

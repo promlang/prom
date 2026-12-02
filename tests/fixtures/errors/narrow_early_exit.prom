@@ -1,0 +1,105 @@
+# expect:
+# After an `if` whose branch always ends the flow (`finish`, `stop`,
+# `hand over to`), what the other branch knows holds for the rest of the
+# block (spec §5.3). Nothing here may be reported.
+person has:
+    name: text
+    nickname: text, optional
+
+box has:
+    who: person, optional
+    note: text, optional
+
+step is one of:
+    question has:
+        name: text
+    result has:
+        value: text
+    done
+
+flow early_finish b as box, gives text:
+    if b.who is missing:
+        finish with "nobody"
+    finish with b.who.name
+
+flow early_stop b as box, gives text:
+    if b.who is missing:
+        stop with "no one is in the box"
+    finish with b.who.name
+
+flow early_hand_over b as box, gives text:
+    if b.who is missing:
+        hand over to early_finish
+    finish with b.who.name
+
+flow in_else b as box, gives text:
+    if b.who is not missing:
+        set greeting to "hello"
+    else:
+        finish with "nobody"
+    finish with greeting + " " + b.who.name
+
+flow joined_with_or b as box, gives text:
+    if b.who is missing or b.note is missing:
+        finish with "incomplete"
+    finish with b.who.name + ": " + b.note
+
+flow the_rest_of_or b as box, gives text:
+    if b.who is missing or b.who.name is "":
+        finish with "nobody"
+    finish with b.who.name
+
+flow with_not b as box, gives text:
+    if not (b.who is not missing):
+        finish with "nobody"
+    finish with b.who.name
+
+flow nested b as box, gives text:
+    if b.who is missing:
+        finish with "nobody"
+    if b.who.nickname is missing:
+        finish with b.who.name
+    finish with b.who.nickname
+
+flow inside_a_branch b as box and flag as yes/no, gives text:
+    if flag:
+        if b.who is missing:
+            finish with "nobody"
+        set name to b.who.name
+        finish with name
+    finish with "flag is off"
+
+flow both_branches_check b as box and flag as yes/no, gives text:
+    if flag:
+        if b.who is missing:
+            finish with "nobody"
+    else:
+        if b.who is missing:
+            stop with "nobody"
+    finish with b.who.name
+
+flow in_a_when b as box and s as step, gives text:
+    when s is done:
+        finish with "done"
+    otherwise:
+        if b.who is missing:
+            finish with "nobody"
+        finish with b.who.name
+
+flow variant s as step, gives text:
+    if s is not question:
+        finish with "not a question"
+    finish with s.name
+
+flow variant_or s as step, gives text:
+    if s is not result or s.value is "":
+        finish with "other"
+    finish with s.value
+
+flow in_a_loop b as box and items as list of text, gives text:
+    if b.who is missing:
+        finish with "nobody"
+    set out to ""
+    for each item in items:
+        set out to out + item + b.who.name
+    finish with out
