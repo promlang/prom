@@ -195,7 +195,7 @@ table_found has:
 # `set` line, and the checker checks those reads. Each option lists the
 # fields the checker reads; a node keeps its other fields. Every node has
 # `line` and `col`, so they can be read whatever the option. Values
-# (spec/ast.md §4.5) are `parser.node`.
+# (spec/ast.md §4.5) are `values.expr`, a choice with fields too.
 
 tree has:
     declarations: list of declaration
@@ -263,13 +263,13 @@ test_input has:
     line: integer
     col: integer
     name: text
-    value: parser.node
+    value: values.expr
 
 pretend_line has:
     line: integer
     col: integer
     target: text
-    values: list of parser.node
+    values: list of values.expr
 
 expectation is one of:
     expect_steps has:
@@ -279,12 +279,12 @@ expectation is one of:
     expect_stop has:
         line: integer
         col: integer
-        message: parser.node
+        message: values.expr
 
 expect_result has:
     line: integer
     col: integer
-    value: parser.node
+    value: values.expr
 
 type_node is one of:
     yes_no_type has:
@@ -322,7 +322,7 @@ argument has:
     line: integer
     col: integer
     name: text
-    value: parser.node
+    value: values.expr
 
 
 # ----- the whole project -----
@@ -1025,7 +1025,7 @@ flow check_test scene as scene and steps as table of list of step and world as o
         # Pretended answers. One answer to a question asked once picks a
         # `when` branch.
         set pinned to []
-        set answers to table of parser.node
+        set answers to table of values.expr
         for each p in t.pretends:
             set first_word to run places.token_after with book: book, line: p.line, col: p.col, steps: 1
             set at to run places.dotted_span with book: book, i: first_word
@@ -1036,7 +1036,7 @@ flow check_test scene as scene and steps as table of list of step and world as o
                 for each v in p.values:
                     # Quoted text stands for an answer outside the list, to
                     # test the `otherwise` that catches it.
-                    if not ((run values.is_choice with ty: s.step.ty) and { it: v }.it.kind is "text"):
+                    if not ((run values.is_choice with ty: s.step.ty) and v is "text"):
                         set w to run values.check_expr with scene: scene, w: w, value: v, expected: s.step.ty
                 if count(p.values) is 1 and not s.step.in_loop:
                     set answers[s.key] to first(p.values)
@@ -1056,7 +1056,7 @@ flow check_test scene as scene and steps as table of list of step and world as o
                     set found to found
             if info.gives_type is not "":
                 set w to run values.check_expr with scene: scene, w: w, value: r, expected: info.gives_type
-            else if r.kind is not "missing":
+            else if r is not "missing":
                 set w to run values.err with scene: scene, w: w, code: "E0250", at: (run values.span_of with scene: scene, value: r), message: "`" + tested + "` gives nothing, so its result is `missing`", notes: []
         set found to found + w.diagnostics
 
@@ -1082,14 +1082,14 @@ flow check_test scene as scene and steps as table of list of step and world as o
                         set runs_offline to no
                     set i to q_last + 2
             when e is expect_stop:
-                set message to { it: e.message }.it
-                if message.kind is not "text":
-                    set at to run places.value_span with book: book, value: e.message
-                    add (run problem with book: book, code: "E0295", at: at, message: "write the expected message in quotes", notes: []) to found
-                else:
+                set message to e.message
+                when message is "text":
                     # Only the questions on a path to this stop need a
                     # `pretend`.
                     set cx to cx with target: message.value
+                otherwise:
+                    set at to run places.value_span with book: book, value: e.message
+                    add (run problem with book: book, code: "E0295", at: at, message: "write the expected message in quotes", notes: []) to found
                 set runs_offline to run all_pinned with world: world, cx: cx, module: scene.module, flow_name: tested, body: body, pinned: pinned
         else if t.result is missing:
             add (run problem with book: book, code: "E0293", at: name_at, message: "test \"" + t.name + "\" has no `expect` line", notes: ["add `expect steps: ...`, `expect result: ...` or `expect stop: \"...\"`"]) to found

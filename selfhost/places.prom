@@ -155,22 +155,22 @@ flow dedent_after book as book and line as integer and col as integer, gives int
 
 # Every node of the tree says where it starts and ends (spec/ast.md §2.2),
 # and the range of a problem about a value or a type is the node's, with
-# one exception: a record written as a block (below). Values
-# (spec/ast.md §4.5) are `parser.node`; types and statements are the
-# choices with fields of checker.prom and statements.prom.
+# one exception: a record written as a block (below). Values, types and
+# statements are the choices with fields of values.prom, checker.prom and
+# statements.prom.
 
 # The span of a value. The range of a problem about a record written as a
 # block runs on to the end of its block, where the next line starts, while
 # the node ends at its last token.
-flow value_span book as book and value as parser.node, gives span:
-    if value.kind is "record" and (run block_record with book: book, value: value):
+flow value_span book as book and value as values.expr, gives span:
+    if value is "record" and (run block_record with book: book, value: value):
         set d to book.tokens[(run dedent_after with book: book, line: value.end_line, col: value.end_col)]
         finish with { line: value.line, col: value.col, end_line: d.line, end_col: d.col }
     finish with { line: value.line, col: value.col, end_line: value.end_line, end_col: value.end_col }
 
 # Whether a record is written as a block of fields: not `{ ... }`, nor
 # `node.ask { ... }`, with braces after its type.
-flow block_record book as book and value as parser.node, gives yes/no:
+flow block_record book as book and value as values.expr, gives yes/no:
     set first to run token_at with book: book, line: value.line, col: value.col
     if book.tokens[first].text is "{" and book.tokens[first].kind is "symbol":
         finish with no
@@ -223,7 +223,7 @@ flow statement_span book as book and statement as statements.statement, gives sp
     finish with run word_span with book: book, line: s.line, col: s.col, steps: 0
 
 # From a place to the end of the span of a value.
-flow up_to book as book and line as integer and col as integer and value as parser.node, gives span:
+flow up_to book as book and line as integer and col as integer and value as values.expr, gives span:
     set until to run value_span with book: book, value: value
     finish with { line: line, col: col, end_line: until.end_line, end_col: until.end_col }
 

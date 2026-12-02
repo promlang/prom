@@ -27,7 +27,7 @@ world has:
 
 # How a test walks a flow.
 path_cx has:
-    answers: table of parser.node "one pretended answer for each question asked once"
+    answers: table of values.expr "one pretended answer for each question asked once"
     target: text, optional        "the message of the stop the test expects; missing: every ending counts"
     visiting: list of text        "the flows being walked, as `<module> <flow>`"
 
@@ -67,10 +67,13 @@ flow paths_stmt world as world and cx as path_cx and module as text and flow_nam
             set hit to run union with a: hit, b: cur
         finish with { goes_on: no, through: [], hit: hit }
     when s is "stop":
-        set message to { it: s.message }.it
+        set message to s.message
         set matches to yes
-        if cx.target is not missing and message.kind is "text":
-            set matches to message.value is value_or(cx.target, "")
+        when message is "text":
+            if cx.target is not missing:
+                set matches to message.value is value_or(cx.target, "")
+        otherwise:
+            set matches to yes
         if matches:
             set hit to run union with a: hit, b: cur
         finish with { goes_on: no, through: [], hit: hit }
@@ -105,10 +108,12 @@ flow paths_stmt world as world and cx as path_cx and module as text and flow_nam
 flow when_paths world as world and cx as path_cx and module as text and flow_name as text and s as statements.statement and acc as list of text, gives paths_found:
     set out to { goes_on: no, through: [], hit: [] }
     when s is "when":
-        set subject to { it: s.subject }.it
+        set subject to s.subject
         set pretended to missing
-        if subject.kind is "name":
+        when subject is "name":
             set pretended to cx.answers[module + " " + flow_name + " " + subject.name]
+        otherwise:
+            set pretended to missing
         if pretended is not missing:
             for each arm in s.arms:
                 set picked to no
@@ -169,11 +174,13 @@ flow callee_asks world as world and cx as path_cx and module as text and flow_na
     finish with run union with a: p.hit, b: p.through
 
 # The questions asked by every `run` inside a value.
-flow run_asks world as world and cx as path_cx and module as text and value as parser.node, gives list of text:
+flow run_asks world as world and cx as path_cx and module as text and value as values.expr, gives list of text:
     set out to []
     for each r in run runs_in with value: value:
-        set e to { it: r }.it
-        set out to run union with a: out, b: (run one_run_asks with world: world, cx: cx, module: module, target: e.target, arguments: e.arguments)
+        when r is "run":
+            set out to run union with a: out, b: (run one_run_asks with world: world, cx: cx, module: module, target: r.target, arguments: r.arguments)
+        otherwise:
+            set out to out
     finish with out
 
 # The questions of one `run` (or `hand over to`): those of the values
@@ -205,40 +212,17 @@ flow run_target symbols as checker.symbols and module as text and target as text
 
 # Every `run` inside a value; the values given to a `run` are not looked
 # into here (`one_run_asks` does that).
-flow runs_in value as parser.node, gives list of parser.node:
-    set e to { it: value }.it
-    set k to e.kind
-    if k is "run":
+flow runs_in value as values.expr, gives list of values.expr:
+    when value is "run":
         finish with [value]
-    set parts to []
-    if k is one of "field", "unary":
-        set parts to [e.value]
-    else if k is "index":
-        set parts to [e.value, e.index]
-    else if k is "has":
-        set parts to [e.value, e.key]
-    else if k is "binary":
-        set parts to [e.left, e.right]
-    else if k is "call":
-        set parts to [e.function] + e.arguments
-    else if k is "one_of":
-        set parts to [e.value] + e.items
-    else if k is "list":
-        set parts to e.items
-    else if k is "record":
-        for each f in e.fields:
-            add { it: f }.it.value to parts
-    else if k is "update":
-        add e.value to parts
-        for each f in e.fields:
-            add { it: f }.it.value to parts
-    set out to []
-    for each p in parts:
-        set out to out + (run runs_in with value: p)
-    finish with out
+    otherwise:
+        set out to []
+        for each p in run values.parts_of with value: value:
+            set out to out + (run runs_in with value: p)
+        finish with out
 
 # The values of a statement itself, not of the lines in its block.
-flow statement_values s as statements.statement, gives list of parser.node:
+flow statement_values s as statements.statement, gives list of values.expr:
     when s is "ask":
         finish with value_or(s.about, [])
     when s is "set":
@@ -273,27 +257,34 @@ flow statement_values s as statements.statement, gives list of parser.node:
 # Whether a value of a `when` line matches a pretended answer. Quoted text
 # in a `pretend` may also name an answer of a choice; `node.ask { ... }`
 # and `node.done` name the option after the last `.`.
-flow same_answer when_value as parser.node and pretended as parser.node, gives yes/no:
-    set a to { it: pretended }.it
-    set w to { it: when_value }.it
-    set option to ""
-    set named to no
-    if a.kind is "record" and a.type is not missing:
-        set parts to split(a.type, ".")
-        if count(parts) > 1:
-            set option to last(parts)
-            set named to yes
-    else if a.kind is "field":
-        set option to a.name
-        set named to yes
-    if named:
-        if w.kind is "name":
-            finish with w.name is option
-        if w.kind is "text":
-            finish with w.value is option
-        finish with no
-    if w.kind is "name" and a.kind is "text":
-        finish with w.name is a.value
-    if w.kind is "text" and a.kind is "name":
-        finish with w.value is a.name
+flow same_answer when_value as values.expr and pretended as values.expr, gives yes/no:
+    set option to run option_pretended with value: pretended
+    set label to run values.label_of with value: when_value
+    if option is not missing:
+        finish with label is not missing and value_or(label, "") is value_or(option, "")
+    when when_value is "name":
+        when pretended is "text":
+            finish with when_value.name is pretended.value
+        otherwise:
+            set label to label
+    when when_value is "text":
+        when pretended is "name":
+            finish with when_value.value is pretended.name
+        otherwise:
+            set label to label
+    otherwise:
+        set label to label
     finish with (run values.literal_key with value: when_value) is (run values.literal_key with value: pretended)
+
+# The option a pretended answer names with its type: `ask` in
+# `node.ask { ... }` and in `node.done`; missing for other values.
+flow option_pretended value as values.expr, gives text, optional:
+    when value is "record":
+        set parts to split(value_or(value.type, ""), ".")
+        if count(parts) > 1:
+            finish with last(parts)
+    when value is "field":
+        finish with value.name
+    otherwise:
+        finish
+    finish

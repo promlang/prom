@@ -62,68 +62,68 @@ statement is one of:
         line: integer
         col: integer
         name: text
-        about: list of parser.node, optional
+        about: list of values.expr, optional
         answer: checker.type_node
         using: text, optional
     "set" has:
         line: integer
         col: integer
         name: text
-        value: parser.node
+        value: values.expr
     "add" has:
         line: integer
         col: integer
         list: text
-        value: parser.node
+        value: values.expr
     set_entry has:
         line: integer
         col: integer
         table: text
-        key: parser.node
-        value: parser.node
+        key: values.expr
+        value: values.expr
     remove has:
         line: integer
         col: integer
         table: text
-        key: parser.node
+        key: values.expr
     "if" has:
         line: integer
         col: integer
-        condition: parser.node
+        condition: values.expr
         body: list of statement
         else_body: list of statement, optional
     "when" has:
         line: integer
         col: integer
-        subject: parser.node
+        subject: values.expr
         arms: list of when_arm
         otherwise_body: list of statement, optional
     for_each has:
         line: integer
         col: integer
         variable: text
-        in: parser.node
+        in: values.expr
         body: list of statement
     for_range has:
         line: integer
         col: integer
         variable: text
-        from: parser.node
-        to: parser.node
+        from: values.expr
+        to: values.expr
         body: list of statement
     repeat_while has:
         line: integer
         col: integer
-        condition: parser.node
+        condition: values.expr
         body: list of statement
     "finish" has:
         line: integer
         col: integer
-        value: parser.node, optional
+        value: values.expr, optional
     "stop" has:
         line: integer
         col: integer
-        message: parser.node
+        message: values.expr
     hand_over has:
         line: integer
         col: integer
@@ -138,10 +138,10 @@ statement is one of:
     expression has:
         line: integer
         col: integer
-        value: parser.node
+        value: values.expr
 
 when_arm has:
-    values: list of parser.node
+    values: list of values.expr
     body: list of statement
 
 
@@ -613,7 +613,7 @@ flow check_statement scene as checker.scene and w as walk and s as statement, gi
         finish with run check_together with scene: scene, w: now, s: s
     when s is expression:
         set now to run values.type_of with scene: scene, w: now, value: s.value
-        if s.value.kind is not "run":
+        if s.value is not "run":
             set at to run places.value_span with book: book, value: s.value
             set now to run report_one with w: now, problem: (run checker.problem with book: book, code: "W0272", at: at, message: "this line does nothing", notes: ["to keep a value, write `set name to ...`"])
         finish with now
@@ -672,38 +672,18 @@ flow check_together scene as checker.scene and w as walk and s as statement, giv
 
 # The names a value reads, each where it is written (src/ast.rs,
 # `Expr::reads`): the name of a function called is not a value.
-flow reads_of scene as checker.scene and value as parser.node, gives list of places.named:
-    set e to { it: value }.it
-    set k to e.kind
-    if k is "name":
-        finish with [{ name: e.name, at: (run values.span_of with scene: scene, value: value) }]
+flow reads_of scene as checker.scene and value as values.expr, gives list of places.named:
     set parts to []
-    if k is one of "field", "unary":
-        set parts to [e.value]
-    else if k is "index":
-        set parts to [e.value, e.index]
-    else if k is "has":
-        set parts to [e.value, e.key]
-    else if k is "binary":
-        set parts to [e.left, e.right]
-    else if k is "call":
-        if { it: e.function }.it.kind is not "name":
-            add e.function to parts
-        set parts to parts + e.arguments
-    else if k is "run":
-        for each a in e.arguments:
-            add { it: a }.it.value to parts
-    else if k is "one_of":
-        set parts to [e.value] + e.items
-    else if k is "list":
-        set parts to e.items
-    else if k is "record":
-        for each f in e.fields:
-            add { it: f }.it.value to parts
-    else if k is "update":
-        add e.value to parts
-        for each f in e.fields:
-            add { it: f }.it.value to parts
+    when value is "name":
+        finish with [{ name: value.name, at: (run values.span_of with scene: scene, value: value) }]
+    when value is "call":
+        set callee to value.function
+        when callee is "name":
+            set parts to value.arguments
+        otherwise:
+            set parts to [callee] + value.arguments
+    otherwise:
+        set parts to run values.parts_of with value: value
     set out to []
     for each p in parts:
         set out to out + (run reads_of with scene: scene, value: p)
@@ -875,14 +855,9 @@ flow check_when scene as checker.scene and w as walk and s as statement, gives w
             set now to run at_branch with w: now, branch: (run inside_branch with parent: parent, group: group, i: i)
             set narrowed to now.narrowed
             if choice and path is not "" and count(arm.values) is 1 and (run values.is_variant with symbols: syms, ty: base):
-                set v to { it: first(arm.values) }.it
-                set opt to ""
-                if v.kind is "name":
-                    set opt to v.name
-                else if v.kind is "text":
-                    set opt to v.value
-                if v.kind is one of "name", "text" and opt is one of options:
-                    set now to now with narrowed: narrowed + [path + "\u{1}" + base + "\u{1}" + opt]
+                set label to run values.label_of with value: first(arm.values)
+                if label is not missing and value_or(label, "") is one of options:
+                    set now to now with narrowed: narrowed + [path + "\u{1}" + base + "\u{1}" + value_or(label, "")]
             set now to run check_block with scene: scene, w: now, statements: arm.body
             set now to run at_branch with w: (now with narrowed: narrowed), branch: parent
             add not now.ends to carry_on
@@ -927,39 +902,27 @@ flow check_when scene as checker.scene and w as walk and s as statement, gives w
 # and answers not handled (src/check.rs, `check_when`): for a choice, the
 # answer it names, bare or quoted (`?` for anything else); otherwise the
 # value written out (values.literal_key).
-flow when_key value as parser.node and choice as yes/no, gives text:
-    set e to { it: value }.it
+flow when_key value as values.expr and choice as yes/no, gives text:
     if choice:
-        if e.kind is "name":
-            finish with e.name
-        if e.kind is "text":
-            finish with e.value
-        finish with "?"
+        finish with value_or((run values.label_of with value: value), "?")
     finish with run values.literal_key with value: value
 
 # A value of a `when` line, against the subject's type `base`: an answer
 # of a choice (E0261), or a value written out for text and numbers (E0264).
-flow when_value scene as checker.scene and w as walk and value as parser.node and base as text and options as list of text and choice as yes/no, gives walk:
-    set e to { it: value }.it
+flow when_value scene as checker.scene and w as walk and value as values.expr and base as text and options as list of text and choice as yes/no, gives walk:
     set at to run values.span_of with scene: scene, value: value
     if choice:
-        if e.kind is one of "name", "text":
-            set label to ""
-            set written to ""
-            if e.kind is "name":
-                set label to e.name
-                set written to e.name
-            else:
-                set label to e.value
-                set written to run values.quote with t: e.value
-            if label is not one of options:
-                finish with run values.err with scene: scene, w: w, code: "E0261", at: at, message: "`" + written + "` is not one of the answers (" + (run values.shown with ty: base) + ")", notes: []
-            finish with w
-        finish with run values.err with scene: scene, w: w, code: "E0261", at: at, message: "write one of the answers: " + (run values.shown with ty: base), notes: []
-    set literal to e.kind is one of "text", "integer", "number"
-    if e.kind is "unary" and e.op is "-":
-        set literal to { it: e.value }.it.kind is one of "integer", "number"
-    if base is one of "text", "integer", "number" and not literal:
+        set written to ""
+        when value is "name":
+            set written to value.name
+        when value is "text":
+            set written to run values.quote with t: value.value
+        otherwise:
+            finish with run values.err with scene: scene, w: w, code: "E0261", at: at, message: "write one of the answers: " + (run values.shown with ty: base), notes: []
+        if value_or((run values.label_of with value: value), "") is not one of options:
+            finish with run values.err with scene: scene, w: w, code: "E0261", at: at, message: "`" + written + "` is not one of the answers (" + (run values.shown with ty: base) + ")", notes: []
+        finish with w
+    if base is one of "text", "integer", "number" and not (run written_out with value: value):
         set now to run values.err with scene: scene, w: w, code: "E0264", at: at, message: "`when` on " + base + " takes values written out, like `\"(\"` or `0`", notes: ["to compare with a value kept in a name, use `if`"]
         # Looked into for its own problems, not compared.
         finish with run values.type_of with scene: scene, w: now, value: value
@@ -967,6 +930,27 @@ flow when_value scene as checker.scene and w as walk and value as parser.node an
     if base is "integer":
         set want to "number"
     finish with run values.check_expr with scene: scene, w: w, value: value, expected: want
+
+# Whether a value is written out: text, a number, or a negative number.
+flow written_out value as values.expr, gives yes/no:
+    when value is "text":
+        finish with yes
+    when value is "integer":
+        finish with yes
+    when value is "number":
+        finish with yes
+    when value is "unary":
+        set inner to value.value
+        if value.op is "-":
+            when inner is "integer":
+                finish with yes
+            when inner is "number":
+                finish with yes
+            otherwise:
+                finish with no
+    otherwise:
+        finish with no
+    finish with no
 
 # The first token of the type of a record written as a block: `reply:`
 # starts at the type, `add token to found:` at `to`, after the type.
