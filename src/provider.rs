@@ -309,12 +309,14 @@ mod tests {
     /// `$defs` go to the root of the schema, where `#/$defs/...` points.
     #[test]
     fn defs_are_at_the_root() {
+        let id = Schema::new_id();
         let fields = Arc::new_cyclic(|me: &Weak<Vec<FieldSchema>>| {
             vec![FieldSchema {
                 name: "body".into(),
                 schema: Schema::List(Box::new(Schema::Again {
                     name: "stmt".into(),
                     fields: me.clone(),
+                    id,
                 })),
                 optional: false,
                 desc: None,
@@ -323,6 +325,7 @@ mod tests {
         let schema = Schema::Record {
             name: "stmt".into(),
             fields,
+            id,
         };
         let key = StepKey {
             module: 0,
