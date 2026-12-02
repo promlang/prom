@@ -17,7 +17,7 @@
 
 use super::{Runtime, has_fallback};
 use crate::ast::*;
-use crate::value::{Schema, Value};
+use crate::value::{Name, Schema, Value, name};
 use std::collections::{BTreeMap, HashMap};
 
 /// A slot of a frame.
@@ -161,7 +161,7 @@ pub(super) enum Ex<'p> {
     /// of a choice with fields written without fields: `unset`.
     Field {
         base: Box<Ex<'p>>,
-        name: &'p str,
+        name: Name,
         root: Option<Slot>,
         unset: Result<Value, String>,
     },
@@ -194,12 +194,17 @@ pub(super) enum Ex<'p> {
         negated: bool,
     },
     List(Vec<Ex<'p>>),
+    /// `{ ... }`: the values of the fields, in written order, then the
+    /// fields of the record in the order of their names, each from the
+    /// value with that number (the last one written for the name) or
+    /// `kind`.
     Record {
-        fields: Vec<(&'p str, Ex<'p>)>,
+        values: Vec<Ex<'p>>,
+        layout: Vec<(Name, Option<usize>)>,
         /// `node.ask { ... }`: the option it is.
         kind: Option<Value>,
     },
-    Update(Box<Ex<'p>>, Vec<(&'p str, Ex<'p>)>),
+    Update(Box<Ex<'p>>, Vec<(Name, Ex<'p>)>),
     /// An error found when the flow was made ready, given when the value
     /// is worked out.
     Fail(String),
@@ -614,7 +619,7 @@ impl<'p> Compiler<'_, 'p, '_> {
                     match self.lookup(root) {
                         Some(slot) => Ex::Field {
                             base: self.boxed(base),
-                            name: &f.name,
+                            name: name(&f.name),
                             root: Some(slot),
                             unset,
                         },
@@ -623,7 +628,7 @@ impl<'p> Compiler<'_, 'p, '_> {
                 }
                 None => Ex::Field {
                     base: self.boxed(base),
-                    name: &f.name,
+                    name: name(&f.name),
                     root: None,
                     unset: Ok(Value::Missing),
                 },
@@ -685,10 +690,7 @@ impl<'p> Compiler<'_, 'p, '_> {
                 }
             }
             ExprKind::Record { ty, fields } => {
-                let fields = fields
-                    .iter()
-                    .map(|(k, v)| (k.name.as_str(), self.expr(v)))
-                    .collect();
+                let values = fields.iter().map(|(_, v)| self.expr(v)).collect();
                 // `node.ask { ... }`: a value of a choice with fields says
                 // which option it is.
                 let kind = ty
@@ -696,13 +698,25 @@ impl<'p> Compiler<'_, 'p, '_> {
                     .filter(|q| q.parts.len() > 1)
                     .and_then(|q| self.rt.variant_kind(self.m, q))
                     .map(|k| Value::Choice(k.into()));
-                Ex::Record { fields, kind }
+                let mut layout: BTreeMap<&str, Option<usize>> = BTreeMap::new();
+                for (i, (k, _)) in fields.iter().enumerate() {
+                    layout.insert(&k.name, Some(i));
+                }
+                if kind.is_some() {
+                    layout.insert("kind", None);
+                }
+                let layout = layout.into_iter().map(|(k, i)| (name(k), i)).collect();
+                Ex::Record {
+                    values,
+                    layout,
+                    kind,
+                }
             }
             ExprKind::Update(base, fields) => Ex::Update(
                 self.boxed(base),
                 fields
                     .iter()
-                    .map(|(k, v)| (k.name.as_str(), self.expr(v)))
+                    .map(|(k, v)| (name(&k.name), self.expr(v)))
                     .collect(),
             ),
         }

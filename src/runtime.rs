@@ -8,7 +8,7 @@ use crate::ast::*;
 use crate::project::{Model, Project, name_key};
 use crate::value::{BuildAddress, FieldSchema, OptionSchema, Payload, Schema, Text, Value};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::path::{Component, Path};
 use std::sync::{Arc, Weak};
 #[cfg(not(target_arch = "wasm32"))]
@@ -1075,7 +1075,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 }
                 let held;
                 match value!(self, fr, base, held) {
-                    Value::Record(r) => r.get(*name).cloned().unwrap_or(Value::Missing),
+                    Value::Record(r) => r.get_name(name).cloned().unwrap_or(Value::Missing),
                     Value::Missing => {
                         return Err(Halt::Error(format!(
                             "cannot read `.{name}` of a missing value"
@@ -1188,15 +1188,26 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 }
                 Value::list(out)
             }
-            Ex::Record { fields, kind } => {
-                let mut out = BTreeMap::new();
-                for (k, v) in fields {
-                    out.insert(k.to_string(), self.eval(fr, v)?);
+            Ex::Record {
+                values,
+                layout,
+                kind,
+            } => {
+                let mut given = Vec::with_capacity(values.len());
+                for v in values {
+                    given.push(self.eval(fr, v)?);
                 }
-                if let Some(kind) = kind {
-                    out.insert("kind".into(), kind.clone());
-                }
-                Value::record(out)
+                let fields = layout
+                    .iter()
+                    .map(|(k, from)| {
+                        let v = match from {
+                            Some(i) => std::mem::replace(&mut given[*i], Value::Missing),
+                            None => kind.clone().unwrap_or(Value::Missing),
+                        };
+                        (k.clone(), v)
+                    })
+                    .collect();
+                Value::sorted_record(fields)
             }
             Ex::Update(base, fields) => {
                 let Value::Record(mut r) = self.eval(fr, base)? else {
@@ -1205,7 +1216,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 for (k, v) in fields {
                     let v = self.eval(fr, v)?;
                     // Copies the fields first if another name shares them.
-                    Arc::make_mut(&mut r).insert(k.to_string(), v);
+                    Arc::make_mut(&mut r).insert(k.clone(), v);
                 }
                 Value::Record(r)
             }
@@ -1249,7 +1260,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 let mut total = Value::Int(0);
                 for it in items.iter() {
                     let v = match it {
-                        Value::Record(r) => r.get(*field).unwrap_or(&MISSING),
+                        Value::Record(r) => r.get(field).unwrap_or(&MISSING),
                         other => other,
                     };
                     total = arith(BinOp::Add, &total, v)?;
@@ -1382,7 +1393,7 @@ fn lend<'f>(fr: &'f Frame<'_, '_>, e: &'f Ex<'_>) -> Option<&'f Value> {
                 return None;
             }
             match lend(fr, base)? {
-                Value::Record(r) => Some(r.get(*name).unwrap_or(&MISSING)),
+                Value::Record(r) => Some(r.get_name(name).unwrap_or(&MISSING)),
                 _ => None,
             }
         }

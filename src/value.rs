@@ -24,13 +24,132 @@ pub enum Value {
     Bool(bool),
     Missing,
     List(Arc<Payload<Vec<Value>>>),
-    Record(Arc<Payload<BTreeMap<String, Value>>>),
+    Record(Arc<Payload<Fields>>),
     /// One answer of a choice, like `billing`.
     Choice(Text),
     /// A lookup table (`table of T`): text keys, kept sorted by Unicode code
     /// point (the byte order of UTF-8), so `keys(t)` and the JSON form are
     /// always in the same order. Never holds `missing`.
     Table(Arc<Payload<BTreeMap<String, Value>>>),
+}
+
+/// The name of a field.
+pub type Name = Arc<str>;
+
+/// The name `s`, shared with every other use of the same name made by
+/// [`name`]: the field names written in programs, so that looking a field up
+/// by name mostly compares two addresses.
+pub fn name(s: &str) -> Name {
+    use std::sync::Mutex;
+    static NAMES: Mutex<Option<HashSet<Name>>> = Mutex::new(None);
+    let mut names = NAMES.lock().unwrap_or_else(|e| e.into_inner());
+    let names = names.get_or_insert_with(HashSet::new);
+    if let Some(n) = names.get(s) {
+        return n.clone();
+    }
+    let n: Name = Arc::from(s);
+    names.insert(n.clone());
+    n
+}
+
+/// The fields of a record, kept in the order of their names (Unicode code
+/// point order, the byte order of UTF-8, as JSON objects are written). A
+/// record has few fields, so a list searched in order is faster to read,
+/// copy and drop than a tree.
+#[derive(Clone, Default, PartialEq)]
+pub struct Fields(Vec<(Name, Value)>);
+
+impl Fields {
+    pub fn new() -> Fields {
+        Fields(Vec::new())
+    }
+
+    /// Fields from names and values already in order, each name once.
+    fn from_sorted(fields: Vec<(Name, Value)>) -> Fields {
+        debug_assert!(fields.windows(2).all(|w| *w[0].0 < *w[1].0));
+        Fields(fields)
+    }
+
+    pub fn get(&self, k: &str) -> Option<&Value> {
+        self.0
+            .iter()
+            .find(|(n, _)| n.len() == k.len() && **n == *k)
+            .map(|(_, v)| v)
+    }
+
+    /// [`Fields::get`], first by the address of the name.
+    pub fn get_name(&self, k: &Name) -> Option<&Value> {
+        match self.0.iter().find(|(n, _)| Arc::ptr_eq(n, k)) {
+            Some((_, v)) => Some(v),
+            None => self.get(k),
+        }
+    }
+
+    pub fn contains_key(&self, k: &str) -> bool {
+        self.get(k).is_some()
+    }
+
+    /// Sets field `k`, in its place.
+    pub fn insert(&mut self, k: Name, v: Value) {
+        match self.0.binary_search_by(|(n, _)| (**n).cmp(&*k)) {
+            Ok(i) => self.0[i].1 = v,
+            Err(i) => self.0.insert(i, (k, v)),
+        }
+    }
+
+    /// [`Fields::insert`], making the name only when the field is new.
+    pub fn insert_str(&mut self, k: &str, v: Value) {
+        match self.0.binary_search_by(|(n, _)| (**n).cmp(k)) {
+            Ok(i) => self.0[i].1 = v,
+            Err(i) => self.0.insert(i, (Arc::from(k), v)),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The fields in order of their names.
+    pub fn iter(&self) -> impl Iterator<Item = (&Name, &Value)> {
+        self.0.iter().map(|(n, v)| (n, v))
+    }
+
+    pub fn keys(&self) -> impl Iterator<Item = &Name> {
+        self.0.iter().map(|(n, _)| n)
+    }
+
+    pub fn values(&self) -> impl Iterator<Item = &Value> {
+        self.0.iter().map(|(_, v)| v)
+    }
+}
+
+impl From<BTreeMap<String, Value>> for Fields {
+    fn from(map: BTreeMap<String, Value>) -> Fields {
+        Fields(map.into_iter().map(|(k, v)| (Arc::from(k), v)).collect())
+    }
+}
+
+impl FromIterator<(String, Value)> for Fields {
+    fn from_iter<I: IntoIterator<Item = (String, Value)>>(iter: I) -> Fields {
+        Fields::from(iter.into_iter().collect::<BTreeMap<_, _>>())
+    }
+}
+
+impl std::ops::Index<&str> for Fields {
+    type Output = Value;
+    fn index(&self, k: &str) -> &Value {
+        self.get(k).expect("no field of that name")
+    }
+}
+
+impl fmt::Debug for Fields {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.debug_map().entries(self.iter()).finish()
+    }
 }
 
 /// The items of a list, or the fields of a record or a table, with the
@@ -315,7 +434,17 @@ impl Value {
     }
 
     pub fn record(fields: BTreeMap<String, Value>) -> Value {
+        Value::from_fields(Fields::from(fields))
+    }
+
+    pub fn from_fields(fields: Fields) -> Value {
         Value::Record(Arc::new(Payload::new(fields)))
+    }
+
+    /// A record made of fields already in the order of their names, each
+    /// name once.
+    pub(crate) fn sorted_record(fields: Vec<(Name, Value)>) -> Value {
+        Value::from_fields(Fields::from_sorted(fields))
     }
 
     pub fn table(entries: BTreeMap<String, Value>) -> Value {
@@ -352,8 +481,14 @@ impl Value {
             Value::Bool(b) => Json::Bool(*b),
             Value::Missing => Json::Null,
             Value::List(items) => Json::Array(items.iter().map(Value::to_json).collect()),
-            Value::Record(fields) | Value::Table(fields) => Json::Object(
+            Value::Record(fields) => Json::Object(
                 fields
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.to_json()))
+                    .collect(),
+            ),
+            Value::Table(entries) => Json::Object(
+                entries
                     .iter()
                     .map(|(k, v)| (k.clone(), v.to_json()))
                     .collect(),
@@ -773,7 +908,17 @@ impl Schema {
                 .collect::<Result<_, _>>()
                 .map(Value::list),
             // A JSON object (read as a record) given where a table is expected.
-            (Schema::Table(inner), Value::Record(r) | Value::Table(r)) => r
+            (Schema::Table(inner), Value::Record(r)) => r
+                .iter()
+                .map(|(k, v)| {
+                    inner
+                        .conform(v)
+                        .map(|v| (k.to_string(), v))
+                        .map_err(|e| format!("`{k}`: {e}"))
+                })
+                .collect::<Result<_, _>>()
+                .map(Value::table),
+            (Schema::Table(inner), Value::Table(r)) => r
                 .iter()
                 .map(|(k, v)| {
                     inner
@@ -784,7 +929,7 @@ impl Schema {
                 .collect::<Result<_, _>>()
                 .map(Value::table),
             (Schema::Record { name, fields, .. }, Value::Record(r)) => {
-                conform_fields(name, fields, BTreeMap::clone(r)).map(Value::record)
+                conform_fields(name, fields, Fields::clone(r)).map(Value::from_fields)
             }
             // A record with a `kind`, or the bare answer of an option
             // whose fields may all be missing.
@@ -796,11 +941,11 @@ impl Schema {
                     return self.read(&v.to_json());
                 };
                 let mut r = match v {
-                    Value::Record(r) => BTreeMap::clone(r),
-                    _ => BTreeMap::new(),
+                    Value::Record(r) => Fields::clone(r),
+                    _ => Fields::new(),
                 };
-                r.insert("kind".into(), Value::Choice(o.name.as_str().into()));
-                conform_fields(&format!("{name}.{}", o.name), &o.fields, r).map(Value::record)
+                r.insert(name_kind(), Value::Choice(o.name.as_str().into()));
+                conform_fields(&format!("{name}.{}", o.name), &o.fields, r).map(Value::from_fields)
             }
             _ => self.read(&v.to_json()),
         }
@@ -862,7 +1007,8 @@ impl Schema {
             (Schema::Any, Value::Text(_) | Value::Int(_) | Value::Bool(_) | Value::Missing) => true,
             (Schema::Any, Value::Num(n)) => n.is_finite(),
             (Schema::Any, Value::List(items)) => items.iter().all(|i| self.fits(i)),
-            (Schema::Any, Value::Record(r) | Value::Table(r)) => r.values().all(|i| self.fits(i)),
+            (Schema::Any, Value::Record(r)) => r.values().all(|i| self.fits(i)),
+            (Schema::Any, Value::Table(t)) => t.values().all(|i| self.fits(i)),
             (Schema::Text, Value::Text(_)) => true,
             (Schema::Integer, Value::Int(_)) => true,
             (Schema::Number, Value::Int(_)) => true,
@@ -969,8 +1115,8 @@ impl Schema {
                 };
                 let full = format!("{name}.{}", opt.name);
                 let mut out = read_fields(&full, &opt.fields, o)?;
-                out.insert("kind".into(), Value::Choice(opt.name.as_str().into()));
-                Ok(Value::record(out))
+                out.insert(name_kind(), Value::Choice(opt.name.as_str().into()));
+                Ok(Value::from_fields(out))
             }
             // The answer of an option without fields, written bare.
             (Schema::Variant { options, .. }, Json::String(s))
@@ -982,7 +1128,7 @@ impl Schema {
                 )])))
             }
             (Schema::Record { name, fields, .. }, Json::Object(o)) => {
-                read_fields(name, fields, o).map(Value::record)
+                read_fields(name, fields, o).map(Value::from_fields)
             }
             (s, other) => Err(format!("expected {}, got {other}", s.describe())),
         }
@@ -1044,19 +1190,19 @@ fn read_fields(
     name: &str,
     fields: &[FieldSchema],
     o: &Map<String, Json>,
-) -> Result<BTreeMap<String, Value>, String> {
-    let mut out = BTreeMap::new();
+) -> Result<Fields, String> {
+    let mut out = Fields::new();
     for f in fields.iter() {
         match o.get(&f.name) {
             None | Some(Json::Null) if f.optional => {
-                out.insert(f.name.clone(), Value::Missing);
+                out.insert_str(&f.name, Value::Missing);
             }
             None | Some(Json::Null) => {
                 return Err(format!("{name} is missing `{}`", f.name));
             }
             Some(v) => {
-                out.insert(
-                    f.name.clone(),
+                out.insert_str(
+                    &f.name,
                     f.schema.read(v).map_err(|e| format!("{}: {e}", f.name))?,
                 );
             }
@@ -1065,18 +1211,21 @@ fn read_fields(
     Ok(out)
 }
 
+/// `kind`, the field that says which option a value of a choice with
+/// fields is.
+pub(crate) fn name_kind() -> Name {
+    static KIND: OnceLock<Name> = OnceLock::new();
+    KIND.get_or_init(|| name("kind")).clone()
+}
+
 /// A record given the shape of `fields`; the fields they do not declare
 /// are kept as they are.
-fn conform_fields(
-    name: &str,
-    fields: &[FieldSchema],
-    r: BTreeMap<String, Value>,
-) -> Result<BTreeMap<String, Value>, String> {
+fn conform_fields(name: &str, fields: &[FieldSchema], r: Fields) -> Result<Fields, String> {
     let mut out = r;
     for f in fields.iter() {
         match out.get(&f.name) {
             None | Some(Value::Missing) if f.optional => {
-                out.insert(f.name.clone(), Value::Missing);
+                out.insert_str(&f.name, Value::Missing);
             }
             None | Some(Value::Missing) => {
                 return Err(format!("{name} is missing `{}`", f.name));
@@ -1086,7 +1235,7 @@ fn conform_fields(
                     .schema
                     .conform(v)
                     .map_err(|e| format!("{}: {e}", f.name))?;
-                out.insert(f.name.clone(), v);
+                out.insert_str(&f.name, v);
             }
         }
     }
@@ -1094,7 +1243,7 @@ fn conform_fields(
 }
 
 /// Whether every field of `fields` is in `r` and fits its shape.
-fn fields_fit(fields: &[FieldSchema], r: &BTreeMap<String, Value>) -> bool {
+fn fields_fit(fields: &[FieldSchema], r: &Fields) -> bool {
     fields.iter().all(|f| match r.get(&f.name) {
         Some(Value::Missing) => f.optional,
         Some(v) => f.schema.fits(v),

@@ -529,16 +529,22 @@ pub fn literal(v: &Value) -> String {
             "[{}]",
             items.iter().map(literal).collect::<Vec<_>>().join(", ")
         ),
-        Value::Record(fields) | Value::Table(fields) if fields.is_empty() => "{}".into(),
-        Value::Record(fields) | Value::Table(fields) => format!(
-            "{{ {} }}",
-            fields
-                .iter()
-                .map(|(k, v)| format!("{k}: {}", literal(v)))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
+        Value::Record(fields) if fields.is_empty() => "{}".into(),
+        Value::Table(entries) if entries.is_empty() => "{}".into(),
+        Value::Record(fields) => entries(fields.iter().map(|(k, v)| (&**k, v))),
+        Value::Table(entries) => self::entries(entries.iter().map(|(k, v)| (k.as_str(), v))),
     }
+}
+
+/// `{ k: v, ... }`
+fn entries<'v>(entries: impl Iterator<Item = (&'v str, &'v Value)>) -> String {
+    format!(
+        "{{ {} }}",
+        entries
+            .map(|(k, v)| format!("{k}: {}", literal(v)))
+            .collect::<Vec<_>>()
+            .join(", ")
+    )
 }
 
 /// Text in quotes, with the escapes prom reads (core.md §3.4).
