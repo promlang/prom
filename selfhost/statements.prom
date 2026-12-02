@@ -118,68 +118,29 @@ flow answer_warning book as places.book and at as places.span, gives checker.dia
 
 
 # ----- changing a walk -----
+#
+# A walk is changed by copying it with `with` (spec/core.md §5.13). These
+# flows are the changes made in more than one place.
 
 # The walk with more problems found.
 flow report w as walk and found as list of checker.diagnostic, gives walk:
-    if count(found) is 0:
-        finish with w
-    finish with walk:
-        gives: w.gives
-        vars: w.vars
-        loops: w.loops
-        depth: w.depth
-        steps: w.steps
-        calls: w.calls
-        diagnostics: w.diagnostics + found
-        ends: w.ends
-        where: w.where
+    finish with w with diagnostics: w.diagnostics + found
 
 # The walk with one problem more.
 flow report_one w as walk and problem as checker.diagnostic, gives walk:
-    finish with run report with w: w, found: [problem]
-
-# The walk, saying whether the lines walked always end the flow.
-flow ending w as walk and ends as yes/no, gives walk:
-    finish with walk:
-        gives: w.gives
-        vars: w.vars
-        loops: w.loops
-        depth: w.depth
-        steps: w.steps
-        calls: w.calls
-        diagnostics: w.diagnostics
-        ends: ends
-        where: w.where
+    finish with w with diagnostics: w.diagnostics + [problem]
 
 # The walk with a name made (or made again) in the flow.
 flow with_var w as walk and name as text and var as variable, gives walk:
     set vars to w.vars
     set vars[name] to var
-    finish with walk:
-        gives: w.gives
-        vars: vars
-        loops: w.loops
-        depth: w.depth
-        steps: w.steps
-        calls: w.calls
-        diagnostics: w.diagnostics
-        ends: w.ends
-        where: w.where
+    finish with w with vars: vars
 
 # The walk inside a loop: with the loop's item, one loop deeper.
 flow into_loop w as walk and name as text and var as variable, gives walk:
     set scope to table of variable
     set scope[name] to var
-    finish with walk:
-        gives: w.gives
-        vars: w.vars
-        loops: w.loops + [scope]
-        depth: w.depth + 1
-        steps: w.steps
-        calls: w.calls
-        diagnostics: w.diagnostics
-        ends: w.ends
-        where: w.where
+    finish with w with loops: w.loops + [scope], depth: w.depth + 1
 
 # The walk after a loop: its item is gone. A `repeat while` loop has no
 # item: `scoped` is no.
@@ -187,48 +148,11 @@ flow out_of_loop w as walk and scoped as yes/no, gives walk:
     set loops to w.loops
     if scoped:
         set loops to part(loops, 1, count(loops) - 1)
-    finish with walk:
-        gives: w.gives
-        vars: w.vars
-        loops: loops
-        depth: w.depth - 1
-        steps: w.steps
-        calls: w.calls
-        diagnostics: w.diagnostics
-        ends: no
-        where: w.where
+    finish with w with loops: loops, depth: w.depth - 1, ends: no
 
 # The walk with a question asked, where the walk is.
 flow with_step w as walk and s as checker.step, gives walk:
-    set where to w.where
-    set here to branches:
-        branch: where.branch
-        groups: where.groups
-        made: where.made
-        asked: where.asked + [where.branch]
-    finish with walk:
-        gives: w.gives
-        vars: w.vars
-        loops: w.loops
-        depth: w.depth
-        steps: w.steps + [s]
-        calls: w.calls
-        diagnostics: w.diagnostics
-        ends: w.ends
-        where: here
-
-# The walk with a flow run.
-flow with_call w as walk and call as text, gives walk:
-    finish with walk:
-        gives: w.gives
-        vars: w.vars
-        loops: w.loops
-        depth: w.depth
-        steps: w.steps
-        calls: w.calls + [call]
-        diagnostics: w.diagnostics
-        ends: w.ends
-        where: w.where
+    finish with w with steps: w.steps + [s], where: (w.where with asked: w.where.asked + [w.where.branch])
 
 # A name made so far: the item of the innermost loop that has it, then the
 # flow's names. Its kind is empty when there is none.
@@ -254,29 +178,14 @@ flow no_branches, gives branches:
         made: table of list of text
         asked: []
 
-# The walk, somewhere else among the branches.
-flow with_where w as walk and where as branches, gives walk:
-    finish with walk:
-        gives: w.gives
-        vars: w.vars
-        loops: w.loops
-        depth: w.depth
-        steps: w.steps
-        calls: w.calls
-        diagnostics: w.diagnostics
-        ends: w.ends
-        where: where
-
 # The walk at a place among the branches.
 flow at_branch w as walk and branch as text, gives walk:
-    set where to w.where
-    finish with run with_where with where: { branch: branch, groups: where.groups, made: where.made, asked: where.asked }
+    finish with w with where: (w.where with branch: branch)
 
 # The walk entering a new `if` or `when` group; its number is the walk's
 # `where.groups`.
 flow into_group w as walk, gives walk:
-    set where to w.where
-    finish with run with_where with where: { branch: where.branch, groups: where.groups + 1, made: where.made, asked: where.asked }
+    finish with w with where: (w.where with groups: w.where.groups + 1)
 
 # A place inside branch `i` of group `group`, under `parent`.
 flow inside_branch parent as text and group as integer and i as integer, gives text:
@@ -295,7 +204,7 @@ flow exclusive a as text and b as text, gives yes/no:
 # Whether `name` was made by `ask` or `set` only in branches that never run
 # together with the place the walk is at (src/check.rs, `made_elsewhere`).
 flow made_elsewhere w as walk and name as text, gives yes/no:
-    set defs to run checker.list_table with t: w.where.made, key: name
+    set defs to value_or(w.where.made[name], [])
     if count(defs) is 0:
         finish with no
     for each d in defs:
@@ -305,11 +214,9 @@ flow made_elsewhere w as walk and name as text, gives yes/no:
 
 # The walk with `name` made where the walk is.
 flow with_made w as walk and name as text, gives walk:
-    set where to w.where
-    set made to where.made
-    set defs to run checker.list_table with t: made, key: name
-    set made[name] to defs + [where.branch]
-    finish with run with_where with where: { branch: where.branch, groups: where.groups, made: made, asked: where.asked }
+    set made to w.where.made
+    set made[name] to value_or(made[name], []) + [w.where.branch]
+    finish with w with where: (w.where with made: made)
 
 # `name` made again, by an `ask` or a `set` (`kind`), in a branch that never
 # runs with the ones that made it before (src/check.rs, `made_again`). A
@@ -347,7 +254,7 @@ flow close_group w as walk and group as integer and parent as text and carry_on 
         set inside to []
         set top to []
         set rest to []
-        for each d in run checker.list_table with t: made, key: name:
+        for each d in value_or(made[name], []):
             set i to run branch_in with place: d, group: group
             if i < 0:
                 add d to rest
@@ -367,17 +274,7 @@ flow close_group w as walk and group as integer and parent as text and carry_on 
                 set made[name] to rest
                 if vars has name:
                     remove name from vars
-    set now to run with_where with where: { branch: where.branch, groups: where.groups, made: made, asked: where.asked }
-    finish with walk:
-        gives: now.gives
-        vars: vars
-        loops: now.loops
-        depth: now.depth
-        steps: now.steps
-        calls: now.calls
-        diagnostics: now.diagnostics
-        ends: now.ends
-        where: now.where
+    finish with w with vars: vars, where: (where with made: made)
 
 
 # ----- statements -----
@@ -392,23 +289,12 @@ flow check_block scene as checker.scene and w as walk and statements as list of 
         if ended and not warned:
             set at to run places.statement_span with book: scene.book, statement: s
             set warning to run checker.problem with book: scene.book, code: "W0271", at: at, message: "this line is never reached", notes: []
-            set warning to checker.diagnostic:
-                severity: warning.severity
-                code: warning.code
-                message: warning.message
-                file: warning.file
-                line: warning.line
-                col: warning.col
-                end_line: warning.end_line
-                end_col: warning.end_col
-                label: "the flow has already finished or stopped above"
-                notes: warning.notes
-            set now to run report_one with w: now, problem: warning
+            set now to run report_one with w: now, problem: (warning with label: "the flow has already finished or stopped above")
             set warned to yes
         set now to run check_statement with scene: scene, w: now, statement: s
         if now.ends:
             set ended to yes
-    finish with run ending with w: now, ends: ended
+    finish with now with ends: ended
 
 # Walk one statement. The walk given back says whether it always ends the
 # flow.
@@ -416,7 +302,7 @@ flow check_statement scene as checker.scene and w as walk and statement as parse
     set s to { it: statement }.it
     set k to s.kind
     set book to scene.book
-    set now to run ending with w: w, ends: no
+    set now to w with ends: no
 
     if k is "ask":
         finish with run check_ask with scene: scene, w: now, statement: s
@@ -486,7 +372,7 @@ flow check_statement scene as checker.scene and w as walk and statement as parse
             set else_ends to now.ends
         set now to run at_branch with w: now, branch: parent
         set now to run close_group with w: now, group: group, parent: parent, carry_on: [not then_ends, not else_ends]
-        finish with run ending with w: now, ends: then_ends and else_ends
+        finish with now with ends: then_ends and else_ends
 
     if k is "when":
         finish with run check_when with scene: scene, w: now, statement: s
@@ -512,16 +398,7 @@ flow check_statement scene as checker.scene and w as walk and statement as parse
 
     if k is "repeat_while":
         set now to run visit with scene: scene, w: now, value: s.condition
-        set now to walk:
-            gives: now.gives
-            vars: now.vars
-            loops: now.loops
-            depth: now.depth + 1
-            steps: now.steps
-            calls: now.calls
-            diagnostics: now.diagnostics
-            ends: no
-            where: now.where
+        set now to now with depth: now.depth + 1, ends: no
         set now to run check_block with scene: scene, w: now, statements: s.body
         finish with run out_of_loop with w: now, scoped: no
 
@@ -539,15 +416,15 @@ flow check_statement scene as checker.scene and w as walk and statement as parse
             set now to run visit with scene: scene, w: now, value: s.value
             set at to run places.value_span with book: book, value: s.value
             set now to run report_one with w: now, problem: (run checker.problem with book: book, code: "E0271", at: at, message: "this flow gives nothing", notes: ["remove `with ...`, or add `, gives <type>` to the flow line"])
-        finish with run ending with w: now, ends: yes
+        finish with now with ends: yes
 
     if k is "stop":
         set now to run visit with scene: scene, w: now, value: s.message
-        finish with run ending with w: now, ends: yes
+        finish with now with ends: yes
 
     if k is "hand_over":
         set now to run check_run with scene: scene, w: now, at: s
-        finish with run ending with w: now, ends: yes
+        finish with now with ends: yes
 
     if k is "together":
         # Each line is a branch; a branch that makes a name another branch
@@ -559,7 +436,7 @@ flow check_statement scene as checker.scene and w as walk and statement as parse
                 if b.name is not one of made:
                     set now to run check_statement with scene: scene, w: now, statement: b
                 add b.name to made
-        finish with run ending with w: now, ends: no
+        finish with now with ends: no
 
     if k is "expression":
         set now to run visit with scene: scene, w: now, value: s.value
@@ -645,7 +522,7 @@ flow check_when scene as checker.scene and w as walk and statement as parser.nod
             set subject_type to part(subject_type, 10, length(subject_type))
         if subject_type is one of "text", "integer", "number":
             set all_end to no
-    finish with run ending with w: now, ends: all_end
+    finish with now with ends: all_end
 
 # What little part 1 knows of the type of a value given to `set`: the type
 # of a literal, of a new table, of another name, of what a flow or a
@@ -680,7 +557,7 @@ flow guess_type scene as checker.scene and w as walk and value as parser.node, g
         if count(parts) is 2:
             set m to run checker.resolve_module with symbols: scene.symbols, module: scene.module, name: parts[1]
             set home to m.value
-        set flows to run checker.flow_table with t: scene.symbols.flows, key: home
+        set flows to value_or(scene.symbols.flows[home], table of parser.node)
         set target to flows[last(parts)]
         if target is not missing and count(parts) <= 2:
             set target_flow to { it: target }.it
@@ -793,7 +670,7 @@ flow check_run scene as checker.scene and w as walk and at as parser.node, gives
             finish with run report_one with w: now, problem: (run checker.ambiguous_module with book: scene.book, name: parts[1], found_in: m.places, at: at_module)
         if m.kind is "found":
             set home to m.value
-    set flows to run checker.flow_table with t: syms.flows, key: home
+    set flows to value_or(syms.flows[home], table of parser.node)
     if home is "" or not (flows has name):
         for each a in r.arguments:
             set now to run visit with scene: scene, w: now, value: a.value
@@ -805,4 +682,4 @@ flow check_run scene as checker.scene and w as walk and at as parser.node, gives
     for each a in r.arguments:
         if a.name is one of inputs:
             set now to run visit with scene: scene, w: now, value: a.value
-    finish with run with_call with w: now, call: home + " " + name
+    finish with now with calls: now.calls + [home + " " + name]

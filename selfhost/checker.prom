@@ -153,7 +153,7 @@ flow check project as project, gives list of diagnostic:
     for each unit in units:
         set here to unit.scene
         set used to []
-        set aliases to run text_table with t: syms.aliases, key: here.module
+        set aliases to value_or(syms.aliases[here.module], table of text)
         for each a in keys(aliases):
             set target to aliases[a]
             if target is not missing:
@@ -197,7 +197,7 @@ flow in_order project as project and uses as table of list of text and found as 
             set todo to part(todo, 1, count(todo) - 1)
             if not (seen has m):
                 set seen[m] to yes
-                set todo to todo + (run list_table with t: uses, key: m)
+                set todo to todo + value_or(uses[m], [])
         for each m in project.modules:
             if seen has m.name:
                 set files[m.file] to yes
@@ -230,10 +230,10 @@ flow collect project as project, gives collection:
     set shorts to table of list of text
     for each m in project.modules:
         add m.name to names
-        set shorts[m.short] to (run list_table with t: shorts, key: m.short) + [m.name]
+        set shorts[m.short] to value_or(shorts[m.short], []) + [m.name]
     set documents to table of list of text
     for each doc in project.documents:
-        set documents[doc.key] to (run list_table with t: documents, key: doc.key) + [doc.file]
+        set documents[doc.key] to value_or(documents[doc.key], []) + [doc.file]
     set files to table of yes/no
     for each f in project.files:
         set files[f] to yes
@@ -282,7 +282,7 @@ flow collect project as project, gives collection:
                     add (run problem with book: book, code: "E0210", at: at, message: "`" + d.name + "` is declared twice in this file", notes: []) to found
                 else:
                     set local_types[d.name] to sym
-                    set owners[d.name] to (run list_table with t: owners, key: d.name) + [m.name]
+                    set owners[d.name] to value_or(owners[d.name], []) + [m.name]
             else if d.kind is "knowledge":
                 if local_knowledge has d.name:
                     set at to run places.word_span with book: book, at: d, steps: 1
@@ -421,11 +421,11 @@ flow check_slugs book as places.book and names as list of places.named, gives li
 # A module by a name written in a file: a name set by `use`, then a module
 # whose short name is that name and no other module's (spec/core.md §2.3).
 flow resolve_module symbols as symbols and module as text and name as text, gives resolved:
-    set aliases to run text_table with t: symbols.aliases, key: module
+    set aliases to value_or(symbols.aliases[module], table of text)
     set alias to aliases[name]
     if alias is not missing:
         finish with { kind: "found", value: alias, places: [] }
-    set hits to run list_table with t: symbols.shorts, key: join(split(name, "-"), "_")
+    set hits to value_or(symbols.shorts[join(split(name, "-"), "_")], [])
     if count(hits) is 1:
         finish with { kind: "found", value: first(hits), places: [] }
     if count(hits) is 0:
@@ -437,13 +437,13 @@ flow resolve_module symbols as symbols and module as text and name as text, give
 flow resolve_name symbols as symbols and module as text and name as text, gives resolved:
     set parts to split(name, ".")
     if count(parts) is 1:
-        set local to run text_table with t: symbols.types, key: module
+        set local to value_or(symbols.types[module], table of text)
         set sym to local[name]
         if sym is not missing:
             finish with { kind: "found", value: sym, places: [] }
-        set owners to run list_table with t: symbols.owners, key: name
+        set owners to value_or(symbols.owners[name], [])
         if count(owners) is 1:
-            set theirs to run text_table with t: symbols.types, key: first(owners)
+            set theirs to value_or(symbols.types[first(owners)], table of text)
             set sym to theirs[name]
             if sym is not missing:
                 finish with { kind: "found", value: sym, places: [] }
@@ -453,7 +453,7 @@ flow resolve_name symbols as symbols and module as text and name as text, gives 
     if count(parts) is 2:
         set m to run resolve_module with symbols: symbols, module: module, name: parts[1]
         if m.kind is "found":
-            set theirs to run text_table with t: symbols.types, key: m.value
+            set theirs to value_or(symbols.types[m.value], table of text)
             set sym to theirs[parts[2]]
             if sym is not missing:
                 finish with { kind: "found", value: sym, places: [] }
@@ -662,12 +662,12 @@ flow check_documents scene as scene and question as parser.node, gives list of d
     set found to []
     set book to scene.book
     set syms to scene.symbols
-    set mine to run text_table with t: syms.declared, key: scene.module
+    set mine to value_or(syms.declared[scene.module], table of text)
     for each w in run places.with_spans with book: book, at: question:
         set parts to split(w.name, ".")
         if count(parts) is 1:
             if not (mine has w.name):
-                set hits to run list_table with t: syms.documents, key: join(split(w.name, "-"), "_")
+                set hits to value_or(syms.documents[join(split(w.name, "-"), "_")], [])
                 if count(hits) is 0:
                     set note to "add a file `" + join(split(w.name, "_"), "-") + ".md` to the project, or declare `knowledge " + w.name + " from \"path/to/file.md\"`"
                     add (run problem with book: book, code: "E0232", at: w.at, message: "no document named `" + w.name + "`", notes: [note]) to found
@@ -679,7 +679,7 @@ flow check_documents scene as scene and question as parser.node, gives list of d
             if count(parts) is 2:
                 set m to run resolve_module with symbols: syms, module: scene.module, name: parts[1]
                 if m.kind is "found":
-                    set theirs to run text_table with t: syms.declared, key: m.value
+                    set theirs to value_or(syms.declared[m.value], table of text)
                     set known to theirs has parts[2]
             if not known:
                 add (run problem with book: book, code: "E0232", at: w.at, message: "unknown document `" + w.name + "`", notes: []) to found
@@ -695,7 +695,7 @@ flow check_test scene as scene and steps as table of list of step and decl as pa
     set syms to scene.symbols
     set found to []
     set name_at to run places.word_span with book: book, at: t, steps: 1
-    set flows to run flow_table with t: syms.flows, key: scene.module
+    set flows to value_or(syms.flows[scene.module], table of parser.node)
     set tested to ""
     if t.flow_name is not missing:
         if flows has t.flow_name:
@@ -782,7 +782,7 @@ flow find_step symbols as symbols and steps as table of list of step and module 
         set m to run resolve_module with symbols: symbols, module: module, name: parts[1]
         if m.kind is "found":
             set hits to []
-            for each f in keys((run flow_table with t: symbols.flows, key: m.value)):
+            for each f in keys(value_or(symbols.flows[m.value], table of parser.node)):
                 set s to run step_in with steps: steps, module: m.value, flow_name: f, name: parts[2]
                 if s.found:
                     add s to hits
@@ -799,7 +799,7 @@ flow find_step symbols as symbols and steps as table of list of step and module 
 # that never both run is asked in a loop if either one is.
 flow step_in steps as table of list of step and module as text and flow_name as text and name as text, gives step_found:
     set key to module + " " + flow_name
-    set all to run step_table with t: steps, key: key
+    set all to value_or(steps[key], [])
     for each s in all:
         if s.name is name:
             set in_loop to no
@@ -830,31 +830,3 @@ flow problem book as places.book and code as text and at as places.span and mess
         notes: notes
 
 
-# ----- reading tables -----
-
-# Reading a key of a table gives a value that may be missing. These give an
-# empty value instead, so it can be added to.
-
-flow list_table t as table of list of text and key as text, gives list of text:
-    set v to t[key]
-    if v is not missing:
-        finish with v
-    finish with []
-
-flow text_table t as table of table of text and key as text, gives table of text:
-    set v to t[key]
-    if v is not missing:
-        finish with v
-    finish with table of text
-
-flow flow_table t as table of table of parser.node and key as text, gives table of parser.node:
-    set v to t[key]
-    if v is not missing:
-        finish with v
-    finish with table of parser.node
-
-flow step_table t as table of list of step and key as text, gives list of step:
-    set v to t[key]
-    if v is not missing:
-        finish with v
-    finish with []

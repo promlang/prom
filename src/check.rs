@@ -833,6 +833,22 @@ impl<'a> Checker<'a> {
         })
     }
 
+    /// The type of a field that every option of the choice `c` has, with
+    /// the same type: it can be read whatever the option (`n.line`).
+    fn shared_field(&mut self, c: usize, field: &str) -> Option<Ty> {
+        let mut found: Option<Ty> = None;
+        for o in self.choices[c].options.clone() {
+            let fields = self.option_fields(c, &o)?;
+            let (_, t, _) = fields.into_iter().find(|(n, _, _)| n == field)?;
+            match &found {
+                Some(f) if !self.same_ty(f, &t) => return None,
+                Some(_) => {}
+                None => found = Some(t),
+            }
+        }
+        found
+    }
+
     /// `node.ask`, written as a type: the choice with fields `node` and
     /// the option named last. `None` when the part before the last does
     /// not name a choice with fields.
@@ -2609,7 +2625,13 @@ impl<'a> Checker<'a> {
     /// Its fields are known only where the option is (E0259).
     fn variant_field(&mut self, ctx: &FlowCtx, base: &Expr, c: usize, field: &Ident) -> Ty {
         let name = self.choices[c].name.clone();
-        let Some(opt) = self.narrowed_option(ctx, base, c) else {
+        let narrowed = self.narrowed_option(ctx, base, c);
+        if narrowed.is_none()
+            && let Some(t) = self.shared_field(c, &field.name)
+        {
+            return t;
+        }
+        let Some(opt) = narrowed else {
             let path = expr_text(base);
             let d = self.err(
                 "E0259",
@@ -2799,10 +2821,10 @@ impl<'a> Checker<'a> {
                 };
                 let fields = match bt {
                     Ty::Record(idx) => self.record_fields(idx),
-                    Ty::Choice(c) if self.is_variant(c) => {
-                        let opt = self.narrowed_option(ctx, base, c)?;
-                        self.option_fields(c, &opt)?
-                    }
+                    Ty::Choice(c) if self.is_variant(c) => match self.narrowed_option(ctx, base, c) {
+                        Some(opt) => self.option_fields(c, &opt)?,
+                        None => return self.shared_field(c, &f.name),
+                    },
                     _ => return None,
                 };
                 fields
