@@ -6,6 +6,10 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ## [Unreleased]
 
+### Release builds
+
+- Release binaries and the installers leave out the experimental native engine (the `native` cargo feature, about 2.4 MB), because it does not yet speed up typical programs. `PROM_ENGINE=native` on such a build prints a note and runs on the virtual machine. Building from source with default features includes it.
+
 ### Added
 
 - An experimental native engine (PROM-40, milestone M7 part 1; spec/ir.md

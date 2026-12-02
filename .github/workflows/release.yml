@@ -72,7 +72,12 @@ jobs:
         if: contains(matrix.target, 'musl')
         run: sudo apt-get update && sudo apt-get install -y musl-tools
       - name: build
-        run: cargo build --release --locked --workspace --target ${{ matrix.target }}
+        # Release binaries leave out the experimental native engine (the
+        # `native` feature, about 2.4 MB) until it pays off; build from source
+        # with default features to try it.
+        run: |
+          cargo build --release --locked -p prom --no-default-features --target ${{ matrix.target }}
+          cargo build --release --locked -p prom-provider-anthropic -p prom-provider-claude-code --target ${{ matrix.target }}
       - name: check prom --version matches the tag
         if: matrix.run
         run: |

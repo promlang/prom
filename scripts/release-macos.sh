@@ -10,7 +10,9 @@ version=$1
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 for target in aarch64-apple-darwin x86_64-apple-darwin; do
-    cargo build --release --locked --workspace --target "$target"
+    # Same as the release workflow: no experimental native engine in releases.
+    cargo build --release --locked -p prom --no-default-features --target "$target"
+    cargo build --release --locked -p prom-provider-anthropic -p prom-provider-claude-code --target "$target"
     scripts/package.sh "$version" "$target"
 done
 tmp=$(mktemp -d)
