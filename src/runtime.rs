@@ -31,7 +31,10 @@ macro_rules! value {
 }
 
 mod code;
+mod ir;
+mod vm;
 use code::{About, AskCode, Branch, Call, Code, Ex, From, RunCode, Slot, St, TextFn};
+pub use vm::Engine;
 
 /// Which question: module index, flow name, question name.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -141,12 +144,18 @@ struct Frame<'c, 'p> {
 /// and a value checked for one flow is known to fit all of them (see
 /// [`crate::value::Payload`]). Kept in the [`Project`], whose declarations
 /// never move or change.
+///
+/// It also keeps the IR of the flows of the project, lowered the first time
+/// a run needs one ([`vm::IrCache`]).
 #[derive(Default)]
-pub struct Shapes(Mutex<HashMap<usize, Shape>>);
+pub struct Shapes {
+    shapes: Mutex<HashMap<usize, Shape>>,
+    ir: vm::IrCache,
+}
 
 impl Shapes {
     fn get(&self, at: usize) -> Option<Shape> {
-        let shapes = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let shapes = self.shapes.lock().unwrap_or_else(|e| e.into_inner());
         shapes.get(&at).map(|s| match s {
             Shape::Record(f, id) => Shape::Record(f.clone(), *id),
             Shape::Variant(o, id) => Shape::Variant(o.clone(), *id),
@@ -154,7 +163,7 @@ impl Shapes {
     }
 
     fn insert(&self, at: usize, shape: Shape) {
-        let mut shapes = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut shapes = self.shapes.lock().unwrap_or_else(|e| e.into_inner());
         shapes.entry(at).or_insert(shape);
     }
 }
@@ -204,6 +213,26 @@ pub struct Runtime<'p, 'a> {
     /// Keep what each question showed the AI in the trace ([`Asked`]), for
     /// trace files.
     pub record: bool,
+    /// Which engine runs the flows: the virtual machine, or the tree
+    /// interpreter (see [`Engine::default_engine`]).
+    pub engine: Engine,
+    /// The IR of the flows run so far, by their number in the project's
+    /// cache (see [`vm::IrCache`]).
+    irs: Vec<Option<Arc<ir::Ir>>>,
+    /// The registers of the frames of the virtual machine.
+    stack: Vec<Option<Value>>,
+}
+
+/// One `ask`, as both engines give it to [`Runtime::ask_with`].
+struct Question<'q> {
+    m: usize,
+    flow: &'q str,
+    name: &'q str,
+    prompt: &'q str,
+    answer: &'q TypeRef,
+    using: Option<&'q str>,
+    with: &'q [QualName],
+    fallback: bool,
 }
 
 impl<'p, 'a> Runtime<'p, 'a> {
@@ -218,6 +247,9 @@ impl<'p, 'a> Runtime<'p, 'a> {
             spare: vec![],
             in_order: false,
             record: false,
+            engine: Engine::default_engine(),
+            irs: vec![],
+            stack: vec![],
         }
     }
 
@@ -228,6 +260,15 @@ impl<'p, 'a> Runtime<'p, 'a> {
             Decl::Flow(f) if f.name.name == name => Some(f),
             _ => None,
         })
+    }
+
+    /// The place of flow `name` among the declarations of module `m`.
+    fn flow_at(&self, m: usize, name: &str) -> Option<usize> {
+        self.p.modules[m]
+            .ast
+            .decls
+            .iter()
+            .position(|d| matches!(d, Decl::Flow(f) if f.name.name == name))
     }
 
     pub fn flows(&self, m: usize) -> Vec<&'p FlowDecl> {
@@ -579,6 +620,9 @@ impl<'p, 'a> Runtime<'p, 'a> {
         flow: &'p FlowDecl,
         inputs: Vec<Option<Value>>,
     ) -> Result<Value, Halt> {
+        if self.engine == Engine::Vm {
+            return self.vm_run(m, flow, inputs);
+        }
         if self.depth >= MAX_DEPTH {
             return Err(Halt::Error(format!(
                 "flows called each other more than {MAX_DEPTH} levels deep"
@@ -838,11 +882,6 @@ impl<'p, 'a> Runtime<'p, 'a> {
 
     fn ask(&mut self, fr: &Frame<'_, 'p>, a: &AskCode<'p>) -> Result<Value, Halt> {
         let (m, flow, ask) = (fr.code.m, fr.code.flow, a.ask);
-        let key = StepKey {
-            module: m,
-            flow: flow.name.name.clone(),
-            step: ask.name.name.clone(),
-        };
         let values: Vec<(String, Value)> = match &a.about {
             About::Given(list) => {
                 let mut out = vec![];
@@ -859,33 +898,51 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 })
                 .collect(),
         };
+        let q = Question {
+            m,
+            flow: &flow.name.name,
+            name: &ask.name.name,
+            prompt: &ask.prompt,
+            answer: &ask.answer,
+            using: ask.using.as_ref().map(|u| u.name.as_str()),
+            with: &ask.with,
+            fallback: a.fallback,
+        };
+        self.ask_with(&q, values)
+    }
+
+    /// Asks question `q` about `values` (worked out by the engine), and
+    /// keeps the answer in the path and the trace.
+    fn ask_with(&mut self, q: &Question, values: Vec<(String, Value)>) -> Result<Value, Halt> {
+        let m = q.m;
+        let key = StepKey {
+            module: m,
+            flow: q.flow.to_string(),
+            step: q.name.to_string(),
+        };
         let mut documents = vec![];
-        for q in &ask.with {
-            documents.push(self.document(m, q)?);
+        for d in q.with {
+            documents.push(self.document(m, d)?);
         }
-        let model_name = ask
-            .using
-            .as_ref()
-            .map(|u| u.name.as_str())
-            .unwrap_or("default");
+        let model_name = q.using.unwrap_or("default");
         let model = self
             .p
             .config
             .models
             .get(model_name)
             .ok_or_else(|| Halt::Error(format!("unknown model `{model_name}`")))?;
-        let schema = self.schema(m, &ask.answer);
+        let schema = self.schema(m, q.answer);
 
         #[cfg(not(target_arch = "wasm32"))]
         let started = Instant::now();
         let req = AskRequest {
             key: &key,
-            prompt: &ask.prompt,
+            prompt: q.prompt,
             schema: &schema,
             documents,
             values,
             model,
-            fallback: a.fallback,
+            fallback: q.fallback,
             retries: Default::default(),
         };
         let answer = self.ai.ask(&req);
@@ -895,7 +952,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
         let asked = self.record.then(|| {
             let full = crate::provider::request(&req);
             Asked {
-                prompt: ask.prompt.clone(),
+                prompt: q.prompt.to_string(),
                 documents: req.documents.iter().map(|(n, _)| n.clone()).collect(),
                 values: req.values.clone(),
                 request: serde_json::json!({
@@ -987,6 +1044,9 @@ impl<'p, 'a> Runtime<'p, 'a> {
                             spare: vec![],
                             in_order: false,
                             record,
+                            engine: Engine::Tree,
+                            irs: vec![],
+                            stack: vec![],
                         };
                         let done = rt.branch(shared, b);
                         (done, rt.trace, rt.path)

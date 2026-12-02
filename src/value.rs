@@ -82,6 +82,31 @@ impl Fields {
         }
     }
 
+    /// [`Fields::get_name`], first at position `hint`, where the field was
+    /// found last time; `hint` then remembers where it is found now. Records
+    /// of one type keep their fields in one order, so a place in the program
+    /// that reads a field of such records mostly looks at one position.
+    #[inline]
+    pub(crate) fn get_hinted(
+        &self,
+        k: &Name,
+        hint: &std::sync::atomic::AtomicU32,
+    ) -> Option<&Value> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let at = hint.load(Relaxed) as usize;
+        if let Some((n, v)) = self.0.get(at)
+            && Arc::ptr_eq(n, k)
+        {
+            return Some(v);
+        }
+        let at = match self.0.iter().position(|(n, _)| Arc::ptr_eq(n, k)) {
+            Some(i) => i,
+            None => self.0.iter().position(|(n, _)| same_name(n, k))?,
+        };
+        hint.store(at as u32, Relaxed);
+        Some(&self.0[at].1)
+    }
+
     pub fn contains_key(&self, k: &str) -> bool {
         self.get(k).is_some()
     }

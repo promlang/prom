@@ -1,0 +1,2577 @@
+//! The intermediate representation (IR) of a flow, and its lowering from
+//! the syntax tree. `spec/ir.md` describes it; it is internal, not stable.
+//!
+//! A flow becomes one list of instructions over numbered registers:
+//!
+//! - **Registers.** The first ones are the flow's variables, inputs and
+//!   loop items (one each, as in [`super::code`]); the others are
+//!   temporaries. A temporary read as [`Op::Tmp`] is read once, and the
+//!   instruction that reads it takes its value; one read as [`Op::Reg`] is
+//!   read several times and cleared by an explicit [`Ins::Clear`].
+//! - **Control flow is explicit.** Conditions, `when`, `one of`, loops,
+//!   `and`, `or` and `value_or` become jumps between labels (instruction
+//!   numbers). A *block* is a run of instructions that only the first is
+//!   jumped to, ending with a jump, a return or a failure.
+//! - **Operands** are registers, constants or *paths* (a variable and the
+//!   names of fields read from it, lent without copying).
+//! - **Typed operations** where the types are known in the flow (integers
+//!   counted, compared and added); each falls back to the general operation
+//!   on other values, so a wrong guess changes nothing but speed.
+//! - **Runtime services** (running another flow, asking, `together`,
+//!   built-ins, files) are single instructions that call the runtime
+//!   (`super::vm`), the future boundary between generated code and the
+//!   runtime kernel.
+//!
+//! Lowering keeps every observable behaviour of the tree interpreter: the
+//! order values are worked out in, which error comes first, and what each
+//! message says. Where a path is read later than the tree interpreter would
+//! read it, it is only when nothing in between can fail or do anything.
+
+use super::code::TextFn;
+use super::{Runtime, has_fallback};
+use crate::ast::*;
+use crate::value::{Name, Schema, Value, name};
+use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::AtomicU32;
+
+/// A register of a frame.
+pub(super) type Reg = u32;
+/// The number of an instruction, the start of a block.
+pub(super) type Label = u32;
+
+/// An operand.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Op {
+    /// A temporary read once: the instruction takes its value.
+    Tmp(Reg),
+    /// A temporary read several times (cleared by [`Ins::Clear`]).
+    Reg(Reg),
+    /// A variable, input or loop item; when it has no value, the name is an
+    /// answer of a choice: the constant `label`.
+    Var(Reg, u32),
+    /// A constant.
+    Const(u32),
+    /// A variable and fields read from it ([`PathInfo`]), lent.
+    Path(u32),
+}
+
+/// What is known of a value's type in a flow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Ty {
+    /// Nothing is known yet (a variable not set anywhere seen so far).
+    None,
+    Int,
+    Num,
+    Text,
+    Bool,
+    List,
+    Record,
+    Table,
+    Any,
+}
+
+impl Ty {
+    fn join(self, other: Ty) -> Ty {
+        match (self, other) {
+            (Ty::None, t) | (t, Ty::None) => t,
+            (a, b) if a == b => a,
+            _ => Ty::Any,
+        }
+    }
+}
+
+/// `x.a.b`: a variable (or loop item, or input) and the fields read from
+/// it. When the variable has no value, the whole is `unset`.
+pub(super) struct PathInfo {
+    pub slot: Reg,
+    /// Each field, and where it was found last time (see
+    /// [`crate::value::Fields::get_hinted`]).
+    pub names: Box<[(Name, AtomicU32)]>,
+    /// A constant (an option of a choice with fields written without
+    /// fields), or an error message.
+    pub unset: Result<u32, u32>,
+}
+
+/// The built-ins with a fixed number of values.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Builtin {
+    Count,
+    Keys,
+    /// `sum(list, field)`: the field's name (a text).
+    Sum(u32),
+    ReadFile,
+    First,
+    Last,
+    Part,
+    Item,
+    /// `sort(list)` or `sort(list, field)`: the field's name (a text).
+    Sort(Option<u32>),
+    Div,
+    Rem,
+    /// The built-ins that only look at their values: the name (a text).
+    Text(TextFn, u32),
+}
+
+/// What `when` or `one of` with only written answers jumps to: the label for
+/// each text, the first one written winning.
+pub(super) struct SwitchInfo {
+    pub small: Box<[(Box<str>, Label)]>,
+    pub map: HashMap<Box<str>, Label, BuildFnv>,
+    pub default: Label,
+}
+
+/// `{ ... }`: the values in written order, then the fields of the record in
+/// the order of their names, each the value with that number or `kind`.
+pub(super) struct RecordInfo {
+    pub values: Box<[Op]>,
+    pub layout: Box<[(Name, Option<usize>)]>,
+    pub kind: Option<Value>,
+}
+
+pub(super) struct CallInfo {
+    /// The flow run: its module, the place of its declaration in the module,
+    /// and its number in the project's cache.
+    pub module: usize,
+    pub decl: usize,
+    pub id: u32,
+    /// The values after `with`, in written order.
+    pub args: Box<[Op]>,
+    pub inputs: Box<[From]>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum From {
+    /// The value after `with` with that number.
+    Arg(usize),
+    /// The variable of the same name, if there is one.
+    Name(Option<Reg>),
+}
+
+/// A flow run in place: its inputs, as the runtime checks them when it
+/// starts a flow.
+pub(super) struct InlineInfo {
+    pub flow: String,
+    /// The register of each input, its name, its shape, what a value that
+    /// has the shape remembers, and the values that fit it as they are.
+    pub inputs: Box<[(Reg, String, Schema, Option<u64>, Fits)]>,
+}
+
+/// One `ask`, with what it needs from the tree (owned, so that the IR can be
+/// kept in the project).
+pub(super) struct AskInfo {
+    pub name: String,
+    pub prompt: String,
+    pub answer: TypeRef,
+    pub using: Option<String>,
+    pub with: Vec<QualName>,
+    pub fallback: bool,
+    pub about: AskAbout,
+}
+
+pub(super) enum AskAbout {
+    Given(Box<[(String, Op)]>),
+    Inputs(Box<[(String, Option<Reg>)]>),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Ins {
+    /// `dst = a`.
+    Mov {
+        dst: Reg,
+        a: Op,
+    },
+    /// `dst` has no value.
+    Clear {
+        dst: Reg,
+    },
+    /// Registers `from` to `to` (not included) have no value.
+    ClearRange {
+        from: Reg,
+        to: Reg,
+    },
+    /// `dst` is what `src` is, or has no value when `src` has none.
+    Copy {
+        dst: Reg,
+        src: Reg,
+    },
+    /// The start of a flow run in place ([`InlineInfo`]): fails when flows
+    /// run too deep or an input has no value, and gives each input its
+    /// declared shape (a runtime service).
+    Inputs {
+        info: u32,
+    },
+    /// Reads `a` (which may fail) and forgets it.
+    Drop {
+        a: Op,
+    },
+    /// Fails with the message `msg` (a text).
+    Fail {
+        msg: u32,
+    },
+    /// `base.name` of a value that is not a variable.
+    Field {
+        dst: Reg,
+        a: Op,
+        name: u32,
+    },
+    Index {
+        dst: Reg,
+        a: Op,
+        b: Op,
+    },
+    Has {
+        dst: Reg,
+        a: Op,
+        b: Op,
+    },
+    Neg {
+        dst: Reg,
+        a: Op,
+    },
+    /// `a is "text"` (`eq`) or `a is not "text"`, as a value.
+    IsText {
+        dst: Reg,
+        a: Op,
+        text: u32,
+        eq: bool,
+    },
+    /// The operators that compare, and `-`, `*`, `/`.
+    Bin {
+        op: BinOp,
+        dst: Reg,
+        a: Op,
+        b: Op,
+    },
+    /// `a + b`: joins texts and lists in place when `a` is a temporary.
+    Add {
+        dst: Reg,
+        a: Op,
+        b: Op,
+    },
+    /// `a + b`, `a - b`, `a * b` on integers (else as `Add` and `Bin`).
+    AddInt {
+        dst: Reg,
+        a: Op,
+        b: Op,
+    },
+    SubInt {
+        dst: Reg,
+        a: Op,
+        b: Op,
+    },
+    MulInt {
+        dst: Reg,
+        a: Op,
+        b: Op,
+    },
+    /// `slot = slot + a`, `slot` having a value: appends in place.
+    Append {
+        slot: Reg,
+        a: Op,
+    },
+    Call {
+        f: Builtin,
+        dst: Reg,
+        args: [Op; 3],
+    },
+    /// A built-in that only looks at its values, given any number of them.
+    CallN {
+        f: TextFn,
+        name: u32,
+        dst: Reg,
+        args: u32,
+    },
+    /// Fails unless `a` is a whole number, or text (`what` names the
+    /// operation, a text).
+    NeedInt {
+        a: Op,
+        what: u32,
+    },
+    NeedText {
+        a: Op,
+        what: u32,
+    },
+    List {
+        dst: Reg,
+        items: u32,
+    },
+    Record {
+        dst: Reg,
+        rec: u32,
+    },
+    /// `dst = a`, which must be a record (`with`).
+    UpdateStart {
+        dst: Reg,
+        a: Op,
+    },
+    /// Field `name` (a name) of the record in `dst` is `a`.
+    UpdateField {
+        dst: Reg,
+        name: u32,
+        a: Op,
+    },
+    /// `add a to list`.
+    Push {
+        list: Option<Reg>,
+        name: u32,
+        a: Op,
+    },
+    /// `set table[key] to a`.
+    SetEntry {
+        table: Option<Reg>,
+        name: u32,
+        key: Op,
+        a: Op,
+    },
+    /// `remove key from table`.
+    Remove {
+        table: Option<Reg>,
+        name: u32,
+        key: Op,
+    },
+    /// Runs another flow (a runtime service).
+    Run {
+        dst: Reg,
+        call: u32,
+    },
+    /// Asks the AI (a runtime service).
+    Ask {
+        dst: Reg,
+        ask: u32,
+    },
+    /// Runs the branches of `together` (a runtime service): each branch is
+    /// a block of this flow that ends with `Ret`, and its value goes to its
+    /// register.
+    Together {
+        t: u32,
+    },
+    // ----- control flow -----
+    Jmp {
+        to: Label,
+    },
+    /// On `a`, which must be yes/no.
+    Br {
+        a: Op,
+        t: Label,
+        f: Label,
+    },
+    BrCmp {
+        op: BinOp,
+        a: Op,
+        b: Op,
+        t: Label,
+        f: Label,
+    },
+    /// `BrCmp` on two integers (else as `BrCmp`).
+    BrCmpInt {
+        op: BinOp,
+        a: Op,
+        b: Op,
+        t: Label,
+        f: Label,
+    },
+    BrText {
+        a: Op,
+        text: u32,
+        eq: bool,
+        t: Label,
+        f: Label,
+    },
+    BrEq {
+        a: Op,
+        b: Op,
+        t: Label,
+        f: Label,
+    },
+    /// `a is one of b` where `b` is one value (a list, or not).
+    BrIn {
+        a: Op,
+        b: Op,
+        t: Label,
+        f: Label,
+    },
+    BrMissing {
+        a: Op,
+        t: Label,
+        f: Label,
+    },
+    /// On whether `slot` has a value.
+    BrSet {
+        slot: Reg,
+        t: Label,
+        f: Label,
+    },
+    /// To the label of the text `a` is ([`SwitchInfo`]).
+    Switch {
+        a: Op,
+        table: u32,
+    },
+    /// `no when matched a`.
+    NoMatch {
+        a: Op,
+    },
+    /// `for each` over a list: `list = a`, `at = 0`.
+    IterStart {
+        list: Reg,
+        at: Reg,
+        a: Op,
+    },
+    /// The next item into `item`, or to `exit`.
+    IterNext {
+        list: Reg,
+        at: Reg,
+        item: Reg,
+        exit: Label,
+    },
+    /// `for each n from ... to ...`: the next number into `item`, or to
+    /// `exit`. `cur` and `end` hold whole numbers (`cur` none once past
+    /// the end).
+    RangeNext {
+        cur: Reg,
+        end: Reg,
+        item: Reg,
+        exit: Label,
+    },
+    /// One more round of `repeat while`: fails with `msg` past the limit.
+    Tick {
+        counter: Reg,
+        limit: u64,
+        msg: u32,
+    },
+    Ret {
+        a: Op,
+    },
+    Stop {
+        a: Op,
+    },
+}
+
+/// The values that fit an input's type as they are, without looking further.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Fits {
+    Text,
+    Int,
+    Bool,
+    /// Others: the shape a list or record remembers, or `conform`.
+    Other,
+}
+
+/// A flow lowered to IR.
+pub(super) struct Ir {
+    /// The flow: its module and its place among the module's declarations.
+    pub module: usize,
+    pub decl: usize,
+    pub regs: u32,
+    pub inputs: Box<[Reg]>,
+    /// Each input has a register of its own (no two inputs of one name).
+    pub distinct_inputs: bool,
+    /// For each input, the values that fit its type as they are.
+    pub fits: Box<[Fits]>,
+    /// The shape of each input, and what a value that has it remembers.
+    pub schemas: Box<[(Schema, Option<u64>)]>,
+    pub code: Box<[Ins]>,
+    pub consts: Box<[Value]>,
+    pub texts: Box<[Box<str>]>,
+    pub names: Box<[Name]>,
+    pub paths: Box<[PathInfo]>,
+    pub lists: Box<[Box<[Op]>]>,
+    pub records: Box<[RecordInfo]>,
+    pub calls: Box<[CallInfo]>,
+    pub asks: Box<[AskInfo]>,
+    pub switches: Box<[SwitchInfo]>,
+    /// For each `together`: each branch's register and block.
+    pub togethers: Box<[Box<[(Reg, Label)]>]>,
+    pub inlines: Box<[InlineInfo]>,
+}
+
+/// FNV-1a: texts in a switch are short.
+#[derive(Default, Clone, Copy)]
+pub(super) struct BuildFnv;
+
+pub(super) struct Fnv(u64);
+
+impl std::hash::BuildHasher for BuildFnv {
+    type Hasher = Fnv;
+    fn build_hasher(&self) -> Fnv {
+        Fnv(0xcbf2_9ce4_8422_2325)
+    }
+}
+
+impl std::hash::Hasher for Fnv {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.0 = (self.0 ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3);
+        }
+    }
+}
+
+/// A flow of at most this many instructions that runs no other flow is run
+/// in place.
+const INLINE_MAX: usize = 48;
+
+/// Whether `stmts` run no other flow, ask nothing and have no `together`.
+fn leaf(stmts: &[Stmt]) -> bool {
+    stmts.iter().all(|s| match s {
+        Stmt::Ask(_) | Stmt::HandOver { .. } | Stmt::Together { .. } => false,
+        Stmt::Set { value, .. } | Stmt::Add { value, .. } => leaf_expr(value),
+        Stmt::SetEntry { key, value, .. } => leaf_expr(key) && leaf_expr(value),
+        Stmt::Remove { key, .. } => leaf_expr(key),
+        Stmt::If {
+            cond,
+            then,
+            otherwise,
+            ..
+        } => leaf_expr(cond) && leaf(then) && otherwise.as_deref().is_none_or(leaf),
+        Stmt::When(g) => {
+            leaf_expr(&g.subject)
+                && g.arms
+                    .iter()
+                    .all(|a| a.values.iter().all(leaf_expr) && leaf(&a.body))
+                && g.otherwise.as_deref().is_none_or(leaf)
+        }
+        Stmt::ForEach { iter, body, .. } => leaf_expr(iter) && leaf(body),
+        Stmt::ForRange { from, to, body, .. } => leaf_expr(from) && leaf_expr(to) && leaf(body),
+        Stmt::RepeatWhile { cond, body, .. } => leaf_expr(cond) && leaf(body),
+        Stmt::Finish { value, .. } => value.as_ref().is_none_or(leaf_expr),
+        Stmt::Stop { message, .. } => leaf_expr(message),
+        Stmt::Expr(e) => leaf_expr(e),
+    })
+}
+
+fn leaf_expr(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Run(_) => false,
+        ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::Str(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Missing
+        | ExprKind::Var(_)
+        | ExprKind::NewTable(_) => true,
+        ExprKind::Field(b, _) | ExprKind::Unary(_, b) => leaf_expr(b),
+        ExprKind::Index(a, b) | ExprKind::Has(a, b) | ExprKind::Binary(_, a, b) => {
+            leaf_expr(a) && leaf_expr(b)
+        }
+        ExprKind::Call(f, args) => leaf_expr(f) && args.iter().all(leaf_expr),
+        ExprKind::OneOf { value, items, .. } => leaf_expr(value) && items.iter().all(leaf_expr),
+        ExprKind::List(items) => items.iter().all(leaf_expr),
+        ExprKind::Record { fields, .. } => fields.iter().all(|(_, v)| leaf_expr(v)),
+        ExprKind::Update(b, fields) => leaf_expr(b) && fields.iter().all(|(_, v)| leaf_expr(v)),
+    }
+}
+
+/// Up to this many texts, a switch compares them one by one.
+const SMALL_SWITCH: usize = 6;
+
+struct Lower<'r, 'p, 'a> {
+    rt: &'r Runtime<'p, 'a>,
+    m: usize,
+    flow: &'p FlowDecl,
+    vars: HashMap<&'p str, Reg>,
+    /// What is known of the type of each variable.
+    var_ty: HashMap<&'p str, Ty>,
+    loops: Vec<(&'p str, Reg, Ty)>,
+    slots: u32,
+    /// The next free temporary, and the most used.
+    next: u32,
+    top: u32,
+    code: Vec<Ins>,
+    /// Where each label is, once placed.
+    labels: Vec<u32>,
+    consts: Vec<Value>,
+    texts: Vec<Box<str>>,
+    text_at: HashMap<String, u32>,
+    names: Vec<Name>,
+    paths: Vec<PathInfo>,
+    lists: Vec<Box<[Op]>>,
+    records: Vec<RecordInfo>,
+    calls: Vec<CallInfo>,
+    asks: Vec<AskInfo>,
+    switches: Vec<SwitchInfo>,
+    togethers: Vec<Box<[(Reg, Label)]>>,
+    inlines: Vec<InlineInfo>,
+    /// The constant of each answer written as a name.
+    label_at: HashMap<String, u32>,
+}
+
+const UNPLACED: u32 = u32::MAX;
+
+impl<'p, 'a> Runtime<'p, 'a> {
+    /// Lowers `flow` (declaration `decl` of module `m`) to IR.
+    pub(super) fn lower(&self, m: usize, decl: usize, flow: &'p FlowDecl) -> Ir {
+        let mut l = Lower {
+            rt: self,
+            m,
+            flow,
+            vars: HashMap::new(),
+            var_ty: HashMap::new(),
+            loops: vec![],
+            slots: 0,
+            next: 0,
+            top: 0,
+            code: vec![],
+            labels: vec![],
+            consts: vec![],
+            texts: vec![],
+            text_at: HashMap::new(),
+            names: vec![],
+            paths: vec![],
+            lists: vec![],
+            records: vec![],
+            calls: vec![],
+            asks: vec![],
+            switches: vec![],
+            togethers: vec![],
+            inlines: vec![],
+            label_at: HashMap::new(),
+        };
+        // Constant 0 is `missing`: the operand of unused places.
+        l.konst(Value::Missing);
+        let inputs: Vec<Reg> = flow.inputs.iter().map(|i| l.var(&i.name.name)).collect();
+        l.declare(&flow.body);
+        l.infer();
+        // Every loop gets its own slot as the body is lowered; temporaries
+        // come after all of them, so they are counted first.
+        l.slots += count_loops(&flow.body);
+        l.next = l.slots;
+        l.top = l.slots;
+        let mut loop_slot = l.slots - count_loops(&flow.body);
+        l.block(&flow.body, &mut loop_slot);
+        match &flow.gives {
+            None => {
+                let c = l.konst(Value::Missing);
+                l.emit(Ins::Ret { a: Op::Const(c) });
+            }
+            Some(_) => {
+                let msg = l.text(&format!("flow `{}` ended without `finish`", flow.name.name));
+                l.emit(Ins::Fail { msg });
+            }
+        }
+        l.finish(decl, inputs)
+    }
+}
+
+/// How many loops `stmts` has, nested ones included.
+fn count_loops(stmts: &[Stmt]) -> u32 {
+    stmts
+        .iter()
+        .map(|s| match s {
+            Stmt::ForEach { body, .. } | Stmt::ForRange { body, .. } => 1 + count_loops(body),
+            Stmt::RepeatWhile { body, .. } => count_loops(body),
+            Stmt::If {
+                then, otherwise, ..
+            } => count_loops(then) + otherwise.as_deref().map_or(0, count_loops),
+            Stmt::When(g) => {
+                g.arms.iter().map(|a| count_loops(&a.body)).sum::<u32>()
+                    + g.otherwise.as_deref().map_or(0, count_loops)
+            }
+            _ => 0,
+        })
+        .sum()
+}
+
+impl<'p> Lower<'_, 'p, '_> {
+    fn finish(mut self, decl: usize, inputs: Vec<Reg>) -> Ir {
+        // Labels become instruction numbers.
+        let labels = std::mem::take(&mut self.labels);
+        let at = |l: Label| {
+            let to = labels[l as usize];
+            debug_assert!(to != UNPLACED, "a label never placed");
+            to
+        };
+        for ins in &mut self.code {
+            match ins {
+                Ins::Jmp { to } => *to = at(*to),
+                Ins::Br { t, f, .. }
+                | Ins::BrCmp { t, f, .. }
+                | Ins::BrCmpInt { t, f, .. }
+                | Ins::BrText { t, f, .. }
+                | Ins::BrEq { t, f, .. }
+                | Ins::BrIn { t, f, .. }
+                | Ins::BrMissing { t, f, .. }
+                | Ins::BrSet { t, f, .. } => {
+                    *t = at(*t);
+                    *f = at(*f);
+                }
+                Ins::IterNext { exit, .. } | Ins::RangeNext { exit, .. } => *exit = at(*exit),
+                _ => {}
+            }
+        }
+        for s in &mut self.switches {
+            for (_, l) in s.small.iter_mut() {
+                *l = at(*l);
+            }
+            for l in s.map.values_mut() {
+                *l = at(*l);
+            }
+            s.default = at(s.default);
+        }
+        for t in &mut self.togethers {
+            for (_, l) in t.iter_mut() {
+                *l = at(*l);
+            }
+        }
+        self.thread_jumps();
+        let rt = self.rt;
+        let schemas: Box<[(Schema, Option<u64>)]> = self
+            .flow
+            .inputs
+            .iter()
+            .map(|i| {
+                let s = rt.input_schema_in(self.m, i, true);
+                let key = s.shape_key();
+                (s, key)
+            })
+            .collect();
+        let fits = schemas
+            .iter()
+            .map(|(s, _)| match s {
+                Schema::Text => Fits::Text,
+                Schema::Integer => Fits::Int,
+                Schema::Bool => Fits::Bool,
+                _ => Fits::Other,
+            })
+            .collect();
+        let mut seen = inputs.clone();
+        seen.sort_unstable();
+        seen.dedup();
+        Ir {
+            distinct_inputs: seen.len() == inputs.len(),
+            fits,
+            module: self.m,
+            decl,
+            regs: self.top,
+            inputs: inputs.into(),
+            schemas,
+            code: self.code.into(),
+            consts: self.consts.into(),
+            texts: self.texts.into(),
+            names: self.names.into(),
+            paths: self.paths.into(),
+            lists: self.lists.into(),
+            records: self.records.into(),
+            calls: self.calls.into(),
+            asks: self.asks.into(),
+            switches: self.switches.into(),
+            togethers: self.togethers.into(),
+            inlines: self.inlines.into(),
+        }
+    }
+
+    // ----- registers, constants, labels -----
+
+    fn var(&mut self, name: &'p str) -> Reg {
+        if let Some(&s) = self.vars.get(name) {
+            return s;
+        }
+        let s = self.slots;
+        self.slots += 1;
+        self.vars.insert(name, s);
+        s
+    }
+
+    fn emits(&self, e: &Expr) -> bool {
+        emits_code_in(self, e)
+    }
+
+    fn tmp(&mut self) -> Reg {
+        let r = self.next;
+        self.next += 1;
+        self.top = self.top.max(self.next);
+        r
+    }
+
+    fn konst(&mut self, v: Value) -> u32 {
+        self.consts.push(v);
+        (self.consts.len() - 1) as u32
+    }
+
+    fn text(&mut self, s: &str) -> u32 {
+        if let Some(&i) = self.text_at.get(s) {
+            return i;
+        }
+        self.texts.push(s.into());
+        let i = (self.texts.len() - 1) as u32;
+        self.text_at.insert(s.to_string(), i);
+        i
+    }
+
+    fn name(&mut self, s: &str) -> u32 {
+        self.names.push(name(s));
+        (self.names.len() - 1) as u32
+    }
+
+    fn label(&mut self) -> Label {
+        self.labels.push(UNPLACED);
+        (self.labels.len() - 1) as Label
+    }
+
+    fn place(&mut self, l: Label) {
+        self.labels[l as usize] = self.code.len() as u32;
+    }
+
+    fn emit(&mut self, i: Ins) {
+        self.code.push(i);
+    }
+
+    /// Puts the value of `a` in a new temporary.
+    fn into_tmp(&mut self, a: Op) -> Reg {
+        if let Op::Tmp(r) = a {
+            return r;
+        }
+        let r = self.tmp();
+        self.emit(Ins::Mov { dst: r, a });
+        r
+    }
+
+    // ----- names and types -----
+
+    fn declare(&mut self, stmts: &'p [Stmt]) {
+        for s in stmts {
+            match s {
+                Stmt::Ask(a) => {
+                    self.var(&a.name.name);
+                }
+                Stmt::Set { name, .. } => {
+                    self.var(&name.name);
+                }
+                Stmt::If {
+                    then, otherwise, ..
+                } => {
+                    self.declare(then);
+                    if let Some(b) = otherwise {
+                        self.declare(b);
+                    }
+                }
+                Stmt::When(g) => {
+                    for arm in &g.arms {
+                        self.declare(&arm.body);
+                    }
+                    if let Some(b) = &g.otherwise {
+                        self.declare(b);
+                    }
+                }
+                Stmt::ForEach { body, .. }
+                | Stmt::ForRange { body, .. }
+                | Stmt::RepeatWhile { body, .. } => self.declare(body),
+                Stmt::Together { branches, .. } => self.declare(branches),
+                _ => {}
+            }
+        }
+    }
+
+    /// What is known of the type of each variable: the declared type of an
+    /// input, joined with the type of every value `set` gives it, until
+    /// nothing changes.
+    fn infer(&mut self) {
+        for i in &self.flow.inputs {
+            let t = match &i.ty {
+                Some(t) => self.type_ref(t),
+                None => Ty::Any,
+            };
+            self.var_ty.insert(&i.name.name, t);
+        }
+        loop {
+            let before = self.var_ty.clone();
+            let mut loops = vec![];
+            self.infer_block(&self.flow.body, &mut loops);
+            if before == self.var_ty {
+                break;
+            }
+        }
+    }
+
+    fn type_ref(&self, t: &TypeRef) -> Ty {
+        match t {
+            TypeRef::YesNo(_) => Ty::Bool,
+            TypeRef::List(..) => Ty::List,
+            TypeRef::Table(..) => Ty::Table,
+            TypeRef::OneOf(..) => Ty::Any,
+            TypeRef::Named(q) => match q.parts.as_slice() {
+                [n] if n.name == "text" => Ty::Text,
+                [n] if n.name == "integer" => Ty::Int,
+                [n] if n.name == "number" => Ty::Any,
+                _ => match self.rt.type_decl(self.m, q) {
+                    Some((_, Decl::Record(_))) => Ty::Record,
+                    _ => Ty::Any,
+                },
+            },
+        }
+    }
+
+    fn infer_block(&mut self, stmts: &'p [Stmt], loops: &mut Vec<(&'p str, Ty)>) {
+        for s in stmts {
+            match s {
+                Stmt::Ask(a) => self.widen(&a.name.name, Ty::Any),
+                Stmt::Set { name, value } => {
+                    let t = self.ty_in(value, loops);
+                    self.widen(&name.name, t);
+                }
+                Stmt::If {
+                    then, otherwise, ..
+                } => {
+                    self.infer_block(then, loops);
+                    if let Some(b) = otherwise {
+                        self.infer_block(b, loops);
+                    }
+                }
+                Stmt::When(g) => {
+                    for arm in &g.arms {
+                        self.infer_block(&arm.body, loops);
+                    }
+                    if let Some(b) = &g.otherwise {
+                        self.infer_block(b, loops);
+                    }
+                }
+                Stmt::ForEach { var, body, .. } => {
+                    loops.push((&var.name, Ty::Any));
+                    self.infer_block(body, loops);
+                    loops.pop();
+                }
+                Stmt::ForRange { var, body, .. } => {
+                    loops.push((&var.name, Ty::Int));
+                    self.infer_block(body, loops);
+                    loops.pop();
+                }
+                Stmt::RepeatWhile { body, .. } => self.infer_block(body, loops),
+                Stmt::Together { branches, .. } => self.infer_block(branches, loops),
+                _ => {}
+            }
+        }
+    }
+
+    fn widen(&mut self, name: &'p str, t: Ty) {
+        let e = self.var_ty.entry(name).or_insert(Ty::None);
+        *e = e.join(t);
+    }
+
+    /// What is known of the type of `e`, with `loops` the loop items around.
+    fn ty_in(&self, e: &Expr, loops: &[(&str, Ty)]) -> Ty {
+        match &e.kind {
+            ExprKind::Int(_) => Ty::Int,
+            ExprKind::Float(_) => Ty::Num,
+            ExprKind::Str(_) => Ty::Text,
+            ExprKind::Bool(_) => Ty::Bool,
+            ExprKind::Var(n) => match loops.iter().rev().find(|(l, _)| l == n) {
+                Some((_, t)) => *t,
+                None => self.var_ty.get(n.as_str()).copied().unwrap_or(Ty::Any),
+            },
+            ExprKind::Unary(UnOp::Not, _) => Ty::Bool,
+            ExprKind::Unary(UnOp::Neg, x) => match self.ty_in(x, loops) {
+                Ty::Int => Ty::Int,
+                _ => Ty::Any,
+            },
+            ExprKind::Binary(op, l, r) => match op {
+                BinOp::And
+                | BinOp::Or
+                | BinOp::Eq
+                | BinOp::Ne
+                | BinOp::Lt
+                | BinOp::Le
+                | BinOp::Gt
+                | BinOp::Ge => Ty::Bool,
+                BinOp::Div => Ty::Any,
+                _ => match (self.ty_in(l, loops), self.ty_in(r, loops)) {
+                    (Ty::Int, Ty::Int) => Ty::Int,
+                    (Ty::Text, Ty::Text) if *op == BinOp::Add => Ty::Text,
+                    (Ty::List, Ty::List) if *op == BinOp::Add => Ty::List,
+                    (Ty::None, _) | (_, Ty::None) => Ty::None,
+                    _ => Ty::Any,
+                },
+            },
+            ExprKind::OneOf { .. } | ExprKind::Has(..) => Ty::Bool,
+            ExprKind::List(_) => Ty::List,
+            ExprKind::NewTable(_) => Ty::Table,
+            ExprKind::Record { .. } => Ty::Record,
+            ExprKind::Call(f, args) => match (&f.kind, args.as_slice()) {
+                (ExprKind::Var(n), _) => match n.as_str() {
+                    "count" | "length" | "div" | "rem" => Ty::Int,
+                    "trim" | "lower" | "upper" | "join" | "text_of" | "normalize" | "decompose"
+                    | "character_of" | "read_file" => Ty::Text,
+                    "starts_with" | "ends_with" | "contains" | "is_letter" | "is_numeric"
+                    | "is_mark" => Ty::Bool,
+                    "characters" | "lines" | "split" | "keys" | "sort" => Ty::List,
+                    _ => Ty::Any,
+                },
+                _ => Ty::Any,
+            },
+            _ => Ty::Any,
+        }
+    }
+
+    fn ty(&self, e: &Expr) -> Ty {
+        let loops: Vec<(&str, Ty)> = self.loops.iter().map(|(n, _, t)| (*n, *t)).collect();
+        self.ty_in(e, &loops)
+    }
+
+    /// The register `name` reads where the line being lowered runs: the
+    /// innermost loop item of that name, else the variable.
+    fn lookup(&self, name: &str) -> Option<Reg> {
+        self.loops
+            .iter()
+            .rev()
+            .find_map(|(n, s, _)| (*n == name).then_some(*s))
+            .or_else(|| self.vars.get(name).copied())
+    }
+
+    // ----- statements -----
+
+    fn block(&mut self, stmts: &'p [Stmt], loop_slot: &mut u32) {
+        for (i, s) in stmts.iter().enumerate() {
+            let mark = self.next;
+            self.stmt(s, &stmts[i + 1..], loop_slot);
+            self.next = mark;
+        }
+    }
+
+    fn ask(&mut self, a: &'p AskStmt, rest: &'p [Stmt]) -> u32 {
+        let about = match &a.about {
+            Some(list) => {
+                let names: Vec<String> = list
+                    .iter()
+                    .map(|e| {
+                        e.as_path()
+                            .and_then(|p| p.last().map(|s| s.to_string()))
+                            .unwrap_or_else(|| "value".into())
+                    })
+                    .collect();
+                let ops = self.operands(&list.iter().collect::<Vec<_>>());
+                AskAbout::Given(names.into_iter().zip(ops).collect())
+            }
+            None => AskAbout::Inputs(
+                self.flow
+                    .inputs
+                    .iter()
+                    .map(|i| (i.name.name.clone(), self.lookup(&i.name.name)))
+                    .collect(),
+            ),
+        };
+        self.asks.push(AskInfo {
+            name: a.name.name.clone(),
+            prompt: a.prompt.clone(),
+            answer: a.answer.clone(),
+            using: a.using.as_ref().map(|u| u.name.clone()),
+            with: a.with.clone(),
+            fallback: has_fallback(&a.name.name, rest),
+            about,
+        });
+        (self.asks.len() - 1) as u32
+    }
+
+    /// Lowers `e` so that its value ends up in register `dst`.
+    fn expr_to(&mut self, e: &'p Expr, dst: Reg) {
+        let before = self.code.len();
+        let a = self.expr(e);
+        // The instruction that made the temporary writes `dst` directly,
+        // when it is the last one and nothing jumps past it.
+        if let Op::Tmp(r) = a
+            && self.code.len() > before
+            && !self.labels.contains(&(self.code.len() as u32))
+            && let Some(last) = self.code.last_mut()
+            && let Some(d) = dst_of(last)
+            && *d == r
+        {
+            *d = dst;
+            return;
+        }
+        self.emit(Ins::Mov { dst, a });
+    }
+
+    fn stmt(&mut self, s: &'p Stmt, rest: &'p [Stmt], loop_slot: &mut u32) {
+        match s {
+            Stmt::Ask(a) => {
+                let dst = self.var(&a.name.name);
+                let ask = self.ask(a, rest);
+                self.emit(Ins::Ask { dst, ask });
+            }
+            Stmt::Set { name, value } => {
+                let slot = self.var(&name.name);
+                if let ExprKind::Binary(BinOp::Add, l, r) = &value.kind
+                    && matches!(&l.kind, ExprKind::Var(n) if *n == name.name)
+                    && !self.loops.iter().any(|(n, ..)| *n == name.name)
+                {
+                    // `set x to x + more`: appends in place when `x` has a
+                    // value, otherwise works out `x + more` as written.
+                    let (has, none, end) = (self.label(), self.label(), self.label());
+                    self.emit(Ins::BrSet {
+                        slot,
+                        t: has,
+                        f: none,
+                    });
+                    self.place(has);
+                    let more = self.expr(r);
+                    let both_int = self.var_ty.get(name.name.as_str()) == Some(&Ty::Int)
+                        && self.ty(r) == Ty::Int;
+                    if both_int {
+                        let label = self.label_of(&name.name);
+                        self.emit(Ins::AddInt {
+                            dst: slot,
+                            a: Op::Var(slot, label),
+                            b: more,
+                        });
+                    } else {
+                        self.emit(Ins::Append { slot, a: more });
+                    }
+                    self.emit(Ins::Jmp { to: end });
+                    self.place(none);
+                    self.expr_to(value, slot);
+                    self.place(end);
+                    return;
+                }
+                self.expr_to(value, slot);
+            }
+            Stmt::Add { value, list, .. } => {
+                let a = self.expr(value);
+                let name = self.text(&list.name);
+                let list = self.vars.get(list.name.as_str()).copied();
+                self.emit(Ins::Push { list, name, a });
+            }
+            Stmt::SetEntry {
+                table, key, value, ..
+            } => {
+                let key = self.expr(key);
+                let what = self.text("set ...[...] to");
+                // The key is checked before the value is worked out.
+                let key = if self.emits(value) {
+                    let k = self.into_tmp(key);
+                    self.emit(Ins::NeedText {
+                        a: Op::Reg(k),
+                        what,
+                    });
+                    Op::Tmp(k)
+                } else {
+                    key
+                };
+                let a = self.expr(value);
+                let name = self.text(&table.name);
+                let table = self.vars.get(table.name.as_str()).copied();
+                self.emit(Ins::SetEntry {
+                    table,
+                    name,
+                    key,
+                    a,
+                });
+            }
+            Stmt::Remove { key, table, .. } => {
+                let key = self.expr(key);
+                let name = self.text(&table.name);
+                let table = self.vars.get(table.name.as_str()).copied();
+                self.emit(Ins::Remove { table, name, key });
+            }
+            Stmt::If {
+                cond,
+                then,
+                otherwise,
+                ..
+            } => {
+                let (t, f, end) = (self.label(), self.label(), self.label());
+                self.cond(cond, t, f);
+                self.place(t);
+                self.block(then, loop_slot);
+                self.emit(Ins::Jmp { to: end });
+                self.place(f);
+                if let Some(b) = otherwise {
+                    self.block(b, loop_slot);
+                }
+                self.place(end);
+            }
+            Stmt::When(g) => self.when(g, loop_slot),
+            Stmt::ForEach {
+                var, iter, body, ..
+            } => {
+                let a = self.expr(iter);
+                let (list, at) = (self.tmp(), self.tmp());
+                self.emit(Ins::IterStart { list, at, a });
+                let item = *loop_slot;
+                *loop_slot += 1;
+                let (head, exit) = (self.label(), self.label());
+                self.place(head);
+                self.emit(Ins::IterNext {
+                    list,
+                    at,
+                    item,
+                    exit,
+                });
+                self.loops.push((&var.name, item, Ty::Any));
+                self.block(body, loop_slot);
+                self.loops.pop();
+                self.emit(Ins::Jmp { to: head });
+                self.place(exit);
+                self.emit(Ins::Clear { dst: list });
+                self.emit(Ins::Clear { dst: item });
+            }
+            Stmt::ForRange {
+                var,
+                from,
+                to,
+                body,
+                ..
+            } => {
+                let cur = self.tmp();
+                // `from` is checked before `to` is worked out.
+                self.expr_to(from, cur);
+                let what = self.text("for each ... from");
+                self.emit(Ins::NeedInt {
+                    a: Op::Reg(cur),
+                    what,
+                });
+                let end = self.tmp();
+                self.expr_to(to, end);
+                let what = self.text("for each ... to");
+                self.emit(Ins::NeedInt {
+                    a: Op::Reg(end),
+                    what,
+                });
+                let item = *loop_slot;
+                *loop_slot += 1;
+                let (head, exit) = (self.label(), self.label());
+                self.place(head);
+                self.emit(Ins::RangeNext {
+                    cur,
+                    end,
+                    item,
+                    exit,
+                });
+                self.loops.push((&var.name, item, Ty::Int));
+                self.block(body, loop_slot);
+                self.loops.pop();
+                self.emit(Ins::Jmp { to: head });
+                self.place(exit);
+                self.emit(Ins::Clear { dst: item });
+            }
+            Stmt::RepeatWhile {
+                cond, body, span, ..
+            } => {
+                let rt = self.rt;
+                let limit = rt.p.config.max_repeat;
+                let file = rt.p.sources.get(span.file);
+                let (line, _) = file.line_col(span.start as usize);
+                let msg = self.text(&format!(
+                    "the `repeat while` loop on line {line} of {} ran {limit} times and was stopped; \
+                     check that its condition becomes `no`, or raise `max_repeat` under `[run]` in prom.toml",
+                    file.path.display()
+                ));
+                let counter = self.tmp();
+                let zero = self.konst(Value::Int(0));
+                self.emit(Ins::Mov {
+                    dst: counter,
+                    a: Op::Const(zero),
+                });
+                let (head, round, exit) = (self.label(), self.label(), self.label());
+                self.place(head);
+                self.cond(cond, round, exit);
+                self.place(round);
+                self.emit(Ins::Tick {
+                    counter,
+                    limit,
+                    msg,
+                });
+                self.block(body, loop_slot);
+                self.emit(Ins::Jmp { to: head });
+                self.place(exit);
+            }
+            Stmt::Finish { value, .. } => {
+                let a = match value {
+                    Some(e) => self.expr(e),
+                    None => Op::Const(self.konst(Value::Missing)),
+                };
+                self.emit(Ins::Ret { a });
+            }
+            Stmt::Stop { message, .. } => {
+                let a = self.expr(message);
+                self.emit(Ins::Stop { a });
+            }
+            Stmt::HandOver { run, .. } => {
+                let a = self.run(run);
+                self.emit(Ins::Ret { a });
+            }
+            Stmt::Together { branches, .. } => {
+                // Each branch is a block after the instruction, ending with
+                // its value; the instruction runs them and jumps past them.
+                let labels: Vec<Label> = branches.iter().map(|_| self.label()).collect();
+                let end = self.label();
+                let mut list = vec![];
+                for (b, &label) in branches.iter().zip(&labels) {
+                    let dst = match b {
+                        Stmt::Ask(a) => self.var(&a.name.name),
+                        Stmt::Set { name, .. } => self.var(&name.name),
+                        _ => 0,
+                    };
+                    list.push((dst, label));
+                }
+                self.togethers.push(list.into());
+                let t = (self.togethers.len() - 1) as u32;
+                self.emit(Ins::Together { t });
+                self.emit(Ins::Jmp { to: end });
+                for (b, &label) in branches.iter().zip(&labels) {
+                    self.place(label);
+                    let mark = self.next;
+                    match b {
+                        Stmt::Ask(a) => {
+                            let t = self.tmp();
+                            let ask = self.ask(a, rest);
+                            self.emit(Ins::Ask { dst: t, ask });
+                            self.emit(Ins::Ret { a: Op::Tmp(t) });
+                        }
+                        Stmt::Set { value, .. } => {
+                            let a = self.expr(value);
+                            self.emit(Ins::Ret { a });
+                        }
+                        _ => {
+                            let msg =
+                                self.text("each line inside `together` is an `ask` or a `set`");
+                            self.emit(Ins::Fail { msg });
+                        }
+                    }
+                    self.next = mark;
+                }
+                self.place(end);
+            }
+            Stmt::Expr(e) => {
+                let a = self.expr(e);
+                self.emit(Ins::Drop { a });
+            }
+        }
+    }
+
+    /// The constant a name gives when it is not a value: an answer.
+    fn label_of(&mut self, n: &str) -> u32 {
+        if let Some(&c) = self.label_at.get(n) {
+            return c;
+        }
+        let c = self.konst(Value::Choice(n.into()));
+        self.label_at.insert(n.to_string(), c);
+        c
+    }
+
+    fn when(&mut self, g: &'p WhenGroup, loop_slot: &mut u32) {
+        let s = self.expr(&g.subject);
+        // A subject read several times is worked out once.
+        let (s, held) = match s {
+            Op::Var(..) | Op::Const(_) => (s, None),
+            other => {
+                let r = self.into_tmp(other);
+                (Op::Reg(r), Some(r))
+            }
+        };
+        let arms: Vec<Label> = g.arms.iter().map(|_| self.label()).collect();
+        let (other, end) = (self.label(), self.label());
+        let texts: Option<Vec<Vec<String>>> = g
+            .arms
+            .iter()
+            .map(|arm| arm.values.iter().map(|v| self.written_text(v)).collect())
+            .collect();
+        match texts {
+            Some(texts) => {
+                let mut cases = vec![];
+                for (texts, &arm) in texts.into_iter().zip(&arms) {
+                    for t in texts {
+                        cases.push((t, arm));
+                    }
+                }
+                let table = self.switch(cases, other);
+                self.emit(Ins::Switch { a: s, table });
+            }
+            None => {
+                for (arm, &label) in g.arms.iter().zip(&arms) {
+                    for v in &arm.values {
+                        let next = self.label();
+                        self.equals(v, s, label, next);
+                        self.place(next);
+                    }
+                }
+                self.emit(Ins::Jmp { to: other });
+            }
+        }
+        for (arm, &label) in g.arms.iter().zip(&arms) {
+            self.place(label);
+            if let Some(r) = held {
+                self.emit(Ins::Clear { dst: r });
+            }
+            self.block(&arm.body, loop_slot);
+            self.emit(Ins::Jmp { to: end });
+        }
+        self.place(other);
+        match &g.otherwise {
+            Some(b) => {
+                if let Some(r) = held {
+                    self.emit(Ins::Clear { dst: r });
+                }
+                self.block(b, loop_slot);
+            }
+            None => self.emit(Ins::NoMatch { a: s }),
+        }
+        self.place(end);
+    }
+
+    /// The text `e` stands for when it is text written in the program or an
+    /// answer of a choice (a name that is not a value): a match on it is a
+    /// match on that text.
+    fn written_text(&self, e: &Expr) -> Option<String> {
+        match &e.kind {
+            ExprKind::Str(s) => Some(s.clone()),
+            ExprKind::Var(n) if self.lookup(n).is_none() => Some(n.clone()),
+            _ => None,
+        }
+    }
+
+    fn switch(&mut self, cases: Vec<(String, Label)>, default: Label) -> u32 {
+        let mut small: Vec<(Box<str>, Label)> = vec![];
+        let mut map = HashMap::with_hasher(BuildFnv);
+        for (t, l) in cases {
+            if !map.contains_key(t.as_str()) {
+                map.insert(t.clone().into_boxed_str(), l);
+                small.push((t.into_boxed_str(), l));
+            }
+        }
+        if small.len() > SMALL_SWITCH {
+            small.clear();
+        } else {
+            map.clear();
+        }
+        self.switches.push(SwitchInfo {
+            small: small.into(),
+            map,
+            default,
+        });
+        (self.switches.len() - 1) as u32
+    }
+
+    /// Jumps to `t` when the value of `e` equals `s` (`s` read as it is
+    /// now), to `f` otherwise. Text written in the program matches text,
+    /// an answer or a choice with fields with that spelling.
+    fn equals(&mut self, e: &'p Expr, s: Op, t: Label, f: Label) {
+        if let ExprKind::Str(text) = &e.kind {
+            let text = self.text(text);
+            self.emit(Ins::BrText {
+                a: s,
+                text,
+                eq: true,
+                t,
+                f,
+            });
+            return;
+        }
+        let a = self.expr(e);
+        self.emit(Ins::BrEq { a, b: s, t, f });
+    }
+
+    // ----- conditions -----
+
+    /// Jumps to `t` when `e` is yes, to `f` when it is no.
+    fn cond(&mut self, e: &'p Expr, t: Label, f: Label) {
+        match &e.kind {
+            ExprKind::Unary(UnOp::Not, inner) => self.cond(inner, f, t),
+            ExprKind::Binary(BinOp::And, l, r) => {
+                let mid = self.label();
+                self.cond(l, mid, f);
+                self.place(mid);
+                self.cond(r, t, f);
+            }
+            ExprKind::Binary(BinOp::Or, l, r) => {
+                let mid = self.label();
+                self.cond(l, t, mid);
+                self.place(mid);
+                self.cond(r, t, f);
+            }
+            ExprKind::Binary(op @ (BinOp::Eq | BinOp::Ne), l, r)
+                if matches!(r.kind, ExprKind::Str(_)) =>
+            {
+                let ExprKind::Str(s) = &r.kind else {
+                    unreachable!()
+                };
+                let a = self.expr(l);
+                let text = self.text(s);
+                self.emit(Ins::BrText {
+                    a,
+                    text,
+                    eq: *op == BinOp::Eq,
+                    t,
+                    f,
+                });
+            }
+            ExprKind::Binary(
+                op @ (BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge),
+                l,
+                r,
+            ) => {
+                let ints = self.ty(l) == Ty::Int && self.ty(r) == Ty::Int;
+                let [a, b] = self.pair(l, r);
+                let op = *op;
+                self.emit(if ints {
+                    Ins::BrCmpInt { op, a, b, t, f }
+                } else {
+                    Ins::BrCmp { op, a, b, t, f }
+                });
+            }
+            ExprKind::OneOf {
+                value,
+                items,
+                negated,
+            } => {
+                let (t, f) = if *negated { (f, t) } else { (t, f) };
+                match items.as_slice() {
+                    [only] if !matches!(only.kind, ExprKind::Str(_)) => {
+                        let [a, b] = self.pair(value, only);
+                        self.emit(Ins::BrIn { a, b, t, f });
+                    }
+                    _ => {
+                        let v = self.expr(value);
+                        let texts: Option<Vec<String>> =
+                            items.iter().map(|i| self.written_text(i)).collect();
+                        if let Some(texts) = texts {
+                            let cases = texts.into_iter().map(|s| (s, t)).collect();
+                            let table = self.switch(cases, f);
+                            self.emit(Ins::Switch { a: v, table });
+                            return;
+                        }
+                        let (v, held) = match v {
+                            Op::Var(..) | Op::Const(_) => (v, None),
+                            other => {
+                                let r = self.into_tmp(other);
+                                (Op::Reg(r), Some(r))
+                            }
+                        };
+                        let (yes, no) = match held {
+                            Some(_) => (self.label(), self.label()),
+                            None => (t, f),
+                        };
+                        for it in items {
+                            let next = self.label();
+                            self.equals(it, v, yes, next);
+                            self.place(next);
+                        }
+                        self.emit(Ins::Jmp { to: no });
+                        if let Some(r) = held {
+                            self.place(yes);
+                            self.emit(Ins::Clear { dst: r });
+                            self.emit(Ins::Jmp { to: t });
+                            self.place(no);
+                            self.emit(Ins::Clear { dst: r });
+                            self.emit(Ins::Jmp { to: f });
+                        }
+                    }
+                }
+            }
+            _ => {
+                let a = self.expr(e);
+                self.emit(Ins::Br { a, t, f });
+            }
+        }
+    }
+
+    // ----- values -----
+
+    /// The operands of `a` and `b`, worked out in that order.
+    fn pair(&mut self, a: &'p Expr, b: &'p Expr) -> [Op; 2] {
+        let ops = self.operands(&[a, b]);
+        [ops[0], ops[1]]
+    }
+
+    /// The operands of `exprs`, worked out in order. A path is read where
+    /// the instruction that uses it runs, unless a later value has code of
+    /// its own (which may fail or do something): then it is read first.
+    fn operands(&mut self, exprs: &[&'p Expr]) -> Vec<Op> {
+        let last = exprs.iter().rposition(|e| self.emits(e));
+        let mut out = Vec::with_capacity(exprs.len());
+        for (i, e) in exprs.iter().enumerate() {
+            let op = self.expr(e);
+            let op = match op {
+                Op::Path(_) if last.is_some_and(|l| i < l) => Op::Tmp(self.into_tmp(op)),
+                op => op,
+            };
+            out.push(op);
+        }
+        out
+    }
+
+    fn expr(&mut self, e: &'p Expr) -> Op {
+        #[cfg(debug_assertions)]
+        let before = self.code.len();
+        let op = self.expr_inner(e);
+        #[cfg(debug_assertions)]
+        debug_assert_eq!(
+            self.code.len() > before,
+            self.emits(e),
+            "emits_code is wrong for {e:?}"
+        );
+        op
+    }
+
+    fn expr_inner(&mut self, e: &'p Expr) -> Op {
+        match &e.kind {
+            ExprKind::Int(n) => Op::Const(self.konst(Value::Int(*n))),
+            ExprKind::Float(f) => Op::Const(self.konst(Value::Num(*f))),
+            ExprKind::Str(s) => Op::Const(self.konst(Value::text(s.as_str()))),
+            ExprKind::Bool(b) => Op::Const(self.konst(Value::Bool(*b))),
+            ExprKind::Missing => Op::Const(self.konst(Value::Missing)),
+            ExprKind::NewTable(_) => Op::Const(self.konst(Value::table(BTreeMap::new()))),
+            ExprKind::Var(n) => {
+                let label = self.label_of(n);
+                match self.lookup(n) {
+                    Some(slot) => Op::Var(slot, label),
+                    None => Op::Const(label),
+                }
+            }
+            ExprKind::Field(base, f) => match path_of(e) {
+                Some((root, names)) => {
+                    // `node.done`: an option of a choice with fields,
+                    // written without fields, when the first name is not a
+                    // value.
+                    let unset = match e.as_qual().and_then(|q| self.rt.variant_kind(self.m, &q)) {
+                        Some(kind) => Ok(Value::record(BTreeMap::from([(
+                            "kind".to_string(),
+                            Value::Choice(kind.into()),
+                        )]))),
+                        None => Err(format!("cannot read `.{}` of an answer", f.name)),
+                    };
+                    match self.lookup(root) {
+                        Some(slot) => {
+                            let unset = match unset {
+                                Ok(v) => Ok(self.konst(v)),
+                                Err(m) => Err(self.text(&m)),
+                            };
+                            self.paths.push(PathInfo {
+                                slot,
+                                names: names.iter().map(|n| (name(n), AtomicU32::new(0))).collect(),
+                                unset,
+                            });
+                            Op::Path((self.paths.len() - 1) as u32)
+                        }
+                        None => match unset {
+                            Ok(v) => Op::Const(self.konst(v)),
+                            Err(m) => self.fail(&m),
+                        },
+                    }
+                }
+                None => {
+                    let a = self.expr(base);
+                    let dst = self.tmp();
+                    let name = self.name(&f.name);
+                    self.emit(Ins::Field { dst, a, name });
+                    Op::Tmp(dst)
+                }
+            },
+            ExprKind::Index(base, idx) => {
+                let [a, b] = self.pair(base, idx);
+                let dst = self.tmp();
+                self.emit(Ins::Index { dst, a, b });
+                Op::Tmp(dst)
+            }
+            ExprKind::Has(table, key) => {
+                let [a, b] = self.pair(table, key);
+                let dst = self.tmp();
+                self.emit(Ins::Has { dst, a, b });
+                Op::Tmp(dst)
+            }
+            ExprKind::Call(callee, args) => self.call(callee, args),
+            ExprKind::Run(run) => self.run(run),
+            ExprKind::Unary(UnOp::Neg, inner) => {
+                let a = self.expr(inner);
+                let dst = self.tmp();
+                self.emit(Ins::Neg { dst, a });
+                Op::Tmp(dst)
+            }
+            ExprKind::Binary(op @ (BinOp::Eq | BinOp::Ne), l, r)
+                if matches!(r.kind, ExprKind::Str(_)) =>
+            {
+                let ExprKind::Str(s) = &r.kind else {
+                    unreachable!()
+                };
+                let a = self.expr(l);
+                let text = self.text(s);
+                let dst = self.tmp();
+                self.emit(Ins::IsText {
+                    dst,
+                    a,
+                    text,
+                    eq: *op == BinOp::Eq,
+                });
+                Op::Tmp(dst)
+            }
+            ExprKind::Unary(UnOp::Not, _)
+            | ExprKind::Binary(BinOp::And | BinOp::Or, ..)
+            | ExprKind::OneOf { .. } => {
+                // Yes or no, worked out as a condition.
+                let (t, f, end) = (self.label(), self.label(), self.label());
+                self.cond(e, t, f);
+                let dst = self.tmp();
+                let (yes, no) = (
+                    self.konst(Value::Bool(true)),
+                    self.konst(Value::Bool(false)),
+                );
+                self.place(t);
+                self.emit(Ins::Mov {
+                    dst,
+                    a: Op::Const(yes),
+                });
+                self.emit(Ins::Jmp { to: end });
+                self.place(f);
+                self.emit(Ins::Mov {
+                    dst,
+                    a: Op::Const(no),
+                });
+                self.place(end);
+                Op::Tmp(dst)
+            }
+            ExprKind::Binary(BinOp::Add, l, r) => {
+                let ints = self.ty(l) == Ty::Int && self.ty(r) == Ty::Int;
+                let [a, b] = self.pair(l, r);
+                let dst = self.tmp();
+                self.emit(if ints {
+                    Ins::AddInt { dst, a, b }
+                } else {
+                    Ins::Add { dst, a, b }
+                });
+                Op::Tmp(dst)
+            }
+            ExprKind::Binary(op, l, r) => {
+                let ints = self.ty(l) == Ty::Int && self.ty(r) == Ty::Int;
+                let [a, b] = self.pair(l, r);
+                let dst = self.tmp();
+                let op = *op;
+                self.emit(match op {
+                    BinOp::Sub if ints => Ins::SubInt { dst, a, b },
+                    BinOp::Mul if ints => Ins::MulInt { dst, a, b },
+                    _ => Ins::Bin { op, dst, a, b },
+                });
+                Op::Tmp(dst)
+            }
+            ExprKind::List(items) => {
+                // A list of values written in the program is made once.
+                if let Some(values) = items.iter().map(const_of).collect::<Option<Vec<_>>>() {
+                    return Op::Const(self.konst(Value::list(values)));
+                }
+                let ops = self.operands(&items.iter().collect::<Vec<_>>());
+                self.lists.push(ops.into());
+                let dst = self.tmp();
+                self.emit(Ins::List {
+                    dst,
+                    items: (self.lists.len() - 1) as u32,
+                });
+                Op::Tmp(dst)
+            }
+            ExprKind::Record { ty, fields } => {
+                let values = self.operands(&fields.iter().map(|(_, v)| v).collect::<Vec<_>>());
+                // `node.ask { ... }`: a value of a choice with fields says
+                // which option it is.
+                let kind = ty
+                    .as_ref()
+                    .filter(|q| q.parts.len() > 1)
+                    .and_then(|q| self.rt.variant_kind(self.m, q))
+                    .map(|k| Value::Choice(k.into()));
+                let mut layout: BTreeMap<&str, Option<usize>> = BTreeMap::new();
+                for (i, (k, _)) in fields.iter().enumerate() {
+                    layout.insert(&k.name, Some(i));
+                }
+                if kind.is_some() {
+                    layout.insert("kind", None);
+                }
+                self.records.push(RecordInfo {
+                    values: values.into(),
+                    layout: layout.into_iter().map(|(k, i)| (name(k), i)).collect(),
+                    kind,
+                });
+                let dst = self.tmp();
+                self.emit(Ins::Record {
+                    dst,
+                    rec: (self.records.len() - 1) as u32,
+                });
+                Op::Tmp(dst)
+            }
+            ExprKind::Update(base, fields) => {
+                let a = self.expr(base);
+                let dst = self.tmp();
+                self.emit(Ins::UpdateStart { dst, a });
+                for (k, v) in fields {
+                    let a = self.expr(v);
+                    let name = self.name(&k.name);
+                    self.emit(Ins::UpdateField { dst, name, a });
+                }
+                Op::Tmp(dst)
+            }
+        }
+    }
+
+    /// Fails with `msg` when worked out; the value is never used.
+    fn fail(&mut self, msg: &str) -> Op {
+        let msg = self.text(msg);
+        self.emit(Ins::Fail { msg });
+        Op::Const(self.konst(Value::Missing))
+    }
+
+    fn run(&mut self, run: &'p Run) -> Op {
+        let rt = self.rt;
+        let target = match run.target.parts.as_slice() {
+            [f] => rt.flow_at(self.m, &f.name).map(|d| (self.m, d)),
+            [module, f] => rt
+                .module(self.m, &module.name)
+                .and_then(|t| rt.flow_at(t, &f.name).map(|d| (t, d))),
+            _ => None,
+        };
+        let Some((module, decl)) = target else {
+            // The flow is looked for before anything is worked out.
+            return self.fail(&format!("no flow `{}`", run.target.text()));
+        };
+        let Decl::Flow(flow) = &rt.p.modules[module].ast.decls[decl] else {
+            unreachable!("flow_at gives a flow")
+        };
+        let id = rt.p.shapes.ir.id(module, decl);
+        if let Some(callee) = self.inlinable(module, decl, id, flow) {
+            return self.inline(run, flow, &callee);
+        }
+        let args = self.operands(&run.args.iter().map(|(_, e)| e).collect::<Vec<_>>());
+        let inputs = flow
+            .inputs
+            .iter()
+            .map(|i| {
+                let name = i.name.name.as_str();
+                // When an input is given twice, the last one counts.
+                match run.args.iter().rposition(|(n, _)| n.name == name) {
+                    Some(k) => From::Arg(k),
+                    None => From::Name(self.lookup(name)),
+                }
+            })
+            .collect();
+        self.calls.push(CallInfo {
+            module,
+            decl,
+            id,
+            args: args.into(),
+            inputs,
+        });
+        let dst = self.tmp();
+        self.emit(Ins::Run {
+            dst,
+            call: (self.calls.len() - 1) as u32,
+        });
+        Op::Tmp(dst)
+    }
+
+    /// The IR of `flow` when a `run` of it is run in place: a small flow
+    /// that runs no other flow, asks nothing and has no `together`.
+    fn inlinable(
+        &self,
+        module: usize,
+        decl: usize,
+        id: u32,
+        flow: &FlowDecl,
+    ) -> Option<std::sync::Arc<Ir>> {
+        if !leaf(&flow.body) {
+            return None;
+        }
+        let cache = &self.rt.p.shapes.ir;
+        let ir = match cache.get(id) {
+            Some(ir) => ir,
+            None => cache.put(id, std::sync::Arc::new(self.rt.lower(module, decl, flow))),
+        };
+        (ir.distinct_inputs && ir.code.len() <= INLINE_MAX).then_some(ir)
+    }
+
+    /// `run` of a leaf flow, in place: the flow's registers become fresh
+    /// registers of this frame, and its instructions are copied here.
+    /// What it does is what a `run` does: the values given are worked out,
+    /// then flows that run too deep, missing inputs and inputs of the wrong
+    /// shape fail, then the body runs, and `finish` gives the value.
+    fn inline(&mut self, run: &'p Run, flow: &FlowDecl, callee: &Ir) -> Op {
+        let off = self.next;
+        self.next += callee.regs;
+        self.top = self.top.max(self.next);
+        let dst = self.tmp();
+        self.emit(Ins::ClearRange {
+            from: off,
+            to: off + callee.regs,
+        });
+        let args = self.operands(&run.args.iter().map(|(_, e)| e).collect::<Vec<_>>());
+        let mut from_name = vec![];
+        for (k, op) in args.into_iter().enumerate() {
+            // When an input is given twice, the last one counts; the others
+            // are still worked out.
+            let input = flow
+                .inputs
+                .iter()
+                .position(|i| run.args.iter().rposition(|(n, _)| n.name == i.name.name) == Some(k));
+            match input {
+                Some(i) => self.emit(Ins::Mov {
+                    dst: off + callee.inputs[i],
+                    a: op,
+                }),
+                None => self.emit(Ins::Drop { a: op }),
+            }
+        }
+        for (i, input) in flow.inputs.iter().enumerate() {
+            let name = input.name.name.as_str();
+            if !run.args.iter().any(|(n, _)| n.name == name)
+                && let Some(src) = self.lookup(name)
+            {
+                from_name.push(Ins::Copy {
+                    dst: off + callee.inputs[i],
+                    src,
+                });
+            }
+        }
+        for i in from_name {
+            self.emit(i);
+        }
+        self.inlines.push(InlineInfo {
+            flow: flow.name.name.clone(),
+            inputs: flow
+                .inputs
+                .iter()
+                .enumerate()
+                .map(|(k, i)| {
+                    let (schema, key) = callee.schemas[k].clone();
+                    (
+                        off + callee.inputs[k],
+                        i.name.name.clone(),
+                        schema,
+                        key,
+                        callee.fits[k],
+                    )
+                })
+                .collect(),
+        });
+        let info = (self.inlines.len() - 1) as u32;
+        self.emit(Ins::Inputs { info });
+        // The tables of the flow, after this flow's.
+        let (cb, tb, nb, pb, lb, rb, sb) = (
+            self.consts.len() as u32,
+            self.texts.len() as u32,
+            self.names.len() as u32,
+            self.paths.len() as u32,
+            self.lists.len() as u32,
+            self.records.len() as u32,
+            self.switches.len() as u32,
+        );
+        let at: Vec<Label> = (0..callee.code.len()).map(|_| self.label()).collect();
+        let end = self.label();
+        let reg = |r: Reg| r + off;
+        let op = |o: Op| match o {
+            Op::Tmp(r) => Op::Tmp(r + off),
+            Op::Reg(r) => Op::Reg(r + off),
+            Op::Var(r, c) => Op::Var(r + off, c + cb),
+            Op::Const(c) => Op::Const(c + cb),
+            Op::Path(p) => Op::Path(p + pb),
+        };
+        self.consts.extend(callee.consts.iter().cloned());
+        self.texts.extend(callee.texts.iter().cloned());
+        self.names.extend(callee.names.iter().cloned());
+        for p in callee.paths.iter() {
+            self.paths.push(PathInfo {
+                slot: reg(p.slot),
+                names: p
+                    .names
+                    .iter()
+                    .map(|(n, _)| (n.clone(), AtomicU32::new(0)))
+                    .collect(),
+                unset: match p.unset {
+                    Ok(c) => Ok(c + cb),
+                    Err(t) => Err(t + tb),
+                },
+            });
+        }
+        for l in callee.lists.iter() {
+            self.lists.push(l.iter().map(|&o| op(o)).collect());
+        }
+        for r in callee.records.iter() {
+            self.records.push(RecordInfo {
+                values: r.values.iter().map(|&o| op(o)).collect(),
+                layout: r.layout.clone(),
+                kind: r.kind.clone(),
+            });
+        }
+        for s in callee.switches.iter() {
+            self.switches.push(SwitchInfo {
+                small: s
+                    .small
+                    .iter()
+                    .map(|(t, l)| (t.clone(), at[*l as usize]))
+                    .collect(),
+                map: s
+                    .map
+                    .iter()
+                    .map(|(t, l)| (t.clone(), at[*l as usize]))
+                    .collect(),
+                default: at[s.default as usize],
+            });
+        }
+        let l = |x: Label| at[x as usize];
+        for (i, ins) in callee.code.iter().enumerate() {
+            self.place(at[i]);
+            let new = match *ins {
+                Ins::Ret { a } => {
+                    self.emit(Ins::Mov { dst, a: op(a) });
+                    Ins::Jmp { to: end }
+                }
+                Ins::Mov { dst, a } => Ins::Mov {
+                    dst: reg(dst),
+                    a: op(a),
+                },
+                Ins::Clear { dst } => Ins::Clear { dst: reg(dst) },
+                Ins::ClearRange { from, to } => Ins::ClearRange {
+                    from: reg(from),
+                    to: reg(to),
+                },
+                Ins::Copy { dst, src } => Ins::Copy {
+                    dst: reg(dst),
+                    src: reg(src),
+                },
+                Ins::Drop { a } => Ins::Drop { a: op(a) },
+                Ins::Fail { msg } => Ins::Fail { msg: msg + tb },
+                Ins::Field { dst, a, name } => Ins::Field {
+                    dst: reg(dst),
+                    a: op(a),
+                    name: name + nb,
+                },
+                Ins::Index { dst, a, b } => Ins::Index {
+                    dst: reg(dst),
+                    a: op(a),
+                    b: op(b),
+                },
+                Ins::Has { dst, a, b } => Ins::Has {
+                    dst: reg(dst),
+                    a: op(a),
+                    b: op(b),
+                },
+                Ins::Neg { dst, a } => Ins::Neg {
+                    dst: reg(dst),
+                    a: op(a),
+                },
+                Ins::IsText { dst, a, text, eq } => Ins::IsText {
+                    dst: reg(dst),
+                    a: op(a),
+                    text: text + tb,
+                    eq,
+                },
+                Ins::Bin { op: o, dst, a, b } => Ins::Bin {
+                    op: o,
+                    dst: reg(dst),
+                    a: op(a),
+                    b: op(b),
+                },
+                Ins::Add { dst, a, b } => Ins::Add {
+                    dst: reg(dst),
+                    a: op(a),
+                    b: op(b),
+                },
+                Ins::AddInt { dst, a, b } => Ins::AddInt {
+                    dst: reg(dst),
+                    a: op(a),
+                    b: op(b),
+                },
+                Ins::SubInt { dst, a, b } => Ins::SubInt {
+                    dst: reg(dst),
+                    a: op(a),
+                    b: op(b),
+                },
+                Ins::MulInt { dst, a, b } => Ins::MulInt {
+                    dst: reg(dst),
+                    a: op(a),
+                    b: op(b),
+                },
+                Ins::Append { slot, a } => Ins::Append {
+                    slot: reg(slot),
+                    a: op(a),
+                },
+                Ins::Call { f, dst, args } => Ins::Call {
+                    f: match f {
+                        Builtin::Sum(t) => Builtin::Sum(t + tb),
+                        Builtin::Sort(t) => Builtin::Sort(t.map(|t| t + tb)),
+                        Builtin::Text(f, t) => Builtin::Text(f, t + tb),
+                        other => other,
+                    },
+                    dst: reg(dst),
+                    args: args.map(op),
+                },
+                Ins::CallN { f, name, dst, args } => Ins::CallN {
+                    f,
+                    name: name + tb,
+                    dst: reg(dst),
+                    args: args + lb,
+                },
+                Ins::NeedInt { a, what } => Ins::NeedInt {
+                    a: op(a),
+                    what: what + tb,
+                },
+                Ins::NeedText { a, what } => Ins::NeedText {
+                    a: op(a),
+                    what: what + tb,
+                },
+                Ins::List { dst, items } => Ins::List {
+                    dst: reg(dst),
+                    items: items + lb,
+                },
+                Ins::Record { dst, rec } => Ins::Record {
+                    dst: reg(dst),
+                    rec: rec + rb,
+                },
+                Ins::UpdateStart { dst, a } => Ins::UpdateStart {
+                    dst: reg(dst),
+                    a: op(a),
+                },
+                Ins::UpdateField { dst, name, a } => Ins::UpdateField {
+                    dst: reg(dst),
+                    name: name + nb,
+                    a: op(a),
+                },
+                Ins::Push { list, name, a } => Ins::Push {
+                    list: list.map(reg),
+                    name: name + tb,
+                    a: op(a),
+                },
+                Ins::SetEntry {
+                    table,
+                    name,
+                    key,
+                    a,
+                } => Ins::SetEntry {
+                    table: table.map(reg),
+                    name: name + tb,
+                    key: op(key),
+                    a: op(a),
+                },
+                Ins::Remove { table, name, key } => Ins::Remove {
+                    table: table.map(reg),
+                    name: name + tb,
+                    key: op(key),
+                },
+                Ins::Jmp { to } => Ins::Jmp { to: l(to) },
+                Ins::Br { a, t, f } => Ins::Br {
+                    a: op(a),
+                    t: l(t),
+                    f: l(f),
+                },
+                Ins::BrCmp { op: o, a, b, t, f } => Ins::BrCmp {
+                    op: o,
+                    a: op(a),
+                    b: op(b),
+                    t: l(t),
+                    f: l(f),
+                },
+                Ins::BrCmpInt { op: o, a, b, t, f } => Ins::BrCmpInt {
+                    op: o,
+                    a: op(a),
+                    b: op(b),
+                    t: l(t),
+                    f: l(f),
+                },
+                Ins::BrText { a, text, eq, t, f } => Ins::BrText {
+                    a: op(a),
+                    text: text + tb,
+                    eq,
+                    t: l(t),
+                    f: l(f),
+                },
+                Ins::BrEq { a, b, t, f } => Ins::BrEq {
+                    a: op(a),
+                    b: op(b),
+                    t: l(t),
+                    f: l(f),
+                },
+                Ins::BrIn { a, b, t, f } => Ins::BrIn {
+                    a: op(a),
+                    b: op(b),
+                    t: l(t),
+                    f: l(f),
+                },
+                Ins::BrMissing { a, t, f } => Ins::BrMissing {
+                    a: op(a),
+                    t: l(t),
+                    f: l(f),
+                },
+                Ins::BrSet { slot, t, f } => Ins::BrSet {
+                    slot: reg(slot),
+                    t: l(t),
+                    f: l(f),
+                },
+                Ins::Switch { a, table } => Ins::Switch {
+                    a: op(a),
+                    table: table + sb,
+                },
+                Ins::NoMatch { a } => Ins::NoMatch { a: op(a) },
+                Ins::IterStart { list, at, a } => Ins::IterStart {
+                    list: reg(list),
+                    at: reg(at),
+                    a: op(a),
+                },
+                Ins::IterNext {
+                    list,
+                    at,
+                    item,
+                    exit,
+                } => Ins::IterNext {
+                    list: reg(list),
+                    at: reg(at),
+                    item: reg(item),
+                    exit: l(exit),
+                },
+                Ins::RangeNext {
+                    cur,
+                    end,
+                    item,
+                    exit,
+                } => Ins::RangeNext {
+                    cur: reg(cur),
+                    end: reg(end),
+                    item: reg(item),
+                    exit: l(exit),
+                },
+                Ins::Tick {
+                    counter,
+                    limit,
+                    msg,
+                } => Ins::Tick {
+                    counter: reg(counter),
+                    limit,
+                    msg: msg + tb,
+                },
+                Ins::Stop { a } => Ins::Stop { a: op(a) },
+                Ins::Run { .. } | Ins::Ask { .. } | Ins::Together { .. } | Ins::Inputs { .. } => {
+                    unreachable!("a leaf flow runs nothing")
+                }
+            };
+            self.emit(new);
+        }
+        self.place(end);
+        // The values of the flow are let go, so that nothing else holds them.
+        self.emit(Ins::ClearRange {
+            from: off,
+            to: off + callee.regs,
+        });
+        Op::Tmp(dst)
+    }
+
+    /// Jumps to a jump go to its target; a jump to the next instruction is
+    /// left out.
+    fn thread_jumps(&mut self) {
+        let code = &mut self.code;
+        let target = |code: &[Ins], mut to: u32| {
+            for _ in 0..8 {
+                match code.get(to as usize) {
+                    Some(Ins::Jmp { to: next }) if *next != to => to = *next,
+                    _ => break,
+                }
+            }
+            to
+        };
+        for i in 0..code.len() {
+            let mut ins = code[i];
+            match &mut ins {
+                Ins::Jmp { to } => *to = target(code, *to),
+                Ins::Br { t, f, .. }
+                | Ins::BrCmp { t, f, .. }
+                | Ins::BrCmpInt { t, f, .. }
+                | Ins::BrText { t, f, .. }
+                | Ins::BrEq { t, f, .. }
+                | Ins::BrIn { t, f, .. }
+                | Ins::BrMissing { t, f, .. }
+                | Ins::BrSet { t, f, .. } => {
+                    *t = target(code, *t);
+                    *f = target(code, *f);
+                }
+                Ins::IterNext { exit, .. } | Ins::RangeNext { exit, .. } => {
+                    *exit = target(code, *exit)
+                }
+                _ => {}
+            }
+            code[i] = ins;
+        }
+        for s in &mut self.switches {
+            for (_, l) in s.small.iter_mut() {
+                *l = target(code, *l);
+            }
+            for l in s.map.values_mut() {
+                *l = target(code, *l);
+            }
+            s.default = target(code, s.default);
+        }
+        // Leave out jumps to the next instruction; every target moves to
+        // where its instruction now is.
+        let keep: Vec<bool> = code
+            .iter()
+            .enumerate()
+            .map(|(i, ins)| !matches!(ins, Ins::Jmp { to } if *to as usize == i + 1))
+            .collect();
+        let mut new_at = Vec::with_capacity(code.len() + 1);
+        let mut n = 0u32;
+        for &k in &keep {
+            new_at.push(n);
+            n += u32::from(k);
+        }
+        new_at.push(n);
+        let mv = |l: &mut u32| *l = new_at[*l as usize];
+        let mut out = Vec::with_capacity(n as usize);
+        for (ins, k) in code.iter().zip(&keep) {
+            if !k {
+                continue;
+            }
+            let mut ins = *ins;
+            match &mut ins {
+                Ins::Jmp { to } => mv(to),
+                Ins::Br { t, f, .. }
+                | Ins::BrCmp { t, f, .. }
+                | Ins::BrCmpInt { t, f, .. }
+                | Ins::BrText { t, f, .. }
+                | Ins::BrEq { t, f, .. }
+                | Ins::BrIn { t, f, .. }
+                | Ins::BrMissing { t, f, .. }
+                | Ins::BrSet { t, f, .. } => {
+                    mv(t);
+                    mv(f);
+                }
+                Ins::IterNext { exit, .. } | Ins::RangeNext { exit, .. } => mv(exit),
+                _ => {}
+            }
+            out.push(ins);
+        }
+        *code = out;
+        for s in &mut self.switches {
+            for (_, l) in s.small.iter_mut() {
+                mv(l);
+            }
+            for l in s.map.values_mut() {
+                mv(l);
+            }
+            mv(&mut s.default);
+        }
+        for t in &mut self.togethers {
+            for (_, l) in t.iter_mut() {
+                mv(l);
+            }
+        }
+    }
+
+    fn call(&mut self, callee: &'p Expr, args: &'p [Expr]) -> Op {
+        let fname = match &callee.kind {
+            ExprKind::Var(n) => n.as_str(),
+            _ => return self.fail("unknown function"),
+        };
+        let field = |f: &'p Expr| match &f.kind {
+            ExprKind::Var(f) | ExprKind::Str(f) => Some(f.as_str()),
+            _ => None,
+        };
+        let one = |l: &mut Self, f: Builtin, x: &'p Expr| {
+            let a = l.expr(x);
+            let dst = l.tmp();
+            let none = Op::Const(0);
+            l.emit(Ins::Call {
+                f,
+                dst,
+                args: [a, none, none],
+            });
+            Op::Tmp(dst)
+        };
+        let two = |l: &mut Self, f: Builtin, x: &'p Expr, y: &'p Expr| {
+            let [a, b] = l.pair(x, y);
+            let dst = l.tmp();
+            l.emit(Ins::Call {
+                f,
+                dst,
+                args: [a, b, Op::Const(0)],
+            });
+            Op::Tmp(dst)
+        };
+        match (fname, args) {
+            ("count", [x]) => one(self, Builtin::Count, x),
+            ("keys", [x]) => one(self, Builtin::Keys, x),
+            ("sum", [list, f]) => match field(f) {
+                Some(f) => {
+                    let f = self.text(f);
+                    one(self, Builtin::Sum(f), list)
+                }
+                None => self.fail("`sum` needs a field name"),
+            },
+            ("read_file", [path]) => one(self, Builtin::ReadFile, path),
+            ("first", [list]) => one(self, Builtin::First, list),
+            ("last", [list]) => one(self, Builtin::Last, list),
+            ("part", [list, from, to]) => {
+                // `from` is checked before `to` is worked out.
+                let ops = if self.emits(to) {
+                    let [a, b] = self.pair(list, from);
+                    let b = self.into_tmp(b);
+                    let what = self.text("part");
+                    self.emit(Ins::NeedInt {
+                        a: Op::Reg(b),
+                        what,
+                    });
+                    let c = self.expr(to);
+                    [a, Op::Tmp(b), c]
+                } else {
+                    let ops = self.operands(&[list, from, to]);
+                    [ops[0], ops[1], ops[2]]
+                };
+                let dst = self.tmp();
+                self.emit(Ins::Call {
+                    f: Builtin::Part,
+                    dst,
+                    args: ops,
+                });
+                Op::Tmp(dst)
+            }
+            ("item", [list, i]) => two(self, Builtin::Item, list, i),
+            ("value_or", [x, default]) => {
+                // The default is worked out only when it is needed.
+                let a = self.expr(x);
+                let r = self.into_tmp(a);
+                let (yes, no, end) = (self.label(), self.label(), self.label());
+                let dst = self.tmp();
+                self.emit(Ins::BrMissing {
+                    a: Op::Reg(r),
+                    t: no,
+                    f: yes,
+                });
+                self.place(yes);
+                self.emit(Ins::Mov { dst, a: Op::Tmp(r) });
+                self.emit(Ins::Jmp { to: end });
+                self.place(no);
+                self.expr_to(default, dst);
+                self.place(end);
+                Op::Tmp(dst)
+            }
+            ("sort", [list, rest @ ..]) => {
+                let f = match rest {
+                    [] => None,
+                    [f] => match field(f) {
+                        Some(f) => Some(self.text(f)),
+                        None => return self.fail("`sort` needs a field name"),
+                    },
+                    _ => return self.fail("`sort` takes 1 or 2 values"),
+                };
+                one(self, Builtin::Sort(f), list)
+            }
+            ("div" | "rem", [a, b]) => {
+                let f = if fname == "div" {
+                    Builtin::Div
+                } else {
+                    Builtin::Rem
+                };
+                if self.emits(b) {
+                    // `a` is checked before `b` is worked out.
+                    let x = self.expr(a);
+                    let x = self.into_tmp(x);
+                    let what = self.text(fname);
+                    self.emit(Ins::NeedInt {
+                        a: Op::Reg(x),
+                        what,
+                    });
+                    let y = self.expr(b);
+                    let dst = self.tmp();
+                    self.emit(Ins::Call {
+                        f,
+                        dst,
+                        args: [Op::Tmp(x), y, Op::Const(0)],
+                    });
+                    Op::Tmp(dst)
+                } else {
+                    two(self, f, a, b)
+                }
+            }
+            _ => {
+                let f = TextFn::of(fname);
+                let name = self.text(fname);
+                let ops = self.operands(&args.iter().collect::<Vec<_>>());
+                let dst = self.tmp();
+                match ops.as_slice() {
+                    [a] => self.emit(Ins::Call {
+                        f: Builtin::Text(f, name),
+                        dst,
+                        args: [*a, Op::Const(0), Op::Const(0)],
+                    }),
+                    [a, b] => self.emit(Ins::Call {
+                        f: Builtin::Text(f, name),
+                        dst,
+                        args: [*a, *b, Op::Const(0)],
+                    }),
+                    _ => {
+                        self.lists.push(ops.into());
+                        let args = (self.lists.len() - 1) as u32;
+                        self.emit(Ins::CallN { f, name, dst, args });
+                    }
+                }
+                Op::Tmp(dst)
+            }
+        }
+    }
+}
+
+/// The register an instruction writes its value to, for those that write
+/// one value and nothing else.
+fn dst_of(i: &mut Ins) -> Option<&mut Reg> {
+    match i {
+        Ins::Field { dst, .. }
+        | Ins::Index { dst, .. }
+        | Ins::Has { dst, .. }
+        | Ins::Neg { dst, .. }
+        | Ins::IsText { dst, .. }
+        | Ins::Bin { dst, .. }
+        | Ins::Add { dst, .. }
+        | Ins::AddInt { dst, .. }
+        | Ins::SubInt { dst, .. }
+        | Ins::MulInt { dst, .. }
+        | Ins::Call { dst, .. }
+        | Ins::CallN { dst, .. }
+        | Ins::List { dst, .. }
+        | Ins::Record { dst, .. }
+        | Ins::Run { dst, .. } => Some(dst),
+        _ => None,
+    }
+}
+
+/// `x.a.b` as its first name and the names of the fields, when it is only
+/// a name and fields.
+fn path_of(e: &Expr) -> Option<(&str, Vec<&str>)> {
+    match &e.kind {
+        ExprKind::Var(n) => Some((n, vec![])),
+        ExprKind::Field(base, f) => {
+            let (root, mut names) = path_of(base)?;
+            names.push(&f.name);
+            Some((root, names))
+        }
+        _ => None,
+    }
+}
+
+/// The value of `e` when it is a value written in the program.
+fn const_of(e: &Expr) -> Option<Value> {
+    Some(match &e.kind {
+        ExprKind::Int(n) => Value::Int(*n),
+        ExprKind::Float(f) => Value::Num(*f),
+        ExprKind::Str(s) => Value::text(s.as_str()),
+        ExprKind::Bool(b) => Value::Bool(*b),
+        ExprKind::Missing => Value::Missing,
+        ExprKind::NewTable(_) => Value::table(BTreeMap::new()),
+        ExprKind::List(items) => Value::list(items.iter().map(const_of).collect::<Option<_>>()?),
+        _ => return None,
+    })
+}
+
+/// Whether lowering `e` emits instructions (which may fail or do
+/// something), rather than giving an operand alone. Must agree with
+/// [`Lower::expr`] (checked in debug builds).
+fn emits_code_in(l: &Lower, e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::Str(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Missing
+        | ExprKind::NewTable(_)
+        | ExprKind::Var(_) => false,
+        ExprKind::List(_) => const_of(e).is_none(),
+        // A path, or an option of a choice with fields written without
+        // fields: an operand. A field of an answer fails, which is code.
+        ExprKind::Field(..) => match path_of(e) {
+            Some((root, _)) => {
+                l.lookup(root).is_none()
+                    && e.as_qual()
+                        .and_then(|q| l.rt.variant_kind(l.m, &q))
+                        .is_none()
+            }
+            None => true,
+        },
+        _ => true,
+    }
+}

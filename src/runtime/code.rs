@@ -231,7 +231,7 @@ pub(super) enum Call<'p> {
 }
 
 /// The built-ins that only look at their values (spec §5.10).
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(super) enum TextFn {
     Length,
     Characters,
@@ -257,7 +257,7 @@ pub(super) enum TextFn {
 }
 
 impl TextFn {
-    fn of(name: &str) -> TextFn {
+    pub(super) fn of(name: &str) -> TextFn {
         match name {
             "length" => TextFn::Length,
             "characters" => TextFn::Characters,
