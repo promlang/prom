@@ -376,7 +376,9 @@ run loads it instead (`src/runtime/native/jit.rs`):
 On `prom check --selfhost selfhost` (release build, Apple M-series, the
 parse caches warm): 134 ms on the virtual machine; on the native engine,
 264 ms when it compiles its 87 flows and writes them to the cache, and
-148 ms when it loads them (7 ms of loading). Compiling a flow only after
+148 ms when it loads them (7 ms of loading). In `tests/selfhost_bench.rs`,
+compiling the 155 flows the benchmarks run takes 0.28 s, and loading them
+from the cache 0.015 s (`PROM_BENCH_NATIVE_CACHE`). Compiling a flow only after
 it ran a number of times (tiering by calls) was tried: on the checker,
 whose flows run thousands of times, it saved at most 10% of a cold run
 and never beat the virtual machine, so it was left out; the cache is what

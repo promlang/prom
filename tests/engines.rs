@@ -716,3 +716,48 @@ fn compiled_code_is_cached() {
     assert!(entries().is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `prom build` says what is wrong with what it was given, before it
+/// compiles or links anything.
+#[test]
+fn prom_build_explains_what_it_needs() {
+    let build = |args: &[&str]| {
+        let out = std::process::Command::new(prom_exe())
+            .arg("build")
+            .args(args)
+            .env("NO_COLOR", "1")
+            .output()
+            .unwrap();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let (code, err) = build(&[]);
+    assert_eq!(code, Some(2), "{err}");
+    assert!(
+        err.contains("give a .prom file or a project folder"),
+        "{err}"
+    );
+    if !Engine::native_available() {
+        let (code, err) = build(&["examples/reply/reply.prom"]);
+        assert_eq!(code, Some(1), "{err}");
+        assert!(err.contains("no native engine"), "{err}");
+        return;
+    }
+    let support = root().join("examples/support");
+    let support = support.to_str().unwrap();
+    let (code, err) = build(&[support]);
+    assert_eq!(code, Some(2), "{err}");
+    assert!(err.contains("say which flow to build with --flow"), "{err}");
+    let (code, err) = build(&[support, "--flow", "handle"]);
+    assert_eq!(code, Some(2), "{err}");
+    assert!(err.contains("in several modules"), "{err}");
+    let (code, err) = build(&[support, "--flow", "nothing"]);
+    assert_eq!(code, Some(2), "{err}");
+    assert!(err.contains("no flow `nothing`"), "{err}");
+    let errors = root().join("tests/fixtures/errors/builtin_args.prom");
+    let (code, err) = build(&[errors.to_str().unwrap()]);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("cannot run:"), "{err}");
+}
