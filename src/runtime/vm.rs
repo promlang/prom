@@ -813,7 +813,11 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 Ins::Call {
                     f: f @ (Builtin::Count | Builtin::Text(TextFn::Length, _)),
                     dst,
-                    args: [a @ (Op::Var(..) | Op::Move(..) | Op::Path(_) | Op::Reg(_)), ..],
+                    args:
+                        [
+                            a @ (Op::Var(..) | Op::Move(..) | Op::Path(_) | Op::Reg(_)),
+                            ..,
+                        ],
                 } if fast_count(rd!(a), f).is_some() => {
                     let n = fast_count(rd!(a), f).unwrap_or(0);
                     set!(dst, Value::Int(n));
@@ -862,6 +866,30 @@ impl<'p, 'a> Runtime<'p, 'a> {
                         }
                     }
                     set!(dst, Value::Int(v));
+                }
+                // `part(t, i, j)` of a text lent, by whole numbers.
+                Ins::Call {
+                    f: Builtin::Part,
+                    dst,
+                    args:
+                        [
+                            a @ (Op::Var(..) | Op::Move(..) | Op::Path(_) | Op::Reg(_)),
+                            b @ (Op::Var(..) | Op::Move(..) | Op::Const(_)),
+                            c @ (Op::Var(..) | Op::Move(..) | Op::Const(_)),
+                        ],
+                } if matches!(
+                    (rd!(a), rd!(b), rd!(c)),
+                    (Value::Text(_), Value::Int(_), Value::Int(_))
+                ) =>
+                {
+                    let (Value::Text(t), Value::Int(from), Value::Int(to)) =
+                        (rd!(a), rd!(b), rd!(c))
+                    else {
+                        unreachable!()
+                    };
+                    let (skip, take) = part_range(*from, *to);
+                    let v = Value::Text(t.chars_range(skip, skip.saturating_add(take)));
+                    set!(dst, v);
                 }
                 Ins::Call { f, dst, args } => {
                     let v = self.vm_builtin(ir, base, f, args)?;
@@ -1654,8 +1682,3 @@ impl<'p, 'a> Runtime<'p, 'a> {
         Ok(())
     }
 }
-
-
-
-
-

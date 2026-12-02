@@ -70,6 +70,40 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Changed
 
+- Performance (PROM-42, milestone M7 part 2; spec/ir.md §1, §4, §5, §9):
+  values are cheaper to make, copy and change, on every engine. The prom
+  checker on `selfhost/` takes CHECKER_VM on the virtual machine and
+  CHECKER_NATIVE on the native engine; the prom lexer and parser on its 8
+  modules READ_ALL; `prom check --selfhost selfhost` CLI_TIMES (processor
+  time, release build, `tests/selfhost_bench.rs`). Less than the 2 times
+  aimed at: most of what is left is spread over running flows (calls, about
+  a fifth) and over many instructions that each cost little. Programs do
+  exactly what they did.
+  - A text of at most 14 bytes (a name, a keyword, a character, a number
+    written out) is kept in the value itself: making, copying and dropping
+    it allocates nothing and touches no shared count. `characters`,
+    `part(t, i, i)` and `text_of` of a whole number allocate nothing per
+    character, and a part of a long text that is all ASCII is found
+    without counting its characters.
+  - A variable read for the last time is moved, not copied (a liveness
+    analysis of the IR), so a record or list held by one name is changed
+    in place by `with`, `add`, `+` and `set t[k] to`, even across `run`
+    (`set w to run step with w: w`).
+  - Lowering follows the declared types of records and lists: a record of
+    a known type changed with `with` keeps the shape it was checked
+    against when the new value fits the field, so it is not checked again
+    when given to a flow; fields read from it are typed (`t.line < line`
+    compares whole numbers directly). Checking a record against its type
+    looks for each field where it was found last time.
+  - A `run` on the virtual machine does not call the machine again: the
+    flow's frame is made above, its values worked out straight into it,
+    and the loop goes on in the flow.
+  - The keys of tables are texts, so copying a table copies short keys in
+    place and shares long ones.
+  - Native code reads fields of records (paths), compares texts (`is
+    "text"`, `when` on written texts) and works out `count` and `length`
+    itself, with small helpers of the kernel, instead of a step of the
+    virtual machine.
 - Flows run on a virtual machine. The first time a run needs a flow, it is
   lowered to an intermediate representation (IR): instructions over
   numbered registers, with explicit jumps between blocks, operations typed

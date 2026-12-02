@@ -47,9 +47,14 @@ registers come in this order:
 A variable that has no value yet reads as the answer of a choice spelled
 like its name (`billing`), as in the language.
 
-When a flow runs another flow, the values given are placed above the
-caller's frame, and the callee's frame is made above them; the frame goes
-when the callee returns.
+When a flow runs another flow, the callee's frame is made above the
+caller's, and the values given are worked out straight into the registers
+of its inputs; the frame goes when the callee returns. The virtual machine
+does not call itself for a `run`: it keeps where to come back to (the
+caller's IR, frame, next instruction and the register for the value) in a
+list of its own and goes on with the callee's instructions, so flows
+running each other cost no Rust stack (a flow that runs natively, or has
+two inputs of one name, is still run by a call).
 
 ## 2. Operands
 
@@ -58,6 +63,7 @@ when the callee returns.
 | `Tmp(r)` | a temporary read once: the instruction **takes** its value, so the temporary holds nothing afterwards (values are shared and copied on write, so taking the only reference lets `+` append in place) |
 | `Reg(r)` | a temporary read several times (the subject of a `when`, the list of a loop); an explicit `Clear` lets it go |
 | `Var(r, c)` | a variable, input or loop item; when it has no value, the constant `c` (the answer spelled like its name) |
+| `Move(r, c)` | `Var(r, c)` read for the last time (§4, *Moves*): the instruction **takes** the value instead of copying it |
 | `Const(c)` | a constant of the flow: numbers, yes/no, `missing`, texts, answers, lists written in the program, `table of ...` |
 | `Path(p)` | a variable and the fields read from it (`ticket.customer.name`), lent without copying; reading a field of something that is not a record fails as the language says. Each field remembers where it was found last time, so records of one type are read by position |
 
@@ -105,7 +111,8 @@ labels.
 | `CallN f dst args` | a built-in given any number of values (an unknown one fails when it runs) |
 | `NeedInt a what`, `NeedText a what` | fail unless `a` is a whole number / text, where the language checks a value before working out the next one (`part`, `div`, `for each ... from`, `set t[k] to`) |
 | `List dst items`, `Record dst rec` | a list; a record (values in written order, fields in the order of their names) |
-| `UpdateStart dst a`, `UpdateField dst name a` | `a with name: ...` |
+| `UpdateStart dst a`, `UpdateField dst upd a` | `a with name: ...`; `upd` names the field and, for a record of a known type, what keeps its shape (*Shapes* below) |
+| `NeedRecord a` | fails unless `a` is a record: `x with ...` whose fields read `x` checks `x` first, works the fields out, then reads `x` (so that `x` can be moved) |
 | `Push list a`, `SetEntry table key a`, `Remove table key` | `add`, `set t[k] to`, `remove` |
 | `Run dst call` | runs another flow (§5) |
 | `Ask dst ask` | asks the AI (§5) |
@@ -128,12 +135,49 @@ labels.
 Lowering knows the type of a value where the flow says it: inputs declared
 `integer`, `text` or `yes/no`, numbers and texts written in the program,
 the items of `for each n from ... to ...`, what `count`, `length`, `div`
-and `rem` give, and variables whose every `set` gives one type. Where both
-sides of `+`, `-`, `*` or a comparison are integers it uses the typed
+and `rem` give, and variables whose every `set` gives one type. It also
+follows the declared types of records and lists: an input of a record
+type, the fields read from it (`t.line` of a `token` is an integer), what
+a `run` gives (the flow's `gives`), `x with ...`, an item of a list of a
+known type (`book.tokens[i]`, the item of `for each`). Where both sides
+of `+`, `-`, `*` or a comparison are integers it uses the typed
 instruction. A typed instruction checks its operands anyway and falls back
 to the general one, so a wrong guess costs speed, never correctness. A
 native backend may trust the types only where they are proven (an input
 of a declared type always has it; a variable may still have no value).
+
+### Shapes
+
+A list, record or table remembers the shape of the type it was last
+checked against (`src/value.rs`, `Payload`), so a value given to flows
+again and again is checked once (the checks on outside values, §5). Any
+change forgets the shape, except one the IR can vouch for: `UpdateField`
+on a record of a known type that has its type's shape keeps the shape
+when the new value fits the field (a whole number in an `integer` field,
+a list that has its shape in a `list of ...` field, any value in a field
+the type does not declare). Nothing is trusted: the record must have the
+shape before, and the value is checked, so a record given a field of the
+wrong type is checked, and rejected, when it is given to a flow, as
+before. Checking a record against its shape starts each field where it
+was found in the last record checked (records of one type keep their
+fields in one order).
+
+### Moves
+
+After lowering, a backward liveness analysis over the instructions
+(`src/runtime/ir/live.rs`) finds each variable read for the last time:
+no later instruction reads it before it is set again, and the
+instruction reads it once. Its operand becomes `Move`: the value is
+taken, not copied. Values are shared and copied on write, so a copy
+costs a shared count up and down and keeps the value shared, and the
+next change (`with`, `add`, `+`, `set t[k] to`) must copy the whole
+list, record or table. With moves, `set now to run walk with w: now`,
+`finish with w with ty: ...` and `set now to now with ...` change one
+record in place all along. The analysis is conservative: an instruction
+that may or may not set a register (the item of a loop) is taken not
+to, a flow with `together` (whose branches read copies of the frame) is
+left as it is, and the values a flow is given by name, `ask`'s inputs and
+the inputs of a flow run in place count as reads.
 
 ## 5. Runtime entry points
 
@@ -151,11 +195,20 @@ between generated code and the runtime kernel.
 | `vm_together` | `Together` | runs each branch on its own thread with a copy of the frame (values are shared, never changed), merges values, the path and the trace in written order, the first branch written that fails deciding; in written order, one after the other, with `in_order` and in WebAssembly |
 | `vm_builtin` | `Call`, `CallN` | the built-ins (`spec/core.md` §5.10), files read with `read_file` included |
 | `vm_record`, `vm_add` | `Record`, `Add` | records and `+` |
+| `vm_push` | `Run` | `run` in the loop of the virtual machine: makes the callee's frame, works the values given into it, makes the checks of `vm_start`, and gives the frame to go on in (§1) |
 | `vm_step` | native code (§9) | runs one instruction as the virtual machine does, and gives the next one, the value returned, or the failure |
 
 Values (`src/value.rs`) are the runtime's: shared, copied on write,
-reference counted. Every failure is a `Halt`: an error, `stop with`, or a
-question without an answer.
+reference counted, 32 bytes each. A text of at most 14 bytes (a name, a
+keyword, a character, a number written out) is kept in the value itself:
+making, copying and dropping it allocates nothing and touches no shared
+count; a longer one is a view of a shared string, and a part of it a new
+view. The keys of a table are texts too. The names of fields are shared,
+one for each spelling the program writes (`value::name`), and `kind`,
+which tells the option of a choice with fields, is found by the address
+of its name. Every failure is a `Halt`: an error, `stop with`, or a
+question without an answer. A failure inside flows run in the loop of the
+virtual machine lets go of their frames and puts back how deep flows run.
 
 ## 6. Flows run in place
 
@@ -194,30 +247,33 @@ flow count_up n as integer, gives integer:
 ```
 
 is lowered to the following (`Var(r, c)`: register `r`, else constant
-`c`; register 0 is `n`, 1 `total`, 2 the loop item `i`, 3 and 4 the
-loop's bounds, 5 a temporary). `set total to total + i` checks whether
-`total` has a value (`BrSet`): it appends in place when it does, and works
-out `total + i` as written otherwise.
+`c`; `Move` the same, read for the last time; register 0 is `n`, 1
+`total`, 2 the loop item `i`, 3 and 4 the loop's bounds, 5 a temporary).
+`set total to total + i` checks whether `total` has a value (`BrSet`): it
+appends in place when it does, and works out `total + i` as written
+otherwise. `n` is not read after the loop's bounds are worked out, and
+`total` is read last where it is set again, or by `finish`: those reads
+are moves.
 
 ```text
 flow count_up (7 registers):
     0  Mov { dst: 1, a: Const(1) }
     1  Mov { dst: 3, a: Const(2) }
     2  NeedInt { a: Reg(3), what: 0 }
-    3  Mov { dst: 4, a: Var(0, 3) }
+    3  Mov { dst: 4, a: Move(0, 3) }
     4  NeedInt { a: Reg(4), what: 1 }
     5  RangeNext { cur: 3, end: 4, item: 2, exit: 15 }
     6  Call { f: Rem, dst: 5, args: [Var(2, 4), Const(5), Const(0)] }
     7  BrCmpInt { op: Eq, a: Tmp(5), b: Const(6), t: 8, f: 13 }
     8  BrSet { slot: 1, t: 9, f: 11 }
-    9  AddInt { dst: 1, a: Var(1, 7), b: Var(2, 4) }
+    9  AddInt { dst: 1, a: Move(1, 7), b: Var(2, 4) }
    10  Jmp { to: 5 }
-   11  AddInt { dst: 1, a: Var(1, 7), b: Var(2, 4) }
+   11  AddInt { dst: 1, a: Move(1, 7), b: Var(2, 4) }
    12  Jmp { to: 5 }
-   13  SubInt { dst: 1, a: Var(1, 7), b: Const(8) }
+   13  SubInt { dst: 1, a: Move(1, 7), b: Const(8) }
    14  Jmp { to: 5 }
    15  Clear { dst: 2 }
-   16  Ret { a: Var(1, 7) }
+   16  Ret { a: Move(1, 7) }
 ```
 
 ## 8. What is stable
@@ -257,14 +313,20 @@ in one of three ways:
 
 | How | Instructions |
 |---|---|
-| **Inline**: machine code does the common case without calling the runtime, and calls `vm_step` for the rest (another kind of value, an overflow, a register holding a value that must be freed) | `Jmp`; `Mov` of a constant number, yes/no or `missing`, of a register holding one of those, and of any value out of a temporary; `Clear`, `ClearRange`, `Copy`; `AddInt`, `SubInt`, `MulInt`, `Add`, and `Bin` for `-`, `*` and the comparisons, on whole numbers (overflow checked); `Call` of `div` and `rem` by a positive whole number; `NeedInt`; `Br`, `BrCmp`, `BrCmpInt` on whole numbers, `BrSet`, `BrMissing`; `RangeNext`, `Tick`; `Inputs` when each input is declared `integer`, `text` or `yes/no` |
-| **Through the kernel**: one call of `vm_step` (`prom_rt_step` for generated code), then a native jump to the instruction it names | everything else: texts, lists, records, tables, the built-ins, `Index`, `Field`, paths, `Switch`, `BrText`, `BrEq`, `BrIn`, `IterNext`, `Run`, `Ask`, `Ret`, `Stop`, `Fail`, `NoMatch` |
+| **Inline**: machine code does the common case without calling the runtime, and calls `vm_step` for the rest (another kind of value, an overflow, a register holding a value that must be freed) | `Jmp`; `Mov` of a constant number, yes/no or `missing`, of a register or a field (a path) holding one of those, and of any value out of a temporary; `Clear`, `ClearRange`, `Copy`; `AddInt`, `SubInt`, `MulInt`, `Add`, and `Bin` for `-`, `*` and the comparisons, on whole numbers (overflow checked), fields included; `Call` of `div` and `rem` by a positive whole number; `NeedInt`; `Br`, `BrCmp`, `BrCmpInt` on whole numbers (fields included), `BrSet`, `BrMissing`; `RangeNext`, `Tick`; `Inputs` when each input is declared `integer`, `text` or `yes/no` |
+| **Inline, with a helper of the kernel**: machine code reads the operands and branches itself, and calls one small function of the kernel for the part that looks into a value | a field read through a path (`prom_rt_path`: the address of the value, or none when reading fails); `BrText` and `IsText` (`prom_rt_is_text`); `Switch` (`prom_rt_switch`: the instruction to go to); `count` and `length` (`prom_rt_count`); each on any operand but a temporary |
+| **Through the kernel**: one call of `vm_step` (`prom_rt_step` for generated code), then a native jump to the instruction it names | everything else: texts, lists, records, tables, the other built-ins, `Index`, `Field`, `BrEq`, `BrIn`, `IterNext`, `Run`, `Ask`, `Ret`, `Stop`, `Fail`, `NoMatch`; and the instructions above when a helper says no (a field that cannot be read, a value of another kind) |
 | **On the virtual machine**: the whole flow | `Together` (its branches run on other threads, from inside the flow's code) |
 
 The kernel functions generated code calls are `prom_rt_step` (one
-instruction, as `vm_step`) and `prom_rt_clear` (a register lets its value
-go). They take the context of the running flow (its registers, the runtime,
-the IR) and are the boundary an ahead-of-time build will link against.
+instruction, as `vm_step`), `prom_rt_clear` (a register lets its value
+go) and the helpers above, which only look at values and never fail (a
+case they do not handle sends the instruction to `prom_rt_step`). They
+take the context of the running flow (its registers, the runtime, the IR)
+or the address of a value, and are the boundary an ahead-of-time build
+will link against. The address of a register's value is the register
+itself (`Option<Value>` holds a value in the same bytes as `Value`, which
+the engine checks with the layout).
 
 `PROM_NATIVE_STATS=1` prints, when `prom` ends, how many flows were
 compiled, how many run on the virtual machine and why, how many

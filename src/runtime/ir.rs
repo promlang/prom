@@ -2923,8 +2923,6 @@ fn may_read(e: &Expr, n: &str) -> bool {
         }
         ExprKind::List(items) => items.iter().any(|i| may_read(i, n)),
         ExprKind::Record { fields, .. } => fields.iter().any(|(_, v)| may_read(v, n)),
-        ExprKind::Update(b, fields) => {
-            may_read(b, n) || fields.iter().any(|(_, v)| may_read(v, n))
-        }
+        ExprKind::Update(b, fields) => may_read(b, n) || fields.iter().any(|(_, v)| may_read(v, n)),
     }
 }

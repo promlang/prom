@@ -23,9 +23,9 @@
 //! (`together`, whose branches run on other threads) runs on the virtual
 //! machine, whole.
 
+use super::super::code::TextFn;
 use super::super::ir::{Builtin, Fits, Ins, Ir, Op};
 use super::super::vm::{IrCache, Step, fast_count, path, switch_to};
-use super::super::code::TextFn;
 use super::super::{Halt, MAX_DEPTH, MISSING, Runtime, is_text};
 use super::NativeStats;
 use crate::ast::BinOp;
@@ -1373,10 +1373,9 @@ impl<'g, 'b> Gen<'g, 'b> {
                 args: [a, ..],
             } if !matches!(a, Op::Tmp(_)) => self.inline(pc, |g, slow| {
                 let v = g.value_of(a, slow).expect("not a temporary");
-                let length = g
-                    .b
-                    .ins()
-                    .iconst(types::I64, i64::from(matches!(f, Builtin::Text(..))));
+                let length =
+                    g.b.ins()
+                        .iconst(types::I64, i64::from(matches!(f, Builtin::Text(..))));
                 let call = g.b.ins().call(g.helpers.count, &[v, length]);
                 let n = g.b.inst_results(call)[0];
                 let ok = g.b.ins().icmp_imm_s(IntCC::SignedGreaterThanOrEqual, n, 0);
@@ -1396,7 +1395,10 @@ impl<'g, 'b> Gen<'g, 'b> {
         let len = self.b.ins().iconst(types::I64, len);
         let call = self.b.ins().call(self.helpers.is_text, &[v, at, len]);
         let yes = self.b.inst_results(call)[0];
-        let ok = self.b.ins().icmp_imm_s(IntCC::SignedGreaterThanOrEqual, yes, 0);
+        let ok = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::SignedGreaterThanOrEqual, yes, 0);
         self.guard(ok, slow);
         yes
     }

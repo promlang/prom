@@ -345,7 +345,28 @@ enum Repr {
 
 // A text fits in three words, so a value fits in four (the native engine
 // relies on it; see `src/runtime/native/jit.rs`).
+#[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<Text>() == 24);
+
+/// Copies `src` (at most [`INLINE`] bytes) to the start of `dst`, with
+/// two copies of a fixed size that may overlap rather than a call of
+/// `memcpy`.
+#[inline(always)]
+fn copy_short(dst: &mut [u8; INLINE], src: &[u8]) {
+    let n = src.len();
+    debug_assert!(n <= INLINE);
+    if n >= 8 {
+        dst[..8].copy_from_slice(&src[..8]);
+        dst[n - 8..n].copy_from_slice(&src[n - 8..]);
+    } else if n >= 4 {
+        dst[..4].copy_from_slice(&src[..4]);
+        dst[n - 4..n].copy_from_slice(&src[n - 4..]);
+    } else {
+        for (d, s) in dst.iter_mut().zip(src) {
+            *d = *s;
+        }
+    }
+}
 
 /// An offset in a text, as [`Text`] keeps it.
 fn offset(n: usize) -> u32 {
@@ -416,7 +437,7 @@ impl Text {
     #[inline]
     fn inline(s: &str, chars: usize) -> Text {
         let mut bytes = [0u8; INLINE];
-        bytes[..s.len()].copy_from_slice(s.as_bytes());
+        copy_short(&mut bytes, s.as_bytes());
         Text(Repr::Inline {
             len: s.len() as u8,
             chars: chars as u8,
@@ -576,6 +597,28 @@ impl Text {
         out
     }
 
+    /// A whole number written in decimal, as `Display` writes it.
+    pub fn of_int(n: i64) -> Text {
+        let mut buf = [0u8; 20];
+        let mut at = buf.len();
+        let mut m = n.unsigned_abs();
+        loop {
+            at -= 1;
+            buf[at] = b'0' + (m % 10) as u8;
+            m /= 10;
+            if m == 0 {
+                break;
+            }
+        }
+        let digits = std::str::from_utf8(&buf[at..]).expect("digits");
+        if n >= 0 {
+            return Text::from(digits);
+        }
+        let mut t = Text::from("-");
+        t.push_str(digits);
+        t
+    }
+
     /// The text on its own: a view of a part of a longer string is copied,
     /// so that keeping it (a key of a table) does not keep the whole string.
     pub fn compact(self) -> Text {
@@ -620,7 +663,10 @@ impl Text {
             }
             _ => {}
         }
-        let mut s = String::with_capacity(self.len() + more.len());
+        // Room to grow: a text that is appended to once is often appended
+        // to again (`a + b + c`, `set x to x + more`).
+        let len = self.len() + more.len();
+        let mut s = String::with_capacity(len.max(2 * self.len()).max(32));
         s.push_str(self);
         s.push_str(more);
         *self = Text::new(s);
@@ -716,7 +762,12 @@ impl Value {
     }
 
     pub fn table(entries: BTreeMap<String, Value>) -> Value {
-        Value::table_of(entries.into_iter().map(|(k, v)| (Text::from(k), v)).collect())
+        Value::table_of(
+            entries
+                .into_iter()
+                .map(|(k, v)| (Text::from(k), v))
+                .collect(),
+        )
     }
 
     pub fn table_of(entries: Entries) -> Value {
@@ -926,7 +977,12 @@ pub struct FieldSchema {
 }
 
 impl FieldSchema {
-    pub fn new(name: impl Into<String>, schema: Schema, optional: bool, desc: Option<String>) -> FieldSchema {
+    pub fn new(
+        name: impl Into<String>,
+        schema: Schema,
+        optional: bool,
+        desc: Option<String>,
+    ) -> FieldSchema {
         FieldSchema {
             name: name.into(),
             schema,
@@ -1961,5 +2017,70 @@ mod tests {
         assert_eq!(part.as_str(), "bc!");
         assert_eq!(a.as_str(), "abcé");
         assert_eq!(a.chars_range(3, 4).as_str(), "é");
+    }
+
+    /// Short texts are kept in the value, longer ones share a string; both
+    /// read, compare, cut and grow the same way.
+    #[test]
+    fn short_and_long_texts_behave_alike() {
+        let long = "a long text, é and ü, then more words";
+        let t = Text::from(long);
+        assert!(matches!(t.0, Repr::Shared { .. }));
+        for (from, to) in [(0, 1), (2, 6), (12, 20), (10, 37), (30, 99), (5, 5)] {
+            let p = t.chars_range(from, to);
+            let want: String = long
+                .chars()
+                .skip(from)
+                .take(to.saturating_sub(from))
+                .collect();
+            assert_eq!(
+                (p.as_str(), p.char_len()),
+                (want.as_str(), want.chars().count())
+            );
+            // A part of a part, kept in the value or not.
+            let q = p.chars_range(1, 3);
+            let want: String = want.chars().skip(1).take(2).collect();
+            assert_eq!(q.as_str(), want);
+            assert!(q == *want.as_str());
+            let inline = q.as_str().len() <= INLINE;
+            assert_eq!(matches!(q.0, Repr::Inline { .. }), inline);
+        }
+        // Each character is kept in the value.
+        let chars = Text::from("héllo, wörld").characters();
+        let got: Vec<&str> = chars
+            .iter()
+            .map(|c| match c {
+                Value::Text(t) => t.as_str(),
+                _ => unreachable!(),
+            })
+            .collect();
+        assert_eq!(got.concat(), "héllo, wörld");
+        assert_eq!(got.len(), 12);
+        // Growing a short text past the limit.
+        let mut g = Text::from("abc");
+        let kept = g.clone();
+        for _ in 0..10 {
+            g.push_str("é");
+        }
+        assert_eq!((g.char_len(), g.len()), (13, 23));
+        assert!(matches!(g.0, Repr::Shared { .. }));
+        assert_eq!(kept.as_str(), "abc");
+        // Ordered as strings, and found by `str` in a table.
+        let mut keys = [Text::from("b"), Text::from(long), Text::from("ab")];
+        keys.sort();
+        assert_eq!(
+            keys.map(|k| k.to_string()),
+            ["a long text, é and ü, then more words", "ab", "b"]
+        );
+        let mut e = Entries::new();
+        e.insert(t.chars_range(2, 6), Value::Int(1));
+        assert_eq!(e.get("long"), Some(&Value::Int(1)));
+        // Whole numbers written out.
+        for n in [0, 7, -5, 1_000_000, i64::MAX, i64::MIN] {
+            assert_eq!(Text::of_int(n).as_str(), n.to_string());
+        }
+        // A part of a long string kept on its own.
+        let part = t.chars_range(2, 30).compact();
+        assert!(matches!(&part.0, Repr::Shared { data, .. } if data.s.len() == part.len()));
     }
 }

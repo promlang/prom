@@ -765,6 +765,71 @@ flow is_odd n as integer, gives yes/no:
     finish with run is_even with n: n - 1
 ";
 
+/// A run that fails deep inside flows running each other leaves the
+/// runtime as it was: the next run on it goes as deep as the first could.
+#[test]
+fn a_failed_deep_run_leaves_the_runtime_as_it_was() {
+    let f = temp_file("deep_again", RECURSIVE);
+    let (p, diags) = project::load(&f);
+    assert!(diags.is_empty(), "{diags:?}");
+    let ai = Scripted::new(vec![]);
+    let mut rt = Runtime::new(&p, &ai);
+    let fd = rt.flow(0, "countdown").expect("flow exists");
+    let n = |n: i64| HashMap::from([("n".to_string(), Value::Int(n))]);
+    for _ in 0..3 {
+        let err = rt.run(0, fd, n(1000)).unwrap_err();
+        assert!(
+            matches!(&err, Halt::Error(e) if e.contains("more than 1000 levels")),
+            "{err:?}"
+        );
+        assert_eq!(rt.run(0, fd, n(999)).unwrap(), Value::Int(999));
+    }
+}
+
+const SHAPES: &str = "pair has:
+    left: integer
+    right: integer
+
+flow total p as pair, gives integer:
+    finish with p.left + p.right
+
+flow changed, gives integer:
+    set p to { left: 1, right: 2 }
+    set q to p with left: 10
+    set r to q with right: 20
+    finish with (run total with p: p) + (run total with p: q) + (run total with p: r)
+
+flow wrong, gives integer:
+    set p to { left: 1, right: 2 }
+    set q to p with right: \"two\"
+    finish with run total with p: q
+
+flow alias, gives list of integer:
+    set p to { left: 1, right: 2 }
+    set q to p
+    set p to p with left: p.left + p.right
+    finish with [p.left, q.left]
+";
+
+/// A record changed with `with` keeps the shape of its type only when the
+/// new value fits the field: a value of another type is still caught when
+/// the record is given to a flow, and the record a name still holds never
+/// changes.
+#[test]
+fn a_record_changed_with_with_is_checked_as_any_other() {
+    let run = |flow: &str| run_flow("shapes", SHAPES, flow, &[]);
+    assert_eq!(run("changed").unwrap(), Value::Int(45));
+    let err = run("wrong").unwrap_err();
+    assert!(
+        matches!(&err, Halt::Error(e) if e.contains("input `p`") && e.contains("right")),
+        "{err:?}"
+    );
+    assert_eq!(
+        run("alias").unwrap(),
+        Value::list(vec![Value::Int(3), Value::Int(1)])
+    );
+}
+
 #[test]
 fn a_flow_can_run_itself() {
     let count = |n: i64| run_flow("recursion", RECURSIVE, "countdown", &[("n", Value::Int(n))]);

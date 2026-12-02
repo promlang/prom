@@ -1,0 +1,97 @@
+# Values the engines represent compactly or change in place (PROM-42): a
+# change through one name never shows through another, whatever the
+# engine. Every engine runs these tests (tests/engines.rs).
+
+walk has:
+    seen: list of text
+    depth: integer
+    ty: text
+
+pair has:
+    left: integer
+    right: integer
+
+# A variable given away for the last time, and one still read after.
+flow aliases n as integer, gives list of integer:
+    set xs to []
+    set ys to xs
+    for each i from 1 to n:
+        add i to xs
+    set zs to xs
+    add 99 to zs
+    finish with [count(xs), count(ys), count(zs)]
+
+# `w with ...` whose fields read `w`: `w` is still the record it was.
+flow grow w as walk, gives walk:
+    set now to w
+    set now to now with seen: now.seen + [now.ty], depth: now.depth + 1
+    finish with now with ty: w.ty + "!"
+
+flow deeper w as walk and times as integer, gives walk:
+    set now to w
+    for each i from 1 to times:
+        set now to run grow with w: now
+    finish with now
+
+flow keep_old w as walk, gives list of integer:
+    set later to run deeper with w: w, times: 3
+    finish with [w.depth, later.depth, count(w.seen), count(later.seen)]
+
+# A record that keeps its shape across `with`, and one that loses it.
+flow sum_pair p as pair, gives integer:
+    finish with p.left + p.right
+
+flow shapes, gives integer:
+    set p to { left: 1, right: 2 }
+    set q to p with left: 10
+    set r to q with right: 20
+    finish with (run sum_pair with p: p) + (run sum_pair with p: q) + (run sum_pair with p: r)
+
+# Texts kept in the value and texts that share a longer string.
+flow texts, gives list of text:
+    set long to "a longer text, with é and ü, and more words after"
+    set short to part(long, 3, 8)
+    set non_ascii to part(long, 17, 22)
+    set chars to characters("héllo wörld")
+    set joined to ""
+    for each c in chars:
+        set joined to joined + c
+    finish with [short, non_ascii, chars[2], chars[8], joined, part(long, 40, 60), trim("  x  ")]
+
+# Tables keyed by short and long texts, some of them parts of a longer one.
+flow tables, gives list of text:
+    set t to table of integer
+    set source to "the first key that is quite long; second; third key, also long enough"
+    for each piece in split(source, ";"):
+        set t[trim(piece)] to length(piece)
+    set u to t
+    set u["second"] to 0
+    remove "third key, also long enough" from t
+    finish with keys(t) + keys(u) + [text_of(value_or(t["second"], -1)), text_of(value_or(u["second"], -1))]
+
+# Flows that run each other until they are too deep.
+flow down n as integer, gives integer:
+    if n is 0:
+        finish with 0
+    finish with (run down with n: n - 1) + 1
+
+test "a value given away does not change the one kept" for aliases:
+    n: 3
+    expect result: [3, 0, 4]
+
+test "with reads the record as it was" for keep_old:
+    w: { seen: ["a"], depth: 0, ty: "t" }
+    expect result: [0, 3, 1, 4]
+
+test "a record changed with with is checked when it is given" for shapes:
+    expect result: 45
+
+test "short and long texts" for texts:
+    expect result: ["longer", "ith é ", "é", "ö", "héllo wörld", "ords after", "x"]
+
+test "tables keyed by texts" for tables:
+    expect result: ["second", "the first key that is quite long", "second", "the first key that is quite long", "third key, also long enough", "7", "0"]
+
+test "deep runs" for down:
+    n: 900
+    expect result: 900

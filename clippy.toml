@@ -1,0 +1,4 @@
+# `prom::value::Text` keys tables: its only interior mutability is an index
+# of where its characters start, built on first use, which never changes how
+# two texts compare.
+ignore-interior-mutability = ["prom::value::Text"]

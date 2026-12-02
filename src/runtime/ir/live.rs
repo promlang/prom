@@ -51,9 +51,7 @@ impl Regs {
     }
 
     fn all(&mut self) {
-        for w in &mut self.0 {
-            *w = !0;
-        }
+        self.0.fill(!0);
     }
 }
 

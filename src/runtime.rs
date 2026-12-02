@@ -1078,7 +1078,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                             engine: Engine::Tree,
                             irs: vec![],
                             stack: vec![],
-            frames: vec![],
+                            frames: vec![],
                         };
                         let done = rt.branch(shared, b);
                         (done, rt.trace, rt.path)
@@ -1873,11 +1873,11 @@ fn text_builtin(name: &str, f: TextFn, args: &[&Value]) -> Result<Value, Halt> {
             Value::text(parts.join(text(1)?))
         }
         TextFn::TextOf => match arg(0) {
-            v @ (Value::Text(_)
-            | Value::Choice(_)
-            | Value::Int(_)
-            | Value::Num(_)
-            | Value::Bool(_)) => Value::text(v.to_string()),
+            // The text itself, shared; a whole number written without
+            // making a string first.
+            Value::Text(t) | Value::Choice(t) => Value::Text(t.clone()),
+            Value::Int(n) => Value::Text(Text::of_int(*n)),
+            v @ (Value::Num(_) | Value::Bool(_)) => Value::text(v.to_string()),
             other => {
                 return Err(Halt::Error(format!(
                     "`text_of` needs text, a number, yes/no or an answer, got {}",
