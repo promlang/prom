@@ -402,3 +402,145 @@ fn the_prom_lexer_never_asks_the_ai() {
     );
     load_lexer();
 }
+
+/// A pseudo-random number from `seed` (a linear congruential generator), so
+/// that a failing case can be found again from its seed.
+fn next(seed: &mut u64) -> usize {
+    *seed = seed
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(1442695040888963407);
+    (*seed >> 33) as usize
+}
+
+/// A copy of `src` with a few characters put in or taken out, and lines
+/// moved: the characters the lexer treats specially, odd blanks, and
+/// letters from outside ASCII.
+fn broken(src: &str, seed: &mut u64) -> String {
+    const PUT: &[&str] = &[
+        "\"",
+        "\\",
+        "\\u{",
+        "}",
+        "\t",
+        " ",
+        "    ",
+        "\n",
+        "\r\n",
+        "#",
+        ":",
+        "(",
+        ")",
+        "[",
+        "]",
+        "{",
+        ",",
+        ".",
+        "-",
+        "+",
+        "*",
+        "/",
+        "<",
+        ">",
+        "=",
+        "!",
+        "_",
+        "0",
+        "9",
+        "1_000",
+        "99999999999999999999",
+        "é",
+        "e\u{301}",
+        "\u{a0}",
+        "\u{feff}",
+        "日本",
+        "λ",
+        "\u{0}",
+        "\"\"\"",
+        "is",
+        "not",
+        "x",
+        "\\n",
+        "\\q",
+        "\\u{d800}",
+        "\\u{1F600}",
+    ];
+    let mut chars: Vec<char> = src.chars().collect();
+    for _ in 0..1 + next(seed) % 4 {
+        let at = next(seed) % (chars.len() + 1);
+        match next(seed) % 4 {
+            0 | 1 => {
+                let put = PUT[next(seed) % PUT.len()];
+                for (k, c) in put.chars().enumerate() {
+                    chars.insert(at + k, c);
+                }
+            }
+            2 if !chars.is_empty() => {
+                let n = 1 + next(seed) % 4;
+                let at = at.min(chars.len() - 1);
+                chars.drain(at..(at + n).min(chars.len()));
+            }
+            _ => {
+                // A line moved to another place.
+                let text: String = chars.iter().collect();
+                let mut lines: Vec<&str> = text.split('\n').collect();
+                if lines.len() > 1 {
+                    let from = next(seed) % lines.len();
+                    let line = lines.remove(from);
+                    lines.insert(next(seed) % lines.len(), line);
+                }
+                chars = lines.join("\n").chars().collect();
+            }
+        }
+    }
+    chars.into_iter().collect()
+}
+
+/// Randomly broken copies of the repository's files, lexed by both lexers
+/// and compared token by token, errors included. Slow, so not run by
+/// default:
+///
+/// ```sh
+/// PROM_CASES=3000 PROM_SEED=7 cargo test --release --test selfhost -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore]
+fn the_prom_lexer_matches_on_broken_inputs() {
+    let setting = |name: &str, default: u64| {
+        std::env::var(name)
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(default)
+    };
+    let cases = setting("PROM_CASES", 300) as usize;
+    let mut seed = setting("PROM_SEED", 7);
+    let lexer = load_lexer();
+    let mut files = vec![];
+    for dir in ["examples", "tests/fixtures", "selfhost"] {
+        prom_files(&root().join(dir), &mut files);
+    }
+    files.sort();
+    let (mut tokens, mut errors) = (0, 0);
+    let mut failures = vec![];
+    for k in 0..cases {
+        let f = &files[next(&mut seed) % files.len()];
+        let src = broken(&std::fs::read_to_string(f).unwrap(), &mut seed);
+        let (count, found, diff) = compare(&lexer, &src);
+        tokens += count;
+        errors += found;
+        if let Some(d) = diff {
+            failures.push(format!(
+                "case {k}, from {}:\n{d}\n--- input ---\n{src:?}",
+                f.strip_prefix(root()).unwrap().display()
+            ));
+        }
+    }
+    eprintln!(
+        "{cases} broken inputs, {tokens} tokens, {errors} errors, {} differ",
+        failures.len()
+    );
+    assert!(
+        failures.is_empty(),
+        "the prom lexer differs from the Rust lexer:\n\n{}",
+        failures.join("\n\n")
+    );
+}

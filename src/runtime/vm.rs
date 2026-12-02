@@ -9,6 +9,7 @@
 //! `vm_ask`, `vm_together`, and the built-ins in `vm_builtin`): the set a
 //! native backend would call too (see `spec/ir.md`).
 
+use super::code::TextFn;
 use super::ir::{AskAbout, Builtin, Fits, From, Ins, Ir, Op, Reg};
 use super::*;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -159,6 +160,40 @@ fn text_key(v: &Value) -> Option<&str> {
             _ => None,
         },
         _ => None,
+    }
+}
+
+/// `count(v)` or `length(v)` when it cannot fail.
+#[inline(always)]
+fn fast_count(v: &Value, f: Builtin) -> Option<i64> {
+    match (f, v) {
+        (Builtin::Count, Value::List(items)) => Some(items.len() as i64),
+        (Builtin::Count, Value::Table(t)) => Some(t.len() as i64),
+        (_, Value::Text(t)) => Some(t.char_len() as i64),
+        _ => None,
+    }
+}
+
+/// Lets go of a value taken from a temporary, calling its drop only when
+/// it has one.
+#[inline(always)]
+fn discard(v: Option<Value>) {
+    if matches!(
+        v,
+        None | Some(Value::Int(_) | Value::Num(_) | Value::Bool(_) | Value::Missing)
+    ) {
+        std::mem::forget(v);
+    } else {
+        drop(v);
+    }
+}
+
+/// `*slot = Some(v)`, dropping the value it had only when that needs it.
+#[inline(always)]
+fn put(slot: &mut Option<Value>, v: Value) {
+    match slot.replace(v) {
+        None | Some(Value::Int(_) | Value::Num(_) | Value::Bool(_) | Value::Missing) => {}
+        old => drop(old),
     }
 }
 
@@ -351,7 +386,9 @@ impl<'p, 'a> Runtime<'p, 'a> {
     }
 
     /// Runs the IR of a flow from instruction `pc`, on the frame at `base`,
-    /// until it returns or fails.
+    /// until it returns or fails. The instructions that jump, and the
+    /// simplest ones, are here; the others are in [`Runtime::step`], so that
+    /// this loop stays small.
     fn exec(&mut self, ir: &Ir, base: usize, mut pc: usize) -> Result<Value, Halt> {
         // The value of an operand, lent.
         macro_rules! rd {
@@ -391,7 +428,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
         macro_rules! set {
             ($dst:expr, $v:expr) => {{
                 let v = $v;
-                self.stack[base + $dst as usize] = Some(v);
+                put(&mut self.stack[base + $dst as usize], v);
             }};
         }
         loop {
@@ -408,93 +445,6 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 Ins::Copy { dst, src } => {
                     let v = self.stack[base + src as usize].clone();
                     self.stack[base + dst as usize] = v;
-                }
-                Ins::Inputs { info } => self.vm_inputs(ir, base, info)?,
-                Ins::Drop { a } => {
-                    let t = tk!(a);
-                    if t.is_none() {
-                        rd!(a);
-                    }
-                }
-                Ins::Fail { msg } => return Err(Halt::Error(ir.texts[msg as usize].to_string())),
-                Ins::Field { dst, a, name } => {
-                    let ta = tk!(a);
-                    let name = &ir.names[name as usize];
-                    let v = match look!(ta, a) {
-                        Value::Record(r) => r.get_name(name).cloned().unwrap_or(Value::Missing),
-                        Value::Missing => {
-                            return Err(Halt::Error(format!(
-                                "cannot read `.{name}` of a missing value"
-                            )));
-                        }
-                        other => {
-                            return Err(Halt::Error(format!(
-                                "{} has no field `{name}`",
-                                other.kind()
-                            )));
-                        }
-                    };
-                    set!(dst, v);
-                }
-                Ins::Index { dst, a, b } => {
-                    let (ta, tb) = (tk!(a), tk!(b));
-                    let v = {
-                        let base_v = look!(ta, a);
-                        let i = look!(tb, b);
-                        match base_v {
-                            Value::Table(t) => {
-                                let key = text_ref("table[...]", i)?;
-                                t.get(key.as_str()).cloned().unwrap_or(Value::Missing)
-                            }
-                            base_v => item(base_v, i)?,
-                        }
-                    };
-                    set!(dst, v);
-                }
-                Ins::Has { dst, a, b } => {
-                    let (ta, tb) = (tk!(a), tk!(b));
-                    let v = {
-                        let t = look!(ta, a);
-                        let key = text_ref("has", look!(tb, b))?;
-                        match t {
-                            Value::Table(t) => Value::Bool(t.contains_key(key.as_str())),
-                            other => {
-                                return Err(Halt::Error(format!(
-                                    "`has` needs a table, got {}",
-                                    other.kind()
-                                )));
-                            }
-                        }
-                    };
-                    set!(dst, v);
-                }
-                Ins::Neg { dst, a } => {
-                    let ta = tk!(a);
-                    let v = match look!(ta, a) {
-                        Value::Int(n) => Value::Int(-n),
-                        Value::Num(n) => Value::Num(-n),
-                        other => {
-                            return Err(Halt::Error(format!(
-                                "`-` needs a number, got {}",
-                                other.kind()
-                            )));
-                        }
-                    };
-                    set!(dst, v);
-                }
-                Ins::IsText { dst, a, text, eq } => {
-                    let ta = tk!(a);
-                    let v = is_text(look!(ta, a), &ir.texts[text as usize]) == eq;
-                    set!(dst, Value::Bool(v));
-                }
-                Ins::Bin { op, dst, a, b } => {
-                    let (ta, tb) = (tk!(a), tk!(b));
-                    let v = binary(op, look!(ta, a), look!(tb, b))?;
-                    set!(dst, v);
-                }
-                Ins::Add { dst, a, b } => {
-                    let v = self.vm_add(ir, base, a, b)?;
-                    set!(dst, v);
                 }
                 Ins::AddInt { dst, a, b } => {
                     let ints = match (rd!(a), rd!(b)) {
@@ -515,157 +465,25 @@ impl<'p, 'a> Runtime<'p, 'a> {
                         (Value::Int(x), Value::Int(y)) => checked(x.checked_mul(*y))?,
                         (x, y) => binary(if sub { BinOp::Sub } else { BinOp::Mul }, x, y)?,
                     };
-                    set!(dst, v);
-                }
-                Ins::Append { slot, a } => {
-                    let more = own!(a);
-                    let at = base + slot as usize;
-                    let current = self.stack[at].replace(Value::Missing);
-                    let current = current.unwrap_or(Value::Missing);
-                    self.stack[at] = Some(add(current, &more)?);
-                }
-                Ins::Call { f, dst, args } => {
-                    let v = self.vm_builtin(ir, base, f, args)?;
-                    set!(dst, v);
-                }
-                Ins::CallN { f, name, dst, args } => {
-                    let ops = &ir.lists[args as usize];
-                    let taken: Vec<Option<Value>> = ops.iter().map(|&op| tk!(op)).collect();
-                    let mut values = Vec::with_capacity(ops.len());
-                    for (t, &op) in taken.iter().zip(ops.iter()) {
-                        values.push(look!(t, op));
-                    }
-                    let v = text_builtin(&ir.texts[name as usize], f, &values)?;
+                    discard(ta);
+                    discard(tb);
                     set!(dst, v);
                 }
                 Ins::NeedInt { a, what } => {
                     int_ref(&ir.texts[what as usize], rd!(a))?;
                 }
-                Ins::NeedText { a, what } => {
-                    text_ref(&ir.texts[what as usize], rd!(a))?;
-                }
-                Ins::List { dst, items } => {
-                    let ops = &ir.lists[items as usize];
-                    let mut out = Vec::with_capacity(ops.len());
-                    for &op in ops.iter() {
-                        out.push(own!(op));
-                    }
-                    set!(dst, Value::list(out));
-                }
-                Ins::Record { dst, rec } => {
-                    let rec = &ir.records[rec as usize];
-                    let mut given = self.spare();
-                    for &op in rec.values.iter() {
-                        let v = match op {
-                            Op::Tmp(r) => self.stack[base + r as usize].take(),
-                            op => match read(&self.stack, base, ir, op) {
-                                Ok(v) => Some(v.clone()),
-                                Err(h) => {
-                                    self.give_back(given);
-                                    return Err(h);
-                                }
-                            },
-                        };
-                        given.push(Some(v.unwrap_or(Value::Missing)));
-                    }
-                    let fields = rec
-                        .layout
-                        .iter()
-                        .map(|(k, from)| {
-                            let v = match from {
-                                Some(i) => given[*i].take(),
-                                None => rec.kind.clone(),
-                            };
-                            (k.clone(), v.unwrap_or(Value::Missing))
-                        })
-                        .collect();
-                    self.give_back(given);
-                    set!(dst, Value::sorted_record(fields));
-                }
-                Ins::UpdateStart { dst, a } => {
-                    let v = own!(a);
-                    if !matches!(v, Value::Record(_)) {
-                        return Err(Halt::Error("`with` needs a record".into()));
-                    }
-                    set!(dst, v);
-                }
-                Ins::UpdateField { dst, name, a } => {
-                    let v = own!(a);
-                    if let Some(Value::Record(r)) = &mut self.stack[base + dst as usize] {
-                        // Copies the fields first if another name shares them.
-                        Arc::make_mut(r).insert(ir.names[name as usize].clone(), v);
-                    }
-                }
-                Ins::Push { list, name, a } => {
-                    let v = own!(a);
-                    match list.and_then(|s| self.stack[base + s as usize].as_mut()) {
-                        // Copies the items first if another name shares them.
-                        Some(Value::List(items)) => Arc::make_mut(items).push(v),
-                        _ => {
-                            return Err(Halt::Error(format!(
-                                "`{}` is not a list",
-                                ir.texts[name as usize]
-                            )));
-                        }
-                    }
-                }
-                Ins::SetEntry {
-                    table,
-                    name,
-                    key,
-                    a,
-                } => {
-                    let key = text_arg("set ...[...] to", own!(key))?;
-                    let v = own!(a);
-                    let name = &ir.texts[name as usize];
-                    if matches!(v, Value::Missing) {
-                        return Err(Halt::Error(format!(
-                            "cannot keep `missing` in table `{name}` (key \"{key}\"); use `remove` to take a key out"
-                        )));
-                    }
-                    match table.and_then(|s| self.stack[base + s as usize].as_mut()) {
-                        // Copies the entries first if another name shares them.
-                        Some(Value::Table(t)) => {
-                            Arc::make_mut(t).insert(key.to_string(), v);
-                        }
-                        _ => return Err(Halt::Error(format!("`{name}` is not a table"))),
-                    }
-                }
-                Ins::Remove { table, name, key } => {
-                    let key = text_arg("remove ... from", own!(key))?;
-                    match table.and_then(|s| self.stack[base + s as usize].as_mut()) {
-                        Some(Value::Table(t)) => {
-                            // Nothing to copy when the key is not there.
-                            if t.contains_key(key.as_str()) {
-                                Arc::make_mut(t).remove(key.as_str());
-                            }
-                        }
-                        _ => {
-                            return Err(Halt::Error(format!(
-                                "`{}` is not a table",
-                                ir.texts[name as usize]
-                            )));
-                        }
-                    }
-                }
-                Ins::Run { dst, call } => {
-                    let v = self.vm_call(ir, base, call)?;
-                    set!(dst, v);
-                }
-                Ins::Ask { dst, ask } => {
-                    let v = self.vm_ask(ir, base, ask)?;
-                    set!(dst, v);
-                }
-                Ins::Together { t } => self.vm_together(ir, base, t)?,
                 Ins::Jmp { to } => pc = to as usize,
                 Ins::Br { a, t, f } => {
                     let ta = tk!(a);
                     let c = condition(look!(ta, a))?;
+                    discard(ta);
                     pc = if c { t } else { f } as usize;
                 }
                 Ins::BrCmp { op, a, b, t, f } => {
                     let (ta, tb) = (tk!(a), tk!(b));
                     let c = compare(op, look!(ta, a), look!(tb, b))?;
+                    discard(ta);
+                    discard(tb);
                     pc = if c { t } else { f } as usize;
                 }
                 Ins::BrCmpInt { op, a, b, t, f } => {
@@ -686,16 +504,21 @@ impl<'p, 'a> Runtime<'p, 'a> {
                         }
                         (x, y) => compare(op, x, y)?,
                     };
+                    discard(ta);
+                    discard(tb);
                     pc = if c { t } else { f } as usize;
                 }
                 Ins::BrText { a, text, eq, t, f } => {
                     let ta = tk!(a);
                     let c = is_text(look!(ta, a), &ir.texts[text as usize]) == eq;
+                    discard(ta);
                     pc = if c { t } else { f } as usize;
                 }
                 Ins::BrEq { a, b, t, f } => {
                     let (ta, tb) = (tk!(a), tk!(b));
                     let c = look!(ta, a) == look!(tb, b);
+                    discard(ta);
+                    discard(tb);
                     pc = if c { t } else { f } as usize;
                 }
                 Ins::BrIn { a, b, t, f } => {
@@ -705,11 +528,14 @@ impl<'p, 'a> Runtime<'p, 'a> {
                         Value::List(list) if !matches!(v, Value::List(_)) => list.contains(v),
                         other => other == v,
                     };
+                    discard(ta);
+                    discard(tb);
                     pc = if found { t } else { f } as usize;
                 }
                 Ins::BrMissing { a, t, f } => {
                     let ta = tk!(a);
                     let c = matches!(look!(ta, a), Value::Missing);
+                    discard(ta);
                     pc = if c { t } else { f } as usize;
                 }
                 Ins::BrSet { slot, t, f } => {
@@ -724,23 +550,12 @@ impl<'p, 'a> Runtime<'p, 'a> {
                         Some(k) if s.map.is_empty() => s
                             .small
                             .iter()
-                            .find(|(t, _)| &**t == k)
+                            .find(|(t, _)| crate::value::same_bytes(t.as_bytes(), k.as_bytes()))
                             .map_or(s.default, |(_, l)| *l),
                         Some(k) => s.map.get(k).copied().unwrap_or(s.default),
                     };
+                    discard(ta);
                     pc = to as usize;
-                }
-                Ins::NoMatch { a } => {
-                    let subject = rd!(a);
-                    return Err(Halt::Error(format!("no `when` matched `{subject}`")));
-                }
-                Ins::IterStart { list, at, a } => {
-                    let v = own!(a);
-                    if !matches!(v, Value::List(_)) {
-                        return Err(Halt::Error("`for each` needs a list".into()));
-                    }
-                    set!(list, v);
-                    set!(at, Value::Int(0));
                 }
                 Ins::IterNext {
                     list,
@@ -806,12 +621,321 @@ impl<'p, 'a> Runtime<'p, 'a> {
                     set!(counter, Value::Int(rounds as i64 + 1));
                 }
                 Ins::Ret { a } => return Ok(own!(a)),
-                Ins::Stop { a } => {
-                    let msg = rd!(a);
-                    return Err(Halt::Stop(msg.to_string()));
+                // The commonest built-ins on a value that is lent, when they
+                // cannot fail, here; the others in `vm_builtin`.
+                Ins::Call {
+                    f: f @ (Builtin::Count | Builtin::Text(TextFn::Length, _)),
+                    dst,
+                    args: [a @ (Op::Var(..) | Op::Path(_) | Op::Reg(_)), ..],
+                } if fast_count(rd!(a), f).is_some() => {
+                    let n = fast_count(rd!(a), f).unwrap_or(0);
+                    set!(dst, Value::Int(n));
                 }
+                Ins::Call {
+                    f: Builtin::Text(TextFn::StartsWith, _),
+                    dst,
+                    args:
+                        [
+                            a @ (Op::Var(..) | Op::Path(_)),
+                            b @ (Op::Var(..) | Op::Const(_)),
+                            _,
+                        ],
+                } if matches!((rd!(a), rd!(b)), (Value::Text(_), Value::Text(_))) => {
+                    let yes = match (rd!(a), rd!(b)) {
+                        (Value::Text(x), Value::Text(y)) => x.starts_with(y.as_str()),
+                        _ => false,
+                    };
+                    set!(dst, Value::Bool(yes));
+                }
+                Ins::Call {
+                    f: f @ (Builtin::Div | Builtin::Rem),
+                    dst,
+                    args:
+                        [
+                            a @ (Op::Var(..) | Op::Const(_)),
+                            b @ (Op::Var(..) | Op::Const(_)),
+                            _,
+                        ],
+                } if matches!((rd!(a), rd!(b)), (Value::Int(_), Value::Int(y)) if *y > 0) => {
+                    // A positive divisor: rounding down, nothing can fail.
+                    let (Value::Int(x), Value::Int(y)) = (rd!(a), rd!(b)) else {
+                        unreachable!()
+                    };
+                    let (x, y) = (*x, *y);
+                    let v = if matches!(f, Builtin::Div) {
+                        x.div_euclid(y)
+                    } else {
+                        x.rem_euclid(y)
+                    };
+                    set!(dst, Value::Int(v));
+                }
+                Ins::Call { f, dst, args } => {
+                    let v = self.vm_builtin(ir, base, f, args)?;
+                    set!(dst, v);
+                }
+                Ins::Run { dst, call } => {
+                    let v = self.vm_call(ir, base, call)?;
+                    set!(dst, v);
+                }
+                Ins::Record { dst, rec } => {
+                    let v = self.vm_record(ir, base, rec)?;
+                    set!(dst, v);
+                }
+                ref other => self.step(ir, base, other)?,
             }
         }
+    }
+
+    /// Runs one instruction that does not jump (see [`Runtime::exec`]).
+    #[inline(never)]
+    fn step(&mut self, ir: &Ir, base: usize, ins: &Ins) -> Result<(), Halt> {
+        // The value of an operand, lent.
+        macro_rules! rd {
+            ($op:expr) => {
+                read(&self.stack, base, ir, $op)?
+            };
+        }
+        // Takes the value of a temporary read once (`None` for the others).
+        macro_rules! tk {
+            ($op:expr) => {
+                match $op {
+                    Op::Tmp(r) => self.stack[base + r as usize].take(),
+                    _ => None,
+                }
+            };
+        }
+        // A look at an operand, from what `tk!` took or lent.
+        macro_rules! look {
+            ($taken:expr, $op:expr) => {
+                match &$taken {
+                    Some(v) => v,
+                    None => rd!($op),
+                }
+            };
+        }
+        // The value of an operand, owned.
+        macro_rules! own {
+            ($op:expr) => {
+                match $op {
+                    Op::Tmp(r) => self.stack[base + r as usize]
+                        .take()
+                        .unwrap_or(Value::Missing),
+                    op => rd!(op).clone(),
+                }
+            };
+        }
+        macro_rules! set {
+            ($dst:expr, $v:expr) => {{
+                let v = $v;
+                put(&mut self.stack[base + $dst as usize], v);
+            }};
+        }
+        match *ins {
+            Ins::Inputs { info } => self.vm_inputs(ir, base, info)?,
+            Ins::Drop { a } => {
+                let t = tk!(a);
+                if t.is_none() {
+                    rd!(a);
+                }
+            }
+            Ins::Fail { msg } => return Err(Halt::Error(ir.texts[msg as usize].to_string())),
+            Ins::Field { dst, a, name } => {
+                let ta = tk!(a);
+                let name = &ir.names[name as usize];
+                let v = match look!(ta, a) {
+                    Value::Record(r) => r.get_name(name).cloned().unwrap_or(Value::Missing),
+                    Value::Missing => {
+                        return Err(Halt::Error(format!(
+                            "cannot read `.{name}` of a missing value"
+                        )));
+                    }
+                    other => {
+                        return Err(Halt::Error(format!(
+                            "{} has no field `{name}`",
+                            other.kind()
+                        )));
+                    }
+                };
+                set!(dst, v);
+            }
+            Ins::Index { dst, a, b } => {
+                let (ta, tb) = (tk!(a), tk!(b));
+                let v = {
+                    let base_v = look!(ta, a);
+                    let i = look!(tb, b);
+                    match base_v {
+                        Value::Table(t) => {
+                            let key = text_ref("table[...]", i)?;
+                            t.get(key.as_str()).cloned().unwrap_or(Value::Missing)
+                        }
+                        base_v => item(base_v, i)?,
+                    }
+                };
+                set!(dst, v);
+            }
+            Ins::Has { dst, a, b } => {
+                let (ta, tb) = (tk!(a), tk!(b));
+                let v = {
+                    let t = look!(ta, a);
+                    let key = text_ref("has", look!(tb, b))?;
+                    match t {
+                        Value::Table(t) => Value::Bool(t.contains_key(key.as_str())),
+                        other => {
+                            return Err(Halt::Error(format!(
+                                "`has` needs a table, got {}",
+                                other.kind()
+                            )));
+                        }
+                    }
+                };
+                set!(dst, v);
+            }
+            Ins::Neg { dst, a } => {
+                let ta = tk!(a);
+                let v = match look!(ta, a) {
+                    Value::Int(n) => Value::Int(-n),
+                    Value::Num(n) => Value::Num(-n),
+                    other => {
+                        return Err(Halt::Error(format!(
+                            "`-` needs a number, got {}",
+                            other.kind()
+                        )));
+                    }
+                };
+                set!(dst, v);
+            }
+            Ins::IsText { dst, a, text, eq } => {
+                let ta = tk!(a);
+                let v = is_text(look!(ta, a), &ir.texts[text as usize]) == eq;
+                set!(dst, Value::Bool(v));
+            }
+            Ins::Bin { op, dst, a, b } => {
+                let (ta, tb) = (tk!(a), tk!(b));
+                let v = binary(op, look!(ta, a), look!(tb, b))?;
+                set!(dst, v);
+            }
+            Ins::Add { dst, a, b } => {
+                let v = self.vm_add(ir, base, a, b)?;
+                set!(dst, v);
+            }
+            Ins::Append { slot, a } => {
+                let more = own!(a);
+                let at = base + slot as usize;
+                let current = self.stack[at].replace(Value::Missing);
+                let current = current.unwrap_or(Value::Missing);
+                self.stack[at] = Some(add(current, &more)?);
+            }
+            Ins::CallN { f, name, dst, args } => {
+                let ops = &ir.lists[args as usize];
+                let taken: Vec<Option<Value>> = ops.iter().map(|&op| tk!(op)).collect();
+                let mut values = Vec::with_capacity(ops.len());
+                for (t, &op) in taken.iter().zip(ops.iter()) {
+                    values.push(look!(t, op));
+                }
+                let v = text_builtin(&ir.texts[name as usize], f, &values)?;
+                set!(dst, v);
+            }
+            Ins::NeedText { a, what } => {
+                text_ref(&ir.texts[what as usize], rd!(a))?;
+            }
+            Ins::List { dst, items } => {
+                let ops = &ir.lists[items as usize];
+                let mut out = Vec::with_capacity(ops.len());
+                for &op in ops.iter() {
+                    out.push(own!(op));
+                }
+                set!(dst, Value::list(out));
+            }
+            Ins::UpdateStart { dst, a } => {
+                let v = own!(a);
+                if !matches!(v, Value::Record(_)) {
+                    return Err(Halt::Error("`with` needs a record".into()));
+                }
+                set!(dst, v);
+            }
+            Ins::UpdateField { dst, name, a } => {
+                let v = own!(a);
+                if let Some(Value::Record(r)) = &mut self.stack[base + dst as usize] {
+                    // Copies the fields first if another name shares them.
+                    Arc::make_mut(r).insert(ir.names[name as usize].clone(), v);
+                }
+            }
+            Ins::Push { list, name, a } => {
+                let v = own!(a);
+                match list.and_then(|s| self.stack[base + s as usize].as_mut()) {
+                    // Copies the items first if another name shares them.
+                    Some(Value::List(items)) => Arc::make_mut(items).push(v),
+                    _ => {
+                        return Err(Halt::Error(format!(
+                            "`{}` is not a list",
+                            ir.texts[name as usize]
+                        )));
+                    }
+                }
+            }
+            Ins::SetEntry {
+                table,
+                name,
+                key,
+                a,
+            } => {
+                let key = text_arg("set ...[...] to", own!(key))?;
+                let v = own!(a);
+                let name = &ir.texts[name as usize];
+                if matches!(v, Value::Missing) {
+                    return Err(Halt::Error(format!(
+                        "cannot keep `missing` in table `{name}` (key \"{key}\"); use `remove` to take a key out"
+                    )));
+                }
+                match table.and_then(|s| self.stack[base + s as usize].as_mut()) {
+                    // Copies the entries first if another name shares them.
+                    Some(Value::Table(t)) => {
+                        Arc::make_mut(t).insert(key.to_string(), v);
+                    }
+                    _ => return Err(Halt::Error(format!("`{name}` is not a table"))),
+                }
+            }
+            Ins::Remove { table, name, key } => {
+                let key = text_arg("remove ... from", own!(key))?;
+                match table.and_then(|s| self.stack[base + s as usize].as_mut()) {
+                    Some(Value::Table(t)) => {
+                        // Nothing to copy when the key is not there.
+                        if t.contains_key(key.as_str()) {
+                            Arc::make_mut(t).remove(key.as_str());
+                        }
+                    }
+                    _ => {
+                        return Err(Halt::Error(format!(
+                            "`{}` is not a table",
+                            ir.texts[name as usize]
+                        )));
+                    }
+                }
+            }
+            Ins::Ask { dst, ask } => {
+                let v = self.vm_ask(ir, base, ask)?;
+                set!(dst, v);
+            }
+            Ins::Together { t } => self.vm_together(ir, base, t)?,
+            Ins::NoMatch { a } => {
+                let subject = rd!(a);
+                return Err(Halt::Error(format!("no `when` matched `{subject}`")));
+            }
+            Ins::IterStart { list, at, a } => {
+                let v = own!(a);
+                if !matches!(v, Value::List(_)) {
+                    return Err(Halt::Error("`for each` needs a list".into()));
+                }
+                set!(list, v);
+                set!(at, Value::Int(0));
+            }
+            Ins::Stop { a } => {
+                let msg = rd!(a);
+                return Err(Halt::Stop(msg.to_string()));
+            }
+            _ => unreachable!("not an instruction for `step`"),
+        }
+        Ok(())
     }
 
     /// `a + b`: two integers are added; otherwise `a` is taken (when it is a
@@ -837,6 +961,57 @@ impl<'p, 'a> Runtime<'p, 'a> {
         add(left, right)
     }
 
+    /// `{ ... }`: a record.
+    #[inline(never)]
+    fn vm_record(&mut self, ir: &Ir, base: usize, rec: u32) -> Result<Value, Halt> {
+        let rec = &ir.records[rec as usize];
+        if rec.direct {
+            // Reading these values cannot fail and each is used once:
+            // they go straight to their fields.
+            let mut fields = Vec::with_capacity(rec.layout.len());
+            for (k, from) in rec.layout.iter() {
+                let v = match from {
+                    Some(i) => match rec.values[*i] {
+                        Op::Tmp(r) => self.stack[base + r as usize]
+                            .take()
+                            .unwrap_or(Value::Missing),
+                        op => read(&self.stack, base, ir, op)?.clone(),
+                    },
+                    None => rec.kind.clone().unwrap_or(Value::Missing),
+                };
+                fields.push((k.clone(), v));
+            }
+            return Ok(Value::sorted_record(fields));
+        }
+        let mut given = self.spare();
+        for &op in rec.values.iter() {
+            let v = match op {
+                Op::Tmp(r) => self.stack[base + r as usize].take(),
+                op => match read(&self.stack, base, ir, op) {
+                    Ok(v) => Some(v.clone()),
+                    Err(h) => {
+                        self.give_back(given);
+                        return Err(h);
+                    }
+                },
+            };
+            given.push(Some(v.unwrap_or(Value::Missing)));
+        }
+        let fields = rec
+            .layout
+            .iter()
+            .map(|(k, from)| {
+                let v = match from {
+                    Some(i) => given[*i].take(),
+                    None => rec.kind.clone(),
+                };
+                (k.clone(), v.unwrap_or(Value::Missing))
+            })
+            .collect();
+        self.give_back(given);
+        Ok(Value::sorted_record(fields))
+    }
+
     /// Runtime entry point: the built-ins with a fixed number of values.
     #[inline(never)]
     fn vm_builtin(
@@ -852,11 +1027,23 @@ impl<'p, 'a> Runtime<'p, 'a> {
             Op::Tmp(r) => stack[base + r as usize].take(),
             _ => None,
         };
-        let (ta, tb, tc) = (
-            take(&mut self.stack, a),
-            take(&mut self.stack, b),
-            take(&mut self.stack, c),
-        );
+        // Only the values the built-in takes.
+        let arity = match f {
+            Builtin::Part => 3,
+            Builtin::Item | Builtin::Div | Builtin::Rem | Builtin::Text(..) => 2,
+            _ => 1,
+        };
+        let ta = take(&mut self.stack, a);
+        let tb = if arity >= 2 {
+            take(&mut self.stack, b)
+        } else {
+            None
+        };
+        let tc = if arity == 3 {
+            take(&mut self.stack, c)
+        } else {
+            None
+        };
         let stack = &self.stack[..];
         fn look<'s>(
             t: &'s Option<Value>,
@@ -1063,7 +1250,6 @@ impl<'p, 'a> Runtime<'p, 'a> {
     }
 
     /// Runtime entry point: `ask`.
-    #[inline(never)]
     fn vm_ask(&mut self, ir: &Ir, base: usize, ask: u32) -> Result<Value, Halt> {
         let a = &ir.asks[ask as usize];
         let values: Vec<(String, Value)> = match &a.about {

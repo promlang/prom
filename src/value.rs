@@ -156,9 +156,16 @@ impl Fields {
 /// Whether two names are the same. Names are short: comparing their bytes
 /// here is faster than calling `memcmp`.
 fn same_name(a: &str, b: &str) -> bool {
+    same_bytes(a.as_bytes(), b.as_bytes())
+}
+
+/// Whether two short strings of bytes are the same, without calling
+/// `memcmp` for the short ones (names, keywords, single characters).
+#[inline]
+pub(crate) fn same_bytes(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len()
         && if a.len() <= 24 {
-            a.bytes().zip(b.bytes()).all(|(x, y)| x == y)
+            a.iter().zip(b).all(|(x, y)| x == y)
         } else {
             a == b
         }
@@ -344,9 +351,13 @@ impl Text {
     }
 
     /// Whether the text is `s`: the lengths first, then the bytes.
+    #[inline]
     pub fn is(&self, s: &str) -> bool {
         (self.end - self.start) as usize == s.len()
-            && &self.data.s.as_bytes()[self.start as usize..self.end as usize] == s.as_bytes()
+            && same_bytes(
+                &self.data.s.as_bytes()[self.start as usize..self.end as usize],
+                s.as_bytes(),
+            )
     }
 
     /// How many characters the text has.
@@ -470,7 +481,7 @@ impl From<&str> for Text {
 
 impl PartialEq for Text {
     fn eq(&self, other: &Text) -> bool {
-        self.as_str() == other.as_str()
+        same_bytes(self.as_bytes(), other.as_bytes())
     }
 }
 

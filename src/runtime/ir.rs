@@ -123,6 +123,9 @@ pub(super) struct SwitchInfo {
 /// `{ ... }`: the values in written order, then the fields of the record in
 /// the order of their names, each the value with that number or `kind`.
 pub(super) struct RecordInfo {
+    /// No value is a path (so reading them cannot fail), and each is used
+    /// by one field: the fields can be read in the order of their names.
+    pub direct: bool,
     pub values: Box<[Op]>,
     pub layout: Box<[(Name, Option<usize>)]>,
     pub kind: Option<Value>,
@@ -147,13 +150,22 @@ pub(super) enum From {
     Name(Option<Reg>),
 }
 
+/// An input of a flow run in place: its register, its name, its shape,
+/// what a value that has the shape remembers, and the values that fit it
+/// as they are.
+pub(super) type InlineInput = (Reg, String, Schema, Option<u64>, Fits);
+
+/// The branches of a `together`: where the value of each goes, and its
+/// block.
+pub(super) type Branches = Box<[(Reg, Label)]>;
+
 /// A flow run in place: its inputs, as the runtime checks them when it
 /// starts a flow.
 pub(super) struct InlineInfo {
     pub flow: String,
     /// The register of each input, its name, its shape, what a value that
     /// has the shape remembers, and the values that fit it as they are.
-    pub inputs: Box<[(Reg, String, Schema, Option<u64>, Fits)]>,
+    pub inputs: Box<[InlineInput]>,
 }
 
 /// One `ask`, with what it needs from the tree (owned, so that the IR can be
@@ -462,6 +474,9 @@ pub(super) struct Ir {
     pub module: usize,
     pub decl: usize,
     pub regs: u32,
+    /// The registers of the variables and inputs come first (then those of
+    /// loop items, then temporaries): how many.
+    pub vars: u32,
     pub inputs: Box<[Reg]>,
     /// Each input has a register of its own (no two inputs of one name).
     pub distinct_inputs: bool,
@@ -480,7 +495,7 @@ pub(super) struct Ir {
     pub asks: Box<[AskInfo]>,
     pub switches: Box<[SwitchInfo]>,
     /// For each `together`: each branch's register and block.
-    pub togethers: Box<[Box<[(Reg, Label)]>]>,
+    pub togethers: Box<[Branches]>,
     pub inlines: Box<[InlineInfo]>,
 }
 
@@ -591,7 +606,7 @@ struct Lower<'r, 'p, 'a> {
     calls: Vec<CallInfo>,
     asks: Vec<AskInfo>,
     switches: Vec<SwitchInfo>,
-    togethers: Vec<Box<[(Reg, Label)]>>,
+    togethers: Vec<Branches>,
     inlines: Vec<InlineInfo>,
     /// The constant of each answer written as a name.
     label_at: HashMap<String, u32>,
@@ -635,6 +650,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
         l.infer();
         // Every loop gets its own slot as the body is lowered; temporaries
         // come after all of them, so they are counted first.
+        let vars = l.slots;
         l.slots += count_loops(&flow.body);
         l.next = l.slots;
         l.top = l.slots;
@@ -650,7 +666,18 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 l.emit(Ins::Fail { msg });
             }
         }
-        l.finish(decl, inputs)
+        let ir = l.finish(decl, vars, inputs);
+        // A debugging aid (spec/ir.md): the instructions of the flows named.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Ok(names) = std::env::var("PROM_IR_DUMP")
+            && names.split(',').any(|n| n == flow.name.name)
+        {
+            eprintln!("flow {} ({} registers):", flow.name.name, ir.regs);
+            for (i, c) in ir.code.iter().enumerate() {
+                eprintln!("{i:5}  {c:?}");
+            }
+        }
+        ir
     }
 }
 
@@ -674,7 +701,7 @@ fn count_loops(stmts: &[Stmt]) -> u32 {
 }
 
 impl<'p> Lower<'_, 'p, '_> {
-    fn finish(mut self, decl: usize, inputs: Vec<Reg>) -> Ir {
+    fn finish(mut self, decl: usize, vars: u32, inputs: Vec<Reg>) -> Ir {
         // Labels become instruction numbers.
         let labels = std::mem::take(&mut self.labels);
         let at = |l: Label| {
@@ -714,7 +741,7 @@ impl<'p> Lower<'_, 'p, '_> {
                 *l = at(*l);
             }
         }
-        self.thread_jumps();
+        self.tidy();
         let rt = self.rt;
         let schemas: Box<[(Schema, Option<u64>)]> = self
             .flow
@@ -744,6 +771,7 @@ impl<'p> Lower<'_, 'p, '_> {
             module: self.m,
             decl,
             regs: self.top,
+            vars,
             inputs: inputs.into(),
             schemas,
             code: self.code.into(),
@@ -818,7 +846,7 @@ impl<'p> Lower<'_, 'p, '_> {
     }
 
     /// Puts the value of `a` in a new temporary.
-    fn into_tmp(&mut self, a: Op) -> Reg {
+    fn in_tmp(&mut self, a: Op) -> Reg {
         if let Op::Tmp(r) = a {
             return r;
         }
@@ -1136,7 +1164,7 @@ impl<'p> Lower<'_, 'p, '_> {
                 let what = self.text("set ...[...] to");
                 // The key is checked before the value is worked out.
                 let key = if self.emits(value) {
-                    let k = self.into_tmp(key);
+                    let k = self.in_tmp(key);
                     self.emit(Ins::NeedText {
                         a: Op::Reg(k),
                         what,
@@ -1353,7 +1381,7 @@ impl<'p> Lower<'_, 'p, '_> {
         let (s, held) = match s {
             Op::Var(..) | Op::Const(_) => (s, None),
             other => {
-                let r = self.into_tmp(other);
+                let r = self.in_tmp(other);
                 (Op::Reg(r), Some(r))
             }
         };
@@ -1531,7 +1559,7 @@ impl<'p> Lower<'_, 'p, '_> {
                         let (v, held) = match v {
                             Op::Var(..) | Op::Const(_) => (v, None),
                             other => {
-                                let r = self.into_tmp(other);
+                                let r = self.in_tmp(other);
                                 (Op::Reg(r), Some(r))
                             }
                         };
@@ -1580,7 +1608,7 @@ impl<'p> Lower<'_, 'p, '_> {
         for (i, e) in exprs.iter().enumerate() {
             let op = self.expr(e);
             let op = match op {
-                Op::Path(_) if last.is_some_and(|l| i < l) => Op::Tmp(self.into_tmp(op)),
+                Op::Path(_) if last.is_some_and(|l| i < l) => Op::Tmp(self.in_tmp(op)),
                 op => op,
             };
             out.push(op);
@@ -1770,7 +1798,10 @@ impl<'p> Lower<'_, 'p, '_> {
                 if kind.is_some() {
                     layout.insert("kind", None);
                 }
+                let direct = values.iter().all(|v| !matches!(v, Op::Path(_)))
+                    && layout.len() - usize::from(kind.is_some()) == values.len();
                 self.records.push(RecordInfo {
+                    direct,
                     values: values.into(),
                     layout: layout.into_iter().map(|(k, i)| (name(k), i)).collect(),
                     kind,
@@ -1881,10 +1912,15 @@ impl<'p> Lower<'_, 'p, '_> {
         self.next += callee.regs;
         self.top = self.top.max(self.next);
         let dst = self.tmp();
-        self.emit(Ins::ClearRange {
-            from: off,
-            to: off + callee.regs,
-        });
+        // Its variables start with no value (its inputs are set below; its
+        // loop items and temporaries are always set before they are read).
+        let first = flow.inputs.len() as u32;
+        if callee.vars > first {
+            self.emit(Ins::ClearRange {
+                from: off + first,
+                to: off + callee.vars,
+            });
+        }
         let args = self.operands(&run.args.iter().map(|(_, e)| e).collect::<Vec<_>>());
         let mut from_name = vec![];
         for (k, op) in args.into_iter().enumerate() {
@@ -1904,12 +1940,11 @@ impl<'p> Lower<'_, 'p, '_> {
         }
         for (i, input) in flow.inputs.iter().enumerate() {
             let name = input.name.name.as_str();
-            if !run.args.iter().any(|(n, _)| n.name == name)
-                && let Some(src) = self.lookup(name)
-            {
-                from_name.push(Ins::Copy {
-                    dst: off + callee.inputs[i],
-                    src,
+            if !run.args.iter().any(|(n, _)| n.name == name) {
+                let dst = off + callee.inputs[i];
+                from_name.push(match self.lookup(name) {
+                    Some(src) => Ins::Copy { dst, src },
+                    None => Ins::Clear { dst },
                 });
             }
         }
@@ -1978,6 +2013,7 @@ impl<'p> Lower<'_, 'p, '_> {
         }
         for r in callee.records.iter() {
             self.records.push(RecordInfo {
+                direct: r.direct,
                 values: r.values.iter().map(|&o| op(o)).collect(),
                 layout: r.layout.clone(),
                 kind: r.kind.clone(),
@@ -1999,11 +2035,38 @@ impl<'p> Lower<'_, 'p, '_> {
             });
         }
         let l = |x: Label| at[x as usize];
+        // The instructions some jump goes to.
+        let mut targeted = vec![false; callee.code.len() + 1];
+        for ins in callee.code.iter() {
+            let mut ins = *ins;
+            each_target(&mut ins, &mut |t| targeted[*t as usize] = true);
+        }
+        for s in callee.switches.iter() {
+            for l in s.small.iter().map(|(_, l)| l).chain(s.map.values()) {
+                targeted[*l as usize] = true;
+            }
+            targeted[s.default as usize] = true;
+        }
         for (i, ins) in callee.code.iter().enumerate() {
             self.place(at[i]);
             let new = match *ins {
                 Ins::Ret { a } => {
-                    self.emit(Ins::Mov { dst, a: op(a) });
+                    // The instruction that makes the value writes it where
+                    // the `run` gives it, when nothing jumps in between.
+                    let made_here = match (a, i.checked_sub(1)) {
+                        (Op::Tmp(t), Some(prev)) if !targeted[i] => {
+                            matches!(callee.code[prev], ref p if dst_of(&mut p.clone()).is_some_and(|d| *d == t))
+                        }
+                        _ => false,
+                    };
+                    if made_here
+                        && let Some(last) = self.code.last_mut()
+                        && let Some(d) = dst_of(last)
+                    {
+                        *d = dst;
+                    } else {
+                        self.emit(Ins::Mov { dst, a: op(a) });
+                    }
                     Ins::Jmp { to: end }
                 }
                 Ins::Mov { dst, a } => Ins::Mov {
@@ -2244,10 +2307,10 @@ impl<'p> Lower<'_, 'p, '_> {
         Op::Tmp(dst)
     }
 
-    /// Jumps to a jump go to its target; a jump to the next instruction is
-    /// left out.
-    fn thread_jumps(&mut self) {
-        let code = &mut self.code;
+    /// Tidies the instructions, labels resolved: a jump to a jump goes to
+    /// its target, instructions never reached are left out, and so are
+    /// jumps to the next instruction.
+    fn tidy(&mut self) {
         let target = |code: &[Ins], mut to: u32| {
             for _ in 0..8 {
                 match code.get(to as usize) {
@@ -2257,77 +2320,76 @@ impl<'p> Lower<'_, 'p, '_> {
             }
             to
         };
-        for i in 0..code.len() {
-            let mut ins = code[i];
-            match &mut ins {
-                Ins::Jmp { to } => *to = target(code, *to),
-                Ins::Br { t, f, .. }
-                | Ins::BrCmp { t, f, .. }
-                | Ins::BrCmpInt { t, f, .. }
-                | Ins::BrText { t, f, .. }
-                | Ins::BrEq { t, f, .. }
-                | Ins::BrIn { t, f, .. }
-                | Ins::BrMissing { t, f, .. }
-                | Ins::BrSet { t, f, .. } => {
-                    *t = target(code, *t);
-                    *f = target(code, *f);
-                }
-                Ins::IterNext { exit, .. } | Ins::RangeNext { exit, .. } => {
-                    *exit = target(code, *exit)
-                }
-                _ => {}
-            }
-            code[i] = ins;
+        for i in 0..self.code.len() {
+            let mut ins = self.code[i];
+            each_target(&mut ins, &mut |l| *l = target(&self.code, *l));
+            self.code[i] = ins;
         }
         for s in &mut self.switches {
             for (_, l) in s.small.iter_mut() {
-                *l = target(code, *l);
+                *l = target(&self.code, *l);
             }
             for l in s.map.values_mut() {
-                *l = target(code, *l);
+                *l = target(&self.code, *l);
             }
-            s.default = target(code, s.default);
+            s.default = target(&self.code, s.default);
         }
-        // Leave out jumps to the next instruction; every target moves to
-        // where its instruction now is.
-        let keep: Vec<bool> = code
-            .iter()
-            .enumerate()
-            .map(|(i, ins)| !matches!(ins, Ins::Jmp { to } if *to as usize == i + 1))
+        // What can be reached: from the start and from each branch of
+        // `together`.
+        let mut seen = vec![false; self.code.len()];
+        let mut todo: Vec<u32> = vec![0];
+        for t in &self.togethers {
+            todo.extend(t.iter().map(|(_, l)| *l));
+        }
+        while let Some(i) = todo.pop() {
+            let i = i as usize;
+            if i >= seen.len() || seen[i] {
+                continue;
+            }
+            seen[i] = true;
+            let mut ins = self.code[i];
+            match ins {
+                Ins::Jmp { to } => todo.push(to),
+                Ins::Ret { .. } | Ins::Stop { .. } | Ins::Fail { .. } | Ins::NoMatch { .. } => {}
+                Ins::Switch { table, .. } => {
+                    let s = &self.switches[table as usize];
+                    todo.extend(s.small.iter().map(|(_, l)| *l));
+                    todo.extend(s.map.values().copied());
+                    todo.push(s.default);
+                }
+                _ => {
+                    todo.push(i as u32 + 1);
+                    each_target(&mut ins, &mut |l| todo.push(*l));
+                }
+            }
+        }
+        self.keep_only(&seen);
+        let next: Vec<bool> = (0..self.code.len())
+            .map(|i| !matches!(self.code[i], Ins::Jmp { to } if to as usize == i + 1))
             .collect();
-        let mut new_at = Vec::with_capacity(code.len() + 1);
+        self.keep_only(&next);
+    }
+
+    /// Leaves out the instructions not marked in `keep`; every target moves
+    /// to where its instruction now is (or the next one kept).
+    fn keep_only(&mut self, keep: &[bool]) {
+        let mut new_at = Vec::with_capacity(self.code.len() + 1);
         let mut n = 0u32;
-        for &k in &keep {
+        for &k in keep {
             new_at.push(n);
             n += u32::from(k);
         }
         new_at.push(n);
-        let mv = |l: &mut u32| *l = new_at[*l as usize];
+        let mv = |l: &mut u32| *l = new_at[(*l as usize).min(new_at.len() - 1)];
         let mut out = Vec::with_capacity(n as usize);
-        for (ins, k) in code.iter().zip(&keep) {
-            if !k {
-                continue;
+        for (ins, &k) in self.code.iter().zip(keep) {
+            if k {
+                let mut ins = *ins;
+                each_target(&mut ins, &mut |l| mv(l));
+                out.push(ins);
             }
-            let mut ins = *ins;
-            match &mut ins {
-                Ins::Jmp { to } => mv(to),
-                Ins::Br { t, f, .. }
-                | Ins::BrCmp { t, f, .. }
-                | Ins::BrCmpInt { t, f, .. }
-                | Ins::BrText { t, f, .. }
-                | Ins::BrEq { t, f, .. }
-                | Ins::BrIn { t, f, .. }
-                | Ins::BrMissing { t, f, .. }
-                | Ins::BrSet { t, f, .. } => {
-                    mv(t);
-                    mv(f);
-                }
-                Ins::IterNext { exit, .. } | Ins::RangeNext { exit, .. } => mv(exit),
-                _ => {}
-            }
-            out.push(ins);
         }
-        *code = out;
+        self.code = out;
         for s in &mut self.switches {
             for (_, l) in s.small.iter_mut() {
                 mv(l);
@@ -2391,7 +2453,7 @@ impl<'p> Lower<'_, 'p, '_> {
                 // `from` is checked before `to` is worked out.
                 let ops = if self.emits(to) {
                     let [a, b] = self.pair(list, from);
-                    let b = self.into_tmp(b);
+                    let b = self.in_tmp(b);
                     let what = self.text("part");
                     self.emit(Ins::NeedInt {
                         a: Op::Reg(b),
@@ -2415,7 +2477,7 @@ impl<'p> Lower<'_, 'p, '_> {
             ("value_or", [x, default]) => {
                 // The default is worked out only when it is needed.
                 let a = self.expr(x);
-                let r = self.into_tmp(a);
+                let r = self.in_tmp(a);
                 let (yes, no, end) = (self.label(), self.label(), self.label());
                 let dst = self.tmp();
                 self.emit(Ins::BrMissing {
@@ -2451,7 +2513,7 @@ impl<'p> Lower<'_, 'p, '_> {
                 if self.emits(b) {
                     // `a` is checked before `b` is worked out.
                     let x = self.expr(a);
-                    let x = self.into_tmp(x);
+                    let x = self.in_tmp(x);
                     let what = self.text(fname);
                     self.emit(Ins::NeedInt {
                         a: Op::Reg(x),
@@ -2494,6 +2556,27 @@ impl<'p> Lower<'_, 'p, '_> {
                 Op::Tmp(dst)
             }
         }
+    }
+}
+
+/// Calls `f` on each label an instruction may jump to (not the next
+/// instruction, nor the labels of a switch table).
+fn each_target(ins: &mut Ins, f: &mut impl FnMut(&mut u32)) {
+    match ins {
+        Ins::Jmp { to } => f(to),
+        Ins::Br { t, f: e, .. }
+        | Ins::BrCmp { t, f: e, .. }
+        | Ins::BrCmpInt { t, f: e, .. }
+        | Ins::BrText { t, f: e, .. }
+        | Ins::BrEq { t, f: e, .. }
+        | Ins::BrIn { t, f: e, .. }
+        | Ins::BrMissing { t, f: e, .. }
+        | Ins::BrSet { t, f: e, .. } => {
+            f(t);
+            f(e);
+        }
+        Ins::IterNext { exit, .. } | Ins::RangeNext { exit, .. } => f(exit),
+        _ => {}
     }
 }
 

@@ -31,6 +31,23 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   `selfhost::check_cached` and `lsp::analyze_cached`. A module's tree
   (`Module::ast`) is now an `Arc<File>`, shared with the cache.
 
+### Changed
+
+- Flows run on a virtual machine. The first time a run needs a flow, it is
+  lowered to an intermediate representation (IR): instructions over
+  numbered registers, with explicit jumps between blocks, operations typed
+  where the flow says the types, and every service of the runtime (running
+  a flow, asking, `together`, the built-ins) behind a few entry points. The
+  IR is kept in the project and shared by every run. Small flows that run
+  no other flow are run in place, and `when` on written texts is one
+  lookup. Programs do exactly what they did, errors and their messages
+  included. The IR is internal and documented in
+  [spec/ir.md](spec/ir.md); it is also meant to be the input of a future
+  native compiler.
+- The tree interpreter stays available with `PROM_INTERP=tree`;
+  `tests/engines.rs` runs the tests of every example and the checker
+  written in prom on both engines and compares the results.
+
 ## [0.5.0] - 2026-12-03
 
 ### Added
