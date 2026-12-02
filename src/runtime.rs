@@ -6,7 +6,8 @@
 
 use crate::ast::*;
 use crate::project::{Model, Project, name_key};
-use crate::value::{FieldSchema, OptionSchema, Schema, Text, Value};
+use crate::value::{Checked, FieldSchema, OptionSchema, Schema, Text, Value};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Component, Path};
 use std::sync::{Arc, Weak};
@@ -153,69 +154,11 @@ impl<'p> Vars<'p> {
     }
 }
 
-/// The lists and records that already have the shape of an input of a
-/// flow, so that a value given to flows again and again (a long list of
-/// records passed down a recursive flow) is checked once, not at every
-/// `run`.
-///
-/// An entry is the address of a shared payload and of the input's shape,
-/// with a weak pointer to the payload. Values never change in place while
-/// they are shared, and the weak pointer is enough to stop that: a change
-/// to a list (`add`, `+`) moves or copies it to a new address first, so the
-/// entry no longer matches it. The weak pointer also keeps the address from
-/// being reused by another value while the entry exists.
-#[derive(Default)]
-struct Checked {
-    entries: HashMap<(usize, usize), Held>,
-    /// The number of entries at which dead ones are removed.
-    limit: usize,
-}
-
-enum Held {
-    List(Weak<Vec<Value>>),
-    Record(Weak<BTreeMap<String, Value>>),
-}
-
-impl Held {
-    fn alive(&self) -> bool {
-        match self {
-            Held::List(w) => w.strong_count() > 0,
-            Held::Record(w) => w.strong_count() > 0,
-        }
-    }
-}
-
-impl Checked {
-    fn key(v: &Value, schema: &Schema) -> Option<(usize, usize)> {
-        let at = match v {
-            Value::List(l) => Arc::as_ptr(l) as usize,
-            Value::Record(r) => Arc::as_ptr(r) as usize,
-            _ => return None,
-        };
-        Some((at, schema as *const Schema as usize))
-    }
-
-    /// Whether `v` was given `schema` before. `schema` must live as long as
-    /// the runtime (the shapes in `Runtime::input_schemas` do).
-    fn has(&self, v: &Value, schema: &Schema) -> bool {
-        Checked::key(v, schema).is_some_and(|k| self.entries.contains_key(&k))
-    }
-
-    fn add(&mut self, v: &Value, schema: &Schema) {
-        let Some(k) = Checked::key(v, schema) else {
-            return;
-        };
-        let held = match v {
-            Value::List(l) => Held::List(Arc::downgrade(l)),
-            Value::Record(r) => Held::Record(Arc::downgrade(r)),
-            _ => return,
-        };
-        if self.entries.len() >= self.limit {
-            self.entries.retain(|_, h| h.alive());
-            self.limit = (self.entries.len() * 2).max(1024);
-        }
-        self.entries.insert(k, held);
-    }
+/// The shape of a record type or of a choice with fields, kept in
+/// `Runtime::shapes`.
+enum Shape {
+    Record(Arc<Vec<FieldSchema>>),
+    Variant(Arc<Vec<OptionSchema>>),
 }
 
 /// A record or a choice with fields whose shape is being built, so that
@@ -252,6 +195,11 @@ pub struct Runtime<'p, 'a> {
     /// Lists and records already given the shape of an input; see
     /// [`Checked`].
     checked: Checked,
+    /// The fields of each record type and the options of each choice with
+    /// fields met in the inputs of flows, by the address of the
+    /// declaration, so that every input of a type shares one shape and
+    /// [`Checked`] knows a value checked for one flow for all of them.
+    shapes: RefCell<HashMap<usize, Shape>>,
     /// Run the branches of `together` one after another, in written order,
     /// instead of at the same time. Same results; used where answers come
     /// from a queue in asking order (the playground), and always on wasm.
@@ -271,6 +219,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
             depth: 0,
             input_schemas: HashMap::new(),
             checked: Checked::default(),
+            shapes: RefCell::default(),
             in_order: false,
             record: false,
         }
@@ -360,7 +309,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
     }
 
     pub fn schema(&self, m: usize, t: &TypeRef) -> Schema {
-        self.schema_in(m, t, &mut vec![])
+        self.schema_in(m, t, &mut vec![], false)
     }
 
     /// `node.ask`, the type of a record written out: the option `ask` when
@@ -387,11 +336,21 @@ impl<'p, 'a> Runtime<'p, 'a> {
     /// The shape of a written type. `above` are the records being built
     /// around it: a record met again inside itself points back to the one
     /// above ([`Schema::Again`]) instead of being built again, forever.
-    fn schema_in(&self, m: usize, t: &TypeRef, above: &mut Vec<(usize, Above)>) -> Schema {
+    ///
+    /// With `shared`, the shape of each record type (and choice with fields)
+    /// is built once and kept in `self.shapes`: the same fields wherever the
+    /// type is met, for [`Checked`].
+    fn schema_in(
+        &self,
+        m: usize,
+        t: &TypeRef,
+        above: &mut Vec<(usize, Above)>,
+        shared: bool,
+    ) -> Schema {
         match t {
             TypeRef::YesNo(_) => Schema::Bool,
-            TypeRef::List(i, _) => Schema::List(Box::new(self.schema_in(m, i, above))),
-            TypeRef::Table(i, _) => Schema::Table(Box::new(self.schema_in(m, i, above))),
+            TypeRef::List(i, _) => Schema::List(Box::new(self.schema_in(m, i, above, shared))),
+            TypeRef::Table(i, _) => Schema::Table(Box::new(self.schema_in(m, i, above, shared))),
             TypeRef::OneOf(opts, _) => Schema::Choice {
                 name: None,
                 options: opts.iter().map(|o| (o.name.clone(), None)).collect(),
@@ -416,6 +375,13 @@ impl<'p, 'a> Runtime<'p, 'a> {
                                 fields: fields.clone(),
                             };
                         }
+                        if shared && let Some(Shape::Record(fields)) = self.shapes.borrow().get(&at)
+                        {
+                            return Schema::Record {
+                                name: r.name.name.clone(),
+                                fields: fields.clone(),
+                            };
+                        }
                         let fields = Arc::new_cyclic(|me| {
                             above.push((at, Above::Record(me.clone())));
                             let fields = r
@@ -423,7 +389,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                                 .iter()
                                 .map(|f| FieldSchema {
                                     name: f.name.name.clone(),
-                                    schema: self.schema_in(dm, &f.ty, above),
+                                    schema: self.schema_in(dm, &f.ty, above, shared),
                                     optional: f.optional,
                                     desc: f.desc.clone(),
                                 })
@@ -431,6 +397,11 @@ impl<'p, 'a> Runtime<'p, 'a> {
                             above.pop();
                             fields
                         });
+                        if shared {
+                            self.shapes
+                                .borrow_mut()
+                                .insert(at, Shape::Record(fields.clone()));
+                        }
                         Schema::Record {
                             name: r.name.name.clone(),
                             fields,
@@ -442,6 +413,14 @@ impl<'p, 'a> Runtime<'p, 'a> {
                             above.iter().find(|(a, _)| *a == at)
                         {
                             return Schema::AgainVariant {
+                                name: c.name.name.clone(),
+                                options: options.clone(),
+                            };
+                        }
+                        if shared
+                            && let Some(Shape::Variant(options)) = self.shapes.borrow().get(&at)
+                        {
+                            return Schema::Variant {
                                 name: c.name.name.clone(),
                                 options: options.clone(),
                             };
@@ -460,7 +439,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                                         .flatten()
                                         .map(|f| FieldSchema {
                                             name: f.name.name.clone(),
-                                            schema: self.schema_in(dm, &f.ty, above),
+                                            schema: self.schema_in(dm, &f.ty, above, shared),
                                             optional: f.optional,
                                             desc: f.desc.clone(),
                                         })
@@ -470,6 +449,11 @@ impl<'p, 'a> Runtime<'p, 'a> {
                             above.pop();
                             options
                         });
+                        if shared {
+                            self.shapes
+                                .borrow_mut()
+                                .insert(at, Shape::Variant(options.clone()));
+                        }
                         Schema::Variant {
                             name: c.name.name.clone(),
                             options,
@@ -490,16 +474,22 @@ impl<'p, 'a> Runtime<'p, 'a> {
     }
 
     pub fn input_schema(&self, m: usize, i: &Input) -> Schema {
-        match &i.ty {
-            Some(t) => self.schema(m, t),
-            None => self.schema(
-                m,
-                &TypeRef::Named(QualName {
+        self.input_schema_in(m, i, false)
+    }
+
+    fn input_schema_in(&self, m: usize, i: &Input, shared: bool) -> Schema {
+        let named;
+        let t = match &i.ty {
+            Some(t) => t,
+            None => {
+                named = TypeRef::Named(QualName {
                     parts: vec![i.name.clone()],
                     span: i.name.span,
-                }),
-            ),
-        }
+                });
+                &named
+            }
+        };
+        self.schema_in(m, t, &mut vec![], shared)
     }
 
     fn document(&self, m: usize, q: &QualName) -> Result<(String, String), Halt> {
@@ -568,7 +558,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
         let schemas: Arc<[Schema]> = flow
             .inputs
             .iter()
-            .map(|i| self.input_schema(m, i))
+            .map(|i| self.input_schema_in(m, i, true))
             .collect();
         self.input_schemas.insert(key, schemas.clone());
         schemas
@@ -599,16 +589,12 @@ impl<'p, 'a> Runtime<'p, 'a> {
         let mut vars = Vars(Vec::with_capacity(flow.inputs.len() + 8));
         for ((i, v), schema) in flow.inputs.iter().zip(inputs).zip(schemas.iter()) {
             let v = v.unwrap_or(Value::Missing);
-            let v = if self.checked.has(&v, schema) {
-                v
-            } else {
-                match schema.conform(&v) {
-                    Ok(typed) => {
-                        self.checked.add(&typed, schema);
-                        typed
-                    }
-                    Err(e) => return Err(Halt::Error(format!("input `{}`: {e}", i.name.name))),
+            let v = match schema.conform_in(&v, &mut self.checked) {
+                Ok(typed) => {
+                    self.checked.add_value(&typed, schema);
+                    typed
                 }
+                Err(e) => return Err(Halt::Error(format!("input `{}`: {e}", i.name.name))),
             };
             vars.insert(&i.name.name, v);
         }
@@ -962,6 +948,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                             depth,
                             input_schemas: HashMap::new(),
                             checked: Checked::default(),
+                            shapes: RefCell::default(),
                             in_order: false,
                             record,
                         };

@@ -667,16 +667,24 @@ impl Schema {
     /// Answers of the AI are read with [`Schema::read`] instead, which keeps
     /// only the declared fields.
     pub fn conform(&self, v: &Value) -> Result<Value, String> {
+        self.conform_in(v, &mut Checked::default())
+    }
+
+    /// [`Schema::conform`], skipping the lists and tables `checked` knows
+    /// already have their shape, and adding to it those found to have it.
+    /// Every record shape in `self` must live as long as `checked` (see
+    /// [`Checked`]).
+    pub fn conform_in(&self, v: &Value, checked: &mut Checked) -> Result<Value, String> {
         if let Some(s) = self.again() {
-            return s.conform(v);
+            return s.conform_in(v, checked);
         }
-        if self.fits(v) {
+        if self.fits(v, checked) {
             return Ok(v.clone());
         }
         match (self, v) {
             (Schema::List(inner), Value::List(items)) => items
                 .iter()
-                .map(|i| inner.conform(i))
+                .map(|i| inner.conform_in(i, checked))
                 .collect::<Result<_, _>>()
                 .map(Value::list),
             // A JSON object (read as a record) given where a table is expected.
@@ -684,14 +692,14 @@ impl Schema {
                 .iter()
                 .map(|(k, v)| {
                     inner
-                        .conform(v)
+                        .conform_in(v, checked)
                         .map(|v| (k.clone(), v))
                         .map_err(|e| format!("`{k}`: {e}"))
                 })
                 .collect::<Result<_, _>>()
                 .map(Value::table),
             (Schema::Record { name, fields }, Value::Record(r)) => {
-                conform_fields(name, fields, (**r).clone()).map(Value::record)
+                conform_fields(name, fields, (**r).clone(), checked).map(Value::record)
             }
             // A record with a `kind`, or the bare answer of an option
             // whose fields may all be missing.
@@ -707,7 +715,8 @@ impl Schema {
                     _ => BTreeMap::new(),
                 };
                 r.insert("kind".into(), Value::Choice(o.name.as_str().into()));
-                conform_fields(&format!("{name}.{}", o.name), &o.fields, r).map(Value::record)
+                conform_fields(&format!("{name}.{}", o.name), &o.fields, r, checked)
+                    .map(Value::record)
             }
             _ => self.read(&v.to_json()),
         }
@@ -715,34 +724,85 @@ impl Schema {
 
     /// Whether `self.conform(v)` gives `v` back unchanged, down to the kind
     /// of every value inside (a `kind` read as text is fine: it equals the
-    /// answer it spells).
-    /// of every value inside. `false` when in doubt.
-    fn fits(&self, v: &Value) -> bool {
+    /// answer it spells). `false` when in doubt.
+    ///
+    /// A list or table found to fit is added to `checked`, so the next value
+    /// that holds it (a new record around the same long list) does not look
+    /// into it again.
+    fn fits(&self, v: &Value, checked: &mut Checked) -> bool {
+        let key = match v {
+            Value::List(_) | Value::Record(_) | Value::Table(_) => self.key(),
+            _ => None,
+        };
+        if let Some(k) = key
+            && checked.has(v, k)
+        {
+            return true;
+        }
+        let ok = self.fits_here(v, checked);
+        if ok
+            && let Some(k) = key
+            && matches!(v, Value::List(_) | Value::Table(_))
+        {
+            checked.add(v, k);
+        }
+        ok
+    }
+
+    fn fits_here(&self, v: &Value, checked: &mut Checked) -> bool {
         match (self, v) {
-            (Schema::Again { .. }, _) => self.again().is_some_and(|s| s.fits(v)),
+            (Schema::Again { .. }, _) => self.again().is_some_and(|s| s.fits(v, checked)),
             // Untyped: JSON turns answers into text and numbers that are not
             // finite into `missing`.
             (Schema::Any, Value::Text(_) | Value::Int(_) | Value::Bool(_) | Value::Missing) => true,
             (Schema::Any, Value::Num(n)) => n.is_finite(),
-            (Schema::Any, Value::List(items)) => items.iter().all(|i| self.fits(i)),
-            (Schema::Any, Value::Record(r) | Value::Table(r)) => r.values().all(|i| self.fits(i)),
+            (Schema::Any, Value::List(items)) => items.iter().all(|i| self.fits(i, checked)),
+            (Schema::Any, Value::Record(r) | Value::Table(r)) => {
+                r.values().all(|i| self.fits(i, checked))
+            }
             (Schema::Text, Value::Text(_)) => true,
             (Schema::Integer, Value::Int(_)) => true,
             (Schema::Number, Value::Int(_)) => true,
             (Schema::Number, Value::Num(n)) => n.is_finite(),
             (Schema::Bool, Value::Bool(_)) => true,
-            (Schema::List(inner), Value::List(items)) => items.iter().all(|i| inner.fits(i)),
-            (Schema::Table(inner), Value::Table(t)) => t.values().all(|v| inner.fits(v)),
+            (Schema::List(inner), Value::List(items)) => {
+                items.iter().all(|i| inner.fits(i, checked))
+            }
+            (Schema::Table(inner), Value::Table(t)) => t.values().all(|v| inner.fits(v, checked)),
             (Schema::Choice { options, .. }, Value::Choice(s)) => {
                 options.iter().any(|(n, _)| *s == **n)
             }
             // Fields the type does not declare are kept as they are.
-            (Schema::Record { fields, .. }, Value::Record(r)) => fields_fit(fields, r),
-            (Schema::AgainVariant { .. }, _) => self.again().is_some_and(|s| s.fits(v)),
+            (Schema::Record { fields, .. }, Value::Record(r)) => fields_fit(fields, r, checked),
+            (Schema::AgainVariant { .. }, _) => self.again().is_some_and(|s| s.fits(v, checked)),
             (Schema::Variant { options, .. }, Value::Record(r)) => {
-                OptionSchema::of(options, v).is_some_and(|o| fields_fit(&o.fields, r))
+                OptionSchema::of(options, v).is_some_and(|o| fields_fit(&o.fields, r, checked))
             }
             _ => false,
+        }
+    }
+
+    /// What [`Checked`] knows this shape by: the address of the fields of a
+    /// record (or of the options of a choice with fields), or a number for
+    /// text, numbers and yes/no; then the lists and tables around it, two
+    /// bits each. `None` for shapes not worth keeping (choices, `Any`).
+    fn key(&self) -> Option<ShapeKey> {
+        let wrap = |inner: &Schema, bits: u32| {
+            let (at, around) = inner.key()?;
+            (around < 1 << 28).then_some((at, (around << 2) | bits))
+        };
+        match self {
+            Schema::Text => Some((1, 0)),
+            Schema::Integer => Some((2, 0)),
+            Schema::Number => Some((3, 0)),
+            Schema::Bool => Some((4, 0)),
+            Schema::Record { fields, .. } => Some((Arc::as_ptr(fields) as usize, 0)),
+            Schema::Again { fields, .. } => Some((Weak::as_ptr(fields) as usize, 0)),
+            Schema::Variant { options, .. } => Some((Arc::as_ptr(options) as usize, 0)),
+            Schema::AgainVariant { options, .. } => Some((Weak::as_ptr(options) as usize, 0)),
+            Schema::List(inner) => wrap(inner, 1),
+            Schema::Table(inner) => wrap(inner, 2),
+            Schema::Choice { .. } | Schema::Any => None,
         }
     }
 
@@ -901,6 +961,7 @@ fn conform_fields(
     name: &str,
     fields: &[FieldSchema],
     r: BTreeMap<String, Value>,
+    checked: &mut Checked,
 ) -> Result<BTreeMap<String, Value>, String> {
     let mut out = r;
     for f in fields.iter() {
@@ -914,7 +975,7 @@ fn conform_fields(
             Some(v) => {
                 let v = f
                     .schema
-                    .conform(v)
+                    .conform_in(v, checked)
                     .map_err(|e| format!("{}: {e}", f.name))?;
                 out.insert(f.name.clone(), v);
             }
@@ -924,12 +985,129 @@ fn conform_fields(
 }
 
 /// Whether every field of `fields` is in `r` and fits its shape.
-fn fields_fit(fields: &[FieldSchema], r: &BTreeMap<String, Value>) -> bool {
+fn fields_fit(fields: &[FieldSchema], r: &BTreeMap<String, Value>, checked: &mut Checked) -> bool {
     fields.iter().all(|f| match r.get(&f.name) {
         Some(Value::Missing) => f.optional,
-        Some(v) => f.schema.fits(v),
+        Some(v) => f.schema.fits(v, checked),
         None => false,
     })
+}
+
+/// A shape as [`Checked`] knows it; see `Schema::key`.
+type ShapeKey = (usize, u32);
+
+/// The lists, tables and records that already have a shape, so that a value
+/// given to flows again and again (a long list of records passed down a
+/// recursive flow, or a new record around it) is checked once, not at every
+/// `run`.
+///
+/// An entry is the address of a shared payload and the key of the shape,
+/// with a weak pointer to the payload. Values never change in place while
+/// they are shared, and the weak pointer is enough to stop that: a change
+/// to a list (`add`, `+`) moves or copies it to a new address first
+/// (`Arc::make_mut`), so the entry no longer matches it. The weak pointer
+/// also keeps the address from being reused by another value while the
+/// entry exists. The shapes of records are known by the address of their
+/// fields, so those must outlive the entries.
+#[derive(Default)]
+pub struct Checked {
+    entries: HashMap<(usize, ShapeKey), Held, BuildAddress>,
+    /// The number of entries at which dead ones are removed.
+    limit: usize,
+}
+
+enum Held {
+    List(Weak<Vec<Value>>),
+    Map(Weak<BTreeMap<String, Value>>),
+}
+
+impl Held {
+    fn alive(&self) -> bool {
+        match self {
+            Held::List(w) => w.strong_count() > 0,
+            Held::Map(w) => w.strong_count() > 0,
+        }
+    }
+}
+
+impl Checked {
+    fn at(v: &Value) -> Option<usize> {
+        match v {
+            Value::List(l) => Some(Arc::as_ptr(l) as usize),
+            Value::Record(r) => Some(Arc::as_ptr(r) as usize),
+            // Told apart from a record sharing the same entries.
+            Value::Table(t) => Some(Arc::as_ptr(t) as usize | 1),
+            _ => None,
+        }
+    }
+
+    fn has(&self, v: &Value, shape: ShapeKey) -> bool {
+        Checked::at(v).is_some_and(|at| self.entries.contains_key(&(at, shape)))
+    }
+
+    fn add(&mut self, v: &Value, shape: ShapeKey) {
+        let (Some(at), held) = (
+            Checked::at(v),
+            match v {
+                Value::List(l) => Held::List(Arc::downgrade(l)),
+                Value::Record(r) | Value::Table(r) => Held::Map(Arc::downgrade(r)),
+                _ => return,
+            },
+        ) else {
+            return;
+        };
+        if self.entries.len() >= self.limit {
+            self.entries.retain(|_, h| h.alive());
+            self.limit = (self.entries.len() * 2).max(1024);
+        }
+        self.entries.insert((at, shape), held);
+    }
+
+    /// Remembers that `v` has the shape `schema`, as
+    /// [`Schema::conform_in`] gave it.
+    pub fn add_value(&mut self, v: &Value, schema: &Schema) {
+        let key = match schema.again() {
+            Some(s) => s.key(),
+            None => schema.key(),
+        };
+        if let Some(k) = key {
+            self.add(v, k);
+        }
+    }
+}
+
+/// Hashes the addresses `Checked` is keyed by: they are not chosen by
+/// anyone, so a fast mix is enough.
+#[derive(Default, Clone, Copy)]
+struct BuildAddress;
+
+impl std::hash::BuildHasher for BuildAddress {
+    type Hasher = AddressHasher;
+    fn build_hasher(&self) -> AddressHasher {
+        AddressHasher(0)
+    }
+}
+
+struct AddressHasher(u64);
+
+impl std::hash::Hasher for AddressHasher {
+    fn finish(&self) -> u64 {
+        self.0 ^ (self.0 >> 29)
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.write_u64(*b as u64);
+        }
+    }
+    fn write_u64(&mut self, n: u64) {
+        self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+    fn write_u32(&mut self, n: u32) {
+        self.write_u64(n as u64);
+    }
+    fn write_usize(&mut self, n: usize) {
+        self.write_u64(n as u64);
+    }
 }
 
 #[cfg(test)]

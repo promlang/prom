@@ -1,14 +1,14 @@
-//! Timings of the prom lexer and parser (`selfhost/lexer.prom`,
-//! `selfhost/parser.prom`) running on the interpreter. Ignored by default;
-//! run it in a release build:
+//! Timings of the prom lexer, parser and checker (`selfhost/lexer.prom`,
+//! `selfhost/parser.prom`, `selfhost/checker.prom`) running on the
+//! interpreter. Ignored by default; run it in a release build:
 //!
 //! ```sh
 //! cargo test --release --test selfhost_bench -- --ignored --nocapture
 //! ```
 //!
-//! Each input is lexed a few times and the best time is printed. The token
-//! count is checked against the Rust lexer, so a faster but wrong interpreter
-//! does not go unnoticed.
+//! Each input is read a few times and the best time is printed (processor
+//! time, where the platform gives it). The token count is checked against
+//! the Rust lexer, so a faster but wrong interpreter does not go unnoticed.
 
 use prom::lexer;
 use prom::project::{self, Project};
@@ -73,11 +73,63 @@ fn best_of(runs: usize, mut f: impl FnMut() -> usize) -> (Duration, usize) {
     let mut best = Duration::MAX;
     let mut count = 0;
     for _ in 0..runs {
-        let started = Instant::now();
+        let started = Clock::now();
         count = f();
         best = best.min(started.elapsed());
     }
     (best, count)
+}
+
+/// The processor time this process has used, where the platform tells it
+/// (on a busy machine it varies far less than the time on the wall), and
+/// the time on the wall otherwise.
+struct Clock {
+    wall: Instant,
+    cpu: Option<Duration>,
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn cpu_time() -> Option<Duration> {
+    #[repr(C)]
+    struct Timespec {
+        tv_sec: i64,
+        tv_nsec: i64,
+    }
+    unsafe extern "C" {
+        fn clock_gettime(clock: i32, tp: *mut Timespec) -> i32;
+    }
+    #[cfg(target_os = "macos")]
+    const CLOCK_PROCESS_CPUTIME_ID: i32 = 12;
+    #[cfg(target_os = "linux")]
+    const CLOCK_PROCESS_CPUTIME_ID: i32 = 2;
+    let mut t = Timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `t` is a valid `struct timespec` for the call to fill in.
+    let ok = unsafe { clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &mut t) } == 0;
+    ok.then(|| Duration::new(t.tv_sec as u64, t.tv_nsec as u32))
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn cpu_time() -> Option<Duration> {
+    None
+}
+
+impl Clock {
+    fn now() -> Clock {
+        Clock {
+            wall: Instant::now(),
+            cpu: cpu_time(),
+        }
+    }
+
+    fn elapsed(&self) -> Duration {
+        match (self.cpu, cpu_time()) {
+            (Some(a), Some(b)) => b.saturating_sub(a),
+            _ => self.wall.elapsed(),
+        }
+    }
 }
 
 #[test]
@@ -160,5 +212,166 @@ fn parser_timings() {
         "{:>9.3} s  {:>6} tokens  1,000 runs of a flow given the tokens of lexer.prom",
         time.as_secs_f64(),
         total / 1000
+    );
+}
+
+fn record(fields: Vec<(&str, Value)>) -> Value {
+    Value::record(
+        fields
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect::<std::collections::BTreeMap<_, _>>(),
+    )
+}
+
+/// A path relative to `root`, with `/` between its parts.
+fn relative(root: &std::path::Path, path: &std::path::Path) -> String {
+    let rel = path.strip_prefix(root).unwrap_or(path);
+    rel.components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn all_files(root: &std::path::Path, dir: &std::path::Path, out: &mut Vec<Value>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut entries: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    entries.sort();
+    for path in entries {
+        if path.is_dir() {
+            all_files(root, &path, out);
+        } else {
+            out.push(Value::text(relative(root, &path)));
+        }
+    }
+}
+
+/// Runs `flow` of module `m` with `inputs` on a fresh runtime.
+fn run_flow(p: &Project, m: usize, flow: &str, inputs: Vec<(&str, Value)>) -> Value {
+    let mut rt = Runtime::new(p, &NoAi);
+    let f = rt.flow(m, flow).unwrap_or_else(|| panic!("no flow {flow}"));
+    let inputs = inputs
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect::<HashMap<_, _>>();
+    rt.run(m, f, inputs)
+        .unwrap_or_else(|h| panic!("{flow} failed: {h:?}"))
+}
+
+/// The prom lexer, parser and checker on the selfhost project, as
+/// `tests/selfhost_checker.rs` runs them, and the prom lexer and parser
+/// alone on `selfhost/parser.prom`, in processor time.
+///
+/// `PROM_BENCH_RUNS` sets how many times each is run (the best time is
+/// printed), and `PROM_BENCH_ONLY=check` times the checker alone, so a
+/// profiler can be pointed at a long run of one part.
+#[test]
+#[ignore = "a benchmark; run it with --release -- --ignored --nocapture"]
+fn checker_timings() {
+    let runs: usize = std::env::var("PROM_BENCH_RUNS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(5);
+    let only_check = std::env::var("PROM_BENCH_ONLY").is_ok_and(|s| s == "check");
+    let (p, diags) = project::load(&root().join("selfhost"));
+    assert!(diags.is_empty(), "{diags:?}");
+    let at = |rel: &str| p.modules.iter().position(|m| m.rel == rel).unwrap();
+    let (lexer_m, parser_m, checker_m) = (at("/lexer"), at("/parser"), at("/checker"));
+    let source = |src: &str| vec![("source", Value::text(src))];
+
+    if !only_check {
+        // The lexer, and the lexer and parser, alone on parser.prom.
+        let parser_src = std::fs::read_to_string(root().join("selfhost/parser.prom")).unwrap();
+        let (time, tokens) = best_of(runs, || {
+            match run_flow(&p, lexer_m, "tokens_of", source(&parser_src)) {
+                Value::List(items) => items.len(),
+                other => panic!("tokens_of: {other:?}"),
+            }
+        });
+        let (want, _) = lexer::lex(FileId(0), &parser_src);
+        assert_eq!(tokens, want.len(), "token count differs");
+        eprintln!(
+            "{:>9.3} s  lexer on selfhost/parser.prom ({tokens} tokens)",
+            time.as_secs_f64()
+        );
+        let (time, decls) = best_of(runs, || {
+            match run_flow(&p, parser_m, "tree_of", source(&parser_src)) {
+                Value::Record(file) => match &file["declarations"] {
+                    Value::List(d) => d.len(),
+                    other => panic!("declarations: {other:?}"),
+                },
+                other => panic!("tree_of: {other:?}"),
+            }
+        });
+        eprintln!(
+            "{:>9.3} s  lexer + parser on selfhost/parser.prom ({decls} declarations)",
+            time.as_secs_f64()
+        );
+    }
+
+    // The lexer and the parser on every module of the selfhost project.
+    let read_all = || {
+        let mut modules = vec![];
+        for m in &p.modules {
+            let src = &p.sources.get(m.file).text;
+            let tokens = run_flow(&p, lexer_m, "tokens_of", source(src));
+            let tree = run_flow(&p, parser_m, "tree_of", source(src));
+            modules.push(record(vec![
+                ("name", Value::text(m.rel.as_str())),
+                ("short", Value::text(m.short.as_str())),
+                ("file", Value::text(relative(&p.root, &m.path))),
+                ("source", Value::text(src.as_str())),
+                ("tree", tree),
+                ("tokens", tokens),
+            ]));
+        }
+        modules
+    };
+    let mut modules = vec![];
+    let (time, _) = best_of(if only_check { 1 } else { runs }, || {
+        modules = read_all();
+        modules.len()
+    });
+    if !only_check {
+        eprintln!(
+            "{:>9.3} s  lexer + parser on the {} modules of selfhost/",
+            time.as_secs_f64(),
+            p.modules.len()
+        );
+    }
+
+    // The checker on all of them.
+    let mut files = vec![];
+    all_files(&p.root, &p.root, &mut files);
+    let entry = match p.entry {
+        Some(i) => Value::text(p.modules[i].rel.as_str()),
+        None => Value::Missing,
+    };
+    let input = record(vec![
+        ("root", Value::text(p.root.display().to_string())),
+        ("has_config", Value::Bool(p.has_config)),
+        ("entry", entry),
+        ("modules", Value::list(modules)),
+        ("documents", Value::list(vec![])),
+        ("files", Value::list(files)),
+        ("models", Value::list(vec![])),
+    ]);
+    let (time, found) = best_of(runs, || {
+        match run_flow(&p, checker_m, "check", vec![("project", input.clone())]) {
+            Value::List(d) => d.len(),
+            other => panic!("check: {other:?}"),
+        }
+    });
+    assert_eq!(found, 0, "the selfhost project checks clean");
+    let lines: usize = p
+        .modules
+        .iter()
+        .map(|m| p.sources.get(m.file).text.lines().count())
+        .sum();
+    eprintln!(
+        "{:>9.3} s  checker on selfhost/ ({lines} lines)",
+        time.as_secs_f64()
     );
 }
