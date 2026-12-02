@@ -31,8 +31,9 @@ pub(super) struct Code<'p> {
     pub slots: usize,
     /// The slot of each input, in order.
     pub inputs: Vec<Slot>,
-    /// The shape of each input, in order.
-    pub schemas: Vec<Schema>,
+    /// The shape of each input, in order, and what a value that has it
+    /// remembers (see [`Schema::shape_key`]).
+    pub schemas: Vec<(Schema, Option<u64>)>,
     pub body: Vec<St<'p>>,
 }
 
@@ -312,7 +313,11 @@ impl<'p, 'a> Runtime<'p, 'a> {
         let schemas = flow
             .inputs
             .iter()
-            .map(|i| self.input_schema_in(m, i, true))
+            .map(|i| {
+                let s = self.input_schema_in(m, i, true);
+                let key = s.shape_key();
+                (s, key)
+            })
             .collect();
         Code {
             m,

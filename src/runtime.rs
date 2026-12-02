@@ -603,10 +603,18 @@ impl<'p, 'a> Runtime<'p, 'a> {
             .zip(inputs.drain(..))
             .zip(code.schemas.iter().zip(&code.inputs))
         {
+            let (schema, key) = schema;
             let v = v.unwrap_or(Value::Missing);
-            let v = match schema.conform(&v) {
+            // A list or record given again and again is known to fit.
+            let v = match key.is_some_and(|k| v.has_shape(k)) {
+                true => Ok(v),
+                false => schema.conform(&v),
+            };
+            let v = match v {
                 Ok(typed) => {
-                    schema.mark(&typed);
+                    if let Some(k) = key {
+                        typed.set_shape(*k);
+                    }
                     typed
                 }
                 Err(e) => return Err(Halt::Error(format!("input `{}`: {e}", i.name.name))),
@@ -1708,7 +1716,11 @@ fn number_of(t: &str) -> Option<Value> {
     if !digits(whole) || frac.is_some_and(|f| !digits(f)) {
         return None;
     }
-    let clean: String = t.chars().filter(|c| *c != '_').collect();
+    let clean: std::borrow::Cow<str> = if t.contains('_') {
+        t.chars().filter(|c| *c != '_').collect::<String>().into()
+    } else {
+        t.into()
+    };
     if frac.is_none()
         && let Ok(n) = clean.parse::<i64>()
     {

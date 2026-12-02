@@ -537,6 +537,28 @@ impl Value {
     }
 }
 
+impl Value {
+    /// Whether this list, record or table is known to have the shape
+    /// `key` (see [`Schema::shape_key`]).
+    pub(crate) fn has_shape(&self, key: u64) -> bool {
+        match self {
+            Value::List(l) => l.has_shape(key),
+            Value::Record(r) => r.has_shape(key),
+            Value::Table(t) => t.has_shape(key),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn set_shape(&self, key: u64) {
+        match self {
+            Value::List(l) => l.set_shape(key),
+            Value::Record(r) => r.set_shape(key),
+            Value::Table(t) => t.set_shape(key),
+            _ => {}
+        }
+    }
+}
+
 impl From<&str> for Value {
     fn from(s: &str) -> Value {
         Value::text(s)
@@ -578,6 +600,8 @@ impl fmt::Display for Value {
             Value::Bool(true) => write!(f, "yes"),
             Value::Bool(false) => write!(f, "no"),
             Value::Missing => write!(f, "missing"),
+            // As JSON writes it, without making the JSON first.
+            Value::Int(n) => write!(f, "{n}"),
             other => write!(f, "{}", other.to_json()),
         }
     }
@@ -974,17 +998,16 @@ impl Schema {
 
     /// Remembers that `v`, given by [`Schema::conform`], has this shape.
     pub fn mark(&self, v: &Value) {
-        let key = match self.again() {
+        if let Some(k) = self.shape_key() {
+            v.set_shape(k);
+        }
+    }
+
+    /// What a [`Payload`] that has this shape remembers.
+    pub(crate) fn shape_key(&self) -> Option<u64> {
+        match self.again() {
             Some(s) => s.key(),
             None => self.key(),
-        };
-        if let Some(k) = key {
-            match v {
-                Value::List(l) => l.set_shape(k),
-                Value::Record(r) => r.set_shape(k),
-                Value::Table(t) => t.set_shape(k),
-                _ => {}
-            }
         }
     }
 
