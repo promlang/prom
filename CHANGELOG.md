@@ -6,6 +6,8 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-02
+
 ### Release builds
 
 - Release binaries and the installers leave out the experimental native engine (the `native` cargo feature, about 2.4 MB), because it does not yet speed up typical programs. `PROM_ENGINE=native` on such a build prints a note and runs on the virtual machine. Building from source with default features includes it.
@@ -129,7 +131,7 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   `playground/test-depth.sh` checks Check, Test and Run at the limit in
   headless Chrome and measures that margin.
 
-## [0.5.0] - 2026-12-03
+## [0.5.0] - 2026-12-02
 
 ### Added
 
