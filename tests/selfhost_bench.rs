@@ -349,6 +349,9 @@ fn checker_timings() {
             None => Value::Missing,
         };
         record(vec![
+            ("shown_root", Value::text(".")),
+            // The project loads clean: no problems found before checking.
+            ("earlier", Value::list(vec![])),
             ("root", Value::text(p.root.display().to_string())),
             ("has_config", Value::Bool(p.has_config)),
             ("entry", entry),
@@ -364,7 +367,10 @@ fn checker_timings() {
         let project = input(read_all());
         let started = Clock::now();
         found = match run_flow(&p, checker_m, "check", vec![("project", project)]) {
-            Value::List(d) => d.len(),
+            Value::Record(report) => match &report["diagnostics"] {
+                Value::List(d) => d.len(),
+                other => panic!("diagnostics: {other:?}"),
+            },
             other => panic!("check: {other:?}"),
         };
         time = time.min(started.elapsed());

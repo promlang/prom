@@ -8,6 +8,18 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Changed
 
+- The interpreter is about 7 times faster on the prom checker
+  (`selfhost/`): checking the selfhost project with the prom checker takes
+  0.13 s instead of 0.94 s, and the prom lexer and parser read its 8 files
+  in 0.67 s instead of 1.6 s (processor time, release build; run
+  `cargo test --release --test selfhost_bench -- --ignored --nocapture
+  --test-threads=1`). A flow is made ready to run the first time it runs:
+  names are looked up once, and each variable has a slot. Records keep
+  their fields in a list in the order of their names, and lists, records
+  and tables remember the type they were checked against, so a value given
+  to flows again and again, or a new record around it, is checked once.
+  Nothing a program does changes.
+
 - Fewer W0280 warnings ("this value may be missing"): when one branch of
   an `if` always ends the flow (`finish`, `stop`, `hand over to`), what the
   other branch knows holds for the rest of the block (spec §5.3). After
