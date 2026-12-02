@@ -144,12 +144,36 @@ fn read<'s>(
 ) -> Result<&'s Value, Halt> {
     Ok(match op {
         Op::Tmp(r) | Op::Reg(r) => stack[base + r as usize].as_ref().unwrap_or(&MISSING),
-        Op::Var(r, label) => stack[base + r as usize]
+        Op::Var(r, label) | Op::Move(r, label) => stack[base + r as usize]
             .as_ref()
             .unwrap_or(&ir.consts[label as usize]),
         Op::Const(c) => &ir.consts[c as usize],
         Op::Path(p) => return path(stack, base, ir, p),
     })
+}
+
+/// The value of an operand, owned: a temporary's or a variable read for
+/// the last time is taken, any other value copied.
+#[inline(always)]
+fn own(stack: &mut [Option<Value>], base: usize, ir: &Ir, op: Op) -> Result<Value, Halt> {
+    Ok(match op {
+        Op::Tmp(r) => stack[base + r as usize].take().unwrap_or(Value::Missing),
+        Op::Move(r, c) => match stack[base + r as usize].take() {
+            Some(v) => v,
+            None => ir.consts[c as usize].clone(),
+        },
+        op => read(stack, base, ir, op)?.clone(),
+    })
+}
+
+/// Takes the value of a temporary read once, or of a variable read for the
+/// last time (`None` for other operands, and for a register with none).
+#[inline(always)]
+fn take(stack: &mut [Option<Value>], base: usize, op: Op) -> Option<Value> {
+    match op {
+        Op::Tmp(r) | Op::Move(r, _) => stack[base + r as usize].take(),
+        _ => None,
+    }
 }
 
 /// A variable and fields read from it.
@@ -267,10 +291,12 @@ fn checked(r: Option<i64>) -> Result<Value, Halt> {
 }
 
 impl<'p, 'a> Runtime<'p, 'a> {
-    /// The IR of flow `id` (declaration `decl` of module `m`).
-    fn ir_of(&mut self, id: u32, m: usize, decl: usize) -> Arc<Ir> {
+    /// The IR of flow `id` (declaration `decl` of module `m`), lent for
+    /// as long as the project: the project's cache keeps it, and never lets
+    /// it go.
+    fn ir_of(&mut self, id: u32, m: usize, decl: usize) -> &'p Ir {
         if let Some(Some(ir)) = self.irs.get(id as usize) {
-            return ir.clone();
+            return ir;
         }
         let cache = &self.p.shapes.ir;
         let ir = match cache.get(id) {
@@ -282,10 +308,14 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 cache.put(id, Arc::new(self.lower(m, decl, flow)))
             }
         };
+        // SAFETY: the cache of the project (borrowed for `'p`) holds the
+        // `Arc` until the project is dropped, and never replaces or drops
+        // an IR it keeps (`IrCache::put`), so the IR stays where it is.
+        let ir: &'p Ir = unsafe { &*Arc::as_ptr(&ir) };
         if self.irs.len() <= id as usize {
             self.irs.resize(id as usize + 1, None);
         }
-        self.irs[id as usize] = Some(ir.clone());
+        self.irs[id as usize] = Some(ir);
         ir
     }
 
@@ -305,7 +335,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
             .expect("the flow is declared in its module");
         let id = self.p.shapes.ir.id(m, decl);
         let ir = self.ir_of(id, m, decl);
-        self.vm_enter(&ir, flow, inputs)
+        self.vm_enter(ir, flow, inputs)
     }
 
     /// Runtime entry point: makes a frame for `flow` (whose IR is `ir`),
@@ -471,7 +501,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
         macro_rules! tk {
             ($op:expr) => {
                 match $op {
-                    Op::Tmp(r) => self.stack[base + r as usize].take(),
+                    Op::Tmp(r) | Op::Move(r, _) => self.stack[base + r as usize].take(),
                     _ => None,
                 }
             };
@@ -492,6 +522,10 @@ impl<'p, 'a> Runtime<'p, 'a> {
                     Op::Tmp(r) => self.stack[base + r as usize]
                         .take()
                         .unwrap_or(Value::Missing),
+                    Op::Move(r, c) => match self.stack[base + r as usize].take() {
+                        Some(v) => v,
+                        None => ir.consts[c as usize].clone(),
+                    },
                     op => rd!(op).clone(),
                 }
             };
@@ -690,7 +724,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 Ins::Call {
                     f: f @ (Builtin::Count | Builtin::Text(TextFn::Length, _)),
                     dst,
-                    args: [a @ (Op::Var(..) | Op::Path(_) | Op::Reg(_)), ..],
+                    args: [a @ (Op::Var(..) | Op::Move(..) | Op::Path(_) | Op::Reg(_)), ..],
                 } if fast_count(rd!(a), f).is_some() => {
                     let n = fast_count(rd!(a), f).unwrap_or(0);
                     set!(dst, Value::Int(n));
@@ -700,8 +734,8 @@ impl<'p, 'a> Runtime<'p, 'a> {
                     dst,
                     args:
                         [
-                            a @ (Op::Var(..) | Op::Path(_)),
-                            b @ (Op::Var(..) | Op::Const(_)),
+                            a @ (Op::Var(..) | Op::Move(..) | Op::Path(_)),
+                            b @ (Op::Var(..) | Op::Move(..) | Op::Const(_)),
                             _,
                         ],
                 } if matches!((rd!(a), rd!(b)), (Value::Text(_), Value::Text(_))) => {
@@ -716,8 +750,8 @@ impl<'p, 'a> Runtime<'p, 'a> {
                     dst,
                     args:
                         [
-                            a @ (Op::Var(..) | Op::Const(_)),
-                            b @ (Op::Var(..) | Op::Const(_)),
+                            a @ (Op::Var(..) | Op::Move(..) | Op::Const(_)),
+                            b @ (Op::Var(..) | Op::Move(..) | Op::Const(_)),
                             _,
                         ],
                 } if matches!((rd!(a), rd!(b)), (Value::Int(_), Value::Int(y)) if *y > 0) => {
@@ -766,7 +800,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
         macro_rules! tk {
             ($op:expr) => {
                 match $op {
-                    Op::Tmp(r) => self.stack[base + r as usize].take(),
+                    Op::Tmp(r) | Op::Move(r, _) => self.stack[base + r as usize].take(),
                     _ => None,
                 }
             };
@@ -787,6 +821,10 @@ impl<'p, 'a> Runtime<'p, 'a> {
                     Op::Tmp(r) => self.stack[base + r as usize]
                         .take()
                         .unwrap_or(Value::Missing),
+                    Op::Move(r, c) => match self.stack[base + r as usize].take() {
+                        Some(v) => v,
+                        None => ir.consts[c as usize].clone(),
+                    },
                     op => rd!(op).clone(),
                 }
             };
@@ -913,6 +951,11 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 }
                 set!(dst, Value::list(out));
             }
+            Ins::NeedRecord { a } => {
+                if !matches!(rd!(a), Value::Record(_)) {
+                    return Err(Halt::Error("`with` needs a record".into()));
+                }
+            }
             Ins::UpdateStart { dst, a } => {
                 let v = own!(a);
                 if !matches!(v, Value::Record(_)) {
@@ -1008,16 +1051,8 @@ impl<'p, 'a> Runtime<'p, 'a> {
     /// `a + b`: two integers are added; otherwise `a` is taken (when it is a
     /// temporary) or copied, and `b` joined to it or added.
     fn vm_add(&mut self, ir: &Ir, base: usize, a: Op, b: Op) -> Result<Value, Halt> {
-        let left = match a {
-            Op::Tmp(r) => self.stack[base + r as usize]
-                .take()
-                .unwrap_or(Value::Missing),
-            op => read(&self.stack, base, ir, op)?.clone(),
-        };
-        let tb = match b {
-            Op::Tmp(r) => self.stack[base + r as usize].take(),
-            _ => None,
-        };
+        let left = own(&mut self.stack, base, ir, a)?;
+        let tb = take(&mut self.stack, base, b);
         let right = match &tb {
             Some(v) => v,
             None => read(&self.stack, base, ir, b)?,
@@ -1038,12 +1073,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
             let mut fields = Vec::with_capacity(rec.layout.len());
             for (k, from) in rec.layout.iter() {
                 let v = match from {
-                    Some(i) => match rec.values[*i] {
-                        Op::Tmp(r) => self.stack[base + r as usize]
-                            .take()
-                            .unwrap_or(Value::Missing),
-                        op => read(&self.stack, base, ir, op)?.clone(),
-                    },
+                    Some(i) => own(&mut self.stack, base, ir, rec.values[*i])?,
                     None => rec.kind.clone().unwrap_or(Value::Missing),
                 };
                 fields.push((k.clone(), v));
@@ -1052,17 +1082,13 @@ impl<'p, 'a> Runtime<'p, 'a> {
         }
         let mut given = self.spare();
         for &op in rec.values.iter() {
-            let v = match op {
-                Op::Tmp(r) => self.stack[base + r as usize].take(),
-                op => match read(&self.stack, base, ir, op) {
-                    Ok(v) => Some(v.clone()),
-                    Err(h) => {
-                        self.give_back(given);
-                        return Err(h);
-                    }
-                },
-            };
-            given.push(Some(v.unwrap_or(Value::Missing)));
+            match own(&mut self.stack, base, ir, op) {
+                Ok(v) => given.push(Some(v)),
+                Err(h) => {
+                    self.give_back(given);
+                    return Err(h);
+                }
+            }
         }
         let fields = rec
             .layout
@@ -1090,10 +1116,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
     ) -> Result<Value, Halt> {
         let p = self.p;
         let [a, b, c] = args;
-        let take = |stack: &mut Vec<Option<Value>>, op: Op| match op {
-            Op::Tmp(r) => stack[base + r as usize].take(),
-            _ => None,
-        };
+        let take = |stack: &mut Vec<Option<Value>>, op: Op| take(stack, base, op);
         // Only the values the built-in takes.
         let arity = match f {
             Builtin::Part => 3,
@@ -1274,19 +1297,13 @@ impl<'p, 'a> Runtime<'p, 'a> {
         let c = &ir.calls[call as usize];
         let scratch = self.stack.len();
         for &op in c.args.iter() {
-            let v = match op {
-                Op::Tmp(r) => self.stack[base + r as usize]
-                    .take()
-                    .unwrap_or(Value::Missing),
-                op => match read(&self.stack, base, ir, op) {
-                    Ok(v) => v.clone(),
-                    Err(h) => {
-                        self.stack.truncate(scratch);
-                        return Err(h);
-                    }
-                },
-            };
-            self.stack.push(Some(v));
+            match own(&mut self.stack, base, ir, op) {
+                Ok(v) => self.stack.push(Some(v)),
+                Err(h) => {
+                    self.stack.truncate(scratch);
+                    return Err(h);
+                }
+            }
         }
         let p = self.p;
         let Decl::Flow(flow) = &p.modules[c.module].ast.decls[c.decl] else {
@@ -1304,13 +1321,13 @@ impl<'p, 'a> Runtime<'p, 'a> {
             for (&from, &slot) in c.inputs.iter().zip(callee.inputs.iter()) {
                 self.stack[nb + slot as usize] = take(&mut self.stack, from);
             }
-            self.vm_start(&callee, flow, nb)
+            self.vm_start(callee, flow, nb)
         } else {
             let mut inputs = self.spare();
             for &from in c.inputs.iter() {
                 inputs.push(take(&mut self.stack, from));
             }
-            self.vm_enter(&callee, flow, inputs)
+            self.vm_enter(callee, flow, inputs)
         };
         self.stack.truncate(scratch);
         out
@@ -1323,13 +1340,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
             AskAbout::Given(list) => {
                 let mut out = Vec::with_capacity(list.len());
                 for (name, op) in list.iter() {
-                    let v = match *op {
-                        Op::Tmp(r) => self.stack[base + r as usize]
-                            .take()
-                            .unwrap_or(Value::Missing),
-                        op => read(&self.stack, base, ir, op)?.clone(),
-                    };
-                    out.push((name.clone(), v));
+                    out.push((name.clone(), own(&mut self.stack, base, ir, *op)?));
                 }
                 out
             }

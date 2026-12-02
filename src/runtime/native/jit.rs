@@ -652,7 +652,7 @@ impl<'g, 'b> Gen<'g, 'b> {
                 _ => None,
             },
             Op::Tmp(r) => Some(IntSrc::Reg(r, true)),
-            Op::Reg(r) | Op::Var(r, _) => Some(IntSrc::Reg(r, false)),
+            Op::Reg(r) | Op::Var(r, _) | Op::Move(r, _) => Some(IntSrc::Reg(r, false)),
             Op::Path(_) => None,
         }
     }
@@ -695,7 +695,7 @@ impl<'g, 'b> Gen<'g, 'b> {
     fn reg_of(op: Op) -> Option<(u32, bool)> {
         match op {
             Op::Tmp(r) => Some((r, true)),
-            Op::Reg(r) | Op::Var(r, _) => Some((r, false)),
+            Op::Reg(r) | Op::Var(r, _) | Op::Move(r, _) => Some((r, false)),
             _ => None,
         }
     }
@@ -873,7 +873,7 @@ impl<'g, 'b> Gen<'g, 'b> {
                         _ => self.through_kernel(pc),
                     }
                 }
-                Op::Tmp(r) | Op::Reg(r) | Op::Var(r, _) => {
+                Op::Tmp(r) | Op::Reg(r) | Op::Var(r, _) | Op::Move(r, _) => {
                     let tmp = matches!(a, Op::Tmp(_));
                     let take = tmp && r != dst;
                     self.inline(pc, |g, slow| {

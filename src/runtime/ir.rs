@@ -34,6 +34,8 @@ use crate::value::{Name, Schema, Value, name};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::AtomicU32;
 
+mod live;
+
 /// A register of a frame.
 pub(super) type Reg = u32;
 /// The number of an instruction, the start of a block.
@@ -49,6 +51,11 @@ pub(super) enum Op {
     /// A variable, input or loop item; when it has no value, the name is an
     /// answer of a choice: the constant `label`.
     Var(Reg, u32),
+    /// [`Op::Var`] read for the last time (no later instruction reads the
+    /// variable before it is set again; see [`live`]): the instruction
+    /// takes the value instead of copying it, so a value held by that name
+    /// alone stays unshared.
+    Move(Reg, u32),
     /// A constant.
     Const(u32),
     /// A variable and fields read from it ([`PathInfo`]), lent.
@@ -310,6 +317,11 @@ pub(super) enum Ins {
     Record {
         dst: Reg,
         rec: u32,
+    },
+    /// Fails unless `a` is a record (`with`, when the fields are worked out
+    /// before the record is read; see [`Ins::UpdateStart`]).
+    NeedRecord {
+        a: Op,
     },
     /// `dst = a`, which must be a record (`with`).
     UpdateStart {
@@ -749,6 +761,7 @@ impl<'p> Lower<'_, 'p, '_> {
             }
         }
         self.tidy();
+        self.moves();
         let rt = self.rt;
         let schemas: Box<[(Schema, Option<u64>)]> = self
             .flow
@@ -1823,6 +1836,35 @@ impl<'p> Lower<'_, 'p, '_> {
                 Op::Tmp(dst)
             }
             ExprKind::Update(base, fields) => {
+                // `x with f: ... x ...`: `x` is checked first, but read
+                // after the fields are worked out, so that `x` read for
+                // the last time is moved ([`live`]) and its record changed
+                // in place.
+                if let ExprKind::Var(n) = &base.kind
+                    && let Some(slot) = self.lookup(n)
+                    && fields.iter().any(|(_, v)| may_read(v, n))
+                {
+                    let a = Op::Var(slot, self.label_of(n));
+                    self.emit(Ins::NeedRecord { a });
+                    let values: Vec<Reg> = fields
+                        .iter()
+                        .map(|(_, v)| {
+                            let op = self.expr(v);
+                            self.in_tmp(op)
+                        })
+                        .collect();
+                    let dst = self.tmp();
+                    self.emit(Ins::UpdateStart { dst, a });
+                    for ((k, _), r) in fields.iter().zip(values) {
+                        let name = self.name(&k.name);
+                        self.emit(Ins::UpdateField {
+                            dst,
+                            name,
+                            a: Op::Tmp(r),
+                        });
+                    }
+                    return Op::Tmp(dst);
+                }
                 let a = self.expr(base);
                 let dst = self.tmp();
                 self.emit(Ins::UpdateStart { dst, a });
@@ -1997,6 +2039,7 @@ impl<'p> Lower<'_, 'p, '_> {
             Op::Tmp(r) => Op::Tmp(r + off),
             Op::Reg(r) => Op::Reg(r + off),
             Op::Var(r, c) => Op::Var(r + off, c + cb),
+            Op::Move(r, c) => Op::Move(r + off, c + cb),
             Op::Const(c) => Op::Const(c + cb),
             Op::Path(p) => Op::Path(p + pb),
         };
@@ -2180,6 +2223,7 @@ impl<'p> Lower<'_, 'p, '_> {
                     dst: reg(dst),
                     rec: rec + rb,
                 },
+                Ins::NeedRecord { a } => Ins::NeedRecord { a: op(a) },
                 Ins::UpdateStart { dst, a } => Ins::UpdateStart {
                     dst: reg(dst),
                     a: op(a),
@@ -2665,5 +2709,33 @@ fn emits_code_in(l: &Lower, e: &Expr) -> bool {
             None => true,
         },
         _ => true,
+    }
+}
+
+/// Whether working out `e` may read the variable `n`: it names it, or runs
+/// a flow (which may be given `n` by name).
+fn may_read(e: &Expr, n: &str) -> bool {
+    match &e.kind {
+        ExprKind::Var(v) => v == n,
+        ExprKind::Run(_) => true,
+        ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::Str(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Missing
+        | ExprKind::NewTable(_) => false,
+        ExprKind::Field(b, _) | ExprKind::Unary(_, b) => may_read(b, n),
+        ExprKind::Index(a, b) | ExprKind::Has(a, b) | ExprKind::Binary(_, a, b) => {
+            may_read(a, n) || may_read(b, n)
+        }
+        ExprKind::Call(f, args) => may_read(f, n) || args.iter().any(|a| may_read(a, n)),
+        ExprKind::OneOf { value, items, .. } => {
+            may_read(value, n) || items.iter().any(|i| may_read(i, n))
+        }
+        ExprKind::List(items) => items.iter().any(|i| may_read(i, n)),
+        ExprKind::Record { fields, .. } => fields.iter().any(|(_, v)| may_read(v, n)),
+        ExprKind::Update(b, fields) => {
+            may_read(b, n) || fields.iter().any(|(_, v)| may_read(v, n))
+        }
     }
 }

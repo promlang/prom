@@ -274,28 +274,51 @@ impl<T: fmt::Debug> fmt::Debug for Payload<T> {
     }
 }
 
-/// A piece of text: a view of a shared, immutable string.
+/// A piece of text.
 ///
-/// Taking a part of a text (`part`, `split`, `lines`, `characters`, `trim`)
-/// makes a new view of the same string instead of copying it, and positions
-/// are counted in characters in constant time: a string that is all ASCII
-/// counts characters as bytes, any other string builds an index of its
-/// characters the first time a position in it is needed. So a program that
-/// walks a text character by character with `part(t, i, i)` takes time linear
-/// in the length of the text, not quadratic.
+/// A short text (at most [`INLINE`] bytes: a name, a keyword, a character,
+/// a number written out) is kept in the value itself, so making, copying
+/// and dropping it allocates nothing and touches no shared count. A longer
+/// one is a view of a shared, immutable string: taking a part of it
+/// (`part`, `split`, `lines`, `trim`) makes a new view of the same string
+/// instead of copying it, and positions are counted in characters in
+/// constant time: a view that is all ASCII counts characters as bytes, any
+/// other string builds an index of its characters the first time a
+/// position in it is needed. So a program that walks a text character by
+/// character with `part(t, i, i)` takes time linear in the length of the
+/// text, not quadratic.
 ///
 /// A view keeps its whole string alive, like a slice does.
 #[derive(Clone)]
-pub struct Text {
-    data: Arc<TextData>,
-    /// The bytes of `data.s` this view covers. 32 bits each keep a value
-    /// small (4 words); a text is never 4 GiB long.
-    start: u32,
-    end: u32,
-    /// The same range, counted in characters.
-    char_start: u32,
-    char_end: u32,
+pub struct Text(Repr);
+
+/// The longest text kept in the value itself, in bytes.
+pub const INLINE: usize = 14;
+
+#[derive(Clone)]
+enum Repr {
+    Shared {
+        data: Arc<TextData>,
+        /// The bytes of `data.s` this view covers. 32 bits each keep a
+        /// value small (4 words); a text is never 4 GiB long.
+        start: u32,
+        end: u32,
+        /// The same range, counted in characters.
+        char_start: u32,
+        char_end: u32,
+    },
+    /// The bytes themselves (`len` of them, a whole UTF-8 string), and how
+    /// many characters they are.
+    Inline {
+        len: u8,
+        chars: u8,
+        bytes: [u8; INLINE],
+    },
 }
+
+// A text fits in three words, so a value fits in four (the native engine
+// relies on it; see `src/runtime/native/jit.rs`).
+const _: () = assert!(std::mem::size_of::<Text>() == 24);
 
 /// An offset in a text, as [`Text`] keeps it.
 fn offset(n: usize) -> u32 {
@@ -337,9 +360,12 @@ fn char_count(s: &str) -> usize {
 
 impl Text {
     pub fn new(s: String) -> Text {
+        if let Some(t) = Text::short(&s) {
+            return t;
+        }
         let ascii = s.is_ascii();
         let (end, char_end) = (s.len(), if ascii { s.len() } else { char_count(&s) });
-        Text {
+        Text(Repr::Shared {
             data: Arc::new(TextData {
                 s,
                 ascii,
@@ -349,44 +375,109 @@ impl Text {
             end: offset(end),
             char_start: 0,
             char_end: offset(char_end),
-        }
+        })
     }
 
+    /// `s` kept in the value itself, when it is short enough.
+    #[inline]
+    fn short(s: &str) -> Option<Text> {
+        (s.len() <= INLINE).then(|| Text::inline(s, char_count(s)))
+    }
+
+    /// `s`, at most [`INLINE`] bytes and `chars` characters, kept in the
+    /// value itself.
+    #[inline]
+    fn inline(s: &str, chars: usize) -> Text {
+        let mut bytes = [0u8; INLINE];
+        bytes[..s.len()].copy_from_slice(s.as_bytes());
+        Text(Repr::Inline {
+            len: s.len() as u8,
+            chars: chars as u8,
+            bytes,
+        })
+    }
+
+    #[inline]
     pub fn as_str(&self) -> &str {
-        &self.data.s[self.start as usize..self.end as usize]
+        match &self.0 {
+            Repr::Shared {
+                data, start, end, ..
+            } => &data.s[*start as usize..*end as usize],
+            // SAFETY: the bytes were copied from a whole `str`
+            // (`Text::inline`), so they are valid UTF-8.
+            Repr::Inline { len, bytes, .. } => unsafe {
+                std::str::from_utf8_unchecked(&bytes[..*len as usize])
+            },
+        }
     }
 
     /// Whether the text is `s`: the lengths first, then the bytes.
     #[inline]
     pub fn is(&self, s: &str) -> bool {
-        (self.end - self.start) as usize == s.len()
-            && same_bytes(
-                &self.data.s.as_bytes()[self.start as usize..self.end as usize],
-                s.as_bytes(),
-            )
+        same_bytes(self.as_bytes(), s.as_bytes())
     }
 
     /// How many characters the text has.
+    #[inline]
     pub fn char_len(&self) -> usize {
-        (self.char_end - self.char_start) as usize
+        match &self.0 {
+            Repr::Shared {
+                char_start,
+                char_end,
+                ..
+            } => (char_end - char_start) as usize,
+            Repr::Inline { chars, .. } => *chars as usize,
+        }
+    }
+
+    /// Whether every character of the text is ASCII (one byte each).
+    #[inline]
+    fn ascii(&self) -> bool {
+        self.len() == self.char_len()
     }
 
     /// Characters `from..to`, counted from 0 with `to` excluded, clamped to
-    /// the text. Shares the string.
+    /// the text. Shares the string, or copies a short part.
     pub fn chars_range(&self, from: usize, to: usize) -> Text {
         let to = to.min(self.char_len());
         let from = from.min(to);
-        let (cs, ce) = (
-            self.char_start as usize + from,
-            self.char_start as usize + to,
-        );
-        Text {
-            data: self.data.clone(),
-            start: offset(self.data.byte_of(cs)),
-            end: offset(self.data.byte_of(ce)),
+        let Repr::Shared {
+            data,
+            start,
+            char_start,
+            ..
+        } = &self.0
+        else {
+            let s = self.as_str();
+            if self.ascii() {
+                return Text::inline(&s[from..to], to - from);
+            }
+            let mut at = s.char_indices().map(|(i, _)| i).chain([s.len()]);
+            let b = at.nth(from).unwrap_or(s.len());
+            let e = if to == from {
+                b
+            } else {
+                at.nth(to - from - 1).unwrap_or(s.len())
+            };
+            return Text::inline(&s[b..e], to - from);
+        };
+        let (cs, ce) = (*char_start as usize + from, *char_start as usize + to);
+        let (b, e) = if self.ascii() {
+            // A view that is all ASCII: a character is a byte.
+            (*start as usize + from, *start as usize + to)
+        } else {
+            (data.byte_of(cs), data.byte_of(ce))
+        };
+        if e - b <= INLINE {
+            return Text::inline(&data.s[b..e], ce - cs);
+        }
+        Text(Repr::Shared {
+            data: data.clone(),
+            start: offset(b),
+            end: offset(e),
             char_start: offset(cs),
             char_end: offset(ce),
-        }
+        })
     }
 
     /// Views of `pieces`, which must be slices of `self.as_str()` that do not
@@ -399,8 +490,9 @@ impl Text {
     ) -> impl Iterator<Item = Text> + 'a {
         let whole = self.as_str();
         let base = whole.as_ptr() as usize;
+        let ascii = self.ascii();
         let count = move |from: usize, to: usize| {
-            if self.data.ascii {
+            if ascii {
                 to - from
             } else {
                 char_count(&whole[from..to])
@@ -416,48 +508,79 @@ impl Text {
             let char_start = chars;
             chars += count(start, end);
             byte = end;
-            Text {
-                data: self.data.clone(),
-                start: self.start + offset(start),
-                end: self.start + offset(end),
-                char_start: self.char_start + offset(char_start),
-                char_end: self.char_start + offset(chars),
+            match &self.0 {
+                Repr::Shared {
+                    data,
+                    start: s0,
+                    char_start: c0,
+                    ..
+                } if p.len() > INLINE => Text(Repr::Shared {
+                    data: data.clone(),
+                    start: s0 + offset(start),
+                    end: s0 + offset(end),
+                    char_start: c0 + offset(char_start),
+                    char_end: c0 + offset(chars),
+                }),
+                _ => Text::inline(p, chars - char_start),
             }
         })
     }
 
-    /// A view of each character, in order.
+    /// Each character, in order (each kept in the value itself).
     pub fn characters(&self) -> Vec<Text> {
-        if self.data.ascii {
-            return (0..self.end - self.start)
-                .map(|i| Text {
-                    data: self.data.clone(),
-                    start: self.start + i,
-                    end: self.start + i + 1,
-                    char_start: self.char_start + i,
-                    char_end: self.char_start + i + 1,
+        let s = self.as_str();
+        if self.ascii() {
+            return s
+                .as_bytes()
+                .chunks(1)
+                .map(|b| {
+                    let mut bytes = [0u8; INLINE];
+                    bytes[0] = b[0];
+                    Text(Repr::Inline {
+                        len: 1,
+                        chars: 1,
+                        bytes,
+                    })
                 })
                 .collect();
         }
-        let t = self.as_str();
-        self.pieces(t.char_indices().map(|(i, c)| &t[i..i + c.len_utf8()]))
+        s.char_indices()
+            .map(|(i, c)| Text::inline(&s[i..i + c.len_utf8()], 1))
             .collect()
     }
 
     /// Appends `more`: in place when this view is the only one of its string
-    /// and covers all of it, otherwise into a new string.
+    /// and covers all of it, or when the whole is still short; otherwise
+    /// into a new string.
     pub fn push_str(&mut self, more: &str) {
         if more.is_empty() {
             return;
         }
-        let whole = self.start == 0 && self.end as usize == self.data.s.len();
-        if whole && let Some(data) = Arc::get_mut(&mut self.data) {
-            data.s.push_str(more);
-            data.ascii &= more.is_ascii();
-            data.index = OnceLock::new();
-            self.end = offset(data.s.len());
-            self.char_end = offset(self.char_end as usize + char_count(more));
-            return;
+        match &mut self.0 {
+            Repr::Shared {
+                data,
+                start,
+                end,
+                char_end,
+                ..
+            } if *start == 0 && *end as usize == data.s.len() => {
+                if let Some(data) = Arc::get_mut(data) {
+                    data.s.push_str(more);
+                    data.ascii &= more.is_ascii();
+                    data.index = OnceLock::new();
+                    *end = offset(data.s.len());
+                    *char_end = offset(*char_end as usize + char_count(more));
+                    return;
+                }
+            }
+            Repr::Inline { len, chars, bytes } if *len as usize + more.len() <= INLINE => {
+                let at = *len as usize;
+                bytes[at..at + more.len()].copy_from_slice(more.as_bytes());
+                *len += more.len() as u8;
+                *chars += char_count(more) as u8;
+                return;
+            }
+            _ => {}
         }
         let mut s = String::with_capacity(self.len() + more.len());
         s.push_str(self);
@@ -481,7 +604,7 @@ impl From<String> for Text {
 
 impl From<&str> for Text {
     fn from(s: &str) -> Text {
-        Text::new(s.to_string())
+        Text::short(s).unwrap_or_else(|| Text::new(s.to_string()))
     }
 }
 

@@ -238,7 +238,7 @@ pub struct Runtime<'p, 'a> {
     pub engine: Engine,
     /// The IR of the flows run so far, by their number in the project's
     /// cache (see [`vm::IrCache`]).
-    irs: Vec<Option<Arc<ir::Ir>>>,
+    irs: Vec<Option<&'p ir::Ir>>,
     /// The registers of the frames of the virtual machine.
     stack: Vec<Option<Value>>,
 }

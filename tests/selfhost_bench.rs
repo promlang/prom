@@ -270,7 +270,9 @@ fn run_flow(p: &Project, m: usize, flow: &str, inputs: Vec<(&str, Value)>) -> Va
 ///
 /// `PROM_BENCH_RUNS` sets how many times each is run (the best time is
 /// printed), and `PROM_BENCH_ONLY=check` leaves out the lexer and the
-/// parser alone, so a profiler can be pointed at a long run of the checker.
+/// parser alone, so a profiler can be pointed at a long run of the checker
+/// (with `PROM_BENCH_READ_ONCE=1`, the files are not read again for each
+/// run).
 #[test]
 #[ignore = "a benchmark; run it with --release -- --ignored --nocapture"]
 fn checker_timings() {
@@ -369,8 +371,14 @@ fn checker_timings() {
     };
     let mut time = Duration::MAX;
     let mut found = 0;
+    // `PROM_BENCH_READ_ONCE=1`: the files are read once and the checker is
+    // given the same values every time, so that a profiler sees the checker
+    // alone.
+    let once = std::env::var("PROM_BENCH_READ_ONCE")
+        .is_ok_and(|s| s == "1")
+        .then(&read_all);
     for _ in 0..runs {
-        let project = input(read_all());
+        let project = input(once.clone().unwrap_or_else(&read_all));
         let started = Clock::now();
         found = match run_flow(&p, checker_m, "check", vec![("project", project)]) {
             Value::Record(report) => match &report["diagnostics"] {
