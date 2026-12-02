@@ -43,7 +43,10 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   lookup. Programs do exactly what they did, errors and their messages
   included. The IR is internal and documented in
   [spec/ir.md](spec/ir.md); it is also meant to be the input of a future
-  native compiler.
+  native compiler. `prom check --selfhost selfhost` takes about 22% fewer
+  processor cycles than on the tree interpreter (the prom lexer is about
+  1.5 times as fast, the parser 1.3 times, the checker 1.2 times), and a
+  loop that runs a small flow 1.8 times.
 - The tree interpreter stays available with `PROM_INTERP=tree`;
   `tests/engines.rs` runs the tests of every example and the checker
   written in prom on both engines and compares the results.
