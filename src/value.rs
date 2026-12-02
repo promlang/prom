@@ -238,12 +238,18 @@ impl<T: fmt::Debug> fmt::Debug for Payload<T> {
 #[derive(Clone)]
 pub struct Text {
     data: Arc<TextData>,
-    /// The bytes of `data.s` this view covers.
-    start: usize,
-    end: usize,
+    /// The bytes of `data.s` this view covers. 32 bits each keep a value
+    /// small (4 words); a text is never 4 GiB long.
+    start: u32,
+    end: u32,
     /// The same range, counted in characters.
-    char_start: usize,
-    char_end: usize,
+    char_start: u32,
+    char_end: u32,
+}
+
+/// An offset in a text, as [`Text`] keeps it.
+fn offset(n: usize) -> u32 {
+    u32::try_from(n).expect("a text of 4 GiB or more")
 }
 
 struct TextData {
@@ -290,19 +296,19 @@ impl Text {
                 index: OnceLock::new(),
             }),
             start: 0,
-            end,
+            end: offset(end),
             char_start: 0,
-            char_end,
+            char_end: offset(char_end),
         }
     }
 
     pub fn as_str(&self) -> &str {
-        &self.data.s[self.start..self.end]
+        &self.data.s[self.start as usize..self.end as usize]
     }
 
     /// How many characters the text has.
     pub fn char_len(&self) -> usize {
-        self.char_end - self.char_start
+        (self.char_end - self.char_start) as usize
     }
 
     /// Characters `from..to`, counted from 0 with `to` excluded, clamped to
@@ -310,13 +316,16 @@ impl Text {
     pub fn chars_range(&self, from: usize, to: usize) -> Text {
         let to = to.min(self.char_len());
         let from = from.min(to);
-        let (cs, ce) = (self.char_start + from, self.char_start + to);
+        let (cs, ce) = (
+            self.char_start as usize + from,
+            self.char_start as usize + to,
+        );
         Text {
             data: self.data.clone(),
-            start: self.data.byte_of(cs),
-            end: self.data.byte_of(ce),
-            char_start: cs,
-            char_end: ce,
+            start: offset(self.data.byte_of(cs)),
+            end: offset(self.data.byte_of(ce)),
+            char_start: offset(cs),
+            char_end: offset(ce),
         }
     }
 
@@ -349,10 +358,10 @@ impl Text {
             byte = end;
             Text {
                 data: self.data.clone(),
-                start: self.start + start,
-                end: self.start + end,
-                char_start: self.char_start + char_start,
-                char_end: self.char_start + chars,
+                start: self.start + offset(start),
+                end: self.start + offset(end),
+                char_start: self.char_start + offset(char_start),
+                char_end: self.char_start + offset(chars),
             }
         })
     }
@@ -363,13 +372,13 @@ impl Text {
         if more.is_empty() {
             return;
         }
-        let whole = self.start == 0 && self.end == self.data.s.len();
+        let whole = self.start == 0 && self.end as usize == self.data.s.len();
         if whole && let Some(data) = Arc::get_mut(&mut self.data) {
             data.s.push_str(more);
             data.ascii &= more.is_ascii();
             data.index = OnceLock::new();
-            self.end = data.s.len();
-            self.char_end += char_count(more);
+            self.end = offset(data.s.len());
+            self.char_end = offset(self.char_end as usize + char_count(more));
             return;
         }
         let mut s = String::with_capacity(self.len() + more.len());
@@ -1599,6 +1608,13 @@ mod tests {
         let got: Vec<(&str, usize)> = pieces.iter().map(|x| (x.as_str(), x.char_len())).collect();
         assert_eq!(got, [("añ", 2), ("€c", 2)]);
         assert_eq!(pieces[1].chars_range(1, 2).as_str(), "c");
+    }
+
+    /// Values are copied around all the time: four words each.
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn a_value_is_small() {
+        assert_eq!(std::mem::size_of::<Value>(), 32);
     }
 
     #[test]
