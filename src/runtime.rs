@@ -7,10 +7,9 @@
 use crate::ast::*;
 use crate::project::{Model, Project, name_key};
 use crate::value::{BuildAddress, FieldSchema, OptionSchema, Payload, Schema, Text, Value};
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Component, Path};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, Weak};
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Instant;
 use unicode_normalization::UnicodeNormalization;
@@ -135,7 +134,31 @@ struct Frame<'c, 'p> {
 }
 
 /// The shape of a record type or of a choice with fields, kept in
-/// `Runtime::shapes`.
+/// [`Shapes`].
+/// The fields of each record type and the options of each choice with
+/// fields met in the inputs of flows, by the address of the declaration, so
+/// that every input of a type shares one shape, in every run of a project,
+/// and a value checked for one flow is known to fit all of them (see
+/// [`crate::value::Payload`]). Kept in the [`Project`], whose declarations
+/// never move or change.
+#[derive(Default)]
+pub struct Shapes(Mutex<HashMap<usize, Shape>>);
+
+impl Shapes {
+    fn get(&self, at: usize) -> Option<Shape> {
+        let shapes = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        shapes.get(&at).map(|s| match s {
+            Shape::Record(f, id) => Shape::Record(f.clone(), *id),
+            Shape::Variant(o, id) => Shape::Variant(o.clone(), *id),
+        })
+    }
+
+    fn insert(&self, at: usize, shape: Shape) {
+        let mut shapes = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        shapes.entry(at).or_insert(shape);
+    }
+}
+
 enum Shape {
     Record(Arc<Vec<FieldSchema>>, u64),
     Variant(Arc<Vec<OptionSchema>>, u64),
@@ -174,12 +197,6 @@ pub struct Runtime<'p, 'a> {
     codes: HashMap<usize, Arc<Code<'p>>, BuildAddress>,
     /// Lists for frames and the values given to `run`, to use again.
     spare: Vec<Vec<Option<Value>>>,
-    /// The fields of each record type and the options of each choice with
-    /// fields met in the inputs of flows, by the address of the
-    /// declaration, so that every input of a type shares one shape, and a
-    /// value checked for one flow is known to fit all of them (see
-    /// [`crate::value::Payload`]).
-    shapes: RefCell<HashMap<usize, Shape>>,
     /// Run the branches of `together` one after another, in written order,
     /// instead of at the same time. Same results; used where answers come
     /// from a queue in asking order (the playground), and always on wasm.
@@ -199,7 +216,6 @@ impl<'p, 'a> Runtime<'p, 'a> {
             depth: 0,
             codes: HashMap::default(),
             spare: vec![],
-            shapes: RefCell::default(),
             in_order: false,
             record: false,
         }
@@ -318,7 +334,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
     /// above ([`Schema::Again`]) instead of being built again, forever.
     ///
     /// With `shared`, the shape of each record type (and choice with fields)
-    /// is built once and kept in `self.shapes`: the same fields wherever the
+    /// is built once and kept in the project's [`Shapes`]: the same fields wherever the
     /// type is met (see [`crate::value::Payload`]).
     fn schema_in(
         &self,
@@ -356,13 +372,11 @@ impl<'p, 'a> Runtime<'p, 'a> {
                                 id: *id,
                             };
                         }
-                        if shared
-                            && let Some(Shape::Record(fields, id)) = self.shapes.borrow().get(&at)
-                        {
+                        if shared && let Some(Shape::Record(fields, id)) = self.p.shapes.get(at) {
                             return Schema::Record {
                                 name: r.name.name.clone(),
                                 fields: fields.clone(),
-                                id: *id,
+                                id,
                             };
                         }
                         let id = Schema::new_id();
@@ -382,9 +396,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                             fields
                         });
                         if shared {
-                            self.shapes
-                                .borrow_mut()
-                                .insert(at, Shape::Record(fields.clone(), id));
+                            self.p.shapes.insert(at, Shape::Record(fields.clone(), id));
                         }
                         Schema::Record {
                             name: r.name.name.clone(),
@@ -403,13 +415,11 @@ impl<'p, 'a> Runtime<'p, 'a> {
                                 id: *id,
                             };
                         }
-                        if shared
-                            && let Some(Shape::Variant(options, id)) = self.shapes.borrow().get(&at)
-                        {
+                        if shared && let Some(Shape::Variant(options, id)) = self.p.shapes.get(at) {
                             return Schema::Variant {
                                 name: c.name.name.clone(),
                                 options: options.clone(),
-                                id: *id,
+                                id,
                             };
                         }
                         let id = Schema::new_id();
@@ -438,8 +448,8 @@ impl<'p, 'a> Runtime<'p, 'a> {
                             options
                         });
                         if shared {
-                            self.shapes
-                                .borrow_mut()
+                            self.p
+                                .shapes
                                 .insert(at, Shape::Variant(options.clone(), id));
                         }
                         Schema::Variant {
@@ -967,7 +977,6 @@ impl<'p, 'a> Runtime<'p, 'a> {
                             depth,
                             codes: codes.clone(),
                             spare: vec![],
-                            shapes: RefCell::default(),
                             in_order: false,
                             record,
                         };

@@ -82,6 +82,9 @@ pub struct Project {
     pub entry: Option<usize>,
     /// Built by [`from_memory`]: every file is in `sources`, none on disk.
     pub in_memory: bool,
+    /// The shapes of its record types, built by the runtime the first time
+    /// a flow needs one, and shared by every run of the project.
+    pub(crate) shapes: crate::runtime::Shapes,
 }
 
 /// Normalize a file or folder name so it can be compared with a prom name.
@@ -196,6 +199,7 @@ pub fn load_with(
             knowledge,
             entry,
             in_memory: false,
+            shapes: Default::default(),
         },
         diags,
     )
@@ -481,6 +485,7 @@ pub fn from_memory(files: &[(&str, &str)]) -> (Project, Vec<Diagnostic>) {
             knowledge,
             entry,
             in_memory: true,
+            shapes: Default::default(),
         },
         diags,
     )

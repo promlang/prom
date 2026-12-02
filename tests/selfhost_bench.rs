@@ -265,8 +265,8 @@ fn run_flow(p: &Project, m: usize, flow: &str, inputs: Vec<(&str, Value)>) -> Va
 /// alone on `selfhost/parser.prom`, in processor time.
 ///
 /// `PROM_BENCH_RUNS` sets how many times each is run (the best time is
-/// printed), and `PROM_BENCH_ONLY=check` times the checker alone, so a
-/// profiler can be pointed at a long run of one part.
+/// printed), and `PROM_BENCH_ONLY=check` leaves out the lexer and the
+/// parser alone, so a profiler can be pointed at a long run of the checker.
 #[test]
 #[ignore = "a benchmark; run it with --release -- --ignored --nocapture"]
 fn checker_timings() {
@@ -329,12 +329,8 @@ fn checker_timings() {
         }
         modules
     };
-    let mut modules = vec![];
-    let (time, _) = best_of(if only_check { 1 } else { runs }, || {
-        modules = read_all();
-        modules.len()
-    });
     if !only_check {
+        let (time, _) = best_of(runs, || read_all().len());
         eprintln!(
             "{:>9.3} s  lexer + parser on the {} modules of selfhost/",
             time.as_secs_f64(),
@@ -342,28 +338,37 @@ fn checker_timings() {
         );
     }
 
-    // The checker on all of them.
-    let mut files = vec![];
-    all_files(&p.root, &p.root, &mut files);
-    let entry = match p.entry {
-        Some(i) => Value::text(p.modules[i].rel.as_str()),
-        None => Value::Missing,
+    // The checker on all of them, given what the lexer and the parser gave
+    // afresh each time: values given to flows remember the types they were
+    // checked against, and a real `prom check` reads the files once.
+    let input = |modules: Vec<Value>| {
+        let mut files = vec![];
+        all_files(&p.root, &p.root, &mut files);
+        let entry = match p.entry {
+            Some(i) => Value::text(p.modules[i].rel.as_str()),
+            None => Value::Missing,
+        };
+        record(vec![
+            ("root", Value::text(p.root.display().to_string())),
+            ("has_config", Value::Bool(p.has_config)),
+            ("entry", entry),
+            ("modules", Value::list(modules)),
+            ("documents", Value::list(vec![])),
+            ("files", Value::list(files)),
+            ("models", Value::list(vec![])),
+        ])
     };
-    let input = record(vec![
-        ("root", Value::text(p.root.display().to_string())),
-        ("has_config", Value::Bool(p.has_config)),
-        ("entry", entry),
-        ("modules", Value::list(modules)),
-        ("documents", Value::list(vec![])),
-        ("files", Value::list(files)),
-        ("models", Value::list(vec![])),
-    ]);
-    let (time, found) = best_of(runs, || {
-        match run_flow(&p, checker_m, "check", vec![("project", input.clone())]) {
+    let mut time = Duration::MAX;
+    let mut found = 0;
+    for _ in 0..runs {
+        let project = input(read_all());
+        let started = Clock::now();
+        found = match run_flow(&p, checker_m, "check", vec![("project", project)]) {
             Value::List(d) => d.len(),
             other => panic!("check: {other:?}"),
-        }
-    });
+        };
+        time = time.min(started.elapsed());
+    }
     assert_eq!(found, 0, "the selfhost project checks clean");
     let lines: usize = p
         .modules

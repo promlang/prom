@@ -71,10 +71,7 @@ impl Fields {
     }
 
     pub fn get(&self, k: &str) -> Option<&Value> {
-        self.0
-            .iter()
-            .find(|(n, _)| n.len() == k.len() && **n == *k)
-            .map(|(_, v)| v)
+        self.0.iter().find(|(n, _)| same_name(n, k)).map(|(_, v)| v)
     }
 
     /// [`Fields::get`], first by the address of the name.
@@ -91,6 +88,10 @@ impl Fields {
 
     /// Sets field `k`, in its place.
     pub fn insert(&mut self, k: Name, v: Value) {
+        if let Some((_, old)) = self.0.iter_mut().find(|(n, _)| Arc::ptr_eq(n, &k)) {
+            *old = v;
+            return;
+        }
         match self.0.binary_search_by(|(n, _)| (**n).cmp(&*k)) {
             Ok(i) => self.0[i].1 = v,
             Err(i) => self.0.insert(i, (k, v)),
@@ -125,6 +126,17 @@ impl Fields {
     pub fn values(&self) -> impl Iterator<Item = &Value> {
         self.0.iter().map(|(_, v)| v)
     }
+}
+
+/// Whether two names are the same. Names are short: comparing their bytes
+/// here is faster than calling `memcmp`.
+fn same_name(a: &str, b: &str) -> bool {
+    a.len() == b.len()
+        && if a.len() <= 24 {
+            a.bytes().zip(b.bytes()).all(|(x, y)| x == y)
+        } else {
+            a == b
+        }
 }
 
 impl From<BTreeMap<String, Value>> for Fields {
