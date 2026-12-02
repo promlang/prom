@@ -1520,7 +1520,7 @@ impl Parser {
     fn postfix(&mut self) -> PResult<Expr> {
         // Only a value that fills a whole position can be followed by
         // `with field: value`: the values of its fields run to the end of
-        // the line (spec §5.13).
+        // the line (spec §5.14).
         let whole = matches!(self.whole_at, Some((at, Whole::Value)) if at == self.pos);
         let mut e = self.primary()?;
         loop {

@@ -44,8 +44,41 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   both). After the branches, a name asked in them can be used only if every
   branch that goes on makes it; otherwise it is unknown there (E0240). Tests
   name the question once ([core.md §5.2](spec/core.md)).
+- Choices with fields, or variant records (advanced): an option of
+  `node is one of:` can carry fields, written `ask has:` with its fields
+  below. A value is made with `node.ask { name: "x" }`, as a block
+  (`set n to node.ask:` + fields), or `node.done` for an option without
+  fields. Its fields are read where the option is known, inside
+  `when n is ask:` or after `if n is ask` (new code E0259 elsewhere); a
+  field that every option has with the same type can be read anywhere.
+  `n is done` and `when` compare the option. In JSON a value is
+  `{"kind": "ask", ...fields}`, so no option may have a field called `kind`
+  (new code E0214). A choice with fields can be the answer of an `ask`: its
+  JSON Schema is an `anyOf` of closed objects, each with the `const` of its
+  `kind` ([core.md §5.13](spec/core.md)).
+- Copies of records (advanced): `w with ends: yes, depth: d + 1` is a copy
+  of `w` with those fields replaced. Only fields of `w`'s type can be given
+  (new code E0247). The values after `with` run to the end of the line, so
+  inside a larger value the copy goes in parentheses (new code E0118)
+  ([core.md §5.14](spec/core.md)).
+- A record of a type can be written on one line: `reply { message: "Hi" }`.
+- Built-ins (advanced): `value_or(x, default)`, the value or a default
+  when it is `missing`, not optional; `sort(list)` and
+  `sort(list, field)`, ascending and stable, text by Unicode code point and
+  numbers by value; `div(a, b)` and `rem(a, b)` for integers, rounding
+  down. Dividing by zero stops the run ([core.md §5.15](spec/core.md)).
 
 ### Changed
+
+- `prom ast` writes the kind of a node under `kind` instead of `node`, the
+  key a value of a choice with fields uses, so a prom program can read the
+  tree as variant records. An `option` has `fields` (a list of
+  `field_decl`, or `null`), and there is a new node, `update`
+  ([spec/ast.md](spec/ast.md)). A change to a reference format, allowed by
+  [spec/stability.md §2.4](spec/stability.md): a program that reads
+  `prom ast` needs to read `kind`.
+- A wrong number of values given to `sum` or `sort` no longer reports the
+  field name after the list as an unknown name.
 
 - The examples `reply`, `email-triage` and `moderation` (and its Vietnamese
   twin) end with a plain `finish` and no result where nothing needs to be
@@ -123,6 +156,14 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 - New error fixtures for codes no file showed: `duplicate_names`,
   `empty_choice`, `use_twice`, `ambiguous_names`, `tests_flow`,
   `test_without_flow`, `unreached_lines`.
+- The prom parser reads options with fields, records of a type written on
+  one line and copies with `with`, with E0118 as `prom ast` reports it. The
+  prom checker reports E0214, and the problems of the fields of options
+  (E0211, E0212, E0207, E0257).
+- The checker written in prom uses the new features: the declarations,
+  statements and types of the tree are choices with fields, read in `when`
+  branches and checked (17 of its 20 untyped reads of nodes are gone); its
+  walk is changed with `with`; tables are read with `value_or`.
 
 ## [0.3.0] - 2026-12-01
 

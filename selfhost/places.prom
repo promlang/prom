@@ -43,20 +43,18 @@ named has:
 # token after them).
 flow token_at book as book and line as integer and col as integer, gives integer:
     set size to count(book.tokens)
-    # A binary search: `at` grows by halving steps while the token after it
-    # still starts before the place. prom has no division of integers, so the
-    # steps are powers of two, made by doubling.
-    set steps to [1]
-    repeat while last(steps) * 2 <= size:
-        add last(steps) * 2 to steps
-    set at to 0
-    for each k from 1 to count(steps):
-        set step to steps[count(steps) - k + 1]
-        if at + step <= size:
-            set t to book.tokens[at + step]
-            if t.line < line or (t.line is line and t.col < col):
-                set at to at + step
-    set at to at + 1
+    # A binary search for how many tokens start before the place: the
+    # first `low` tokens do, the ones after `high` do not.
+    set low to 0
+    set high to size
+    repeat while low < high:
+        set middle to div(low + high + 1, 2)
+        set t to book.tokens[middle]
+        if t.line < line or (t.line is line and t.col < col):
+            set low to middle
+        else:
+            set high to middle - 1
+    set at to low + 1
     repeat while at < size and book.tokens[at].kind is one of "newline", "indent", "dedent", "prompt":
         set at to at + 1
     finish with at
@@ -219,7 +217,15 @@ flow value_last book as book and value as parser.node, gives integer:
     if k is "record":
         if book.tokens[first].text is "{" and book.tokens[first].kind is "symbol":
             finish with run closing with book: book, i: first
+        # `node.ask { ... }`: braces after the type.
+        set after to (run dotted_last with book: book, i: first) + 1
+        repeat while book.tokens[after].text is ")" and book.tokens[after].kind is "symbol":
+            set after to after + 1
+        if book.tokens[after].text is "{" and book.tokens[after].kind is "symbol":
+            finish with run closing with book: book, i: after
         finish with run block_end with book: book, i: first
+    if k is "update":
+        finish with run value_last with book: book, value: last(e.fields).value
     if k is "run":
         finish with run run_last with book: book, line: e.line, col: e.col, hand_over: no, arguments: e.arguments
     finish with first

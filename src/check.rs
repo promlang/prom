@@ -2639,8 +2639,11 @@ impl<'a> Checker<'a> {
                 format!("`{path}` may be any option of `{name}`, so its fields are not known here"),
             );
             d.notes.push(format!(
-                "read `.{}` inside `when {path} is <option>:`, where `{path}` is known to be that option",
+                "read `.{}` inside `when {path} is <option>:` or after `if {path} is <option>`, where `{path}` is known to be that option",
                 field.name
+            ));
+            d.notes.push(format!(
+                "only a field that every option of `{name}` has, with the same type, can be read anywhere"
             ));
             if base.as_path().is_none() {
                 d.notes.push(
@@ -2821,7 +2824,8 @@ impl<'a> Checker<'a> {
                 };
                 let fields = match bt {
                     Ty::Record(idx) => self.record_fields(idx),
-                    Ty::Choice(c) if self.is_variant(c) => match self.narrowed_option(ctx, base, c) {
+                    Ty::Choice(c) if self.is_variant(c) => match self.narrowed_option(ctx, base, c)
+                    {
                         Some(opt) => self.option_fields(c, &opt)?,
                         None => return self.shared_field(c, &f.name),
                     },

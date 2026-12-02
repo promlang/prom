@@ -89,7 +89,7 @@ cargo test --release --test selfhost_bench -- --ignored --nocapture
 `tree_of` takes the text of a file, runs the lexer's `tokens_of` on it, and
 gives the tree of the file as nested records and lists, in exactly the shape
 `prom ast` prints, documented in [`spec/ast.md`](../spec/ast.md): every node
-a record with `node`, `line` and `col` where it starts, `end_line` and
+a record with `kind`, `line` and `col` where it starts, `end_line` and
 `end_col` just after where it ends, then its own fields.
 
 ```sh
@@ -166,16 +166,19 @@ PROM_CASES=3000 PROM_SEED=7 cargo test --release --test selfhost_parser -- --ign
 
 ## Status
 
-All 112 inputs match: 85 files (18 of them with syntax errors on purpose)
-and 27 inline cases. `KNOWN_MISMATCHES` in the test is empty; as for
-the lexer, the test fails if an input stops matching or if a listed one
-starts to match. About 10,000 randomly broken inputs were compared with
-the second test (seeds 7, 99 and 12345); all match.
+All 133 inputs match: 103 files and 30 inline cases (options with fields,
+records of a type on one line and copies with `with` among them).
+`KNOWN_MISMATCHES` in the test is empty; as for the lexer, the test fails
+if an input stops matching or if a listed one starts to match. About
+23,000 randomly broken inputs were compared with the second test (seeds 7,
+99 and 12345); all match.
 
-`prom ast` changed twice for it: the field of a `test` node naming its flow
-is now `flow_name`, since `flow` is a keyword and cannot be a field name in
-prom; and every node has `end_line` and `end_col`, which the checker needs
-for the range of a problem.
+`prom ast` changed three times for it: the field of a `test` node naming
+its flow is now `flow_name`, since `flow` is a keyword and cannot be a
+field name in prom; every node has `end_line` and `end_col`, which the
+checker needs for the range of a problem; and the kind of a node is under
+`kind`, not `node`, so the checker can read nodes as variant records
+(below).
 
 Speed: `parser.prom` (83 KB, about 19,000 tokens) parses itself in about
 0.4 s in a release build and 3 s in a debug build, lexing included. Finding
@@ -208,7 +211,8 @@ starts and ends, sorted, with repeats left out the same way.
 
 It is written in three files:
 
-- `checker.prom`: the project and its declarations. It collects the names
+- `checker.prom`: the project, its declarations, and the types of the
+  tree (below). It collects the names
   of every file first (types, flows, `use` and `knowledge` lines), then
   checks declarations, walks each flow, checks each test, and finally keeps
   the files `prom check` reports on (without a `prom.toml`, the file checked
@@ -219,7 +223,8 @@ It is written in three files:
   Values cannot be changed in place, so what the walk knows (the names
   made so far and their kind, the loops it is in, the questions asked, the
   flows run, the problems found, whether the lines above always end the
-  flow) is a `walk` record that each flow takes and gives back.
+  flow) is a `walk` record that each flow takes and gives back, changed
+  with `with` (`w with ends: yes`).
 - `places.prom`: ranges. When it was written, the tree only said where a
   node starts; a problem also needs where it ends. These flows find the
   node's first token among the lexer's tokens, walk to the node's last
@@ -235,6 +240,22 @@ It is written in three files:
   start of the next line, while the node ends at the last token of the
   block.
 
+The tree is read through types. In `checker.prom`, `tree` holds a list of
+`declaration`, a choice with fields with one option for each kind of
+declaration (`"use"`, `record_type`, `choice_type`, `"knowledge"`,
+`"flow"`, `"test"`), each listing the fields the checker reads; the types
+of the tree are `type_node`, another choice with fields; the parts of
+declarations are records (`field_decl`, `option`, `input`, ...). In
+`statements.prom`, `statement` has an option for each kind of line. A flow
+reads the fields of a node in a `when` branch on its kind
+(`when s is "set":` and then `s.name`), and `prom check` checks every such
+read. Every option has `line` and `col`, so they are read without a `when`.
+Nodes keep all their fields when they are given to a flow, as records do,
+so the parser's records are used as they are; giving one to a flow checks
+the fields its option declares. Values (`spec/ast.md` §4.5) stay
+`parser.node`, read with `{ it: value }.it` (three places): they have more
+kinds than anything else and the checker reads few of their fields.
+
 What the project is made of is given to `check` as a `project` record:
 the modules (path, short name, file, source, tokens, tree), the documents
 (`.md` and `.txt` files), every file under the root (for `knowledge`
@@ -244,12 +265,12 @@ reading `prom.toml`, listing the files) is not part of the checker.
 
 ### Codes
 
-Part 1 reports these 25 codes, the ones that do not need the types of
+Part 1 reports these 26 codes, the ones that do not need the types of
 values. The same list is `IMPLEMENTED` in `tests/selfhost_checker.rs`.
 
 | Group | Codes |
 |---|---|
-| Names declared twice | E0204, E0210, E0212, E0213, E0241, E0242, W0245 |
+| Names declared twice | E0204, E0210, E0212, E0213, E0214, E0241, E0242, W0245 |
 | Modules and documents | E0201, E0206, E0207, E0231, E0232 |
 | Statements | E0243, E0271, W0271, W0272 |
 | Tests | E0290, E0291, E0292, E0293, E0294, E0295, E0296 |
@@ -300,8 +321,8 @@ PROM_CASES=3000 PROM_SEED=7 cargo test --release --test selfhost_checker -- --ig
 
 ### Status
 
-All 177 inputs match: 352 diagnostics with the codes of part 1, on 94
-files, 27 projects and 56 error fixtures. Six fixtures were added for codes
+All 193 inputs match: 376 diagnostics with the codes of part 1, on the
+files, projects and error fixtures of the repository. Six fixtures were added for codes
 no file showed (`duplicate_names`, `empty_choice`, `use_twice`,
 `ambiguous_names`, `tests_flow`, `test_without_flow`), one for the
 ranges of every kind of statement and value (`unreached_lines`), and four
@@ -309,14 +330,14 @@ for the bugs of the Rust checker found on the way (`duplicate_first`,
 `ambiguous_types`, `question_slugs`, `unchecked_values`; see below).
 `KNOWN_MISMATCHES` is empty; as for the lexer and the parser, the test
 fails if an input stops matching or if a listed one starts to match. About
-15,000 randomly broken inputs were compared too; all match.
+16,500 randomly broken inputs were compared too; all match.
 
-Size: `checker.prom` 760 lines, `statements.prom` 590, `places.prom` 350.
-Speed: checking the selfhost project itself (5 files, 3,800 lines, 170 KB),
-once the files are read, takes about 0.19 s in a release build and 1.2 s
-in a debug build. The whole test takes about 4.5 s in a release build and
-28 s in a debug build, most of it reading the selfhost files with the prom
-parser.
+Size: `checker.prom` 949 lines, `statements.prom` 756, `places.prom` 352,
+of which the types of the tree take 215 lines. Speed: checking the
+selfhost project itself (5 files, 4,400 lines, 200 KB), once the files are
+read, takes about 0.26 s in a release build. The whole test takes about
+7.5 s in a release build, most of it reading the selfhost files with the
+prom parser.
 
 The checker uses one built-in added for it, `decompose(t)` (Unicode NFD,
 `spec/core.md` §5.10): a name without accents, for E0207, is the
@@ -351,18 +372,19 @@ fixture):
   rejects: a problem inside them was not reported. Now it is, and only
   the value's own problems (`unchecked_values`).
 
-In the language, the most costly first:
+In the language, the most costly first. The first five are fixed now, and
+the checker uses the fixes:
 
 | Gap | What the checker does instead | Suggested fix |
 |---|---|---|
-| A record type could not hold itself: `stmt has: body: list of stmt` checked, but running a flow with such an input overflowed the stack (the runtime built the input's shape without end). **Fixed**: such types now work everywhere but as the answer of an `ask` (E0258) | Every child of a node is the flat `parser.node` (`node`, `line`, `col`) | Done: the shape of a record is built once and referred to where it is met again |
-| No way to read the fields of a node whose kind is only known while running (no variants, no "this `node` is a `set` node") | `{ it: n }.it`: a record written out has no declared type, so every field can be read. Nothing checks those reads, and a misspelt field reads as `missing` | Variant records (`node is one of:` + a `has:` block for each kind), narrowed by `when n is set:`; or a checked conversion |
-| No record update: `walk` has 8 fields, and changing one means writing all 8 | Seven helper flows (`report`, `ending`, `with_var`, `into_loop`, ...), about 120 lines | `w with ends: yes`, or `set w.ends to yes` on a record made in the flow |
-| A value read from a table is optional, and there is no "or this default"; `add` and `set t[k]` need a variable that is a list or a table, not an optional one | Four helper flows that differ only in their types (`list_table`, `text_table`, `flow_table`, `step_table`) | `t[k] or []`, or a built-in `value_or(x, default)` |
+| A record type could not hold itself: `stmt has: body: list of stmt` checked, but running a flow with such an input overflowed the stack (the runtime built the input's shape without end). **Fixed**: such types now work everywhere but as the answer of an `ask` (E0258) | Every child of a node is the flat `parser.node` (`kind`, `line`, `col`) | Done: the shape of a record is built once and referred to where it is met again |
+| No way to read the fields of a node whose kind is only known while running (no variants, no "this `node` is a `set` node"). **Fixed**: choices with fields (`spec/core.md` §5.13) | Was `{ it: n }.it`, a record written out with no declared type, so every field could be read, unchecked; a misspelt field read as `missing` | Done: `declaration`, `statement` and `type_node` are choices with fields, read in `when` branches; 17 of the 20 untyped reads are gone (values keep three) |
+| No record update: `walk` has 8 fields, and changing one means writing all 8. **Fixed**: `w with ends: yes` (§5.14) | Was seven helper flows (`report`, `ending`, `with_var`, `into_loop`, ...), about 120 lines | Done: about 30 lines; `ending`, `with_call` and `with_where` are gone, the others are one or three lines |
+| A value read from a table is optional, and there is no "or this default"; `add` and `set t[k]` need a variable that is a list or a table, not an optional one. **Fixed**: `value_or(x, default)` (§5.15) | Was four helper flows that differ only in their types (`list_table`, `text_table`, `flow_table`, `step_table`) | Done: the four flows are gone |
 | A new record holding a long list is checked item by item each time it is given to a flow, even when the list was checked before | The `scene` (module, tokens, names) is made once per module, never per flow or per call | Let the check of a record skip a list or record already known to have the field's type |
 | The tree says where a node starts, not where it ends | `places.prom` (350 lines) walks the tokens and reads the source again | Done: every node of `prom ast` and of `parser.prom` has `end_line` and `end_col` (`spec/ast.md` §2.2). `places.prom` can now be simplified to read them; it does not yet |
-| No integer division | The binary search over tokens halves with powers of two, made by doubling | `a // b`, or `floor(x)` |
-| No sort | Problems are sorted by a text key (numbers padded to 9 digits) read back with `keys` of a table | `sorted(list)` for texts and numbers |
+| No integer division. **Fixed**: `div(a, b)` and `rem(a, b)` (§5.15) | Was a binary search over tokens halving with powers of two, made by doubling | Done: `places.token_at` halves with `div` |
+| No sort. **Fixed**: `sort(list)` and `sort(list, field)` (§5.15) | Problems are sorted by a text key (numbers padded to 9 digits) read back with `keys` of a table | Not used: the table also leaves out a problem found twice, which `sort` alone does not |
 | `flow`, `test`, `ask`, `knowledge` and `stop` cannot be names, though they name what a checker looks at | `decl`, `question`, `declared`, `after` | none needed; worth knowing |
 
 ## Next steps

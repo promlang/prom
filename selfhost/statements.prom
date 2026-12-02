@@ -200,7 +200,7 @@ flow answer_warning book as places.book and at as places.span, gives checker.dia
 
 # ----- changing a walk -----
 #
-# A walk is changed by copying it with `with` (spec/core.md §5.13). These
+# A walk is changed by copying it with `with` (spec/core.md §5.14). These
 # flows are the changes made in more than one place.
 
 # The walk with more problems found.

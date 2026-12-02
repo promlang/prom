@@ -298,6 +298,40 @@ flow f given as table of number, gives text:
 }
 
 #[test]
+fn hovers_on_choices_with_fields_and_new_builtins() {
+    const SRC: &str = "\
+step is one of:
+    question has:
+        name: text
+    done
+
+flow f, gives integer:
+    set s to step.question { name: \"x\" }
+    set t to table of integer
+    set n to value_or(t[\"a\"], 0)
+    set q to div(7, 2)
+    set all to sort([3, 1])
+    finish with n
+";
+    let (p, _) = project::from_memory(&[("steps.prom", SRC)]);
+    let ix = Index::new(&p);
+    let hover = |needle: &str| {
+        ix.hover(0, offset_of(SRC, needle, 0))
+            .map(|(t, _)| t)
+            .unwrap_or_default()
+    };
+    let h = hover("s to");
+    assert!(h.contains("s: step"), "{h}");
+    assert!(h.contains("question has:\n        name: text"), "{h}");
+    let h = hover("n to");
+    assert!(h.contains("n: integer") && !h.contains("optional"), "{h}");
+    let h = hover("q to");
+    assert!(h.contains("q: integer"), "{h}");
+    let h = hover("all to");
+    assert!(h.contains("all: list of integer"), "{h}");
+}
+
+#[test]
 fn completions() {
     let p = support();
     let ix = Index::new(&p);

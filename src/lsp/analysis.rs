@@ -1349,6 +1349,15 @@ fn choice_hover(c: &ChoiceDecl) -> String {
         if let Some(d) = &o.desc {
             s.push_str(&format!("  {}", quote(d)));
         }
+        if let Some(fields) = &o.fields {
+            s.push_str(" has:");
+            for f in fields {
+                s.push_str(&format!("\n        {}: {}", f.name.name, type_text(&f.ty)));
+                if f.optional {
+                    s.push_str(", optional");
+                }
+            }
+        }
         s.push('\n');
     }
     code(s.trim_end())

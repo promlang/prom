@@ -31,7 +31,7 @@ PHP once served the low-cost web: you only needed to understand the structure an
 
 A single `.prom` file runs on its own, with no `prom.toml`. See `examples/reply/reply.prom`, and `examples/shop/shop.prom` for a document.
 
-**Advanced**, as the project grows: record types (`has:`), named choices (`is one of:`), `list of`, `use ... as`, `knowledge` declarations (§4.3), model configuration in `prom.toml`, `run ... with`, `together`, built-ins for text, lists and files (§5.10), `repeat while` (§5.11), and lookup tables, `table of` (§5.12).
+**Advanced**, as the project grows: record types (`has:`), named choices (`is one of:`), `list of`, `use ... as`, `knowledge` declarations (§4.3), model configuration in `prom.toml`, `run ... with`, `together`, built-ins for text, lists and files (§5.10), `repeat while` (§5.11), lookup tables, `table of` (§5.12), choices whose options carry fields (§5.13), copies of records with `with` (§5.14), and `value_or`, `sort`, `div` and `rem` (§5.15).
 
 Newcomers do not need the advanced level to get started. The basic level never depends on the advanced level.
 
@@ -156,7 +156,7 @@ Two modules may refer to each other, because name lookup uses the name table of 
 | Yes/no | `yes`, `no` (`true`, `false` also work) |
 | No value | `missing` |
 | List | `["a", "b"]` |
-| Record | an indented block (§4.5), or `{ message: "Hi", escalate: no }` |
+| Record | an indented block (§4.5), or `{ message: "Hi", escalate: no }`, or with its type: `reply { message: "Hi", escalate: no }` |
 | Table (advanced) | `table of number` makes an empty one; keys are added with `set t["k"] to v` (§5.12) |
 
 ---
@@ -207,6 +207,8 @@ then write `answer is category`. Both ways give the same result: `when` must sti
 
 An answer may be written in quotes, here as on the `ask` line (§5.1): `"needs reply"   "A real person is waiting for an answer"`.
 
+An option can also carry values of its own, written `question has:` with its fields below: see §5.13 (advanced).
+
 ### 4.3. Documents: `knowledge`
 
 Basic use needs no declaration: `ask ..., with prices` gives the question the file `prices.md` (or `prices.txt`) found in the project (§2.3). Declare `knowledge` (advanced) only when the file name does not match, or the file is ambiguous:
@@ -248,7 +250,7 @@ finish with reply:
     escalate: yes
 ```
 
-The one-line form `{ message: "...", escalate: yes }` also works when the type is clear from context.
+The one-line form `{ message: "...", escalate: yes }` also works when the type is clear from context, and `reply { message: "...", escalate: yes }` names the type.
 
 ---
 
@@ -639,6 +641,118 @@ set n to count(prices)                 # how many keys
   for each item in found:
       set prices[item.name] to item.amount
   ```
+
+### 5.13. Choices with fields (advanced)
+
+An option of a named choice (§4.2) can carry values of its own. Write
+`has:` after the option and its fields below it, as for a record type
+(§4.1):
+
+```prom
+step is one of:
+    question "Ask the person something" has:
+        name: text
+        prompt: text, optional
+    result has:
+        value: text
+    done                      # an option without fields, as usual
+```
+
+A value of `step` is one of the three options, with the fields of that
+option and no others: a **variant record**. Use them for data whose shape
+depends on what it is, like the nodes of a tree or the steps of a plan.
+
+- **Making one.** Write the choice, a dot, the option, and its fields in
+  braces, or as a block like any record (§4.5):
+
+  ```prom
+  set s to step.question { name: "kind", prompt: "What kind?" }
+  set r to step.result:
+      value: "ok"
+  add step.done to steps
+  ```
+
+  An option without fields, or whose fields are all optional, is written
+  without braces: `step.done`. The fields are checked as for a record:
+  each one the option has, none it does not (E0252). A bare answer
+  (`done`) is only for comparing (below): a value of a choice with fields
+  is written with its type (E0250). `{ kind: question, name: "kind" }`
+  also works where the type is clear from context, as in JSON.
+- **Reading the fields.** A value of `step` may be any of its options, so
+  its fields are read where the option is known: inside
+  `when s is question:`, or after `if s is question` (also in the rest of
+  an `and`). There, `s.name` is text and `s.size` is an error (E0251).
+  Anywhere else, reading a field is an error (E0259), except a field that
+  every option has with the same type, which can be read whatever the
+  option is (`s.line`, when every option has a `line`).
+
+  ```prom
+  flow describe s as step, gives text:
+      when s is question:
+          finish with "ask: " + s.name
+      when s is result:
+          finish with "result: " + s.value
+      when s is done:
+          finish with "done"
+  ```
+
+  Only an arm with a single option makes the option known; in
+  `when s is result or done:` it is not. `set s to ...` inside the branch
+  forgets it, and so does a loop whose body sets `s`.
+- **Comparing.** `s is done`, `s is not question`, `s is one of result,
+  done`, and `when` compare the option, as for any choice. `when` must
+  cover every option or have `otherwise` (E0260).
+- **JSON.** A value is an object with a `kind`, the option, and the
+  fields of that option: `{"kind": "question", "name": "kind",
+  "prompt": null}`. So an option cannot have a field called `kind`
+  (E0214). A flow's input given as JSON takes this form; the bare answer
+  of an option whose fields may all be missing (`"done"`) works too.
+- **As an answer.** A choice with fields can be the answer of an `ask`.
+  The AI is held to it with structured outputs: the JSON Schema is an
+  `anyOf` of closed objects, one per option, each with the `const` of its
+  `kind`, which structured outputs accept. As for records, not when an
+  option holds a table (E0257) or the choice itself (E0258). A reply whose
+  `kind` is not an option goes to `otherwise` like an answer outside the
+  list (§5.4).
+- Options with fields may hold lists, tables, records and choices with
+  fields, the choice itself included (`expr` with `left: expr`).
+
+### 5.14. Copying a record: `with` (advanced)
+
+`w with ends: yes, depth: w.depth + 1` is a copy of the record `w` with
+those fields replaced; `w` itself does not change. Only fields of `w`'s
+type can be given (E0247). On a choice with fields, it works where the
+option is known (§5.13).
+
+```prom
+set w to w with depth: w.depth + 1
+finish with w with ends: yes
+```
+
+The values after `with` run to the end of the line, like the values after
+`run ... with` (§5.6), so a copy stands on its own only as a whole value:
+of `set ... to`, `finish with`, `add ... to`, `stop with`, or a line of its
+own. Anywhere else, inside a larger value, put it in parentheses: `[(w with
+depth: 1)]`, `run walk with w: (w with depth: 1)`. Without them it is an
+error (E0118). The same goes for the other `with`s: `ask ..., with docs`
+is part of the `ask` line, and `run f with a: x` gives the values of a
+flow's inputs; a copy inside those values needs parentheses.
+
+### 5.15. More built-ins (advanced)
+
+| Written | Gives | Meaning |
+|---|---|---|
+| `value_or(x, d)` | the type of `x`, not optional | `x` when it is not `missing`, otherwise `d`. `d` must have the type of `x` (E0250), and is only worked out when `x` is missing: `value_or(prices["apple"], 0)` |
+| `sort(list)` | a list | a list of text, numbers or integers in ascending order: text by Unicode code point (as `keys`, §5.12: `"B"` before `"a"`), numbers by value |
+| `sort(list, field)` | a list | a list of records, ordered by a field of text, a number or an integer: `sort(orders, total)` |
+| `div(a, b)` | integer | `a` divided by `b`, rounded down: `div(7, 2)` is 3, `div(-7, 2)` is -4 |
+| `rem(a, b)` | integer | what is left: `a - div(a, b) * b`, with the sign of `b`: `rem(7, 2)` is 1, `rem(-7, 2)` is 1 |
+
+- `sort` keeps items that are equal in the order they had (it is stable),
+  so sorting by one field and then by another orders by the second, then
+  the first. The list itself does not change.
+- `div` and `rem` take integers (E0250). Dividing by zero stops the run
+  with an error.
 
 ## 6. Execution semantics
 

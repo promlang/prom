@@ -25,7 +25,7 @@ verbatim and never read.
 
   | Key | Type | Meaning |
   |---|---|---|
-  | `node` | string | The kind of node, one of §4 |
+  | `kind` | string | The kind of node, one of §4 |
   | `line` | integer | 1-based line where the node starts |
   | `col` | integer | 1-based column where the node starts, in Unicode characters, counted like `prom tokens` (`tokens.md` §3) |
   | `end_line` | integer | Line where the node ends |
@@ -56,7 +56,10 @@ field name is a valid prom field name (none is a reserved keyword; `in`,
 `from`, `to`, `with`, `using`, `about`, `answer`, `gives` and `type` are
 contextual words and fine as field names), and nothing needs a map with
 arbitrary keys. (The flow a `test` is for is in `flow_name`, not `flow`,
-because `flow` is a keyword.)
+because `flow` is a keyword.) The kind of a node is under `kind`, the key
+that says which option a value of a choice with fields is (`core.md`
+§5.13), so a prom program can read nodes as such values: `when s is "set":`
+and then `s.name` (`selfhost/statements.prom` does).
 
 ## 2. Positions
 
@@ -80,11 +83,12 @@ the exceptions marked as quirks below. Concretely:
 - A type starts at its first word: `yes` of `yes/no`, `list` of `list of x`,
   `table` of `table of x`, `one` of `one of a, b`, the first part of a dotted
   name. A `new_table` value starts at `table` too.
-- Binary operators, `is one of`, `has`, field access (`.x`), indexing (`[i]`) and
-  calls (`(...)`) start where their **left-hand** value starts: `a.b + c`
-  starts at `a`.
+- Binary operators, `is one of`, `has`, field access (`.x`), indexing (`[i]`),
+  calls (`(...)`) and copies with `with` start where their **left-hand**
+  value starts: `a.b + c` starts at `a`, `w with a: 1` at `w`.
 - `-x` and `not x` start at the operator. `[...]` and `{...}` start at the
-  bracket. `run` starts at `run`.
+  bracket, and a record of a type written on one line at the type:
+  `node.ask {...}` starts at `node`. `run` starts at `run`.
 - **Quirk:** parentheses are not a node. A value in parentheses has the
   position of the value inside them: `(a + b) * c` is a `binary` `*` that
   starts at `a`, one column after the `(`.
@@ -169,7 +173,7 @@ Where each kind ends, in short:
 | `use` | the last path segment, or the alias |
 | `knowledge` | the path |
 | `field_decl` | the type, or the description or `optional` after it, whichever comes last |
-| `option` | the name, or its description |
+| `option` | the name, or its description; an option with fields, the last token of its block |
 | `input` | the type, or the name when there is no type |
 | `test_input`, `field_value`, `argument`, `set`, `set_entry`, `expression` | the value |
 | `pretend` | its last value |
@@ -192,6 +196,7 @@ Where each kind ends, in short:
 | `run` | the last token it reads (above) |
 | `unary` | its value |
 | `binary` | its right side |
+| `update` | the value of its last field |
 | `one_of` | its last item |
 | `has` | the key |
 
@@ -213,7 +218,7 @@ Where each kind ends, in short:
 
 ## 4. Nodes
 
-54 kinds. In each table the fields are listed in output order, after `node`,
+55 kinds. In each table the fields are listed in output order, after `kind`,
 `line`, `col`, `end_line` and `end_col`; where each kind ends is in §2.2.
 *expr* means any expression node (§4.5), *type* any type
 node (§4.3), *stmt* any statement node (§4.4).
@@ -233,7 +238,7 @@ node (§4.3), *stmt* any statement node (§4.4).
 | `record_type` | `ticket has:` + fields | `name`; `fields`: list of `field_decl` |
 | `field_decl` | `tags: list of text "the tags", optional` | `name`; `type`: *type*; `optional`: boolean; `description`: string or `null` |
 | `choice_type` | `mood is one of:` + options | `name`; `options`: list of `option` |
-| `option` | `calm "no rush"`, `"very upset"` | `name`: the answer, the text of a quoted answer as written (`"very upset"` gives `very upset`); `description`: string or `null` |
+| `option` | `calm "no rush"`, `"very upset"`, `ask has:` + fields | `name`: the answer, the text of a quoted answer as written (`"very upset"` gives `very upset`); `description`: string or `null`; `fields`: list of `field_decl` for an option with fields (`core.md` §5.13), `null` otherwise |
 | `flow` | `flow handle ticket and order as b.order, gives reply:` + body | `name`; `inputs`: list of `input`; `gives`: *type* or `null`; `gives_optional`: boolean, `true` for `gives text, optional`; `has_syntax_errors`: boolean (§6); `body`: list of *stmt* |
 | `input` | `order as b.order` | `name`; `type`: *type*, or `null` when no `as` is given |
 | `test` | `test "routes billing" for handle:` + lines | `name`: the test's name (string value); `flow_name`: the name after `for`, or `null`; `inputs`: list of `test_input`; `pretends`: list of `pretend`; `expectation`: `expect_steps`, `expect_stop` or `null`; `result`: `expect_result` or `null` |
@@ -253,6 +258,9 @@ Notes:
   output is the same.
 - The options of a `choice_type` are flattened across lines: two lines
   `a, b` and `c` give three `option` nodes.
+- An option with fields is written `name has:` or `name "description" has:`
+  followed by an indented block of field lines, as in a `record_type`. The
+  block ends the line: `a, b has:` gives `a` without fields and `b` with.
 - In a `test`, lines may come in any order; inputs, pretends and the
   expectation are each kept in source order in their own list. `expect
   result` is kept apart from `expect steps` and `expect stop`, in `result`.
@@ -265,7 +273,7 @@ Example: `use /support/billing as b`
 
 ```json
 {
-  "node": "use",
+  "kind": "use",
   "line": 1,
   "col": 1,
   "end_line": 1,
@@ -291,13 +299,13 @@ Example: `list of text`
 
 ```json
 {
-  "node": "list_type",
+  "kind": "list_type",
   "line": 8,
   "col": 11,
   "end_line": 8,
   "end_col": 23,
   "item": {
-    "node": "named_type",
+    "kind": "named_type",
     "line": 8,
     "col": 19,
     "end_line": 8,
@@ -353,21 +361,21 @@ Example: `set count to n + 1` (indented by 4)
 
 ```json
 {
-  "node": "set",
+  "kind": "set",
   "line": 3,
   "col": 5,
   "end_line": 3,
   "end_col": 23,
   "name": "count",
   "value": {
-    "node": "binary",
+    "kind": "binary",
     "line": 3,
     "col": 18,
     "end_line": 3,
     "end_col": 23,
     "op": "+",
     "left": {
-      "node": "name",
+      "kind": "name",
       "line": 3,
       "col": 18,
       "end_line": 3,
@@ -375,7 +383,7 @@ Example: `set count to n + 1` (indented by 4)
       "name": "n"
     },
     "right": {
-      "node": "integer",
+      "kind": "integer",
       "line": 3,
       "col": 22,
       "end_line": 3,
@@ -390,37 +398,37 @@ Example: `when kind is spam or junk: stop with "no"` + `otherwise: finish`
 
 ```json
 {
-  "node": "when",
+  "kind": "when",
   "line": 4,
   "col": 5,
   "end_line": 5,
   "end_col": 22,
-  "subject": { "node": "name", "line": 4, "col": 10, "end_line": 4, "end_col": 14, "name": "kind" },
+  "subject": { "kind": "name", "line": 4, "col": 10, "end_line": 4, "end_col": 14, "name": "kind" },
   "arms": [
     {
-      "node": "when_arm",
+      "kind": "when_arm",
       "line": 4,
       "col": 5,
       "end_line": 4,
       "end_col": 46,
       "values": [
-        { "node": "name", "line": 4, "col": 18, "end_line": 4, "end_col": 22, "name": "spam" },
-        { "node": "name", "line": 4, "col": 26, "end_line": 4, "end_col": 30, "name": "junk" }
+        { "kind": "name", "line": 4, "col": 18, "end_line": 4, "end_col": 22, "name": "spam" },
+        { "kind": "name", "line": 4, "col": 26, "end_line": 4, "end_col": 30, "name": "junk" }
       ],
       "body": [
         {
-          "node": "stop",
+          "kind": "stop",
           "line": 4,
           "col": 32,
           "end_line": 4,
           "end_col": 46,
-          "message": { "node": "text", "line": 4, "col": 42, "end_line": 4, "end_col": 46, "value": "no" }
+          "message": { "kind": "text", "line": 4, "col": 42, "end_line": 4, "end_col": 46, "value": "no" }
         }
       ]
     }
   ],
   "otherwise_body": [
-    { "node": "finish", "line": 5, "col": 16, "end_line": 5, "end_col": 22, "value": null }
+    { "kind": "finish", "line": 5, "col": 16, "end_line": 5, "end_col": 22, "value": null }
   ]
 }
 ```
@@ -448,8 +456,9 @@ Example: `when kind is spam or junk: stop with "no"` + `otherwise: finish`
 | `list` | `[1, 2]` | `items`: list of *expr* |
 | `new_table` | `table of number` | `item`: *type* |
 | `has` | `prices has "apple"` | `value`: *expr* (the table); `key`: *expr* |
-| `record` | `{k: 1}`, or a block of `field: value` lines | `type`: dotted name or `null`; `fields`: list of `field_value` |
-| `field_value` | `k: 1` in a record | `name`; `value`: *expr* |
+| `record` | `{k: 1}`, `reply {k: 1}`, `node.ask {k: 1}`, or a block of `field: value` lines | `type`: dotted name or `null`; `fields`: list of `field_value` |
+| `field_value` | `k: 1` in a record or after `with` | `name`; `value`: *expr* |
+| `update` | `w with ends: yes, depth: d + 1` | `value`: *expr* (the record copied); `fields`: list of `field_value` |
 
 `op` of `binary`: `"or"`, `"and"`, `"=="`, `"!="`, `"<"`, `"<="`, `">"`,
 `">="`, `"+"`, `"-"`, `"*"`, `"/"`. `is` and `==` are both `"=="`; `is not`
@@ -458,8 +467,8 @@ and `!=` are both `"!="`.
 Precedence, loosest first: `or`; `and`; `not`; comparison (`is`, `is not`,
 `==`, `!=`, `<`, `<=`, `>`, `>=`, `is one of`, `is not one of`, `has`; at
 most one per level, chaining is error E0112); `+` `-`; `*` `/`; unary `-`; then
-`.`, `[...]` and `(...)` after a value. Binary operators group to the left:
-`a - b - c` is `(a - b) - c`.
+`.`, `[...]`, `(...)` and `{...}` after a value. Binary operators group to
+the left: `a - b - c` is `(a - b) - c`.
 
 Notes:
 
@@ -471,6 +480,18 @@ Notes:
   `f((c is one of 1, 2))` has one argument.
 - `run f with a: x` without parentheses fills the rest of its position; see
   `core.md` §5.6. When it would be ambiguous the line is an error (E0117).
+- `{...}` right after a value that is a name or a dotted name
+  (`reply {...}`, `node.ask {...}`, also `(node.ask) {...}`) is a `record`
+  of that type, which starts where the name starts. After any other value
+  it is an error.
+- `with` followed by a name and `:` after a value is an `update`. Its field
+  values are read like the arguments of `run ... with` and run to the end
+  of the line, so it stands only at the start of a value that fills a whole
+  position (the value of `set`, `finish with`, `stop with`, `add`, a line
+  of its own, the inside of `(...)`); anywhere else, the line is an error
+  (E0118): `set w to w with a: 1` and `[(w with a: 1)]` are fine,
+  `[w with a: 1]`, `1 + w with a: 1` and `run f with x: w with a: 1` are
+  not. The `update` starts where its value starts.
 - The `about` values of `ask` are read at the `.`/`[...]`/`(...)` level
   only, separated by `and`.
 - In a `when` header the subject is read at the `+`/`-` level, and each
@@ -484,15 +505,15 @@ Example: `c is not one of "(", "["` (at column 8)
 
 ```json
 {
-  "node": "one_of",
+  "kind": "one_of",
   "line": 2,
   "col": 8,
   "end_line": 2,
   "end_col": 32,
-  "value": { "node": "name", "line": 2, "col": 8, "end_line": 2, "end_col": 9, "name": "c" },
+  "value": { "kind": "name", "line": 2, "col": 8, "end_line": 2, "end_col": 9, "name": "c" },
   "items": [
-    { "node": "text", "line": 2, "col": 24, "end_line": 2, "end_col": 27, "value": "(" },
-    { "node": "text", "line": 2, "col": 29, "end_line": 2, "end_col": 32, "value": "[" }
+    { "kind": "text", "line": 2, "col": 24, "end_line": 2, "end_col": 27, "value": "(" },
+    { "kind": "text", "line": 2, "col": 29, "end_line": 2, "end_col": 32, "value": "[" }
   ],
   "negated": true
 }
@@ -513,14 +534,14 @@ and `prom ast examples/reply/reply.prom` starts:
 
 ```json
 {
-  "node": "file",
+  "kind": "file",
   "line": 1,
   "col": 1,
   "end_line": 55,
   "end_col": 1,
   "declarations": [
     {
-      "node": "flow",
+      "kind": "flow",
       "line": 7,
       "col": 1,
       "end_line": 28,
@@ -528,14 +549,14 @@ and `prom ast examples/reply/reply.prom` starts:
       "name": "reply",
       "inputs": [
         {
-          "node": "input",
+          "kind": "input",
           "line": 7,
           "col": 12,
           "end_line": 7,
           "end_col": 27,
           "name": "message",
           "type": {
-            "node": "named_type",
+            "kind": "named_type",
             "line": 7,
             "col": 23,
             "end_line": 7,
@@ -545,7 +566,7 @@ and `prom ast examples/reply/reply.prom` starts:
         }
       ],
       "gives": {
-        "node": "named_type",
+        "kind": "named_type",
         "line": 7,
         "col": 35,
         "end_line": 7,
@@ -556,7 +577,7 @@ and `prom ast examples/reply/reply.prom` starts:
       "has_syntax_errors": false,
       "body": [
         {
-          "node": "ask",
+          "kind": "ask",
           "line": 9,
           "col": 5,
           "end_line": 10,
@@ -564,7 +585,7 @@ and `prom ast examples/reply/reply.prom` starts:
           "name": "kind",
           "about": null,
           "answer": {
-            "node": "one_of_type",
+            "kind": "one_of_type",
             "line": 9,
             "col": 25,
             "end_line": 9,
@@ -580,7 +601,7 @@ and `prom ast examples/reply/reply.prom` starts:
           "prompt": "Tin nhắn này của khách là câu hỏi, lời phàn nàn, hay tin rác?"
         },
         {
-          "node": "when",
+          "kind": "when",
 ```
 
 `tests/fixtures/ast/every_node.prom` uses every node kind; its expected
@@ -613,7 +634,9 @@ what the printed tree contains:
 - Some errors keep the node: `ask` with no prompt (E0109) keeps the `ask`
   with `prompt` `""`; a test with two `expect` lines of one kind (E0110) keeps the last;
   `when` on a subject that is not a name (E0116) keeps the `when`; `ask` on
-  the same line as a `:` (E0108) gives an empty body.
+  the same line as a `:` (E0108) gives an empty body. `run ... with`
+  (E0117) and `... with field:` (E0118) where they need parentheses leave
+  out the line.
 - Indentation the lexer could not match (E0004) can leave a block end with
   no block open at the top level; the parser skips it.
 - Lines indented at the top level (E0103) are skipped with their block.

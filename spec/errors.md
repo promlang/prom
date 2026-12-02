@@ -32,6 +32,7 @@ Messages are printed in English so they are easy to search for. Each message com
 | E0115 | `one of` used somewhere other than `answer is` |
 | E0116 | `when` does not test a name |
 | E0117 | `run ... with` inside a larger expression without parentheses: write `(run f with a: x) <= level` |
+| E0118 | `... with field: value` (a copy of a record) inside a larger value without parentheses: write `[(w with depth: 1)]`, `run f with w: (w with depth: 1)` |
 
 ## Project and declarations (E02xx)
 
@@ -48,6 +49,7 @@ Messages are printed in English so they are easy to search for. Each message com
 | E0211 | Type does not exist, or a flow input has no type |
 | E0212 | Duplicate field name or duplicate choice |
 | E0213 | Empty set of choices |
+| E0214 | An option of a choice has a field called `kind`, which names the option in JSON (`{"kind": "ask", ...}`) |
 | E0224 | Model in `using` is not in `prom.toml` or the built-in list |
 | E0231 | File for `knowledge` not found |
 | E0232 | `with` refers to a document that does not exist |
@@ -62,17 +64,19 @@ Messages are printed in English so they are easy to search for. Each message com
 | E0243 | Changing the value of an input, an `ask` answer, or a loop variable; or `add` to a list, `set t[k] to` or `remove ... from` a table, that has not been created |
 | E0244 | `about` given something that is not a name, or two values with the same name |
 | E0246 | Two `ask` or `set` lines in branches that never both run make the same name with different types; the message names both |
-| E0250 | Wrong type, including a value of the wrong type given to a built-in, text joined with a number by `+` (use `text_of`), or a `for each ... from ... to` with values that are not integers |
-| E0251 | Field does not exist |
-| E0252 | Record is missing a required field, has an extra field, or sets a field twice |
+| E0247 | `with` gives a field the record's type does not have, or is used on something that is not a record |
+| E0250 | Wrong type, including a value of the wrong type given to a built-in, text joined with a number by `+` (use `text_of`), a `for each ... from ... to` with values that are not integers, or a bare answer (`done`) where a value of a choice with fields is made: write `step.done` |
+| E0251 | Field does not exist, including a field the option of a choice with fields known here does not have |
+| E0252 | Record is missing a required field, has an extra field, or sets a field twice; also a value of an option of a choice with fields (`step.question { ... }`) |
 | E0253 | Call to a flow or function that does not exist, missing input, or a built-in given the wrong number of values |
 | E0254 | `for each` over something that is not a list |
 | E0255 | Condition is not yes/no |
 | E0256 | `has`, `set t[k] to` or `remove ... from` used on something that is not a table; the items of a list cannot be changed by position |
 | E0257 | An `ask` whose answer is a table, or a list or record holding one: structured outputs cannot describe an object whose keys are not known in advance; ask for a list of records and fill the table from it |
-| E0258 | An `ask` whose answer holds a record type that holds itself (`stmt has:` with `body: list of stmt`), directly or inside a list or another record: structured outputs do not take a recursive schema; give the answer a fixed depth |
+| E0258 | An `ask` whose answer holds a record type that holds itself (`stmt has:` with `body: list of stmt`), or a choice with fields that holds itself, directly or inside a list or another record: structured outputs do not take a recursive schema; give the answer a fixed depth |
+| E0259 | A field of a value of a choice with fields read (or set with `with`) where its option is not known: read it inside `when x is <option>:`, or after `if x is <option>`. A field every option has, with the same type, can be read anywhere |
 | E0260 | `when` misses an answer and has no `otherwise` |
-| E0261 | Value in `when` or `is one of` is not a possible answer (quoted text that is not spelled like an answer included) |
+| E0261 | Value in `when` or `is one of` is not a possible answer (quoted text that is not spelled like an answer included), or `step.x` where `x` is not an option of `step` |
 | E0263 | `when` on text or a number has no `otherwise:` (text and numbers have no closed list of values) |
 | E0264 | `when` on text or a number compares with a name or an expression; write the values out, or use `if` |
 | E0270 | A path in the flow does not end with `finish`, `stop` or `hand over to` |

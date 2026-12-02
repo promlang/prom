@@ -22,6 +22,7 @@ Full definitions are in [`core.md`](core.md). Reserved words and what may change
 | `ticket has:` + fields | record type |
 | `email: text, optional "description"` | one field: type, may be empty, description for the AI |
 | `category is one of:` + choices | named choices, reused in several places (advanced) |
+| `step is one of:` + `question has:` + fields | a choice whose options carry fields: a variant record (advanced) |
 | `knowledge policy from "docs/policy.md"` | document whose file name differs (advanced; not needed when the name matches) |
 | `flow handle ticket, gives reply:` | a process |
 | `flow refund ticket and order, gives reply:` | multiple inputs |
@@ -64,6 +65,9 @@ Full definitions are in [`core.md`](core.md). Reserved words and what may change
 | `finish` | finishes without a result: a flow without `gives`, or with `gives ..., optional` |
 | `ask draft` in two branches of one `when` (or `if`/`else`) | allowed: only one of them runs; same answer type; after the branches, usable if every branch that goes on makes it |
 | `stop with "Reason"` | stops with an error |
+| `set s to step.question { name: "x" }`, `step.done` | a value of a choice with fields: the option and its fields (advanced) |
+| `when s is question:` + `s.name` | the fields of an option are read where the option is known; also after `if s is question` (advanced) |
+| `set w to w with depth: w.depth + 1` | a copy of a record with some fields replaced; inside a larger value, in parentheses: `[(w with depth: 1)]` (advanced) |
 
 ## Conditions
 
@@ -87,7 +91,8 @@ Full definitions are in [`core.md`](core.md). Reserved words and what may change
 | `list of X` | `["a", "b"]` |
 | `table of X` | `table of X` makes an empty one; text keys, values of type `X` (advanced) |
 | empty | `missing` |
-| record | an indented block under the type name, or `{ a: 1, b: "x" }` |
+| record | an indented block under the type name, `{ a: 1, b: "x" }`, or `reply { a: 1, b: "x" }` |
+| choice with fields | `step.question { name: "x" }`, `step.done`; JSON `{"kind": "question", "name": "x"}` (advanced) |
 
 ## Text, lists, tables and files (advanced)
 
@@ -117,6 +122,9 @@ Never call the AI. See [`core.md` §5.10](core.md).
 | `keys(prices)` | the keys of a table, sorted (Unicode code point order) |
 | `count(prices)` | how many keys a table has |
 | `read_file("data/words.txt")` | a UTF-8 file in the project, path from the project root |
+| `value_or(prices["apple"], 0)` | the value, or the default when it is `missing`; not optional |
+| `sort(list)`, `sort(orders, total)` | ascending and stable: text by Unicode code point, numbers by value; records by a field |
+| `div(a, b)`, `rem(a, b)` | integer division rounded down, and what is left: `div(-7, 2)` is -4, `rem(-7, 2)` is 1 |
 | `set r to run count_down with n: n - 1` | a flow may run itself, up to 1000 levels deep |
 
 ## Tests
