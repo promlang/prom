@@ -4,6 +4,16 @@ Full definitions are in [`core.md`](core.md). Reserved words and what may change
 
 > The structure is written with English keywords. Prompts (the block under `ask ...:`) and description strings can be in any language.
 
+## Comments
+
+| Where | `#` means |
+|---|---|
+| In the structure (`flow`, `when`, `finish`, …) | a comment, to the end of the line |
+| Inside a prompt block under `ask ...:` | prompt text, sent to the AI as written; so Markdown headings like `# Task` work in prompts |
+| Inside a text `"..."` | the character `#` |
+
+A comment cannot go inside a prompt: a line like `# TODO` there is sent to the AI. Put notes about a prompt above its `ask` line.
+
 ## Project
 
 | Item | Where |
