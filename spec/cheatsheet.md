@@ -161,6 +161,10 @@ Never call the AI. See [`core.md` §5.10](core.md).
 | `prom test [--offline]` | runs tests |
 | `prom tokens <file>`, `prom ast <file>` | prints the tokens or the parse tree as JSON |
 | `prom run ... --no-trace` | runs without saving the trace in `.prom-traces/` |
+| `prom run ... --estimate` | prints the questions the run could ask, estimated tokens and a price range; calls no AI |
+| `prom run ... --reuse-answers` | development only: reuses an earlier answer for exactly the same request (`.prom-cache/answers/`); `--answers-older-than 1d` ignores old ones |
+| `prom test --estimate`, `prom test --reuse-answers` | the same, for the questions of tests without `pretend` |
+| `prom cache clear-answers` | deletes the saved answers |
 | `prom trace <trace.json>` | shows what each question of a run saw, its answer, tokens and time |
 | `prom replay <trace.json>` | runs again with the recorded answers, no AI calls, and compares |
 | `prom replay <trace.json> --to-test` | prints a `test` that turns the run into an offline test |

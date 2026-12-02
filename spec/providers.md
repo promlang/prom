@@ -44,6 +44,7 @@ prom runs the provider once per question:
 
 - `prom-provider-<name> ready` exits with status 0 if the provider can answer now (for example, its key is set). prom calls it only to resolve `auto`.
 - `prom-provider-<name> ask` reads one request as JSON on stdin and writes one response as JSON on stdout, then exits.
+- `prom-provider-<name> prices` is **optional**. It writes the provider's price table as JSON on stdout and exits with status 0 (see [Prices](#prices)). It must not call a model or the network. prom calls it only for `--estimate`; a provider without it (any other exit status, or output that is not a table) simply has no prices.
 
 ### Request
 
@@ -80,3 +81,43 @@ One of:
 - `invalid` means the model replied but the reply could not be read. prom treats it like a wrong shape.
 - `error` stops the run with that message. Network retries, rate limits and similar belong inside the provider.
 - `usage` is optional and is shown in the run trace.
+- With `--reuse-answers` (core.md §10), prom keeps each `answer` or `invalid` response and gives it again for a request that is exactly the same, without running the provider. `error` responses are never kept.
+
+### Prices
+
+`prom run --estimate` and `prom test --estimate` show a price range for
+each model. The core of prom has no prices: they come from the provider of
+the model, which keeps them in one data file and prints it for
+`prom-provider-<name> prices`:
+
+```json
+{
+  "as_of": "2026-11-03",
+  "currency": "USD",
+  "per_tokens": 1000000,
+  "max_output_tokens": 16000,
+  "models": {
+    "claude-opus-5-5": {"input": 4.0, "output": 20.0},
+    "claude-haiku-5-5": {"input": 0.10, "output": 0.50}
+  }
+}
+```
+
+- `models` is required: for each model name as written in `prom.toml`, the
+  price of `per_tokens` input tokens and of `per_tokens` output tokens. A
+  model that is not listed has no price.
+- `currency` (default `USD`), `per_tokens` (default `1000000`) and `as_of`
+  (the date the prices were taken, shown with the estimate) are optional.
+- `max_output_tokens` is optional: the most output tokens the provider lets
+  one answer have (its `max_tokens`). It is the top of the output range of an
+  estimate; without it, the range has no top.
+- Other fields are ignored.
+
+For a model whose provider is `auto`, prom uses the table of the first of
+`anthropic`, `claude-code` that gives one. The `anthropic` provider keeps
+its table in [`providers/anthropic/prices.json`](../providers/anthropic/prices.json);
+`claude-code` gives none, since Claude Code is not billed per question.
+
+`prices` is optional within protocol 1: prom does not require it, and an
+older provider that answers it with an error or a usage message has no
+prices.

@@ -110,9 +110,12 @@ Each step:
 | `attempts` | How many times the question was asked (1 to 3). `0` for an answer taken from a trace. |
 | `millis` | How long the question took. |
 | `source` | `ai` when the AI answered, `replay` when the answer came from a trace. |
+| `from` | Only `"cache"`, for an answer reused from the answer cache (`--reuse-answers`, core.md §10): the AI gave it in an earlier run, for exactly the same request, and was not asked again. Such a step has `source: "ai"` and `usage: null`, since it cost nothing this time. It is absent when any attempt went to the AI. |
 
 Within version 1, fields may be added; readers ignore fields they do not
-know. `retries`, `error` and `failed_block` were added after prom 0.2.0,
+know. `from` was added after prom 0.5.0, within version 1: a reader that
+does not know it sees a reused answer as one from the AI, which it was.
+`retries`, `error` and `failed_block` were added after prom 0.2.0,
 within version 1: a trace without them reads as before. A step with `error` or
 `failed_block` is not on the run's path: `prom replay` matches the path
 without them, and prom 0.2.0 replaying such a trace (only ever of a run that
@@ -147,6 +150,10 @@ The layout of this view may change in any release; tools should read the
 JSON.
 
 ## `prom replay <trace.json>`
+
+Replay repeats one recorded run. To reuse answers across any runs while
+you develop, see the answer cache (`--reuse-answers`, core.md §10), which
+answers only a request that is exactly the same as an earlier one.
 
 Runs the same flow of the same file with the same inputs, and answers each
 question from the trace instead of the AI. It never calls the AI.

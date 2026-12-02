@@ -883,7 +883,10 @@ The built-in type names `text`, `number` and `integer` are not keywords, but the
 | `prom check --selfhost` | The same check, run by the lexer, parser and checker written in prom (`selfhost/`, built into `prom`) instead of the Rust ones. Same output and exit code as `prom check`, with `--json` too. Only loading the project (finding its files, reading `prom.toml`) stays in Rust. Slower: it runs on the interpreter. The Rust checker stays the default ([diagnostics.md](diagnostics.md) §6) |
 | `prom check --selfhost=compare` | Runs both checkers on the project and compares their `--json` documents: prints `same:` and exits with 0 when they are the same, otherwise prints `differ:` and each difference (a diagnostic missing or extra, a module or a count that differs) and exits with 1. Any difference is a bug in one of them |
 | `prom run <file.prom> [text]`, `--input <json>`, `--flow <name>` | Runs a flow and saves its trace in `.prom-traces/` (`--no-trace` to skip) |
-| `prom test [--offline]` | Runs tests. `--offline` runs only tests that need no AI |
+| `prom run ... --estimate` | Calls no AI and runs nothing: prints each question the run could ask, its estimated input and output tokens, and a price range per model (see below) |
+| `prom run ... --reuse-answers` | For development: a question whose request is exactly the same as one answered before is answered from `.prom-cache/answers/` (see below). `--answers-older-than <age>` (`30m`, `12h`, `7d`) ignores older answers |
+| `prom test [--offline]` | Runs tests. `--offline` runs only tests that need no AI. `--estimate` and `--reuse-answers` work as for `prom run`; `--estimate` counts only the tests that reach a question without `pretend` |
+| `prom cache clear-answers [folder]` | Deletes the saved answers of the project (`.prom-cache/answers/`) |
 | `prom tokens <file.prom>` | Prints the tokens of one file as JSON Lines ([tokens.md](tokens.md)) |
 | `prom ast <file.prom>` | Prints the parse tree of one file as JSON ([ast.md](ast.md)) |
 | `prom lsp` | Starts a language server (Language Server Protocol, over stdin and stdout) for editors: the same diagnostics as `prom check` while you type, go to definition, hover, document symbols and completion. See [editors/README.md](../editors/README.md) |
@@ -892,6 +895,26 @@ The built-in type names `text`, `number` and `integer` are not keywords, but the
 | `prom serve <file-or-folder>` | Serves the flows over HTTP as a JSON API: `GET /` lists them, `POST /flows/<flow>` runs one, each run traced ([serve.md](serve.md)) |
 
 **The parse cache.** `prom check` (with `--selfhost` too), `prom run` and `prom test` keep the parse tree of each file in `.prom-cache/` in the project root, so a file that has not changed is not lexed and parsed again. `prom check --selfhost` also keeps there what the parser written in prom gives for each file, which makes a second check of an unchanged project several times faster. An entry is found by the file's content, and is used only by the same version and build of prom (and for `--selfhost`, the same selfhost programs) that wrote it; anything else, a corrupt or unreadable entry included, is ignored and written again. The cache never changes a result. `--no-cache` neither reads nor writes it. `.prom-cache/` is always safe to delete; entries for old versions of files are not removed on their own, and keeping the folder out of version control is recommended. `prom lsp` keeps the same trees in memory instead: after an edit, only the edited file is read again, and the whole project is checked.
+
+**Reusing answers during development.** Asking the AI the same question while you work on the rest of a program costs time and money. `prom run --reuse-answers` and `prom test --reuse-answers` keep every answer a provider gives in `.prom-cache/answers/` in the project root, and answer a later question from there when its request is **exactly the same**:
+
+- The key is a hash of the request as the trace records it ([trace.md](trace.md)): the provider, the model, the `system` parts (instructions, prompt, documents), the `input` (the values), the `schema` of the answer, and, for a later attempt, its `retry`. Changing any of them (a word of a prompt, a document, a value, the model, a field of the answer's type) asks the AI again. The entry holds the whole request and is used only when it matches in full; the hash only finds it.
+- Each attempt is kept on its own, and only answers are kept, never errors. A reused answer is still checked against its type. In the trace, a reused answer has `"from": "cache"` and no `usage`; `prom run` prints `from the answer cache` and how many answers were reused.
+- It is never on by default. Nothing is stale without you knowing: `--answers-older-than <age>` ignores answers saved longer ago, and `prom cache clear-answers` (or deleting `.prom-cache/answers/`) removes them all. Without the flag, the folder is neither read nor written.
+- `prom serve` never uses it, unless started with `--unsafe-reuse-answers`, which is for trying a service locally: every caller who sends the same request gets the answer saved for it, so never use it in production.
+- **Privacy.** The folder holds the AI's answers and the requests that produced them, which include the inputs of your runs (customer messages, for example) and your documents. prom makes it readable by its owner only where the system allows it (mode `0700` on Unix, `0600` for each file). Keep it out of version control, like `.prom-traces/`.
+- It is off in the browser playground, which has no disk.
+
+**Replay or the answer cache?** `prom replay <trace.json>` repeats **one recorded run**: the same questions in the same order, matched by name, even when a prompt has changed, and it tells you when the program now asks something else. Use it to reproduce a run, to check that a change kept the same path, and to turn a run into a test. The answer cache works on **any run**: it reuses an answer only for a byte-for-byte identical request and asks the AI for everything else. Use it while you edit the parts of a program that do not change the questions (fixed rules, later steps, tests), so the unchanged questions cost nothing.
+
+**Estimating a run.** `prom run <file> --estimate` (with the same inputs as a real run) and `prom test --estimate` print, without calling any AI:
+
+- each question that can be reached from the flow: every `ask` of the flow in every branch, and those of the flows it runs or hands over to. A run takes one branch of each `when`, so it may ask fewer; a question inside a loop is asked once per round, and is marked so;
+- its estimated input tokens: the `system` parts, the schema of the answer, and the values known before running (the inputs given, and values passed on by name to the flows it runs). Values worked out while running, such as earlier answers, are not counted and are named;
+- the output tokens, from the smallest answer of the right shape to the provider's limit per answer;
+- per model, the tokens in all and a price range, from the price table of the model's provider.
+
+Tokens are not counted with a tokenizer: they are estimated as characters ÷ 4, rounded up, and the output says so. Every figure is an estimate; a wrong-shaped answer is asked again (up to 3 times), which it does not include. Prices are not part of prom: each provider gives its own table (`prom-provider-<name> prices`, [providers.md](providers.md)), and a model without a price is shown without one. `prom test --estimate` first runs the tests with a stand-in that never answers, and counts only the tests that reach a question without `pretend`.
 
 ---
 

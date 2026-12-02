@@ -8,6 +8,23 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Added
 
+- Reusing AI answers during development (PROM-37, spec/core.md §10):
+  `prom run --reuse-answers` and `prom test --reuse-answers` keep each
+  answer a provider gives in `.prom-cache/answers/` and answer a request
+  that is exactly the same (provider, model, system parts, input, schema
+  and retry, hashed and then compared in full) from there. Off by default;
+  `--answers-older-than <age>` ignores old answers, and
+  `prom cache clear-answers` deletes them. A reused answer is marked
+  `"from": "cache"` in the trace (spec/trace.md) and costs no tokens. The
+  folder holds answers and inputs, so it is owner-only where the system
+  allows it. `prom serve` uses it only with `--unsafe-reuse-answers`, and
+  the playground never does.
+- `prom run --estimate` and `prom test --estimate` (PROM-37): without
+  calling any AI, print each question the run could ask with its estimated
+  input tokens (characters / 4) and output range, and a price range per
+  model. Prices come from the provider: the protocol has a new optional
+  command, `prom-provider-<name> prices` (spec/providers.md), and the
+  `anthropic` provider keeps its table in `providers/anthropic/prices.json`.
 - A parse cache, keyed by file content (spec/core.md §10). `prom check`,
   `prom run` and `prom test` keep the parse tree of each file in
   `.prom-cache/ast/` in the project root and do not lex and parse an

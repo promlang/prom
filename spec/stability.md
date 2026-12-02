@@ -112,9 +112,10 @@ version it does not know.
 ### 2.6. Commands and flags
 
 The commands and flags listed by `prom --help` (`check`, `run`, `test`,
-`tokens`, `ast`, `lsp`, `trace`, `replay`, `serve`, `--json`, `--offline`, `--input`,
+`tokens`, `ast`, `lsp`, `trace`, `replay`, `serve`, `cache clear-answers`, `--json`, `--offline`, `--input`,
 `--flow`, `--no-trace`, `--to-test`, `--port`, `--host`, `--workers`,
-`--max-body`, `--timeout`, `--no-cache`, `--version`) keep their meaning, and so do the
+`--max-body`, `--timeout`, `--no-cache`, `--estimate`, `--reuse-answers`,
+`--answers-older-than`, `--unsafe-reuse-answers`, `--version`) keep their meaning, and so do the
 endpoints and status codes of `prom serve` ([serve.md](serve.md)). Exit
 codes keep theirs: 0 for success; 1 when a program has errors, a test
 fails, a run stops or a replay differs from its trace; 2 for a command used
@@ -126,7 +127,10 @@ the wrong way. Human-readable output (the layout of
 - The Rust library (`prom` crate) and its API, and the playground's
   JavaScript API. They are internal and change freely.
 - The layout and contents of `.prom-cache/` (core.md §10). Any release may
-  ignore what an earlier one wrote there.
+  ignore what an earlier one wrote there, saved answers
+  (`.prom-cache/answers/`) included.
+- The numbers `--estimate` prints, and how it counts tokens: they are
+  estimates, and the method may improve in any release.
 - What `prom lsp` offers beyond its diagnostics, which are those of
   `prom check`: go to definition, hover text, symbols and completion may
   change in any release.
