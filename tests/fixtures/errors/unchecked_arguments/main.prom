@@ -1,0 +1,27 @@
+# expect: E0206 E0253 E0250 E0261 E0240 E0211
+# A value is looked into for its own problems even when the place it is
+# given to is wrong: a flow in a module whose name is ambiguous (E0206), an
+# input the flow does not have (E0253), a choice written as a record
+# (E0250), an option a choice with fields does not have (E0261). Its
+# problems are its own (E0240, E0211).
+mood is one of:
+    happy
+    sad
+
+node is one of:
+    leaf has:
+        size: integer
+    empty
+
+flow f message as text, gives text:
+    set a to run billing.g with message: text_of(nowhere)
+    set b to run g with message: message, colour: count(table of nothing)
+    set c to mood { size: elsewhere }
+    set d to run h with n: { kind: branch, size: count(table of anything) }
+    finish with message
+
+flow g message as text, gives text:
+    finish with message
+
+flow h n as node, gives text:
+    finish with "h"

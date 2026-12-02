@@ -1983,6 +1983,11 @@ impl<'a> Checker<'a> {
                 Resolved::Found(t) => self.flows[t].get(&f.name).map(|d| (t, *d)),
                 Resolved::Ambiguous(where_) => {
                     self.ambiguous_module(module, &where_);
+                    // The values given are still looked into, for their
+                    // own problems.
+                    for (_, v) in &run.args {
+                        self.type_of(ctx, v);
+                    }
                     return Ty::Unknown;
                 }
                 Resolved::Missing => None,
@@ -2016,6 +2021,7 @@ impl<'a> Checker<'a> {
                     )
                     .notes
                     .push(format!("inputs: {names}"));
+                    self.type_of(ctx, v);
                 }
             }
         }
@@ -2088,6 +2094,11 @@ impl<'a> Checker<'a> {
                     (Some(o), None) => {
                         let span = kind.unwrap().1.span;
                         self.no_option(*c, &o, span);
+                        for (k, v) in fields {
+                            if k.name != "kind" {
+                                self.type_of(ctx, v);
+                            }
+                        }
                     }
                     (None, _) => {
                         self.err(
@@ -2516,6 +2527,9 @@ impl<'a> Checker<'a> {
                             q.text()
                         ),
                     );
+                    for (_, v) in fields {
+                        self.type_of(ctx, v);
+                    }
                     Ty::Unknown
                 }
                 found => {
