@@ -24,8 +24,9 @@
 //! machine, whole.
 
 use super::super::ir::{Builtin, Fits, Ins, Ir, Op};
-use super::super::vm::{IrCache, Step};
-use super::super::{Halt, MAX_DEPTH, Runtime};
+use super::super::vm::{IrCache, Step, fast_count, path, switch_to};
+use super::super::code::TextFn;
+use super::super::{Halt, MAX_DEPTH, MISSING, Runtime, is_text};
 use super::NativeStats;
 use crate::ast::BinOp;
 use crate::value::Value;
@@ -228,6 +229,66 @@ unsafe extern "C" fn prom_rt_clear(ctx: *mut Ctx, reg: i64) {
     }
 }
 
+/// Kernel helper for generated code: the value at path `p` of the running
+/// flow, lent; null when reading it fails (generated code then runs the
+/// instruction in the kernel, which fails as the virtual machine does).
+unsafe extern "C" fn prom_rt_path(ctx: *mut Ctx, p: i64) -> *const Value {
+    // SAFETY: as for `prom_rt_step`; the value is read before anything
+    // changes the frame.
+    let c = unsafe { &*ctx };
+    let rt = unsafe { &*(c.rt as *const Runtime) };
+    let ir = unsafe { &*c.ir };
+    let base = c.base;
+    match catch_unwind(AssertUnwindSafe(|| {
+        path(&rt.stack, base, ir, p as u32)
+            .ok()
+            .map(|v| v as *const Value)
+    })) {
+        Ok(Some(v)) => v,
+        _ => std::ptr::null(),
+    }
+}
+
+/// Kernel helper for generated code: whether `v` is the text `len` bytes
+/// at `s` (`a is "text"`, as the language compares: text, an answer, or a
+/// choice with fields of that option); 1 or 0.
+unsafe extern "C" fn prom_rt_is_text(v: *const Value, s: *const u8, len: i64) -> i64 {
+    // SAFETY: `v` is a value generated code lent (a register, a constant
+    // or a field), and `s` a text of the IR, both alive for the call.
+    let (v, text) = unsafe {
+        (
+            &*v,
+            std::str::from_utf8_unchecked(std::slice::from_raw_parts(s, len as usize)),
+        )
+    };
+    catch_unwind(AssertUnwindSafe(|| i64::from(is_text(v, text)))).unwrap_or(-1)
+}
+
+/// Kernel helper for generated code: the instruction a `when` on written
+/// texts (`Switch`) on `v` goes to.
+unsafe extern "C" fn prom_rt_switch(ctx: *mut Ctx, v: *const Value, table: i64) -> i64 {
+    // SAFETY: as for `prom_rt_is_text`.
+    let (c, v) = unsafe { (&*ctx, &*v) };
+    let ir = unsafe { &*c.ir };
+    catch_unwind(AssertUnwindSafe(|| {
+        i64::from(switch_to(&ir.switches[table as usize], v))
+    }))
+    .unwrap_or(-1)
+}
+
+/// Kernel helper for generated code: `count(v)` (`length` when `length`
+/// is 1) when it cannot fail; -1 otherwise (the kernel then runs it).
+unsafe extern "C" fn prom_rt_count(v: *const Value, length: i64) -> i64 {
+    // SAFETY: as for `prom_rt_is_text`.
+    let v = unsafe { &*v };
+    let f = if length == 1 {
+        Builtin::Text(TextFn::Length, 0)
+    } else {
+        Builtin::Count
+    };
+    fast_count(v, f).unwrap_or(-1)
+}
+
 /// Runs the compiled flow `f` (whose IR is `ir`) on the frame at `base`.
 pub(in crate::runtime) fn run(
     rt: &mut Runtime,
@@ -275,6 +336,17 @@ struct State {
     sig: Signature,
     step: FuncId,
     clear: FuncId,
+    helpers: Helpers<FuncId>,
+}
+
+/// The kernel helpers generated code calls besides `prom_rt_step` and
+/// `prom_rt_clear`.
+#[derive(Clone, Copy)]
+struct Helpers<F> {
+    path: F,
+    is_text: F,
+    switch: F,
+    count: F,
 }
 
 // SAFETY: the module is only used under the lock; the code it holds is
@@ -306,6 +378,10 @@ impl State {
         .map_err(|e| e.to_string())?;
         b.symbol("prom_rt_step", prom_rt_step as *const u8);
         b.symbol("prom_rt_clear", prom_rt_clear as *const u8);
+        b.symbol("prom_rt_path", prom_rt_path as *const u8);
+        b.symbol("prom_rt_is_text", prom_rt_is_text as *const u8);
+        b.symbol("prom_rt_switch", prom_rt_switch as *const u8);
+        b.symbol("prom_rt_count", prom_rt_count as *const u8);
         let mut module = JITModule::new(b);
         let ptr = module.target_config().pointer_type();
         let mut sig = module.make_signature();
@@ -324,6 +400,26 @@ impl State {
         let clear = module
             .declare_function("prom_rt_clear", Linkage::Import, &clear_sig)
             .map_err(|e| e.to_string())?;
+        let mut declare = |name: &str, params: &[types::Type]| {
+            let mut sig = module.make_signature();
+            for &t in params {
+                sig.params.push(AbiParam::new(t));
+            }
+            sig.returns.push(AbiParam::new(if name == "prom_rt_path" {
+                ptr
+            } else {
+                types::I64
+            }));
+            module
+                .declare_function(name, Linkage::Import, &sig)
+                .map_err(|e| e.to_string())
+        };
+        let helpers = Helpers {
+            path: declare("prom_rt_path", &[ptr, types::I64])?,
+            is_text: declare("prom_rt_is_text", &[ptr, ptr, types::I64])?,
+            switch: declare("prom_rt_switch", &[ptr, ptr, types::I64])?,
+            count: declare("prom_rt_count", &[ptr, types::I64])?,
+        };
         Ok(State {
             ctx: module.make_context(),
             module,
@@ -331,6 +427,7 @@ impl State {
             sig,
             step,
             clear,
+            helpers,
         })
     }
 }
@@ -377,7 +474,14 @@ impl Jit {
             let mut b = FunctionBuilder::new(&mut st.ctx.func, &mut st.fctx);
             let step = st.module.declare_func_in_func(st.step, b.func);
             let clear = st.module.declare_func_in_func(st.clear, b.func);
-            let mut g = Gen::new(&mut b, ir, lay, step, clear);
+            let h = st.helpers;
+            let helpers = Helpers {
+                path: st.module.declare_func_in_func(h.path, b.func),
+                is_text: st.module.declare_func_in_func(h.is_text, b.func),
+                switch: st.module.declare_func_in_func(h.switch, b.func),
+                count: st.module.declare_func_in_func(h.count, b.func),
+            };
+            let mut g = Gen::new(&mut b, ir, lay, step, clear, helpers);
             g.flow();
             let counts = (g.inline, g.kernel);
             b.seal_all_blocks();
@@ -404,6 +508,8 @@ impl Jit {
 enum IntSrc {
     Imm(i64),
     Reg(u32, bool),
+    /// A field read from a variable (`Op::Path`).
+    Path(u32),
 }
 
 /// Builds the function of one flow.
@@ -413,6 +519,7 @@ struct Gen<'g, 'b> {
     lay: Layout,
     step: FuncRef,
     clear: FuncRef,
+    helpers: Helpers<FuncRef>,
     ctx: V,
     /// The block of each instruction that starts one.
     blocks: Vec<Option<Block>>,
@@ -435,6 +542,7 @@ impl<'g, 'b> Gen<'g, 'b> {
         lay: Layout,
         step: FuncRef,
         clear: FuncRef,
+        helpers: Helpers<FuncRef>,
     ) -> Self {
         let entry = b.create_block();
         b.append_block_params_for_function_params(entry);
@@ -448,6 +556,7 @@ impl<'g, 'b> Gen<'g, 'b> {
             lay,
             step,
             clear,
+            helpers,
             ctx,
             blocks: vec![],
             exit,
@@ -653,8 +762,47 @@ impl<'g, 'b> Gen<'g, 'b> {
             },
             Op::Tmp(r) => Some(IntSrc::Reg(r, true)),
             Op::Reg(r) | Op::Var(r, _) | Op::Move(r, _) => Some(IntSrc::Reg(r, false)),
-            Op::Path(_) => None,
+            Op::Path(p) => Some(IntSrc::Path(p)),
         }
+    }
+
+    /// The address of the value operand `op` reads, lent; to `slow` when
+    /// reading a field fails. `None` for a temporary (its value must be
+    /// taken and freed: the kernel does that).
+    fn value_of(&mut self, op: Op, slow: Block) -> Option<V> {
+        let ptr = self.b.func.dfg.value_type(self.ctx);
+        let addr = |v: &Value| v as *const Value as i64;
+        Some(match op {
+            Op::Tmp(_) => return None,
+            Op::Const(c) => {
+                let at = addr(&self.ir.consts[c as usize]);
+                self.b.ins().iconst(ptr, at)
+            }
+            // A register with no value reads as the constant (a variable)
+            // or `missing` (a temporary).
+            Op::Var(r, _) | Op::Move(r, _) | Op::Reg(r) => {
+                let other = match op {
+                    Op::Var(_, c) | Op::Move(_, c) => addr(&self.ir.consts[c as usize]),
+                    _ => addr(&MISSING),
+                };
+                let s = self.slot(r);
+                let t = self.tag(s);
+                let none = self.tag_is(t, self.lay.none);
+                let other = self.b.ins().iconst(ptr, other);
+                self.b.ins().select(none, other, s)
+            }
+            Op::Path(p) => self.path(p, slow),
+        })
+    }
+
+    /// The address of the value at path `p`, or to `slow`.
+    fn path(&mut self, p: u32, slow: Block) -> V {
+        let p = self.b.ins().iconst(types::I64, i64::from(p));
+        let call = self.b.ins().call(self.helpers.path, &[self.ctx, p]);
+        let v = self.b.inst_results(call)[0];
+        let ok = self.b.ins().icmp_imm_u(IntCC::NotEqual, v, 0);
+        self.guard(ok, slow);
+        v
     }
 
     /// The whole number of `src`, or to `slow`.
@@ -663,6 +811,13 @@ impl<'g, 'b> Gen<'g, 'b> {
             IntSrc::Imm(n) => self.b.ins().iconst(types::I64, n),
             IntSrc::Reg(r, _) => {
                 let a = self.slot(r);
+                let t = self.tag(a);
+                let is = self.tag_is(t, self.lay.int);
+                self.guard(is, slow);
+                self.b.ins().load(types::I64, mem(), a, 8)
+            }
+            IntSrc::Path(p) => {
+                let a = self.path(p, slow);
                 let t = self.tag(a);
                 let is = self.tag_is(t, self.lay.int);
                 self.guard(is, slow);
@@ -895,7 +1050,15 @@ impl<'g, 'b> Gen<'g, 'b> {
                         }
                     })
                 }
-                Op::Path(_) => self.through_kernel(pc),
+                // A field that holds a plain value: copied.
+                Op::Path(p) => self.inline(pc, |g, slow| {
+                    let s = g.path(p, slow);
+                    let t = g.tag(s);
+                    let ok = g.plain_value(t);
+                    g.guard(ok, slow);
+                    let d = g.writable(dst, slow);
+                    g.copy_slot(s, d);
+                }),
             },
             Ins::Clear { dst } => self.inline(pc, |g, slow| {
                 let d = g.writable(dst, slow);
@@ -1160,8 +1323,82 @@ impl<'g, 'b> Gen<'g, 'b> {
                 let n1 = g.b.ins().iadd_imm_s(n, 1);
                 g.put_int(s, n1);
             }),
+            // `a is "text"`: compared by the kernel's helper, without
+            // running the instruction there.
+            Ins::BrText { a, text, eq, t, f } if !matches!(a, Op::Tmp(_)) => {
+                let s = &self.ir.texts[text as usize];
+                let (at, len) = (s.as_ptr() as i64, s.len() as i64);
+                self.inline_branch(pc, |g, slow| {
+                    let v = g.value_of(a, slow).expect("not a temporary");
+                    let yes = g.is_text(v, at, len, slow);
+                    let c = if eq {
+                        yes
+                    } else {
+                        g.b.ins().bxor_imm_u(yes, 1)
+                    };
+                    g.branch(c, t, f);
+                })
+            }
+            Ins::IsText { dst, a, text, eq } if !matches!(a, Op::Tmp(_)) => {
+                let s = &self.ir.texts[text as usize];
+                let (at, len) = (s.as_ptr() as i64, s.len() as i64);
+                self.inline(pc, |g, slow| {
+                    let v = g.value_of(a, slow).expect("not a temporary");
+                    let yes = g.is_text(v, at, len, slow);
+                    let d = g.writable(dst, slow);
+                    let c = if eq {
+                        yes
+                    } else {
+                        g.b.ins().bxor_imm_u(yes, 1)
+                    };
+                    let c = g.b.ins().ireduce(types::I8, c);
+                    g.put_bool(d, c);
+                })
+            }
+            Ins::Switch { a, table } if !matches!(a, Op::Tmp(_)) => {
+                let succs = self.successors(pc);
+                self.inline_branch(pc, |g, slow| {
+                    let v = g.value_of(a, slow).expect("not a temporary");
+                    let table = g.b.ins().iconst(types::I64, i64::from(table));
+                    let call = g.b.ins().call(g.helpers.switch, &[g.ctx, v, table]);
+                    let to = g.b.inst_results(call)[0];
+                    let ok = g.b.ins().icmp_imm_s(IntCC::SignedGreaterThanOrEqual, to, 0);
+                    g.guard(ok, slow);
+                    g.dispatch(to, &succs);
+                })
+            }
+            Ins::Call {
+                f: f @ (Builtin::Count | Builtin::Text(TextFn::Length, _)),
+                dst,
+                args: [a, ..],
+            } if !matches!(a, Op::Tmp(_)) => self.inline(pc, |g, slow| {
+                let v = g.value_of(a, slow).expect("not a temporary");
+                let length = g
+                    .b
+                    .ins()
+                    .iconst(types::I64, i64::from(matches!(f, Builtin::Text(..))));
+                let call = g.b.ins().call(g.helpers.count, &[v, length]);
+                let n = g.b.inst_results(call)[0];
+                let ok = g.b.ins().icmp_imm_s(IntCC::SignedGreaterThanOrEqual, n, 0);
+                g.guard(ok, slow);
+                let d = g.writable(dst, slow);
+                g.put_int(d, n);
+            }),
             _ => self.through_kernel(pc),
         }
+    }
+
+    /// Whether the value at `v` is the text `len` bytes at `at` (1 or 0),
+    /// or to `slow`.
+    fn is_text(&mut self, v: V, at: i64, len: i64, slow: Block) -> V {
+        let ptr = self.b.func.dfg.value_type(self.ctx);
+        let at = self.b.ins().iconst(ptr, at);
+        let len = self.b.ins().iconst(types::I64, len);
+        let call = self.b.ins().call(self.helpers.is_text, &[v, at, len]);
+        let yes = self.b.inst_results(call)[0];
+        let ok = self.b.ins().icmp_imm_s(IntCC::SignedGreaterThanOrEqual, yes, 0);
+        self.guard(ok, slow);
+        yes
     }
 
     /// `a + b`, `a - b`, `a * b` on two whole numbers, checked for overflow.

@@ -1565,7 +1565,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
 }
 
 /// `missing`, to lend where a value has no field of a name.
-static MISSING: Value = Value::Missing;
+pub(crate) static MISSING: Value = Value::Missing;
 
 /// The value of `e` without working anything out, where it is a name, the
 /// fields of a name or a value written in the program: lent by the frame or
@@ -1628,7 +1628,7 @@ fn compare(op: BinOp, a: &Value, b: &Value) -> Result<bool, Halt> {
 
 /// Whether `v` is text (or an answer) spelled `s`, or a value of a choice
 /// with fields whose option is `s`.
-fn is_text(v: &Value, s: &str) -> bool {
+pub(crate) fn is_text(v: &Value, s: &str) -> bool {
     match v {
         Value::Text(t) | Value::Choice(t) => t.is(s),
         Value::Record(r) => {

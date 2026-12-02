@@ -193,7 +193,7 @@ fn take(stack: &mut [Option<Value>], base: usize, op: Op) -> Option<Value> {
 }
 
 /// A variable and fields read from it.
-fn path<'s>(
+pub(super) fn path<'s>(
     stack: &'s [Option<Value>],
     base: usize,
     ir: &'s Ir,
@@ -239,9 +239,23 @@ fn text_key(v: &Value) -> Option<&str> {
     }
 }
 
+/// Where a [`Ins::Switch`] on `v` goes.
+#[inline]
+pub(super) fn switch_to(s: &super::ir::SwitchInfo, v: &Value) -> u32 {
+    match text_key(v) {
+        None => s.default,
+        Some(k) if s.map.is_empty() => s
+            .small
+            .iter()
+            .find(|(t, _)| crate::value::same_bytes(t.as_bytes(), k.as_bytes()))
+            .map_or(s.default, |(_, l)| *l),
+        Some(k) => s.map.get(k).copied().unwrap_or(s.default),
+    }
+}
+
 /// `count(v)` or `length(v)` when it cannot fail.
 #[inline(always)]
-fn fast_count(v: &Value, f: Builtin) -> Option<i64> {
+pub(super) fn fast_count(v: &Value, f: Builtin) -> Option<i64> {
     match (f, v) {
         (Builtin::Count, Value::List(items)) => Some(items.len() as i64),
         (Builtin::Count, Value::Table(t)) => Some(t.len() as i64),
@@ -717,17 +731,8 @@ impl<'p, 'a> Runtime<'p, 'a> {
                     pc = if c { t } else { f } as usize;
                 }
                 Ins::Switch { a, table } => {
-                    let s = &ir.switches[table as usize];
                     let ta = tk!(a);
-                    let to = match text_key(look!(ta, a)) {
-                        None => s.default,
-                        Some(k) if s.map.is_empty() => s
-                            .small
-                            .iter()
-                            .find(|(t, _)| crate::value::same_bytes(t.as_bytes(), k.as_bytes()))
-                            .map_or(s.default, |(_, l)| *l),
-                        Some(k) => s.map.get(k).copied().unwrap_or(s.default),
-                    };
+                    let to = switch_to(&ir.switches[table as usize], look!(ta, a));
                     discard(ta);
                     pc = to as usize;
                 }
