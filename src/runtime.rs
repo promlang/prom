@@ -1079,7 +1079,30 @@ impl<'p, 'a> Runtime<'p, 'a> {
 
     // ----- expressions -----
 
+    /// A condition: yes or no. The ones that compare are worked out here
+    /// directly, without making a yes/no value first.
     fn truthy(&mut self, fr: &Frame<'_, 'p>, e: &Ex<'p>) -> Result<bool, Halt> {
+        match e {
+            Ex::Not(inner) => return Ok(!self.truthy(fr, inner)?),
+            Ex::And(l, r) => return Ok(self.truthy(fr, l)? && self.truthy(fr, r)?),
+            Ex::Or(l, r) => return Ok(self.truthy(fr, l)? || self.truthy(fr, r)?),
+            Ex::IsText { value, text, eq } => {
+                let held;
+                return Ok(is_text(value!(self, fr, value, held), text) == *eq);
+            }
+            Ex::Binary(
+                op @ (BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge),
+                l,
+                r,
+            ) => {
+                let (held_l, held_r);
+                let a = value!(self, fr, l, held_l);
+                let b = value!(self, fr, r, held_r);
+                return compare(*op, a, b);
+            }
+            Ex::OneOfValue { .. } | Ex::OneOf { .. } => return self.one_of(fr, e),
+            _ => {}
+        }
         let held;
         match value!(self, fr, e, held) {
             Value::Bool(b) => Ok(*b),
@@ -1186,35 +1209,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 let b = value!(self, fr, r, held_r);
                 binary(*op, a, b)?
             }
-            Ex::OneOfValue {
-                value,
-                only,
-                negated,
-            } => {
-                let (held, held_only);
-                let v = value!(self, fr, value, held);
-                let found = match value!(self, fr, only, held_only) {
-                    Value::List(list) if !matches!(v, Value::List(_)) => list.contains(v),
-                    other => other == v,
-                };
-                Value::Bool(found != *negated)
-            }
-            Ex::OneOf {
-                value,
-                items,
-                negated,
-            } => {
-                let held;
-                let v = value!(self, fr, value, held);
-                let mut found = false;
-                for it in items {
-                    if self.equals(fr, it, v)? {
-                        found = true;
-                        break;
-                    }
-                }
-                Value::Bool(found != *negated)
-            }
+            Ex::OneOfValue { .. } | Ex::OneOf { .. } => Value::Bool(self.one_of(fr, e)?),
             Ex::List(items) => {
                 let mut out = Vec::with_capacity(items.len());
                 for i in items {
@@ -1227,20 +1222,27 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 layout,
                 kind,
             } => {
-                let mut given = Vec::with_capacity(values.len());
+                let mut given = self.spare();
                 for v in values {
-                    given.push(self.eval(fr, v)?);
+                    match self.eval(fr, v) {
+                        Ok(v) => given.push(Some(v)),
+                        Err(h) => {
+                            self.give_back(given);
+                            return Err(h);
+                        }
+                    }
                 }
                 let fields = layout
                     .iter()
                     .map(|(k, from)| {
                         let v = match from {
-                            Some(i) => std::mem::replace(&mut given[*i], Value::Missing),
-                            None => kind.clone().unwrap_or(Value::Missing),
+                            Some(i) => given[*i].take(),
+                            None => kind.clone(),
                         };
-                        (k.clone(), v)
+                        (k.clone(), v.unwrap_or(Value::Missing))
                     })
                     .collect();
+                self.give_back(given);
                 Value::sorted_record(fields)
             }
             Ex::Update(base, fields) => {
@@ -1378,6 +1380,18 @@ impl<'p, 'a> Runtime<'p, 'a> {
             }
             Call::Plain(name, f, args) => {
                 // Lent where they can be; the others are worked out, in order.
+                // The built-ins take at most two values; an unknown name may
+                // be given more.
+                if let [a] = &args[..] {
+                    let held;
+                    return text_builtin(name, *f, &[value!(self, fr, a, held)]);
+                }
+                if let [a, b] = &args[..] {
+                    let (held_a, held_b);
+                    let a = value!(self, fr, a, held_a);
+                    let b = value!(self, fr, b, held_b);
+                    return text_builtin(name, *f, &[a, b]);
+                }
                 let mut held = Vec::with_capacity(args.len());
                 for a in args {
                     if lend(fr, a).is_none() {
@@ -1392,6 +1406,42 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 text_builtin(name, *f, &values)
             }
         }
+    }
+
+    /// `x is one of ...` and `x is not one of ...`.
+    fn one_of(&mut self, fr: &Frame<'_, 'p>, e: &Ex<'p>) -> Result<bool, Halt> {
+        Ok(match e {
+            Ex::OneOfValue {
+                value,
+                only,
+                negated,
+            } => {
+                let (held, held_only);
+                let v = value!(self, fr, value, held);
+                let found = match value!(self, fr, only, held_only) {
+                    Value::List(list) if !matches!(v, Value::List(_)) => list.contains(v),
+                    other => other == v,
+                };
+                found != *negated
+            }
+            Ex::OneOf {
+                value,
+                items,
+                negated,
+            } => {
+                let held;
+                let v = value!(self, fr, value, held);
+                let mut found = false;
+                for it in items {
+                    if self.equals(fr, it, v)? {
+                        found = true;
+                        break;
+                    }
+                }
+                found != *negated
+            }
+            _ => unreachable!("not `one of`"),
+        })
     }
 
     /// Whether `e` equals `v`, without making a value for a text written in
@@ -1437,10 +1487,20 @@ fn lend<'f>(fr: &'f Frame<'_, '_>, e: &'f Ex<'_>) -> Option<&'f Value> {
 
 /// `a <op> b` for the operators that compare or count, `+` aside.
 fn binary(op: BinOp, a: &Value, b: &Value) -> Result<Value, Halt> {
+    match op {
+        BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+            compare(op, a, b).map(Value::Bool)
+        }
+        _ => arith(op, a, b),
+    }
+}
+
+/// `a <op> b` for the operators that compare.
+fn compare(op: BinOp, a: &Value, b: &Value) -> Result<bool, Halt> {
     Ok(match op {
-        BinOp::Eq => Value::Bool(a == b),
-        BinOp::Ne => Value::Bool(a != b),
-        BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+        BinOp::Eq => a == b,
+        BinOp::Ne => a != b,
+        _ => {
             let (Some(x), Some(y)) = (a.as_f64(), b.as_f64()) else {
                 return Err(Halt::Error(format!(
                     "cannot compare {} and {}",
@@ -1448,14 +1508,13 @@ fn binary(op: BinOp, a: &Value, b: &Value) -> Result<Value, Halt> {
                     b.kind()
                 )));
             };
-            Value::Bool(match op {
+            match op {
                 BinOp::Lt => x < y,
                 BinOp::Le => x <= y,
                 BinOp::Gt => x > y,
                 _ => x >= y,
-            })
+            }
         }
-        _ => arith(op, a, b)?,
     })
 }
 
