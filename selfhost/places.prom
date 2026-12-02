@@ -1,12 +1,13 @@
 # Where the parts of a file are, for the checker written in prom.
 #
 # A diagnostic of `prom check --json` has a range: the line and column where
-# the problem starts and where it ends (spec/diagnostics.md §2.1). The tree
-# of the parser (parser.prom, in the shape of spec/ast.md) only says where
-# each node starts. The flows here find where a node ends, the way the Rust
-# parser computes its spans (src/parser.rs): they find the node's first
-# token among the tokens of the lexer (lexer.prom), walk to its last token,
-# and read the source to see where that token ends.
+# the problem starts and where it ends (spec/diagnostics.md §2.1). Every
+# node of the tree (parser.prom, in the shape of spec/ast.md) says where it
+# starts and ends, so the range of a value, a type or a statement is read
+# from the tree. A few problems are about one word of a line (the name
+# after `ask`, an option of `one of`, a document after `with`): the flows
+# here find that word among the tokens of the lexer (lexer.prom) and read
+# the source to see where it ends.
 #
 # Nothing here asks the AI: every flow is deterministic.
 
@@ -37,16 +38,11 @@ named has:
 
 # ----- tokens -----
 
-# The index of the token at a line and column: the first token there that
-# is not layout (the end of a line, the start or end of a block, or the
-# empty prompt of an `ask` with none, which can share their place with the
-# token after them).
-flow token_at book as book and line as integer and col as integer, gives integer:
-    set size to count(book.tokens)
-    # A binary search for how many tokens start before the place: the
-    # first `low` tokens do, the ones after `high` do not.
+# How many tokens start before a line and column: a binary search, where
+# the first `low` tokens do and the ones after `high` do not.
+flow tokens_before book as book and line as integer and col as integer, gives integer:
     set low to 0
-    set high to size
+    set high to count(book.tokens)
     repeat while low < high:
         set middle to div(low + high + 1, 2)
         set t to book.tokens[middle]
@@ -54,9 +50,25 @@ flow token_at book as book and line as integer and col as integer, gives integer
             set low to middle
         else:
             set high to middle - 1
-    set at to low + 1
+    finish with low
+
+# The index of the token at a line and column: the first token there that
+# is not layout (the end of a line, the start or end of a block, or the
+# empty prompt of an `ask` with none, which can share their place with the
+# token after them).
+flow token_at book as book and line as integer and col as integer, gives integer:
+    set size to count(book.tokens)
+    set at to (run tokens_before with book: book, line: line, col: col) + 1
     repeat while at < size and book.tokens[at].kind is one of "newline", "indent", "dedent", "prompt":
         set at to at + 1
+    finish with at
+
+# The index of the last token that starts before a line and column and is
+# not layout: the last token of a node that ends there.
+flow token_before book as book and line as integer and col as integer, gives integer:
+    set at to run tokens_before with book: book, line: line, col: col
+    repeat while at > 1 and book.tokens[at].kind is one of "newline", "indent", "dedent", "prompt":
+        set at to at - 1
     finish with at
 
 # The token `steps` tokens after the one at a place.
@@ -122,30 +134,6 @@ flow dotted_last book as book and i as integer, gives integer:
 flow dotted_span book as book and i as integer, gives span:
     finish with run token_span with book: book, first: i, last: (run dotted_last with book: book, i: i)
 
-# The token that closes the bracket opened at token `i`: `(`, `[` or `{`.
-flow closing book as book and i as integer, gives integer:
-    set depth to 0
-    set at to i
-    set done to no
-    repeat while not done and at < count(book.tokens):
-        set t to book.tokens[at]
-        if t.kind is "symbol" and t.text is one of "(", "[", "{":
-            set depth to depth + 1
-        else if t.kind is "symbol" and t.text is one of ")", "]", "}":
-            set depth to depth - 1
-        if depth is 0:
-            set done to yes
-        else:
-            set at to at + 1
-    finish with at
-
-# The first token after token `i` that is the symbol `symbol`.
-flow next_symbol book as book and i as integer and symbol as text, gives integer:
-    set at to i + 1
-    repeat while at < count(book.tokens) and not (book.tokens[at].kind is "symbol" and book.tokens[at].text is symbol):
-        set at to at + 1
-    finish with at
-
 # The first token after token `i` that ends a line.
 flow line_end book as book and i as integer, gives integer:
     set at to i
@@ -157,16 +145,7 @@ flow line_end book as book and i as integer, gives integer:
 # is closed: the end of a record written as a block, after its last token.
 flow dedent_after book as book and line as integer and col as integer, gives integer:
     set size to count(book.tokens)
-    set low to 0
-    set high to size
-    repeat while low < high:
-        set middle to div(low + high + 1, 2)
-        set t to book.tokens[middle]
-        if t.line < line or (t.line is line and t.col < col):
-            set low to middle
-        else:
-            set high to middle - 1
-    set at to low + 1
+    set at to (run tokens_before with book: book, line: line, col: col) + 1
     repeat while at < size and book.tokens[at].kind is not "dedent":
         set at to at + 1
     finish with at
@@ -174,112 +153,35 @@ flow dedent_after book as book and line as integer and col as integer, gives int
 
 # ----- nodes -----
 
-# Values (spec/ast.md §4.5) are `parser.node`; `{ it: n }.it` is the value
-# as a record of no declared type, whose fields can all be read. Types and
-# statements are the choices with fields of checker.prom and
-# statements.prom.
+# Every node of the tree says where it starts and ends (spec/ast.md §2.2),
+# and the range of a problem about a value or a type is the node's, with
+# one exception: a record written as a block (below). Values
+# (spec/ast.md §4.5) are `parser.node`; types and statements are the
+# choices with fields of checker.prom and statements.prom.
 
-# The last token of a value (spec/ast.md §4.5), as the Rust parser's span
-# of it ends. Parentheses are not part of a value: `(a + b)` ends at `b`.
-flow value_last book as book and value as parser.node, gives integer:
-    set e to { it: value }.it
-    set k to e.kind
-    set first to run token_at with book: book, line: e.line, col: e.col
-    if k is one of "integer", "number", "text", "yes_no", "missing", "name":
-        finish with first
-    if k is one of "unary", "one_of", "has", "binary":
-        set right to e.right
-        if k is "unary":
-            set right to e.value
-        else if k is "has":
-            set right to e.key
-        else if k is "one_of":
-            set right to last(e.items)
-        finish with run value_last with book: book, value: right
-    if k is "field":
-        set base_end to run value_last with book: book, value: e.value
-        finish with (run next_symbol with book: book, i: base_end, symbol: ".") + 1
-    if k is "index" or k is "call":
-        set base to e.value
-        set opener to "["
-        if k is "call":
-            set base to e.function
-            set opener to "("
-        set base_last to run value_last with book: book, value: base
-        set open_at to run next_symbol with book: book, i: base_last, symbol: opener
-        finish with run closing with book: book, i: open_at
-    if k is "list":
-        finish with run closing with book: book, i: first
-    if k is "new_table":
-        finish with run type_last with book: book, type: e.item
-    if k is "record":
-        if book.tokens[first].text is "{" and book.tokens[first].kind is "symbol":
-            finish with run closing with book: book, i: first
-        # `node.ask { ... }`: braces after the type.
-        set after to (run dotted_last with book: book, i: first) + 1
-        repeat while book.tokens[after].text is ")" and book.tokens[after].kind is "symbol":
-            set after to after + 1
-        if book.tokens[after].text is "{" and book.tokens[after].kind is "symbol":
-            finish with run closing with book: book, i: after
-        # A record written as a block: the range of a problem about it runs
-        # on to the end of its block, where the next line starts.
-        finish with run dedent_after with book: book, line: e.end_line, col: e.end_col
-    if k is "update":
-        finish with run value_last with book: book, value: last(e.fields).value
-    if k is "run":
-        finish with run run_last with book: book, line: e.line, col: e.col, hand_over: no, arguments: e.arguments
-    finish with first
-
-# The last token a `run` or `hand over to` reads: the end of its target, or
-# of the value of its last argument, closing parentheses included (the Rust
-# parser's span ends at the last token it read).
-flow run_last book as book and line as integer and col as integer and hand_over as yes/no and arguments as list of checker.argument, gives integer:
-    set first to run token_at with book: book, line: line, col: col
-    set target to first + 1
-    if hand_over:
-        set target to first + 3
-    if count(arguments) is 0:
-        finish with run dotted_last with book: book, i: target
-    set argument to last(arguments)
-    # The value starts after `name:`; count the parentheses it opens.
-    set low to (run token_at with book: book, line: argument.line, col: argument.col) + 2
-    set high to run value_last with book: book, value: argument.value
-    set depth to 0
-    for each i from low to high:
-        set t to book.tokens[i]
-        if t.kind is "symbol" and t.text is "(":
-            set depth to depth + 1
-        else if t.kind is "symbol" and t.text is ")":
-            set depth to depth - 1
-    set at_end to high
-    repeat while depth > 0 and book.tokens[at_end + 1].text is ")":
-        set at_end to at_end + 1
-        set depth to depth - 1
-    finish with at_end
-
-# The span of a value.
+# The span of a value. The range of a problem about a record written as a
+# block runs on to the end of its block, where the next line starts, while
+# the node ends at its last token.
 flow value_span book as book and value as parser.node, gives span:
-    set first to run token_at with book: book, line: value.line, col: value.col
-    finish with run token_span with book: book, first: first, last: (run value_last with book: book, value: value)
+    if value.kind is "record" and (run block_record with book: book, value: value):
+        set d to book.tokens[(run dedent_after with book: book, line: value.end_line, col: value.end_col)]
+        finish with { line: value.line, col: value.col, end_line: d.line, end_col: d.col }
+    finish with { line: value.line, col: value.col, end_line: value.end_line, end_col: value.end_col }
 
-# The last token of a type (spec/ast.md §4.3).
-flow type_last book as book and type as checker.type_node, gives integer:
-    set first to run token_at with book: book, line: type.line, col: type.col
-    when type is yes_no_type:
-        finish with first + 2
-    when type is list_type:
-        finish with run type_last with book: book, type: type.item
-    when type is table_type:
-        finish with run type_last with book: book, type: type.item
-    when type is one_of_type:
-        finish with first + 2 * count(type.options)
-    when type is named_type:
-        finish with run dotted_last with book: book, i: first
+# Whether a record is written as a block of fields: not `{ ... }`, nor
+# `node.ask { ... }`, with braces after its type.
+flow block_record book as book and value as parser.node, gives yes/no:
+    set first to run token_at with book: book, line: value.line, col: value.col
+    if book.tokens[first].text is "{" and book.tokens[first].kind is "symbol":
+        finish with no
+    set after to (run dotted_last with book: book, i: first) + 1
+    repeat while book.tokens[after].text is ")" and book.tokens[after].kind is "symbol":
+        set after to after + 1
+    finish with not (book.tokens[after].text is "{" and book.tokens[after].kind is "symbol")
 
 # The span of a type.
 flow type_span book as book and type as checker.type_node, gives span:
-    set first to run token_at with book: book, line: type.line, col: type.col
-    finish with run token_span with book: book, first: first, last: (run type_last with book: book, type: type)
+    finish with { line: type.line, col: type.col, end_line: type.end_line, end_col: type.end_col }
 
 # The span of option `n` of `one of a, b, c` at `line` and `col`, counted
 # from 1.
@@ -292,47 +194,51 @@ flow option_span book as book and line as integer and col as integer and n as in
 # the line's first words, up to the value that decides it.
 flow statement_span book as book and statement as statements.statement, gives span:
     set s to statement
-    set first to run token_at with book: book, line: s.line, col: s.col
-    set last_token to first
     when s is "ask" or "set":
-        set first to first + 1
-        set last_token to first
+        finish with run word_span with book: book, line: s.line, col: s.col, steps: 1
     when s is "add" or remove:
-        # The list or table is the last word of the line, before the `:`
-        # of a block.
-        set last_token to (run line_end with book: book, i: first) - 1
-        if book.tokens[last_token].text is ":" and book.tokens[last_token].kind is "symbol":
-            set last_token to last_token - 1
+        set first to run token_at with book: book, line: s.line, col: s.col
+        finish with run token_span with book: book, first: first, last: (run last_word with book: book, line: s.line, col: s.col)
     when s is "if":
-        set last_token to run value_last with book: book, value: s.condition
+        finish with run up_to with book: book, line: s.line, col: s.col, value: s.condition
     when s is repeat_while:
-        set last_token to run value_last with book: book, value: s.condition
+        finish with run up_to with book: book, line: s.line, col: s.col, value: s.condition
     when s is "when":
-        set last_token to run value_last with book: book, value: s.subject
+        finish with run up_to with book: book, line: s.line, col: s.col, value: s.subject
     when s is for_each:
-        set last_token to run value_last with book: book, value: s.in
+        finish with run up_to with book: book, line: s.line, col: s.col, value: s.in
     when s is for_range:
-        set last_token to run value_last with book: book, value: s.to
+        finish with run up_to with book: book, line: s.line, col: s.col, value: s.to
     when s is "finish":
         if s.value is not missing:
-            set last_token to run value_last with book: book, value: s.value
+            finish with run up_to with book: book, line: s.line, col: s.col, value: s.value
     when s is "stop":
-        set last_token to run value_last with book: book, value: s.message
+        finish with run up_to with book: book, line: s.line, col: s.col, value: s.message
     when s is hand_over:
-        set last_token to run run_last with book: book, line: s.line, col: s.col, hand_over: yes, arguments: s.arguments
+        finish with { line: s.line, col: s.col, end_line: s.end_line, end_col: s.end_col }
     when s is expression:
         finish with run value_span with book: book, value: s.value
     otherwise:
-        set last_token to first
-    finish with run token_span with book: book, first: first, last: last_token
+        set s to statement
+    finish with run word_span with book: book, line: s.line, col: s.col, steps: 0
+
+# From a place to the end of the span of a value.
+flow up_to book as book and line as integer and col as integer and value as parser.node, gives span:
+    set until to run value_span with book: book, value: value
+    finish with { line: line, col: col, end_line: until.end_line, end_col: until.end_col }
 
 # The list a line `add ... to list` adds to, or the table of `remove ...
 # from table`: the last word of the line, before the `:` of a block.
-flow last_word_span book as book and line as integer and col as integer, gives span:
+flow last_word book as book and line as integer and col as integer, gives integer:
     set first to run token_at with book: book, line: line, col: col
     set i to (run line_end with book: book, i: first) - 1
     if book.tokens[i].text is ":" and book.tokens[i].kind is "symbol":
         set i to i - 1
+    finish with i
+
+# The span of that last word.
+flow last_word_span book as book and line as integer and col as integer, gives span:
+    set i to run last_word with book: book, line: line, col: col
     finish with run token_span with book: book, first: i, last: i
 
 # The documents of `ask ..., with a and b.c`, each with its span: after the

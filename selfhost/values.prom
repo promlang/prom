@@ -304,7 +304,7 @@ flow span_of scene as checker.scene and value as parser.node, gives places.span:
 
 # The span of the field name of a `field` value (`.name`).
 flow field_span scene as checker.scene and value as parser.node, gives places.span:
-    set i to run places.value_last with book: scene.book, value: value
+    set i to run places.token_before with book: scene.book, line: value.end_line, col: value.end_col
     finish with run places.token_span with book: scene.book, first: i, last: i
 
 # The span of the name of `name: value`, in a record, after `with`, or

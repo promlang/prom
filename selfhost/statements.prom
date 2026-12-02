@@ -127,6 +127,8 @@ statement is one of:
     hand_over has:
         line: integer
         col: integer
+        end_line: integer
+        end_col: integer
         target: text
         arguments: list of checker.argument
     "together" has:

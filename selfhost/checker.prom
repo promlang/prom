@@ -290,21 +290,31 @@ type_node is one of:
     yes_no_type has:
         line: integer
         col: integer
+        end_line: integer
+        end_col: integer
     list_type has:
         line: integer
         col: integer
+        end_line: integer
+        end_col: integer
         item: type_node
     table_type has:
         line: integer
         col: integer
+        end_line: integer
+        end_col: integer
         item: type_node
     one_of_type has:
         line: integer
         col: integer
+        end_line: integer
+        end_col: integer
         options: list of text
     named_type has:
         line: integer
         col: integer
+        end_line: integer
+        end_col: integer
         name: text
 
 # `name: value` after `run f with` or `hand over to f with`.
