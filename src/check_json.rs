@@ -230,3 +230,84 @@ pub fn json(report: &Report, root: &str) -> String {
     out.push('\n');
     out
 }
+
+/// The keys of the objects of the document, in an order that is the order
+/// [`json`] writes them in for each kind of object (`spec/diagnostics.md`):
+/// the document, a diagnostic, a module (`name`, `file`, `flows`) and a flow.
+const KEY_ORDER: &[&str] = &[
+    "root",
+    "has_config",
+    "errors",
+    "warnings",
+    "diagnostics",
+    "modules",
+    "severity",
+    "code",
+    "message",
+    "name",
+    "file",
+    "line",
+    "col",
+    "end_line",
+    "end_col",
+    "label",
+    "notes",
+    "flows",
+    "uses_ai",
+    "steps",
+    "tests",
+    "offline_tests",
+];
+
+/// A document given as a JSON value (the one the checker written in prom
+/// gives), written exactly as [`json`] writes one: the keys of each object
+/// in the documented order, pretty-printed with an indent of two spaces, and
+/// a final newline. A key the format does not have comes last.
+pub fn write_document(doc: &serde_json::Value) -> String {
+    let mut out = String::new();
+    write_value(doc, &mut out, 0);
+    out.push('\n');
+    out
+}
+
+fn write_value(v: &serde_json::Value, out: &mut String, depth: usize) {
+    use serde_json::Value as V;
+    let newline = |out: &mut String, depth: usize| {
+        out.push('\n');
+        for _ in 0..depth {
+            out.push_str("  ");
+        }
+    };
+    match v {
+        V::Array(items) if !items.is_empty() => {
+            out.push('[');
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                newline(out, depth + 1);
+                write_value(item, out, depth + 1);
+            }
+            newline(out, depth);
+            out.push(']');
+        }
+        V::Object(fields) if !fields.is_empty() => {
+            let rank = |k: &str| KEY_ORDER.iter().position(|o| *o == k).unwrap_or(usize::MAX);
+            let mut keys: Vec<&String> = fields.keys().collect();
+            keys.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| a.cmp(b)));
+            out.push('{');
+            for (i, k) in keys.into_iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                newline(out, depth + 1);
+                out.push_str(&V::String(k.clone()).to_string());
+                out.push_str(": ");
+                write_value(&fields[k], out, depth + 1);
+            }
+            newline(out, depth);
+            out.push('}');
+        }
+        other => out.push_str(&other.to_string()),
+    }
+}

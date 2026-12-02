@@ -16,14 +16,15 @@
 //! (`prom check --selfhost=compare`).
 
 use crate::check_json;
-use crate::diag::Diagnostic;
+use crate::diag::{Diagnostic, Severity};
 use crate::project::{self, Project};
 use crate::runtime::{Ai, Answer, AskRequest, Halt, Runtime};
+use crate::span::{FileId, Span};
 use crate::value::Value;
 use serde_json::Value as Json;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 /// The selfhost project, as it is in `selfhost/`.
 const SOURCES: &[(&str, &str)] = &[
@@ -245,6 +246,68 @@ pub fn check(
     (project, doc)
 }
 
+/// The diagnostics of a document, turned back into [`Diagnostic`]s with
+/// spans in the project's files, to be shown the way `prom check` shows
+/// them, in its order ([`check_json::sort`]). A diagnostic in no file (or
+/// in a file the project does not have) gets the span of no file.
+pub fn diagnostics(p: &Project, doc: &Json) -> Vec<Diagnostic> {
+    let files: HashMap<String, FileId> = p
+        .sources
+        .files()
+        .map(|(id, f)| (relative(&p.root, &f.path), id))
+        .collect();
+    let text = |d: &Json, k: &str| d[k].as_str().unwrap_or_default().to_string();
+    let number = |d: &Json, k: &str| d[k].as_u64().unwrap_or(1) as usize;
+    let mut out: Vec<Diagnostic> = doc["diagnostics"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|d| {
+            let span = match d["file"].as_str().and_then(|f| files.get(f)) {
+                Some(&id) => {
+                    let f = p.sources.get(id);
+                    let start = f.offset(number(d, "line"), number(d, "col"));
+                    let end = f.offset(number(d, "end_line"), number(d, "end_col"));
+                    Span::new(id, start, end.max(start))
+                }
+                None => Span::new(FileId(u32::MAX), 0, 0),
+            };
+            Diagnostic {
+                severity: if d["severity"] == "warning" {
+                    Severity::Warning
+                } else {
+                    Severity::Error
+                },
+                code: code(&text(d, "code")),
+                message: text(d, "message"),
+                span,
+                label: d["label"].as_str().map(String::from),
+                notes: d["notes"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|n| n.as_str().map(String::from))
+                    .collect(),
+            }
+        })
+        .collect();
+    check_json::sort(&mut out);
+    out
+}
+
+/// A code as a [`Diagnostic`] holds it. Codes are few, and each is kept
+/// once for the rest of the process.
+fn code(c: &str) -> &'static str {
+    static CODES: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
+    let mut codes = CODES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(&known) = codes.get(c) {
+        return known;
+    }
+    let kept: &'static str = Box::leak(c.to_string().into_boxed_str());
+    codes.insert(kept);
+    kept
+}
+
 fn record(fields: Vec<(&str, Value)>) -> Value {
     Value::record(
         fields
@@ -283,4 +346,84 @@ fn files_under(root: &Path, dir: &Path, out: &mut Vec<Value>) {
             out.push(Value::text(relative(root, &path)));
         }
     }
+}
+
+/// One diagnostic as compared: the fields of spec/diagnostics.md §2.1.
+fn line_of(d: &Json) -> String {
+    let get = |k: &str| match &d[k] {
+        Json::Null => "null".to_string(),
+        v => v.to_string(),
+    };
+    [
+        "severity", "code", "file", "line", "col", "end_line", "end_col", "message", "label",
+        "notes",
+    ]
+    .iter()
+    .map(|k| format!("{k}={}", get(k)))
+    .collect::<Vec<_>>()
+    .join(" ")
+}
+
+/// Every diagnostic of a document, one line each.
+fn diagnostics_of(doc: &Json) -> Vec<String> {
+    doc["diagnostics"]
+        .as_array()
+        .map(|d| d.iter().map(line_of).collect())
+        .unwrap_or_default()
+}
+
+/// What differs between the document of the Rust checker (`want`) and the
+/// one of the prom checker (`got`), or `None` when they are the same:
+/// diagnostics missing or extra, then any other field, module by module.
+pub fn differences(want: &Json, got: &Json) -> Option<String> {
+    if want == got {
+        return None;
+    }
+    let mut out = vec![];
+    let (want_lines, got_lines) = (diagnostics_of(want), diagnostics_of(got));
+    for w in &want_lines {
+        if !got_lines.contains(w) {
+            out.push(format!("    missing:  {w}"));
+        }
+    }
+    for g in &got_lines {
+        if !want_lines.contains(g) {
+            out.push(format!("    extra:    {g}"));
+        }
+    }
+    if out.is_empty() && want_lines != got_lines {
+        out.push(format!(
+            "    in another order:\n      rust: {want_lines:#?}\n      prom: {got_lines:#?}"
+        ));
+    }
+    let keys: BTreeSet<&String> = [want, got]
+        .iter()
+        .filter_map(|d| d.as_object())
+        .flat_map(|o| o.keys())
+        .collect();
+    for k in keys {
+        if k == "diagnostics" || want.get(k) == got.get(k) {
+            continue;
+        }
+        match (want[k].as_array(), got[k].as_array()) {
+            (Some(a), Some(b)) if k == "modules" => {
+                for i in 0..a.len().max(b.len()) {
+                    if a.get(i) != b.get(i) {
+                        let show = |m: Option<&Json>| m.map(Json::to_string).unwrap_or_default();
+                        out.push(format!(
+                            "    module {i}:\n      rust: {}\n      prom: {}",
+                            show(a.get(i)),
+                            show(b.get(i))
+                        ));
+                    }
+                }
+            }
+            _ => out.push(format!(
+                "    {k}: rust {}, prom {}",
+                want.get(k).unwrap_or(&Json::Null),
+                got.get(k).unwrap_or(&Json::Null)
+            )),
+        }
+    }
+    Some(out.join("\n"))
 }

@@ -53,16 +53,18 @@ project has:
     shown_root: text              "the project's folder as the report shows it: `.` for the folder `prom check` runs in"
     earlier: list of diagnostic   "the problems found while loading the project: a file that cannot be read, a file name that is not a module path, prom.toml"
 
-# A problem, in the shape of spec/diagnostics.md §2.1.
+# A problem, in the shape of spec/diagnostics.md §2.1. Only a problem that
+# is in no file (a file that cannot be read, E0200) has no `file` and no
+# place.
 diagnostic has:
     severity: text       "error or warning"
     code: text           "E0201, W0271, ..."
     message: text
-    file: text
-    line: integer
-    col: integer
-    end_line: integer
-    end_col: integer
+    file: text, optional
+    line: integer, optional
+    col: integer, optional
+    end_line: integer, optional
+    end_col: integer, optional
     label: text, optional
     notes: list of text
 
@@ -465,9 +467,11 @@ flow in_order project as project and focus as table of yes/no and found as list 
         set module_of[m.file] to m.name
     set sorted to table of diagnostic
     for each d in found:
-        set m to module_of[d.file]
+        # A problem in no file comes first.
+        set file to value_or(d.file, "")
+        set m to module_of[file]
         if m is missing or (focus has value_or(m, "")):
-            set key to d.file + "\u{1}" + (run padded with n: d.line) + (run padded with n: d.col) + d.code + (run padded with n: d.end_line) + (run padded with n: d.end_col) + d.message
+            set key to file + "\u{1}" + (run padded with n: value_or(d.line, 0)) + (run padded with n: value_or(d.col, 0)) + d.code + (run padded with n: value_or(d.end_line, 0)) + (run padded with n: value_or(d.end_col, 0)) + d.message
             if not (sorted has key):
                 set sorted[key] to d
     set out to []

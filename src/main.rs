@@ -11,7 +11,7 @@ use prom::span::SourceMap;
 use prom::testing::{self, Outcome};
 use prom::tokens;
 use prom::value::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io::{IsTerminal, Write};
 use std::path::Path;
 use std::process::ExitCode;
@@ -45,6 +45,9 @@ Usage:
   prom check [file-or-folder]           Check a project (default: the current folder)
            [--json]                     Print the problems and the summary as one
                                         JSON document (format: spec/diagnostics.md)
+           [--selfhost]                 Check with the checker written in prom
+                                        (selfhost/) instead of the Rust one
+           [--selfhost=compare]         Run both checkers and print any difference
   prom tokens <file.prom>               Print the tokens of one file as JSON Lines
                                         (format: spec/tokens.md)
   prom ast <file.prom>                  Print the parse tree of one file as JSON
@@ -94,12 +97,26 @@ fn cmd_lsp() -> ExitCode {
     }
 }
 
+/// Which checker `prom check` runs.
+#[derive(Clone, Copy, PartialEq)]
+enum Checker {
+    /// The Rust checker (`src/check.rs`), the default.
+    Rust,
+    /// The checker written in prom (`selfhost/`), `--selfhost`.
+    Prom,
+    /// Both, compared, `--selfhost=compare`.
+    Compare,
+}
+
 fn cmd_check(args: &[String]) -> ExitCode {
     let mut json = false;
+    let mut checker = Checker::Rust;
     let mut target = None;
     for a in args {
         match a.as_str() {
             "--json" => json = true,
+            "--selfhost" => checker = Checker::Prom,
+            "--selfhost=compare" => checker = Checker::Compare,
             "--help" | "-h" => {
                 print!("{USAGE}");
                 return ExitCode::SUCCESS;
@@ -123,35 +140,205 @@ fn cmd_check(args: &[String]) -> ExitCode {
     }
     let color = std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none();
     let cwd = std::env::current_dir().unwrap_or_default();
-    let style = Style {
-        color,
-        root: cwd.clone(),
-    };
+    match checker {
+        Checker::Rust => {}
+        #[cfg(not(target_arch = "wasm32"))]
+        Checker::Prom => return check_selfhost(path, json, color, &cwd),
+        #[cfg(not(target_arch = "wasm32"))]
+        Checker::Compare => return compare_checkers(path, &cwd),
+        #[cfg(target_arch = "wasm32")]
+        _ => {
+            eprintln!("prom check: --selfhost is not available here");
+            return ExitCode::from(2);
+        }
+    }
 
     let report = check_json::run(path);
+    let errors = report.errors();
     if json {
         let doc = check_json::json(&report, &shown_root(&report.project, &cwd));
-        let mut out = std::io::stdout().lock();
-        if out
-            .write_all(doc.as_bytes())
-            .and_then(|()| out.flush())
-            .is_err()
-        {
+        return print_document(&doc, errors);
+    }
+    let modules = summary_rows(&report);
+    print_check(&report.project, &report.diagnostics, &modules, &cwd, color)
+}
+
+/// Print a `prom check --json` document; the exit code says whether it has
+/// errors.
+fn print_document(doc: &str, errors: usize) -> ExitCode {
+    let mut out = std::io::stdout().lock();
+    if out
+        .write_all(doc.as_bytes())
+        .and_then(|()| out.flush())
+        .is_err()
+    {
+        return ExitCode::FAILURE;
+    }
+    if errors == 0 {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+/// `prom check --selfhost`: the same output as `prom check`, from the
+/// lexer, parser and checker written in prom.
+#[cfg(not(target_arch = "wasm32"))]
+fn check_selfhost(path: &Path, json: bool, color: bool, cwd: &Path) -> ExitCode {
+    let (project, doc) = prom::selfhost::check(path, |p| shown_root(p, cwd));
+    let doc = match doc {
+        Ok(doc) => doc,
+        Err(e) => {
+            eprintln!("prom check: the checker written in prom failed: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let errors = doc["errors"].as_u64().unwrap_or(0) as usize;
+    if json {
+        return print_document(&check_json::write_document(&doc), errors);
+    }
+    let diagnostics = prom::selfhost::diagnostics(&project, &doc);
+    let modules: Vec<SummaryRow> = doc["modules"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|m| SummaryRow {
+            module: m["name"].as_str().unwrap_or_default().to_string(),
+            flows: m["flows"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|f| FlowRow {
+                    name: f["name"].as_str().unwrap_or_default().to_string(),
+                    uses_ai: f["uses_ai"].as_bool().unwrap_or(false),
+                    steps: f["steps"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|s| s.as_str().map(String::from))
+                        .collect(),
+                    tests: f["tests"].as_u64().unwrap_or(0) as usize,
+                    offline_tests: f["offline_tests"].as_u64().unwrap_or(0) as usize,
+                })
+                .collect(),
+        })
+        .collect();
+    print_check(&project, &diagnostics, &modules, cwd, color)
+}
+
+/// `prom check --selfhost=compare`: run the Rust checker and the checker
+/// written in prom on the same project and compare their documents. Exits
+/// with 0 when they are the same, 1 when they differ.
+#[cfg(not(target_arch = "wasm32"))]
+fn compare_checkers(path: &Path, cwd: &Path) -> ExitCode {
+    let started = std::time::Instant::now();
+    let report = check_json::run(path);
+    let root = shown_root(&report.project, cwd);
+    let rust_doc = check_json::json(&report, &root);
+    let rust_took = started.elapsed();
+    let rust: serde_json::Value =
+        serde_json::from_str(&rust_doc).expect("prom check --json gives JSON");
+
+    let started = std::time::Instant::now();
+    let (_, prom_doc) = prom::selfhost::check(path, |_| root.clone());
+    let prom_took = started.elapsed();
+    let prom = match prom_doc {
+        Ok(doc) => doc,
+        Err(e) => {
+            println!("differ: the checker written in prom failed: {e}");
             return ExitCode::FAILURE;
         }
-        return if report.errors() == 0 {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::FAILURE
-        };
-    }
-    let (project, result, focus, diags) = (
-        &report.project,
-        &report.result,
-        report.focus.as_ref(),
-        &report.diagnostics,
+    };
+    let timings = format!(
+        "Rust checker {:.3} s, prom checker {:.3} s",
+        rust_took.as_secs_f64(),
+        prom_took.as_secs_f64()
     );
+    let differences = prom::selfhost::differences(&rust, &prom).or_else(|| {
+        // The same values, written differently: compare the bytes too.
+        (check_json::write_document(&prom) != rust_doc)
+            .then(|| "    the two documents are written differently".to_string())
+    });
+    match differences {
+        None => {
+            let modules = rust["modules"].as_array().map_or(0, Vec::len);
+            println!(
+                "same: both checkers give the same document for {} ({}, {}, {}; {timings})",
+                path.display(),
+                plural(rust["errors"].as_u64().unwrap_or(0) as usize, "error"),
+                plural(rust["warnings"].as_u64().unwrap_or(0) as usize, "warning"),
+                plural(modules, "module"),
+            );
+            ExitCode::SUCCESS
+        }
+        Some(d) => {
+            println!(
+                "differ: the Rust checker and the checker written in prom disagree on {}\n{d}",
+                path.display()
+            );
+            println!("({timings})");
+            ExitCode::FAILURE
+        }
+    }
+}
 
+fn plural(n: usize, w: &str) -> String {
+    format!("{n} {w}{}", if n == 1 { "" } else { "s" })
+}
+
+/// A module of the summary `prom check` prints, with its flows.
+struct SummaryRow {
+    module: String,
+    flows: Vec<FlowRow>,
+}
+
+struct FlowRow {
+    name: String,
+    uses_ai: bool,
+    steps: Vec<String>,
+    tests: usize,
+    offline_tests: usize,
+}
+
+/// The modules reported on, and their flows, from the Rust checker.
+fn summary_rows(report: &check_json::Report) -> Vec<SummaryRow> {
+    let p = &report.project;
+    p.modules
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| report.focus.as_ref().is_none_or(|f| f.contains(i)))
+        .map(|(_, m)| SummaryRow {
+            module: m.rel.clone(),
+            flows: report
+                .result
+                .flows
+                .iter()
+                .filter(|f| f.module == m.rel)
+                .map(|f: &FlowSummary| FlowRow {
+                    name: f.name.clone(),
+                    uses_ai: f.uses_ai,
+                    steps: f.steps.clone(),
+                    tests: f.tests,
+                    offline_tests: f.offline_tests,
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+/// What `prom check` prints: each problem, the summary of the modules, and
+/// the counts. The exit code says whether there are errors.
+fn print_check(
+    project: &Project,
+    diags: &[Diagnostic],
+    modules: &[SummaryRow],
+    cwd: &Path,
+    color: bool,
+) -> ExitCode {
+    let style = Style {
+        color,
+        root: cwd.to_path_buf(),
+    };
     let (mut errors, mut warnings) = (0, 0);
     for d in diags {
         eprintln!("{}", render(d, &project.sources, &style));
@@ -160,7 +347,7 @@ fn cmd_check(args: &[String]) -> ExitCode {
             Severity::Warning => warnings += 1,
         }
     }
-    print_summary(project, &result.flows, focus, &cwd, color);
+    print_summary(project, modules, cwd, color);
 
     let paint = |code: &str, s: &str| {
         if color {
@@ -169,7 +356,6 @@ fn cmd_check(args: &[String]) -> ExitCode {
             s.to_string()
         }
     };
-    let plural = |n: usize, w: &str| format!("{n} {w}{}", if n == 1 { "" } else { "s" });
     let (label, code) = if errors == 0 {
         (paint("1;32", "ok:"), ExitCode::SUCCESS)
     } else {
@@ -205,13 +391,7 @@ fn shown_root(p: &Project, cwd: &Path) -> String {
     }
 }
 
-fn print_summary(
-    p: &Project,
-    flows: &[FlowSummary],
-    focus: Option<&HashSet<usize>>,
-    cwd: &Path,
-    color: bool,
-) {
+fn print_summary(p: &Project, modules: &[SummaryRow], cwd: &Path, color: bool) {
     let dim = |s: &str| {
         if color {
             format!("\x1b[2m{s}\x1b[0m")
@@ -226,12 +406,9 @@ fn print_summary(
         "no prom.toml, built-in models"
     };
     println!("{}", dim(&format!("project {root} ({config})")));
-    for (i, m) in p.modules.iter().enumerate() {
-        if focus.is_some_and(|f| !f.contains(&i)) {
-            continue;
-        }
-        println!("{}", m.rel);
-        for f in flows.iter().filter(|f| f.module == m.rel) {
+    for m in modules {
+        println!("{}", m.module);
+        for f in &m.flows {
             let kind = if f.uses_ai { "ai" } else { "fixed" };
             let mut line = format!("  flow {:<12} {:<6}", f.name, kind);
             if !f.steps.is_empty() {

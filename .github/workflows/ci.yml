@@ -29,6 +29,18 @@ jobs:
           cargo run -q -- check examples/faq-bot/faq-bot.prom
       - name: prom check selfhost (the prom lexer and parser, written in prom)
         run: cargo run -q -- check selfhost
+      - name: prom check --selfhost=compare (the checker written in prom agrees with the Rust one)
+        run: |
+          cargo run -q -- check --selfhost=compare examples/support
+          cargo run -q -- check --selfhost=compare examples/invoice
+          cargo run -q -- check --selfhost=compare examples/reply/reply.prom
+          cargo run -q -- check --selfhost=compare examples/shop/shop.prom
+          cargo run -q -- check --selfhost=compare examples/review/review.prom
+          cargo run -q -- check --selfhost=compare examples/email-triage/email-triage.prom
+          cargo run -q -- check --selfhost=compare examples/invoice-check/invoice-check.prom
+          cargo run -q -- check --selfhost=compare examples/moderation
+          cargo run -q -- check --selfhost=compare examples/faq-bot/faq-bot.prom
+          cargo run -q -- check --selfhost=compare selfhost
       - name: prom test examples (offline)
         run: |
           cargo run -q -- test examples/reply/reply.prom --offline
