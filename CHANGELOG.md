@@ -8,6 +8,22 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Added
 
+- An experimental native engine (PROM-40, milestone M7 part 1; spec/ir.md
+  §9, spec/core.md §10): `PROM_ENGINE=native`, or `--native` on `prom run`,
+  `test`, `check --selfhost`, `replay` and `serve`, compiles each flow to
+  machine code with Cranelift the first time it runs, inside the `prom`
+  process. Control flow, and arithmetic, comparisons and loops on whole
+  numbers, run as machine code; texts, lists, records, built-ins, `run`
+  and `ask` call the runtime kernel through one entry point; a flow with
+  `together` runs on the virtual machine, and flows of both kinds run each
+  other. It gives byte-identical results to the virtual machine on every
+  example, fixture and checker input (`tests/engines.rs`). A loop over
+  whole numbers runs about 8 times faster; the prom checker runs about as
+  fast as on the virtual machine, and compiling its flows adds about
+  0.2 s to each run. `PROM_NATIVE_STATS=1` prints what was compiled. It is
+  behind the `native` cargo feature (on by default; it adds about 2.4 MB
+  to the binary) and is not built for WebAssembly. `PROM_ENGINE=vm|tree`
+  picks the other engines.
 - Reusing AI answers during development (PROM-37, spec/core.md §10):
   `prom run --reuse-answers` and `prom test --reuse-answers` keep each
   answer a provider gives in `.prom-cache/answers/` and answer a request

@@ -135,6 +135,11 @@ the wrong way. Human-readable output (the layout of
   `prom check`: go to definition, hover text, symbols and completion may
   change in any release.
 - `prom.toml` keys other than those documented in core.md §2.1.
+- The native engine (`--native`, `PROM_ENGINE`; core.md §10, ir.md §9):
+  experimental. Its flags, its environment variables, the `native` cargo
+  feature and `PROM_NATIVE_STATS` output may change or go in any release.
+  What a program does on it is covered: the same as on the virtual
+  machine.
 
 ## 3. How a breaking change is made
 

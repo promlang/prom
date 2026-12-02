@@ -44,6 +44,18 @@ fn main() {
         eat(&text);
     }
     println!("cargo:rustc-env=PROM_SOURCE_HASH={h:016x}");
+
+    // `cfg(prom_native)`: the native engine (`src/runtime/native/`) is
+    // built: the `native` feature, on a 64-bit target that is not
+    // WebAssembly (Cranelift does not run in a browser).
+    println!("cargo:rustc-check-cfg=cfg(prom_native)");
+    let var = |k: &str| std::env::var(k).unwrap_or_default();
+    if std::env::var_os("CARGO_FEATURE_NATIVE").is_some()
+        && var("CARGO_CFG_TARGET_ARCH") != "wasm32"
+        && var("CARGO_CFG_TARGET_POINTER_WIDTH") == "64"
+    {
+        println!("cargo:rustc-cfg=prom_native");
+    }
 }
 
 fn collect(dir: &Path, out: &mut Vec<PathBuf>) {

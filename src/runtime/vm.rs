@@ -20,28 +20,49 @@ pub enum Engine {
     /// The IR and the virtual machine (the default).
     Vm,
     /// The tree interpreter ([`super::code`]), kept to compare with:
-    /// `PROM_INTERP=tree`.
+    /// `PROM_INTERP=tree` or `PROM_ENGINE=tree`.
     Tree,
+    /// Experimental: the IR compiled to native code with Cranelift, each
+    /// flow when it first runs ([`super::native`]); a flow that cannot be
+    /// compiled runs on the virtual machine. `PROM_ENGINE=native`. Where
+    /// the native engine is not built in (WebAssembly, or without the
+    /// `native` feature), the virtual machine runs every flow.
+    Native,
 }
 
 static ENGINE: AtomicU8 = AtomicU8::new(0);
 
 impl Engine {
     /// The engine new runtimes use: the one set by [`Engine::set_default`],
-    /// else `tree` when the environment variable `PROM_INTERP` is `tree`,
-    /// else the virtual machine.
+    /// else the one the environment variable `PROM_ENGINE` names (`vm`,
+    /// `native` or `tree`), else `tree` when `PROM_INTERP` is `tree`, else
+    /// the virtual machine.
     pub fn default_engine() -> Engine {
         match ENGINE.load(Ordering::Relaxed) {
             1 => Engine::Vm,
             2 => Engine::Tree,
+            3 => Engine::Native,
             _ => {
-                let e = match std::env::var("PROM_INTERP").as_deref() {
-                    Ok("tree") => Engine::Tree,
-                    _ => Engine::Vm,
-                };
+                let e = std::env::var("PROM_ENGINE")
+                    .ok()
+                    .and_then(|e| Engine::named(&e))
+                    .unwrap_or(match std::env::var("PROM_INTERP").as_deref() {
+                        Ok("tree") => Engine::Tree,
+                        _ => Engine::Vm,
+                    });
                 Engine::set_default(e);
                 e
             }
+        }
+    }
+
+    /// The engine called `name`: `vm`, `native` or `tree`.
+    pub fn named(name: &str) -> Option<Engine> {
+        match name {
+            "vm" => Some(Engine::Vm),
+            "tree" => Some(Engine::Tree),
+            "native" => Some(Engine::Native),
+            _ => None,
         }
     }
 
@@ -50,8 +71,14 @@ impl Engine {
         let n = match e {
             Engine::Vm => 1,
             Engine::Tree => 2,
+            Engine::Native => 3,
         };
         ENGINE.store(n, Ordering::Relaxed);
+    }
+
+    /// Whether this build of prom has the native engine.
+    pub fn native_available() -> bool {
+        native::AVAILABLE
     }
 }
 
@@ -60,7 +87,7 @@ impl Engine {
 /// gets a number when the flow that runs it is lowered, so that a runtime
 /// finds its IR by that number.
 #[derive(Default)]
-pub(crate) struct IrCache(Mutex<IrTable>);
+pub(crate) struct IrCache(Mutex<IrTable>, pub(super) native::Jit);
 
 #[derive(Default)]
 struct IrTable {
@@ -96,6 +123,15 @@ impl IrCache {
         let slot = &mut t.irs[id as usize];
         slot.get_or_insert(ir).clone()
     }
+}
+
+/// What running one instruction gives ([`Runtime::vm_step`]).
+#[cfg_attr(not(prom_native), allow(dead_code))]
+pub(super) enum Step {
+    /// The next instruction to run.
+    At(usize),
+    /// The flow returned this value.
+    Ret(Value),
 }
 
 /// The value of an operand, lent.
@@ -336,7 +372,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
             Some(h) => Err(h),
             None => {
                 self.depth += 1;
-                let out = self.exec(ir, nb, 0);
+                let out = self.run_ir(ir, nb);
                 self.depth -= 1;
                 out
             }
@@ -380,16 +416,51 @@ impl<'p, 'a> Runtime<'p, 'a> {
             }
         }
         self.depth += 1;
-        let out = self.exec(ir, nb, 0);
+        let out = self.run_ir(ir, nb);
         self.depth -= 1;
         out
     }
 
+    /// Runs a whole flow on the frame at `base`: natively when the engine
+    /// is [`Engine::Native`] and the flow could be compiled, else on the
+    /// virtual machine.
+    #[inline]
+    fn run_ir(&mut self, ir: &Ir, base: usize) -> Result<Value, Halt> {
+        if self.engine == Engine::Native
+            && let Some(code) = native::code(&self.p.shapes.ir, ir)
+        {
+            return native::run(self, ir, base, code);
+        }
+        self.exec(ir, base, 0)
+    }
+
     /// Runs the IR of a flow from instruction `pc`, on the frame at `base`,
-    /// until it returns or fails. The instructions that jump, and the
-    /// simplest ones, are here; the others are in [`Runtime::step`], so that
-    /// this loop stays small.
-    fn exec(&mut self, ir: &Ir, base: usize, mut pc: usize) -> Result<Value, Halt> {
+    /// until it returns or fails.
+    fn exec(&mut self, ir: &Ir, base: usize, pc: usize) -> Result<Value, Halt> {
+        match self.exec_at::<false>(ir, base, pc)? {
+            Step::Ret(v) => Ok(v),
+            Step::At(_) => unreachable!("the virtual machine runs until the flow returns"),
+        }
+    }
+
+    /// Runtime entry point for native code: runs the one instruction at
+    /// `pc`, as the virtual machine does, and says where to go next.
+    #[cfg_attr(not(prom_native), allow(dead_code))]
+    pub(super) fn vm_step(&mut self, ir: &Ir, base: usize, pc: usize) -> Result<Step, Halt> {
+        self.exec_at::<true>(ir, base, pc)
+    }
+
+    /// Runs the IR of a flow from instruction `pc`, on the frame at `base`:
+    /// until it returns or fails, or (`ONE`) only that instruction. The
+    /// instructions that jump, and the simplest ones, are here; the others
+    /// are in [`Runtime::step`], so that this loop stays small.
+    #[inline]
+    fn exec_at<const ONE: bool>(
+        &mut self,
+        ir: &Ir,
+        base: usize,
+        mut pc: usize,
+    ) -> Result<Step, Halt> {
         // The value of an operand, lent.
         macro_rules! rd {
             ($op:expr) => {
@@ -584,28 +655,21 @@ impl<'p, 'a> Runtime<'p, 'a> {
                     end,
                     item,
                     exit,
-                } => {
-                    let (c, e) = match (
-                        &self.stack[base + cur as usize],
-                        &self.stack[base + end as usize],
-                    ) {
-                        (Some(Value::Int(c)), Some(Value::Int(e))) => (*c, *e),
-                        _ => {
-                            pc = exit as usize;
-                            continue;
-                        }
-                    };
-                    if c > e {
-                        pc = exit as usize;
-                        continue;
+                } => match (
+                    &self.stack[base + cur as usize],
+                    &self.stack[base + end as usize],
+                ) {
+                    (Some(Value::Int(c)), Some(Value::Int(e))) if c <= e => {
+                        let (c, e) = (*c, *e);
+                        set!(item, Value::Int(c));
+                        self.stack[base + cur as usize] = if c == e {
+                            None
+                        } else {
+                            Some(Value::Int(c + 1))
+                        };
                     }
-                    set!(item, Value::Int(c));
-                    self.stack[base + cur as usize] = if c == e {
-                        None
-                    } else {
-                        Some(Value::Int(c + 1))
-                    };
-                }
+                    _ => pc = exit as usize,
+                },
                 Ins::Tick {
                     counter,
                     limit,
@@ -620,7 +684,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                     }
                     set!(counter, Value::Int(rounds as i64 + 1));
                 }
-                Ins::Ret { a } => return Ok(own!(a)),
+                Ins::Ret { a } => return Ok(Step::Ret(own!(a))),
                 // The commonest built-ins on a value that is lent, when they
                 // cannot fail, here; the others in `vm_builtin`.
                 Ins::Call {
@@ -682,6 +746,9 @@ impl<'p, 'a> Runtime<'p, 'a> {
                     set!(dst, v);
                 }
                 ref other => self.step(ir, base, other)?,
+            }
+            if ONE {
+                return Ok(Step::At(pc));
             }
         }
     }

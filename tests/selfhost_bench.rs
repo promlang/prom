@@ -9,6 +9,10 @@
 //! Each input is read a few times and the best time is printed (processor
 //! time, where the platform gives it). The token count is checked against
 //! the Rust lexer, so a faster but wrong interpreter does not go unnoticed.
+//!
+//! `PROM_ENGINE=native` times the native engine instead of the virtual
+//! machine. A flow is compiled the first time it runs, so the best time
+//! leaves compiling out; each test then prints how long compiling took.
 
 use prom::lexer;
 use prom::project::{self, Project};
@@ -387,4 +391,17 @@ fn checker_timings() {
         "{:>9.3} s  checker on selfhost/ ({lines} lines)",
         time.as_secs_f64()
     );
+    compiling();
+}
+
+/// How long the native engine took to compile, so far, when it runs.
+fn compiling() {
+    if prom::runtime::Engine::default_engine() == prom::runtime::Engine::Native {
+        let s = prom::runtime::native_stats();
+        eprintln!(
+            "{:>9.3} s  compiling {} flows to native code (so far in this process)",
+            s.compile_time.as_secs_f64(),
+            s.native_flows
+        );
+    }
 }

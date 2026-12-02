@@ -497,6 +497,10 @@ pub(super) struct Ir {
     /// For each `together`: each branch's register and block.
     pub togethers: Box<[Branches]>,
     pub inlines: Box<[InlineInfo]>,
+    /// The flow compiled to native code, once the native engine first runs
+    /// it (`None`: it runs on the virtual machine). See [`super::native`].
+    #[cfg_attr(not(prom_native), allow(dead_code))]
+    pub native: std::sync::OnceLock<Option<super::native::NativeFn>>,
 }
 
 /// FNV-1a: texts in a switch are short.
@@ -789,6 +793,7 @@ impl<'p> Lower<'_, 'p, '_> {
             switches: self.switches.into(),
             togethers: self.togethers.into(),
             inlines: self.inlines.into(),
+            native: Default::default(),
         }
     }
 

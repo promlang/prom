@@ -32,8 +32,10 @@ macro_rules! value {
 
 mod code;
 mod ir;
+mod native;
 mod vm;
 use code::{About, AskCode, Branch, Call, Code, Ex, From, RunCode, Slot, St, TextFn};
+pub use native::{NativeStats, native_stats};
 pub use vm::Engine;
 
 /// Which question: module index, flow name, question name.
@@ -639,7 +641,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
         flow: &'p FlowDecl,
         inputs: Vec<Option<Value>>,
     ) -> Result<Value, Halt> {
-        if self.engine == Engine::Vm {
+        if self.engine != Engine::Tree {
             return self.vm_run(m, flow, inputs);
         }
         if self.depth >= MAX_DEPTH {

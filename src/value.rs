@@ -16,7 +16,13 @@ use std::sync::{Arc, OnceLock, Weak};
 /// payload that is shared (`Arc::make_mut`), so it is never visible through
 /// another name. `Arc` rather than `Rc`, because the branches of `together`
 /// read the values from before the block on other threads.
+///
+/// The layout is fixed (`repr(u8)`: a one-byte tag, then the payload) so
+/// that code compiled by the native engine can read and write whole numbers,
+/// numbers and yes/no in place (`src/runtime/native/jit.rs`, which checks the
+/// layout before it relies on it).
 #[derive(Clone, Debug)]
+#[repr(u8)]
 pub enum Value {
     Text(Text),
     Int(i64),

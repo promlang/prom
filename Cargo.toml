@@ -20,6 +20,24 @@ unicode-normalization = "0.1.26"
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 lsp-server = "0.10"
 lsp-types = "0.97"
+# The native engine (src/runtime/native.rs): Cranelift, JIT inside the
+# `prom` process. Experimental; not built for the browser playground.
+cranelift-codegen = { version = "0.138", optional = true }
+cranelift-frontend = { version = "0.138", optional = true }
+cranelift-jit = { version = "0.138", optional = true }
+cranelift-module = { version = "0.138", optional = true }
+cranelift-native = { version = "0.138", optional = true }
+
+[features]
+default = ["native"]
+# The experimental native engine (`PROM_ENGINE=native`, `prom run --native`).
+native = [
+    "dep:cranelift-codegen",
+    "dep:cranelift-frontend",
+    "dep:cranelift-jit",
+    "dep:cranelift-module",
+    "dep:cranelift-native",
+]
 
 [workspace]
 members = [".", "providers/anthropic", "providers/claude-code", "playground"]
@@ -34,3 +52,12 @@ inherits = "release"
 opt-level = "z"
 codegen-units = 1
 panic = "abort"
+
+# The native engine compiles flows while tests run: an unoptimized Cranelift
+# makes `cargo test` (tests/engines.rs) several times slower.
+[profile.dev.package.cranelift-codegen]
+opt-level = 2
+[profile.dev.package.cranelift-frontend]
+opt-level = 2
+[profile.dev.package.regalloc2]
+opt-level = 2

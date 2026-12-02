@@ -77,11 +77,57 @@ Usage:
                                         (for editors; see editors/README.md)
   prom --version                        Print the version
 
+`run`, `test`, `check --selfhost`, `replay` and `serve` take --native: run
+flows on the experimental native engine (Cranelift), as PROM_ENGINE=native does.
+
 The AI key is read from ANTHROPIC_API_KEY (or the variable named in prom.toml).
 ";
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // `--native`, for any command that runs flows: the experimental native
+    // engine (spec/core.md §10), as `PROM_ENGINE=native` does.
+    if matches!(
+        args.first().map(String::as_str),
+        Some("run" | "test" | "check" | "replay" | "serve")
+    ) && let Some(at) = args.iter().position(|a| a == "--native")
+    {
+        args.remove(at);
+        prom::runtime::Engine::set_default(prom::runtime::Engine::Native);
+    }
+    if prom::runtime::Engine::default_engine() == prom::runtime::Engine::Native
+        && !prom::runtime::Engine::native_available()
+    {
+        eprintln!(
+            "prom: this build has no native engine (the `native` feature); flows run on the virtual machine"
+        );
+    }
+    let code = command(&args);
+    if std::env::var_os("PROM_NATIVE_STATS").is_some() {
+        let s = prom::runtime::native_stats();
+        let vm: Vec<String> = s
+            .vm_flows
+            .iter()
+            .map(|(why, n)| format!("{n} ({why})"))
+            .collect();
+        eprintln!(
+            "native: {} flow(s) compiled, {} on the virtual machine{}; {} instruction(s) inline, {} through the kernel; compiling took {:.1} ms",
+            s.native_flows,
+            s.vm_flow_count(),
+            if vm.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", vm.join(", "))
+            },
+            s.inline_instructions,
+            s.kernel_instructions,
+            s.compile_time.as_secs_f64() * 1000.0
+        );
+    }
+    code
+}
+
+fn command(args: &[String]) -> ExitCode {
     match args.first().map(String::as_str) {
         Some("check") => cmd_check(&args[1..]),
         Some("run") => cmd_run(&args[1..]),

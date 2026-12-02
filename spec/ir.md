@@ -12,8 +12,10 @@ program:
 - the **interpreter**, a virtual machine that runs the IR
   (`src/runtime/vm.rs`), used by `prom run`, `prom test`, traces and
   `prom replay`, `prom serve` and the browser playground;
-- later, an **ahead-of-time compiler** that lowers the same IR to native
-  code through Cranelift (`prom build`), with the Rust runtime as its kernel.
+- the **native engine** (experimental, §9), which compiles the same IR to
+  machine code with Cranelift, inside the `prom` process, with the Rust
+  runtime as its kernel (`PROM_ENGINE=native`, `prom run --native`); later
+  also ahead of time (`prom build`).
 
 So the IR is shaped for both: explicit control flow, registers, operations
 typed where the types are known, and every service the code needs from the
@@ -21,7 +23,7 @@ runtime behind a small set of entry points (§5), which become the boundary
 between native code and the runtime kernel.
 
 The tree interpreter that came before the VM (`src/runtime/code.rs`) is
-kept behind `PROM_INTERP=tree`, and `tests/engines.rs` checks that both
+kept behind `PROM_INTERP=tree`, and `tests/engines.rs` checks that all
 engines give the same results.
 
 ## 1. Flows and frames
@@ -149,6 +151,7 @@ between generated code and the runtime kernel.
 | `vm_together` | `Together` | runs each branch on its own thread with a copy of the frame (values are shared, never changed), merges values, the path and the trace in written order, the first branch written that fails deciding; in written order, one after the other, with `in_order` and in WebAssembly |
 | `vm_builtin` | `Call`, `CallN` | the built-ins (`spec/core.md` §5.10), files read with `read_file` included |
 | `vm_record`, `vm_add` | `Record`, `Add` | records and `+` |
+| `vm_step` | native code (§9) | runs one instruction as the virtual machine does, and gives the next one, the value returned, or the failure |
 
 Values (`src/value.rs`) are the runtime's: shared, copied on write,
 reference counted. Every failure is a `Halt`: an error, `stop with`, or a
@@ -173,8 +176,9 @@ or of the prom checker share it. A runtime keeps its own list of the IR it
 has used, by flow number, so a `run` finds its callee without a lock.
 
 `PROM_IR_DUMP=flow1,flow2` prints the instructions of the named flows to
-standard error when they are lowered. `PROM_INTERP=tree` runs flows on the
-tree interpreter instead.
+standard error when they are lowered. `PROM_ENGINE` picks the engine:
+`vm` (the default), `native` (§9) or `tree` (the tree interpreter;
+`PROM_INTERP=tree` too).
 
 For example, this flow:
 
@@ -218,7 +222,55 @@ flow count_up (7 registers):
 
 ## 8. What is stable
 
-Nothing here. What a program does is defined by `spec/core.md`; both
-engines follow it, and the IR is one way of doing so. The instructions,
+Nothing here. What a program does is defined by `spec/core.md`; every
+engine follows it, and the IR is one way of doing so. The instructions,
 their operands, the entry points and the inlining limit will change as
 the native backend is built.
+
+## 9. The native engine (experimental)
+
+`PROM_ENGINE=native` (or `--native` on `prom run`, `test`,
+`check --selfhost`, `replay` and `serve`) compiles each flow to machine
+code with Cranelift the first time it runs, inside the `prom` process
+(`src/runtime/native/`). It gives exactly what the virtual machine gives:
+the same values, the same errors with the same messages, the same traces.
+`tests/engines.rs` checks it on every example, fixture and checker input.
+
+It is built with the `native` cargo feature (on by default) on 64-bit
+hosts, and never for WebAssembly (the playground). Where it is not built,
+`PROM_ENGINE=native` runs every flow on the virtual machine.
+
+**Frames.** Registers stay where the virtual machine keeps them, on the
+runtime's register stack, so native code and the kernel share them, and a
+flow can stop on either side. Each value is 32 bytes: a one-byte tag, then
+the payload (`Value` is `repr(u8)`; the engine checks the layout once and
+compiles nothing if it is not the expected one).
+
+**A flow is native or not, whole.** A flow with an instruction the engine
+does not compile runs on the virtual machine, whole. Flows of both kinds
+run each other through `vm_call` and `vm_start`, so a native flow can run
+one on the virtual machine and the other way around.
+
+**What lowers to machine code.** Every block of the IR becomes a block of
+machine code, and every jump a machine jump. Each instruction is compiled
+in one of three ways:
+
+| How | Instructions |
+|---|---|
+| **Inline**: machine code does the common case without calling the runtime, and calls `vm_step` for the rest (another kind of value, an overflow, a register holding a value that must be freed) | `Jmp`; `Mov` of a constant number, yes/no or `missing`, of a register holding one of those, and of any value out of a temporary; `Clear`, `ClearRange`, `Copy`; `AddInt`, `SubInt`, `MulInt`, `Add`, and `Bin` for `-`, `*` and the comparisons, on whole numbers (overflow checked); `Call` of `div` and `rem` by a positive whole number; `NeedInt`; `Br`, `BrCmp`, `BrCmpInt` on whole numbers, `BrSet`, `BrMissing`; `RangeNext`, `Tick`; `Inputs` when each input is declared `integer`, `text` or `yes/no` |
+| **Through the kernel**: one call of `vm_step` (`prom_rt_step` for generated code), then a native jump to the instruction it names | everything else: texts, lists, records, tables, the built-ins, `Index`, `Field`, paths, `Switch`, `BrText`, `BrEq`, `BrIn`, `IterNext`, `Run`, `Ask`, `Ret`, `Stop`, `Fail`, `NoMatch` |
+| **On the virtual machine**: the whole flow | `Together` (its branches run on other threads, from inside the flow's code) |
+
+The kernel functions generated code calls are `prom_rt_step` (one
+instruction, as `vm_step`) and `prom_rt_clear` (a register lets its value
+go). They take the context of the running flow (its registers, the runtime,
+the IR) and are the boundary an ahead-of-time build will link against.
+
+`PROM_NATIVE_STATS=1` prints, when `prom` ends, how many flows were
+compiled, how many run on the virtual machine and why, how many
+instructions were compiled inline and through the kernel, and how long
+compiling took.
+
+**Cost.** A flow is compiled when it first runs, every time `prom` starts:
+on short runs, compiling can take longer than running. Compiled code is
+not cached between runs yet.
