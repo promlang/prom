@@ -136,6 +136,11 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   - The value of `add x to list` is checked when `list` cannot be changed
     or is not a list, and so is a value that E0264 rejects in `when`; only
     the value's own problems are reported.
+  - The values given to a flow are checked when the flow cannot be told
+    (`run billing.g`, with two modules called `billing`) and when it has
+    no input of that name (E0253); so are the fields of a choice written
+    as a record (`mood { ... }`, E0250) and of `{ kind: x, ... }` when `x`
+    is not an option (E0261).
 
 ### Self-hosting
 
@@ -160,6 +165,19 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   one line and copies with `with`, with E0118 as `prom ast` reports it. The
   prom checker reports E0214, and the problems of the fields of options
   (E0211, E0212, E0207, E0257).
+- The checker written in prom, part 2 (new `selfhost/values.prom` and
+  `calls.prom`): it types values the way `prom check` does, so it reports
+  17 more codes exactly, messages, notes and ranges included: unknown
+  names, values of the wrong type, fields, records, copies, options of
+  choices, conditions, lists and tables, calls of flows and built-ins,
+  `about` and `using` on questions, answers that hold themselves, names
+  made in two branches with different types, and values that may be
+  missing (E0224, E0240, E0244, E0246, E0247, E0250 to E0256, E0258,
+  E0259, E0261, E0264, W0280). The two guesses of part 1 (the type of a
+  value made by `set`, the item of a `for each` loop) are gone.
+  `tests/selfhost_checker.rs` compares 43 codes on 204 inputs (704
+  diagnostics, all matching), and its randomly broken inputs now also put
+  values of every type in place of words.
 - The checker written in prom uses the new features: the declarations,
   statements and types of the tree are choices with fields, read in `when`
   branches and checked (17 of its 20 untyped reads of nodes are gone); its
