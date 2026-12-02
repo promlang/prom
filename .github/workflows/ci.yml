@@ -15,6 +15,8 @@ jobs:
           components: clippy, rustfmt
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: clippy without the native engine (the `native` feature off)
+        run: cargo clippy --no-default-features --all-targets -- -D warnings
       - run: cargo test --workspace
       - name: prom check examples
         run: |

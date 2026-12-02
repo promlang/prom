@@ -18,7 +18,7 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   `together` runs on the virtual machine, and flows of both kinds run each
   other. It gives byte-identical results to the virtual machine on every
   example, fixture and checker input (`tests/engines.rs`). A loop over
-  whole numbers runs about 8 times faster; the prom checker runs about as
+  whole numbers runs about 6 times faster; the prom checker runs about as
   fast as on the virtual machine, and compiling its flows adds about
   0.2 s to each run. `PROM_NATIVE_STATS=1` prints what was compiled. It is
   behind the `native` cargo feature (on by default; it adds about 2.4 MB
