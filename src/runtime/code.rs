@@ -17,7 +17,7 @@
 
 use super::{Runtime, has_fallback};
 use crate::ast::*;
-use crate::value::{Schema, Text, Value};
+use crate::value::{Schema, Value};
 use std::collections::{BTreeMap, HashMap};
 
 /// A slot of a frame.
@@ -148,8 +148,8 @@ pub(super) enum Ex<'p> {
     /// A number, yes/no, `missing`, an answer of a choice, a table or list
     /// made once.
     Const(Value),
-    /// Text written in the program.
-    Text(Text),
+    /// Text written in the program (a [`Value::Text`]).
+    Text(Value),
     /// A variable, an input or a loop item; when it has no value, the name
     /// is an answer of a choice: `label`.
     Var {
@@ -588,7 +588,7 @@ impl<'p> Compiler<'_, 'p, '_> {
         match &e.kind {
             ExprKind::Int(n) => Ex::Const(Value::Int(*n)),
             ExprKind::Float(f) => Ex::Const(Value::Num(*f)),
-            ExprKind::Str(s) => Ex::Text(Text::from(s.as_str())),
+            ExprKind::Str(s) => Ex::Text(Value::text(s.as_str())),
             ExprKind::Bool(b) => Ex::Const(Value::Bool(*b)),
             ExprKind::Missing => Ex::Const(Value::Missing),
             // A name that is not a variable is an answer of a choice (`billing`).
@@ -675,8 +675,7 @@ impl<'p> Compiler<'_, 'p, '_> {
                 let fixed: Option<Vec<Value>> = items
                     .iter()
                     .map(|i| match i {
-                        Ex::Const(v) => Some(v.clone()),
-                        Ex::Text(t) => Some(Value::Text(t.clone())),
+                        Ex::Const(v) | Ex::Text(v) => Some(v.clone()),
                         _ => None,
                     })
                     .collect();

@@ -16,6 +16,21 @@ use std::time::Instant;
 use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
 
+/// `value!(rt, fr, e, held)`: a look at the value of `e`, lent where it can
+/// be (see [`lend`]), otherwise worked out into `held`, a variable declared
+/// before it and kept as long as the look.
+macro_rules! value {
+    ($rt:expr, $fr:expr, $e:expr, $held:ident) => {
+        match lend($fr, $e) {
+            Some(v) => v,
+            None => {
+                $held = $rt.eval($fr, $e)?;
+                &$held
+            }
+        }
+    };
+}
+
 mod code;
 use code::{About, AskCode, Branch, Call, Code, Ex, From, RunCode, Slot, St, TextFn};
 
@@ -624,7 +639,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                     let more = self.eval(fr, more)?;
                     let current = fr.slots[*slot].replace(Value::Missing);
                     let current = current.unwrap_or(Value::Missing);
-                    fr.slots[*slot] = Some(add(current, more)?);
+                    fr.slots[*slot] = Some(add(current, &more)?);
                 } else {
                     let v = self.eval(fr, value)?;
                     fr.slots[*slot] = Some(v);
@@ -687,18 +702,26 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 arms,
                 otherwise,
             } => {
-                let subject = self.eval(fr, subject)?;
-                for (values, body) in arms {
-                    for v in values {
-                        if self.equals(fr, v, &subject)? {
-                            return self.block(fr, body);
+                let body = {
+                    let held;
+                    let subject = value!(self, &*fr, subject, held);
+                    let mut matched = None;
+                    'arms: for (values, body) in arms {
+                        for v in values {
+                            if self.equals(fr, v, subject)? {
+                                matched = Some(body);
+                                break 'arms;
+                            }
                         }
                     }
-                }
-                match otherwise {
-                    Some(b) => return self.block(fr, b),
-                    None => return Err(Halt::Error(format!("no `when` matched `{subject}`"))),
-                }
+                    match (matched, otherwise) {
+                        (Some(b), _) | (None, Some(b)) => b,
+                        (None, None) => {
+                            return Err(Halt::Error(format!("no `when` matched `{subject}`")));
+                        }
+                    }
+                };
+                return self.block(fr, body);
             }
             St::ForEach { slot, iter, body } => {
                 let Value::List(items) = self.eval(fr, iter)? else {
@@ -753,7 +776,8 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 return Ok(Next::Done(v));
             }
             St::Stop(message) => {
-                let msg = self.eval(fr, message)?;
+                let held;
+                let msg = value!(self, &*fr, message, held);
                 return Err(Halt::Stop(msg.to_string()));
             }
             St::HandOver(run) => {
@@ -1017,8 +1041,9 @@ impl<'p, 'a> Runtime<'p, 'a> {
     // ----- expressions -----
 
     fn truthy(&mut self, fr: &Frame<'_, 'p>, e: &Ex<'p>) -> Result<bool, Halt> {
-        match self.eval(fr, e)? {
-            Value::Bool(b) => Ok(b),
+        let held;
+        match value!(self, fr, e, held) {
+            Value::Bool(b) => Ok(*b),
             other => Err(Halt::Error(format!(
                 "a condition must be yes/no, got {}",
                 other.kind()
@@ -1026,14 +1051,12 @@ impl<'p, 'a> Runtime<'p, 'a> {
         }
     }
 
+    /// The value of `e`, worked out. Where only a look at it is needed,
+    /// `value!` lends it instead, when it can (see [`lend`]).
     fn eval(&mut self, fr: &Frame<'_, 'p>, e: &Ex<'p>) -> Result<Value, Halt> {
         Ok(match e {
-            Ex::Const(v) => v.clone(),
-            Ex::Text(t) => Value::Text(t.clone()),
-            Ex::Var { slot, label } => match &fr.slots[*slot] {
-                Some(v) => v.clone(),
-                None => label.clone(),
-            },
+            Ex::Const(v) | Ex::Text(v) => v.clone(),
+            Ex::Var { slot, label } => fr.slots[*slot].as_ref().unwrap_or(label).clone(),
             Ex::Field {
                 base,
                 name,
@@ -1045,7 +1068,8 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 {
                     return unset.clone().map_err(Halt::Error);
                 }
-                match self.eval(fr, base)? {
+                let held;
+                match value!(self, fr, base, held) {
                     Value::Record(r) => r.get(*name).cloned().unwrap_or(Value::Missing),
                     Value::Missing => {
                         return Err(Halt::Error(format!(
@@ -1064,18 +1088,21 @@ impl<'p, 'a> Runtime<'p, 'a> {
             // `list[i]` is `item(list, i)`: items are numbered from 1.
             // `table[k]` is the value of key `k`, or `missing`.
             Ex::Index(base, idx) => {
-                let (base, i) = (self.eval(fr, base)?, self.eval(fr, idx)?);
-                match &base {
+                let (held, held_i);
+                let base = value!(self, fr, base, held);
+                let i = value!(self, fr, idx, held_i);
+                match base {
                     Value::Table(t) => {
-                        let key = text_arg("table[...]", i)?;
+                        let key = text_ref("table[...]", i)?;
                         t.get(key.as_str()).cloned().unwrap_or(Value::Missing)
                     }
-                    _ => item(&base, &i)?,
+                    base => item(base, i)?,
                 }
             }
             Ex::Has(table, key) => {
-                let t = self.eval(fr, table)?;
-                let key = text_arg("has", self.eval(fr, key)?)?;
+                let (held, held_key);
+                let t = value!(self, fr, table, held);
+                let key = text_ref("has", value!(self, fr, key, held_key))?;
                 match t {
                     Value::Table(t) => Value::Bool(t.contains_key(key.as_str())),
                     other => {
@@ -1089,24 +1116,35 @@ impl<'p, 'a> Runtime<'p, 'a> {
             Ex::Call(c) => self.call(fr, c)?,
             Ex::Run(run) => self.run_call(fr, run)?,
             Ex::Not(inner) => Value::Bool(!self.truthy(fr, inner)?),
-            Ex::Neg(inner) => match self.eval(fr, inner)? {
-                Value::Int(n) => Value::Int(-n),
-                Value::Num(n) => Value::Num(-n),
-                other => {
-                    return Err(Halt::Error(format!(
-                        "`-` needs a number, got {}",
-                        other.kind()
-                    )));
+            Ex::Neg(inner) => {
+                let held;
+                match value!(self, fr, inner, held) {
+                    Value::Int(n) => Value::Int(-n),
+                    Value::Num(n) => Value::Num(-n),
+                    other => {
+                        return Err(Halt::Error(format!(
+                            "`-` needs a number, got {}",
+                            other.kind()
+                        )));
+                    }
                 }
-            },
+            }
             Ex::And(l, r) => Value::Bool(self.truthy(fr, l)? && self.truthy(fr, r)?),
             Ex::Or(l, r) => Value::Bool(self.truthy(fr, l)? || self.truthy(fr, r)?),
             Ex::IsText { value, text, eq } => {
-                let a = self.eval(fr, value)?;
-                Value::Bool(is_text(&a, text) == *eq)
+                let held;
+                Value::Bool(is_text(value!(self, fr, value, held), text) == *eq)
+            }
+            // `+` may append to its left side in place, so it takes it.
+            Ex::Binary(BinOp::Add, l, r) => {
+                let a = self.eval(fr, l)?;
+                let held;
+                add(a, value!(self, fr, r, held))?
             }
             Ex::Binary(op, l, r) => {
-                let (a, b) = (self.eval(fr, l)?, self.eval(fr, r)?);
+                let (held_l, held_r);
+                let a = value!(self, fr, l, held_l);
+                let b = value!(self, fr, r, held_r);
                 binary(*op, a, b)?
             }
             Ex::OneOfValue {
@@ -1114,9 +1152,10 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 only,
                 negated,
             } => {
-                let v = self.eval(fr, value)?;
-                let found = match self.eval(fr, only)? {
-                    Value::List(list) if !matches!(v, Value::List(_)) => list.contains(&v),
+                let (held, held_only);
+                let v = value!(self, fr, value, held);
+                let found = match value!(self, fr, only, held_only) {
+                    Value::List(list) if !matches!(v, Value::List(_)) => list.contains(v),
                     other => other == v,
                 };
                 Value::Bool(found != *negated)
@@ -1126,10 +1165,11 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 items,
                 negated,
             } => {
-                let v = self.eval(fr, value)?;
+                let held;
+                let v = value!(self, fr, value, held);
                 let mut found = false;
                 for it in items {
-                    if self.equals(fr, it, &v)? {
+                    if self.equals(fr, it, v)? {
                         found = true;
                         break;
                     }
@@ -1170,43 +1210,51 @@ impl<'p, 'a> Runtime<'p, 'a> {
 
     fn call(&mut self, fr: &Frame<'_, 'p>, c: &Call<'p>) -> Result<Value, Halt> {
         match c {
-            Call::Count(x) => match self.eval(fr, x)? {
-                Value::List(items) => Ok(Value::Int(items.len() as i64)),
-                Value::Text(s) => Ok(Value::Int(s.char_len() as i64)),
-                Value::Table(t) => Ok(Value::Int(t.len() as i64)),
-                other => Err(Halt::Error(format!(
-                    "`count` needs a list, text or a table, got {}",
-                    other.kind()
-                ))),
-            },
+            Call::Count(x) => {
+                let held;
+                match value!(self, fr, x, held) {
+                    Value::List(items) => Ok(Value::Int(items.len() as i64)),
+                    Value::Text(s) => Ok(Value::Int(s.char_len() as i64)),
+                    Value::Table(t) => Ok(Value::Int(t.len() as i64)),
+                    other => Err(Halt::Error(format!(
+                        "`count` needs a list, text or a table, got {}",
+                        other.kind()
+                    ))),
+                }
+            }
             // The keys in Unicode code point order (`BTreeMap` keeps them
             // sorted by their UTF-8 bytes, which is the same order).
-            Call::Keys(x) => match self.eval(fr, x)? {
-                Value::Table(t) => Ok(Value::list(
-                    t.keys().map(|k| Value::text(k.as_str())).collect(),
-                )),
-                other => Err(Halt::Error(format!(
-                    "`keys` needs a table, got {}",
-                    other.kind()
-                ))),
-            },
+            Call::Keys(x) => {
+                let held;
+                match value!(self, fr, x, held) {
+                    Value::Table(t) => Ok(Value::list(
+                        t.keys().map(|k| Value::text(k.as_str())).collect(),
+                    )),
+                    other => Err(Halt::Error(format!(
+                        "`keys` needs a table, got {}",
+                        other.kind()
+                    ))),
+                }
+            }
             Call::Sum(list, field) => {
-                let Value::List(items) = self.eval(fr, list)? else {
+                let held;
+                let Value::List(items) = value!(self, fr, list, held) else {
                     return Err(Halt::Error("`sum` needs a list".into()));
                 };
                 let mut total = Value::Int(0);
                 for it in items.iter() {
                     let v = match it {
-                        Value::Record(r) => r.get(*field).cloned().unwrap_or(Value::Missing),
-                        other => other.clone(),
+                        Value::Record(r) => r.get(*field).unwrap_or(&MISSING),
+                        other => other,
                     };
-                    total = arith(BinOp::Add, &total, &v)?;
+                    total = arith(BinOp::Add, &total, v)?;
                 }
                 Ok(total)
             }
             Call::ReadFile(path) => {
-                let path = text_arg("read_file", self.eval(fr, path)?)?;
-                read_project_file(self.p, &path).map(Value::text)
+                let held;
+                let path = text_ref("read_file", value!(self, fr, path, held))?;
+                read_project_file(self.p, path).map(Value::text)
             }
             Call::First(list) | Call::Last(list) => {
                 let name = if matches!(c, Call::First(_)) {
@@ -1214,7 +1262,8 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 } else {
                     "last"
                 };
-                match self.eval(fr, list)? {
+                let held;
+                match value!(self, fr, list, held) {
                     Value::List(items) => {
                         let pick = if name == "first" {
                             items.first()
@@ -1234,23 +1283,25 @@ impl<'p, 'a> Runtime<'p, 'a> {
             }
             Call::Part(args) => {
                 let [list, from, to] = &**args;
-                let v = self.eval(fr, list)?;
-                let from = int_arg("part", self.eval(fr, from)?)?;
-                let to = int_arg("part", self.eval(fr, to)?)?;
+                let (held, held_from, held_to);
+                let v = value!(self, fr, list, held);
+                let from = int_ref("part", value!(self, fr, from, held_from))?;
+                let to = int_ref("part", value!(self, fr, to, held_to))?;
                 let (skip, take) = part_range(from, to);
                 match v {
                     Value::List(items) => Ok(Value::list(
                         items.iter().skip(skip).take(take).cloned().collect(),
                     )),
                     other => {
-                        let t = text_arg("part", other)?;
+                        let t = text_ref("part", other)?;
                         Ok(Value::Text(t.chars_range(skip, skip.saturating_add(take))))
                     }
                 }
             }
             Call::Item(list, i) => {
-                let (list, i) = (self.eval(fr, list)?, self.eval(fr, i)?);
-                item(&list, &i)
+                let (held, held_i);
+                let list = value!(self, fr, list, held);
+                item(list, value!(self, fr, i, held_i))
             }
             // The default is worked out only when it is needed.
             Call::ValueOr(x, default) => match self.eval(fr, x)? {
@@ -1258,10 +1309,11 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 v => Ok(v),
             },
             Call::Sort(list, field) => {
-                let Value::List(items) = self.eval(fr, list)? else {
+                let held;
+                let Value::List(items) = value!(self, fr, list, held) else {
                     return Err(Halt::Error("`sort` needs a list".into()));
                 };
-                sort(&items, *field).map(Value::list)
+                sort(items, *field).map(Value::list)
             }
             Call::Div(a, b) | Call::Rem(a, b) => {
                 let name = if matches!(c, Call::Div(..)) {
@@ -1269,16 +1321,25 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 } else {
                     "rem"
                 };
-                let a = int_arg(name, self.eval(fr, a)?)?;
-                let b = int_arg(name, self.eval(fr, b)?)?;
+                let (held_a, held_b);
+                let a = int_ref(name, value!(self, fr, a, held_a))?;
+                let b = int_ref(name, value!(self, fr, b, held_b))?;
                 div_rem(name, a, b)
             }
             Call::Plain(name, f, args) => {
-                let mut values = Vec::with_capacity(args.len());
+                // Lent where they can be; the others are worked out, in order.
+                let mut held = Vec::with_capacity(args.len());
                 for a in args {
-                    values.push(self.eval(fr, a)?);
+                    if lend(fr, a).is_none() {
+                        held.push(self.eval(fr, a)?);
+                    }
                 }
-                text_builtin(name, *f, values)
+                let mut held = held.iter();
+                let values: Vec<&Value> = args
+                    .iter()
+                    .map(|a| lend(fr, a).unwrap_or_else(|| held.next().unwrap_or(&MISSING)))
+                    .collect();
+                text_builtin(name, *f, &values)
             }
         }
     }
@@ -1287,17 +1348,45 @@ impl<'p, 'a> Runtime<'p, 'a> {
     /// the program (`c is "#"`, `when c is "("`, `is one of "a", "b"`).
     fn equals(&mut self, fr: &Frame<'_, 'p>, e: &Ex<'p>, v: &Value) -> Result<bool, Halt> {
         Ok(match e {
-            Ex::Text(t) => is_text(v, t.as_str()),
-            _ => self.eval(fr, e)? == *v,
+            Ex::Text(Value::Text(t)) => is_text(v, t.as_str()),
+            _ => {
+                let held;
+                value!(self, fr, e, held) == v
+            }
         })
     }
 }
 
-/// `a <op> b` for the operators that work out both sides first.
-fn binary(op: BinOp, a: Value, b: Value) -> Result<Value, Halt> {
-    if op == BinOp::Add {
-        return add(a, b);
+/// `missing`, to lend where a value has no field of a name.
+static MISSING: Value = Value::Missing;
+
+/// The value of `e` without working anything out, where it is a name, the
+/// fields of a name or a value written in the program: lent by the frame or
+/// the code, so looking at it copies nothing. `None` for anything else, and
+/// where reading a field would fail.
+fn lend<'f>(fr: &'f Frame<'_, '_>, e: &'f Ex<'_>) -> Option<&'f Value> {
+    match e {
+        Ex::Const(v) | Ex::Text(v) => Some(v),
+        Ex::Var { slot, label } => Some(fr.slots[*slot].as_ref().unwrap_or(label)),
+        Ex::Field {
+            base, name, root, ..
+        } => {
+            if let Some(s) = root
+                && fr.slots[*s].is_none()
+            {
+                return None;
+            }
+            match lend(fr, base)? {
+                Value::Record(r) => Some(r.get(*name).unwrap_or(&MISSING)),
+                _ => None,
+            }
+        }
+        _ => None,
     }
+}
+
+/// `a <op> b` for the operators that compare or count, `+` aside.
+fn binary(op: BinOp, a: &Value, b: &Value) -> Result<Value, Halt> {
     Ok(match op {
         BinOp::Eq => Value::Bool(a == b),
         BinOp::Ne => Value::Bool(a != b),
@@ -1316,7 +1405,7 @@ fn binary(op: BinOp, a: Value, b: Value) -> Result<Value, Halt> {
                 _ => x >= y,
             })
         }
-        _ => arith(op, &a, &b)?,
+        _ => arith(op, a, b)?,
     })
 }
 
@@ -1400,10 +1489,10 @@ fn div_rem(name: &str, a: i64, b: i64) -> Result<Value, Halt> {
 
 /// `a + b`: joins texts and lists, adds numbers. Appends in place when `a`
 /// is the only name for its text or list.
-fn add(a: Value, b: Value) -> Result<Value, Halt> {
+fn add(a: Value, b: &Value) -> Result<Value, Halt> {
     match (a, b) {
         (Value::Text(mut x), Value::Text(y)) => {
-            x.push_str(&y);
+            x.push_str(y);
             Ok(Value::Text(x))
         }
         (Value::List(mut x), Value::List(y)) => {
@@ -1420,7 +1509,7 @@ fn add(a: Value, b: Value) -> Result<Value, Halt> {
             }
             Ok(Value::List(x))
         }
-        (x, y) => arith(BinOp::Add, &x, &y),
+        (x, y) => arith(BinOp::Add, &x, y),
     }
 }
 
@@ -1436,9 +1525,23 @@ fn text_arg(name: &str, v: Value) -> Result<Text, Halt> {
     }
 }
 
-fn int_arg(name: &str, v: Value) -> Result<i64, Halt> {
+fn text_ref<'v>(name: &str, v: &'v Value) -> Result<&'v Text, Halt> {
     match v {
-        Value::Int(n) => Ok(n),
+        Value::Text(s) => Ok(s),
+        other => Err(Halt::Error(format!(
+            "`{name}` needs text, got {}",
+            other.kind()
+        ))),
+    }
+}
+
+fn int_arg(name: &str, v: Value) -> Result<i64, Halt> {
+    int_ref(name, &v)
+}
+
+fn int_ref(name: &str, v: &Value) -> Result<i64, Halt> {
+    match v {
+        Value::Int(n) => Ok(*n),
         other => Err(Halt::Error(format!(
             "`{name}` needs a whole number, got {}",
             other.kind()
@@ -1507,9 +1610,9 @@ fn number_of(t: &str) -> Option<Value> {
 }
 
 /// The built-ins that only look at their values (no flow state, no files).
-fn text_builtin(name: &str, f: TextFn, args: Vec<Value>) -> Result<Value, Halt> {
-    let arg = |i: usize| args.get(i).cloned().unwrap_or(Value::Missing);
-    let text = |i: usize| text_arg(name, arg(i));
+fn text_builtin(name: &str, f: TextFn, args: &[&Value]) -> Result<Value, Halt> {
+    let arg = |i: usize| args.get(i).copied().unwrap_or(&MISSING);
+    let text = |i: usize| text_ref(name, arg(i));
     Ok(match f {
         TextFn::Length => Value::Int(text(0)?.char_len() as i64),
         TextFn::Characters => {
@@ -1545,10 +1648,9 @@ fn text_builtin(name: &str, f: TextFn, args: Vec<Value>) -> Result<Value, Halt> 
             };
             let parts = items
                 .iter()
-                .map(|v| text_arg(name, v.clone()))
+                .map(|v| text_ref(name, v).map(|t| t.as_str()))
                 .collect::<Result<Vec<_>, _>>()?;
-            let parts: Vec<&str> = parts.iter().map(Text::as_str).collect();
-            Value::text(parts.join(&text(1)?))
+            Value::text(parts.join(text(1)?))
         }
         TextFn::TextOf => match arg(0) {
             v @ (Value::Text(_)
@@ -1563,21 +1665,21 @@ fn text_builtin(name: &str, f: TextFn, args: Vec<Value>) -> Result<Value, Halt> 
                 )));
             }
         },
-        TextFn::NumberOf => number_of(&text(0)?).unwrap_or(Value::Missing),
+        TextFn::NumberOf => number_of(text(0)?).unwrap_or(Value::Missing),
         // `number_of` gives an integer exactly for a whole number written
         // without a `.` that fits in 64 bits.
-        TextFn::IntegerOf => match number_of(&text(0)?) {
+        TextFn::IntegerOf => match number_of(text(0)?) {
             Some(n @ Value::Int(_)) => n,
             _ => Value::Missing,
         },
         // The same Unicode tests the lexer uses for names (spec §5.10).
-        TextFn::IsLetter => every_char(&text(0)?, char::is_alphabetic),
-        TextFn::IsNumeric => every_char(&text(0)?, char::is_numeric),
-        TextFn::IsMark => every_char(&text(0)?, is_combining_mark),
+        TextFn::IsLetter => every_char(text(0)?, char::is_alphabetic),
+        TextFn::IsNumeric => every_char(text(0)?, char::is_numeric),
+        TextFn::IsMark => every_char(text(0)?, is_combining_mark),
         TextFn::Normalize => Value::text(text(0)?.nfc().collect::<String>()),
         TextFn::Decompose => Value::text(text(0)?.nfd().collect::<String>()),
         TextFn::CharacterOf => {
-            let code = int_arg(name, arg(0))?;
+            let code = int_ref(name, arg(0))?;
             let ch = u32::try_from(code).ok().and_then(char::from_u32);
             match ch {
                 Some(c) => Value::text(c.to_string()),
