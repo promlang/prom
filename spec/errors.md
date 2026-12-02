@@ -76,7 +76,7 @@ Messages are printed in English so they are easy to search for. Each message com
 | E0258 | An `ask` whose answer holds a record type that holds itself (`stmt has:` with `body: list of stmt`), or a choice with fields that holds itself, directly or inside a list or another record: structured outputs do not take a recursive schema; give the answer a fixed depth |
 | E0259 | A field of a value of a choice with fields read (or set with `with`) where its option is not known: read it inside `when x is <option>:`, or after `if x is <option>`. A field every option has, with the same type, can be read anywhere |
 | E0260 | `when` misses an answer and has no `otherwise` |
-| E0261 | Value in `when` or `is one of` is not a possible answer (quoted text that is not spelled like an answer included), or `step.x` where `x` is not an option of `step` |
+| E0261 | Value in `when` or `is one of` is not a possible answer (quoted text that is not spelled like an answer included, and a name made in the flow, which is its value there, not an answer), or `step.x` where `x` is not an option of `step` |
 | E0263 | `when` on text or a number has no `otherwise:` (text and numbers have no closed list of values) |
 | E0264 | `when` on text or a number compares with a name or an expression; write the values out, or use `if` |
 | E0270 | A path in the flow does not end with `finish`, `stop` or `hand over to` |

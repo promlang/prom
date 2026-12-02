@@ -844,7 +844,7 @@ flow check_when scene as checker.scene and w as walk and s as statement, gives w
         for each arm in s.arms:
             for each v in arm.values:
                 set now to run when_value with scene: scene, w: now, value: v, base: base, options: options, choice: choice
-                set key to run when_key with value: v, choice: choice
+                set key to run when_key with w: now, value: v, choice: choice
                 if key is one of covered:
                     set shown to key
                     if choice:
@@ -855,7 +855,7 @@ flow check_when scene as checker.scene and w as walk and s as statement, gives w
             set now to run at_branch with w: now, branch: (run inside_branch with parent: parent, group: group, i: i)
             set narrowed to now.narrowed
             if choice and path is not "" and count(arm.values) is 1 and (run values.is_variant with symbols: syms, ty: base):
-                set label to run values.label_of with value: first(arm.values)
+                set label to run when_label with w: now, value: first(arm.values)
                 if label is not missing and value_or(label, "") is one of options:
                     set now to now with narrowed: narrowed + [path + "\u{1}" + base + "\u{1}" + value_or(label, "")]
             set now to run check_block with scene: scene, w: now, statements: arm.body
@@ -898,13 +898,26 @@ flow check_when scene as checker.scene and w as walk and s as statement, gives w
     otherwise:
         finish with w
 
+# The answer a value of a `when` line names: a bare name that is not a
+# name made in the flow (which is its value, as when the flow runs), or a
+# quoted label; missing for any other value.
+flow when_label w as walk and value as values.expr, gives text, optional:
+    when value is "name":
+        if (run lookup with w: w, name: value.name).kind is "":
+            finish with value.name
+    when value is "text":
+        finish with value.value
+    otherwise:
+        finish
+    finish
+
 # What a value of a `when` line stands for, to find values handled twice
 # and answers not handled (src/check.rs, `check_when`): for a choice, the
-# answer it names, bare or quoted (`?` for anything else); otherwise the
-# value written out (values.literal_key).
-flow when_key value as values.expr and choice as yes/no, gives text:
+# answer it names (`?` for anything else); otherwise the value written out
+# (values.literal_key).
+flow when_key w as walk and value as values.expr and choice as yes/no, gives text:
     if choice:
-        finish with value_or((run values.label_of with value: value), "?")
+        finish with value_or((run when_label with w: w, value: value), "?")
     finish with run values.literal_key with value: value
 
 # A value of a `when` line, against the subject's type `base`: an answer
@@ -913,14 +926,20 @@ flow when_value scene as checker.scene and w as walk and value as values.expr an
     set at to run values.span_of with scene: scene, value: value
     if choice:
         set written to ""
+        set shown to run values.shown with ty: base
         when value is "name":
             set written to value.name
+            if (run lookup with w: w, name: value.name).kind is not "":
+                set notes to []
+                if value.name is one of options:
+                    add "a `when` line compares with the answers; write this one in quotes, `\"" + value.name + "\"`, or give the name made here another name" to notes
+                finish with run values.err with scene: scene, w: w, code: "E0261", at: at, message: "`" + value.name + "` is a name made in this flow, not one of the answers (" + shown + ")", notes: notes
         when value is "text":
             set written to run values.quote with t: value.value
         otherwise:
-            finish with run values.err with scene: scene, w: w, code: "E0261", at: at, message: "write one of the answers: " + (run values.shown with ty: base), notes: []
+            finish with run values.err with scene: scene, w: w, code: "E0261", at: at, message: "write one of the answers: " + shown, notes: []
         if value_or((run values.label_of with value: value), "") is not one of options:
-            finish with run values.err with scene: scene, w: w, code: "E0261", at: at, message: "`" + written + "` is not one of the answers (" + (run values.shown with ty: base) + ")", notes: []
+            finish with run values.err with scene: scene, w: w, code: "E0261", at: at, message: "`" + written + "` is not one of the answers (" + shown + ")", notes: []
         finish with w
     if base is one of "text", "integer", "number" and not (run written_out with value: value):
         set now to run values.err with scene: scene, w: w, code: "E0264", at: at, message: "`when` on " + base + " takes values written out, like `\"(\"` or `0`", notes: ["to compare with a value kept in a name, use `if`"]

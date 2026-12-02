@@ -1826,6 +1826,20 @@ impl<'a> Checker<'a> {
         for (i, arm) in g.arms.iter().enumerate() {
             for value in &arm.values {
                 let key = match (&value.kind, &options) {
+                    // A name made in this flow is its value, not an answer,
+                    // as when the flow runs.
+                    (ExprKind::Var(n), Some(opts)) if ctx.lookup(n).is_some() => {
+                        let shown = self.show(&base);
+                        let d = self.err(
+                            "E0261",
+                            value.span,
+                            format!("`{n}` is a name made in this flow, not one of the answers ({shown})"),
+                        );
+                        if opts.contains(n) {
+                            d.notes.push(format!("a `when` line compares with the answers; write this one in quotes, `\"{n}\"`, or give the name made here another name"));
+                        }
+                        "?".into()
+                    }
                     // A quoted label is that label (`when kind is "needs reply"`).
                     (ExprKind::Var(n) | ExprKind::Str(n), Some(opts)) => {
                         if !opts.contains(n) {
@@ -1901,6 +1915,7 @@ impl<'a> Checker<'a> {
                 && self.is_variant(*c)
                 && let ExprKind::Var(opt) | ExprKind::Str(opt) = &value.kind
                 && self.choices[*c].options.contains(opt)
+                && !(matches!(value.kind, ExprKind::Var(_)) && ctx.lookup(opt).is_some())
             {
                 ctx.narrowed.push((path.join("."), *c, opt.clone()));
             }

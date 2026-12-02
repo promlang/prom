@@ -1,0 +1,23 @@
+# expect: E0261 E0260
+# A name made in the flow is its value in a `when` line, as when the flow
+# runs: `when m is sad` compares `m` with the text in `sad`, not with the
+# answer `sad`. The checker used to read it as the answer, so the group
+# looked complete and the flow stopped with an error at runtime.
+
+mood is one of:
+    happy
+    sad
+
+flow shadowed m as mood, gives text:
+    set sad to "x"
+    when m is happy:
+        finish with "happy"
+    when m is sad:
+        finish with "sad"
+
+flow quoted m as mood, gives text:
+    set sad to "x"
+    when m is happy:
+        finish with "happy"
+    when m is "sad":
+        finish with "sad"
