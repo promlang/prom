@@ -231,7 +231,7 @@ pub(super) fn path<'s>(
 fn text_key(v: &Value) -> Option<&str> {
     match v {
         Value::Text(t) | Value::Choice(t) => Some(t.as_str()),
-        Value::Record(r) => match r.get("kind") {
+        Value::Record(r) => match r.kind() {
             Some(Value::Text(t) | Value::Choice(t)) => Some(t.as_str()),
             _ => None,
         },
@@ -624,10 +624,10 @@ impl<'p, 'a> Runtime<'p, 'a> {
             pc += 1;
             match *ins {
                 Ins::Mov { dst, a } => set!(dst, own!(a)),
-                Ins::Clear { dst } => self.stack[base + dst as usize] = None,
+                Ins::Clear { dst } => discard(self.stack[base + dst as usize].take()),
                 Ins::ClearRange { from, to } => {
                     for r in &mut self.stack[base + from as usize..base + to as usize] {
-                        *r = None;
+                        discard(r.take());
                     }
                 }
                 Ins::Copy { dst, src } => {
@@ -839,8 +839,8 @@ impl<'p, 'a> Runtime<'p, 'a> {
                     dst,
                     args:
                         [
-                            a @ (Op::Var(..) | Op::Move(..) | Op::Const(_)),
-                            b @ (Op::Var(..) | Op::Move(..) | Op::Const(_)),
+                            a @ (Op::Var(..) | Op::Move(..) | Op::Const(_) | Op::Tmp(_)),
+                            b @ (Op::Var(..) | Op::Move(..) | Op::Const(_) | Op::Tmp(_)),
                             _,
                         ],
                 } if matches!((rd!(a), rd!(b)), (Value::Int(_), Value::Int(y)) if *y > 0) => {
@@ -854,6 +854,13 @@ impl<'p, 'a> Runtime<'p, 'a> {
                     } else {
                         x.rem_euclid(y)
                     };
+                    // Temporaries are read once (whole numbers: nothing to
+                    // free).
+                    for op in [a, b] {
+                        if let Op::Tmp(r) = op {
+                            self.stack[base + r as usize] = None;
+                        }
+                    }
                     set!(dst, Value::Int(v));
                 }
                 Ins::Call { f, dst, args } => {
@@ -1113,7 +1120,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 match table.and_then(|s| self.stack[base + s as usize].as_mut()) {
                     // Copies the entries first if another name shares them.
                     Some(Value::Table(t)) => {
-                        Arc::make_mut(t).insert(key.to_string(), v);
+                        Arc::make_mut(t).insert(key.compact(), v);
                     }
                     _ => return Err(Halt::Error(format!("`{name}` is not a table"))),
                 }
@@ -1274,7 +1281,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
             // The keys in Unicode code point order.
             Builtin::Keys => match look(&ta, a)? {
                 Value::Table(t) => Ok(Value::list(
-                    t.keys().map(|k| Value::text(k.as_str())).collect(),
+                    t.keys().map(|k| Value::Text(k.clone())).collect(),
                 )),
                 other => Err(Halt::Error(format!(
                     "`keys` needs a table, got {}",

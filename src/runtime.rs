@@ -786,7 +786,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 match slot.and_then(|s| fr.slots[s].as_mut()) {
                     // Copies the entries first if another name shares them.
                     Some(Value::Table(t)) => {
-                        Arc::make_mut(t).insert(key.to_string(), v);
+                        Arc::make_mut(t).insert(key.compact(), v);
                     }
                     _ => return Err(Halt::Error(format!("`{name}` is not a table"))),
                 }
@@ -1387,7 +1387,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 let held;
                 match value!(self, fr, x, held) {
                     Value::Table(t) => Ok(Value::list(
-                        t.keys().map(|k| Value::text(k.as_str())).collect(),
+                        t.keys().map(|k| Value::Text(k.clone())).collect(),
                     )),
                     other => Err(Halt::Error(format!(
                         "`keys` needs a table, got {}",
@@ -1632,7 +1632,7 @@ pub(crate) fn is_text(v: &Value, s: &str) -> bool {
     match v {
         Value::Text(t) | Value::Choice(t) => t.is(s),
         Value::Record(r) => {
-            matches!(r.get("kind"), Some(Value::Text(t) | Value::Choice(t)) if t.is(s))
+            matches!(r.kind(), Some(Value::Text(t) | Value::Choice(t)) if t.is(s))
         }
         _ => false,
     }

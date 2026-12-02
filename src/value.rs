@@ -36,11 +36,15 @@ pub enum Value {
     /// A lookup table (`table of T`): text keys, kept sorted by Unicode code
     /// point (the byte order of UTF-8), so `keys(t)` and the JSON form are
     /// always in the same order. Never holds `missing`.
-    Table(Arc<Payload<BTreeMap<String, Value>>>),
+    Table(Arc<Payload<Entries>>),
 }
 
 /// The name of a field.
 pub type Name = Arc<str>;
+
+/// The entries of a table. The keys are texts, so copying a table (to
+/// change a shared one) copies short keys in place and shares long ones.
+pub type Entries = BTreeMap<Text, Value>;
 
 /// The name `s`, shared with every other use of the same name made by
 /// [`name`]: the field names written in programs, so that looking a field up
@@ -126,6 +130,14 @@ impl Fields {
         let at = self.0.iter().position(|(n, _)| same_name(n, k))?;
         hint.store(at as u32, Relaxed);
         Some(&self.0[at].1)
+    }
+
+    /// The field `kind` (which option of a choice with fields a record
+    /// is), found by the address of its name first.
+    #[inline]
+    pub(crate) fn kind(&self) -> Option<&Value> {
+        static KIND: OnceLock<Name> = OnceLock::new();
+        self.get_name(KIND.get_or_init(|| name("kind")))
     }
 
     pub fn contains_key(&self, k: &str) -> bool {
@@ -564,6 +576,17 @@ impl Text {
         out
     }
 
+    /// The text on its own: a view of a part of a longer string is copied,
+    /// so that keeping it (a key of a table) does not keep the whole string.
+    pub fn compact(self) -> Text {
+        match &self.0 {
+            Repr::Shared {
+                data, start, end, ..
+            } if *start != 0 || *end as usize != data.s.len() => Text::from(self.as_str()),
+            _ => self,
+        }
+    }
+
     /// Appends `more`: in place when this view is the only one of its string
     /// and covers all of it, or when the whole is still short; otherwise
     /// into a new string.
@@ -631,6 +654,26 @@ impl PartialEq for Text {
 
 impl Eq for Text {}
 
+/// Texts are ordered as their strings are: by Unicode code point (the byte
+/// order of UTF-8).
+impl PartialOrd for Text {
+    fn partial_cmp(&self, other: &Text) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Text {
+    fn cmp(&self, other: &Text) -> std::cmp::Ordering {
+        self.as_str().cmp(other.as_str())
+    }
+}
+
+impl std::borrow::Borrow<str> for Text {
+    fn borrow(&self) -> &str {
+        self.as_str()
+    }
+}
+
 impl PartialEq<str> for Text {
     fn eq(&self, other: &str) -> bool {
         self.as_str() == other
@@ -673,6 +716,10 @@ impl Value {
     }
 
     pub fn table(entries: BTreeMap<String, Value>) -> Value {
+        Value::table_of(entries.into_iter().map(|(k, v)| (Text::from(k), v)).collect())
+    }
+
+    pub fn table_of(entries: Entries) -> Value {
         Value::Table(Arc::new(Payload::new(entries)))
     }
 
@@ -715,7 +762,7 @@ impl Value {
             Value::Table(entries) => Json::Object(
                 entries
                     .iter()
-                    .map(|(k, v)| (k.clone(), v.to_json()))
+                    .map(|(k, v)| (k.to_string(), v.to_json()))
                     .collect(),
             ),
         }
@@ -784,7 +831,7 @@ impl PartialEq for Value {
         match (self, other) {
             (Text(a) | Choice(a), Text(b) | Choice(b)) => a == b,
             (Record(r), Text(c) | Choice(c)) | (Text(c) | Choice(c), Record(r)) => {
-                matches!(r.get("kind"), Some(Text(k) | Choice(k)) if k == c)
+                matches!(r.kind(), Some(Text(k) | Choice(k)) if k == c)
             }
             (Int(_) | Num(_), Int(_) | Num(_)) => self.as_f64() == other.as_f64(),
             (Bool(a), Bool(b)) => a == b,
@@ -914,7 +961,7 @@ impl OptionSchema {
     /// The option a value of a choice with fields is: its `kind`.
     fn of<'o>(options: &'o [OptionSchema], v: &Value) -> Option<&'o OptionSchema> {
         let kind = match v {
-            Value::Record(r) => match r.get("kind") {
+            Value::Record(r) => match r.kind() {
                 Some(Value::Text(k) | Value::Choice(k)) => k.clone(),
                 _ => return None,
             },
@@ -1189,11 +1236,11 @@ impl Schema {
                 .map(|(k, v)| {
                     inner
                         .conform(v)
-                        .map(|v| (k.to_string(), v))
+                        .map(|v| (Text::from(&**k), v))
                         .map_err(|e| format!("`{k}`: {e}"))
                 })
                 .collect::<Result<_, _>>()
-                .map(Value::table),
+                .map(Value::table_of),
             (Schema::Table(inner), Value::Table(r)) => r
                 .iter()
                 .map(|(k, v)| {
@@ -1203,7 +1250,7 @@ impl Schema {
                         .map_err(|e| format!("`{k}`: {e}"))
                 })
                 .collect::<Result<_, _>>()
-                .map(Value::table),
+                .map(Value::table_of),
             (Schema::Record { name, fields, .. }, Value::Record(r)) => {
                 conform_fields(name, fields, Fields::clone(r)).map(Value::from_fields)
             }
