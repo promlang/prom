@@ -2,7 +2,7 @@
   "name": "prom",
   "displayName": "prom",
   "description": "Syntax highlighting for prom, the programming language for the AI era: structure is code, prompts are free text.",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "publisher": "promlang",
   "license": "(MIT OR Apache-2.0)",
   "homepage": "https://promlang.dev",
