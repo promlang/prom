@@ -1,0 +1,19 @@
+# Flows that triage.prom runs: one asks, one runs itself, one asks only on
+# some paths.
+
+flow draft, gives text:
+    ask tone, answer is text:
+        Pick a tone.
+    finish with run greet with tone: tone
+
+flow greet tone as text, gives text:
+    if tone is "warm":
+        finish with "Dear"
+    finish with run greet with tone: "warm"
+
+flow label text as text, gives text:
+    if length(text) > 100:
+        finish with "long"
+    ask category, answer is text:
+        Name a category for: {text}
+    finish with category

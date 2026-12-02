@@ -189,6 +189,13 @@ flow check_flow scene as checker.scene and f as checker.declaration, gives walk:
         set w to (run blank_walk with scene: scene, gives: gives) with vars: vars, diagnostics: found
         set w to run check_block with scene: scene, w: w, statements: f.body
 
+        # Every path through a flow that gives a value ends with `finish`,
+        # `stop` or `hand over to` (E0270). With syntax errors in the body
+        # the walk would mislead.
+        if gives is not "" and not w.ends and not f.has_syntax_errors:
+            set message to "not every path through `" + f.name + "` ends with `finish`, `stop` or `hand over to`"
+            set w to run values.err with scene: scene, w: w, code: "E0270", at: (run places.word_span with book: book, line: f.line, col: f.col, steps: 1), message: message, notes: ["every input needs a defined outcome; add a `finish with ...` at the end"]
+
         # Two questions that become the same name without accents (E0207),
         # at the second one.
         set seen to table of checker.step
@@ -601,26 +608,104 @@ flow check_statement scene as checker.scene and w as walk and s as statement, gi
             set now to run values.err with scene: scene, w: now, code: "E0250", at: (run places.statement_span with book: book, statement: s), message: message, notes: []
         finish with now with ends: yes
     when s is "together":
-        # Each line is a branch; a branch that makes a name another branch
-        # made before it (E0302, part 3) is not looked into, nor is a line
-        # that is not an `ask` or a `set` (E0300).
-        set made to []
-        for each b in s.branches:
-            set name to ""
-            when b is "ask": set name to b.name
-            when b is "set": set name to b.name
-            otherwise: set name to ""
-            if name is not "":
-                if name is not one of made:
-                    set now to run check_statement with scene: scene, w: now, s: b
-                add name to made
-        finish with now with ends: no
+        finish with run check_together with scene: scene, w: now, s: s
     when s is expression:
         set now to run values.type_of with scene: scene, w: now, value: s.value
         if s.value.kind is not "run":
             set at to run places.value_span with book: book, value: s.value
             set now to run report_one with w: now, problem: (run checker.problem with book: book, code: "W0272", at: at, message: "this line does nothing", notes: ["to keep a value, write `set name to ...`"])
         finish with now
+
+# `together:` (spec/core.md §5.9, src/check.rs, `check_together`): each
+# line is a branch that runs at the same time as the others, so it is an
+# `ask` or a `set` (E0300), makes its own name (E0302) and reads no name
+# another branch makes (E0301). A branch that makes a name a branch before
+# it made is not looked into, nor is a line that is not an `ask` or a
+# `set`.
+flow check_together scene as checker.scene and w as walk and s as statement, gives walk:
+    when s is "together":
+        set book to scene.book
+        set now to w
+        set made to []
+        for each b in s.branches:
+            set name to ""
+            when b is "ask": set name to b.name
+            when b is "set": set name to b.name
+            otherwise:
+                set at to run places.statement_span with book: book, statement: b
+                set now to run values.err with scene: scene, w: now, code: "E0300", at: at, message: "each line inside `together` is one branch: an `ask` or a `set`", notes: ["do branching and endings after the `together` block, once every result is in"]
+            add name to made
+        set i to 0
+        for each b in s.branches:
+            set i to i + 1
+            set name to made[i]
+            if name is not "" and name is one of part(made, 1, i - 1):
+                set at to run places.word_span with book: book, line: b.line, col: b.col, steps: 1
+                set now to run values.err with scene: scene, w: now, code: "E0302", at: at, message: "`" + name + "` is made by two branches of `together`", notes: ["give each branch's result its own name"]
+            set read to []
+            when b is "ask":
+                for each e in value_or(b.about, []):
+                    set read to read + (run reads_of with scene: scene, value: e)
+            when b is "set":
+                set read to run reads_of with scene: scene, value: b.value
+            otherwise:
+                set read to []
+            for each r in read:
+                set other to no
+                for each j from 1 to count(made):
+                    if j is not i and made[j] is r.name:
+                        set other to yes
+                if other:
+                    set message to "`" + r.name + "` is made by another branch of `together`, which runs at the same time"
+                    set now to run values.err with scene: scene, w: now, code: "E0301", at: r.at, message: message, notes: ["use it after the `together` block, when every branch has finished"]
+        set i to 0
+        for each b in s.branches:
+            set i to i + 1
+            set name to made[i]
+            if name is not "" and not (name is one of part(made, 1, i - 1)):
+                set now to run check_statement with scene: scene, w: now, s: b
+        finish with now with ends: no
+    otherwise:
+        finish with w
+
+# The names a value reads, each where it is written (src/ast.rs,
+# `Expr::reads`): the name of a function called is not a value.
+flow reads_of scene as checker.scene and value as parser.node, gives list of places.named:
+    set e to { it: value }.it
+    set k to e.kind
+    if k is "name":
+        finish with [{ name: e.name, at: (run values.span_of with scene: scene, value: value) }]
+    set parts to []
+    if k is one of "field", "unary":
+        set parts to [e.value]
+    else if k is "index":
+        set parts to [e.value, e.index]
+    else if k is "has":
+        set parts to [e.value, e.key]
+    else if k is "binary":
+        set parts to [e.left, e.right]
+    else if k is "call":
+        if { it: e.function }.it.kind is not "name":
+            add e.function to parts
+        set parts to parts + e.arguments
+    else if k is "run":
+        for each a in e.arguments:
+            add { it: a }.it.value to parts
+    else if k is "one_of":
+        set parts to [e.value] + e.items
+    else if k is "list":
+        set parts to e.items
+    else if k is "record":
+        for each f in e.fields:
+            add { it: f }.it.value to parts
+    else if k is "update":
+        add e.value to parts
+        for each f in e.fields:
+            add { it: f }.it.value to parts
+    set out to []
+    for each p in parts:
+        set out to out + (run reads_of with scene: scene, value: p)
+    finish with out
 
 # `set name to value` (src/check.rs, `Stmt::Set`).
 flow check_set scene as checker.scene and w as walk and s as statement, gives walk:
@@ -753,10 +838,12 @@ flow using_span book as places.book and line as integer and col as integer and m
 # A group of `when` lines and its `otherwise` (src/check.rs, `check_when`).
 # It always ends the flow when every branch does; a group on text or a
 # number with no `otherwise` (E0263) does not, since other values go on
-# after it.
+# after it. A group with no `otherwise` must handle every answer of a
+# choice and both `yes` and `no` (E0260); a value handled twice is W0262.
 flow check_when scene as checker.scene and w as walk and s as statement, gives walk:
     when s is "when":
         set syms to scene.symbols
+        set book to scene.book
         set now to run values.type_of with scene: scene, w: w, value: s.subject
         set base to now.ty
         if starts_with(base, "optional "):
@@ -770,10 +857,19 @@ flow check_when scene as checker.scene and w as walk and s as statement, gives w
         set now to run into_group with w: now
         set group to now.where.groups
         set carry_on to []
+        set covered to []
         set i to 0
         for each arm in s.arms:
             for each v in arm.values:
                 set now to run when_value with scene: scene, w: now, value: v, base: base, options: options, choice: choice
+                set key to run when_key with value: v, choice: choice
+                if key is one of covered:
+                    set shown to key
+                    if choice:
+                        set shown to run checker.label_text with label: key
+                    set now to run values.err with scene: scene, w: now, code: "W0262", at: (run values.span_of with scene: scene, value: v), message: "`" + shown + "` is handled twice; only the first one runs", notes: []
+                else:
+                    add key to covered
             set now to run at_branch with w: now, branch: (run inside_branch with parent: parent, group: group, i: i)
             set narrowed to now.narrowed
             if choice and path is not "" and count(arm.values) is 1 and (run values.is_variant with symbols: syms, ty: base):
@@ -798,11 +894,46 @@ flow check_when scene as checker.scene and w as walk and s as statement, gives w
             add not now.ends to carry_on
             set all_end to all_end and now.ends
         set now to run close_group with w: now, group: group, parent: parent, carry_on: carry_on
-        if s.otherwise_body is missing and base is one of "text", "integer", "number":
-            set all_end to no
+        if s.otherwise_body is missing:
+            set at to run places.statement_span with book: book, statement: s
+            if choice:
+                set left to []
+                for each o in options:
+                    if o is not one of covered:
+                        add "`" + (run checker.label_text with label: o) + "`" to left
+                if count(left) > 0:
+                    set now to run values.err with scene: scene, w: now, code: "E0260", at: at, message: "no `when` for " + join(left, ", "), notes: ["every answer needs a path: add the missing `when` lines or an `otherwise:`"]
+            else if base is "yes/no":
+                if not ("yes" is one of covered and "no" is one of covered):
+                    set now to run values.err with scene: scene, w: now, code: "E0260", at: at, message: "handle both `yes` and `no`, or add `otherwise:`", notes: []
+            else if base is one of "text", "integer", "number":
+                set shown to run values.shown with ty: base
+                set now to run values.err with scene: scene, w: now, code: "E0263", at: at, message: "`when` on " + shown + " needs an `otherwise:`", notes: [shown + " has no closed list of values, so say what happens to the others"]
+                # Other values carry on after the group, so lines after it
+                # are not reported as unreachable.
+                set all_end to no
+            else if base is not "unknown":
+                set now to run values.err with scene: scene, w: now, code: "E0260", at: at, message: "`when` on " + (run values.shown with ty: base) + " needs an `otherwise:`", notes: []
+        # A group that does not handle every value was reported above
+        # (E0260); treating it as ending avoids a second, derived E0270 for
+        # the same cause.
         finish with now with ends: all_end
     otherwise:
         finish with w
+
+# What a value of a `when` line stands for, to find values handled twice
+# and answers not handled (src/check.rs, `check_when`): for a choice, the
+# answer it names, bare or quoted (`?` for anything else); otherwise the
+# value written out (values.literal_key).
+flow when_key value as parser.node and choice as yes/no, gives text:
+    set e to { it: value }.it
+    if choice:
+        if e.kind is "name":
+            finish with e.name
+        if e.kind is "text":
+            finish with e.value
+        finish with "?"
+    finish with run values.literal_key with value: value
 
 # A value of a `when` line, against the subject's type `base`: an answer
 # of a choice (E0261), or a value written out for text and numbers (E0264).

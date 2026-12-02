@@ -215,6 +215,71 @@ flow arg_text value as parser.node, gives text:
         finish with "..."
     finish with p
 
+# A value written out, as a key (src/check.rs, `literal_key`): to find a
+# value a `when` group handles twice, and the branch a pretended answer
+# picks. Text is in quotes, escaped as Rust writes it (`debug_text`);
+# anything that is not written out is `?`.
+flow literal_key value as parser.node, gives text:
+    set e to { it: value }.it
+    if e.kind is "text":
+        finish with run debug_text with t: e.value
+    if e.kind is "integer":
+        finish with text_of(e.value)
+    if e.kind is "number":
+        set t to text_of(e.value)
+        if ends_with(t, ".0"):
+            finish with part(t, 1, length(t) - 2)
+        finish with t
+    if e.kind is "yes_no":
+        if e.value:
+            finish with "yes"
+        finish with "no"
+    if e.kind is "missing":
+        finish with "missing"
+    if e.kind is "name":
+        finish with e.name
+    if e.kind is "unary" and e.op is "-":
+        finish with "-" + (run literal_key with value: e.value)
+    finish with "?"
+
+# A text in quotes the way Rust's `{:?}` writes it, as the Rust checker
+# shows a text handled twice (W0262): quotes, backslashes, line breaks,
+# tabs and other control characters escaped.
+flow debug_text t as text, gives text:
+    set out to "\""
+    for each c in characters(t):
+        if c is "\"":
+            set out to out + "\\\""
+        else if c is "\\":
+            set out to out + "\\\\"
+        else if c is "\n":
+            set out to out + "\\n"
+        else if c is "\t":
+            set out to out + "\\t"
+        else if c is "\r":
+            set out to out + "\\r"
+        else if c is character_of(0):
+            set out to out + "\\0"
+        else:
+            set code to -1
+            for each n from 1 to 31:
+                if c is character_of(n):
+                    set code to n
+            if c is character_of(127):
+                set code to 127
+            if code >= 0:
+                set out to out + "\\u{" + (run hex with n: code) + "}"
+            else:
+                set out to out + c
+    finish with out + "\""
+
+# A small number in lowercase hexadecimal.
+flow hex n as integer, gives text:
+    set digits to characters("0123456789abcdef")
+    if n < 16:
+        finish with digits[n + 1]
+    finish with (run hex with n: div(n, 16)) + digits[rem(n, 16) + 1]
+
 # A text in quotes, escaped as prom source writes it.
 flow quote t as text, gives text:
     set out to "\""

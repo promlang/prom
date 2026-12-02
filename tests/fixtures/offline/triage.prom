@@ -1,0 +1,125 @@
+# Which tests run offline (spec/diagnostics.md §3, `offline_tests`): a test
+# runs offline when it pins with `pretend` every question it may reach. What
+# it may reach depends on how it ends (a result, a stop, steps) and on the
+# branch each pretended answer picks, through `run` into other flows and
+# modules. The summary of `prom check --json` counts these tests for each
+# flow; the checker written in prom must count them the same way.
+
+use /helpers
+
+node is one of:
+    question has:
+        prompt: text, optional
+    done
+
+flow triage message as text, gives text:
+    ask kind, answer is one of "needs reply", spam, other:
+        Sort this message: {message}
+    when kind is spam:
+        stop with "spam"
+    when kind is "needs reply":
+        set draft to run helpers.draft
+        finish with draft
+    otherwise:
+        ask urgency, answer is number:
+            How urgent is it, from 0 to 1?
+        when urgency is 1:
+            stop with "urgent"
+        otherwise:
+            finish with run helpers.label with text: message
+
+flow pick message as text, gives text:
+    ask step, answer is node:
+        What next for {message}?
+    when step is question:
+        set reply to run helpers.draft
+        finish with reply
+    when step is done:
+        finish with "done"
+
+flow loop items as list of text, gives integer:
+    set total to 0
+    for each item in items:
+        ask score, answer is integer:
+            Score {item}.
+        set total to total + score
+    together:
+        ask note, answer is text:
+            A note.
+        set again to run loop with items: []
+    finish with total
+
+flow passing message as text, gives text:
+    hand over to helpers.label with text: message
+
+test "spam stops" for triage:
+    message: "Win!"
+    pretend kind is spam
+    expect stop: "spam"
+
+test "spam by its label in quotes" for triage:
+    message: "Win!"
+    pretend kind is "spam"
+    expect stop: "spam"
+
+test "the urgent stop needs the urgency" for triage:
+    message: "Now!"
+    pretend kind is other
+    expect stop: "urgent"
+
+test "the urgent stop, pinned" for triage:
+    message: "Now!"
+    pretend kind is other
+    pretend urgency is 1
+    expect stop: "urgent"
+
+test "a reply runs the helper" for triage:
+    message: "Hi"
+    pretend kind is "needs reply"
+    expect result: "Dear"
+
+test "a reply, with the helper pinned" for triage:
+    message: "Hi"
+    pretend kind is "needs reply"
+    pretend helpers.tone is "warm"
+    expect result: "Dear"
+
+test "an answer outside the list" for triage:
+    message: "?"
+    pretend kind is "unclear"
+    pretend urgency is 0.5
+    pretend helpers.category is "misc"
+    expect result: "misc"
+
+test "steps pinned" for triage:
+    message: "?"
+    pretend kind is other
+    pretend urgency is 0
+    expect steps: kind, urgency
+
+test "steps not pinned" for triage:
+    message: "?"
+    pretend kind is other
+    expect steps: kind, urgency
+
+test "an option with fields" for pick:
+    message: "x"
+    pretend step is node.question { prompt: "go" }
+    pretend helpers.tone is "warm"
+    expect result: "Dear"
+
+test "an option without fields" for pick:
+    message: "x"
+    pretend step is node.done
+    expect result: "done"
+
+test "a loop asks again" for loop:
+    items: ["a", "b"]
+    pretend score is 1 then 2
+    pretend note is "n"
+    expect result: 3
+
+test "a hand over" for passing:
+    message: "x"
+    pretend helpers.category is "misc"
+    expect result: "misc"

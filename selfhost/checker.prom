@@ -49,6 +49,8 @@ project has:
     documents: list of document
     files: list of text           "every file under the root, relative to it, to find the file of a `knowledge` line"
     models: list of text          "the names of the models of prom.toml (or the built-in ones), sorted"
+    shown_root: text              "the project's folder as the report shows it: `.` for the folder `prom check` runs in"
+    earlier: list of diagnostic   "the problems found before checking: reading the project and prom.toml, and the syntax of each file"
 
 # A problem, in the shape of spec/diagnostics.md §2.1.
 diagnostic has:
@@ -62,6 +64,39 @@ diagnostic has:
     end_col: integer
     label: text, optional
     notes: list of text
+
+# What `prom check --json` prints (spec/diagnostics.md §1): the problems,
+# and a summary of the modules reported on.
+report has:
+    root: text
+    has_config: yes/no
+    errors: integer
+    warnings: integer
+    diagnostics: list of diagnostic
+    modules: list of module_summary
+
+# A module in the summary (spec/diagnostics.md §3).
+module_summary has:
+    name: text
+    file: text
+    flows: list of flow_summary
+
+# A flow in the summary: the questions it asks, whether it uses the AI (it
+# asks, or runs a flow that does, at any depth), how many tests it has and
+# how many of them run offline.
+flow_summary has:
+    name: text
+    uses_ai: yes/no
+    steps: list of text
+    tests: integer
+    offline_tests: integer
+
+# What checking a test gives: its problems, the flow it tests (empty when
+# there is none, E0296) and whether it runs offline (offline.prom).
+test_checked has:
+    diagnostics: list of diagnostic
+    flow_name: text
+    offline: yes/no
 
 # ----- what the checker knows about the project -----
 
@@ -193,6 +228,7 @@ declaration is one of:
         inputs: list of input
         gives: type_node, optional
         gives_optional: yes/no
+        has_syntax_errors: yes/no
         body: list of statements.statement
     "test" has:
         line: integer
@@ -246,6 +282,8 @@ expectation is one of:
         message: parser.node
 
 expect_result has:
+    line: integer
+    col: integer
     value: parser.node
 
 type_node is one of:
@@ -279,8 +317,9 @@ argument has:
 
 # ----- the whole project -----
 
-# The problems of a project, sorted as spec/diagnostics.md §4 says.
-flow check project as project, gives list of diagnostic:
+# The report of a project: its problems, sorted as spec/diagnostics.md §4
+# says, and the summary of its modules.
+flow check project as project, gives report:
     set collected to run collect
     set syms to collected.symbols
     set found to collected.diagnostics
@@ -291,8 +330,11 @@ flow check project as project, gives list of diagnostic:
         add unit { scene: here, declarations: m.tree.declarations } to units
         set found to found + (run check_declarations with scene: here, tree: m.tree)
 
-    # The flows, and what each one asks and runs.
+    # The flows, and what each one asks and runs. A flow declared twice:
+    # the first one is the flow of that name.
     set steps to table of list of step
+    set calls to table of list of text
+    set bodies to table of list of statements.statement
     set uses to table of list of text
     for each unit in units:
         set here to unit.scene
@@ -306,35 +348,87 @@ flow check project as project, gives list of diagnostic:
             if d is "flow":
                 set w to run statements.check_flow with scene: here, f: d
                 set found to found + w.diagnostics
-                # A flow declared twice: the first one is the flow of that
-                # name.
                 set key to here.module + " " + d.name
                 if not (steps has key):
                     set steps[key] to w.steps
-                for each c in w.calls:
-                    add first(split(c, " ")) to used
+                    set calls[key] to w.calls
+                    set bodies[key] to d.body
+                    for each c in w.calls:
+                        add first(split(c, " ")) to used
         set uses[here.module] to used
 
     # The tests.
+    set world to offline.world:
+        symbols: syms
+        bodies: bodies
+    set tests to table of integer
+    set offline_tests to table of integer
     for each unit in units:
         for each d in unit.declarations:
             if d is "test":
-                set found to found + (run check_test with scene: unit.scene, steps: steps, t: d)
+                set t to run check_test with scene: unit.scene, steps: steps, world: world, t: d
+                set found to found + t.diagnostics
+                if t.flow_name is not "":
+                    set key to unit.scene.module + " " + t.flow_name
+                    set tests[key] to value_or(tests[key], 0) + 1
+                    if t.offline:
+                        set offline_tests[key] to value_or(offline_tests[key], 0) + 1
+                    else:
+                        set offline_tests[key] to value_or(offline_tests[key], 0)
 
-    finish with run in_order with project: project, uses: uses, found: found
+    # The flows that use the AI: those that ask, and those that run one
+    # that does, at any depth.
+    set ai to table of yes/no
+    for each key in keys(steps):
+        if count(value_or(steps[key], [])) > 0:
+            set ai[key] to yes
+    set growing to yes
+    repeat while growing:
+        set growing to no
+        for each key in keys(calls):
+            if not (ai has key):
+                for each c in value_or(calls[key], []):
+                    if ai has c:
+                        set ai[key] to yes
+                        set growing to yes
 
-# Without a prom.toml, `prom check file.prom` reports on the file and the
-# modules it uses, at any depth (spec/diagnostics.md §3). Then the problems
-# are sorted by file, place and code, and the same problem found twice is
-# listed once (§4).
-flow in_order project as project and uses as table of list of text and found as list of diagnostic, gives list of diagnostic:
-    set files to table of yes/no
+    # The modules reported on, and their problems.
+    set focus to run focus with project: project, uses: uses
+    set summaries to []
+    for each unit in units:
+        set module to unit.scene.module
+        if focus has module:
+            set flows to []
+            for each d in unit.declarations:
+                if d is "flow":
+                    set key to module + " " + d.name
+                    set names to []
+                    for each s in value_or(steps[key], []):
+                        if not (s.name is one of names):
+                            add s.name to names
+                    add { name: d.name, uses_ai: ai has key, steps: names, tests: value_or(tests[key], 0), offline_tests: value_or(offline_tests[key], 0) } to flows
+            add { name: module, file: unit.scene.book.file, flows: flows } to summaries
+    set problems to run in_order with project: project, focus: focus, found: project.earlier + found
+    set errors to 0
+    for each d in problems:
+        if d.severity is "error":
+            set errors to errors + 1
+    finish with report:
+        root: project.shown_root
+        has_config: project.has_config
+        errors: errors
+        warnings: count(problems) - errors
+        diagnostics: problems
+        modules: summaries
+
+# The modules reported on. Without a prom.toml, `prom check file.prom`
+# reports on the file and the modules it uses, through `use`, `run` and
+# `hand over to`, at any depth (spec/diagnostics.md §3); otherwise on every
+# module.
+flow focus project as project and uses as table of list of text, gives table of yes/no:
+    set seen to table of yes/no
     set entry to project.entry
-    for each m in project.modules:
-        set files[m.file] to yes
     if not project.has_config and entry is not missing:
-        set files to table of yes/no
-        set seen to table of yes/no
         set todo to [entry]
         repeat while count(todo) > 0:
             set m to last(todo)
@@ -342,12 +436,22 @@ flow in_order project as project and uses as table of list of text and found as 
             if not (seen has m):
                 set seen[m] to yes
                 set todo to todo + value_or(uses[m], [])
+    else:
         for each m in project.modules:
-            if seen has m.name:
-                set files[m.file] to yes
+            set seen[m.name] to yes
+    finish with seen
+
+# The problems in the modules reported on, and those in no module (in
+# prom.toml), sorted by file, place and code, with the same problem found
+# twice listed once (spec/diagnostics.md §4).
+flow in_order project as project and focus as table of yes/no and found as list of diagnostic, gives list of diagnostic:
+    set module_of to table of text
+    for each m in project.modules:
+        set module_of[m.file] to m.name
     set sorted to table of diagnostic
     for each d in found:
-        if files has d.file:
+        set m to module_of[d.file]
+        if m is missing or (focus has value_or(m, "")):
             set key to d.file + "\u{1}" + (run padded with n: d.line) + (run padded with n: d.col) + d.code + (run padded with n: d.end_line) + (run padded with n: d.end_col) + d.message
             if not (sorted has key):
                 set sorted[key] to d
@@ -863,8 +967,9 @@ flow check_documents scene as scene and line as integer and col as integer, give
 
 # ----- tests -----
 
-# A test (src/check.rs, `check_test`): E0290 to E0296.
-flow check_test scene as scene and steps as table of list of step and t as declaration, gives list of diagnostic:
+# A test (src/check.rs, `check_test`): E0290 to E0297, and whether it runs
+# offline.
+flow check_test scene as scene and steps as table of list of step and world as offline.world and t as declaration, gives test_checked:
     when t is "test":
         set book to scene.book
         set syms to scene.symbols
@@ -877,13 +982,13 @@ flow check_test scene as scene and steps as table of list of step and t as decla
                 set tested to t.flow_name
             else:
                 set at to run places.word_span with book: book, line: t.line, col: t.col, steps: 3
-                finish with [(run problem with book: book, code: "E0296", at: at, message: "no flow `" + t.flow_name + "` in this file", notes: [])]
+                finish with { diagnostics: [(run problem with book: book, code: "E0296", at: at, message: "no flow `" + t.flow_name + "` in this file", notes: [])], flow_name: "", offline: no }
         else if count(flows) is 1:
             set tested to first(keys(flows))
         else if count(flows) is 0:
-            finish with [(run problem with book: book, code: "E0296", at: name_at, message: "this file has no flow to test", notes: [])]
+            finish with { diagnostics: [(run problem with book: book, code: "E0296", at: name_at, message: "this file has no flow to test", notes: [])], flow_name: "", offline: no }
         else:
-            finish with [(run problem with book: book, code: "E0296", at: name_at, message: "this file has several flows; say which one: `test \"...\" for <flow>:`", notes: [])]
+            finish with { diagnostics: [(run problem with book: book, code: "E0296", at: name_at, message: "this file has several flows; say which one: `test \"...\" for <flow>:`", notes: [])], flow_name: "", offline: no }
 
         # Values in a test are compared with what the flow gives and asks.
         set w to (run statements.blank_walk with scene: scene, gives: "") with comparing: yes
@@ -907,7 +1012,10 @@ flow check_test scene as scene and steps as table of list of step and t as decla
             if n is not one of given:
                 add (run problem with book: book, code: "E0290", at: name_at, message: "test \"" + t.name + "\" does not give input `" + n + "`", notes: []) to found
 
-        # Pretended answers.
+        # Pretended answers. One answer to a question asked once picks a
+        # `when` branch.
+        set pinned to []
+        set answers to table of parser.node
         for each p in t.pretends:
             set first_word to run places.token_after with book: book, line: p.line, col: p.col, steps: 1
             set at to run places.dotted_span with book: book, i: first_word
@@ -920,23 +1028,38 @@ flow check_test scene as scene and steps as table of list of step and t as decla
                     # test the `otherwise` that catches it.
                     if not ((run values.is_choice with ty: s.step.ty) and { it: v }.it.kind is "text"):
                         set w to run values.check_expr with scene: scene, w: w, value: v, expected: s.step.ty
+                if count(p.values) is 1 and not s.step.in_loop:
+                    set answers[s.key] to first(p.values)
+                add s.key to pinned
             else:
                 add (run problem with book: book, code: "E0291", at: at, message: "no question `" + p.target + "` to pretend", notes: ["write the `ask` name, or `module.name` for a question in another file"]) to found
 
         # The result the test expects, against what the flow gives.
         if t.result is not missing:
             set r to t.result.value
+            set expected to t.expectation
+            if expected is not missing:
+                when expected is expect_stop:
+                    set at to run places.word_span with book: book, line: t.result.line, col: t.result.col, steps: 0
+                    add (run problem with book: book, code: "E0297", at: at, message: "a test that expects a stop has no result to check", notes: ["keep `expect stop: ...` or `expect result: ...`, not both"]) to found
+                otherwise:
+                    set found to found
             if info.gives_type is not "":
                 set w to run values.check_expr with scene: scene, w: w, value: r, expected: info.gives_type
             else if r.kind is not "missing":
                 set w to run values.err with scene: scene, w: w, code: "E0250", at: (run values.span_of with scene: scene, value: r), message: "`" + tested + "` gives nothing, so its result is `missing`", notes: []
         set found to found + w.diagnostics
 
-        # The expected outcome. A test may expect only a result.
+        # The expected outcome. A test may expect only a result. It runs
+        # offline when every question it may reach is pinned.
+        set cx to { answers: answers, target: missing, visiting: [scene.module + " " + tested] }
+        set body to value_or(world.bodies[scene.module + " " + tested], [])
+        set runs_offline to no
         if t.expectation is not missing:
             set e to t.expectation
             when e is expect_steps:
                 # `expect steps: a, b.c`: each step is a dotted name after `,`.
+                set runs_offline to yes
                 set i to run places.token_after with book: book, line: e.line, col: e.col, steps: 3
                 for each q in e.steps:
                     set q_last to run places.dotted_last with book: book, i: i
@@ -944,16 +1067,37 @@ flow check_test scene as scene and steps as table of list of step and t as decla
                     if not s.found:
                         set at to run places.token_span with book: book, first: i, last: q_last
                         add (run problem with book: book, code: "E0292", at: at, message: "no question `" + q + "`", notes: []) to found
+                        set runs_offline to no
+                    else if not (s.key is one of pinned):
+                        set runs_offline to no
                     set i to q_last + 2
             when e is expect_stop:
-                if e.message.kind is not "text":
+                set message to { it: e.message }.it
+                if message.kind is not "text":
                     set at to run places.value_span with book: book, value: e.message
                     add (run problem with book: book, code: "E0295", at: at, message: "write the expected message in quotes", notes: []) to found
+                else:
+                    # Only the questions on a path to this stop need a
+                    # `pretend`.
+                    set cx to cx with target: message.value
+                set runs_offline to run all_pinned with world: world, cx: cx, module: scene.module, flow_name: tested, body: body, pinned: pinned
         else if t.result is missing:
             add (run problem with book: book, code: "E0293", at: name_at, message: "test \"" + t.name + "\" has no `expect` line", notes: ["add `expect steps: ...`, `expect result: ...` or `expect stop: \"...\"`"]) to found
-        finish with found
+        else:
+            # Every question the flow may ask needs a `pretend`.
+            set runs_offline to run all_pinned with world: world, cx: cx, module: scene.module, flow_name: tested, body: body, pinned: pinned
+        finish with { diagnostics: found, flow_name: tested, offline: runs_offline }
     otherwise:
-        finish with []
+        finish with { diagnostics: [], flow_name: "", offline: no }
+
+# Whether every question a test may reach in the flow it tests is pinned
+# with `pretend` (offline.prom).
+flow all_pinned world as offline.world and cx as offline.path_cx and module as text and flow_name as text and body as list of statements.statement and pinned as list of text, gives yes/no:
+    set p to run offline.paths with world: world, cx: cx, module: module, flow_name: flow_name, body: body, acc: []
+    for each k in p.hit:
+        if not (k is one of pinned):
+            finish with no
+    finish with yes
 
 # The question a test names: `q`, `module.q`, `flow.q` or `module.flow.q`
 # (src/check.rs, `find_step`).

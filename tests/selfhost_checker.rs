@@ -1,21 +1,30 @@
 //! The prom checker written in prom (`selfhost/checker.prom`) reports what
-//! the Rust checker reports (`src/check.rs`), in the shape of
-//! `prom check --json` (`spec/diagnostics.md`), for the codes it implements
-//! so far.
+//! the Rust checker reports (`src/check.rs`): the whole document of
+//! `prom check --json` (`spec/diagnostics.md`), its diagnostics of every
+//! code and the summary of the modules.
 //!
 //! For every `.prom` file and every project under `examples/`,
 //! `tests/fixtures/` and `selfhost/`, and for each error fixture checked as
 //! a project of its own, the test loads the project as `prom check` does,
 //! reads each file with the prom lexer and parser (`selfhost/lexer.prom`,
 //! `selfhost/parser.prom`), gives the files to the prom checker, and
-//! compares its diagnostics with those of `prom check --json`, restricted to
-//! `IMPLEMENTED`. Code, severity, file and range must match exactly, and so
-//! must message, label and notes. A diagnostic missing on either side fails.
+//! compares the document it gives with the one of `prom check --json`.
+//! Each diagnostic's code, severity, file and range must match exactly, and
+//! so must its message, label and notes; a diagnostic missing on either
+//! side fails. So does any difference in the summary (`modules`, and for
+//! each flow `uses_ai`, `steps`, `tests` and `offline_tests`) or in the
+//! counts.
+//!
+//! The problems found before checking (reading the project and prom.toml,
+//! and the syntax errors of the Rust lexer and parser) are given to the
+//! prom checker, which reports them with its own: the prom lexer and parser
+//! do not report errors yet (`selfhost/README.md`).
 //!
 //! Everything runs in-process on the interpreter, with an AI that fails the
 //! test if it is ever asked.
 
-use prom::check_json;
+use prom::check::CheckResult;
+use prom::check_json::{self, Report};
 use prom::project::{self, Project};
 use prom::runtime::{Ai, Answer, AskRequest, Halt, Runtime};
 use prom::value::Value;
@@ -23,16 +32,6 @@ use serde_json::Value as Json;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-
-/// The codes the prom checker reports so far. The same list is in
-/// `selfhost/README.md`.
-const IMPLEMENTED: &[&str] = &[
-    "E0201", "E0204", "E0206", "E0207", "E0210", "E0211", "E0212", "E0213", "E0214", "E0224",
-    "E0231", "E0232", "E0240", "E0241", "E0242", "E0243", "E0244", "E0246", "E0247", "E0250",
-    "E0251", "E0252", "E0253", "E0254", "E0255", "E0256", "E0257", "E0258", "E0259", "E0261",
-    "E0264", "E0271", "E0290", "E0291", "E0292", "E0293", "E0294", "E0295", "E0296", "W0245",
-    "W0271", "W0272", "W0280",
-];
 
 /// Targets on which the two checkers are known to disagree, by name. Each
 /// one is explained in `selfhost/README.md`. The test fails if one of these
@@ -146,7 +145,12 @@ fn all_files(root: &Path, dir: &Path, out: &mut Vec<Value>) {
 }
 
 /// The project as the prom checker takes it (`project` in checker.prom).
-fn project_value(sh: &Selfhost, read: &mut Read, p: &Project) -> Result<Value, String> {
+fn project_value(
+    sh: &Selfhost,
+    read: &mut Read,
+    target: &Path,
+    p: &Project,
+) -> Result<Value, String> {
     let mut modules = vec![];
     for m in &p.modules {
         let src = &p.sources.get(m.file).text;
@@ -183,6 +187,8 @@ fn project_value(sh: &Selfhost, read: &mut Read, p: &Project) -> Result<Value, S
         .map(|k| Value::text(k.as_str()))
         .collect();
     Ok(record(vec![
+        ("shown_root", Value::text(".")),
+        ("earlier", earlier(target)),
         ("root", Value::text(p.root.display().to_string())),
         ("has_config", Value::Bool(p.has_config)),
         ("entry", entry),
@@ -209,46 +215,96 @@ fn line_of(d: &Json) -> String {
     .join(" ")
 }
 
-/// The diagnostics of `prom check --json`, restricted to `IMPLEMENTED`.
-fn rust_diagnostics(target: &Path) -> Vec<String> {
-    let report = check_json::run(target);
+/// The problems found before checking, as `prom check --json` shows them:
+/// reading the project and prom.toml, and the syntax of each file.
+fn earlier(target: &Path) -> Value {
+    let (project, diagnostics) = project::load(target);
+    let report = Report {
+        project,
+        result: CheckResult {
+            diagnostics: vec![],
+            flows: vec![],
+            uses: vec![],
+        },
+        focus: None,
+        diagnostics,
+    };
     let doc: Json = serde_json::from_str(&check_json::json(&report, ".")).unwrap();
-    doc["diagnostics"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|d| IMPLEMENTED.contains(&d["code"].as_str().unwrap()))
-        .map(line_of)
-        .collect()
+    Value::from_json(&doc["diagnostics"])
 }
 
-/// The diagnostics of the prom checker, and how long it took (lexing and
+/// The document of `prom check --json`.
+fn rust_document(target: &Path) -> Json {
+    let report = check_json::run(target);
+    serde_json::from_str(&check_json::json(&report, ".")).unwrap()
+}
+
+/// The document of the prom checker, and how long it took (lexing and
 /// parsing left out).
-fn prom_diagnostics(
+fn prom_document(
     sh: &Selfhost,
     read: &mut Read,
     target: &Path,
-) -> Result<(Vec<String>, Duration), String> {
+) -> Result<(Json, Duration), String> {
     let (p, _) = project::load(target);
-    let input = project_value(sh, read, &p)?;
+    let input = project_value(sh, read, target, &p)?;
     let started = Instant::now();
     let out = sh.run(sh.checker, "check", vec![("project", input)])?;
-    let took = started.elapsed();
-    let Json::Array(diags) = out.to_json() else {
-        return Err("the prom checker did not give a list".into());
-    };
-    Ok((diags.iter().map(line_of).collect(), took))
+    Ok((out.to_json(), started.elapsed()))
 }
 
-/// The diagnostics of the Rust checker, how long the prom checker took,
-/// and `None` when both agree, otherwise the differences.
-fn compare(
-    sh: &Selfhost,
-    read: &mut Read,
-    target: &Path,
-) -> (Vec<String>, Duration, Option<String>) {
-    let want = rust_diagnostics(target);
-    let (got, took) = match prom_diagnostics(sh, read, target) {
+fn diagnostics_of(doc: &Json) -> Vec<String> {
+    doc["diagnostics"]
+        .as_array()
+        .map(|d| d.iter().map(line_of).collect())
+        .unwrap_or_default()
+}
+
+/// What documents hold, counted: diagnostics by code, flows, flows that use
+/// the AI, tests and offline tests.
+#[derive(Default)]
+struct Tally {
+    codes: BTreeMap<String, usize>,
+    flows: usize,
+    uses_ai: usize,
+    tests: u64,
+    offline: u64,
+}
+
+impl Tally {
+    fn add(&mut self, doc: &Json) {
+        for d in doc["diagnostics"].as_array().into_iter().flatten() {
+            let code = d["code"].as_str().unwrap_or("").to_string();
+            *self.codes.entry(code).or_insert(0) += 1;
+        }
+        for m in doc["modules"].as_array().into_iter().flatten() {
+            for f in m["flows"].as_array().into_iter().flatten() {
+                self.flows += 1;
+                self.uses_ai += f["uses_ai"].as_bool().unwrap_or(false) as usize;
+                self.tests += f["tests"].as_u64().unwrap_or(0);
+                self.offline += f["offline_tests"].as_u64().unwrap_or(0);
+            }
+        }
+    }
+
+    fn summary(&self) -> String {
+        format!(
+            "{} diagnostics of {} codes, {} flows ({} using the AI), {} tests ({} offline)",
+            self.codes.values().sum::<usize>(),
+            self.codes.len(),
+            self.flows,
+            self.uses_ai,
+            self.tests,
+            self.offline
+        )
+    }
+}
+
+/// The document of the Rust checker, how long the prom checker took, and
+/// `None` when both documents agree, otherwise the differences.
+fn compare(sh: &Selfhost, read: &mut Read, target: &Path) -> (Json, Duration, Option<String>) {
+    let want = rust_document(target);
+    let (got, took) = match prom_document(sh, read, target) {
         Ok(got) => got,
         Err(e) => {
             let e = format!("the prom checker failed: {e}");
@@ -259,31 +315,57 @@ fn compare(
     (want, took, diff)
 }
 
-fn differences(want: &[String], got: &[String]) -> Option<String> {
+/// What differs between two documents: diagnostics missing or extra, then
+/// any other field, module by module.
+fn differences(want: &Json, got: &Json) -> Option<String> {
     if want == got {
         return None;
     }
     let mut out = vec![];
-    for g in got {
-        let code = g.split(' ').nth(1).unwrap_or("");
-        if !IMPLEMENTED.iter().any(|c| code == format!("code=\"{c}\"")) {
-            out.push(format!("    not implemented: {g}"));
-        }
-    }
-    for w in want {
-        if !got.contains(w) {
+    let (want_lines, got_lines) = (diagnostics_of(want), diagnostics_of(got));
+    for w in &want_lines {
+        if !got_lines.contains(w) {
             out.push(format!("    missing:  {w}"));
         }
     }
-    for g in got {
-        if !want.contains(g) {
+    for g in &got_lines {
+        if !want_lines.contains(g) {
             out.push(format!("    extra:    {g}"));
         }
     }
-    if out.is_empty() {
+    if out.is_empty() && want_lines != got_lines {
         out.push(format!(
-            "    in another order:\n      rust: {want:#?}\n      prom: {got:#?}"
+            "    in another order:\n      rust: {want_lines:#?}\n      prom: {got_lines:#?}"
         ));
+    }
+    let keys: BTreeSet<&String> = [want, got]
+        .iter()
+        .filter_map(|d| d.as_object())
+        .flat_map(|o| o.keys())
+        .collect();
+    for k in keys {
+        if k == "diagnostics" || want.get(k) == got.get(k) {
+            continue;
+        }
+        match (want[k].as_array(), got[k].as_array()) {
+            (Some(a), Some(b)) if k == "modules" => {
+                for i in 0..a.len().max(b.len()) {
+                    if a.get(i) != b.get(i) {
+                        let show = |m: Option<&Json>| m.map(Json::to_string).unwrap_or_default();
+                        out.push(format!(
+                            "    module {i}:\n      rust: {}\n      prom: {}",
+                            show(a.get(i)),
+                            show(b.get(i))
+                        ));
+                    }
+                }
+            }
+            _ => out.push(format!(
+                "    {k}: rust {}, prom {}",
+                want.get(k).unwrap_or(&Json::Null),
+                got.get(k).unwrap_or(&Json::Null)
+            )),
+        }
     }
     Some(out.join("\n"))
 }
@@ -397,16 +479,16 @@ fn compare_all() {
     let mut read = Read::default();
     let mut mismatched = vec![];
     let mut reports = vec![];
-    let mut compared = 0;
+    let mut tally = Tally::default();
     for (name, target) in &cases {
         let one = Instant::now();
         let (want, took, diff) = compare(&sh, &mut read, target);
-        compared += want.len();
+        tally.add(&want);
         eprintln!(
             "{:>7} ms  {:>7} ms checking  {:>3} diagnostics  {name}",
             one.elapsed().as_millis(),
             took.as_millis(),
-            want.len()
+            diagnostics_of(&want).len()
         );
         if let Some(d) = diff {
             mismatched.push(name.clone());
@@ -417,10 +499,11 @@ fn compare_all() {
     }
     let _ = std::fs::remove_dir_all(&scratch);
     eprintln!(
-        "{} targets, {} matched, {compared} diagnostics compared, in {:.1} s",
+        "{} targets, {} matched, in {:.1} s; compared: {}",
         cases.len(),
         cases.len() - mismatched.len(),
-        started.elapsed().as_secs_f64()
+        started.elapsed().as_secs_f64(),
+        tally.summary()
     );
 
     assert!(
@@ -572,12 +655,13 @@ fn compare_broken() {
         "tests/fixtures/errors/ambiguous_module",
         "tests/fixtures/errors/ambiguous_types",
         "tests/fixtures/errors/use_twice",
+        "tests/fixtures/offline",
         "selfhost",
     ];
     let scratch = std::env::temp_dir().join(format!("prom-selfhost-broken-{}", std::process::id()));
     let mut read = Read::default();
     let mut failures = vec![];
-    let mut codes: BTreeMap<String, usize> = BTreeMap::new();
+    let mut tally = Tally::default();
     for k in 0..cases {
         let dir = scratch.join(format!("case{k}"));
         std::fs::create_dir_all(&dir).unwrap();
@@ -610,10 +694,7 @@ fn compare_broken() {
             file
         };
         let (want, _, diff) = compare(&sh, &mut read, &target);
-        for w in &want {
-            let code = w.split(' ').nth(1).unwrap_or("").to_string();
-            *codes.entry(code).or_insert(0) += 1;
-        }
+        tally.add(&want);
         match diff {
             Some(d) => failures.push(format!("case {k}, {}:\n{d}", target.display())),
             None => {
@@ -621,8 +702,13 @@ fn compare_broken() {
             }
         }
     }
-    let codes: Vec<String> = codes.iter().map(|(c, n)| format!("{c} {n}")).collect();
+    let codes: Vec<String> = tally
+        .codes
+        .iter()
+        .map(|(c, n)| format!("{c} {n}"))
+        .collect();
     eprintln!("diagnostics compared, by code: {}", codes.join(", "));
+    eprintln!("compared: {}", tally.summary());
     eprintln!("{cases} broken inputs, {} differ", failures.len());
     assert!(
         failures.is_empty(),
