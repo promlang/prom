@@ -596,6 +596,8 @@ struct Lower<'r, 'p, 'a> {
     code: Vec<Ins>,
     /// Where each label is, once placed.
     labels: Vec<u32>,
+    /// Where the last label was placed: labels are placed in order.
+    last_place: u32,
     consts: Vec<Value>,
     texts: Vec<Box<str>>,
     text_at: HashMap<String, u32>,
@@ -629,6 +631,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
             top: 0,
             code: vec![],
             labels: vec![],
+            last_place: u32::MAX,
             consts: vec![],
             texts: vec![],
             text_at: HashMap::new(),
@@ -839,6 +842,7 @@ impl<'p> Lower<'_, 'p, '_> {
 
     fn place(&mut self, l: Label) {
         self.labels[l as usize] = self.code.len() as u32;
+        self.last_place = self.code.len() as u32;
     }
 
     fn emit(&mut self, i: Ins) {
@@ -1097,7 +1101,7 @@ impl<'p> Lower<'_, 'p, '_> {
         // when it is the last one and nothing jumps past it.
         if let Op::Tmp(r) = a
             && self.code.len() > before
-            && !self.labels.contains(&(self.code.len() as u32))
+            && self.last_place != self.code.len() as u32
             && let Some(last) = self.code.last_mut()
             && let Some(d) = dst_of(last)
             && *d == r
