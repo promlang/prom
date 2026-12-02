@@ -6,7 +6,7 @@
 
 use crate::project::Project;
 use crate::runtime::{Ai, Answer, AskRequest, Halt, StepKey, TraceEntry};
-use crate::value::{Schema, Value};
+use crate::value::Value;
 use serde_json::{Map, Value as Json, json};
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
@@ -490,9 +490,14 @@ impl Ai for Replay {
         let value = match req.schema.read(&j) {
             Ok(v) => v,
             // An answer outside the list that went to `otherwise`.
-            Err(_) if req.fallback && matches!(req.schema, Schema::Choice { .. }) => {
-                Value::Choice(j.as_str().unwrap_or_default().into())
-            }
+            Err(e) if req.fallback => match req.schema.outside(&j) {
+                Some(v) => v,
+                None => {
+                    return Err(self.diverge(format!(
+                        "the recorded answer to {name} does not fit its type now: {e}"
+                    )));
+                }
+            },
             Err(e) => {
                 return Err(self.diverge(format!(
                     "the recorded answer to {name} does not fit its type now: {e}"

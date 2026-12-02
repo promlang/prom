@@ -1,0 +1,23 @@
+# expect: E0247 E0250 E0252 E0259
+# `with` copies a record and changes fields its type has.
+walk has:
+    ends: yes/no
+    depth: integer
+
+step is one of:
+    question has:
+        name: text
+    done
+
+flow go w as walk and s as step, gives walk:
+    set a to w with ends: yes, depth: w.depth + 1
+    set b to w with color: "red"
+    set c to w with depth: "deep"
+    set d to w with ends: yes, ends: no
+    set e to 3 with depth: 1
+    set f to s with name: "x"
+    when s is question:
+        set g to s with name: "y"
+    when s is done:
+        set h to s
+    finish with a

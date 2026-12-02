@@ -321,12 +321,16 @@ impl From<String> for Value {
 }
 
 /// Equality as prom sees it: numbers compare by value, and an answer of a
-/// choice equals the text with the same spelling.
+/// choice equals the text with the same spelling. A value of a choice with
+/// fields (a record with a `kind`) equals the answer it is: `n is ask`.
 impl PartialEq for Value {
     fn eq(&self, other: &Value) -> bool {
         use Value::*;
         match (self, other) {
             (Text(a) | Choice(a), Text(b) | Choice(b)) => a == b,
+            (Record(r), Text(c) | Choice(c)) | (Text(c) | Choice(c), Record(r)) => {
+                matches!(r.get("kind"), Some(Text(k) | Choice(k)) if k == c)
+            }
             (Int(_) | Num(_), Int(_) | Num(_)) => self.as_f64() == other.as_f64(),
             (Bool(a), Bool(b)) => a == b,
             (Missing, Missing) => true,
@@ -381,6 +385,18 @@ pub enum Schema {
         name: String,
         fields: Weak<Vec<FieldSchema>>,
     },
+    /// A choice whose options carry fields (a variant record): a record
+    /// with a `kind`, the option, and the fields of that option. JSON:
+    /// `{"kind": "ask", ...}`.
+    Variant {
+        name: String,
+        options: Arc<Vec<OptionSchema>>,
+    },
+    /// A choice with fields met again inside itself, like [`Schema::Again`].
+    AgainVariant {
+        name: String,
+        options: Weak<Vec<OptionSchema>>,
+    },
     /// Shape not known (only for values that never reach the AI).
     Any,
 }
@@ -393,6 +409,30 @@ pub struct FieldSchema {
     pub desc: Option<String>,
 }
 
+/// One option of a [`Schema::Variant`]. An option without fields has
+/// `fields` empty.
+#[derive(Clone, Debug)]
+pub struct OptionSchema {
+    pub name: String,
+    pub desc: Option<String>,
+    pub fields: Vec<FieldSchema>,
+}
+
+impl OptionSchema {
+    /// The option a value of a choice with fields is: its `kind`.
+    fn of<'o>(options: &'o [OptionSchema], v: &Value) -> Option<&'o OptionSchema> {
+        let kind = match v {
+            Value::Record(r) => match r.get("kind") {
+                Some(Value::Text(k) | Value::Choice(k)) => k.clone(),
+                _ => return None,
+            },
+            Value::Text(k) | Value::Choice(k) => k.clone(),
+            _ => return None,
+        };
+        options.iter().find(|o| *kind == *o.name)
+    }
+}
+
 /// The records that hold themselves in a shape, for `$defs`: the name each
 /// is given there, by the address of its fields.
 #[derive(Default)]
@@ -400,6 +440,21 @@ struct Defs {
     names: HashMap<usize, String>,
     taken: HashSet<String>,
     out: Map<String, Json>,
+}
+
+impl Defs {
+    /// Give the shape at address `at` a name under `$defs`.
+    fn name(&mut self, at: usize, name: &str) {
+        if !self.names.contains_key(&at) {
+            let mut key = name.to_string();
+            let mut n = 1;
+            while !self.taken.insert(key.clone()) {
+                n += 1;
+                key = format!("{name}_{n}");
+            }
+            self.names.insert(at, key);
+        }
+    }
 }
 
 impl Schema {
@@ -424,9 +479,12 @@ impl Schema {
     /// Whether the shape holds a record inside itself.
     pub fn is_recursive(&self) -> bool {
         match self {
-            Schema::Again { .. } => true,
+            Schema::Again { .. } | Schema::AgainVariant { .. } => true,
             Schema::List(i) | Schema::Table(i) => i.is_recursive(),
             Schema::Record { fields, .. } => fields.iter().any(|f| f.schema.is_recursive()),
+            Schema::Variant { options, .. } => options
+                .iter()
+                .any(|o| o.fields.iter().any(|f| f.schema.is_recursive())),
             _ => false,
         }
     }
@@ -440,6 +498,13 @@ impl Schema {
                 Some(fields) => Schema::Record {
                     name: name.clone(),
                     fields,
+                },
+                None => Schema::Any,
+            }),
+            Schema::AgainVariant { name, options } => Some(match options.upgrade() {
+                Some(options) => Schema::Variant {
+                    name: name.clone(),
+                    options,
                 },
                 None => Schema::Any,
             }),
@@ -471,17 +536,18 @@ impl Schema {
                     }
                 }
             }
-            Schema::Again { name, fields } => {
-                let at = Weak::as_ptr(fields) as usize;
-                if !defs.names.contains_key(&at) {
-                    let mut key = name.clone();
-                    let mut n = 1;
-                    while !defs.taken.insert(key.clone()) {
-                        n += 1;
-                        key = format!("{name}_{n}");
+            Schema::Variant { options, .. } => {
+                if seen.insert(Arc::as_ptr(options) as usize) {
+                    for f in options.iter().flat_map(|o| &o.fields) {
+                        f.schema.find_again(defs, seen);
                     }
-                    defs.names.insert(at, key);
                 }
+            }
+            Schema::Again { name, fields } => {
+                defs.name(Weak::as_ptr(fields) as usize, name);
+            }
+            Schema::AgainVariant { name, options } => {
+                defs.name(Weak::as_ptr(options) as usize, name);
             }
             _ => {}
         }
@@ -533,7 +599,47 @@ impl Schema {
                     None => json!({"type": "string"}),
                 }
             }
+            // `anyOf` a closed object for each option, told apart by the
+            // `const` of its `kind`.
+            Schema::Variant { options, .. } => {
+                let at = Arc::as_ptr(options) as usize;
+                let Some(key) = defs.names.get(&at).cloned() else {
+                    return Schema::variant(options, defs);
+                };
+                if !defs.out.contains_key(&key) {
+                    defs.out.insert(key.clone(), Json::Null);
+                    let body = Schema::variant(options, defs);
+                    defs.out.insert(key.clone(), body);
+                }
+                json!({"$ref": format!("#/$defs/{key}")})
+            }
+            Schema::AgainVariant { options, .. } => {
+                let at = Weak::as_ptr(options) as usize;
+                match defs.names.get(&at) {
+                    Some(key) => json!({"$ref": format!("#/$defs/{key}")}),
+                    None => json!({"type": "string"}),
+                }
+            }
         }
+    }
+
+    fn variant(options: &[OptionSchema], defs: &mut Defs) -> Json {
+        let any: Vec<Json> = options
+            .iter()
+            .map(|o| {
+                let mut obj = Schema::object(&o.fields, defs);
+                let mut kind = json!({"type": "string", "const": o.name});
+                if let Some(d) = &o.desc {
+                    kind["description"] = Json::String(d.clone());
+                }
+                obj["properties"]["kind"] = kind;
+                let mut required = vec![json!("kind")];
+                required.extend(o.fields.iter().map(|f| json!(f.name)));
+                obj["required"] = Json::Array(required);
+                obj
+            })
+            .collect();
+        json!({"anyOf": any})
     }
 
     fn object(fields: &[FieldSchema], defs: &mut Defs) -> Json {
@@ -585,31 +691,31 @@ impl Schema {
                 .collect::<Result<_, _>>()
                 .map(Value::table),
             (Schema::Record { name, fields }, Value::Record(r)) => {
-                let mut out = (**r).clone();
-                for f in fields.iter() {
-                    match r.get(&f.name) {
-                        None | Some(Value::Missing) if f.optional => {
-                            out.insert(f.name.clone(), Value::Missing);
-                        }
-                        None | Some(Value::Missing) => {
-                            return Err(format!("{name} is missing `{}`", f.name));
-                        }
-                        Some(v) => {
-                            let v = f
-                                .schema
-                                .conform(v)
-                                .map_err(|e| format!("{}: {e}", f.name))?;
-                            out.insert(f.name.clone(), v);
-                        }
-                    }
-                }
-                Ok(Value::record(out))
+                conform_fields(name, fields, (**r).clone()).map(Value::record)
+            }
+            // A record with a `kind`, or the bare answer of an option
+            // whose fields may all be missing.
+            (
+                Schema::Variant { name, options },
+                Value::Record(_) | Value::Text(_) | Value::Choice(_),
+            ) => {
+                let Some(o) = OptionSchema::of(options, v) else {
+                    return self.read(&v.to_json());
+                };
+                let mut r = match v {
+                    Value::Record(r) => (**r).clone(),
+                    _ => BTreeMap::new(),
+                };
+                r.insert("kind".into(), Value::Choice(o.name.as_str().into()));
+                conform_fields(&format!("{name}.{}", o.name), &o.fields, r).map(Value::record)
             }
             _ => self.read(&v.to_json()),
         }
     }
 
     /// Whether `self.conform(v)` gives `v` back unchanged, down to the kind
+    /// of every value inside (a `kind` read as text is fine: it equals the
+    /// answer it spells).
     /// of every value inside. `false` when in doubt.
     fn fits(&self, v: &Value) -> bool {
         match (self, v) {
@@ -631,12 +737,10 @@ impl Schema {
                 options.iter().any(|(n, _)| *s == **n)
             }
             // Fields the type does not declare are kept as they are.
-            (Schema::Record { fields, .. }, Value::Record(r)) => {
-                fields.iter().all(|f| match r.get(&f.name) {
-                    Some(Value::Missing) => f.optional,
-                    Some(v) => f.schema.fits(v),
-                    None => false,
-                })
+            (Schema::Record { fields, .. }, Value::Record(r)) => fields_fit(fields, r),
+            (Schema::AgainVariant { .. }, _) => self.again().is_some_and(|s| s.fits(v)),
+            (Schema::Variant { options, .. }, Value::Record(r)) => {
+                OptionSchema::of(options, v).is_some_and(|o| fields_fit(&o.fields, r))
             }
             _ => false,
         }
@@ -680,27 +784,62 @@ impl Schema {
                     Err(format!("`{s}` is not one of: {}", names.join(", ")))
                 }
             }
-            (Schema::Record { name, fields }, Json::Object(o)) => {
-                let mut out = BTreeMap::new();
-                for f in fields.iter() {
-                    match o.get(&f.name) {
-                        None | Some(Json::Null) if f.optional => {
-                            out.insert(f.name.clone(), Value::Missing);
-                        }
-                        None | Some(Json::Null) => {
-                            return Err(format!("{name} is missing `{}`", f.name));
-                        }
-                        Some(v) => {
-                            out.insert(
-                                f.name.clone(),
-                                f.schema.read(v).map_err(|e| format!("{}: {e}", f.name))?,
-                            );
-                        }
+            (Schema::AgainVariant { .. }, _) => self.again().unwrap_or(Schema::Any).read(j),
+            (Schema::Variant { name, options }, Json::Object(o)) => {
+                let kind = match o.get("kind") {
+                    Some(Json::String(k)) => k,
+                    Some(other) => {
+                        return Err(format!("`kind` of {name} must be text, got {other}"));
                     }
-                }
+                    None => return Err(format!("{name} needs a `kind`: which option it is")),
+                };
+                let Some(opt) = options.iter().find(|x| x.name == *kind) else {
+                    let names: Vec<&str> = options.iter().map(|x| x.name.as_str()).collect();
+                    return Err(format!("`{kind}` is not one of: {}", names.join(", ")));
+                };
+                let full = format!("{name}.{}", opt.name);
+                let mut out = read_fields(&full, &opt.fields, o)?;
+                out.insert("kind".into(), Value::Choice(opt.name.as_str().into()));
                 Ok(Value::record(out))
             }
+            // The answer of an option without fields, written bare.
+            (Schema::Variant { options, .. }, Json::String(s))
+                if options.iter().any(|o| o.name == *s && o.fields.is_empty()) =>
+            {
+                Ok(Value::record(BTreeMap::from([(
+                    "kind".to_string(),
+                    Value::Choice(s.as_str().into()),
+                )])))
+            }
+            (Schema::Record { name, fields }, Json::Object(o)) => {
+                read_fields(name, fields, o).map(Value::record)
+            }
             (s, other) => Err(format!("expected {}, got {other}", s.describe())),
+        }
+    }
+
+    /// An answer outside the list, for a question whose next `when` has
+    /// `otherwise` (core.md §5.4): an answer of a choice, or of a choice
+    /// with fields, that is none of its options. `None` for other shapes.
+    pub fn outside(&self, j: &Json) -> Option<Value> {
+        let text = |j: &Json| match j {
+            Json::String(s) => s.clone(),
+            Json::Null => String::new(),
+            other => other.to_string(),
+        };
+        match self {
+            Schema::Choice { .. } => Some(Value::Choice(text(j).into())),
+            Schema::Variant { .. } | Schema::AgainVariant { .. } => {
+                let kind = match j {
+                    Json::Object(o) => text(o.get("kind").unwrap_or(&Json::Null)),
+                    other => text(other),
+                };
+                Some(Value::record(BTreeMap::from([(
+                    "kind".to_string(),
+                    Value::Choice(kind.into()),
+                )])))
+            }
+            _ => None,
         }
     }
 
@@ -721,10 +860,76 @@ impl Schema {
                     .collect::<Vec<_>>()
                     .join(", ")
             ),
-            Schema::Record { name, .. } | Schema::Again { name, .. } => name.clone(),
+            Schema::Record { name, .. }
+            | Schema::Again { name, .. }
+            | Schema::Variant { name, .. }
+            | Schema::AgainVariant { name, .. } => name.clone(),
             Schema::Any => "any value".into(),
         }
     }
+}
+
+/// The declared fields of a record read from JSON; the rest are left out.
+fn read_fields(
+    name: &str,
+    fields: &[FieldSchema],
+    o: &Map<String, Json>,
+) -> Result<BTreeMap<String, Value>, String> {
+    let mut out = BTreeMap::new();
+    for f in fields.iter() {
+        match o.get(&f.name) {
+            None | Some(Json::Null) if f.optional => {
+                out.insert(f.name.clone(), Value::Missing);
+            }
+            None | Some(Json::Null) => {
+                return Err(format!("{name} is missing `{}`", f.name));
+            }
+            Some(v) => {
+                out.insert(
+                    f.name.clone(),
+                    f.schema.read(v).map_err(|e| format!("{}: {e}", f.name))?,
+                );
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// A record given the shape of `fields`; the fields they do not declare
+/// are kept as they are.
+fn conform_fields(
+    name: &str,
+    fields: &[FieldSchema],
+    r: BTreeMap<String, Value>,
+) -> Result<BTreeMap<String, Value>, String> {
+    let mut out = r;
+    for f in fields.iter() {
+        match out.get(&f.name) {
+            None | Some(Value::Missing) if f.optional => {
+                out.insert(f.name.clone(), Value::Missing);
+            }
+            None | Some(Value::Missing) => {
+                return Err(format!("{name} is missing `{}`", f.name));
+            }
+            Some(v) => {
+                let v = f
+                    .schema
+                    .conform(v)
+                    .map_err(|e| format!("{}: {e}", f.name))?;
+                out.insert(f.name.clone(), v);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Whether every field of `fields` is in `r` and fits its shape.
+fn fields_fit(fields: &[FieldSchema], r: &BTreeMap<String, Value>) -> bool {
+    fields.iter().all(|f| match r.get(&f.name) {
+        Some(Value::Missing) => f.optional,
+        Some(v) => f.schema.fits(v),
+        None => false,
+    })
 }
 
 #[cfg(test)]

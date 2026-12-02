@@ -27,9 +27,9 @@ use std::time::{Duration, Instant};
 /// The codes the prom checker reports so far. The same list is in
 /// `selfhost/README.md`.
 const IMPLEMENTED: &[&str] = &[
-    "E0201", "E0204", "E0206", "E0207", "E0210", "E0211", "E0212", "E0213", "E0231", "E0232",
-    "E0241", "E0242", "E0243", "E0257", "E0271", "E0290", "E0291", "E0292", "E0293", "E0294",
-    "E0295", "E0296", "W0245", "W0271", "W0272",
+    "E0201", "E0204", "E0206", "E0207", "E0210", "E0211", "E0212", "E0213", "E0214", "E0231",
+    "E0232", "E0241", "E0242", "E0243", "E0257", "E0271", "E0290", "E0291", "E0292", "E0293",
+    "E0294", "E0295", "E0296", "W0245", "W0271", "W0272",
 ];
 
 /// Targets on which the two checkers are known to disagree, by name. Each

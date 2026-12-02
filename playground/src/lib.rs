@@ -346,7 +346,12 @@ fn shape(schema: &Schema) -> Json {
                 .map(|(n, d)| json!({"name": n, "description": d}))
                 .collect::<Vec<_>>(),
         }),
-        Schema::List(_) | Schema::Table(_) | Schema::Record { .. } | Schema::Again { .. } => {
+        Schema::List(_)
+        | Schema::Table(_)
+        | Schema::Record { .. }
+        | Schema::Again { .. }
+        | Schema::Variant { .. }
+        | Schema::AgainVariant { .. } => {
             json!({
                 "kind": "json",
                 "example": example(schema),
@@ -361,7 +366,7 @@ fn example(schema: &Schema) -> Json {
     match schema {
         Schema::List(inner) if matches!(**inner, Schema::Again { .. }) => json!([]),
         Schema::Table(inner) if matches!(**inner, Schema::Again { .. }) => json!({}),
-        Schema::Again { .. } => Json::Null,
+        Schema::Again { .. } | Schema::AgainVariant { .. } => Json::Null,
         Schema::Text | Schema::Any => json!(""),
         Schema::Number | Schema::Integer => json!(0),
         Schema::Bool => json!(false),
@@ -376,6 +381,18 @@ fn example(schema: &Schema) -> Json {
                 .map(|f| (f.name.clone(), example(&f.schema)))
                 .collect(),
         ),
+        // The first option, with its `kind`.
+        Schema::Variant { options, .. } => {
+            let Some(o) = options.first() else {
+                return Json::Null;
+            };
+            let mut out = serde_json::Map::new();
+            out.insert("kind".into(), json!(o.name));
+            for f in &o.fields {
+                out.insert(f.name.clone(), example(&f.schema));
+            }
+            Json::Object(out)
+        }
     }
 }
 
@@ -496,8 +513,8 @@ impl Ai for Answers {
         let value = match req.schema.read(&given) {
             Ok(v) => v,
             // An answer outside the list goes to `otherwise` when there is one.
-            Err(_) if req.fallback && matches!(req.schema, Schema::Choice { .. }) => {
-                Value::Choice(given.as_str().unwrap_or_default().into())
+            Err(_) if req.fallback && req.schema.outside(&given).is_some() => {
+                req.schema.outside(&given).unwrap()
             }
             // A pretended value keeps its own shape, as in `prom test`.
             Err(_) if from == "pretend" => Value::from_json(&given),

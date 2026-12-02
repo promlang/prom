@@ -13,6 +13,12 @@ mood is one of:
     calm "no rush", angry
     "very upset" "shouting"
 
+step is one of:
+    question "asks the AI" has:
+        name: text
+        prompt: text, optional
+    done
+
 flow handle ticket and đơn as b.order, gives reply:
     ask topic about ticket.text and đơn, answer is one of billing, other, using fast, with policy and b.faq:
         Classify {ticket.text}.
@@ -45,6 +51,8 @@ flow handle ticket and đơn as b.order, gives reply:
     remove "a" from prices
     if prices has "b":
         set p to prices["b"]
+    set s to step.question { name: "x" }
+    set ticket2 to ticket with urgent: yes, tags: (run b.tags)
     finish with reply:
         text: "ok"
 

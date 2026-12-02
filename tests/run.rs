@@ -1798,3 +1798,227 @@ fn quoted_answers_reach_the_ai_verbatim() {
     let out = rt.run(0, flow, HashMap::from([("email".to_string(), text("hi"))]));
     assert_eq!(out.unwrap(), Value::Missing);
 }
+
+const STEPS: &str = "step is one of:
+    question \"ask the AI\" has:
+        name: text
+        prompt: text, optional
+    \"give up\" has:
+        reason: text
+    done
+
+flow describe s as step, gives text:
+    when s is question:
+        finish with \"ask \" + s.name + \" \" + value_or(s.prompt, \"-\")
+    when s is \"give up\":
+        finish with \"give up: \" + s.reason
+    when s is done:
+        finish with \"done\"
+
+flow next, gives step:
+    ask choice, answer is step:
+        Pick a step.
+    finish with choice
+";
+
+/// A choice with fields: JSON `{\"kind\": ..., ...fields}`, `anyOf` closed
+/// objects in the schema of an answer, narrowed by `when`.
+#[test]
+fn variant_records() {
+    let f = temp_file("variants", STEPS);
+    let (p, mut diags) = project::load(&f);
+    diags.extend(prom::check::check(&p).diagnostics);
+    assert!(diags.is_empty(), "{diags:?}");
+    let none = Scripted::new(vec![]);
+    let rt = Runtime::new(&p, &none);
+    let next = rt.flow(0, "next").unwrap();
+    let Stmt::Ask(a) = &next.body[0] else {
+        panic!("the first line is an ask")
+    };
+    let schema = rt.schema(0, &a.answer).to_json_schema();
+    let any = schema["anyOf"].as_array().expect("anyOf");
+    assert_eq!(any.len(), 3);
+    assert_eq!(
+        any[0]["properties"]["kind"],
+        serde_json::json!({"type": "string", "const": "question", "description": "ask the AI"})
+    );
+    assert_eq!(
+        any[0]["required"],
+        serde_json::json!(["kind", "name", "prompt"])
+    );
+    assert_eq!(any[0]["additionalProperties"], serde_json::json!(false));
+    assert_eq!(any[2]["required"], serde_json::json!(["kind"]));
+
+    // The AI's answer is read with the option's fields, and nothing else.
+    let answer =
+        Value::from_json(&serde_json::json!({"kind": "give up", "reason": "too hard", "extra": 1}));
+    let ai = Scripted::new(vec![answer]);
+    let mut rt = Runtime::new(&p, &ai);
+    let got = rt.run(0, next, HashMap::new()).unwrap();
+    assert_eq!(
+        got.to_json(),
+        serde_json::json!({"kind": "give up", "reason": "too hard"})
+    );
+    // A value given as JSON takes the shape of the input.
+    let describe = rt.flow(0, "describe").unwrap();
+    for (input, want) in [
+        (
+            serde_json::json!({"kind": "question", "name": "kind"}),
+            "ask kind -",
+        ),
+        (
+            serde_json::json!({"kind": "give up", "reason": "r"}),
+            "give up: r",
+        ),
+        (serde_json::json!({"kind": "done"}), "done"),
+        (serde_json::json!("done"), "done"),
+    ] {
+        let out = rt.run(
+            0,
+            describe,
+            HashMap::from([("s".to_string(), Value::from_json(&input))]),
+        );
+        assert_eq!(out.unwrap(), text(want), "{input}");
+    }
+    let bad = rt.run(
+        0,
+        describe,
+        HashMap::from([(
+            "s".to_string(),
+            Value::from_json(&serde_json::json!({"kind": "question"})),
+        )]),
+    );
+    assert!(
+        matches!(&bad, Err(Halt::Error(e)) if e.contains("step.question is missing `name`")),
+        "{bad:?}"
+    );
+}
+
+#[test]
+fn making_and_comparing_variant_records() {
+    let src = format!(
+        "{STEPS}
+flow make, gives list of text:
+    set all to [step.question {{ name: \"a\" }}, step.done, {{ kind: \"give up\", reason: \"r\" }}]
+    add step.question:
+        name: \"b\"
+        prompt: \"p\"
+    to all
+    set out to []
+    for each s in all:
+        if s is done:
+            add \"is done\" to out
+        else if s is question and s.name is \"b\":
+            add \"b, \" + value_or(s.prompt, \"-\") to out
+        else:
+            add run describe with s: s to out
+    finish with out
+"
+    );
+    // `add ... to` takes a record block only as `add to list:`; use a value.
+    let src = src.replace(
+        "    add step.question:\n        name: \"b\"\n        prompt: \"p\"\n    to all\n",
+        "    set b to step.question:\n        name: \"b\"\n        prompt: \"p\"\n    add b to all\n",
+    );
+    let out = run_flow("make_variants", &src, "make", &[]).unwrap();
+    assert_eq!(out, texts(&["ask a -", "is done", "give up: r", "b, p"]));
+}
+
+#[test]
+fn record_update_copies() {
+    let out = run_flow(
+        "update",
+        "walk has:
+    ends: yes/no
+    depth: integer
+
+flow f, gives list of integer:
+    set w to walk:
+        ends: no
+        depth: 1
+    set v to w with depth: w.depth + 1, ends: yes
+    set u to (v with depth: 10).depth
+    finish with [w.depth, v.depth, u]
+",
+        "f",
+        &[],
+    );
+    assert_eq!(
+        out.unwrap(),
+        Value::list(vec![Value::Int(1), Value::Int(2), Value::Int(10)])
+    );
+}
+
+#[test]
+fn sort_value_or_div_rem() {
+    let out = run_flow(
+        "sorting",
+        "order has:
+    id: text
+    total: number
+
+flow f, gives list of text:
+    set out to []
+    set orders to [{ id: \"a\", total: 3 }, { id: \"b\", total: 1.5 }, { id: \"c\", total: 3 }, { id: \"d\", total: -2 }]
+    for each o in sort(orders, total):
+        add o.id to out
+    add join(sort([\"é\", \"z\", \"B\", \"a\", \"\"]), \",\") to out
+    for each n in sort([2.5, -1, 2, 10]):
+        add text_of(n) to out
+    for each n in sort(orders, id):
+        add n.id to out
+    set t to table of integer
+    set t[\"x\"] to 4
+    add text_of(value_or(t[\"x\"], 0) + value_or(t[\"y\"], 0)) to out
+    for each p in [[7, 2], [-7, 2], [7, -2], [-7, -2], [6, 3]]:
+        add text_of(div(p[1], p[2])) + \" \" + text_of(rem(p[1], p[2])) to out
+    finish with out
+",
+        "f",
+        &[],
+    );
+    assert_eq!(
+        out.unwrap(),
+        texts(&[
+            "d",
+            "b",
+            "a",
+            "c",
+            ",B,a,z,é",
+            "-1",
+            "2",
+            "2.5",
+            "10",
+            "a",
+            "b",
+            "c",
+            "d",
+            "4",
+            "3 1",
+            "-4 1",
+            "-4 -1",
+            "3 -1",
+            "2 0",
+        ])
+    );
+    for (expr, want) in [
+        ("div(1, 0)", "`div`: division by zero"),
+        ("rem(1, 0)", "`rem`: division by zero"),
+    ] {
+        let out = run_flow(
+            "division_by_zero",
+            &format!("flow f, gives integer:\n    finish with {expr}\n"),
+            "f",
+            &[],
+        );
+        assert_eq!(out, Err(Halt::Error(want.into())), "{expr}");
+    }
+    // `value_or` works out its default only when it is needed.
+    let out = run_flow(
+        "lazy_default",
+        "flow f, gives integer:\n    set t to table of integer\n    set t[\"a\"] to 1\n    finish with value_or(t[\"a\"], div(1, 0))\n",
+        "f",
+        &[],
+    );
+    assert_eq!(out.unwrap(), Value::Int(1));
+}

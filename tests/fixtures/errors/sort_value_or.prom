@@ -1,0 +1,21 @@
+# expect: E0250 E0251 E0253
+# `sort`, `value_or`, `div` and `rem` check the types of their values.
+order has:
+    id: text
+    total: number
+    tags: list of text
+
+flow go orders as list of order, gives list of order:
+    set a to sort([1, 3, 2])
+    set b to sort(orders, total)
+    set c to sort(orders)
+    set d to sort(orders, tags)
+    set e to sort(orders, size)
+    set f to sort(1)
+    set g to sort(orders, total, id)
+    set t to table of number
+    set h to value_or(t["x"], 0)
+    set i to value_or(t["x"], "none")
+    set j to div(7, 2) + rem(7, 2)
+    set k to div(7.5, 2)
+    finish with b

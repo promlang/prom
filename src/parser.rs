@@ -425,32 +425,35 @@ impl Parser {
         let name = self.ident()?;
         self.expect_word("has")?;
         self.expect(Tok::Colon)?;
-        let fields = self.indented(|p| {
-            let fname = p.ident()?;
-            p.expect(Tok::Colon)?;
-            let ty = p.type_ref(false)?;
-            let mut optional = false;
-            let mut desc = p.opt_desc();
-            if p.at(&Tok::Comma) && p.word_at(1, "optional") {
-                p.bump();
-                p.bump();
-                optional = true;
-            }
-            if desc.is_none() {
-                desc = p.opt_desc();
-            }
-            let end = p.last_read();
-            p.end_of_line()?;
-            Ok(Field {
-                name: fname,
-                ty,
-                optional,
-                desc,
-                end,
-            })
-        })?;
+        let fields = self.indented(|p| p.field_decl())?;
         let end = self.last_read();
         Ok(RecordDecl { name, fields, end })
+    }
+
+    /// `name: type [, optional] ["description"]`, a line of a `has:` block.
+    fn field_decl(&mut self) -> PResult<Field> {
+        let fname = self.ident()?;
+        self.expect(Tok::Colon)?;
+        let ty = self.type_ref(false)?;
+        let mut optional = false;
+        let mut desc = self.opt_desc();
+        if self.at(&Tok::Comma) && self.word_at(1, "optional") {
+            self.bump();
+            self.bump();
+            optional = true;
+        }
+        if desc.is_none() {
+            desc = self.opt_desc();
+        }
+        let end = self.last_read();
+        self.end_of_line()?;
+        Ok(Field {
+            name: fname,
+            ty,
+            optional,
+            desc,
+            end,
+        })
     }
 
     fn choice_decl(&mut self) -> PResult<ChoiceDecl> {
@@ -464,10 +467,25 @@ impl Parser {
             loop {
                 let oname = p.label()?;
                 let desc = p.opt_desc();
+                // `ask has:` + an indented block of fields (advanced). The
+                // block ends the line.
+                if p.at_word("has") && *p.peek_at(1) == Tok::Colon {
+                    p.bump();
+                    p.bump();
+                    let fields = p.indented(|q| q.field_decl())?;
+                    opts.push(ChoiceOption {
+                        name: oname,
+                        desc,
+                        fields: Some(fields),
+                        end: p.last_read(),
+                    });
+                    return Ok(opts);
+                }
                 let end = p.last_read();
                 opts.push(ChoiceOption {
                     name: oname,
                     desc,
+                    fields: None,
                     end,
                 });
                 if !p.eat(&Tok::Comma) {
@@ -1500,6 +1518,10 @@ impl Parser {
     }
 
     fn postfix(&mut self) -> PResult<Expr> {
+        // Only a value that fills a whole position can be followed by
+        // `with field: value`: the values of its fields run to the end of
+        // the line (spec §5.13).
+        let whole = matches!(self.whole_at, Some((at, Whole::Value)) if at == self.pos);
         let mut e = self.primary()?;
         loop {
             match self.peek() {
@@ -1538,9 +1560,86 @@ impl Parser {
                         span,
                     };
                 }
+                // `reply { message: "x" }`, `node.ask { name: "x" }`: a
+                // record of a type, written on one line.
+                Tok::LBrace if e.as_qual().is_some() => {
+                    let ty = e.as_qual();
+                    let (fields, end) = self.brace_fields()?;
+                    let span = e.span.to(end);
+                    e = Expr {
+                        kind: ExprKind::Record { ty, fields },
+                        span,
+                    };
+                }
+                Tok::Ident(w)
+                    if w == "with"
+                        && matches!(self.peek_at(1), Tok::Ident(_))
+                        && *self.peek_at(2) == Tok::Colon =>
+                {
+                    return self.update(e, whole);
+                }
                 _ => return Ok(e),
             }
         }
+    }
+
+    /// `w with ends: yes, depth: d + 1` (advanced): a copy of `w` with
+    /// some fields replaced. `whole`: `w` starts a value that fills a
+    /// whole position; anywhere else it needs parentheses (E0118).
+    fn update(&mut self, base: Expr, whole: bool) -> PResult<Expr> {
+        if !whole {
+            let shown = match base.as_path() {
+                Some(p) => p.join("."),
+                None => "...".into(),
+            };
+            let span = base.span.to(self.span());
+            self.diags.push(
+                Diagnostic::error(
+                    "E0118",
+                    span,
+                    format!("put `{shown} with ...` in parentheses here"),
+                )
+                .with_label("it is not clear where its last field ends")
+                .with_note(format!(
+                    "write `({shown} with field: value)`; without parentheses, `with` stands only at the start of a whole value, as in `set w to {shown} with field: value`"
+                )),
+            );
+            return Err(Bail);
+        }
+        self.bump();
+        let mut fields = vec![];
+        loop {
+            let n = self.ident()?;
+            self.expect(Tok::Colon)?;
+            let v = self.in_list(&mut |p| p.expr())?;
+            fields.push((n, v));
+            if !self.eat(&Tok::Comma) {
+                break;
+            }
+        }
+        let span = base.span.to(fields.last().unwrap().1.span);
+        Ok(Expr {
+            kind: ExprKind::Update(Box::new(base), fields),
+            span,
+        })
+    }
+
+    /// `{ a: 1, b: x }`: the fields of a record on one line, and the
+    /// closing `}`.
+    fn brace_fields(&mut self) -> PResult<(Vec<(Ident, Expr)>, Span)> {
+        self.expect(Tok::LBrace)?;
+        let mut fields = vec![];
+        while !self.at(&Tok::RBrace) {
+            let key = self.ident()?;
+            self.expect(Tok::Colon)?;
+            let value = self.in_list(&mut |p| p.expr())?;
+            fields.push((key, value));
+            if !self.eat(&Tok::Comma) {
+                break;
+            }
+        }
+        let end = self.expect(Tok::RBrace)?;
+        Ok((fields, end))
     }
 
     fn primary(&mut self) -> PResult<Expr> {
@@ -1593,18 +1692,7 @@ impl Parser {
                 });
             }
             Tok::LBrace => {
-                self.bump();
-                let mut fields = vec![];
-                while !self.at(&Tok::RBrace) {
-                    let key = self.ident()?;
-                    self.expect(Tok::Colon)?;
-                    let value = self.in_list(&mut |p| p.expr())?;
-                    fields.push((key, value));
-                    if !self.eat(&Tok::Comma) {
-                        break;
-                    }
-                }
-                let end = self.expect(Tok::RBrace)?;
+                let (fields, end) = self.brace_fields()?;
                 return Ok(Expr {
                     kind: ExprKind::Record { ty: None, fields },
                     span: span.to(end),

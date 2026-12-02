@@ -250,6 +250,18 @@ const INLINE: &[(&str, &str)] = &[
         "table, remove and has as names",
         "table has:\n    remove: table\nflow f table as table and has as text:\n    set remove to table.remove\n    remove\n    remove + 1\n    remove(1)\n    remove.x\n    remove[1]\n    set table to has has has\n    set t to table\n    set t to table.of\n    set u to list of\n",
     ),
+    (
+        "options with fields, and bad ones",
+        "s is one of:\n    a has:\n        x: text\n        y: list of s, optional \"why\"\n    b, c\n    \"d e\" \"desc\" has:\n        z: integer\n    f has:\n    g has: x\n        h: text\n    k has:\n        bad\n        m: text\n    n\n",
+    ),
+    (
+        "records of a type on one line",
+        "flow f:\n    set a to s.a { x: 1, y: [b.c {}] }\n    set b to reply { m: \"x\" }.m\n    set c to (s.a) { x: 1 }\n    set d to f(x) { y: 1 }\n    set e to s.a { x: 1 } { y: 2 }\n    add s.b { } to list\n    finish with s.a {\n",
+    ),
+    (
+        "copies of records with `with`",
+        "flow f:\n    set w to w with a: 1, b: c + 1\n    set w to (w with a: 1).b\n    finish with w.x with a: run g with b: 1\n    set y to -w with a: 1\n    set y to 1 + w with a: 1\n    if w with a: 1:\n        finish\n    set z to [(w with a: [1, 2]), w with a: 1]\n    stop with w with a: \"x\"\n    w with a: 1\n    add w with a: 1 to list\n    set q to w with\n    set q to w with a\n    set q to w with a:\n    set q to w with a: 1,\n    set q to run g with x: w with a: 1\n    pretend x is w with a: 1\n",
+    ),
 ];
 
 #[test]
@@ -408,7 +420,7 @@ fn nested(v: &Json, parent: Option<Range>) -> Result<(), String> {
         Json::Object(o) => {
             let n = |k: &str| o[k].as_u64().unwrap();
             let (start, end) = ((n("line"), n("col")), (n("end_line"), n("end_col")));
-            let kind = &o["node"];
+            let kind = &o["kind"];
             if start > end {
                 return Err(format!("{kind} {start:?}..{end:?} ends before it starts"));
             }

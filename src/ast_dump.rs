@@ -4,7 +4,7 @@
 //! written in prom, `selfhost/parser.prom`) node by node against this one. The format is
 //! documented in `spec/ast.md`; keep the two in sync.
 //!
-//! Every node is an object whose first keys are `node` (its kind), `line` and
+//! Every node is an object whose first keys are `kind`, `line` and
 //! `col` (1-based, columns in characters) of where it starts, `end_line` and
 //! `end_col` of the character just after it, followed by its own fields in a
 //! fixed order. Names are plain strings, dotted names are
@@ -93,13 +93,13 @@ struct Dumper<'a> {
 }
 
 impl Dumper<'_> {
-    /// A node: `node`, `line`, `col`, `end_line`, `end_col`, then `fields`.
+    /// A node: `kind`, `line`, `col`, `end_line`, `end_col`, then `fields`.
     /// It starts where `at` starts and ends where `end` ends.
     fn node(&self, kind: &'static str, at: Span, end: Span, fields: Vec<(&'static str, J)>) -> J {
         let (line, col) = self.file.line_col(at.start as usize);
         let (end_line, end_col) = self.file.line_col(end.end as usize);
         let mut all = vec![
-            ("node", s(kind)),
+            ("kind", s(kind)),
             ("line", J::Int(line as i64)),
             ("col", J::Int(col as i64)),
             ("end_line", J::Int(end_line as i64)),
@@ -137,7 +137,7 @@ impl Dumper<'_> {
         let decls = f.decls.iter().map(|d| self.decl(d)).collect();
         let (end_line, end_col) = self.file.line_col(self.file.text.len());
         J::Obj(vec![
-            ("node", s("file")),
+            ("kind", s("file")),
             ("line", J::Int(1)),
             ("col", J::Int(1)),
             ("end_line", J::Int(end_line as i64)),
@@ -163,27 +163,7 @@ impl Dumper<'_> {
                 r.end,
                 vec![
                     ("name", s(&r.name.name)),
-                    (
-                        "fields",
-                        J::Arr(
-                            r.fields
-                                .iter()
-                                .map(|f| {
-                                    self.node(
-                                        "field_decl",
-                                        f.name.span,
-                                        f.end,
-                                        vec![
-                                            ("name", s(&f.name.name)),
-                                            ("type", self.ty(&f.ty)),
-                                            ("optional", J::Bool(f.optional)),
-                                            ("description", opt(f.desc.as_deref(), s)),
-                                        ],
-                                    )
-                                })
-                                .collect(),
-                        ),
-                    ),
+                    ("fields", self.field_decls(&r.fields)),
                 ],
             ),
             Decl::Choice(c) => self.node(
@@ -205,6 +185,10 @@ impl Dumper<'_> {
                                         vec![
                                             ("name", s(&o.name.name)),
                                             ("description", opt(o.desc.as_deref(), s)),
+                                            (
+                                                "fields",
+                                                opt(o.fields.as_ref(), |f| self.field_decls(f)),
+                                            ),
                                         ],
                                     )
                                 })
@@ -252,6 +236,27 @@ impl Dumper<'_> {
             ),
             Decl::Test(t) => self.test(t),
         }
+    }
+
+    fn field_decls(&self, fields: &[Field]) -> J {
+        J::Arr(
+            fields
+                .iter()
+                .map(|f| {
+                    self.node(
+                        "field_decl",
+                        f.name.span,
+                        f.end,
+                        vec![
+                            ("name", s(&f.name.name)),
+                            ("type", self.ty(&f.ty)),
+                            ("optional", J::Bool(f.optional)),
+                            ("description", opt(f.desc.as_deref(), s)),
+                        ],
+                    )
+                })
+                .collect(),
+        )
     }
 
     fn test(&self, t: &TestDecl) -> J {
@@ -613,6 +618,13 @@ impl Dumper<'_> {
             ExprKind::List(items) => ("list", vec![("items", self.exprs(items))]),
             ExprKind::NewTable(t) => ("new_table", vec![("item", self.ty(t))]),
             ExprKind::Has(t, k) => ("has", vec![("value", self.expr(t)), ("key", self.expr(k))]),
+            ExprKind::Update(base, fields) => (
+                "update",
+                vec![
+                    ("value", self.expr(base)),
+                    ("fields", self.named_values("field_value", fields)),
+                ],
+            ),
             ExprKind::Record { ty, fields } => (
                 "record",
                 vec![

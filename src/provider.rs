@@ -10,7 +10,6 @@
 //! model and brings the answer back.
 
 use crate::runtime::{Ai, Answer, AskRequest, Halt, Usage};
-use crate::value::{Schema, Value};
 use serde_json::{Value as Json, json};
 use std::collections::HashMap;
 #[cfg(not(target_arch = "wasm32"))]
@@ -277,14 +276,11 @@ impl Ai for Providers {
                 },
             };
             // An answer outside the list goes to `otherwise` when there is one.
-            if req.fallback && matches!(req.schema, Schema::Choice { .. }) {
-                let raw = match &resp["answer"] {
-                    Json::String(s) => s.clone(),
-                    Json::Null => String::new(),
-                    other => other.to_string(),
-                };
+            if req.fallback
+                && let Some(value) = req.schema.outside(&resp["answer"])
+            {
                 return Ok(Answer {
-                    value: Value::Choice(raw.into()),
+                    value,
                     usage: Some(usage),
                     attempts: attempt,
                 });
@@ -307,7 +303,7 @@ mod tests {
     use super::*;
     use crate::project::Model;
     use crate::runtime::StepKey;
-    use crate::value::FieldSchema;
+    use crate::value::{FieldSchema, Schema};
     use std::sync::{Arc, Weak};
 
     /// `$defs` go to the root of the schema, where `#/$defs/...` points.

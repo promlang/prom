@@ -78,6 +78,7 @@ symbols has:
     flows: table of table of parser.node "for each module, its flows by name (the first one, for a name used twice)"
     declared: table of table of text     "for each module, the names of its `knowledge` lines, to their paths"
     records: table of parser.node        "for each record symbol, its declaration"
+    choices: table of parser.node        "for each choice symbol, its declaration"
     documents: table of list of text     "for each document key, the files that have it"
     files: table of yes/no               "every file under the root"
 
@@ -158,7 +159,7 @@ flow check project as project, gives list of diagnostic:
             if target is not missing:
                 add target to used
         for each d in unit.declarations:
-            if d.node is "flow":
+            if d.kind is "flow":
                 set w to run statements.check_flow with scene: here, decl: d
                 set found to found + w.diagnostics
                 # A flow declared twice: the first one is the flow of that
@@ -173,7 +174,7 @@ flow check project as project, gives list of diagnostic:
     # The tests.
     for each unit in units:
         for each d in unit.declarations:
-            if d.node is "test":
+            if d.kind is "test":
                 set found to found + (run check_test with scene: unit.scene, steps: steps, decl: d)
 
     finish with run in_order with project: project, uses: uses, found: found
@@ -243,6 +244,7 @@ flow collect project as project, gives collection:
     set flows to table of table of parser.node
     set declared to table of table of text
     set records to table of parser.node
+    set choices to table of parser.node
     for each m in project.modules:
         set book to { file: m.file, tokens: m.tokens, lines: lines(m.source) }
         set local_types to table of text
@@ -250,7 +252,7 @@ flow collect project as project, gives collection:
         set local_flows to table of parser.node
         set local_knowledge to table of text
         for each d in { it: m.tree }.it.declarations:
-            if d.node is "use":
+            if d.kind is "use":
                 set at to run use_span with book: book, at: d
                 if d.path is one of names:
                     set local to d.alias
@@ -261,14 +263,16 @@ flow collect project as project, gives collection:
                     set local_aliases[local] to d.path
                 else:
                     add (run problem with book: book, code: "E0201", at: at, message: "no module " + d.path + " in this project", notes: ["looked for " + project.root + d.path + ".prom"]) to found
-            else if d.node is "record_type" or d.node is "choice_type":
+            else if d.kind is "record_type" or d.kind is "choice_type":
                 set kind to "record"
-                if d.node is "choice_type":
+                if d.kind is "choice_type":
                     set kind to "choice"
                     set found to found + (run check_options with book: book, choice: d)
                 set sym to kind + " " + m.name + " " + d.name + " " + text_of(d.line)
                 if kind is "record":
                     set records[sym] to d
+                else:
+                    set choices[sym] to d
                 set at to run places.word_span with book: book, at: d, steps: 0
                 if d.name is one of "text", "number", "integer":
                     add (run problem with book: book, code: "E0210", at: at, message: "`" + d.name + "` is a built-in type", notes: []) to found
@@ -279,13 +283,13 @@ flow collect project as project, gives collection:
                 else:
                     set local_types[d.name] to sym
                     set owners[d.name] to (run list_table with t: owners, key: d.name) + [m.name]
-            else if d.node is "knowledge":
+            else if d.kind is "knowledge":
                 if local_knowledge has d.name:
                     set at to run places.word_span with book: book, at: d, steps: 1
                     add (run problem with book: book, code: "E0210", at: at, message: "knowledge `" + d.name + "` is declared twice in this file", notes: []) to found
                 else:
                     set local_knowledge[d.name] to d.path
-            else if d.node is "flow":
+            else if d.kind is "flow":
                 if local_flows has d.name:
                     set at to run places.word_span with book: book, at: d, steps: 1
                     add (run problem with book: book, code: "E0210", at: at, message: "flow `" + d.name + "` is declared twice in this file", notes: []) to found
@@ -306,6 +310,7 @@ flow collect project as project, gives collection:
         flows: flows
         declared: declared
         records: records
+        choices: choices
         documents: documents
         files: files
     finish with collection:
@@ -343,7 +348,7 @@ flow check_declarations scene as scene and tree as parser.node, gives list of di
     set book to scene.book
     set found to []
     for each d in { it: tree }.it.declarations:
-        if d.node is "record_type":
+        if d.kind is "record_type":
             set seen to table of yes/no
             set fields to []
             for each f in d.fields:
@@ -355,7 +360,26 @@ flow check_declarations scene as scene and tree as parser.node, gives list of di
                 set found to found + t.diagnostics
                 add { name: f.name, at: at } to fields
             set found to found + (run check_slugs with book: book, names: fields)
-        else if d.node is "knowledge":
+        else if d.kind is "choice_type":
+            # Options with fields: their fields, as a record's, and no
+            # field called `kind` (E0214), which names the option in JSON.
+            for each o in d.options:
+                if o.fields is not missing:
+                    set seen to table of yes/no
+                    set fields to []
+                    for each f in o.fields:
+                        set at to run places.word_span with book: book, at: f, steps: 0
+                        if seen has f.name:
+                            add (run problem with book: book, code: "E0212", at: at, message: "field `" + f.name + "` is declared twice", notes: []) to found
+                        set seen[f.name] to yes
+                        if f.name is "kind":
+                            set note to "a value of `" + d.name + "` is written `{\"kind\": \"" + o.name + "\", ...}` in JSON; give the field another name"
+                            add (run problem with book: book, code: "E0214", at: at, message: "an option cannot have a field called `kind`: in JSON, `kind` says which option of `" + d.name + "` a value is", notes: [note]) to found
+                        set t to run resolve_type with scene: scene, type: f.type, quiet: no
+                        set found to found + t.diagnostics
+                        add { name: f.name, at: at } to fields
+                    set found to found + (run check_slugs with book: book, names: fields)
+        else if d.kind is "knowledge":
             if not (scene.symbols.files has d.path):
                 set at to run places.word_span with book: book, at: d, steps: 3
                 add (run problem with book: book, code: "E0231", at: at, message: "document not found: " + d.path, notes: ["paths are relative to the project root"]) to found
@@ -437,20 +461,53 @@ flow resolve_name symbols as symbols and module as text and name as text, gives 
         finish with m
     finish with { kind: "missing", value: "", places: [] }
 
+# `node.ask`, the type of a record written out: the symbol of the choice
+# `node` when it has options with fields and `ask` is one of them; empty
+# otherwise.
+flow variant_choice symbols as symbols and module as text and name as text, gives text:
+    set parts to split(name, ".")
+    if count(parts) < 2:
+        finish with ""
+    set r to run resolve_name with symbols: symbols, module: module, name: join(part(parts, 1, count(parts) - 1), ".")
+    if r.kind is not "found" or not starts_with(r.value, "choice "):
+        finish with ""
+    set c to symbols.choices[r.value]
+    if c is missing:
+        finish with ""
+    set with_fields to no
+    for each o in { it: c }.it.options:
+        if o.fields is not missing:
+            set with_fields to yes
+    if with_fields:
+        finish with r.value
+    finish with ""
+
+# An answer of a choice as prom source writes it: the bare name when it is
+# a name, in quotes otherwise (`"needs reply"`).
+flow label_text label as text, gives text:
+    set tokens to run lexer.tokens_of with source: label
+    set plain to count(tokens) > 0 and tokens[1].kind is "name" and tokens[1].text is label
+    for each n from 2 to count(tokens):
+        if tokens[n].kind is not one of "newline", "eof":
+            set plain to no
+    if plain:
+        finish with label
+    finish with "\"" + join(split(join(split(label, "\\"), "\\\\"), "\""), "\\\"") + "\""
+
 # A written type (spec/ast.md §4.3), resolved. Problems are reported unless
 # `quiet`: E0211, E0206, and E0212 and E0207 for the choices of `one of`.
 flow resolve_type scene as scene and type as parser.node and quiet as yes/no, gives typed:
     set t to { it: type }.it
     set book to scene.book
-    if t.node is "yes_no_type":
+    if t.kind is "yes_no_type":
         finish with { ty: "yes/no", diagnostics: [] }
-    if t.node is "list_type" or t.node is "table_type":
+    if t.kind is "list_type" or t.kind is "table_type":
         set inner to run resolve_type with scene: scene, type: t.item, quiet: quiet
         set kind to "list of "
-        if t.node is "table_type":
+        if t.kind is "table_type":
             set kind to "table of "
         finish with { ty: kind + inner.ty, diagnostics: inner.diagnostics }
-    if t.node is "one_of_type":
+    if t.kind is "one_of_type":
         set found to []
         if not quiet:
             set seen to table of yes/no
@@ -548,6 +605,8 @@ flow table_inside scene as scene and ty as text and seen as list of text, gives 
         finish with run table_inside with scene: scene, ty: part(ty, 9, length(ty)), seen: seen
     if starts_with(ty, "optional "):
         finish with run table_inside with scene: scene, ty: part(ty, 10, length(ty)), seen: seen
+    if starts_with(ty, "choice ") and not (ty is one of seen):
+        finish with run table_in_options with scene: scene, ty: ty, seen: seen
     if not starts_with(ty, "record ") or ty is one of seen:
         finish with { where: "", seen: seen }
     set now_seen to seen + [ty]
@@ -570,6 +629,32 @@ flow table_inside scene as scene and ty as text and seen as list of text, gives 
             if starts_with(ft, "table of "):
                 finish with { where: "field `" + f.name + "` of `" + rname + "` is one", seen: now_seen }
             finish with { where: inside.where + ", in field `" + f.name + "` of `" + rname + "`", seen: now_seen }
+    finish with { where: "", seen: now_seen }
+
+# A table in a field of an option of a choice with fields (see
+# `table_inside`).
+flow table_in_options scene as scene and ty as text and seen as list of text, gives table_found:
+    set now_seen to seen + [ty]
+    set decl to scene.symbols.choices[ty]
+    if decl is missing:
+        finish with { where: "", seen: now_seen }
+    set parts to split(ty, " ")
+    set home to scene
+    if parts[2] is not scene.module:
+        set home to { module: parts[2], book: scene.book, symbols: scene.symbols }
+    for each o in { it: decl }.it.options:
+        if o.fields is not missing:
+            set owner to parts[3] + "." + (run label_text with label: o.name)
+            for each f in o.fields:
+                set ft to (run resolve_type with scene: home, type: f.type, quiet: yes).ty
+                if f.optional:
+                    set ft to "optional " + ft
+                set inside to run table_inside with scene: scene, ty: ft, seen: now_seen
+                set now_seen to inside.seen
+                if inside.where is not "":
+                    if starts_with(ft, "table of "):
+                        finish with { where: "field `" + f.name + "` of `" + owner + "` is one", seen: now_seen }
+                    finish with { where: inside.where + ", in field `" + f.name + "` of `" + owner + "`", seen: now_seen }
     finish with { where: "", seen: now_seen }
 
 # The documents of `ask ..., with a and b.c` (E0232, E0206).
@@ -672,7 +757,7 @@ flow check_test scene as scene and steps as table of list of step and decl as pa
         # A test may expect only a result.
         if t.result is missing:
             add (run problem with book: book, code: "E0293", at: name_at, message: "test \"" + t.name + "\" has no `expect` line", notes: ["add `expect steps: ...`, `expect result: ...` or `expect stop: \"...\"`"]) to found
-    else if e.node is "expect_steps":
+    else if e.kind is "expect_steps":
         # `expect steps: a, b.c`: each step is a dotted name after `,`.
         set i to run places.token_after with book: book, line: e.line, col: e.col, steps: 3
         for each q in e.steps:
@@ -682,7 +767,7 @@ flow check_test scene as scene and steps as table of list of step and decl as pa
                 set at to run places.token_span with book: book, first: i, last: q_last
                 add (run problem with book: book, code: "E0292", at: at, message: "no question `" + q + "`", notes: []) to found
             set i to q_last + 2
-    else if e.message.node is not "text":
+    else if e.message.kind is not "text":
         set at to run places.value_span with book: book, value: e.message
         add (run problem with book: book, code: "E0295", at: at, message: "write the expected message in quotes", notes: []) to found
     finish with found

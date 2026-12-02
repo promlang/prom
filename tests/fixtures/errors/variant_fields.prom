@@ -1,0 +1,13 @@
+# expect: E0211 E0212 E0214 E0207
+# The fields of an option are declared like the fields of a record. `kind`
+# is not one of them: in JSON it says which option a value is.
+step is one of:
+    question has:
+        name: text
+        kind: text
+        name: text
+        size: sizes
+    result has:
+        chủ_đề: text
+        chu_de: text
+    done

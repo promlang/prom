@@ -414,7 +414,7 @@ flow check_block scene as checker.scene and w as walk and statements as list of 
 # flow.
 flow check_statement scene as checker.scene and w as walk and statement as parser.node, gives walk:
     set s to { it: statement }.it
-    set k to s.node
+    set k to s.kind
     set book to scene.book
     set now to run ending with w: w, ends: no
 
@@ -555,7 +555,7 @@ flow check_statement scene as checker.scene and w as walk and statement as parse
         # that is not an `ask` or a `set` (E0300).
         set made to []
         for each b in s.branches:
-            if b.node is "ask" or b.node is "set":
+            if b.kind is "ask" or b.kind is "set":
                 if b.name is not one of made:
                     set now to run check_statement with scene: scene, w: now, statement: b
                 add b.name to made
@@ -563,7 +563,7 @@ flow check_statement scene as checker.scene and w as walk and statement as parse
 
     if k is "expression":
         set now to run visit with scene: scene, w: now, value: s.value
-        if s.value.node is not "run":
+        if s.value.kind is not "run":
             set at to run places.value_span with book: book, value: s.value
             set now to run report_one with w: now, problem: (run checker.problem with book: book, code: "W0272", at: at, message: "this line does nothing", notes: ["to keep a value, write `set name to ...`"])
         finish with now
@@ -639,7 +639,7 @@ flow check_when scene as checker.scene and w as walk and statement as parser.nod
     set now to run close_group with w: now, group: group, parent: parent, carry_on: carry_on
     if s.otherwise_body is missing:
         set subject_type to "unknown"
-        if s.subject.node is "name":
+        if s.subject.kind is "name":
             set subject_type to (run lookup with w: now, name: s.subject.name).ty
         if starts_with(subject_type, "optional "):
             set subject_type to part(subject_type, 10, length(subject_type))
@@ -652,19 +652,19 @@ flow check_when scene as checker.scene and w as walk and statement as parser.nod
 # built-in gives; `unknown` otherwise. The types of values come with part 2.
 flow guess_type scene as checker.scene and w as walk and value as parser.node, gives text:
     set e to { it: value }.it
-    if e.node is "text":
+    if e.kind is "text":
         finish with "text"
-    if e.node is "integer":
+    if e.kind is "integer":
         finish with "integer"
-    if e.node is "number":
+    if e.kind is "number":
         finish with "number"
-    if e.node is "yes_no":
+    if e.kind is "yes_no":
         finish with "yes/no"
-    if e.node is "new_table":
+    if e.kind is "new_table":
         finish with "table of " + (run checker.resolve_type with scene: scene, type: e.item, quiet: yes).ty
-    if e.node is "name":
+    if e.kind is "name":
         finish with (run lookup with w: w, name: e.name).ty
-    if e.node is "call" and e.function.node is "name":
+    if e.kind is "call" and e.function.kind is "name":
         set f to e.function.name
         if f is one of "count", "length":
             finish with "integer"
@@ -674,7 +674,7 @@ flow guess_type scene as checker.scene and w as walk and value as parser.node, g
             finish with "optional number"
         if f is "integer_of":
             finish with "optional integer"
-    if e.node is "run":
+    if e.kind is "run":
         set parts to split(e.target, ".")
         set home to scene.module
         if count(parts) is 2:
@@ -705,10 +705,16 @@ flow guess_type scene as checker.scene and w as walk and value as parser.node, g
 # name is ambiguous (E0206).
 flow visit scene as checker.scene and w as walk and value as parser.node, gives walk:
     set e to { it: value }.it
-    set k to e.node
+    set k to e.kind
     set now to w
     if k is "run":
         finish with run check_run with scene: scene, w: now, at: e
+    if k is "record" and e.type is not missing and (run checker.variant_choice with symbols: scene.symbols, module: scene.module, name: e.type) is not "":
+        # `node.ask { ... }`: an option of a choice with fields. Its fields
+        # are checked with the types of values (part 2).
+        for each f in e.fields:
+            set now to run visit with scene: scene, w: now, value: f.value
+        finish with now
     if k is "record":
         if e.type is not missing:
             set r to run checker.resolve_name with symbols: scene.symbols, module: scene.module, name: e.type
@@ -741,10 +747,14 @@ flow visit scene as checker.scene and w as walk and value as parser.node, gives 
         set inside to [e.value] + e.items
     else if k is "list":
         set inside to e.items
+    else if k is "update":
+        set inside to [e.value]
+        for each f in e.fields:
+            add f.value to inside
     else if k is "call":
         set inside to e.arguments
-        # The second value of `sum` is a field name, not a value.
-        if e.function.node is "name" and e.function.name is "sum" and count(inside) is 2:
+        # After the list, `sum` and `sort` take a field name, not a value.
+        if e.function.kind is "name" and e.function.name is one of "sum", "sort" and count(inside) > 1:
             set inside to [first(inside)]
     for each part_of in inside:
         set now to run visit with scene: scene, w: now, value: part_of
@@ -769,7 +779,7 @@ flow check_run scene as checker.scene and w as walk and at as parser.node, gives
     set syms to scene.symbols
     set now to w
     set target_at to (run places.token_at with book: scene.book, line: r.line, col: r.col) + 1
-    if r.node is "hand_over":
+    if r.kind is "hand_over":
         set target_at to target_at + 2
     set parts to split(r.target, ".")
     set home to ""

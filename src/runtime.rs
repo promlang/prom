@@ -6,7 +6,7 @@
 
 use crate::ast::*;
 use crate::project::{Model, Project, name_key};
-use crate::value::{FieldSchema, Schema, Text, Value};
+use crate::value::{FieldSchema, OptionSchema, Schema, Text, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Component, Path};
 use std::sync::{Arc, Weak};
@@ -218,6 +218,13 @@ impl Checked {
     }
 }
 
+/// A record or a choice with fields whose shape is being built, so that
+/// where it is met again inside itself the shape points back to it.
+enum Above {
+    Record(Weak<Vec<FieldSchema>>),
+    Variant(Weak<Vec<OptionSchema>>),
+}
+
 /// How deep flows may call each other (or themselves) before the run stops.
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_DEPTH: usize = 1000;
@@ -356,15 +363,31 @@ impl<'p, 'a> Runtime<'p, 'a> {
         self.schema_in(m, t, &mut vec![])
     }
 
+    /// `node.ask`, the type of a record written out: the option `ask` when
+    /// `node` is a choice with fields that has it.
+    pub fn variant_kind(&self, m: usize, q: &QualName) -> Option<&'p str> {
+        let (last, prefix) = q.parts.split_last()?;
+        if prefix.is_empty() {
+            return None;
+        }
+        let pq = QualName {
+            parts: prefix.to_vec(),
+            span: q.span,
+        };
+        match self.type_decl(m, &pq)? {
+            (_, Decl::Choice(c)) if c.has_fields() => c
+                .options
+                .iter()
+                .find(|o| o.name.name == last.name)
+                .map(|o| o.name.name.as_str()),
+            _ => None,
+        }
+    }
+
     /// The shape of a written type. `above` are the records being built
     /// around it: a record met again inside itself points back to the one
     /// above ([`Schema::Again`]) instead of being built again, forever.
-    fn schema_in(
-        &self,
-        m: usize,
-        t: &TypeRef,
-        above: &mut Vec<(*const RecordDecl, Weak<Vec<FieldSchema>>)>,
-    ) -> Schema {
+    fn schema_in(&self, m: usize, t: &TypeRef, above: &mut Vec<(usize, Above)>) -> Schema {
         match t {
             TypeRef::YesNo(_) => Schema::Bool,
             TypeRef::List(i, _) => Schema::List(Box::new(self.schema_in(m, i, above))),
@@ -384,15 +407,17 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 }
                 match self.type_decl(m, q) {
                     Some((dm, Decl::Record(r))) => {
-                        let at: *const RecordDecl = r;
-                        if let Some((_, fields)) = above.iter().find(|(a, _)| *a == at) {
+                        let at = r as *const RecordDecl as usize;
+                        if let Some((_, Above::Record(fields))) =
+                            above.iter().find(|(a, _)| *a == at)
+                        {
                             return Schema::Again {
                                 name: r.name.name.clone(),
                                 fields: fields.clone(),
                             };
                         }
                         let fields = Arc::new_cyclic(|me| {
-                            above.push((at, me.clone()));
+                            above.push((at, Above::Record(me.clone())));
                             let fields = r
                                 .fields
                                 .iter()
@@ -409,6 +434,45 @@ impl<'p, 'a> Runtime<'p, 'a> {
                         Schema::Record {
                             name: r.name.name.clone(),
                             fields,
+                        }
+                    }
+                    Some((dm, Decl::Choice(c))) if c.has_fields() => {
+                        let at = c as *const ChoiceDecl as usize;
+                        if let Some((_, Above::Variant(options))) =
+                            above.iter().find(|(a, _)| *a == at)
+                        {
+                            return Schema::AgainVariant {
+                                name: c.name.name.clone(),
+                                options: options.clone(),
+                            };
+                        }
+                        let options = Arc::new_cyclic(|me| {
+                            above.push((at, Above::Variant(me.clone())));
+                            let options = c
+                                .options
+                                .iter()
+                                .map(|o| OptionSchema {
+                                    name: o.name.name.clone(),
+                                    desc: o.desc.clone(),
+                                    fields: o
+                                        .fields
+                                        .iter()
+                                        .flatten()
+                                        .map(|f| FieldSchema {
+                                            name: f.name.name.clone(),
+                                            schema: self.schema_in(dm, &f.ty, above),
+                                            optional: f.optional,
+                                            desc: f.desc.clone(),
+                                        })
+                                        .collect(),
+                                })
+                                .collect();
+                            above.pop();
+                            options
+                        });
+                        Schema::Variant {
+                            name: c.name.name.clone(),
+                            options,
                         }
                     }
                     Some((_, Decl::Choice(c))) => Schema::Choice {
@@ -1076,6 +1140,23 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 .get(n)
                 .cloned()
                 .unwrap_or_else(|| Value::Choice(n.as_str().into())),
+            // `node.done`: an option of a choice with fields, written
+            // without fields. Its first name is not a value here.
+            ExprKind::Field(base, f) if root_name(base).is_some_and(|n| fr.get(n).is_none()) => {
+                let q = e.as_qual();
+                match q.as_ref().and_then(|q| self.variant_kind(fr.m, q)) {
+                    Some(kind) => Value::record(BTreeMap::from([(
+                        "kind".to_string(),
+                        Value::Choice(kind.into()),
+                    )])),
+                    None => {
+                        return Err(Halt::Error(format!(
+                            "cannot read `.{}` of an answer",
+                            f.name
+                        )));
+                    }
+                }
+            }
             ExprKind::Field(base, f) => match self.eval(fr, base)? {
                 Value::Record(r) => r.get(&f.name).cloned().unwrap_or(Value::Missing),
                 Value::Missing => {
@@ -1164,12 +1245,31 @@ impl<'p, 'a> Runtime<'p, 'a> {
                     .map(|i| self.eval(fr, i))
                     .collect::<Result<_, _>>()?,
             ),
-            ExprKind::Record { fields, .. } => {
+            ExprKind::Record { ty, fields } => {
                 let mut out = BTreeMap::new();
                 for (k, v) in fields {
                     out.insert(k.name.clone(), self.eval(fr, v)?);
                 }
+                // `node.ask { ... }`: a value of a choice with fields says
+                // which option it is.
+                if let Some(q) = ty
+                    && q.parts.len() > 1
+                    && let Some(kind) = self.variant_kind(fr.m, q)
+                {
+                    out.insert("kind".into(), Value::Choice(kind.into()));
+                }
                 Value::record(out)
+            }
+            ExprKind::Update(base, fields) => {
+                let Value::Record(mut r) = self.eval(fr, base)? else {
+                    return Err(Halt::Error("`with` needs a record".into()));
+                };
+                for (k, v) in fields {
+                    let v = self.eval(fr, v)?;
+                    // Copies the fields first if another name shares them.
+                    Arc::make_mut(&mut r).insert(k.name.clone(), v);
+                }
+                Value::Record(r)
             }
         })
     }
@@ -1308,6 +1408,30 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 let (list, i) = (self.eval(fr, list)?, self.eval(fr, i)?);
                 item(&list, &i)
             }
+            // The default is worked out only when it is needed.
+            ("value_or", [x, default]) => match self.eval(fr, x)? {
+                Value::Missing => self.eval(fr, default),
+                v => Ok(v),
+            },
+            ("sort", [list, rest @ ..]) => {
+                let field = match rest {
+                    [] => None,
+                    [f] => match &f.kind {
+                        ExprKind::Var(f) | ExprKind::Str(f) => Some(f.as_str()),
+                        _ => return Err(Halt::Error("`sort` needs a field name".into())),
+                    },
+                    _ => return Err(Halt::Error("`sort` takes 1 or 2 values".into())),
+                };
+                let Value::List(items) = self.eval(fr, list)? else {
+                    return Err(Halt::Error("`sort` needs a list".into()));
+                };
+                sort(&items, field).map(Value::list)
+            }
+            ("div" | "rem", [a, b]) => {
+                let a = int_arg(name, self.eval(fr, a)?)?;
+                let b = int_arg(name, self.eval(fr, b)?)?;
+                div_rem(name, a, b)
+            }
             _ => {
                 let mut values = Vec::with_capacity(args.len());
                 for a in args {
@@ -1358,9 +1482,91 @@ impl<'p, 'a> Runtime<'p, 'a> {
     }
 }
 
-/// Whether `v` is text (or an answer) spelled `s`.
+/// Whether `v` is text (or an answer) spelled `s`, or a value of a choice
+/// with fields whose option is `s`.
 fn is_text(v: &Value, s: &str) -> bool {
-    matches!(v, Value::Text(t) | Value::Choice(t) if t.as_str() == s)
+    match v {
+        Value::Text(t) | Value::Choice(t) => t.as_str() == s,
+        Value::Record(r) => {
+            matches!(r.get("kind"), Some(Value::Text(t) | Value::Choice(t)) if t.as_str() == s)
+        }
+        _ => false,
+    }
+}
+
+/// The first name of `a.b.c`, for a value that is only a name and fields.
+fn root_name(e: &Expr) -> Option<&str> {
+    match &e.kind {
+        ExprKind::Var(n) => Some(n),
+        ExprKind::Field(base, _) => root_name(base),
+        _ => None,
+    }
+}
+
+/// `sort(list)` and `sort(list, field)`: ascending and stable. Text is
+/// ordered by Unicode code point (the byte order of UTF-8), numbers by
+/// value; every item must be one or the other.
+fn sort(items: &[Value], field: Option<&str>) -> Result<Vec<Value>, Halt> {
+    let key = |v: &Value| -> Result<Value, Halt> {
+        let k = match (field, v) {
+            (None, v) => v.clone(),
+            (Some(f), Value::Record(r)) => r.get(f).cloned().unwrap_or(Value::Missing),
+            (Some(_), other) => {
+                return Err(Halt::Error(format!(
+                    "`sort` with a field needs records, got {}",
+                    other.kind()
+                )));
+            }
+        };
+        match k {
+            Value::Text(_) | Value::Choice(_) | Value::Int(_) | Value::Num(_) => Ok(k),
+            other => Err(Halt::Error(format!(
+                "`sort` puts text or numbers in order, got {}",
+                other.kind()
+            ))),
+        }
+    };
+    let mut keyed = Vec::with_capacity(items.len());
+    for v in items {
+        keyed.push((key(v)?, v.clone()));
+    }
+    let mut mixed = false;
+    keyed.sort_by(|(a, _), (b, _)| match (a, b) {
+        (Value::Text(x) | Value::Choice(x), Value::Text(y) | Value::Choice(y)) => {
+            x.as_str().cmp(y.as_str())
+        }
+        (Value::Int(x), Value::Int(y)) => x.cmp(y),
+        (x, y) => match (x.as_f64(), y.as_f64()) {
+            (Some(x), Some(y)) => x.total_cmp(&y),
+            _ => {
+                mixed = true;
+                std::cmp::Ordering::Equal
+            }
+        },
+    });
+    if mixed {
+        return Err(Halt::Error(
+            "`sort` cannot put text and numbers in one order".into(),
+        ));
+    }
+    Ok(keyed.into_iter().map(|(_, v)| v).collect())
+}
+
+/// `div(a, b)` and `rem(a, b)` on integers, rounding down: `div(-7, 2)` is
+/// -4 and `rem(-7, 2)` is 1, so `a` is always `div(a, b) * b + rem(a, b)`.
+fn div_rem(name: &str, a: i64, b: i64) -> Result<Value, Halt> {
+    if b == 0 {
+        return Err(Halt::Error(format!("`{name}`: division by zero")));
+    }
+    let (Some(q), Some(r)) = (a.checked_div(b), a.checked_rem(b)) else {
+        return Err(Halt::Error("number too large".into()));
+    };
+    let (q, r) = if r != 0 && ((r < 0) != (b < 0)) {
+        (q - 1, r + b)
+    } else {
+        (q, r)
+    };
+    Ok(Value::Int(if name == "div" { q } else { r }))
 }
 
 /// `a + b`: joins texts and lists, adds numbers. Appends in place when `a`

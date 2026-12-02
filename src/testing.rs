@@ -56,6 +56,19 @@ pub struct TestReport {
 
 /// A value written in a test (no variables: bare names are answers).
 pub fn literal(e: &Expr) -> Result<Value, String> {
+    literal_in(e, &|_| None)
+}
+
+/// A value written in a test, where `variant` tells the option a type
+/// written out names, if it is one of a choice with fields: `node.ask`
+/// in `node.ask { ... }` and `node.done`.
+pub fn literal_in(
+    e: &Expr,
+    variant: &dyn Fn(&QualName) -> Option<String>,
+) -> Result<Value, String> {
+    let literal = |e: &Expr| literal_in(e, variant);
+    let kind =
+        |q: &QualName| variant(q).map(|k| ("kind".to_string(), Value::Choice(k.as_str().into())));
     Ok(match &e.kind {
         ExprKind::Int(n) => Value::Int(*n),
         ExprKind::Float(f) => Value::Num(*f),
@@ -69,13 +82,18 @@ pub fn literal(e: &Expr) -> Result<Value, String> {
             _ => return Err("`-` needs a number".into()),
         },
         ExprKind::List(items) => Value::list(items.iter().map(literal).collect::<Result<_, _>>()?),
-        ExprKind::Record { fields, .. } => {
+        ExprKind::Record { fields, ty } => {
             let mut out = BTreeMap::new();
             for (k, v) in fields {
                 out.insert(k.name.clone(), literal(v)?);
             }
+            out.extend(ty.as_ref().and_then(kind));
             Value::record(out)
         }
+        ExprKind::Field(..) => match e.as_qual().as_ref().and_then(kind) {
+            Some(k) => Value::record(BTreeMap::from([k])),
+            None => return Err("tests can only use plain values".into()),
+        },
         _ => return Err("tests can only use plain values".into()),
     })
 }
@@ -240,6 +258,8 @@ fn run_one(p: &Project, m: usize, t: &TestDecl, live: Option<&dyn Ai>) -> Outcom
     };
     let fname = flow.name.name.clone();
 
+    let variant = |q: &QualName| names.variant_kind(m, q).map(str::to_string);
+    let literal = |e: &Expr| literal_in(e, &variant);
     let mut inputs = HashMap::new();
     for (n, e) in &t.inputs {
         match literal(e) {
@@ -275,7 +295,6 @@ fn run_one(p: &Project, m: usize, t: &TestDecl, live: Option<&dyn Ai>) -> Outcom
         Ok(e) => e,
         Err(e) => return Outcome::Fail(e),
     };
-    drop(names);
 
     let ai = Pretend {
         answers: Mutex::new(answers),

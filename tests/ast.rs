@@ -90,6 +90,7 @@ const KINDS: &[&str] = &[
     "has",
     "record",
     "field_value",
+    "update",
 ];
 
 /// Where a node starts and where it ends, as (line, column) pairs.
@@ -109,7 +110,7 @@ fn walk(v: &Value, seen: &mut BTreeSet<String>, at: &str) {
 fn walk_in(v: &Value, parent: Option<Range>, seen: &mut BTreeSet<String>, at: &str) {
     match v {
         Value::Object(o) => {
-            let kind = o["node"].as_str().unwrap();
+            let kind = o["kind"].as_str().unwrap();
             assert!(KINDS.contains(&kind), "{at}: unknown node kind {kind}");
             assert!(o["line"].as_u64().unwrap() >= 1, "{at}: {kind}");
             assert!(o["col"].as_u64().unwrap() >= 1, "{at}: {kind}");
@@ -130,7 +131,7 @@ fn walk_in(v: &Value, parent: Option<Range>, seen: &mut BTreeSet<String>, at: &s
     }
 }
 
-/// In the printed text, every object starts with the keys `node`, `line`,
+/// In the printed text, every object starts with the keys `kind`, `line`,
 /// `col`, `end_line`, `end_col` in that order (serde_json sorts keys, so
 /// this reads the text).
 fn node_keys_first(text: &str, at: &str) {
@@ -139,7 +140,7 @@ fn node_keys_first(text: &str, at: &str) {
         if l.ends_with('{') {
             let next = &lines[i + 1..i + 6];
             assert!(
-                next[0].starts_with("\"node\": ")
+                next[0].starts_with("\"kind\": ")
                     && next[1].starts_with("\"line\": ")
                     && next[2].starts_with("\"col\": ")
                     && next[3].starts_with("\"end_line\": ")
@@ -173,7 +174,7 @@ fn every_prom_file_dumps() {
         let stdout = String::from_utf8(out.stdout).unwrap();
         let v: Value = serde_json::from_str(&stdout)
             .unwrap_or_else(|e| panic!("{}: bad JSON: {e}", f.display()));
-        assert_eq!(v["node"], "file", "{}", f.display());
+        assert_eq!(v["kind"], "file", "{}", f.display());
         assert!(v["declarations"].is_array(), "{}", f.display());
         walk(&v, &mut BTreeSet::new(), &f.display().to_string());
         node_keys_first(&stdout, &f.display().to_string());
@@ -233,7 +234,7 @@ fn syntax_errors_still_print_the_tree() {
     assert_eq!(decls[0]["has_syntax_errors"], true);
     let body = decls[0]["body"].as_array().unwrap();
     assert_eq!(body.len(), 1);
-    assert_eq!(body[0]["node"], "finish");
+    assert_eq!(body[0]["kind"], "finish");
     assert_eq!(body[0]["line"], 3);
     assert_eq!(decls[1]["has_syntax_errors"], false);
 }

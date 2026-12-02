@@ -1,0 +1,30 @@
+# expect: E0257 E0258
+# A choice with fields can be the answer of an `ask`: structured outputs
+# take `anyOf` closed objects, each with the `const` of its `kind`. Not when
+# an option holds a table, or the choice itself.
+price_list is one of:
+    "per shop" has:
+        shop: text
+        prices: table of number
+    none
+
+expr is one of:
+    number has:
+        value: number
+    sum has:
+        left: expr
+        right: expr
+
+move is one of:
+    walk has:
+        steps: integer
+    stay
+
+flow f, gives text:
+    ask prices, answer is price_list:
+        Give the prices.
+    ask formula, answer is expr:
+        Write the formula.
+    ask next, answer is move:
+        Where to?
+    finish with "ok"

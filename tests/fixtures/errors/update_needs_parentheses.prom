@@ -1,0 +1,12 @@
+# expect: E0118
+# The fields after `with` run to the end of the line, so a copy made with
+# `with` inside a larger value needs parentheses.
+walk has:
+    depth: integer
+
+flow go w as walk, gives walk:
+    set fine to w with depth: 1
+    set also to [(w with depth: 2)]
+    set bad to run go with w: w with depth: 3
+    set worse to [w with depth: 4]
+    finish with fine

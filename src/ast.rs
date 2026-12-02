@@ -102,8 +102,19 @@ pub struct ChoiceOption {
     /// (`"needs reply"`), kept verbatim.
     pub name: Ident,
     pub desc: Option<String>,
-    /// The name, or the description after it.
+    /// `ask has:` + fields: an option that carries values (advanced).
+    /// `None` for an option without fields.
+    pub fields: Option<Vec<Field>>,
+    /// The name, the description after it, or the last field.
     pub end: Span,
+}
+
+impl ChoiceDecl {
+    /// Whether an option carries fields, which makes every value of the
+    /// choice a record with a `kind` (a variant record).
+    pub fn has_fields(&self) -> bool {
+        self.options.iter().any(|o| o.fields.is_some())
+    }
 }
 
 /// `knowledge policy from "docs/policy.md"`
@@ -378,7 +389,12 @@ pub enum ExprKind {
     NewTable(TypeRef),
     /// `prices has "apple"`: whether a table has a key (advanced).
     Has(Box<Expr>, Box<Expr>),
-    /// `{ a: 1 }` (type from context) or a block under `reply:` (type given).
+    /// `w with ends: yes, depth: d + 1`: a copy of a record with some
+    /// fields replaced (advanced).
+    Update(Box<Expr>, Vec<(Ident, Expr)>),
+    /// `{ a: 1 }` (type from context), `reply { a: 1 }` or a block under
+    /// `reply:` (type given). The type may name an option of a choice with
+    /// fields: `node.ask { name: "x" }`.
     Record {
         ty: Option<QualName>,
         fields: Vec<(Ident, Expr)>,
@@ -423,6 +439,27 @@ impl Expr {
 }
 
 impl Expr {
+    /// `a.b.c` as a dotted name, if the expression is only a name and
+    /// field accesses.
+    pub fn as_qual(&self) -> Option<QualName> {
+        match &self.kind {
+            ExprKind::Var(n) => Some(QualName {
+                parts: vec![Ident {
+                    name: n.clone(),
+                    span: self.span,
+                }],
+                span: self.span,
+            }),
+            ExprKind::Field(base, f) => {
+                let mut q = base.as_qual()?;
+                q.parts.push(f.clone());
+                q.span = self.span;
+                Some(q)
+            }
+            _ => None,
+        }
+    }
+
     /// The names this expression reads, with where each is read.
     pub fn reads<'e>(&'e self, out: &mut Vec<(&'e str, Span)>) {
         match &self.kind {
@@ -449,6 +486,10 @@ impl Expr {
             }
             ExprKind::List(items) => items.iter().for_each(|i| i.reads(out)),
             ExprKind::Record { fields, .. } => fields.iter().for_each(|(_, v)| v.reads(out)),
+            ExprKind::Update(base, fields) => {
+                base.reads(out);
+                fields.iter().for_each(|(_, v)| v.reads(out));
+            }
             ExprKind::Int(_)
             | ExprKind::Float(_)
             | ExprKind::Str(_)

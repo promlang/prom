@@ -186,7 +186,7 @@ flow block_end book as book and i as integer, gives integer:
 # of it ends. Parentheses are not part of a value: `(a + b)` ends at `b`.
 flow value_last book as book and value as parser.node, gives integer:
     set e to { it: value }.it
-    set k to e.node
+    set k to e.kind
     set first to run token_at with book: book, line: e.line, col: e.col
     if k is one of "integer", "number", "text", "yes_no", "missing", "name":
         finish with first
@@ -230,7 +230,7 @@ flow run_last book as book and at as parser.node, gives integer:
     set r to { it: at }.it
     set first to run token_at with book: book, line: r.line, col: r.col
     set target to first + 1
-    if r.node is "hand_over":
+    if r.kind is "hand_over":
         set target to first + 3
     if count(r.arguments) is 0:
         finish with run dotted_last with book: book, i: target
@@ -260,11 +260,11 @@ flow value_span book as book and value as parser.node, gives span:
 flow type_last book as book and type as parser.node, gives integer:
     set t to { it: type }.it
     set first to run token_at with book: book, line: t.line, col: t.col
-    if t.node is "yes_no_type":
+    if t.kind is "yes_no_type":
         finish with first + 2
-    if t.node is one of "list_type", "table_type":
+    if t.kind is one of "list_type", "table_type":
         finish with run type_last with book: book, type: t.item
-    if t.node is "one_of_type":
+    if t.kind is "one_of_type":
         finish with first + 2 * count(t.options)
     finish with run dotted_last with book: book, i: first
 
@@ -283,7 +283,7 @@ flow option_span book as book and type as parser.node and n as integer, gives sp
 # the line's first words, up to the value that decides it.
 flow statement_span book as book and statement as parser.node, gives span:
     set s to { it: statement }.it
-    set k to s.node
+    set k to s.kind
     set first to run token_at with book: book, line: s.line, col: s.col
     set last_token to first
     if k is "ask" or k is "set":

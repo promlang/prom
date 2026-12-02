@@ -73,10 +73,29 @@ struct RecordInfo<'a> {
     decl: &'a RecordDecl,
 }
 
-struct ChoiceInfo {
+struct ChoiceInfo<'a> {
     /// `category`, or `one of a, b, c` for an inline choice.
     name: String,
     options: Vec<String>,
+    /// The declaration and its module; `None` for an inline choice.
+    decl: Option<(usize, &'a ChoiceDecl)>,
+}
+
+/// A type that holds fields: a record, or a choice whose options carry
+/// fields (a variant record).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Holder {
+    Record(usize),
+    Choice(usize),
+}
+
+/// One field of a [`Holder`]: who holds it (`ticket`, `node.ask`), how a
+/// path through it is written (`body`, `ask.body`), its name and type.
+struct HeldField {
+    owner: String,
+    label: String,
+    name: String,
+    ty: Ty,
 }
 
 #[derive(Clone)]
@@ -201,7 +220,7 @@ struct Checker<'a> {
     p: &'a Project,
     diags: Vec<Diagnostic>,
     records: Vec<RecordInfo<'a>>,
-    choices: Vec<ChoiceInfo>,
+    choices: Vec<ChoiceInfo<'a>>,
     local_types: Vec<HashMap<String, TypeSym>>,
     global_types: HashMap<String, Vec<(usize, TypeSym)>>,
     aliases: Vec<HashMap<String, usize>>,
@@ -247,6 +266,12 @@ struct FlowCtx {
     made_at: HashMap<String, Vec<(Branch, Span)>>,
     /// Names made in some branches of a group but not all, so unknown after it.
     partial: HashSet<String>,
+    /// Values known to hold one option of a choice with fields, here
+    /// (`when n is ask:`): the path, the choice and the option.
+    narrowed: Vec<(String, usize, String)>,
+    /// Checking a value compared with another (`is`, `is one of`, a value
+    /// in a test), where an answer may be written bare (`n is done`).
+    comparing: bool,
 }
 
 impl FlowCtx {
@@ -264,6 +289,8 @@ impl FlowCtx {
             groups: 0,
             made_at: HashMap::new(),
             partial: HashSet::new(),
+            narrowed: vec![],
+            comparing: false,
         }
     }
 
@@ -396,6 +423,7 @@ impl<'a> Checker<'a> {
                         self.choices.push(ChoiceInfo {
                             name: c.name.name.clone(),
                             options: c.options.iter().map(|o| o.name.name.clone()).collect(),
+                            decl: Some((m, c)),
                         });
                         self.add_type(m, &c.name, TypeSym::Choice(idx));
                     }
@@ -562,6 +590,7 @@ impl<'a> Checker<'a> {
                 self.choices.push(ChoiceInfo {
                     name: format!("one of {}", shown.join(", ")),
                     options: names,
+                    decl: None,
                 });
                 Ty::Choice(self.choices.len() - 1)
             }
@@ -639,18 +668,21 @@ impl<'a> Checker<'a> {
     }
 
     /// Where a table is inside `t`, in words for a message, or `None`.
-    /// `seen` stops at records that hold themselves.
-    fn table_inside(&mut self, t: &Ty, seen: &mut HashSet<usize>) -> Option<String> {
+    /// `seen` stops at types that hold themselves.
+    fn table_inside(&mut self, t: &Ty, seen: &mut HashSet<Holder>) -> Option<String> {
         match t {
             Ty::Table(_) => Some(format!("`{}` is one", self.show(t))),
             Ty::List(i) | Ty::Opt(i) => self.table_inside(i, seen),
-            Ty::Record(idx) if seen.insert(*idx) => {
-                for (name, ft, _) in self.record_fields(*idx) {
-                    if let Some(inside) = self.table_inside(&ft, seen) {
-                        let rname = self.records[*idx].decl.name.name.clone();
-                        return Some(match ft {
-                            Ty::Table(_) => format!("field `{name}` of `{rname}` is one"),
-                            _ => format!("{inside}, in field `{name}` of `{rname}`"),
+            Ty::Record(_) | Ty::Choice(_) => {
+                let h = self.holder(t)?;
+                if !seen.insert(h) {
+                    return None;
+                }
+                for f in self.holder_fields(h) {
+                    if let Some(inside) = self.table_inside(&f.ty, seen) {
+                        return Some(match f.ty {
+                            Ty::Table(_) => format!("field `{}` of `{}` is one", f.name, f.owner),
+                            _ => format!("{inside}, in field `{}` of `{}`", f.name, f.owner),
                         });
                     }
                 }
@@ -660,21 +692,69 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The records right inside `t`, through lists, tables and optional
-    /// values.
-    fn records_of(t: &Ty, out: &mut Vec<usize>) {
+    /// The type as a [`Holder`]: a record, or a choice with fields.
+    fn holder(&self, t: &Ty) -> Option<Holder> {
         match t {
-            Ty::List(i) | Ty::Table(i) | Ty::Opt(i) => Self::records_of(i, out),
-            Ty::Record(r) => out.push(*r),
-            _ => {}
+            Ty::Record(r) => Some(Holder::Record(*r)),
+            Ty::Choice(c) if self.is_variant(*c) => Some(Holder::Choice(*c)),
+            _ => None,
         }
     }
 
-    /// A record inside `t` that holds itself, in words for a message, or
-    /// `None`: `` `stmt.body` holds `stmt` again ``.
+    /// The fields of a record, or of every option of a choice with fields.
+    fn holder_fields(&mut self, h: Holder) -> Vec<HeldField> {
+        match h {
+            Holder::Record(idx) => {
+                let owner = self.records[idx].decl.name.name.clone();
+                self.record_fields(idx)
+                    .into_iter()
+                    .map(|(name, ty, _)| HeldField {
+                        owner: owner.clone(),
+                        label: name.clone(),
+                        name,
+                        ty,
+                    })
+                    .collect()
+            }
+            Holder::Choice(c) => {
+                let mut out = vec![];
+                for o in self.choices[c].options.clone() {
+                    let owner = format!("{}.{}", self.choices[c].name, label_text(&o));
+                    for (name, ty, _) in self.option_fields(c, &o).unwrap_or_default() {
+                        out.push(HeldField {
+                            owner: owner.clone(),
+                            label: format!("{o}.{name}"),
+                            name,
+                            ty,
+                        });
+                    }
+                }
+                out
+            }
+        }
+    }
+
+    fn holder_name(&self, h: Holder) -> String {
+        match h {
+            Holder::Record(r) => self.records[r].decl.name.name.clone(),
+            Holder::Choice(c) => self.choices[c].name.clone(),
+        }
+    }
+
+    /// The records and choices with fields right inside `t`, through
+    /// lists, tables and optional values.
+    fn holders_of(&self, t: &Ty, out: &mut Vec<Holder>) {
+        match t {
+            Ty::List(i) | Ty::Table(i) | Ty::Opt(i) => self.holders_of(i, out),
+            t => out.extend(self.holder(t)),
+        }
+    }
+
+    /// A record (or a choice with fields) inside `t` that holds itself, in
+    /// words for a message, or `None`: `` `stmt.body` holds `stmt` again ``.
     fn record_inside_itself(&mut self, t: &Ty) -> Option<String> {
         let mut todo = vec![];
-        Self::records_of(t, &mut todo);
+        self.holders_of(t, &mut todo);
         let mut seen = HashSet::new();
         let mut i = 0;
         while i < todo.len() {
@@ -684,31 +764,36 @@ impl<'a> Checker<'a> {
                 continue;
             }
             if let Some(path) = self.path_back(r, r, &mut HashSet::new()) {
-                let name = &self.records[r].decl.name.name;
+                let name = self.holder_name(r);
                 return Some(format!("`{name}.{path}` holds `{name}` again"));
             }
-            for (_, ft, _) in self.record_fields(r) {
-                Self::records_of(&ft, &mut todo);
+            for f in self.holder_fields(r) {
+                self.holders_of(&f.ty, &mut todo);
             }
         }
         None
     }
 
-    /// The fields that lead from the record `from` to the record `to`,
-    /// joined with dots, or `None`.
-    fn path_back(&mut self, from: usize, to: usize, seen: &mut HashSet<usize>) -> Option<String> {
+    /// The fields that lead from `from` to `to`, joined with dots, or
+    /// `None`.
+    fn path_back(
+        &mut self,
+        from: Holder,
+        to: Holder,
+        seen: &mut HashSet<Holder>,
+    ) -> Option<String> {
         if !seen.insert(from) {
             return None;
         }
-        for (name, ft, _) in self.record_fields(from) {
+        for f in self.holder_fields(from) {
             let mut inside = vec![];
-            Self::records_of(&ft, &mut inside);
+            self.holders_of(&f.ty, &mut inside);
             for r in inside {
                 if r == to {
-                    return Some(name);
+                    return Some(f.label);
                 }
                 if let Some(rest) = self.path_back(r, to, seen) {
-                    return Some(format!("{name}.{rest}"));
+                    return Some(format!("{}.{rest}", f.label));
                 }
             }
         }
@@ -717,7 +802,11 @@ impl<'a> Checker<'a> {
 
     fn record_fields(&mut self, idx: usize) -> Vec<(String, Ty, bool)> {
         let RecordInfo { module, decl } = self.records[idx];
-        decl.fields
+        self.fields_of(module, &decl.fields)
+    }
+
+    fn fields_of(&mut self, module: usize, fields: &[Field]) -> Vec<(String, Ty, bool)> {
+        fields
             .iter()
             .map(|f| {
                 let t = self.resolve_type(module, &f.ty, true);
@@ -725,6 +814,43 @@ impl<'a> Checker<'a> {
                 (f.name.name.clone(), t, f.optional)
             })
             .collect()
+    }
+
+    /// Whether the choice has an option with fields, so that its values
+    /// are records with a `kind` (a variant record).
+    fn is_variant(&self, c: usize) -> bool {
+        self.choices[c].decl.is_some_and(|(_, d)| d.has_fields())
+    }
+
+    /// The fields of option `opt` of choice `c`: empty for an option
+    /// without fields, `None` when there is no such option.
+    fn option_fields(&mut self, c: usize, opt: &str) -> Option<Vec<(String, Ty, bool)>> {
+        let (m, decl) = self.choices[c].decl?;
+        let o = decl.options.iter().find(|o| o.name.name == opt)?;
+        Some(match &o.fields {
+            Some(fields) => self.fields_of(m, fields),
+            None => vec![],
+        })
+    }
+
+    /// `node.ask`, written as a type: the choice with fields `node` and
+    /// the option named last. `None` when the part before the last does
+    /// not name a choice with fields.
+    fn variant_name(&self, m: usize, q: &QualName) -> Option<(usize, String)> {
+        let (last, prefix) = q.parts.split_last()?;
+        if prefix.is_empty() {
+            return None;
+        }
+        let pq = QualName {
+            parts: prefix.to_vec(),
+            span: prefix[0].span.to(prefix[prefix.len() - 1].span),
+        };
+        match self.resolve_type_name(m, &pq) {
+            Resolved::Found(TypeSym::Choice(c)) if self.is_variant(c) => {
+                Some((c, last.name.clone()))
+            }
+            _ => None,
+        }
     }
 
     fn resolve_knowledge(&mut self, m: usize, q: &QualName) {
@@ -794,6 +920,38 @@ impl<'a> Checker<'a> {
                         self.resolve_type(m, &f.ty, false);
                     }
                     self.check_slugs(r.fields.iter().map(|f| &f.name));
+                }
+                Decl::Choice(c) => {
+                    for o in &c.options {
+                        let Some(fields) = &o.fields else { continue };
+                        let mut seen = HashSet::new();
+                        for f in fields {
+                            if !seen.insert(f.name.name.clone()) {
+                                self.err(
+                                    "E0212",
+                                    f.name.span,
+                                    format!("field `{}` is declared twice", f.name.name),
+                                );
+                            }
+                            if f.name.name == "kind" {
+                                self.err(
+                                    "E0214",
+                                    f.name.span,
+                                    format!(
+                                        "an option cannot have a field called `kind`: in JSON, `kind` says which option of `{}` a value is",
+                                        c.name.name
+                                    ),
+                                )
+                                .notes
+                                .push(format!(
+                                    "a value of `{}` is written `{{\"kind\": \"{}\", ...}}` in JSON; give the field another name",
+                                    c.name.name, o.name.name
+                                ));
+                            }
+                            self.resolve_type(m, &f.ty, false);
+                        }
+                        self.check_slugs(fields.iter().map(|f| &f.name));
+                    }
                 }
                 Decl::Knowledge(k) if !p.has_file(&k.path) => {
                     self.err(
@@ -1164,6 +1322,7 @@ impl<'a> Checker<'a> {
                 false
             }
             Stmt::Set { name, value } => {
+                forget_narrowed(ctx, &name.name);
                 if ctx.lookup(&name.name).is_some()
                     && let Some(other) = ctx.made_elsewhere(&name.name)
                 {
@@ -1314,10 +1473,14 @@ impl<'a> Checker<'a> {
                 let facts = nonnull_facts(cond);
                 let n = facts.len();
                 ctx.nonnull.extend(facts);
+                let narrowed = ctx.narrowed.clone();
+                let facts = self.variant_facts(ctx, cond);
+                ctx.narrowed.extend(facts);
                 let parent = ctx.branch.clone();
                 let g = ctx.open_group();
                 ctx.branch.push((g, 0));
                 let t = self.check_block(ctx, then);
+                ctx.narrowed = narrowed;
                 ctx.nonnull.truncate(ctx.nonnull.len() - n);
                 ctx.branch = parent.clone();
                 ctx.branch.push((g, 1));
@@ -1364,7 +1527,9 @@ impl<'a> Checker<'a> {
                 );
                 ctx.loops.push(scope);
                 ctx.loop_depth += 1;
+                let narrowed = forget_set_in(ctx, body);
                 self.check_block(ctx, body);
+                ctx.narrowed = narrowed;
                 ctx.loop_depth -= 1;
                 ctx.loops.pop();
                 false
@@ -1388,16 +1553,21 @@ impl<'a> Checker<'a> {
                 )]);
                 ctx.loops.push(scope);
                 ctx.loop_depth += 1;
+                let narrowed = forget_set_in(ctx, body);
                 self.check_block(ctx, body);
+                ctx.narrowed = narrowed;
                 ctx.loop_depth -= 1;
                 ctx.loops.pop();
                 false
             }
             Stmt::RepeatWhile { cond, body, .. } => {
+                // The condition is checked again after each round.
+                let narrowed = forget_set_in(ctx, body);
                 self.check_cond(ctx, cond);
                 ctx.loop_depth += 1;
                 self.check_block(ctx, body);
                 ctx.loop_depth -= 1;
+                ctx.narrowed = narrowed;
                 false
             }
             Stmt::Finish { value, span } => {
@@ -1709,7 +1879,17 @@ impl<'a> Checker<'a> {
                 }
             }
             ctx.branch.push((group, i as u32));
+            let narrowed = ctx.narrowed.clone();
+            if let (Ty::Choice(c), Some(path), [value]) =
+                (&base, g.subject.as_path(), arm.values.as_slice())
+                && self.is_variant(*c)
+                && let ExprKind::Var(opt) | ExprKind::Str(opt) = &value.kind
+                && self.choices[*c].options.contains(opt)
+            {
+                ctx.narrowed.push((path.join("."), *c, opt.clone()));
+            }
             let ends = self.check_block(ctx, &arm.body);
+            ctx.narrowed = narrowed;
             ctx.branch = parent.clone();
             carry_on.push(!ends);
             if !ends {
@@ -1872,15 +2052,52 @@ impl<'a> Checker<'a> {
             (ExprKind::Record { ty: None, fields }, Ty::Record(idx)) => {
                 self.check_record_fields(ctx, e, fields, *idx, false)
             }
+            // `{ kind: ask, name: "x" }`: the option given as a field, as
+            // in JSON.
+            (ExprKind::Record { ty: None, fields }, Ty::Choice(c)) if self.is_variant(*c) => {
+                let name = self.choices[*c].name.clone();
+                let kind = fields.iter().find(|(k, _)| k.name == "kind");
+                let opt = match kind.map(|(_, v)| &v.kind) {
+                    Some(ExprKind::Var(o) | ExprKind::Str(o)) => Some(o.clone()),
+                    _ => None,
+                };
+                let decl_fields = opt.as_ref().and_then(|o| self.option_fields(*c, o));
+                match (opt, decl_fields) {
+                    (Some(o), Some(decl_fields)) => {
+                        let rest: Vec<&'a (Ident, Expr)> =
+                            fields.iter().filter(|(k, _)| k.name != "kind").collect();
+                        let owner = format!("{name}.{}", label_text(&o));
+                        self.check_field_list(ctx, e, &rest, &decl_fields, &owner, false);
+                    }
+                    (Some(o), None) => {
+                        let span = kind.unwrap().1.span;
+                        self.no_option(*c, &o, span);
+                    }
+                    (None, _) => {
+                        self.err(
+                            "E0250",
+                            e.span,
+                            format!("a value of `{name}` says which option it is: write `{name}.<option> {{ ... }}`"),
+                        );
+                        for (_, v) in fields {
+                            self.type_of(ctx, v);
+                        }
+                    }
+                }
+            }
             (ExprKind::List(items), Ty::List(inner)) => {
                 for it in items {
                     self.check_expr(ctx, it, inner);
                 }
             }
             // Quoted text with the spelling of an answer is that answer.
-            (ExprKind::Str(text), Ty::Choice(c)) if self.choices[*c].options.contains(text) => {}
+            (ExprKind::Str(text), Ty::Choice(c)) if self.choices[*c].options.contains(text) => {
+                self.bare_option(ctx, e, *c, text);
+            }
             (ExprKind::Var(name), Ty::Choice(c)) if ctx.lookup(name).is_none() => {
-                if !self.choices[*c].options.contains(name) {
+                if self.choices[*c].options.contains(name) {
+                    self.bare_option(ctx, e, *c, name);
+                } else {
                     let shown = self.show(&target);
                     self.err(
                         "E0261",
@@ -1904,6 +2121,31 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+    }
+
+    /// An answer written bare (`done`) where a value of a choice with
+    /// fields is made: it is written with its type (`node.done`), since
+    /// such a value is a record. Comparing with one (`n is done`) is fine.
+    fn bare_option(&mut self, ctx: &FlowCtx, e: &Expr, c: usize, label: &str) {
+        if ctx.comparing || !self.is_variant(c) {
+            return;
+        }
+        let name = self.choices[c].name.clone();
+        let has_fields = self.option_fields(c, label).is_some_and(|f| !f.is_empty());
+        let how = if has_fields {
+            format!("`{name}.{label} {{ ... }}` with its fields")
+        } else {
+            format!("`{name}.{label}`")
+        };
+        self.err(
+            "E0250",
+            e.span,
+            format!("a value of `{name}` is written with its type: {how}"),
+        )
+        .notes
+        .push(format!(
+            "the options of `{name}` carry fields, so its values are records; a bare answer is only for comparing, as in `when x is {label}:`"
+        ));
     }
 
     /// Check a value given to a flow: an argument of `run` or an input of a
@@ -1945,8 +2187,35 @@ impl<'a> Checker<'a> {
     ) {
         let decl_fields = self.record_fields(idx);
         let rname = self.records[idx].decl.name.name.clone();
+        self.check_fields(ctx, e, fields, &decl_fields, &rname, given);
+    }
+
+    /// The fields of a record written out against the fields of its type
+    /// (a record's, or an option's: `node.ask`).
+    fn check_fields(
+        &mut self,
+        ctx: &mut FlowCtx,
+        e: &Expr,
+        fields: &'a [(Ident, Expr)],
+        decl_fields: &[(String, Ty, bool)],
+        rname: &str,
+        given: bool,
+    ) {
+        let fields: Vec<&'a (Ident, Expr)> = fields.iter().collect();
+        self.check_field_list(ctx, e, &fields, decl_fields, rname, given);
+    }
+
+    fn check_field_list(
+        &mut self,
+        ctx: &mut FlowCtx,
+        e: &Expr,
+        fields: &[&'a (Ident, Expr)],
+        decl_fields: &[(String, Ty, bool)],
+        rname: &str,
+        given: bool,
+    ) {
         let mut seen = HashSet::new();
-        for (k, v) in fields {
+        for (k, v) in fields.iter().map(|f| (&f.0, &f.1)) {
             match decl_fields.iter().find(|(n, _, _)| *n == k.name) {
                 Some((_, fty, _)) => {
                     let fty = fty.clone();
@@ -2016,10 +2285,24 @@ impl<'a> Checker<'a> {
                             "`{name}` is a built-in; call it like `{name}(...)`"
                         ));
                     }
+                    let owner = self
+                        .choices
+                        .iter()
+                        .enumerate()
+                        .find(|(c, ch)| ch.options.contains(name) && self.is_variant(*c))
+                        .map(|(_, ch)| ch.name.clone());
+                    if let Some(owner) = owner {
+                        self.diags.last_mut().unwrap().notes.push(format!(
+                            "`{name}` is an option of `{owner}`; a value of it is written `{owner}.{name}`"
+                        ));
+                    }
                     Ty::Unknown
                 }
             },
             ExprKind::Field(base, field) => {
+                if let Some(t) = self.option_value(ctx, e, base, field) {
+                    return t;
+                }
                 let bt = match self.type_of(ctx, base) {
                     Ty::Opt(inner) => {
                         let path = expr_text(base);
@@ -2055,6 +2338,9 @@ impl<'a> Checker<'a> {
                                 Ty::Unknown
                             }
                         }
+                    }
+                    Ty::Choice(c) if self.is_variant(*c) => {
+                        self.variant_field(ctx, base, *c, field)
                     }
                     Ty::Unknown => Ty::Unknown,
                     other => {
@@ -2177,6 +2463,26 @@ impl<'a> Checker<'a> {
                 }
                 Ty::List(Box::new(elem))
             }
+            ExprKind::Update(base, fields) => self.type_of_update(ctx, base, fields),
+            ExprKind::Record {
+                ty: Some(q),
+                fields,
+            } if self.variant_name(ctx.m, q).is_some() => {
+                let (c, opt) = self.variant_name(ctx.m, q).unwrap();
+                match self.option_fields(c, &opt) {
+                    Some(decl_fields) => {
+                        let name = format!("{}.{}", self.choices[c].name, label_text(&opt));
+                        self.check_fields(ctx, e, fields, &decl_fields, &name, false);
+                    }
+                    None => {
+                        self.no_option(c, &opt, q.parts.last().unwrap().span);
+                        for (_, v) in fields {
+                            self.type_of(ctx, v);
+                        }
+                    }
+                }
+                Ty::Choice(c)
+            }
             ExprKind::Record {
                 ty: Some(q),
                 fields,
@@ -2222,6 +2528,292 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// `node.done`, or `node.ask` with every field optional: a value of an
+    /// option of a choice with fields, written without `{ ... }`. `None`
+    /// when `e` is not one (a field read, most of the time).
+    fn option_value(
+        &mut self,
+        ctx: &mut FlowCtx,
+        e: &Expr,
+        base: &Expr,
+        field: &Ident,
+    ) -> Option<Ty> {
+        let q = base.as_qual()?;
+        if ctx.lookup(&q.parts[0].name).is_some() {
+            return None;
+        }
+        let Resolved::Found(TypeSym::Choice(c)) = self.resolve_type_name(ctx.m, &q) else {
+            return None;
+        };
+        if !self.is_variant(c) {
+            return None;
+        }
+        match self.option_fields(c, &field.name) {
+            None => self.no_option(c, &field.name, field.span),
+            Some(fields) => {
+                let missing: Vec<String> = fields
+                    .iter()
+                    .filter(|(_, _, opt)| !opt)
+                    .map(|(n, _, _)| format!("`{n}`"))
+                    .collect();
+                if !missing.is_empty() {
+                    let name = format!("{}.{}", self.choices[c].name, label_text(&field.name));
+                    self.err(
+                        "E0252",
+                        e.span,
+                        format!("{name} is missing {}", missing.join(", ")),
+                    )
+                    .notes
+                    .push(format!(
+                        "write its fields: `{name} {{ {}: ... }}`",
+                        fields[0].0
+                    ));
+                }
+            }
+        }
+        Some(Ty::Choice(c))
+    }
+
+    /// E0261: `opt` is not an option of the choice `c`.
+    fn no_option(&mut self, c: usize, opt: &str, span: Span) {
+        let name = self.choices[c].name.clone();
+        let list = self.choices[c]
+            .options
+            .iter()
+            .map(|o| label_text(o))
+            .collect::<Vec<_>>()
+            .join(", ");
+        self.err(
+            "E0261",
+            span,
+            format!(
+                "`{}` is not one of the options of `{name}`",
+                label_text(opt)
+            ),
+        )
+        .notes
+        .push(format!("options: {list}"));
+    }
+
+    /// The option `base` is known to hold here, from `when base is <option>:`.
+    fn narrowed_option(&self, ctx: &FlowCtx, base: &Expr, c: usize) -> Option<String> {
+        let path = base.as_path()?.join(".");
+        ctx.narrowed
+            .iter()
+            .rev()
+            .find(|(p, cc, _)| *p == path && *cc == c)
+            .map(|(_, _, o)| o.clone())
+    }
+
+    /// `base.field` where `base` is a value of the choice with fields `c`.
+    /// Its fields are known only where the option is (E0259).
+    fn variant_field(&mut self, ctx: &FlowCtx, base: &Expr, c: usize, field: &Ident) -> Ty {
+        let name = self.choices[c].name.clone();
+        let Some(opt) = self.narrowed_option(ctx, base, c) else {
+            let path = expr_text(base);
+            let d = self.err(
+                "E0259",
+                field.span,
+                format!("`{path}` may be any option of `{name}`, so its fields are not known here"),
+            );
+            d.notes.push(format!(
+                "read `.{}` inside `when {path} is <option>:`, where `{path}` is known to be that option",
+                field.name
+            ));
+            if base.as_path().is_none() {
+                d.notes.push(
+                    "give the value a name first (`set x to ...`), then write `when x is <option>:`"
+                        .into(),
+                );
+            }
+            return Ty::Unknown;
+        };
+        let fields = self.option_fields(c, &opt).unwrap_or_default();
+        match fields.iter().find(|(n, _, _)| *n == field.name) {
+            Some((_, t, _)) => t.clone(),
+            None => {
+                let owner = format!("{name}.{}", label_text(&opt));
+                let names = fields
+                    .iter()
+                    .map(|(n, _, _)| n.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let d = self.err(
+                    "E0251",
+                    field.span,
+                    format!("{owner} has no field `{}`", field.name),
+                );
+                d.notes.push(if names.is_empty() {
+                    format!("{owner} has no fields")
+                } else {
+                    format!("fields: {names}")
+                });
+                Ty::Unknown
+            }
+        }
+    }
+
+    /// `w with a: x, b: y` (advanced): a copy of a record with fields
+    /// replaced. Only fields of its type can be given (E0247).
+    fn type_of_update(
+        &mut self,
+        ctx: &mut FlowCtx,
+        base: &'a Expr,
+        fields: &'a [(Ident, Expr)],
+    ) -> Ty {
+        let bt = match self.type_of(ctx, base) {
+            Ty::Opt(inner) => {
+                let path = expr_text(base);
+                self.warn("W0280", base.span, "this value may be missing")
+                    .notes
+                    .push(format!(
+                        "check `{path} is not missing` before copying it with `with`"
+                    ));
+                *inner
+            }
+            t => t,
+        };
+        let (decl_fields, owner) = match &bt {
+            Ty::Record(idx) => (
+                self.record_fields(*idx),
+                self.records[*idx].decl.name.name.clone(),
+            ),
+            Ty::Choice(c) if self.is_variant(*c) => {
+                let name = self.choices[*c].name.clone();
+                match self.narrowed_option(ctx, base, *c) {
+                    Some(opt) => (
+                        self.option_fields(*c, &opt).unwrap_or_default(),
+                        format!("{name}.{}", label_text(&opt)),
+                    ),
+                    None => {
+                        let path = expr_text(base);
+                        self.err(
+                            "E0259",
+                            base.span,
+                            format!("`{path}` may be any option of `{name}`, so its fields are not known here"),
+                        )
+                        .notes
+                        .push(format!(
+                            "copy it with `with` inside `when {path} is <option>:`, where `{path}` is known to be that option"
+                        ));
+                        for (_, v) in fields {
+                            self.type_of(ctx, v);
+                        }
+                        return bt;
+                    }
+                }
+            }
+            Ty::Unknown => {
+                for (_, v) in fields {
+                    self.type_of(ctx, v);
+                }
+                return Ty::Unknown;
+            }
+            other => {
+                let shown = self.show(other);
+                self.err(
+                    "E0247",
+                    base.span,
+                    format!("`with` makes a copy of a record with other values in some fields, but this is {shown}"),
+                );
+                for (_, v) in fields {
+                    self.type_of(ctx, v);
+                }
+                return Ty::Unknown;
+            }
+        };
+        let mut seen = HashSet::new();
+        for (k, v) in fields {
+            match decl_fields.iter().find(|(n, _, _)| *n == k.name) {
+                Some((_, fty, _)) => {
+                    let fty = fty.clone();
+                    self.check_expr(ctx, v, &fty);
+                }
+                None => {
+                    let names = decl_fields
+                        .iter()
+                        .map(|(n, _, _)| n.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let d = self.err(
+                        "E0247",
+                        k.span,
+                        format!("{owner} has no field `{}`, so `with` cannot set it", k.name),
+                    );
+                    d.notes.push(format!("fields: {names}"));
+                    d.notes.push("`with` only changes fields the type has; to make a record with other fields, write a new one".into());
+                    self.type_of(ctx, v);
+                }
+            }
+            if !seen.insert(k.name.clone()) {
+                self.err("E0252", k.span, format!("field `{}` is set twice", k.name));
+            }
+        }
+        bt
+    }
+
+    /// What a condition says about choices with fields when it is `yes`:
+    /// `n is ask`, alone or joined with `and`. Each is a path, the choice
+    /// and the option.
+    fn variant_facts(&mut self, ctx: &FlowCtx, e: &Expr) -> Vec<(String, usize, String)> {
+        match &e.kind {
+            ExprKind::Binary(BinOp::And, l, r) => {
+                let mut v = self.variant_facts(ctx, l);
+                v.extend(self.variant_facts(ctx, r));
+                v
+            }
+            ExprKind::Binary(BinOp::Eq, l, r) => {
+                let (Some(path), ExprKind::Var(opt) | ExprKind::Str(opt)) = (l.as_path(), &r.kind)
+                else {
+                    return vec![];
+                };
+                if matches!(r.kind, ExprKind::Var(_)) && ctx.lookup(opt).is_some() {
+                    return vec![];
+                }
+                let t = match self.path_ty(ctx, l) {
+                    Some(Ty::Opt(i)) => *i,
+                    Some(t) => t,
+                    None => return vec![],
+                };
+                match t {
+                    Ty::Choice(c)
+                        if self.is_variant(c) && self.choices[c].options.contains(opt) =>
+                    {
+                        vec![(path.join("."), c, opt.clone())]
+                    }
+                    _ => vec![],
+                }
+            }
+            _ => vec![],
+        }
+    }
+
+    /// The type of a name or a field of one, without reporting anything.
+    fn path_ty(&mut self, ctx: &FlowCtx, e: &Expr) -> Option<Ty> {
+        match &e.kind {
+            ExprKind::Var(n) => ctx.lookup(n).map(|v| v.ty.clone()),
+            ExprKind::Field(base, f) => {
+                let bt = match self.path_ty(ctx, base)? {
+                    Ty::Opt(i) => *i,
+                    t => t,
+                };
+                let fields = match bt {
+                    Ty::Record(idx) => self.record_fields(idx),
+                    Ty::Choice(c) if self.is_variant(c) => {
+                        let opt = self.narrowed_option(ctx, base, c)?;
+                        self.option_fields(c, &opt)?
+                    }
+                    _ => return None,
+                };
+                fields
+                    .into_iter()
+                    .find(|(n, _, _)| *n == f.name)
+                    .map(|(_, t, _)| t)
+            }
+            _ => None,
+        }
+    }
+
     fn type_of_binary(&mut self, ctx: &mut FlowCtx, op: BinOp, l: &'a Expr, r: &'a Expr) -> Ty {
         match op {
             BinOp::And | BinOp::Or => {
@@ -2233,7 +2825,13 @@ impl<'a> Checker<'a> {
                 };
                 let n = facts.len();
                 ctx.nonnull.extend(facts);
+                let narrowed = ctx.narrowed.clone();
+                if op == BinOp::And {
+                    let facts = self.variant_facts(ctx, l);
+                    ctx.narrowed.extend(facts);
+                }
                 self.check_cond(ctx, r);
+                ctx.narrowed = narrowed;
                 ctx.nonnull.truncate(ctx.nonnull.len() - n);
                 Ty::Bool
             }
@@ -2247,7 +2845,9 @@ impl<'a> Checker<'a> {
                         Ty::Int => Ty::Num,
                         t => t,
                     };
+                    let was = std::mem::replace(&mut ctx.comparing, true);
                     self.check_expr(ctx, r, &lt);
+                    ctx.comparing = was;
                 }
                 Ty::Bool
             }
@@ -2355,6 +2955,7 @@ impl<'a> Checker<'a> {
             }
             return;
         }
+        let was = std::mem::replace(&mut ctx.comparing, true);
         for it in items {
             if matches!(base, Ty::Unknown | Ty::Null) {
                 if !answer_name(ctx, it) {
@@ -2364,6 +2965,7 @@ impl<'a> Checker<'a> {
                 self.check_expr(ctx, it, &base);
             }
         }
+        ctx.comparing = was;
     }
 
     fn numeric_operand(&mut self, e: &Expr, t: &Ty, op: BinOp) {
@@ -2413,13 +3015,26 @@ impl<'a> Checker<'a> {
             }
         };
         let want = builtin_arity(name);
-        if args.len() != want {
+        let fits = match name {
+            "sort" => matches!(args.len(), 1 | 2),
+            _ => args.len() == want,
+        };
+        if !fits {
+            let want = match name {
+                "sort" => "1 or 2".to_string(),
+                _ => want.to_string(),
+            };
             self.err(
                 "E0253",
                 e.span,
                 format!("`{name}` takes {want} value(s), got {}", args.len()),
             );
-            for a in args {
+            // After the list, `sum` and `sort` take field names.
+            let values = match name {
+                "sum" | "sort" => &args[..1.min(args.len())],
+                _ => args,
+            };
+            for a in values {
                 self.type_of(ctx, a);
             }
             return Ty::Unknown;
@@ -2604,6 +3219,26 @@ impl<'a> Checker<'a> {
                 self.builtin_arg(ctx, name, &args[0], &text);
                 Ty::Opt(Box::new(Ty::Int))
             }
+            "div" | "rem" => {
+                self.builtin_arg(ctx, name, &args[0], &Ty::Int);
+                self.builtin_arg(ctx, name, &args[1], &Ty::Int);
+                Ty::Int
+            }
+            "value_or" => match self.type_of(ctx, &args[0]) {
+                Ty::Opt(inner) if !inner.has_unknown() => {
+                    self.check_expr(ctx, &args[1], &inner);
+                    *inner
+                }
+                Ty::Opt(_) | Ty::Null | Ty::Unknown => match self.type_of(ctx, &args[1]) {
+                    Ty::Opt(inner) => *inner,
+                    t => t,
+                },
+                t => {
+                    self.check_expr(ctx, &args[1], &t);
+                    t
+                }
+            },
+            "sort" => self.type_of_sort(ctx, args),
             "item" => {
                 let t = self.type_of(ctx, &args[0]);
                 self.builtin_arg(ctx, name, &args[1], &Ty::Int);
@@ -2623,6 +3258,91 @@ impl<'a> Checker<'a> {
             }
             _ => return None,
         })
+    }
+
+    /// `sort(list)` for a list of text, numbers or integers, and
+    /// `sort(list, field)` for a list of records, by a field of one of
+    /// those types (advanced).
+    fn type_of_sort(&mut self, ctx: &mut FlowCtx, args: &'a [Expr]) -> Ty {
+        let t = self.type_of(ctx, &args[0]);
+        let sortable = |t: &Ty| matches!(t, Ty::Text | Ty::Num | Ty::Int | Ty::Unknown);
+        let inner = match &t {
+            Ty::List(inner) => inner.as_ref().clone(),
+            Ty::Unknown => return Ty::Unknown,
+            other => {
+                let shown = self.show(other);
+                self.err(
+                    "E0250",
+                    args[0].span,
+                    format!("`sort` needs a list, found {shown}"),
+                );
+                return Ty::Unknown;
+            }
+        };
+        let Some(field_arg) = args.get(1) else {
+            if !sortable(&inner) {
+                let shown = self.show(&inner);
+                let d = self.err(
+                    "E0250",
+                    args[0].span,
+                    format!(
+                        "`sort` puts text, numbers or integers in order, found a list of {shown}"
+                    ),
+                );
+                if matches!(inner, Ty::Record(_)) {
+                    d.notes.push(format!(
+                        "sort records by one of their fields: `sort({}, <field>)`",
+                        arg_text(&args[0])
+                    ));
+                }
+            }
+            return t;
+        };
+        let field = match &field_arg.kind {
+            ExprKind::Var(f) | ExprKind::Str(f) => f.clone(),
+            _ => {
+                self.err(
+                    "E0250",
+                    field_arg.span,
+                    "the second value of `sort` is a field name, like `sort(orders, total)`",
+                );
+                return t;
+            }
+        };
+        match &inner {
+            Ty::Record(idx) => {
+                let fields = self.record_fields(*idx);
+                match fields.iter().find(|(n, _, _)| *n == field) {
+                    Some((_, ft, _)) if sortable(ft) => {}
+                    Some((_, ft, _)) => {
+                        let shown = self.show(ft);
+                        self.err(
+                            "E0250",
+                            field_arg.span,
+                            format!("`sort` orders by a field of text, numbers or integers, but `{field}` is {shown}"),
+                        );
+                    }
+                    None => {
+                        let rname = self.records[*idx].decl.name.name.clone();
+                        self.err(
+                            "E0251",
+                            field_arg.span,
+                            format!("{rname} has no field `{field}`"),
+                        );
+                    }
+                }
+            }
+            Ty::Unknown => {}
+            other => {
+                let shown = self.show(other);
+                self.err(
+                    "E0250",
+                    args[0].span,
+                    format!("`sort` with a field needs a list of records, found a list of {shown}"),
+                );
+            }
+        }
+        t
     }
 
     /// Check one value given to a built-in against the type it needs.
@@ -2934,6 +3654,8 @@ impl<'a> Checker<'a> {
         };
         let fname = flow.name.name.clone();
         let mut ctx = FlowCtx::new(m);
+        // Values in a test are compared with what the flow gives and asks.
+        ctx.comparing = true;
 
         let mut given = HashSet::new();
         for (n, v) in &t.inputs {
@@ -3154,6 +3876,51 @@ impl<'a> Checker<'a> {
     }
 }
 
+/// `name` changed: what was known about which option it holds is gone.
+fn forget_narrowed(ctx: &mut FlowCtx, name: &str) {
+    let inside = format!("{name}.");
+    ctx.narrowed
+        .retain(|(p, _, _)| p != name && !p.starts_with(&inside));
+}
+
+/// Entering a loop: a name the loop's body sets may hold another option in
+/// the next round. Returns what was known before, to restore after it.
+fn forget_set_in(ctx: &mut FlowCtx, body: &[Stmt]) -> Vec<(String, usize, String)> {
+    let before = ctx.narrowed.clone();
+    let mut names = vec![];
+    set_names(body, &mut names);
+    for n in names {
+        forget_narrowed(ctx, n);
+    }
+    before
+}
+
+/// The names set anywhere in `stmts`.
+fn set_names<'s>(stmts: &'s [Stmt], out: &mut Vec<&'s str>) {
+    for s in stmts {
+        match s {
+            Stmt::Set { name, .. } => out.push(&name.name),
+            Stmt::If {
+                then, otherwise, ..
+            } => {
+                set_names(then, out);
+                set_names(otherwise.as_deref().unwrap_or_default(), out);
+            }
+            Stmt::When(g) => {
+                for arm in &g.arms {
+                    set_names(&arm.body, out);
+                }
+                set_names(g.otherwise.as_deref().unwrap_or_default(), out);
+            }
+            Stmt::ForEach { body, .. }
+            | Stmt::ForRange { body, .. }
+            | Stmt::RepeatWhile { body, .. } => set_names(body, out),
+            Stmt::Together { branches, .. } => set_names(branches, out),
+            _ => {}
+        }
+    }
+}
+
 /// Strip "optional" from a path that was checked with `is not missing`.
 fn narrow(ctx: &FlowCtx, e: &Expr, t: Ty) -> Ty {
     if let Ty::Opt(inner) = &t
@@ -3205,6 +3972,10 @@ const BUILTIN_FNS: &[&str] = &[
     "decompose",
     "character_of",
     "keys",
+    "value_or",
+    "sort",
+    "div",
+    "rem",
 ];
 
 fn builtin_fn(name: &str) -> bool {
@@ -3215,7 +3986,8 @@ fn builtin_fn(name: &str) -> bool {
 fn builtin_arity(name: &str) -> usize {
     match name {
         "part" => 3,
-        "sum" | "starts_with" | "ends_with" | "contains" | "split" | "join" | "item" => 2,
+        "sum" | "starts_with" | "ends_with" | "contains" | "split" | "join" | "item"
+        | "value_or" | "div" | "rem" | "sort" => 2,
         _ => 1,
     }
 }
@@ -3301,6 +4073,15 @@ struct PathCx<'c, 'a> {
 /// Whether a `when` value matches a pretended answer. Quoted text in a
 /// `pretend` may also name an answer of a choice.
 fn same_answer(when_value: &Expr, answer: &Expr) -> bool {
+    // `node.ask { ... }` or `node.done`: the option is the last name.
+    let option = match &answer.kind {
+        ExprKind::Record { ty: Some(q), .. } if q.parts.len() > 1 => q.parts.last(),
+        ExprKind::Field(_, o) => Some(o),
+        _ => None,
+    };
+    if let Some(o) = option {
+        return matches!(&when_value.kind, ExprKind::Var(a) | ExprKind::Str(a) if *a == o.name);
+    }
     match (&when_value.kind, &answer.kind) {
         (ExprKind::Var(a), ExprKind::Str(b)) | (ExprKind::Str(a), ExprKind::Var(b)) => a == b,
         _ => literal_key(when_value) == literal_key(answer),
@@ -3326,6 +4107,10 @@ fn expr_runs<'e>(e: &'e Expr, out: &mut Vec<&'e Run>) {
         }
         ExprKind::List(items) => items.iter().for_each(|i| expr_runs(i, out)),
         ExprKind::Record { fields, .. } => fields.iter().for_each(|(_, v)| expr_runs(v, out)),
+        ExprKind::Update(base, fields) => {
+            expr_runs(base, out);
+            fields.iter().for_each(|(_, v)| expr_runs(v, out));
+        }
         ExprKind::Int(_)
         | ExprKind::Float(_)
         | ExprKind::Str(_)

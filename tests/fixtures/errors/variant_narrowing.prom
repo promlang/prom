@@ -1,0 +1,27 @@
+# expect: E0259 E0251 E0250 E0240 E0261 E0252
+# The fields of a value of a choice with fields are known only where its
+# option is: inside `when x is <option>:`, or after `if x is <option>`.
+step is one of:
+    question has:
+        name: text
+        prompt: text
+    result has:
+        value: text, optional
+    done
+
+flow describe s as step, gives text:
+    set before to s.name
+    if s is question and s.prompt is not "":
+        set p to s.prompt
+    when s is question:
+        set n to s.size
+        finish with s.name
+    when s is result or done:
+        set v to s.value
+        finish with "other"
+
+flow make, gives step:
+    set a to step.question
+    set b to step.other
+    set c to done
+    finish with done

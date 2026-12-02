@@ -201,6 +201,10 @@ const BUILTIN_FNS: &[&str] = &[
     "character_of",
     "integer_of",
     "keys",
+    "value_or",
+    "sort",
+    "div",
+    "rem",
 ];
 
 /// Words offered by completion anywhere (spec §9), reserved words left out.
@@ -548,7 +552,9 @@ impl<'p> Index<'p> {
                     | "is_mark" => Ty::YesNo,
                     "join" | "trim" | "lower" | "upper" | "text_of" | "read_file" | "normalize"
                     | "decompose" | "character_of" => Ty::Text,
-                    "part" => arg(0),
+                    "part" | "sort" => arg(0),
+                    "value_or" => arg(0).strip().clone(),
+                    "div" | "rem" => Ty::Integer,
                     "item" | "first" | "last" => arg(0).element(),
                     _ => Ty::Unknown,
                 }
@@ -585,9 +591,15 @@ impl<'p> Index<'p> {
             ExprKind::List(items) => Ty::List(Box::new(items.first().map_or(Ty::Unknown, go))),
             ExprKind::Record { ty: Some(q), .. } => match self.find_type(m, &q.parts) {
                 Some((tm, TypeDecl::Record(r))) => Ty::Record(tm, r),
+                // `node.ask { ... }`: a value of the choice `node`.
+                _ if q.parts.len() > 1 => match self.find_type(m, &q.parts[..q.parts.len() - 1]) {
+                    Some((tm, TypeDecl::Choice(c))) => Ty::Choice(tm, c),
+                    _ => Ty::Unknown,
+                },
                 _ => Ty::Unknown,
             },
             ExprKind::Record { ty: None, .. } => Ty::Unknown,
+            ExprKind::Update(base, _) => go(base),
         }
     }
 
@@ -1692,6 +1704,12 @@ impl<'p> Walker<'p> {
                 if let Some(q) = ty {
                     self.qual(q, QualKind::Type);
                 }
+                for (_, v) in fields {
+                    self.expr(v);
+                }
+            }
+            ExprKind::Update(base, fields) => {
+                self.expr(base);
                 for (_, v) in fields {
                     self.expr(v);
                 }
