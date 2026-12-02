@@ -239,7 +239,16 @@ pub fn run_tests_in(
     reports
 }
 
-fn run_one(p: &Project, m: usize, t: &TestDecl, live: Option<&dyn Ai>) -> Outcome {
+/// What a test runs: its flow, its inputs and its pretended answers.
+pub struct Plan<'p> {
+    pub flow: &'p FlowDecl,
+    pub inputs: HashMap<String, Value>,
+    pub answers: HashMap<StepKey, VecDeque<Value>>,
+}
+
+/// The flow, inputs and pretended answers of test `t` in module `m`, or why
+/// the test cannot run.
+pub fn plan<'p>(p: &'p Project, m: usize, t: &TestDecl) -> Result<Plan<'p>, String> {
     // Resolve names with a runtime that never asks anything.
     let none = Pretend {
         answers: Mutex::new(HashMap::new()),
@@ -254,7 +263,7 @@ fn run_one(p: &Project, m: usize, t: &TestDecl, live: Option<&dyn Ai>) -> Outcom
         }
     };
     let Some(flow) = flow else {
-        return Outcome::Fail("cannot tell which flow this test is for".into());
+        return Err("cannot tell which flow this test is for".into());
     };
     let fname = flow.name.name.clone();
 
@@ -266,21 +275,45 @@ fn run_one(p: &Project, m: usize, t: &TestDecl, live: Option<&dyn Ai>) -> Outcom
             Ok(v) => {
                 inputs.insert(n.name.clone(), v);
             }
-            Err(err) => return Outcome::Fail(format!("input `{}`: {err}", n.name)),
+            Err(err) => return Err(format!("input `{}`: {err}", n.name)),
         }
     }
     let mut answers: HashMap<StepKey, VecDeque<Value>> = HashMap::new();
     for pr in &t.pretends {
         let Some(key) = resolve_step(&names, m, &fname, &pr.target) else {
-            return Outcome::Fail(format!("no question `{}`", pr.target.text()));
+            return Err(format!("no question `{}`", pr.target.text()));
         };
         for v in &pr.values {
             match literal(v) {
                 Ok(v) => answers.entry(key.clone()).or_default().push_back(v),
-                Err(err) => return Outcome::Fail(format!("pretend `{}`: {err}", pr.target.text())),
+                Err(err) => return Err(format!("pretend `{}`: {err}", pr.target.text())),
             }
         }
     }
+    Ok(Plan {
+        flow,
+        inputs,
+        answers,
+    })
+}
+
+fn run_one(p: &Project, m: usize, t: &TestDecl, live: Option<&dyn Ai>) -> Outcome {
+    let Plan {
+        flow,
+        inputs,
+        answers,
+    } = match plan(p, m, t) {
+        Ok(plan) => plan,
+        Err(e) => return Outcome::Fail(e),
+    };
+    let none = Pretend {
+        answers: Mutex::new(HashMap::new()),
+        live: None,
+    };
+    let names = Runtime::new(p, &none);
+    let fname = flow.name.name.clone();
+    let variant = |q: &QualName| names.variant_kind(m, q).map(str::to_string);
+    let literal = |e: &Expr| literal_in(e, &variant);
     let expected: Result<Vec<StepKey>, String> = match &t.expect {
         Some(Expect::Steps(steps)) => steps
             .iter()

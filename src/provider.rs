@@ -9,6 +9,7 @@
 //! against the expected shape; a provider only carries the question to a
 //! model and brings the answer back.
 
+use crate::cache::answers::{self, AnswerCache};
 use crate::runtime::{Ai, Answer, AskRequest, Halt, Usage};
 use serde_json::{Value as Json, json};
 use std::collections::HashMap;
@@ -37,6 +38,10 @@ pub struct Providers {
     /// `auto` resolved once per run.
     auto: Mutex<Option<String>>,
     found: Mutex<HashMap<String, Option<PathBuf>>>,
+    /// Answers kept from earlier runs, used again for exactly the same
+    /// request (`--reuse-answers`). `None`: every question goes to a
+    /// provider.
+    answers: Option<AnswerCache>,
 }
 
 impl Default for Providers {
@@ -65,7 +70,36 @@ impl Providers {
             dirs,
             auto: Mutex::new(None),
             found: Mutex::new(HashMap::new()),
+            answers: None,
         }
+    }
+
+    /// Answer exactly the same request again from `cache` instead of asking
+    /// the provider, and keep every new answer there (`--reuse-answers`;
+    /// see [`crate::cache::answers`]). For development only.
+    pub fn reuse_answers(mut self, cache: AnswerCache) -> Self {
+        self.answers = Some(cache);
+        self
+    }
+
+    /// The answer cache, when answers are reused.
+    pub fn answer_cache(&self) -> Option<&AnswerCache> {
+        self.answers.as_ref()
+    }
+
+    /// One attempt: from the answer cache when it has exactly this request,
+    /// else from the provider. `true` when it came from the cache.
+    fn call_or_reuse(&self, provider: &str, request: &Json) -> Result<(Json, bool), Halt> {
+        let Some(cache) = &self.answers else {
+            return self.call(provider, request).map(|r| (r, false));
+        };
+        let key = answers::key(provider, request);
+        if let Some(r) = cache.get(&key) {
+            return Ok((r, true));
+        }
+        let r = self.call(provider, request)?;
+        cache.put(&key, &r);
+        Ok((r, false))
     }
 
     /// The executable for a provider, if it is installed.
@@ -154,6 +188,34 @@ impl Providers {
         } else {
             self.find(provider).is_some()
         }
+    }
+
+    /// The price table of a provider, from `prom-provider-<name> prices`
+    /// (spec/providers.md): `None` when it is not installed or gives none.
+    /// It never asks the AI anything. `auto` is the first provider of
+    /// [`PREFERRED`] that gives a table.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn prices(&self, name: &str) -> Option<(String, Json)> {
+        if name == AUTO {
+            return PREFERRED.iter().find_map(|p| self.prices(p));
+        }
+        let exe = self.find(name)?;
+        let out = Command::new(exe)
+            .arg("prices")
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let j: Json = serde_json::from_slice(&out.stdout).ok()?;
+        j["models"].is_object().then(|| (name.to_string(), j))
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn prices(&self, _name: &str) -> Option<(String, Json)> {
+        None
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -255,20 +317,28 @@ impl Ai for Providers {
         let mut body = request(req);
         let mut usage = Usage::default();
         let mut problem = String::new();
+        // Whether every attempt so far was answered from the answer cache.
+        let mut all_reused = true;
         for attempt in 1..=ATTEMPTS {
-            let resp = self.call(&provider, &body)?;
-            let u = &resp["usage"];
-            let n = |k: &str| u[k].as_u64().unwrap_or(0);
-            usage.input_tokens += n("input_tokens");
-            usage.output_tokens += n("output_tokens");
-            usage.cache_read_tokens += n("cache_read_tokens");
+            let (resp, reused) = self.call_or_reuse(&provider, &body)?;
+            all_reused &= reused;
+            req.from_cache.set(all_reused);
+            // A reused answer cost nothing this time.
+            if !reused {
+                let u = &resp["usage"];
+                let n = |k: &str| u[k].as_u64().unwrap_or(0);
+                usage.input_tokens += n("input_tokens");
+                usage.output_tokens += n("output_tokens");
+                usage.cache_read_tokens += n("cache_read_tokens");
+            }
+            let usage_now = || (!all_reused).then(|| usage.clone());
             problem = match resp["invalid"].as_str() {
                 Some(why) => why.to_string(),
                 None => match req.schema.read(&resp["answer"]) {
                     Ok(value) => {
                         return Ok(Answer {
                             value,
-                            usage: Some(usage),
+                            usage: usage_now(),
                             attempts: attempt,
                         });
                     }
@@ -281,7 +351,7 @@ impl Ai for Providers {
             {
                 return Ok(Answer {
                     value,
-                    usage: Some(usage),
+                    usage: usage_now(),
                     attempts: attempt,
                 });
             }
@@ -346,6 +416,7 @@ mod tests {
             model: &model,
             fallback: false,
             retries: Default::default(),
+            from_cache: Default::default(),
         };
         let s = &request(&req)["schema"];
         assert_eq!(s["properties"]["answer"], json!({"$ref": "#/$defs/stmt"}));

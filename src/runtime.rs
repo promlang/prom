@@ -58,6 +58,9 @@ pub struct AskRequest<'a> {
     /// Filled in by the [`Ai`] that answers: the `retry` field of each
     /// attempt after the first (spec/providers.md), for the trace.
     pub retries: std::cell::RefCell<Vec<serde_json::Value>>,
+    /// Set by the [`Ai`] that answers when the answer was taken from the
+    /// answer cache (`--reuse-answers`) instead of asked again.
+    pub from_cache: std::cell::Cell<bool>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -107,6 +110,9 @@ pub struct TraceEntry {
     /// its answer was never used. Recorded only when [`Runtime::record`] is
     /// set.
     pub failed_block: bool,
+    /// The answer was taken from the answer cache (`--reuse-answers`), not
+    /// asked again.
+    pub from_cache: bool,
 }
 
 /// What one question showed the AI (spec §7), for a trace file.
@@ -544,7 +550,8 @@ impl<'p, 'a> Runtime<'p, 'a> {
         self.schema_in(m, t, &mut vec![], shared)
     }
 
-    fn document(&self, m: usize, q: &QualName) -> Result<(String, String), Halt> {
+    /// A document given with `with`: its name and its text.
+    pub fn document(&self, m: usize, q: &QualName) -> Result<(String, String), Halt> {
         let p = self.p;
         let local = |mm: usize, n: &str| {
             p.modules[mm].ast.decls.iter().find_map(|d| match d {
@@ -956,6 +963,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
             model,
             fallback: q.fallback,
             retries: Default::default(),
+            from_cache: Default::default(),
         };
         let answer = self.ai.ask(&req);
         if answer.is_err() && !self.record {
@@ -1000,6 +1008,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 Halt::Stop(e) | Halt::Error(e) | Halt::NeedsAi(e) => e.clone(),
             }),
             failed_block: false,
+            from_cache: req.from_cache.get(),
         });
         if let Some(h) = failed {
             return Err(h);

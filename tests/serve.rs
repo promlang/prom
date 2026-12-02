@@ -244,6 +244,33 @@ fn a_run_that_finishes_and_its_trace() {
     }
 }
 
+/// The answer cache is never used by `prom serve` unless the unsafe flag
+/// asks for it.
+#[test]
+fn answers_are_reused_only_with_the_unsafe_flag() {
+    let dir = project("reuse", "reply", &[("reply.kind", "\"spam\"", 0.0)]);
+    let answers = dir.join(".prom-cache/answers");
+    {
+        let s = serve(&dir, "reply.prom", &["--no-trace"], None);
+        for _ in 0..2 {
+            let r = post(&s.addr, "/flows/reply", r#"{"message": "Win a prize"}"#);
+            assert_eq!(r.status, 200, "{}", r.text);
+        }
+    }
+    assert!(!answers.exists());
+
+    let s = serve(&dir, "reply.prom", &["--unsafe-reuse-answers"], None);
+    for _ in 0..2 {
+        let r = post(&s.addr, "/flows/reply", r#"{"message": "Win a prize"}"#);
+        assert_eq!(r.status, 200, "{}", r.text);
+    }
+    assert!(answers.is_dir());
+    let r = post(&s.addr, "/flows/reply", r#"{"message": "Win a prize"}"#);
+    let id = r.body["trace"].as_str().unwrap();
+    let t = get(&s.addr, &format!("/traces/{id}"));
+    assert_eq!(t.body["steps"][0]["from"], "cache", "{}", t.text);
+}
+
 #[test]
 fn a_stop_is_422() {
     let dir = project("stop", "shop", &[("reply.kind", "\"other\"", 0.0)]);

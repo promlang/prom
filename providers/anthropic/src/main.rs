@@ -3,6 +3,8 @@
 //! `prom-provider-anthropic ready` exits 0 when the API key is set.
 //! `prom-provider-anthropic ask` reads one question (spec/providers.md) on
 //! stdin and writes the answer on stdout.
+//! `prom-provider-anthropic prices` writes the price table of `prices.json`
+//! for `prom run --estimate`. It calls nothing.
 //!
 //! The fixed part of the question (instructions, prompt, documents) goes in
 //! the system prompt and is cached; only the values change between runs.
@@ -16,6 +18,8 @@ const URL: &str = "https://api.anthropic.com/v1/messages";
 const API_VERSION: &str = "2026-10-21";
 const MAX_TOKENS: u32 = 16000;
 const DEFAULT_KEY_ENV: &str = "ANTHROPIC_API_KEY";
+/// The price table, kept in one data file beside this provider's sources.
+const PRICES: &str = include_str!("../prices.json");
 
 fn main() -> ExitCode {
     match std::env::args().nth(1).as_deref() {
@@ -36,12 +40,25 @@ fn main() -> ExitCode {
             println!("{out}");
             ExitCode::SUCCESS
         }
+        Some("prices") => match serde_json::from_str::<Json>(PRICES) {
+            Ok(mut table) => {
+                table["max_output_tokens"] = json!(MAX_TOKENS);
+                println!("{table}");
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("prices.json is not valid JSON: {e}");
+                ExitCode::FAILURE
+            }
+        },
         Some("--version") => {
             println!("prom-provider-anthropic {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
         _ => {
-            eprintln!("usage: prom-provider-anthropic ready | ask   (run by prom, not by hand)");
+            eprintln!(
+                "usage: prom-provider-anthropic ready | ask | prices   (run by prom, not by hand)"
+            );
             ExitCode::from(2)
         }
     }

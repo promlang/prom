@@ -138,6 +138,9 @@ pub struct CheckResult {
     pub flows: Vec<FlowSummary>,
     /// For each module, the modules it uses (`use`, `run`, `hand over to`).
     pub uses: Vec<HashSet<usize>>,
+    /// For each flow (module, name), the flows it runs or hands over to,
+    /// in the order they are written (`prom run --estimate`).
+    pub calls: HashMap<(usize, String), Vec<(usize, String)>>,
 }
 
 pub fn check(project: &Project) -> CheckResult {
@@ -191,6 +194,7 @@ pub fn check(project: &Project) -> CheckResult {
         diagnostics: c.diags,
         flows,
         uses,
+        calls: c.calls,
     }
 }
 

@@ -21,6 +21,7 @@
 //!
 //! Tokens are not kept: nothing reads them after the parser has.
 
+pub mod answers;
 mod ast_codec;
 mod bytes;
 #[cfg(not(target_arch = "wasm32"))]

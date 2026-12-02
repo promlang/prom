@@ -21,7 +21,7 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 const USAGE: &str = "prom serve <file-or-folder> [--port 8080] [--host 127.0.0.1] [--workers N] \
-[--max-body 1MB] [--timeout 300] [--no-trace]";
+[--max-body 1MB] [--timeout 300] [--no-trace] [--unsafe-reuse-answers]";
 /// The most worker threads `--workers` takes, and the cap on the default
 /// (one per CPU).
 const MAX_WORKERS: usize = 256;
@@ -133,11 +133,16 @@ fn parse_size(s: &str) -> Option<u64> {
 pub fn cmd_serve(args: &[String]) -> ExitCode {
     let (mut target, mut host, mut port) = (None, "127.0.0.1".to_string(), 8080u16);
     let (mut workers, mut max_body, mut timeout, mut tracing) = (None, 1024 * 1024, 300u64, true);
+    let mut reuse = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let flag = a.as_str();
         if flag == "--no-trace" {
             tracing = false;
+            continue;
+        }
+        if flag == "--unsafe-reuse-answers" {
+            reuse = true;
             continue;
         }
         if !flag.starts_with("--") {
@@ -219,9 +224,20 @@ pub fn cmd_serve(args: &[String]) -> ExitCode {
             addr.ip()
         );
     }
+    let mut providers = Providers::default();
+    if reuse {
+        // Development only: every caller gets the answer saved for the same
+        // request, whoever asked it first.
+        let cache = prom::cache::answers::AnswerCache::new(&project.root);
+        eprintln!(
+            "prom serve: warning: --unsafe-reuse-answers: answers saved in {} are given to anyone who sends the same request; never use this in production",
+            cache.dir().display()
+        );
+        providers = providers.reuse_answers(cache);
+    }
     let mut server = Server {
         project,
-        providers: Providers::default(),
+        providers,
         token,
         folder,
         max_body,

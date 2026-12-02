@@ -256,8 +256,9 @@ pub fn show(rec: &Recorded, file: &str, color: bool) -> String {
         } else {
             "no tokens".into()
         };
-        let source = match sj["source"].as_str() {
-            Some("replay") => "replayed from a trace",
+        let source = match (sj["source"].as_str(), sj["from"].as_str()) {
+            (Some("replay"), _) => "replayed from a trace",
+            (_, Some("cache")) => "reused from the answer cache",
             _ => "from the AI",
         };
         line(format!(

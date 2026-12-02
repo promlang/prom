@@ -131,6 +131,9 @@ pub fn to_json(run: &Run) -> Json {
             step["attempts"] = json!(t.attempts);
             step["millis"] = json!(t.millis as u64);
             step["source"] = json!(run.source);
+            if t.from_cache {
+                step["from"] = json!("cache");
+            }
             if let Some(e) = &t.error {
                 step["error"] = json!(e);
             }

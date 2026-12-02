@@ -1,8 +1,10 @@
 use prom::ast_dump;
 use prom::cache::ParseCache;
+use prom::cache::answers::{self, AnswerCache};
 use prom::check::FlowSummary;
 use prom::check_json;
 use prom::diag::{self, Diagnostic, Severity, Style};
+use prom::estimate::{self, AskEstimate, Prices};
 use prom::lexer;
 use prom::parser;
 use prom::project::Project;
@@ -16,6 +18,7 @@ use std::collections::HashMap;
 use std::io::{IsTerminal, Write};
 use std::path::Path;
 use std::process::ExitCode;
+use std::time::Duration;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod serve;
@@ -31,6 +34,15 @@ Usage:
            [--flow <name>]              Pick the flow when a file has several
            [--no-trace]                 Do not save the trace in .prom-traces/
            [--no-cache]                 Do not use or update .prom-cache/
+           [--estimate]                 Print the questions the run could ask, their
+                                        tokens and a price range, without calling
+                                        any AI (an estimate: characters / 4)
+           [--reuse-answers]            Development only: answer a request that is
+                                        exactly the same as an earlier one from
+                                        .prom-cache/answers/ instead of the AI
+           [--answers-older-than <age>] With --reuse-answers: ignore answers saved
+                                        longer ago than <age> (30m, 12h, 7d)
+  prom cache clear-answers [folder]     Delete the reused answers (.prom-cache/answers/)
   prom trace <trace.json>               Show a saved trace: what each question saw,
                                         its answer, tokens and time
   prom replay <trace.json>              Run again with the answers in the trace,
@@ -42,7 +54,11 @@ Usage:
            [--workers N] [--max-body 1MB] [--timeout 300] [--no-trace]
                                         PROM_SERVE_TOKEN, if set, is required as
                                         `Authorization: Bearer <token>`
+           [--unsafe-reuse-answers]     Reuse answers like `prom run --reuse-answers`.
+                                        Unsafe in production: every caller gets the
+                                        answers saved for the same request
   prom test [file-or-folder] [--offline] [--no-cache]
+           [--estimate] [--reuse-answers] [--answers-older-than <age>]
                                         Run tests. --offline never calls the AI
   prom check [file-or-folder]           Check a project (default: the current folder)
            [--json]                     Print the problems and the summary as one
@@ -75,6 +91,7 @@ fn main() -> ExitCode {
         Some("lsp") => cmd_lsp(),
         Some("trace") => trace_cli::cmd_trace(&args[1..]),
         Some("replay") => trace_cli::cmd_replay(&args[1..]),
+        Some("cache") => cmd_cache(&args[1..]),
         #[cfg(not(target_arch = "wasm32"))]
         Some("serve") => serve::cmd_serve(&args[1..]),
         Some("--version" | "-V") => {
@@ -476,8 +493,14 @@ fn cmd_run(args: &[String]) -> ExitCode {
     let (mut file, mut flow_name, mut input_json, mut text) = (None, None, None, None);
     let mut no_trace = false;
     let mut use_cache = true;
+    let mut dev = DevOptions::default();
     let mut it = args.iter();
     while let Some(a) = it.next() {
+        match dev.take("run", a, &mut it) {
+            Ok(true) => continue,
+            Ok(false) => {}
+            Err(code) => return code,
+        }
         match a.as_str() {
             "--no-trace" => no_trace = true,
             "--no-cache" => use_cache = false,
@@ -495,6 +518,9 @@ fn cmd_run(args: &[String]) -> ExitCode {
         eprintln!("prom run: give a .prom file, e.g. `prom run reply.prom \"Hello\"`");
         return ExitCode::from(2);
     };
+    if let Err(code) = dev.check("run") {
+        return code;
+    }
     let Some(project) = load_checked(Path::new(&file), use_cache) else {
         return ExitCode::FAILURE;
     };
@@ -503,7 +529,7 @@ fn cmd_run(args: &[String]) -> ExitCode {
         return ExitCode::from(2);
     };
 
-    let providers = Providers::default();
+    let providers = dev.providers(&project, color);
     let mut rt = Runtime::new(&project, &providers);
     let flows = rt.flows(m);
     let flow = match (&flow_name, flows.as_slice()) {
@@ -553,6 +579,18 @@ fn cmd_run(args: &[String]) -> ExitCode {
         }
     }
 
+    if dev.estimate {
+        let calls = prom::check::check(&project).calls;
+        let asks = estimate::asks(&project, &calls, m, flow, &inputs, &|_| false);
+        let title = format!(
+            "flow {} in {}",
+            flow.name.name,
+            project.modules[m].rel.trim_start_matches('/')
+        );
+        print_estimate(&project, m, &[(title, asks)], &providers);
+        return ExitCode::SUCCESS;
+    }
+
     rt.record = !no_trace;
     let clock = trace_cli::Clock::start();
     let result = rt.run(m, flow, inputs.clone());
@@ -560,6 +598,7 @@ fn cmd_run(args: &[String]) -> ExitCode {
         let tokens = t
             .usage
             .as_ref()
+            .filter(|_| !t.from_cache)
             .map(|u| {
                 format!(
                     "{} in / {} out{}",
@@ -572,7 +611,13 @@ fn cmd_run(args: &[String]) -> ExitCode {
                     }
                 )
             })
-            .unwrap_or_default();
+            .unwrap_or_else(|| {
+                if t.from_cache {
+                    "from the answer cache".to_string()
+                } else {
+                    String::new()
+                }
+            });
         let answer = match &t.error {
             Some(_) => "no answer".to_string(),
             None => t.answer.to_string(),
@@ -594,6 +639,7 @@ fn cmd_run(args: &[String]) -> ExitCode {
             )
         );
     }
+    report_reuse(&providers, color);
     if !no_trace {
         let provider = |p: &str| providers.chosen(p).unwrap_or_else(|| p.to_string());
         let how = trace_cli::Save {
@@ -722,18 +768,47 @@ fn cmd_ast(args: &[String]) -> ExitCode {
 
 fn cmd_test(args: &[String]) -> ExitCode {
     let color = std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none();
-    let offline = args.iter().any(|a| a == "--offline");
-    let use_cache = !args.iter().any(|a| a == "--no-cache");
-    let target = args
-        .iter()
-        .find(|a| !a.starts_with("--"))
-        .map(String::as_str)
-        .unwrap_or(".");
+    let (mut offline, mut use_cache, mut target) = (false, true, None);
+    let mut dev = DevOptions::default();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match dev.take("test", a, &mut it) {
+            Ok(true) => continue,
+            Ok(false) => {}
+            Err(code) => return code,
+        }
+        match a.as_str() {
+            "--offline" => offline = true,
+            "--no-cache" => use_cache = false,
+            _ if a.starts_with("--") => {
+                eprintln!("prom test: unknown option `{a}`");
+                return ExitCode::from(2);
+            }
+            _ if target.is_none() => target = Some(a.as_str()),
+            _ => {
+                eprintln!("prom test: unexpected `{a}`");
+                return ExitCode::from(2);
+            }
+        }
+    }
+    if let Err(code) = dev.check("test") {
+        return code;
+    }
+    let target = target.unwrap_or(".");
     let Some(project) = load_checked(Path::new(target), use_cache) else {
         return ExitCode::FAILURE;
     };
+    // `prom test reply.prom` with no prom.toml runs only that file's tests.
+    let only = if project.has_config {
+        None
+    } else {
+        project.entry
+    };
+    if dev.estimate {
+        return estimate_tests(&project, only, &dev.providers(&project, color));
+    }
 
-    let ai = Providers::default();
+    let ai = dev.providers(&project, color);
     let default_provider = project
         .config
         .models
@@ -749,12 +824,6 @@ fn cmd_test(args: &[String]) -> ExitCode {
     };
     println!("{}", paint(color, "2", &format!("prom test ({mode})")));
 
-    // `prom test reply.prom` with no prom.toml runs only that file's tests.
-    let only = if project.has_config {
-        None
-    } else {
-        project.entry
-    };
     let reports = testing::run_tests_in(&project, live, |m| only.is_none_or(|e| e == m));
     let (mut pass, mut fail, mut skip) = (0, 0, 0);
     for r in &reports {
@@ -789,10 +858,294 @@ fn cmd_test(args: &[String]) -> ExitCode {
             }
         }
     }
+    report_reuse(&ai, color);
     println!("{pass} passed, {fail} failed, {skip} skipped");
     if fail > 0 {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS
+    }
+}
+
+/// The options of `prom run` and `prom test` for development: reusing
+/// answers, and estimating instead of running.
+#[derive(Default)]
+struct DevOptions {
+    reuse: bool,
+    older_than: Option<Duration>,
+    estimate: bool,
+}
+
+impl DevOptions {
+    /// Takes `a` (and its value, from `it`) when it is one of these options.
+    fn take<'a>(
+        &mut self,
+        cmd: &str,
+        a: &str,
+        it: &mut impl Iterator<Item = &'a String>,
+    ) -> Result<bool, ExitCode> {
+        match a {
+            "--reuse-answers" => self.reuse = true,
+            "--estimate" => self.estimate = true,
+            "--answers-older-than" => match it.next().and_then(|v| answers::parse_age(v)) {
+                Some(age) => self.older_than = Some(age),
+                None => {
+                    eprintln!("prom {cmd}: --answers-older-than needs an age like 30m, 12h or 7d");
+                    return Err(ExitCode::from(2));
+                }
+            },
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    fn check(&self, cmd: &str) -> Result<(), ExitCode> {
+        if self.older_than.is_some() && !self.reuse {
+            eprintln!("prom {cmd}: --answers-older-than goes with --reuse-answers");
+            return Err(ExitCode::from(2));
+        }
+        Ok(())
+    }
+
+    /// The providers, reusing answers when asked to.
+    fn providers(&self, project: &Project, color: bool) -> Providers {
+        let providers = Providers::default();
+        if !self.reuse || self.estimate {
+            return providers;
+        }
+        let mut cache = AnswerCache::new(&project.root);
+        if let Some(age) = self.older_than {
+            cache = cache.older_than(age);
+        }
+        eprintln!(
+            "{} reusing AI answers saved in {} for exactly the same request (development only)",
+            paint(color, "2", "note:"),
+            shown_path(cache.dir())
+        );
+        providers.reuse_answers(cache)
+    }
+}
+
+/// A path as the user sees it: relative to the current folder when inside it.
+fn shown_path(p: &Path) -> String {
+    let cwd = std::env::current_dir().unwrap_or_default();
+    p.strip_prefix(&cwd).unwrap_or(p).display().to_string()
+}
+
+/// How many questions were answered from the answer cache, after a run.
+fn report_reuse(providers: &Providers, color: bool) {
+    if let Some(cache) = providers.answer_cache() {
+        let (hits, misses) = cache.stats();
+        eprintln!(
+            "{} {hits} reused from the answer cache, {misses} asked",
+            paint(color, "2", "answers:")
+        );
+    }
+}
+
+/// `prom cache clear-answers [folder]`.
+fn cmd_cache(args: &[String]) -> ExitCode {
+    match args {
+        [cmd, rest @ ..] if cmd == "clear-answers" && rest.len() <= 1 => {
+            let target = rest.first().map_or(".", String::as_str);
+            let path = Path::new(target);
+            if !path.exists() {
+                eprintln!("prom cache: {target} does not exist");
+                return ExitCode::from(2);
+            }
+            let (project, _) = prom::project::load(path);
+            match answers::clear(&project.root) {
+                Ok(n) => {
+                    println!(
+                        "removed {} from {}",
+                        plural(n, "saved answer"),
+                        shown_path(&answers::folder(&project.root))
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("prom cache: cannot remove the saved answers: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        _ => {
+            eprintln!("prom cache: usage: prom cache clear-answers [folder]");
+            ExitCode::from(2)
+        }
+    }
+}
+
+/// `prom test --estimate`: the questions of each test that would call the
+/// AI (those without `pretend`).
+fn estimate_tests(project: &Project, only: Option<usize>, providers: &Providers) -> ExitCode {
+    /// Stands in for the AI in a dry run of the tests: never answers, so a
+    /// test that reaches a question without `pretend` is skipped.
+    struct Probe;
+    impl Ai for Probe {
+        fn ask(&self, req: &prom::runtime::AskRequest) -> Result<prom::runtime::Answer, Halt> {
+            Err(Halt::NeedsAi(req.key.step.clone()))
+        }
+    }
+    let in_scope = |m: usize| only.is_none_or(|e| e == m);
+    // Which tests reach a question without `pretend`, in the order of the
+    // loop below.
+    let mut needs_ai = testing::run_tests_in(project, Some(&Probe), in_scope)
+        .into_iter()
+        .map(|r| matches!(r.outcome, Outcome::Skipped(_)));
+    let calls = prom::check::check(project).calls;
+    let mut groups = vec![];
+    let mut offline = 0;
+    let mut entry = 0;
+    for (m, module) in project.modules.iter().enumerate() {
+        if !in_scope(m) {
+            continue;
+        }
+        for d in &module.ast.decls {
+            let prom::ast::Decl::Test(t) = d else {
+                continue;
+            };
+            let asks_ai = needs_ai.next().unwrap_or(false);
+            let Ok(plan) = testing::plan(project, m, t) else {
+                continue;
+            };
+            let pretended = |k: &prom::runtime::StepKey| plan.answers.contains_key(k);
+            let asks = if asks_ai {
+                estimate::asks(project, &calls, m, plan.flow, &plan.inputs, &pretended)
+            } else {
+                vec![]
+            };
+            if asks.is_empty() {
+                offline += 1;
+                continue;
+            }
+            if groups.is_empty() {
+                entry = m;
+            }
+            groups.push((format!("test \"{}\" in {}", t.name, module.rel), asks));
+        }
+    }
+    if groups.is_empty() {
+        println!(
+            "no test would call the AI ({} with every question pretended)",
+            plural(offline, "test")
+        );
+        return ExitCode::SUCCESS;
+    }
+    print_estimate(project, entry, &groups, providers);
+    if offline > 0 {
+        println!(
+            "{} pretend every question and never call the AI",
+            plural(offline, "other test")
+        );
+    }
+    ExitCode::SUCCESS
+}
+
+/// Print the estimate of each group of questions, then the totals per
+/// model with a price range.
+fn print_estimate(
+    project: &Project,
+    m: usize,
+    groups: &[(String, Vec<AskEstimate>)],
+    providers: &Providers,
+) {
+    println!("ESTIMATE: no AI was called; tokens are approximate (characters / 4)");
+    let mut all: Vec<&AskEstimate> = vec![];
+    for (title, asks) in groups {
+        println!("\n{title}");
+        for a in asks {
+            let name = if a.key.module == m {
+                a.key.step.clone()
+            } else {
+                format!("{}.{}", project.modules[a.key.module].short, a.key.step)
+            };
+            let mut line = format!(
+                "  ask {name:<18} {:<18} ~{} tokens in, answer ~{}+ out",
+                a.model.model, a.input_tokens, a.min_output_tokens
+            );
+            if a.in_loop {
+                line.push_str(", once per round of its loop");
+            }
+            if !a.unknown.is_empty() {
+                line.push_str(&format!(
+                    " (+ {}, known only while running)",
+                    a.unknown.join(", ")
+                ));
+            }
+            println!("{line}");
+        }
+        all.extend(asks.iter());
+    }
+    let prices = |provider: &str| {
+        providers
+            .prices(provider)
+            .and_then(|(source, j)| Prices::from_json(&source, &j))
+    };
+    println!("\nper model, if every question above is asked once:");
+    let (mut low, mut high, mut currency, mut complete) = (0.0, Some(0.0), None, true);
+    for t in estimate::totals(&all, &prices) {
+        let out = match t.max_output_tokens {
+            Some(max) => format!("{} to {max}", t.min_output_tokens),
+            None => format!("{} or more", t.min_output_tokens),
+        };
+        let cost = match &t.cost {
+            Some((lo, hi, cur)) => {
+                low += lo;
+                high = high.zip(*hi).map(|(a, b)| a + b);
+                currency.get_or_insert_with(|| cur.clone());
+                let hi = hi.map_or("?".to_string(), money);
+                let from = t
+                    .priced_by
+                    .as_deref()
+                    .map(|p| {
+                        let when = t.as_of.as_deref().map(|d| format!(" as of {d}"));
+                        format!(", prices from `{p}`{}", when.unwrap_or_default())
+                    })
+                    .unwrap_or_default();
+                format!("{} to {hi} {cur}{from}", money(*lo))
+            }
+            None => {
+                complete = false;
+                "no price known for this model".to_string()
+            }
+        };
+        println!(
+            "  {} via {}: {}, ~{} tokens in, {out} out; {cost}",
+            t.model,
+            t.provider,
+            plural(t.asks, "question"),
+            t.input_tokens
+        );
+    }
+    if let Some(cur) = currency {
+        let hi = high.map_or("?".to_string(), money);
+        println!(
+            "estimated total: {} to {hi} {cur}{}",
+            money(low),
+            if complete {
+                ""
+            } else {
+                " (only the models with a price)"
+            }
+        );
+    }
+    println!(
+        "\nThis is an estimate, not a bill. Input: each question's system parts, schema and \
+         the values known before running. Output: from the smallest answer of the right shape \
+         to the provider's limit per answer. A run takes one branch of each `when`, so it may \
+         ask fewer questions; a question in a loop is asked once per round, and an answer of \
+         the wrong shape is asked again (up to 3 times)."
+    );
+}
+
+/// An amount of money as an estimate shows it: four decimals, or two
+/// significant digits when it is smaller than that.
+fn money(x: f64) -> String {
+    if x == 0.0 || x >= 0.01 {
+        format!("{x:.4}")
+    } else {
+        let digits = (1 - x.log10().floor() as i32).max(4) as usize;
+        format!("{x:.digits$}")
     }
 }
