@@ -364,13 +364,16 @@ for the bugs of the Rust checker found on the way (`duplicate_first`,
 (`unchecked_arguments`; see below). `KNOWN_MISMATCHES` is empty; as for
 the lexer and the parser, the test fails if an input stops matching or if
 a listed one starts to match. About 18,000 randomly broken inputs were
-compared for part 1, and about 18,000 more for part 2, half of them with
-values of the wrong type put in (seeds 7, 99, 4242, 12345, 31337 and
-2026), which compared about 60 diagnostics of each new code per 1,000
-inputs (2,000 of E0253, 250 of E0250, 250 of E0240); all match. The only
-difference they found was in the prom checker: the range of a record
-written as a block, in a file with a syntax error inside the block, now
-ends at the block end the Rust parser stops at (`places.dedent_after`).
+compared for part 1, and 23,000 more for part 2, 13,000 of them with
+values put in place of words (seeds 7, 99, 4242, 12345, 31337 and 2026 to
+2031). Every new code was compared there, from a few E0246 and E0224 per
+1,000 inputs to about 2,000 E0253 (a `run` of a flow that is not there);
+all match. They found two differences, both in the prom checker: the
+range of a record written as a block, in a file with a syntax error
+inside the block, now ends at the block end the Rust parser stops at
+(`places.dedent_after`); and an option listed twice is named as source
+writes it (`"if"`, in quotes, since `if` is a keyword), as the Rust
+checker does.
 
 Size: `checker.prom` 1,015 lines, `statements.prom` 845, `values.prom`
 1,059, `calls.prom` 243, `places.prom` 360; 3,522 lines in all, about

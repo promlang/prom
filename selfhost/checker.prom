@@ -536,7 +536,7 @@ flow check_options book as places.book and name as text and line as integer and 
     for each o in options:
         set at to run places.word_span with book: book, line: o.line, col: o.col, steps: 0
         if seen has o.name:
-            add (run problem with book: book, code: "E0212", at: at, message: "option `" + o.name + "` is listed twice", notes: []) to found
+            add (run problem with book: book, code: "E0212", at: at, message: "option `" + (run label_text with label: o.name) + "` is listed twice", notes: []) to found
         set seen[o.name] to yes
         add { name: o.name, at: at } to named
     if count(options) is 0:
@@ -711,7 +711,7 @@ flow resolve_type scene as scene and type as type_node and quiet as yes/no, give
                 set n to n + 1
                 set at to run places.option_span with book: book, line: type.line, col: type.col, n: n
                 if seen has o:
-                    add (run problem with book: book, code: "E0212", at: at, message: "option `" + o + "` is listed twice", notes: []) to found
+                    add (run problem with book: book, code: "E0212", at: at, message: "option `" + (run label_text with label: o) + "` is listed twice", notes: []) to found
                 set seen[o] to yes
                 add { name: o, at: at } to options
             set found to found + (run check_slugs with book: book, names: options)
