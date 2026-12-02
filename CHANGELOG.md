@@ -50,6 +50,11 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 - The tree interpreter stays available with `PROM_INTERP=tree`;
   `tests/engines.rs` runs the tests of every example and the checker
   written in prom on both engines and compares the results.
+- In the browser playground the virtual machine keeps the limit of 250
+  levels of flows running flows: in Chrome it reaches about 1300 levels
+  before the browser's stack runs out (the tree interpreter about 770).
+  `playground/test-depth.sh` checks Check, Test and Run at the limit in
+  headless Chrome and measures that margin.
 
 ## [0.5.0] - 2026-12-03
 

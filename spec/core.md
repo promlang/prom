@@ -552,6 +552,7 @@ flow count_down n as integer, gives list of integer:
 ```
 
 - Flows can call each other up to 1000 levels deep. Deeper than that, the run stops with an error. Every recursive flow needs a case that finishes without running itself again.
+- In the browser playground (WebAssembly) the limit is 250 levels: there the run shares the browser's stack, about 1 MB, which the page cannot make larger. Chrome reaches about 1300 levels before that stack runs out, so the limit leaves a wide margin; `playground/test-depth.sh` checks it. Deeper than 250 gives the same error as above, never a crash.
 - Each level is a normal `run`: its own values, its own result (§5.6).
 
 ### 5.11. `repeat while` (advanced)

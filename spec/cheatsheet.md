@@ -135,7 +135,7 @@ Never call the AI. See [`core.md` §5.10](core.md).
 | `value_or(prices["apple"], 0)` | the value, or the default when it is `missing`; not optional |
 | `sort(list)`, `sort(orders, total)` | ascending and stable: text by Unicode code point, numbers by value; records by a field |
 | `div(a, b)`, `rem(a, b)` | integer division rounded down, and what is left: `div(-7, 2)` is -4, `rem(-7, 2)` is 1 |
-| `set r to run count_down with n: n - 1` | a flow may run itself, up to 1000 levels deep |
+| `set r to run count_down with n: n - 1` | a flow may run itself, up to 1000 levels deep (250 in the browser playground) |
 
 ## Tests
 

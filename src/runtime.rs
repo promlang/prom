@@ -184,10 +184,22 @@ enum Above {
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_DEPTH: usize = 1000;
 /// In a browser, WebAssembly shares the JavaScript engine's stack (about
-/// 1 MB in Chrome, enough for some 550 levels), and the host cannot make it
-/// larger.
+/// 1 MB in Chrome), and the host cannot make it larger. Measured in Chrome
+/// with the playground build, the virtual machine reaches about 1300 levels
+/// before the stack runs out, the tree interpreter about 770, so 250 leaves
+/// a wide margin for both (`playground/test-depth.sh` checks it).
+///
+/// `PROM_WASM_MAX_DEPTH`, set when building, replaces the limit: only for
+/// that script, which builds a copy with no practical limit to measure how
+/// deep a browser really goes.
 #[cfg(target_arch = "wasm32")]
-const MAX_DEPTH: usize = 250;
+const MAX_DEPTH: usize = match option_env!("PROM_WASM_MAX_DEPTH") {
+    Some(n) => match usize::from_str_radix(n, 10) {
+        Ok(n) => n,
+        Err(_) => panic!("PROM_WASM_MAX_DEPTH must be a whole number"),
+    },
+    None => 250,
+};
 
 /// Stack for the thread a run happens on. Each level of `run` takes a few
 /// nested Rust calls (about 8 to 32 KB in a debug build), so `MAX_DEPTH`
