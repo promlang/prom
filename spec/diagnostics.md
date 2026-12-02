@@ -123,9 +123,12 @@ The document is deterministic: the same project gives the same bytes.
      `severity`, `label` and `notes`.
 
   The checker sometimes finds the same problem twice. Two diagnostics with
-  the same code, the same range and the same message are listed once when
-  `prom check` meets them one after the other; this is the same list
-  `prom check` prints, only sorted differently.
+  the same code, the same range and the same message are listed once. This
+  is the same list `prom check` prints, only sorted differently:
+  `prom check` prints by file in the order the project was loaded
+  (`prom.toml`, then the modules in the order below, a problem in no file
+  last), then by where the problem starts, its code, where it ends and its
+  message.
 - **Modules** are in the order of their files' paths, compared folder by
   folder. **Quirk:** this is not plain string order when a file name and a
   folder name share a beginning: `a/x.prom` (folder `a`) comes before
@@ -153,19 +156,22 @@ The document is deterministic: the same project gives the same bytes.
 over time. Tools, editors included, should match on `code` and on the
 position, never on the text.
 
-The checker written in prom is compared with this command as follows:
+The checker written in prom (`selfhost/`) is compared with this command
+as follows, by `tests/selfhost_checker.rs` and by
+`prom check --selfhost=compare` (`core.md` §10), which runs both on any
+project. Since milestone M6 its document is whole: the syntax errors come
+from the lexer and the parser written in prom too, and only the problems
+found while loading the project (E0200, E0205, E0209) come from Rust.
 
-- **Always compared:** for each diagnostic, `severity`, `code`, `file`,
-  `line`, `col`, `end_line` and `end_col`, as a list in the order of §4;
-  and the whole of `has_config`, `errors`, `warnings` and `modules`.
-- **Compared where practical:** `message`, `label` and `notes`. The prom
-  checker aims to print the same words, because that is what people see, and
-  the comparison test lists the codes whose wording differs on purpose, the
-  way `KNOWN_MISMATCHES` lists inputs for the lexer and the parser. A change
-  of wording in the Rust checker is not a breaking change; the prom checker
-  follows it.
-- **Never compared:** `root`, which depends on the folder the command is
-  run from.
+- **Compared:** the whole document. For each diagnostic, `severity`,
+  `code`, `file`, `line`, `col`, `end_line` and `end_col`, as a list in the
+  order of §4, and its `message`, `label` and `notes`; and the whole of
+  `has_config`, `errors`, `warnings` and `modules`. The prom checker prints
+  the same words, because that is what people see. A change of wording in
+  the Rust checker is still not a breaking change; the prom checker follows
+  it, and the comparison shows where it has not yet.
+- **Not compared:** `root`, which depends on the folder the command is run
+  from; both checkers are given the same.
 
 ## 7. Example
 

@@ -6,7 +6,35 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ## [Unreleased]
 
+### Added
+
+- `prom check --selfhost [file-or-folder]` (milestone M6): checks a project
+  with the lexer, parser and checker written in prom (`selfhost/`), which
+  are now built into `prom`, instead of the Rust ones. The output and the
+  exit code are the same as `prom check`, with `--json` too; only loading
+  the project (finding its files, reading `prom.toml`: E0200, E0205,
+  E0209) stays in Rust. The Rust checker stays the default: on
+  `examples/support` the whole command takes about 20 ms instead of 3 ms,
+  and on `selfhost/` (6,700 lines) about 0.75 s instead of 15 ms (release
+  build).
+- `prom check --selfhost=compare`: runs both checkers and prints any
+  difference between their documents, and how long each took; it exits
+  with 1 when they differ. CI runs it on every example and on `selfhost/`.
+- The lexer and the parser written in prom report their own syntax errors,
+  E0001 to E0007 and E0100 to E0118, with the code, message, label, notes
+  and range of the Rust ones (`lexer.lexed_of`, `parser.read_of`). The
+  tests compare them on every file, on inline cases for every code, and on
+  randomly broken files (12,000 for the parser, 6,000 files and projects
+  for the checker), all matching.
+- The library has `prom::selfhost`: the selfhost project, loaded once per
+  process from the sources built in, and a `Session` that reads files with
+  the prom parser and checks a project with the prom checker.
+
 ### Changed
+
+- `prom check` orders problems found at the same place by code, then by
+  where they end and by message, so the same problem found twice is always
+  listed once (before, only when the two were next to each other).
 
 - The interpreter is about 7 times faster on the prom checker
   (`selfhost/`): checking the selfhost project with the prom checker takes

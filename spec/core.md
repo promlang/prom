@@ -879,6 +879,8 @@ The built-in type names `text`, `number` and `integer` are not keywords, but the
 | Command | What it does |
 |---|---|
 | `prom check` | Checks the whole project: syntax, names, types, `when` branch coverage, every path ends, tests are valid. `--json` prints the problems and the summary as one JSON document ([diagnostics.md](diagnostics.md)) |
+| `prom check --selfhost` | The same check, run by the lexer, parser and checker written in prom (`selfhost/`, built into `prom`) instead of the Rust ones. Same output and exit code as `prom check`, with `--json` too. Only loading the project (finding its files, reading `prom.toml`) stays in Rust. Slower: it runs on the interpreter. The Rust checker stays the default ([diagnostics.md](diagnostics.md) §6) |
+| `prom check --selfhost=compare` | Runs both checkers on the project and compares their `--json` documents: prints `same:` and exits with 0 when they are the same, otherwise prints `differ:` and each difference (a diagnostic missing or extra, a module or a count that differs) and exits with 1. Any difference is a bug in one of them |
 | `prom run <file.prom> [text]`, `--input <json>`, `--flow <name>` | Runs a flow and saves its trace in `.prom-traces/` (`--no-trace` to skip) |
 | `prom test [--offline]` | Runs tests. `--offline` runs only tests that need no AI |
 | `prom tokens <file.prom>` | Prints the tokens of one file as JSON Lines ([tokens.md](tokens.md)) |

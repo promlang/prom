@@ -46,6 +46,13 @@ fn load_selfhost() {
     // The sources built into the binary are the files of `selfhost/`, and
     // they check.
     let sh = selfhost::selfhost();
+    let (on_disk, _) = project::load(&root().join("selfhost"));
+    let names = |p: &project::Project| p.modules.iter().map(|m| m.rel.clone()).collect::<Vec<_>>();
+    assert_eq!(
+        names(&sh.project),
+        names(&on_disk),
+        "the modules built in (src/selfhost.rs) are not those of selfhost/"
+    );
     for m in &sh.project.modules {
         let on_disk = std::fs::read_to_string(root().join("selfhost").join(&m.path)).unwrap();
         assert!(

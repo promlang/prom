@@ -21,6 +21,12 @@ runtime kernel. This folder holds the parts written so far.
 `tokens_of` takes the text of a file and gives a list of tokens, each a record
 with `kind`, `text`, `line` and `col`, with exactly the meaning of
 [`spec/tokens.md`](../spec/tokens.md), the format `prom tokens` prints.
+`lexed_of` gives the same tokens and the errors found in the file (E0001 to
+E0007: a character prom does not know, a tab in the indentation, a line
+indented like no block around it, an integer too large, a text left open,
+an unknown escape), each a `problem` record with the code, message, label,
+notes and range of the Rust lexer's error (`spec/diagnostics.md` §2.1,
+without the file).
 
 ```sh
 prom check selfhost
@@ -31,12 +37,14 @@ prom run selfhost/lexer.prom --flow tokens_of "set total to price * 2"
 
 `tests/selfhost.rs` runs `tokens_of` in-process on the interpreter, with an AI
 that fails the test if it is ever asked, and compares the result token by
-token with the Rust lexer (`src/lexer.rs`), in the `prom tokens` JSON format.
+token with the Rust lexer (`src/lexer.rs`), in the `prom tokens` JSON format,
+then its errors (`lexed_of`) with the Rust lexer's, every field of each.
 Inputs: every `.prom` file under `examples/`, `tests/fixtures/` and `selfhost/`
 (this lexer included, and `samples/`), the golden sample of `tests/tokens.rs`,
 and short inline cases for things that are hard to keep in a file (byte order
-marks, `\r\n`, tabs, a file without a final newline). On a mismatch it names
-the input and the first token that differs, with both versions.
+marks, `\r\n`, tabs, a file without a final newline, and errors of each
+code). On a mismatch it names the input and the first token that differs,
+with both versions, or both lists of errors.
 
 ```sh
 cargo test --test selfhost -- --nocapture   # prints the time and tokens per input
@@ -89,8 +97,11 @@ cargo test --release --test selfhost_bench -- --ignored --nocapture
 ## The parser
 
 `parser.prom` is a deterministic prom program (no `ask`) too. Its flow
-`tree_of` takes the text of a file, runs the lexer's `tokens_of` on it, and
-gives the tree of the file as nested records and lists, in exactly the shape
+`read_of` takes the text of a file, runs the lexer's `lexed_of` on it, and
+gives the tokens, the syntax errors of the lexer and the parser (E0100 to
+E0118 for the parser, with the code, message, label, notes and range of the
+Rust parser's), and the tree of the file (`tree_of` gives the tree alone),
+as nested records and lists, in exactly the shape
 `prom ast` prints, documented in [`spec/ast.md`](../spec/ast.md): every node
 a record with `kind`, `line` and `col` where it starts, `end_line` and
 `end_col` just after where it ends, then its own fields.
@@ -107,10 +118,12 @@ with the block under it, and left out of the tree.
 How it is built, since prom values cannot be changed in place:
 
 - **State is passed along.** Each flow takes a `spot` (the next token, and
-  how many syntax errors were reported so far) and gives back a `parsed`
-  result: `ok`, the `next` spot, and the `node`, `nodes` or `text` it read.
-  `ok: no` is the Rust parser's "an error was reported, unwind to the line".
-  The error count is what `has_syntax_errors` of a flow is computed from.
+  the syntax errors reported so far) and gives back a `parsed` result:
+  `ok`, the `next` spot, and the `node`, `nodes` or `text` it read. `ok: no`
+  is the Rust parser's "an error was reported, unwind to the line". A part
+  read ahead and given up (a `when` line on another subject) leaves its
+  errors behind with its spot, as the Rust parser drops them. How many
+  errors there are is what `has_syntax_errors` of a flow is computed from.
 - **The Rust parser's two flags are inputs.** `whole` (the value fills a
   whole position, where `run ... with` needs no parentheses) and `in_list`
   (a comma belongs to a surrounding list, not to `is one of`) are fields
@@ -137,21 +150,29 @@ How it is built, since prom values cannot be changed in place:
   ends where the Rust parser, after an error, stops skipping; when a
   declaration fails right at the end of its chunk (a `flow f:` line with no
   block), the Rust parser would go on to skip the next line, so that chunk is
-  read again together with the next one.
+  read again together with the next one. So it is when skipping a bad line
+  reaches the end of the chunk and the next chunk is an indented block (a
+  `flow f:` line, a bad line, then the block): the Rust parser skips that
+  block with the bad line, without E0103. The trees were the same either
+  way; the errors showed the difference.
 
 ## How the parser is tested
 
 `tests/selfhost_parser.rs` runs `tree_of` in-process on the interpreter,
 with an AI that fails the test if it is ever asked, and compares the result,
-as JSON values, with the Rust parser's tree (`prom ast`). Inputs: every
+as JSON values, with the Rust parser's tree (`prom ast`), and the syntax
+errors of `read_of` with those of the Rust lexer and parser, every field
+of each, as sorted lists. Inputs: every
 `.prom` file under `examples/`, `tests/fixtures/` and `selfhost/` (this
 parser and the lexer included), and short inline cases for error recovery
 (a flow line with no block, a bad `else` line, `when` groups on different
 subjects, `ask` after a `:`, `run` without parentheses, indentation at the
 top level, unmatched indentation, ...) and for where nodes end (names typed
 decomposed, texts with escapes, prompts ending in `\r\n` or at the end of
-the file, bad lines at the end of a block, ...). On a mismatch it names the
-input and the JSON path of the first difference, with both values.
+the file, bad lines at the end of a block, ...), and inline cases with
+errors of every code (the test fails if a code of E0001 to E0118 is never
+compared). On a mismatch it names the input and the JSON path of the first
+difference, with both values, or the errors missing and extra.
 
 ```sh
 cargo test --test selfhost_parser -- --nocapture   # time per input
@@ -159,9 +180,11 @@ cargo test --test selfhost_parser -- --nocapture   # time per input
 
 A second test, ignored by default, breaks copies of the repository's files
 at random (lines deleted, repeated, copied or re-indented, words replaced,
-brackets, quotes, `:` and white space put in or taken out), compares the two
-trees on them, and checks that every node of the Rust tree lies inside the
-node that holds it:
+brackets, quotes, `:`, white space, tabs, `#`, characters prom does not
+know, escapes and integers too large put in or taken out), compares the two
+trees and the syntax errors on them, prints how many errors of each code it
+compared, and checks that every node of the Rust tree lies inside the node
+that holds it:
 
 ```sh
 PROM_CASES=3000 PROM_SEED=7 cargo test --release --test selfhost_parser -- --ignored --nocapture
@@ -289,12 +312,13 @@ are given to a flow, as records do, so the parser's records are used as
 they are; giving one to a flow checks the fields its option declares.
 
 What the project is made of is given to `check` as a `project` record:
-the modules (path, short name, file, source, tokens, tree), the documents
+the modules (path, short name, file, source, and what `parser.read_of`
+gives: tokens, tree and syntax errors), the documents
 (`.md` and `.txt` files), every file under the root (for `knowledge`
 lines), the root as `prom check` writes it in a note and as the report
 shows it, whether there is a `prom.toml`, the file checked, the names of
-the models (for `using`), and the problems found before checking
-(`earlier`, below). Loading the project (finding the root, reading
+the models (for `using`), and the problems found while loading the
+project (`earlier`, below). Loading the project (finding the root, reading
 `prom.toml`, listing the files) is not part of the checker.
 
 ### Codes
@@ -326,14 +350,19 @@ text in quotes escaped as Rust writes it). A `when` group that does not
 handle every value is treated as ending, as in Rust, so it is not also
 E0270; a flow with syntax errors in its body is never E0270.
 
-The codes the prom checker does not report are the ones that do not come
-from the checker: E0001 to E0007 (the lexer), E0100 to E0118 (the parser)
-and E0200, E0205 and E0209 (loading the project and `prom.toml`). The
-prom lexer and parser recover from these errors exactly as the Rust ones
-do, and the trees match, but they do not report them yet. So the test
-gives the prom checker the problems the Rust loader, lexer and parser
-found (`earlier`); the prom checker puts them in the document with its
-own, in the modules reported on, sorted and counted.
+The syntax errors come with the modules, from the prom lexer and parser:
+E0001 to E0007 and E0100 to E0118. The prom checker puts them in the
+document with its own, in the modules reported on, sorted and counted.
+
+Only the problems found while loading the project come from Rust, as
+`earlier`: E0200 (a `.prom` file that cannot be read), E0205 (a file or
+folder name that is not a module path) and E0209 (`prom.toml`). They stay
+in Rust because loading is: it needs the file system (finding the root,
+listing and reading the files), which prom programs do not have beyond
+`read_file`, and E0209's message is the TOML parser's own (`toml` crate),
+which a TOML parser in prom would have to copy word for word. E0205 alone
+would be easy to port, but it is found while listing the files, so it
+stays with them.
 
 ### How the checker is tested
 
@@ -523,31 +552,89 @@ The language, for a program of this size (4,300 lines of checker):
   shows them: it would take a `when` on text handling twice a text that
   starts with a lone accent, or a number like `1e21` written out in full.
 
-## Next steps
+## `prom check --selfhost` (milestone M6)
 
-The checker is complete: milestone M5. What is left before prom checks
-itself:
+The lexer, the parser and the checker are built into `prom`
+(`src/selfhost.rs`, with `include_str!`), loaded from memory once per
+process, and run on the interpreter:
 
-- **Syntax errors from prom.** The prom lexer and parser recover from
-  errors as the Rust ones do, but do not report them: the test gives the
-  Rust ones to the prom checker. Each needs its codes, messages and
-  ranges (E0001 to E0007, E0100 to E0118), compared the same way.
-- **`prom check --selfhost`**, an opt-in flag that runs the prom checker
-  instead of the Rust one. A sketch:
-  1. Put the selfhost sources in the binary (`include_str!`) and load them
-     as a project from memory, checked once by the Rust checker at build
-     or first use.
-  2. Move what the test does into the library (`src/selfhost.rs`): load
-     the target as now, read each file with `lexer.tokens_of` and
-     `parser.tree_of`, make the `project` value, run `checker.check` on a
-     thread with a large stack (the interpreter recurses deeply), with an
-     AI that refuses to be asked.
-  3. Print the document it gives for `--json`; for people, turn each
-     diagnostic back into a span (file, line and column to offsets) and
-     print it with the usual renderer, summary included, with the same
-     exit code.
-  4. `--selfhost=compare` runs both and reports any difference, so CI and
-     users can run the comparison on real projects.
-  The cost is speed: about 1 s for the 6,600 lines of `selfhost/` in a
-  release build, against a few milliseconds in Rust, most of it reading
-  the files with the prom parser; a debug build is about ten times slower.
+```sh
+prom check --selfhost examples/support       # same output as prom check
+prom check --selfhost --json examples/support
+prom check --selfhost=compare selfhost       # both checkers; exits 1 if they differ
+```
+
+`prom check --selfhost` loads the project as `prom check` does (in Rust),
+reads each file with `parser.read_of`, gives the project to
+`checker.check` on a thread with a large stack, with an AI that refuses
+every question, and prints the document it gives: as it is for `--json`;
+for people, each diagnostic is turned back into a span (line and column
+to offsets) and shown by the usual renderer, then the summary of the
+modules and the counts, with the same exit code. `--selfhost=compare`
+runs both checkers and prints `same:` or each difference, and how long
+each took. CI runs it on every example and on `selfhost/`, and
+`tests/cli.rs` checks that `--selfhost` prints byte for byte what
+`prom check` prints, `--json` included, on a project with syntax and
+checker errors. On every file, project and error fixture of the
+repository, the outputs of both are the same (84 targets, human and
+JSON).
+
+### Status
+
+M6 is complete. The prom lexer and parser report every code of the Rust
+ones, and the comparisons cover them:
+
+- `tests/selfhost.rs` compares the lexer's errors on every file and on
+  inline cases for each code (118 errors on 159 inputs).
+- `tests/selfhost_parser.rs` compares the errors of the lexer and the
+  parser with the trees, on every file and on inline cases, and fails if a
+  code of E0001 to E0118 is never compared. Its random breakage now also
+  puts in tabs, characters prom does not know, escapes, `#` and integers
+  too large: 12,000 broken inputs (seeds 7, 99, 12345 and 2026, 3,000
+  each), about 26,600 syntax errors of all 21 codes, all matching.
+- `tests/selfhost_checker.rs` no longer gives the prom checker any syntax
+  error: all 210 inputs match, and so do 6,000 randomly broken projects
+  and files (seeds 7, 99, 4242 and 12345, 1,500 each), with about 11,300
+  syntax errors among their 47,200 diagnostics.
+
+Writing it found one difference, in the parser's chunks (above): a bad
+line followed by an indented block that the Rust parser skips with it. And
+`prom check` used to list the same problem twice when another one at the
+same place came between them; it now orders problems at one place by
+code, end and message, as the document does.
+
+Speed (release build, whole command, best of five):
+
+| Target | `prom check` | `prom check --selfhost` |
+|---|---|---|
+| `examples/support` (3 modules, 100 lines) | 3 ms | 20 ms |
+| `selfhost/` (8 modules, 6,700 lines) | 15 ms | 0.75 s |
+
+On a small project most of the time is loading the selfhost project
+itself from the sources built in (about 10 ms: the Rust lexer and parser
+on its 6,700 lines); it is kept for the rest of the process, so a
+process that checks several projects pays it once. On `selfhost/` it is
+the prom parser (about 0.6 s for the 8 files) and the prom checker
+(about 0.13 s). A debug build is about ten times slower.
+
+### What it would take to make it the default
+
+The Rust checker stays the default. `--selfhost` could replace it when:
+
+1. **Speed.** It is about 50 times slower on a large project, most of it
+   the prom parser. `prom lsp` checks on every keystroke and needs a few
+   milliseconds; `prom run` and `prom test` check first. The interpreter
+   would need another large step (or the selfhost programs compiled), or
+   the parser written for speed (it still packs tokens into texts, from
+   before lists were checked once).
+2. **Loading in prom**, if prom is to check itself with no Rust in the
+   front end: E0200, E0205 and E0209 need file system access and a TOML
+   parser with the same messages.
+3. **Everything else the Rust checker feeds.** `prom run`, `prom test`,
+   `prom serve` and `prom lsp` use the Rust tree and the Rust checker's
+   results (the flows, the uses, the focus), not only the document. The
+   runtime would need to run from the prom tree, or the prom checker give
+   what they need.
+4. **Time at it.** `--selfhost=compare` on real projects for a release or
+   two, with no difference reported, and the random comparisons run on
+   every change to either checker.
