@@ -1,0 +1,1066 @@
+# The types of values, for the checker written in prom (checker.prom).
+#
+# Every value in a flow has a type, found the way the Rust checker finds it
+# (src/check.rs, `type_of` and `check_expr`): a literal has its own, a name
+# has the type it was made with, a field the type its record declares, a
+# `run` the type its flow gives, and so on. Where a value is used, its type
+# must fit: a condition is yes/no, `+` joins text with text or adds numbers,
+# a record written out has the fields of its type. What does not fit is a
+# problem (E0240, E0250 to E0256, E0259, E0261, E0247, W0280, ...).
+#
+# Types are text, as checker.resolve_type writes them: `text`, `number`,
+# `integer`, `yes/no`, `list of ...`, `table of ...`, `optional ...`, a
+# symbol (`record /billing ticket 3`, `choice /billing kind 9`), the answers
+# of an `ask` (`one of 5:12`, then each answer after `\u{1}`, so that two
+# `ask` lines with the same answers are still two types), `missing` (the
+# value `missing`), `nothing` (what a flow with no `gives` gives) and
+# `unknown` (a value whose type cannot be told, which fits everywhere, so a
+# problem is reported once).
+#
+# Each flow that looks at a value takes the walk (statements.prom) and gives
+# it back with the problems found and, in `ty`, the type of the value.
+#
+# Nothing here asks the AI: every flow is deterministic.
+
+# A field of a record type or of an option of a choice, with its type
+# resolved.
+typed_field has:
+    name: text
+    ty: text        "its type; `optional ...` for a field declared optional"
+    optional: yes/no
+
+# What a record holds, for E0258: who holds a field (`ticket`, `node.ask`),
+# how a path through it is written (`body`, `ask.body`), its name and type.
+held_field has:
+    owner: text
+    label: text
+    name: text
+    ty: text
+
+# A path of fields back to a record, for E0258, and the records already
+# looked into.
+path_found has:
+    path: text   "empty when there is none"
+    seen: list of text
+
+
+# ----- types -----
+
+# `optional t` without `optional`; other types as they are.
+flow strip_optional ty as text, gives text:
+    if starts_with(ty, "optional "):
+        finish with part(ty, 10, length(ty))
+    finish with ty
+
+# The type of the items of `list of t`, or of the values of `table of t`.
+flow inner_of ty as text, gives text:
+    if starts_with(ty, "list of "):
+        finish with part(ty, 9, length(ty))
+    if starts_with(ty, "table of "):
+        finish with part(ty, 10, length(ty))
+    finish with run strip_optional with ty: ty
+
+# Whether a value of type `actual` can be used where `expected` is wanted
+# (src/check.rs, `assignable`).
+flow assignable expected as text and actual as text, gives yes/no:
+    if expected is "unknown" or actual is "unknown":
+        finish with yes
+    if expected is "number" and actual is "integer":
+        finish with yes
+    if starts_with(expected, "optional "):
+        if actual is "missing":
+            finish with yes
+        finish with run assignable with expected: part(expected, 10, length(expected)), actual: (run strip_optional with ty: actual)
+    if starts_with(expected, "list of ") and starts_with(actual, "list of "):
+        finish with run assignable with expected: part(expected, 9, length(expected)), actual: part(actual, 9, length(actual))
+    if starts_with(expected, "table of ") and starts_with(actual, "table of "):
+        finish with run assignable with expected: part(expected, 10, length(expected)), actual: part(actual, 10, length(actual))
+    finish with expected is actual
+
+# Whether two types are the same, comparing choices by their answers
+# (src/check.rs, `same_ty`).
+flow same_type symbols as checker.symbols and a as text and b as text, gives yes/no:
+    if a is "unknown" or b is "unknown":
+        finish with yes
+    if (run is_choice with ty: a) and (run is_choice with ty: b):
+        finish with (run options_of with symbols: symbols, ty: a) is (run options_of with symbols: symbols, ty: b)
+    for each prefix in ["list of ", "optional ", "table of "]:
+        if starts_with(a, prefix) and starts_with(b, prefix):
+            set from to length(prefix) + 1
+            finish with run same_type with symbols: symbols, a: part(a, from, length(a)), b: part(b, from, length(b))
+    finish with a is b
+
+# Whether a type is or holds `unknown`, through lists, tables and optional
+# values.
+flow has_unknown ty as text, gives yes/no:
+    if ty is "unknown":
+        finish with yes
+    for each prefix in ["list of ", "optional ", "table of "]:
+        if starts_with(ty, prefix):
+            finish with run has_unknown with ty: part(ty, length(prefix) + 1, length(ty))
+    finish with no
+
+# Numbers, and `unknown`, which may be one.
+flow is_numeric ty as text, gives yes/no:
+    finish with ty is one of "integer", "number", "unknown"
+
+# A choice: declared, or the answers of an `ask`.
+flow is_choice ty as text, gives yes/no:
+    finish with starts_with(ty, "choice ") or starts_with(ty, "one of ")
+
+# A choice whose options carry fields (a variant record).
+flow is_variant symbols as checker.symbols and ty as text, gives yes/no:
+    finish with starts_with(ty, "choice ") and (symbols.variants has ty)
+
+# The answers of a choice, in order.
+flow options_of symbols as checker.symbols and ty as text, gives list of text:
+    if starts_with(ty, "one of "):
+        set parts to split(ty, "\u{1}")
+        finish with part(parts, 2, count(parts))
+    set out to []
+    for each o in value_or(symbols.choices[ty], []):
+        add o.name to out
+    finish with out
+
+# The fields of a record type.
+flow record_fields symbols as checker.symbols and ty as text, gives list of typed_field:
+    finish with value_or(symbols.fields[ty], [])
+
+# The fields of option `option` of the choice `ty` (none for an option
+# without fields).
+flow option_fields symbols as checker.symbols and ty as text and option as text, gives list of typed_field:
+    finish with value_or(symbols.fields[ty + "\u{1}" + option], [])
+
+# Whether the choice `ty` has the option `option`.
+flow has_option symbols as checker.symbols and ty as text and option as text, gives yes/no:
+    finish with symbols.fields has (ty + "\u{1}" + option)
+
+# The type of field `name` among `fields`, or empty when there is none.
+flow field_type fields as list of typed_field and name as text, gives text:
+    for each f in fields:
+        if f.name is name:
+            finish with f.ty
+    finish with ""
+
+# The names of fields, joined with `, ` for a note.
+flow field_names fields as list of typed_field, gives text:
+    set names to []
+    for each f in fields:
+        add f.name to names
+    finish with join(names, ", ")
+
+# How a type is written in a message (src/check.rs, `show`): `text`,
+# `list of ticket`, `text (optional)`, the name of a record or a choice,
+# `one of a, b` for the answers of an `ask`.
+flow shown ty as text, gives text:
+    if starts_with(ty, "list of "):
+        finish with "list of " + (run shown with ty: part(ty, 9, length(ty)))
+    if starts_with(ty, "table of "):
+        finish with "table of " + (run shown with ty: part(ty, 10, length(ty)))
+    if starts_with(ty, "optional "):
+        finish with (run shown with ty: part(ty, 10, length(ty))) + " (optional)"
+    if starts_with(ty, "record ") or starts_with(ty, "choice "):
+        finish with split(ty, " ")[3]
+    if starts_with(ty, "one of "):
+        set labels to []
+        set parts to split(ty, "\u{1}")
+        for each o in part(parts, 2, count(parts)):
+            add (run checker.label_text with label: o) to labels
+        finish with "one of " + join(labels, ", ")
+    finish with ty
+
+# Both numbers integers: an integer; otherwise a number.
+flow arith_result left as text and right as text, gives text:
+    if (run strip_optional with ty: left) is "integer" and (run strip_optional with ty: right) is "integer":
+        finish with "integer"
+    finish with "number"
+
+
+# ----- values -----
+
+# `a.b.c`, when the value is a name or fields of one; empty otherwise.
+flow path_of value as parser.node, gives text:
+    set e to { it: value }.it
+    if e.kind is "name":
+        finish with e.name
+    if e.kind is "field":
+        set base to run path_of with value: e.value
+        if base is not "":
+            finish with base + "." + e.name
+    finish with ""
+
+# A value as a message names it: its path, or `value`.
+flow expr_text value as parser.node, gives text:
+    set p to run path_of with value: value
+    if p is "":
+        finish with "value"
+    finish with p
+
+# A value as a suggestion writes it: a name, a literal, or `...`.
+flow arg_text value as parser.node, gives text:
+    set e to { it: value }.it
+    if e.kind is "integer":
+        finish with text_of(e.value)
+    if e.kind is "number":
+        set t to text_of(e.value)
+        if ends_with(t, ".0"):
+            finish with part(t, 1, length(t) - 2)
+        finish with t
+    if e.kind is "yes_no":
+        if e.value:
+            finish with "yes"
+        finish with "no"
+    set p to run path_of with value: value
+    if p is "":
+        finish with "..."
+    finish with p
+
+# A text in quotes, escaped as prom source writes it.
+flow quote t as text, gives text:
+    set out to "\""
+    for each c in characters(t):
+        if c is "\"":
+            set out to out + "\\\""
+        else if c is "\\":
+            set out to out + "\\\\"
+        else if c is "\n":
+            set out to out + "\\n"
+        else if c is "\t":
+            set out to out + "\\t"
+        else if c is "\r":
+            set out to out + "\\r"
+        else:
+            set out to out + c
+    finish with out + "\""
+
+# The span of a value.
+flow span_of scene as checker.scene and value as parser.node, gives places.span:
+    finish with run places.value_span with book: scene.book, value: value
+
+# The span of the field name of a `field` value (`.name`).
+flow field_span scene as checker.scene and value as parser.node, gives places.span:
+    set i to run places.value_last with book: scene.book, value: value
+    finish with run places.token_span with book: scene.book, first: i, last: i
+
+# The span of the name of `name: value`, in a record, after `with`, or
+# after `run ... with`.
+flow name_span scene as checker.scene and line as integer and col as integer, gives places.span:
+    finish with run places.word_span with book: scene.book, line: line, col: col, steps: 0
+
+# The walk with a problem more.
+flow err scene as checker.scene and w as statements.walk and code as text and at as places.span and message as text and notes as list of text, gives statements.walk:
+    finish with w with diagnostics: w.diagnostics + [(run checker.problem with book: scene.book, code: code, at: at, message: message, notes: notes)]
+
+# `optional t` without `optional` when the value's path was checked with
+# `is not missing` (src/check.rs, `narrow`).
+flow narrow w as statements.walk and path as text and ty as text, gives text:
+    if starts_with(ty, "optional ") and path is not "" and path is one of w.nonnull:
+        finish with part(ty, 10, length(ty))
+    finish with ty
+
+# The option `path` is known to hold here, from `when path is <option>:`
+# or `if path is <option>`; empty when it is not known.
+flow narrowed_option w as statements.walk and path as text and choice as text, gives text:
+    if path is "":
+        finish with ""
+    for each k from 1 to count(w.narrowed):
+        set parts to split(w.narrowed[count(w.narrowed) - k + 1], "\u{1}")
+        if parts[1] is path and parts[2] is choice:
+            finish with parts[3]
+    finish with ""
+
+# The type of a field that every option of the choice has, with the same
+# type, so it can be read whatever the option; empty when there is none.
+flow shared_field symbols as checker.symbols and choice as text and name as text, gives text:
+    set found to ""
+    for each o in run options_of with symbols: symbols, ty: choice:
+        set t to run field_type with fields: (run option_fields with symbols: symbols, ty: choice, option: o), name: name
+        if t is "":
+            finish with ""
+        if found is "":
+            set found to t
+        else if not (run same_type with symbols: symbols, a: found, b: t):
+            finish with ""
+    finish with found
+
+# E0261: `option` is not an option of the choice.
+flow no_option scene as checker.scene and w as statements.walk and choice as text and option as text and at as places.span, gives statements.walk:
+    set labels to []
+    for each o in run options_of with symbols: scene.symbols, ty: choice:
+        add (run checker.label_text with label: o) to labels
+    set message to "`" + (run checker.label_text with label: option) + "` is not one of the options of `" + (run shown with ty: choice) + "`"
+    finish with run err with scene: scene, w: w, code: "E0261", at: at, message: message, notes: ["options: " + join(labels, ", ")]
+
+
+# ----- the type of a value -----
+
+# The type of a value, in `ty` of the walk given back (src/check.rs,
+# `type_of`), and the problems inside it.
+flow type_of scene as checker.scene and w as statements.walk and value as parser.node, gives statements.walk:
+    set e to { it: value }.it
+    set k to e.kind
+    if k is "integer":
+        finish with w with ty: "integer"
+    if k is "number":
+        finish with w with ty: "number"
+    if k is "text":
+        finish with w with ty: "text"
+    if k is "yes_no":
+        finish with w with ty: "yes/no"
+    if k is "missing":
+        finish with w with ty: "missing"
+    if k is "name":
+        finish with run type_of_name with scene: scene, w: w, value: value
+    if k is "field":
+        finish with run type_of_field with scene: scene, w: w, value: value
+    if k is "index":
+        finish with run type_of_index with scene: scene, w: w, value: value
+    if k is "new_table":
+        set item to run checker.resolve_type with scene: scene, type: e.item, quiet: no
+        finish with w with diagnostics: w.diagnostics + item.diagnostics, ty: "table of " + item.ty
+    if k is "has":
+        set now to run type_of with scene: scene, w: w, value: e.value
+        set t to now.ty
+        if starts_with(t, "table of "):
+            set now to run check_expr with scene: scene, w: now, value: e.key, expected: "text"
+        else if t is "unknown":
+            set now to run type_of with scene: scene, w: now, value: e.key
+        else:
+            set notes to []
+            if starts_with(t, "list of "):
+                add "to look for a value in a list, write `<value> is one of " + (run arg_text with value: e.value) + "`" to notes
+            set now to run err with scene: scene, w: now, code: "E0256", at: (run span_of with scene: scene, value: e.value), message: "`has` needs a table, found " + (run shown with ty: t), notes: notes
+            set now to run type_of with scene: scene, w: now, value: e.key
+        finish with now with ty: "yes/no"
+    if k is "call":
+        finish with run calls.type_of_call with scene: scene, w: w, value: value
+    if k is "run":
+        finish with run check_run with scene: scene, w: w, line: e.line, col: e.col, hand_over: no, target: e.target, arguments: e.arguments
+    if k is "unary":
+        set now to run type_of with scene: scene, w: w, value: e.value
+        set t to now.ty
+        if e.op is "not":
+            if t is not one of "yes/no", "unknown":
+                set now to run err with scene: scene, w: now, code: "E0250", at: (run span_of with scene: scene, value: e.value), message: "`not` needs yes/no, found " + (run shown with ty: t), notes: []
+            finish with now with ty: "yes/no"
+        if not (run is_numeric with ty: t):
+            set now to run err with scene: scene, w: now, code: "E0250", at: (run span_of with scene: scene, value: e.value), message: "`-` needs a number, found " + (run shown with ty: t), notes: []
+        if t is "integer":
+            finish with now with ty: "integer"
+        finish with now with ty: "number"
+    if k is "binary":
+        finish with run type_of_binary with scene: scene, w: w, value: value
+    if k is "one_of":
+        set now to run check_one_of with scene: scene, w: w, value: value
+        finish with now with ty: "yes/no"
+    if k is "list":
+        set elem to "unknown"
+        set now to w
+        for each item in e.items:
+            set now to run type_of with scene: scene, w: now, value: item
+            set t to now.ty
+            if elem is "unknown":
+                set elem to t
+            else if not (run assignable with expected: elem, actual: t):
+                if run assignable with expected: t, actual: elem:
+                    set elem to t
+                else:
+                    set message to "items of a list must have one type: expected " + (run shown with ty: elem) + ", found " + (run shown with ty: t)
+                    set now to run err with scene: scene, w: now, code: "E0250", at: (run span_of with scene: scene, value: item), message: message, notes: []
+        finish with now with ty: "list of " + elem
+    if k is "update":
+        finish with run type_of_update with scene: scene, w: w, value: value
+    if k is "record":
+        finish with run type_of_record with scene: scene, w: w, value: value
+    finish with w with ty: "unknown"
+
+# The types of the values of the fields of a record written out, looked
+# into for their own problems only.
+flow type_fields scene as checker.scene and w as statements.walk and fields as list of parser.node, gives statements.walk:
+    set now to w
+    for each f in fields:
+        set now to run type_of with scene: scene, w: now, value: { it: f }.it.value
+    finish with now
+
+# A name: what the flow made with it, or E0240.
+flow type_of_name scene as checker.scene and w as statements.walk and value as parser.node, gives statements.walk:
+    set e to { it: value }.it
+    set name to e.name
+    set v to run statements.lookup with w: w, name: name
+    if v.kind is not "":
+        finish with w with ty: (run narrow with w: w, path: name, ty: v.ty)
+    set notes to []
+    if name is one of w.partial:
+        add "`" + name + "` is made in some of the branches above, but not in every one that goes on to here; make it in each of them, or before the branches" to notes
+    if name is one of (run calls.builtins):
+        add "`" + name + "` is a built-in; call it like `" + name + "(...)`" to notes
+    set syms to scene.symbols
+    set owner to ""
+    for each c in syms.choice_order:
+        if owner is "" and (run is_variant with symbols: syms, ty: c) and name is one of (run options_of with symbols: syms, ty: c):
+            set owner to run shown with ty: c
+    if owner is not "":
+        add "`" + name + "` is an option of `" + owner + "`; a value of it is written `" + owner + "." + name + "`" to notes
+    set now to run err with scene: scene, w: w, code: "E0240", at: (run span_of with scene: scene, value: value), message: "unknown name `" + name + "`", notes: notes
+    finish with now with ty: "unknown"
+
+# `base.field`: a field of a record, of a choice with fields where its
+# option is known, or `node.done`, a value of an option.
+flow type_of_field scene as checker.scene and w as statements.walk and value as parser.node, gives statements.walk:
+    set e to { it: value }.it
+    set made to run option_value with scene: scene, w: w, value: value
+    if made.ty is not "":
+        finish with made
+    set syms to scene.symbols
+    set now to run type_of with scene: scene, w: w, value: e.value
+    set bt to now.ty
+    if starts_with(bt, "optional "):
+        set note to "check `" + (run expr_text with value: e.value) + " is not missing` before reading `." + e.name + "`"
+        set now to run err with scene: scene, w: now, code: "W0280", at: (run span_of with scene: scene, value: e.value), message: "this value may be missing", notes: [note]
+        set bt to part(bt, 10, length(bt))
+    set ft to "unknown"
+    if starts_with(bt, "record "):
+        set fields to run record_fields with symbols: syms, ty: bt
+        set ft to run field_type with fields: fields, name: e.name
+        if ft is "":
+            set ft to "unknown"
+            set message to (run shown with ty: bt) + " has no field `" + e.name + "`"
+            set now to run err with scene: scene, w: now, code: "E0251", at: (run field_span with scene: scene, value: value), message: message, notes: ["fields: " + (run field_names with fields: fields)]
+    else if run is_variant with symbols: syms, ty: bt:
+        set now to run variant_field with scene: scene, w: now, base: e.value, choice: bt, name: e.name, at: (run field_span with scene: scene, value: value)
+        set ft to now.ty
+    else if bt is not "unknown":
+        set now to run err with scene: scene, w: now, code: "E0251", at: (run field_span with scene: scene, value: value), message: (run shown with ty: bt) + " has no fields", notes: []
+    finish with now with ty: (run narrow with w: now, path: (run path_of with value: value), ty: ft)
+
+# `node.done`, or `node.ask` with every field optional: a value of an
+# option of a choice with fields, written without `{ ... }`. The walk's
+# `ty` is empty when the value is not one (a field read, most of the time).
+flow option_value scene as checker.scene and w as statements.walk and value as parser.node, gives statements.walk:
+    set e to { it: value }.it
+    set none to w with ty: ""
+    set q to run path_of with value: e.value
+    if q is "":
+        finish with none
+    if (run statements.lookup with w: w, name: first(split(q, "."))).kind is not "":
+        finish with none
+    set syms to scene.symbols
+    set r to run checker.resolve_name with symbols: syms, module: scene.module, name: q
+    if r.kind is not "found" or not (run is_variant with symbols: syms, ty: r.value):
+        finish with none
+    set c to r.value
+    set now to w
+    if not (run has_option with symbols: syms, ty: c, option: e.name):
+        set now to run no_option with scene: scene, w: now, choice: c, option: e.name, at: (run field_span with scene: scene, value: value)
+    else:
+        set fields to run option_fields with symbols: syms, ty: c, option: e.name
+        set wanted to []
+        for each f in fields:
+            if not f.optional:
+                add "`" + f.name + "`" to wanted
+        if count(wanted) > 0:
+            set name to (run shown with ty: c) + "." + (run checker.label_text with label: e.name)
+            set note to "write its fields: `" + name + " { " + first(fields).name + ": ... }`"
+            set now to run err with scene: scene, w: now, code: "E0252", at: (run span_of with scene: scene, value: value), message: name + " is missing " + join(wanted, ", "), notes: [note]
+    finish with now with ty: c
+
+# `base.name` where `base` is a value of the choice with fields `choice`.
+# Its fields are known only where the option is (E0259).
+flow variant_field scene as checker.scene and w as statements.walk and base as parser.node and choice as text and name as text and at as places.span, gives statements.walk:
+    set syms to scene.symbols
+    set cname to run shown with ty: choice
+    set opt to run narrowed_option with w: w, path: (run path_of with value: base), choice: choice
+    if opt is "":
+        set shared to run shared_field with symbols: syms, choice: choice, name: name
+        if shared is not "":
+            finish with w with ty: shared
+        set path to run expr_text with value: base
+        set notes to ["read `." + name + "` inside `when " + path + " is <option>:` or after `if " + path + " is <option>`, where `" + path + "` is known to be that option", "only a field that every option of `" + cname + "` has, with the same type, can be read anywhere"]
+        if (run path_of with value: base) is "":
+            add "give the value a name first (`set x to ...`), then write `when x is <option>:`" to notes
+        set now to run err with scene: scene, w: w, code: "E0259", at: at, message: "`" + path + "` may be any option of `" + cname + "`, so its fields are not known here", notes: notes
+        finish with now with ty: "unknown"
+    set fields to run option_fields with symbols: syms, ty: choice, option: opt
+    set t to run field_type with fields: fields, name: name
+    if t is not "":
+        finish with w with ty: t
+    set owner to cname + "." + (run checker.label_text with label: opt)
+    set note to owner + " has no fields"
+    if count(fields) > 0:
+        set note to "fields: " + (run field_names with fields: fields)
+    set now to run err with scene: scene, w: w, code: "E0251", at: at, message: owner + " has no field `" + name + "`", notes: [note]
+    finish with now with ty: "unknown"
+
+# `items[i]` or `table[key]`.
+flow type_of_index scene as checker.scene and w as statements.walk and value as parser.node, gives statements.walk:
+    set e to { it: value }.it
+    set now to run type_of with scene: scene, w: w, value: e.value
+    set bt to now.ty
+    if starts_with(bt, "table of "):
+        set now to run check_expr with scene: scene, w: now, value: e.index, expected: "text"
+        set inner to part(bt, 10, length(bt))
+        if starts_with(inner, "optional "):
+            finish with now with ty: inner
+        finish with now with ty: "optional " + inner
+    if starts_with(bt, "list of "):
+        set now to run check_expr with scene: scene, w: now, value: e.index, expected: "integer"
+        finish with now with ty: part(bt, 9, length(bt))
+    if bt is "unknown":
+        set now to run type_of with scene: scene, w: now, value: e.index
+        finish with now with ty: "unknown"
+    set now to run check_expr with scene: scene, w: now, value: e.index, expected: "integer"
+    set message to "only lists have numbered items and only tables have keys, found " + (run shown with ty: bt)
+    set now to run err with scene: scene, w: now, code: "E0250", at: (run span_of with scene: scene, value: e.value), message: message, notes: []
+    finish with now with ty: "unknown"
+
+# A record written out: `{ ... }`, `ticket { ... }`, `node.ask { ... }`, or
+# a block of fields.
+flow type_of_record scene as checker.scene and w as statements.walk and value as parser.node, gives statements.walk:
+    set e to { it: value }.it
+    set syms to scene.symbols
+    if e.type is missing:
+        set now to run type_fields with scene: scene, w: w, fields: e.fields
+        finish with now with ty: "unknown"
+    set start to run statements.record_type_start with book: scene.book, line: e.line, col: e.col, type: e.type
+    set c to run checker.variant_choice with symbols: syms, module: scene.module, name: e.type
+    if c is not "":
+        set opt to last(split(e.type, "."))
+        set now to w
+        if run has_option with symbols: syms, ty: c, option: opt:
+            set name to (run shown with ty: c) + "." + (run checker.label_text with label: opt)
+            set now to run check_fields with scene: scene, w: now, value: value, fields: e.fields, declared: (run option_fields with symbols: syms, ty: c, option: opt), owner: name, given: no
+        else:
+            set last_at to run places.dotted_last with book: scene.book, i: start
+            set now to run no_option with scene: scene, w: now, choice: c, option: opt, at: (run places.token_span with book: scene.book, first: last_at, last: last_at)
+            set now to run type_fields with scene: scene, w: now, fields: e.fields
+        finish with now with ty: c
+    set r to run checker.resolve_name with symbols: syms, module: scene.module, name: e.type
+    set at to run places.dotted_span with book: scene.book, i: start
+    if r.kind is "found":
+        if starts_with(r.value, "choice "):
+            set now to run err with scene: scene, w: w, code: "E0250", at: at, message: "`" + e.type + "` is a set of answers, not a record with fields", notes: []
+            set now to run type_fields with scene: scene, w: now, fields: e.fields
+            finish with now with ty: "unknown"
+        set now to run check_record_fields with scene: scene, w: w, value: value, ty: r.value, given: no
+        finish with now with ty: r.value
+    set now to w
+    if r.kind is "ambiguous":
+        set now to now with diagnostics: now.diagnostics + [(run checker.ambiguous_type with scene: scene, name: e.type, found_in: r.places, start: start, at: at)]
+    else:
+        set now to run err with scene: scene, w: now, code: "E0211", at: at, message: "unknown type `" + e.type + "`", notes: ["declare it with `" + e.type + " has:` and its fields"]
+    set now to run type_fields with scene: scene, w: now, fields: e.fields
+    finish with now with ty: "unknown"
+
+# `w with a: x, b: y` (advanced): a copy of a record with fields replaced.
+# Only fields of its type can be given (E0247).
+flow type_of_update scene as checker.scene and w as statements.walk and value as parser.node, gives statements.walk:
+    set e to { it: value }.it
+    set syms to scene.symbols
+    set now to run type_of with scene: scene, w: w, value: e.value
+    set bt to now.ty
+    set base_at to run span_of with scene: scene, value: e.value
+    set path to run expr_text with value: e.value
+    if starts_with(bt, "optional "):
+        set now to run err with scene: scene, w: now, code: "W0280", at: base_at, message: "this value may be missing", notes: ["check `" + path + " is not missing` before copying it with `with`"]
+        set bt to part(bt, 10, length(bt))
+    set declared to []
+    set owner to ""
+    if starts_with(bt, "record "):
+        set declared to run record_fields with symbols: syms, ty: bt
+        set owner to run shown with ty: bt
+    else if run is_variant with symbols: syms, ty: bt:
+        set cname to run shown with ty: bt
+        set opt to run narrowed_option with w: now, path: (run path_of with value: e.value), choice: bt
+        if opt is "":
+            set note to "copy it with `with` inside `when " + path + " is <option>:`, where `" + path + "` is known to be that option"
+            set now to run err with scene: scene, w: now, code: "E0259", at: base_at, message: "`" + path + "` may be any option of `" + cname + "`, so its fields are not known here", notes: [note]
+            set now to run type_fields with scene: scene, w: now, fields: e.fields
+            finish with now with ty: bt
+        set declared to run option_fields with symbols: syms, ty: bt, option: opt
+        set owner to cname + "." + (run checker.label_text with label: opt)
+    else if bt is "unknown":
+        set now to run type_fields with scene: scene, w: now, fields: e.fields
+        finish with now with ty: "unknown"
+    else:
+        set now to run err with scene: scene, w: now, code: "E0247", at: base_at, message: "`with` makes a copy of a record with other values in some fields, but this is " + (run shown with ty: bt), notes: []
+        set now to run type_fields with scene: scene, w: now, fields: e.fields
+        finish with now with ty: "unknown"
+    set seen to []
+    for each f in e.fields:
+        set at to run name_span with scene: scene, line: f.line, col: f.col
+        set fty to run field_type with fields: declared, name: f.name
+        if fty is not "":
+            set now to run check_expr with scene: scene, w: now, value: f.value, expected: fty
+        else:
+            set notes to ["fields: " + (run field_names with fields: declared), "`with` only changes fields the type has; to make a record with other fields, write a new one"]
+            set now to run err with scene: scene, w: now, code: "E0247", at: at, message: owner + " has no field `" + f.name + "`, so `with` cannot set it", notes: notes
+            set now to run type_of with scene: scene, w: now, value: f.value
+        if f.name is one of seen:
+            set now to run err with scene: scene, w: now, code: "E0252", at: at, message: "field `" + f.name + "` is set twice", notes: []
+        add f.name to seen
+    finish with now with ty: bt
+
+
+# ----- conditions and operators -----
+
+# A condition: yes/no (E0255).
+flow check_cond scene as checker.scene and w as statements.walk and value as parser.node, gives statements.walk:
+    set now to run type_of with scene: scene, w: w, value: value
+    if now.ty is not one of "yes/no", "unknown":
+        set now to run err with scene: scene, w: now, code: "E0255", at: (run span_of with scene: scene, value: value), message: "a condition must be yes/no, found " + (run shown with ty: now.ty), notes: []
+    finish with now
+
+# The paths a condition proves present when it is yes:
+# `a is not missing and b.c is not missing`.
+flow nonnull_facts value as parser.node, gives list of text:
+    set e to { it: value }.it
+    if e.kind is not "binary":
+        finish with []
+    if e.op is "and":
+        finish with (run nonnull_facts with value: e.left) + (run nonnull_facts with value: e.right)
+    if e.op is "!=":
+        set p to ""
+        if { it: e.right }.it.kind is "missing":
+            set p to run path_of with value: e.left
+        else if { it: e.left }.it.kind is "missing":
+            set p to run path_of with value: e.right
+        if p is not "":
+            finish with [p]
+    finish with []
+
+# What a condition says about choices with fields when it is yes: `n is
+# ask`, alone or joined with `and`. Each is the path, the choice and the
+# option, separated by `\u{1}`.
+flow variant_facts scene as checker.scene and w as statements.walk and value as parser.node, gives list of text:
+    set e to { it: value }.it
+    if e.kind is not "binary":
+        finish with []
+    if e.op is "and":
+        finish with (run variant_facts with scene: scene, w: w, value: e.left) + (run variant_facts with scene: scene, w: w, value: e.right)
+    if e.op is not "==":
+        finish with []
+    set path to run path_of with value: e.left
+    set r to { it: e.right }.it
+    if path is "" or r.kind is not one of "name", "text":
+        finish with []
+    set opt to ""
+    if r.kind is "name":
+        set opt to r.name
+        if (run statements.lookup with w: w, name: opt).kind is not "":
+            finish with []
+    else:
+        set opt to r.value
+    set t to run strip_optional with ty: (run path_type with scene: scene, w: w, value: e.left)
+    if (run is_variant with symbols: scene.symbols, ty: t) and opt is one of (run options_of with symbols: scene.symbols, ty: t):
+        finish with [path + "\u{1}" + t + "\u{1}" + opt]
+    finish with []
+
+# The type of a name or a field of one, without reporting anything; empty
+# when it cannot be told.
+flow path_type scene as checker.scene and w as statements.walk and value as parser.node, gives text:
+    set e to { it: value }.it
+    set syms to scene.symbols
+    if e.kind is "name":
+        set v to run statements.lookup with w: w, name: e.name
+        if v.kind is "":
+            finish with ""
+        finish with v.ty
+    if e.kind is not "field":
+        finish with ""
+    set bt to run path_type with scene: scene, w: w, value: e.value
+    if bt is "":
+        finish with ""
+    set bt to run strip_optional with ty: bt
+    if starts_with(bt, "record "):
+        finish with run field_type with fields: (run record_fields with symbols: syms, ty: bt), name: e.name
+    if run is_variant with symbols: syms, ty: bt:
+        set opt to run narrowed_option with w: w, path: (run path_of with value: e.value), choice: bt
+        if opt is "":
+            finish with run shared_field with symbols: syms, choice: bt, name: e.name
+        finish with run field_type with fields: (run option_fields with symbols: syms, ty: bt, option: opt), name: e.name
+    finish with ""
+
+# A binary operator (src/check.rs, `type_of_binary`).
+flow type_of_binary scene as checker.scene and w as statements.walk and value as parser.node, gives statements.walk:
+    set e to { it: value }.it
+    set op to e.op
+    if op is one of "and", "or":
+        set now to run check_cond with scene: scene, w: w, value: e.left
+        set nonnull to now.nonnull
+        set narrowed to now.narrowed
+        if op is "and":
+            set now to now with nonnull: nonnull + (run nonnull_facts with value: e.left), narrowed: narrowed + (run variant_facts with scene: scene, w: now, value: e.left)
+        set now to run check_cond with scene: scene, w: now, value: e.right
+        finish with now with nonnull: nonnull, narrowed: narrowed, ty: "yes/no"
+    if op is one of "==", "!=":
+        set now to run type_of with scene: scene, w: w, value: e.left
+        set lt to now.ty
+        if lt is one of "unknown", "missing":
+            set now to run type_of with scene: scene, w: now, value: e.right
+        else if { it: e.right }.it.kind is not "missing":
+            if starts_with(lt, "optional "):
+                set lt to part(lt, 10, length(lt))
+            else if lt is "integer":
+                set lt to "number"
+            set was to now.comparing
+            set now to run check_expr with scene: scene, w: (now with comparing: yes), value: e.right, expected: lt
+            set now to now with comparing: was
+        finish with now with ty: "yes/no"
+    set now to run type_of with scene: scene, w: w, value: e.left
+    set lt to now.ty
+    set now to run type_of with scene: scene, w: now, value: e.right
+    set rt to now.ty
+    if op is one of "<", "<=", ">", ">=":
+        set now to run numeric_operand with scene: scene, w: now, value: e.left, ty: lt, op: op
+        set now to run numeric_operand with scene: scene, w: now, value: e.right, ty: rt, op: op
+        finish with now with ty: "yes/no"
+    if op is "+":
+        if lt is "text" and rt is "text":
+            finish with now with ty: "text"
+        if starts_with(lt, "list of ") and starts_with(rt, "list of "):
+            set a to part(lt, 9, length(lt))
+            set b to part(rt, 9, length(rt))
+            if not (run assignable with expected: a, actual: b) and not (run assignable with expected: b, actual: a):
+                set now to run err with scene: scene, w: now, code: "E0250", at: (run span_of with scene: scene, value: e.right), message: "cannot join " + (run shown with ty: lt) + " and " + (run shown with ty: rt), notes: []
+            if run has_unknown with ty: a:
+                finish with now with ty: rt
+            finish with now with ty: lt
+        if lt is "unknown" or rt is "unknown":
+            finish with now with ty: "unknown"
+        if lt is "text" or rt is "text":
+            # Text joins only with text; numbers are turned into text
+            # explicitly, so `"1" + 1` never guesses.
+            set bad to e.left
+            set other to lt
+            if lt is "text":
+                set bad to e.right
+                set other to rt
+            set note to "turn it into text first: `text_of(" + (run arg_text with value: bad) + ")`"
+            if other is "optional text":
+                set note to "the value may be missing; check it with `is not missing` first"
+            set message to "`+` joins text with text or adds numbers, found " + (run shown with ty: lt) + " and " + (run shown with ty: rt)
+            set now to run err with scene: scene, w: now, code: "E0250", at: (run span_of with scene: scene, value: bad), message: message, notes: [note]
+            finish with now with ty: "text"
+    set now to run numeric_operand with scene: scene, w: now, value: e.left, ty: lt, op: op
+    set now to run numeric_operand with scene: scene, w: now, value: e.right, ty: rt, op: op
+    if op is "/":
+        finish with now with ty: "number"
+    finish with now with ty: (run arith_result with left: lt, right: rt)
+
+# A value on one side of an arithmetic operator or a comparison: a number.
+# An optional number may be missing (W0280).
+flow numeric_operand scene as checker.scene and w as statements.walk and value as parser.node and ty as text and op as text, gives statements.walk:
+    if starts_with(ty, "optional ") and (run is_numeric with ty: part(ty, 10, length(ty))):
+        set note to "`" + op + "` fails when it is missing; check `" + (run expr_text with value: value) + " is not missing` first"
+        finish with run err with scene: scene, w: w, code: "W0280", at: (run span_of with scene: scene, value: value), message: "this value may be missing", notes: [note]
+    if run is_numeric with ty: ty:
+        finish with w
+    finish with run err with scene: scene, w: w, code: "E0250", at: (run span_of with scene: scene, value: value), message: "`" + op + "` needs numbers, found " + (run shown with ty: ty), notes: []
+
+# `x is one of a, b, c` compares `x` with each value, like `is`.
+# `x is one of names`, with a single list, looks for `x` in the list.
+flow check_one_of scene as checker.scene and w as statements.walk and value as parser.node, gives statements.walk:
+    set e to { it: value }.it
+    set now to run type_of with scene: scene, w: w, value: e.value
+    set shown_type to run strip_optional with ty: now.ty
+    set base to shown_type
+    if base is "integer":
+        set base to "number"
+    set loose to base is one of "unknown", "missing"
+    if count(e.items) is 1 and not (run answer_name with w: now, value: first(e.items)) and not starts_with(base, "list of "):
+        set only to first(e.items)
+        set now to run type_of with scene: scene, w: now, value: only
+        set t to now.ty
+        if starts_with(t, "list of "):
+            set inner to part(t, 9, length(t))
+            if not loose and not (run assignable with expected: base, actual: inner) and not (run assignable with expected: inner, actual: base):
+                set now to run err with scene: scene, w: now, code: "E0250", at: (run span_of with scene: scene, value: only), message: "cannot look for " + (run shown with ty: shown_type) + " in a " + (run shown with ty: t), notes: []
+            finish with now
+        if not loose and not (run assignable with expected: base, actual: t):
+            set now to run err with scene: scene, w: now, code: "E0250", at: (run span_of with scene: scene, value: only), message: "expected " + (run shown with ty: base) + ", found " + (run shown with ty: t), notes: []
+        finish with now
+    set was to now.comparing
+    set now to now with comparing: yes
+    for each item in e.items:
+        if loose:
+            if not (run answer_name with w: now, value: item):
+                set now to run type_of with scene: scene, w: now, value: item
+        else:
+            set now to run check_expr with scene: scene, w: now, value: item, expected: base
+    finish with now with comparing: was
+
+# A bare name that is not a value here: an answer of a choice.
+flow answer_name w as statements.walk and value as parser.node, gives yes/no:
+    set e to { it: value }.it
+    finish with e.kind is "name" and (run statements.lookup with w: w, name: e.name).kind is ""
+
+
+# ----- a value where a type is wanted -----
+
+# Check a value against the type wanted there (src/check.rs, `check_expr`).
+# Records and lists written out take their type from here; a bare name can
+# stand for an answer of a choice.
+flow check_expr scene as checker.scene and w as statements.walk and value as parser.node and expected as text, gives statements.walk:
+    set e to { it: value }.it
+    set syms to scene.symbols
+    set target to expected
+    if e.kind is not "missing":
+        set target to run strip_optional with ty: expected
+    if e.kind is "record" and e.type is missing:
+        if starts_with(target, "record "):
+            finish with run check_record_fields with scene: scene, w: w, value: value, ty: target, given: no
+        if run is_variant with symbols: syms, ty: target:
+            finish with run variant_record with scene: scene, w: w, value: value, choice: target
+    if e.kind is "list" and starts_with(target, "list of "):
+        set now to w
+        for each item in e.items:
+            set now to run check_expr with scene: scene, w: now, value: item, expected: part(target, 9, length(target))
+        finish with now
+    if e.kind is "text" and (run is_choice with ty: target):
+        if e.value is one of (run options_of with symbols: syms, ty: target):
+            finish with run bare_option with scene: scene, w: w, value: value, choice: target, label: e.value
+    if e.kind is "name" and (run is_choice with ty: target) and (run statements.lookup with w: w, name: e.name).kind is "":
+        if e.name is one of (run options_of with symbols: syms, ty: target):
+            finish with run bare_option with scene: scene, w: w, value: value, choice: target, label: e.name
+        finish with run err with scene: scene, w: w, code: "E0261", at: (run span_of with scene: scene, value: value), message: "`" + e.name + "` is not one of the answers (" + (run shown with ty: target) + ")", notes: []
+    set now to run type_of with scene: scene, w: w, value: value
+    set actual to now.ty
+    if run assignable with expected: expected, actual: actual:
+        finish with now
+    set notes to []
+    if starts_with(actual, "optional ") and (run assignable with expected: expected, actual: part(actual, 10, length(actual))):
+        add "the value may be missing; check it with `is not missing` first" to notes
+    finish with run err with scene: scene, w: now, code: "E0250", at: (run span_of with scene: scene, value: value), message: "expected " + (run shown with ty: expected) + ", found " + (run shown with ty: actual), notes: notes
+
+# `{ kind: ask, name: "x" }` where a value of a choice with fields is
+# wanted: the option given as a field, as in JSON.
+flow variant_record scene as checker.scene and w as statements.walk and value as parser.node and choice as text, gives statements.walk:
+    set e to { it: value }.it
+    set syms to scene.symbols
+    set cname to run shown with ty: choice
+    set kind_value to missing
+    for each f in e.fields:
+        if kind_value is missing and f.name is "kind":
+            set kind_value to f.value
+    set opt to ""
+    set named to no
+    if kind_value is not missing:
+        set kv to { it: kind_value }.it
+        if kv.kind is "name":
+            set opt to kv.name
+            set named to yes
+        else if kv.kind is "text":
+            set opt to kv.value
+            set named to yes
+    if not named:
+        set message to "a value of `" + cname + "` says which option it is: write `" + cname + ".<option> { ... }`"
+        set now to run err with scene: scene, w: w, code: "E0250", at: (run span_of with scene: scene, value: value), message: message, notes: []
+        finish with run type_fields with scene: scene, w: now, fields: e.fields
+    set rest to []
+    for each f in e.fields:
+        if f.name is not "kind":
+            add f to rest
+    if not (run has_option with symbols: syms, ty: choice, option: opt):
+        set now to run no_option with scene: scene, w: w, choice: choice, option: opt, at: (run span_of with scene: scene, value: value_or(kind_value, value))
+        finish with run type_fields with scene: scene, w: now, fields: rest
+    set owner to cname + "." + (run checker.label_text with label: opt)
+    finish with run check_fields with scene: scene, w: w, value: value, fields: rest, declared: (run option_fields with symbols: syms, ty: choice, option: opt), owner: owner, given: no
+
+# An answer written bare (`done`) where a value of a choice with fields is
+# made: it is written with its type (`node.done`), since such a value is a
+# record. Comparing with one (`n is done`) is fine.
+flow bare_option scene as checker.scene and w as statements.walk and value as parser.node and choice as text and label as text, gives statements.walk:
+    if w.comparing or not (run is_variant with symbols: scene.symbols, ty: choice):
+        finish with w
+    set name to run shown with ty: choice
+    set how to "`" + name + "." + label + "`"
+    if count((run option_fields with symbols: scene.symbols, ty: choice, option: label)) > 0:
+        set how to "`" + name + "." + label + " { ... }` with its fields"
+    set note to "the options of `" + name + "` carry fields, so its values are records; a bare answer is only for comparing, as in `when x is " + label + ":`"
+    finish with run err with scene: scene, w: w, code: "E0250", at: (run span_of with scene: scene, value: value), message: "a value of `" + name + "` is written with its type: " + how, notes: [note]
+
+# A value given to a flow: an argument of `run` or an input of a test. It
+# takes the shape of the input's type when the flow starts, so there a
+# record written out can stand for a table (src/check.rs, `check_given`).
+flow check_given scene as checker.scene and w as statements.walk and value as parser.node and expected as text, gives statements.walk:
+    set e to { it: value }.it
+    set target to expected
+    if e.kind is not "missing":
+        set target to run strip_optional with ty: expected
+    if e.kind is "record" and e.type is missing:
+        if starts_with(target, "table of "):
+            set now to w
+            for each f in e.fields:
+                set now to run check_given with scene: scene, w: now, value: f.value, expected: part(target, 10, length(target))
+            finish with now
+        if starts_with(target, "record "):
+            finish with run check_record_fields with scene: scene, w: w, value: value, ty: target, given: yes
+    if e.kind is "list" and starts_with(target, "list of "):
+        set now to w
+        for each item in e.items:
+            set now to run check_given with scene: scene, w: now, value: item, expected: part(target, 9, length(target))
+        finish with now
+    finish with run check_expr with scene: scene, w: w, value: value, expected: expected
+
+# The fields of a record written out, against its record type.
+flow check_record_fields scene as checker.scene and w as statements.walk and value as parser.node and ty as text and given as yes/no, gives statements.walk:
+    set fields to { it: value }.it.fields
+    finish with run check_fields with scene: scene, w: w, value: value, fields: fields, declared: (run record_fields with symbols: scene.symbols, ty: ty), owner: (run shown with ty: ty), given: given
+
+# The fields of a record written out against the fields of its type (a
+# record's, or an option's: `node.ask`): E0252 for a field it does not
+# have, a field set twice, or a field left out.
+flow check_fields scene as checker.scene and w as statements.walk and value as parser.node and fields as list of parser.node and declared as list of typed_field and owner as text and given as yes/no, gives statements.walk:
+    set now to w
+    set seen to []
+    for each written in fields:
+        set f to { it: written }.it
+        set at to run name_span with scene: scene, line: f.line, col: f.col
+        set fty to run field_type with fields: declared, name: f.name
+        if fty is "":
+            set now to run err with scene: scene, w: now, code: "E0252", at: at, message: owner + " has no field `" + f.name + "`", notes: ["fields: " + (run field_names with fields: declared)]
+            set now to run type_of with scene: scene, w: now, value: f.value
+        else if given:
+            set now to run check_given with scene: scene, w: now, value: f.value, expected: fty
+        else:
+            set now to run check_expr with scene: scene, w: now, value: f.value, expected: fty
+        if f.name is one of seen:
+            set now to run err with scene: scene, w: now, code: "E0252", at: at, message: "field `" + f.name + "` is set twice", notes: []
+        add f.name to seen
+    set left_out to []
+    for each d in declared:
+        if not d.optional and d.name is not one of seen:
+            add "`" + d.name + "`" to left_out
+    if count(left_out) > 0:
+        set now to run err with scene: scene, w: now, code: "E0252", at: (run span_of with scene: scene, value: value), message: owner + " is missing " + join(left_out, ", "), notes: []
+    finish with now
+
+
+# ----- run -----
+
+# `run f with ...` or `hand over to f with ...` (src/check.rs,
+# `check_run`): the flow it names, in this module or in another one, the
+# values given to its inputs, and the inputs passed by name. The walk's
+# `ty` is what the flow gives.
+flow check_run scene as checker.scene and w as statements.walk and line as integer and col as integer and hand_over as yes/no and target as text and arguments as list of checker.argument, gives statements.walk:
+    set syms to scene.symbols
+    set book to scene.book
+    set now to w
+    set target_at to (run places.token_at with book: book, line: line, col: col) + 1
+    if hand_over:
+        set target_at to target_at + 2
+    set parts to split(target, ".")
+    set home to ""
+    set name to last(parts)
+    if count(parts) is 1:
+        set home to scene.module
+    else if count(parts) is 2:
+        set m to run checker.resolve_module with symbols: syms, module: scene.module, name: parts[1]
+        if m.kind is "ambiguous":
+            set at_module to run places.token_span with book: book, first: target_at, last: target_at
+            set problem to run checker.ambiguous_module with book: book, name: parts[1], found_in: m.places, at: at_module
+            set now to now with diagnostics: now.diagnostics + [problem]
+            # The values given are still looked into, for their own problems.
+            for each a in arguments:
+                set now to run type_of with scene: scene, w: now, value: a.value
+            finish with now with ty: "unknown"
+        if m.kind is "found":
+            set home to m.value
+    set found_info to value_or(syms.flows[home], table of checker.flow_info)[name]
+    set target_span to run places.dotted_span with book: book, i: target_at
+    if home is "" or found_info is missing:
+        set now to run err with scene: scene, w: now, code: "E0253", at: target_span, message: "no flow `" + target + "`", notes: []
+        for each a in arguments:
+            set now to run type_of with scene: scene, w: now, value: a.value
+        finish with now with ty: "unknown"
+    set info to value_or(found_info, { inputs: [], input_types: [], gives_type: "" })
+    set passed to []
+    for each a in arguments:
+        add a.name to passed
+        set found to no
+        for each n from 1 to count(info.inputs):
+            if not found and info.inputs[n] is a.name:
+                set found to yes
+                set now to run check_given with scene: scene, w: now, value: a.value, expected: info.input_types[n]
+        if not found:
+            set at to run name_span with scene: scene, line: a.line, col: a.col
+            set now to run err with scene: scene, w: now, code: "E0253", at: at, message: "`" + target + "` has no input `" + a.name + "`", notes: ["inputs: " + join(info.inputs, ", ")]
+            set now to run type_of with scene: scene, w: now, value: a.value
+    # Inputs not given explicitly are passed by name.
+    for each n from 1 to count(info.inputs):
+        set input to info.inputs[n]
+        if input is not one of passed:
+            set want to info.input_types[n]
+            set v to run statements.lookup with w: now, name: input
+            if v.kind is "":
+                set note to "pass it with `with " + input + ": <value>`; inputs with the same name as a value here are passed automatically"
+                set now to run err with scene: scene, w: now, code: "E0253", at: target_span, message: "`" + target + "` needs an input `" + input + "`", notes: [note]
+            else if not (run assignable with expected: want, actual: v.ty):
+                set message to "`" + target + "` needs `" + input + "` as " + (run shown with ty: want) + ", but here it is " + (run shown with ty: v.ty)
+                set now to run err with scene: scene, w: now, code: "E0250", at: target_span, message: message, notes: []
+    set gives to info.gives_type
+    if gives is "":
+        set gives to "nothing"
+    finish with now with calls: now.calls + [home + " " + name], ty: gives
+
+
+# ----- records inside themselves -----
+
+# The records and choices with fields right inside a type, through lists,
+# tables and optional values.
+flow holders_of symbols as checker.symbols and ty as text, gives list of text:
+    for each prefix in ["list of ", "optional ", "table of "]:
+        if starts_with(ty, prefix):
+            finish with run holders_of with symbols: symbols, ty: part(ty, length(prefix) + 1, length(ty))
+    if starts_with(ty, "record ") or (run is_variant with symbols: symbols, ty: ty):
+        finish with [ty]
+    finish with []
+
+# The fields of a record, or of every option of a choice with fields.
+flow holder_fields symbols as checker.symbols and holder as text, gives list of held_field:
+    set out to []
+    set name to run shown with ty: holder
+    if starts_with(holder, "record "):
+        for each f in run record_fields with symbols: symbols, ty: holder:
+            add { owner: name, label: f.name, name: f.name, ty: f.ty } to out
+        finish with out
+    for each o in run options_of with symbols: symbols, ty: holder:
+        set owner to name + "." + (run checker.label_text with label: o)
+        for each f in run option_fields with symbols: symbols, ty: holder, option: o:
+            add { owner: owner, label: o + "." + f.name, name: f.name, ty: f.ty } to out
+    finish with out
+
+# A record (or a choice with fields) inside `ty` that holds itself, in
+# words for E0258 (`` `stmt.body` holds `stmt` again ``); empty when there
+# is none (src/check.rs, `record_inside_itself`).
+flow record_inside_itself symbols as checker.symbols and ty as text, gives text:
+    set todo to run holders_of with symbols: symbols, ty: ty
+    set seen to []
+    set i to 1
+    repeat while i <= count(todo):
+        set r to todo[i]
+        set i to i + 1
+        if r is not one of seen:
+            add r to seen
+            set back to run path_back with symbols: symbols, from: r, to: r, seen: []
+            if back.path is not "":
+                set name to run shown with ty: r
+                finish with "`" + name + "." + back.path + "` holds `" + name + "` again"
+            for each f in run holder_fields with symbols: symbols, holder: r:
+                set todo to todo + (run holders_of with symbols: symbols, ty: f.ty)
+    finish with ""
+
+# The fields that lead from `from` to `to`, joined with dots.
+flow path_back symbols as checker.symbols and from as text and to as text and seen as list of text, gives path_found:
+    if from is one of seen:
+        finish with { path: "", seen: seen }
+    set now_seen to seen + [from]
+    for each f in run holder_fields with symbols: symbols, holder: from:
+        for each r in run holders_of with symbols: symbols, ty: f.ty:
+            if r is to:
+                finish with { path: f.label, seen: now_seen }
+            set rest to run path_back with symbols: symbols, from: r, to: to, seen: now_seen
+            set now_seen to rest.seen
+            if rest.path is not "":
+                finish with { path: f.label + "." + rest.path, seen: now_seen }
+    finish with { path: "", seen: now_seen }

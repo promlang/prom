@@ -27,9 +27,11 @@ use std::time::{Duration, Instant};
 /// The codes the prom checker reports so far. The same list is in
 /// `selfhost/README.md`.
 const IMPLEMENTED: &[&str] = &[
-    "E0201", "E0204", "E0206", "E0207", "E0210", "E0211", "E0212", "E0213", "E0214", "E0231",
-    "E0232", "E0241", "E0242", "E0243", "E0257", "E0271", "E0290", "E0291", "E0292", "E0293",
-    "E0294", "E0295", "E0296", "W0245", "W0271", "W0272",
+    "E0201", "E0204", "E0206", "E0207", "E0210", "E0211", "E0212", "E0213", "E0214", "E0224",
+    "E0231", "E0232", "E0240", "E0241", "E0242", "E0243", "E0244", "E0246", "E0247", "E0250",
+    "E0251", "E0252", "E0253", "E0254", "E0255", "E0256", "E0257", "E0258", "E0259", "E0261",
+    "E0264", "E0271", "E0290", "E0291", "E0292", "E0293", "E0294", "E0295", "E0296", "W0245",
+    "W0271", "W0272", "W0280",
 ];
 
 /// Targets on which the two checkers are known to disagree, by name. Each
@@ -174,6 +176,12 @@ fn project_value(sh: &Selfhost, read: &mut Read, p: &Project) -> Result<Value, S
         Some(i) => Value::text(p.modules[i].rel.as_str()),
         None => Value::Missing,
     };
+    let models = p
+        .config
+        .models
+        .keys()
+        .map(|k| Value::text(k.as_str()))
+        .collect();
     Ok(record(vec![
         ("root", Value::text(p.root.display().to_string())),
         ("has_config", Value::Bool(p.has_config)),
@@ -181,6 +189,7 @@ fn project_value(sh: &Selfhost, read: &mut Read, p: &Project) -> Result<Value, S
         ("modules", Value::list(modules)),
         ("documents", Value::list(documents)),
         ("files", Value::list(files)),
+        ("models", Value::list(models)),
     ]))
 }
 
@@ -440,10 +449,36 @@ fn next(seed: &mut u64) -> usize {
     (*seed >> 33) as usize
 }
 
+/// Values of every type and shape, put in place of a word to break the
+/// types of a line.
+const VALUES: &[&str] = &[
+    "1",
+    "-2",
+    "2.5",
+    "\"x\"",
+    "yes",
+    "missing",
+    "[]",
+    "[1, \"a\"]",
+    "{ a: 1 }",
+    "table of text",
+    "count(x)",
+    "value_or(x, 1)",
+    "x.y",
+    "x[1]",
+    "not x",
+    "x + 1",
+    "x is not missing",
+    "x has \"k\"",
+    "x is one of 1, 2",
+    "(run f)",
+];
+
 /// `src` broken in one to three places: a line deleted, repeated, copied
-/// from elsewhere, indented, dedented, or a word replaced by another word of
-/// the file. Broken files have names used twice, unknown types, lines after
-/// a `finish`, values changed that cannot be, ...
+/// from elsewhere, indented, dedented, a word replaced by another word of
+/// the file, or by a value. Broken files have names used twice, unknown
+/// types, lines after a `finish`, values changed that cannot be, values of
+/// the wrong type, ...
 fn broken(src: &str, seed: &mut u64) -> String {
     let words: Vec<&str> = src
         .split(|c: char| !(c.is_alphanumeric() || c == '_'))
@@ -455,7 +490,7 @@ fn broken(src: &str, seed: &mut u64) -> String {
             break;
         }
         let i = next(seed) % lines.len();
-        match next(seed) % 6 {
+        match next(seed) % 7 {
             0 => {
                 lines.remove(i);
             }
@@ -468,6 +503,17 @@ fn broken(src: &str, seed: &mut u64) -> String {
             4 => {
                 if let Some(rest) = lines[i].strip_prefix("    ") {
                     lines[i] = rest.to_string();
+                }
+            }
+            5 => {
+                let mine: Vec<&str> = lines[i]
+                    .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .filter(|w| !w.is_empty())
+                    .collect();
+                if !mine.is_empty() {
+                    let from = mine[next(seed) % mine.len()].to_string();
+                    let to = VALUES[next(seed) % VALUES.len()];
+                    lines[i] = lines[i].replacen(&from, to, 1);
                 }
             }
             _ => {
@@ -531,6 +577,7 @@ fn compare_broken() {
     let scratch = std::env::temp_dir().join(format!("prom-selfhost-broken-{}", std::process::id()));
     let mut read = Read::default();
     let mut failures = vec![];
+    let mut codes: BTreeMap<String, usize> = BTreeMap::new();
     for k in 0..cases {
         let dir = scratch.join(format!("case{k}"));
         std::fs::create_dir_all(&dir).unwrap();
@@ -562,13 +609,20 @@ fn compare_broken() {
             }
             file
         };
-        match compare(&sh, &mut read, &target).2 {
+        let (want, _, diff) = compare(&sh, &mut read, &target);
+        for w in &want {
+            let code = w.split(' ').nth(1).unwrap_or("").to_string();
+            *codes.entry(code).or_insert(0) += 1;
+        }
+        match diff {
             Some(d) => failures.push(format!("case {k}, {}:\n{d}", target.display())),
             None => {
                 let _ = std::fs::remove_dir_all(&dir);
             }
         }
     }
+    let codes: Vec<String> = codes.iter().map(|(c, n)| format!("{c} {n}")).collect();
+    eprintln!("diagnostics compared, by code: {}", codes.join(", "));
     eprintln!("{cases} broken inputs, {} differ", failures.len());
     assert!(
         failures.is_empty(),

@@ -12,13 +12,15 @@
 # starts and ends. tests/selfhost_checker.rs compares both checkers on every
 # file and project in the repository.
 #
-# This is part 1: the checks of names and declarations, of modules and
-# documents, of the shape of statements, of tests, and the resolution of
-# written types. Which codes that is, is listed in selfhost/README.md.
-# Typing the values of a flow comes next.
+# This is parts 1 and 2: the checks of names and declarations, of modules
+# and documents, of statements, of tests, the resolution of written types,
+# and the types of values. Which codes that is, is listed in
+# selfhost/README.md.
 #
 # The flows that walk the statements of a flow are in statements.prom; the
-# flows that find where a part of a file ends are in places.prom.
+# types of values are in values.prom, and of the built-in functions in
+# calls.prom; the flows that find where a part of a file ends are in
+# places.prom.
 #
 # Nothing here asks the AI: every flow is deterministic.
 
@@ -46,6 +48,7 @@ project has:
     modules: list of source_module "in the order of their files' paths"
     documents: list of document
     files: list of text           "every file under the root, relative to it, to find the file of a `knowledge` line"
+    models: list of text          "the names of the models of prom.toml (or the built-in ones), sorted"
 
 # A problem, in the shape of spec/diagnostics.md §2.1.
 diagnostic has:
@@ -67,7 +70,8 @@ diagnostic has:
 # that declares it.
 #
 # A type is known by a symbol: `record <module> <name> <line>` or
-# `choice <module> <name> <line>`.
+# `choice <module> <name> <line>`. The types of fields and of the inputs and
+# results of flows are resolved once, here.
 symbols has:
     root: text
     modules: list of text                "every module, in order"
@@ -81,6 +85,10 @@ symbols has:
     choices: table of list of option     "for each choice symbol, its options"
     documents: table of list of text     "for each document key, the files that have it"
     files: table of yes/no               "every file under the root"
+    fields: table of list of values.typed_field "for each record symbol, and each choice symbol and option (`<symbol>\u{1}<option>`), its fields with their types"
+    variants: table of yes/no            "the choices whose options carry fields"
+    choice_order: list of text           "every choice symbol, in the order of the files and the declarations"
+    models: list of text                 "the names of the models"
 
 # Where the checker is: the module being checked, its file, and the names
 # of the project. Made once per module, so the tokens in it are checked
@@ -92,9 +100,9 @@ scene has:
 
 # What other flows need to know of a flow.
 flow_info has:
-    inputs: list of text   "the names of its inputs"
-    gives: type_node, optional
-    gives_optional: yes/no
+    inputs: list of text        "the names of its inputs"
+    input_types: list of text   "the type of each input, in the same order"
+    gives_type: text            "the type of its result, `optional ...` when it may give none; empty when it gives nothing"
 
 # The declarations of a module, and where the checker is in it.
 unit has:
@@ -381,6 +389,7 @@ flow collect project as project, gives collection:
     set declared to table of table of text
     set records to table of list of field_decl
     set choices to table of list of option
+    set choice_order to []
     for each m in project.modules:
         set book to { file: m.file, tokens: m.tokens, lines: lines(m.source) }
         set local_types to table of text
@@ -406,6 +415,7 @@ flow collect project as project, gives collection:
                 set type_name to d.name
                 set sym to "choice " + m.name + " " + d.name + " " + text_of(d.line)
                 set choices[sym] to d.options
+                add sym to choice_order
                 set found to found + (run check_options with book: book, name: d.name, line: d.line, col: d.col, options: d.options)
             else if d is "knowledge":
                 if local_knowledge has d.name:
@@ -421,7 +431,7 @@ flow collect project as project, gives collection:
                     set inputs to []
                     for each i in d.inputs:
                         add i.name to inputs
-                    set local_flows[d.name] to { inputs: inputs, gives: d.gives, gives_optional: d.gives_optional }
+                    set local_flows[d.name] to { inputs: inputs, input_types: [], gives_type: "" }
             if type_name is not "":
                 set at to run places.word_span with book: book, line: d.line, col: d.col, steps: 0
                 if type_name is one of "text", "number", "integer":
@@ -451,9 +461,67 @@ flow collect project as project, gives collection:
         choices: choices
         documents: documents
         files: files
+        fields: table of list of values.typed_field
+        variants: table of yes/no
+        choice_order: choice_order
+        models: project.models
     finish with collection:
-        symbols: syms
+        symbols: run resolve_declared with project: project, symbols: syms
         diagnostics: found
+
+# The types of the fields of records and options, and of the inputs and
+# results of flows, resolved once and quietly: their problems are reported
+# where they are written.
+flow resolve_declared project as project and symbols as symbols, gives symbols:
+    set fields to table of list of values.typed_field
+    set variants to table of yes/no
+    set flows to symbols.flows
+    for each m in project.modules:
+        # No tokens: resolving quietly reports nothing, so needs no places.
+        set light to scene:
+            module: m.name
+            book: { file: m.file, tokens: [], lines: [] }
+            symbols: symbols
+        set done to table of yes/no
+        set local_flows to value_or(flows[m.name], table of flow_info)
+        for each d in m.tree.declarations:
+            if d is record_type:
+                set fields["record " + m.name + " " + d.name + " " + text_of(d.line)] to run typed_fields with scene: light, fields: d.fields
+            else if d is choice_type:
+                set sym to "choice " + m.name + " " + d.name + " " + text_of(d.line)
+                for each o in d.options:
+                    # The first option of a name is the one used.
+                    if not (fields has sym + "\u{1}" + o.name):
+                        set fields[sym + "\u{1}" + o.name] to run typed_fields with scene: light, fields: value_or(o.fields, [])
+                    if o.fields is not missing:
+                        set variants[sym] to yes
+            else if d is "flow":
+                # A flow declared twice: the first one is the flow of that name.
+                if not (done has d.name):
+                    set done[d.name] to yes
+                    set names to []
+                    set types to []
+                    for each i in d.inputs:
+                        add i.name to names
+                        add (run input_type with scene: light, i: i, quiet: yes).ty to types
+                    set gives_type to ""
+                    if d.gives is not missing:
+                        set gives_type to (run resolve_type with scene: light, type: d.gives, quiet: yes).ty
+                        if d.gives_optional:
+                            set gives_type to "optional " + gives_type
+                    set local_flows[d.name] to { inputs: names, input_types: types, gives_type: gives_type }
+        set flows[m.name] to local_flows
+    finish with symbols with fields: fields, variants: variants, flows: flows
+
+# Fields of a record or an option, with their types resolved quietly.
+flow typed_fields scene as scene and fields as list of field_decl, gives list of values.typed_field:
+    set out to []
+    for each f in fields:
+        set ty to (run resolve_type with scene: scene, type: f.type, quiet: yes).ty
+        if f.optional:
+            set ty to "optional " + ty
+        add { name: f.name, ty: ty, optional: f.optional } to out
+    finish with out
 
 # The span of a `use` line: from `use` to the end of its path or name.
 flow use_span book as places.book and line as integer and col as integer, gives places.span:
@@ -647,7 +715,12 @@ flow resolve_type scene as scene and type as type_node and quiet as yes/no, give
                 set seen[o] to yes
                 add { name: o, at: at } to options
             set found to found + (run check_slugs with book: book, names: options)
-        finish with { ty: "one of " + join(type.options, ", "), diagnostics: found }
+        # Two `ask` lines with the same answers have two types: the place
+        # of the type tells them apart.
+        set ty to "one of " + text_of(type.line) + ":" + text_of(type.col)
+        for each o in type.options:
+            set ty to ty + "\u{1}" + o
+        finish with { ty: ty, diagnostics: found }
     when type is named_type:
         if type.name is one of "text", "number", "integer":
             finish with { ty: type.name, diagnostics: [] }
@@ -708,25 +781,12 @@ flow input_type scene as scene and i as input and quiet as yes/no, gives typed:
     set d to run problem with book: scene.book, code: "E0211", at: at, message: "input `" + i.name + "` has no type", notes: [note]
     finish with { ty: "unknown", diagnostics: [d] }
 
-# How a type is written in a message: `text`, `list of ticket`, the name of
-# a record or a choice.
-flow shown ty as text, gives text:
-    if starts_with(ty, "list of "):
-        finish with "list of " + (run shown with ty: part(ty, 9, length(ty)))
-    if starts_with(ty, "table of "):
-        finish with "table of " + (run shown with ty: part(ty, 10, length(ty)))
-    if starts_with(ty, "optional "):
-        finish with (run shown with ty: part(ty, 10, length(ty))) + " (optional)"
-    if starts_with(ty, "record ") or starts_with(ty, "choice "):
-        finish with split(ty, " ")[3]
-    finish with ty
-
 # Where a table is inside a type, in words for E0257 (src/check.rs,
 # `table_inside`): an answer of the AI cannot hold one. A record is looked
 # into once.
 flow table_inside scene as scene and ty as text and seen as list of text, gives table_found:
     if starts_with(ty, "table of "):
-        finish with { where: "`" + (run shown with ty: ty) + "` is one", seen: seen }
+        finish with { where: "`" + (run values.shown with ty: ty) + "` is one", seen: seen }
     if starts_with(ty, "list of "):
         finish with run table_inside with scene: scene, ty: part(ty, 9, length(ty)), seen: seen
     if starts_with(ty, "optional "):
@@ -825,17 +885,21 @@ flow check_test scene as scene and steps as table of list of step and t as decla
         else:
             finish with [(run problem with book: book, code: "E0296", at: name_at, message: "this file has several flows; say which one: `test \"...\" for <flow>:`", notes: [])]
 
+        # Values in a test are compared with what the flow gives and asks.
+        set w to (run statements.blank_walk with scene: scene, gives: "") with comparing: yes
+
         # Inputs.
-        set names to []
-        set tested_flow to flows[tested]
-        if tested_flow is not missing:
-            set names to tested_flow.inputs
+        set info to value_or(flows[tested], { inputs: [], input_types: [], gives_type: "" })
+        set names to info.inputs
         set given to []
-        set values to []
         for each i in t.inputs:
             if i.name is one of names:
                 add i.name to given
-                add i.value to values
+                set ty to "unknown"
+                for each n from 1 to count(names):
+                    if names[count(names) - n + 1] is i.name:
+                        set ty to info.input_types[count(names) - n + 1]
+                set w to run values.check_given with scene: scene, w: w, value: i.value, expected: ty
             else:
                 set at to run places.word_span with book: book, line: i.line, col: i.col, steps: 0
                 add (run problem with book: book, code: "E0290", at: at, message: "`" + tested + "` has no input `" + i.name + "`", notes: ["inputs: " + join(names, ", ")]) to found
@@ -852,18 +916,20 @@ flow check_test scene as scene and steps as table of list of step and t as decla
                 if not s.step.in_loop and count(p.values) > 1:
                     add (run problem with book: book, code: "E0294", at: at, message: "`" + p.target + "` is asked once, so it takes one answer", notes: []) to found
                 for each v in p.values:
-                    add v to values
+                    # Quoted text stands for an answer outside the list, to
+                    # test the `otherwise` that catches it.
+                    if not ((run values.is_choice with ty: s.step.ty) and { it: v }.it.kind is "text"):
+                        set w to run values.check_expr with scene: scene, w: w, value: v, expected: s.step.ty
             else:
                 add (run problem with book: book, code: "E0291", at: at, message: "no question `" + p.target + "` to pretend", notes: ["write the `ask` name, or `module.name` for a question in another file"]) to found
 
-        # The result the test expects is a value written in the test too.
+        # The result the test expects, against what the flow gives.
         if t.result is not missing:
-            add t.result.value to values
-
-        # The values written in the test, checked as values of a flow.
-        set w to run statements.blank_walk with scene: scene, gives: ""
-        for each v in values:
-            set w to run statements.visit with scene: scene, w: w, value: v
+            set r to t.result.value
+            if info.gives_type is not "":
+                set w to run values.check_expr with scene: scene, w: w, value: r, expected: info.gives_type
+            else if r.kind is not "missing":
+                set w to run values.err with scene: scene, w: w, code: "E0250", at: (run values.span_of with scene: scene, value: r), message: "`" + tested + "` gives nothing, so its result is `missing`", notes: []
         set found to found + w.diagnostics
 
         # The expected outcome. A test may expect only a result.
