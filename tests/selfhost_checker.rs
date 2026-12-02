@@ -15,21 +15,20 @@
 //! each flow `uses_ai`, `steps`, `tests` and `offline_tests`) or in the
 //! counts.
 //!
-//! The problems found before checking (reading the project and prom.toml,
-//! and the syntax errors of the Rust lexer and parser) are given to the
-//! prom checker, which reports them with its own: the prom lexer and parser
-//! do not report errors yet (`selfhost/README.md`).
+//! The syntax errors come from the prom lexer and parser too; only the
+//! problems found while loading the project (a file that cannot be read, a
+//! file name that is not a module path, prom.toml) come from Rust, and are
+//! given to the prom checker as `earlier`.
 //!
-//! Everything runs in-process on the interpreter, with an AI that fails the
-//! test if it is ever asked.
+//! Everything runs in-process on the interpreter, through `prom::selfhost`
+//! (what `prom check --selfhost` runs), with an AI that refuses every
+//! question.
 
-use prom::check::CheckResult;
-use prom::check_json::{self, Report};
-use prom::project::{self, Project};
-use prom::runtime::{Ai, Answer, AskRequest, Halt, Runtime};
-use prom::value::Value;
+use prom::check_json;
+use prom::project;
+use prom::selfhost::{self, Session};
 use serde_json::Value as Json;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -43,160 +42,21 @@ fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-struct NoAi;
-
-impl Ai for NoAi {
-    fn ask(&self, req: &AskRequest) -> Result<Answer, Halt> {
-        panic!("the prom checker asked the AI ({})", req.key.step)
+fn load_selfhost() {
+    // The sources built into the binary are the files of `selfhost/`, and
+    // they check.
+    let sh = selfhost::selfhost();
+    for m in &sh.project.modules {
+        let on_disk = std::fs::read_to_string(root().join("selfhost").join(&m.path)).unwrap();
+        assert!(
+            sh.project.sources.get(m.file).text == on_disk,
+            "the embedded source of {} is out of date",
+            m.rel
+        );
     }
-}
-
-/// The selfhost project, and where its lexer, parser and checker are.
-struct Selfhost {
-    project: Project,
-    lexer: usize,
-    parser: usize,
-    checker: usize,
-}
-
-fn load_selfhost() -> Selfhost {
-    let (p, mut diags) = project::load(&root().join("selfhost"));
-    diags.extend(prom::check::check(&p).diagnostics);
+    let mut diags = sh.problems.clone();
+    diags.extend(prom::check::check(&sh.project).diagnostics);
     assert!(diags.is_empty(), "selfhost does not check: {diags:?}");
-    let at = |rel: &str| {
-        p.modules
-            .iter()
-            .position(|m| m.rel == rel)
-            .unwrap_or_else(|| panic!("no module {rel}"))
-    };
-    let (lexer, parser, checker) = (at("/lexer"), at("/parser"), at("/checker"));
-    Selfhost {
-        project: p,
-        lexer,
-        parser,
-        checker,
-    }
-}
-
-impl Selfhost {
-    fn run(&self, m: usize, flow: &str, inputs: Vec<(&str, Value)>) -> Result<Value, String> {
-        let mut rt = Runtime::new(&self.project, &NoAi);
-        let f = rt.flow(m, flow).unwrap_or_else(|| panic!("no flow {flow}"));
-        let inputs = inputs
-            .into_iter()
-            .map(|(k, v)| (k.to_string(), v))
-            .collect::<HashMap<_, _>>();
-        rt.run(m, f, inputs).map_err(|h| format!("{h:?}"))
-    }
-}
-
-/// The tokens and the tree of a source, from the prom lexer and parser,
-/// read once per distinct source.
-#[derive(Default)]
-struct Read {
-    cache: HashMap<String, (Value, Value)>,
-}
-
-impl Read {
-    fn get(&mut self, sh: &Selfhost, src: &str) -> Result<(Value, Value), String> {
-        if let Some(v) = self.cache.get(src) {
-            return Ok(v.clone());
-        }
-        let source = || vec![("source", Value::text(src))];
-        let tokens = sh.run(sh.lexer, "tokens_of", source())?;
-        let tree = sh.run(sh.parser, "tree_of", source())?;
-        self.cache
-            .insert(src.to_string(), (tokens.clone(), tree.clone()));
-        Ok((tokens, tree))
-    }
-}
-
-fn record(fields: Vec<(&str, Value)>) -> Value {
-    Value::record(
-        fields
-            .into_iter()
-            .map(|(k, v)| (k.to_string(), v))
-            .collect::<BTreeMap<_, _>>(),
-    )
-}
-
-/// A path relative to the project's root, with `/` between its parts.
-fn relative(root: &Path, path: &Path) -> String {
-    let rel = path.strip_prefix(root).unwrap_or(path);
-    rel.components()
-        .map(|c| c.as_os_str().to_string_lossy().into_owned())
-        .collect::<Vec<_>>()
-        .join("/")
-}
-
-/// Every file under `dir`, for `knowledge` lines.
-fn all_files(root: &Path, dir: &Path, out: &mut Vec<Value>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            all_files(root, &path, out);
-        } else {
-            out.push(Value::text(relative(root, &path)));
-        }
-    }
-}
-
-/// The project as the prom checker takes it (`project` in checker.prom).
-fn project_value(
-    sh: &Selfhost,
-    read: &mut Read,
-    target: &Path,
-    p: &Project,
-) -> Result<Value, String> {
-    let mut modules = vec![];
-    for m in &p.modules {
-        let src = &p.sources.get(m.file).text;
-        let (tokens, tree) = read.get(sh, src)?;
-        modules.push(record(vec![
-            ("name", Value::text(m.rel.as_str())),
-            ("short", Value::text(m.short.as_str())),
-            ("file", Value::text(relative(&p.root, &m.path))),
-            ("source", Value::text(src.as_str())),
-            ("tree", tree),
-            ("tokens", tokens),
-        ]));
-    }
-    let documents = p
-        .knowledge
-        .iter()
-        .map(|k| {
-            record(vec![
-                ("key", Value::text(k.key.as_str())),
-                ("file", Value::text(k.rel.as_str())),
-            ])
-        })
-        .collect();
-    let mut files = vec![];
-    all_files(&p.root, &p.root, &mut files);
-    let entry = match p.entry {
-        Some(i) => Value::text(p.modules[i].rel.as_str()),
-        None => Value::Missing,
-    };
-    let models = p
-        .config
-        .models
-        .keys()
-        .map(|k| Value::text(k.as_str()))
-        .collect();
-    Ok(record(vec![
-        ("shown_root", Value::text(".")),
-        ("earlier", earlier(target)),
-        ("root", Value::text(p.root.display().to_string())),
-        ("has_config", Value::Bool(p.has_config)),
-        ("entry", entry),
-        ("modules", Value::list(modules)),
-        ("documents", Value::list(documents)),
-        ("files", Value::list(files)),
-        ("models", Value::list(models)),
-    ]))
 }
 
 /// One diagnostic as compared: the fields of spec/diagnostics.md §2.1.
@@ -215,42 +75,19 @@ fn line_of(d: &Json) -> String {
     .join(" ")
 }
 
-/// The problems found before checking, as `prom check --json` shows them:
-/// reading the project and prom.toml, and the syntax of each file.
-fn earlier(target: &Path) -> Value {
-    let (project, diagnostics) = project::load(target);
-    let report = Report {
-        project,
-        result: CheckResult {
-            diagnostics: vec![],
-            flows: vec![],
-            uses: vec![],
-        },
-        focus: None,
-        diagnostics,
-    };
-    let doc: Json = serde_json::from_str(&check_json::json(&report, ".")).unwrap();
-    Value::from_json(&doc["diagnostics"])
-}
-
 /// The document of `prom check --json`.
 fn rust_document(target: &Path) -> Json {
     let report = check_json::run(target);
     serde_json::from_str(&check_json::json(&report, ".")).unwrap()
 }
 
-/// The document of the prom checker, and how long it took (lexing and
-/// parsing left out).
-fn prom_document(
-    sh: &Selfhost,
-    read: &mut Read,
-    target: &Path,
-) -> Result<(Json, Duration), String> {
-    let (p, _) = project::load(target);
-    let input = project_value(sh, read, target, &p)?;
+/// The document of the prom checker, and how long it took, lexing and
+/// parsing included (a file met before is read once).
+fn prom_document(session: &mut Session, target: &Path) -> Result<(Json, Duration), String> {
+    let (p, earlier, _) = project::load_apart(target);
     let started = Instant::now();
-    let out = sh.run(sh.checker, "check", vec![("project", input)])?;
-    Ok((out.to_json(), started.elapsed()))
+    let doc = session.check(&p, &earlier, ".")?;
+    Ok((doc, started.elapsed()))
 }
 
 fn diagnostics_of(doc: &Json) -> Vec<String> {
@@ -302,9 +139,9 @@ impl Tally {
 
 /// The document of the Rust checker, how long the prom checker took, and
 /// `None` when both documents agree, otherwise the differences.
-fn compare(sh: &Selfhost, read: &mut Read, target: &Path) -> (Json, Duration, Option<String>) {
+fn compare(session: &mut Session, target: &Path) -> (Json, Duration, Option<String>) {
     let want = rust_document(target);
-    let (got, took) = match prom_document(sh, read, target) {
+    let (got, took) = match prom_document(session, target) {
         Ok(got) => got,
         Err(e) => {
             let e = format!("the prom checker failed: {e}");
@@ -458,17 +295,11 @@ fn targets(scratch: &Path) -> Vec<(String, PathBuf)> {
 fn the_prom_checker_matches_the_rust_checker() {
     // The lexer, the parser and the checker are recursive; give the
     // interpreter room.
-    let run = std::thread::Builder::new()
-        .stack_size(512 * 1024 * 1024)
-        .spawn(compare_all)
-        .unwrap();
-    if let Err(e) = run.join() {
-        std::panic::resume_unwind(e);
-    }
+    selfhost::on_large_stack(compare_all);
 }
 
 fn compare_all() {
-    let sh = load_selfhost();
+    load_selfhost();
     let scratch =
         std::env::temp_dir().join(format!("prom-selfhost-checker-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&scratch);
@@ -476,16 +307,16 @@ fn compare_all() {
     let cases = targets(&scratch);
 
     let started = Instant::now();
-    let mut read = Read::default();
+    let mut session = Session::new();
     let mut mismatched = vec![];
     let mut reports = vec![];
     let mut tally = Tally::default();
     for (name, target) in &cases {
         let one = Instant::now();
-        let (want, took, diff) = compare(&sh, &mut read, target);
+        let (want, took, diff) = compare(&mut session, target);
         tally.add(&want);
         eprintln!(
-            "{:>7} ms  {:>7} ms checking  {:>3} diagnostics  {name}",
+            "{:>7} ms  {:>7} ms prom  {:>3} diagnostics  {name}",
             one.elapsed().as_millis(),
             took.as_millis(),
             diagnostics_of(&want).len()
@@ -624,17 +455,11 @@ fn broken(src: &str, seed: &mut u64) -> String {
 #[test]
 #[ignore]
 fn the_prom_checker_matches_on_broken_inputs() {
-    let run = std::thread::Builder::new()
-        .stack_size(512 * 1024 * 1024)
-        .spawn(compare_broken)
-        .unwrap();
-    if let Err(e) = run.join() {
-        std::panic::resume_unwind(e);
-    }
+    selfhost::on_large_stack(compare_broken);
 }
 
 fn compare_broken() {
-    let sh = load_selfhost();
+    load_selfhost();
     let setting = |name: &str, default: u64| {
         std::env::var(name)
             .ok()
@@ -659,7 +484,7 @@ fn compare_broken() {
         "selfhost",
     ];
     let scratch = std::env::temp_dir().join(format!("prom-selfhost-broken-{}", std::process::id()));
-    let mut read = Read::default();
+    let mut session = Session::new();
     let mut failures = vec![];
     let mut tally = Tally::default();
     for k in 0..cases {
@@ -693,7 +518,7 @@ fn compare_broken() {
             }
             file
         };
-        let (want, _, diff) = compare(&sh, &mut read, &target);
+        let (want, _, diff) = compare(&mut session, &target);
         tally.add(&want);
         match diff {
             Some(d) => failures.push(format!("case {k}, {}:\n{d}", target.display())),

@@ -12,6 +12,8 @@ pub mod parser;
 pub mod project;
 pub mod provider;
 pub mod runtime;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod selfhost;
 pub mod span;
 pub mod testing;
 pub mod tokens;

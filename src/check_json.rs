@@ -46,14 +46,25 @@ pub fn run(target: &Path) -> Report {
     let focus = result.focus(&project);
     diags.extend(result.diagnostics.iter().cloned());
     diags.retain(|d| in_focus(&project, focus.as_ref(), d));
-    diags.sort_by_key(|d| (d.span.file, d.span.start));
-    diags.dedup_by(|a, b| a.code == b.code && a.span == b.span && a.message == b.message);
+    sort(&mut diags);
     Report {
         project,
         result,
         focus,
         diagnostics: diags,
     }
+}
+
+/// Put diagnostics in the order `prom check` prints them: by file (in the
+/// order the project was loaded, a problem in no file last), position, code,
+/// where they end and message; the same problem found twice (same code,
+/// range and message) is kept once.
+pub fn sort(diags: &mut Vec<Diagnostic>) {
+    diags.sort_by(|a, b| {
+        let key = |d: &Diagnostic| (d.span.file, d.span.start, d.code, d.span.end);
+        key(a).cmp(&key(b)).then_with(|| a.message.cmp(&b.message))
+    });
+    diags.dedup_by(|a, b| a.code == b.code && a.span == b.span && a.message == b.message);
 }
 
 /// Whether a problem is in a module being reported on (see
@@ -151,6 +162,13 @@ fn entry(p: &Project, d: &Diagnostic) -> Entry {
         label: d.label.clone(),
         notes: d.notes.clone(),
     }
+}
+
+/// One diagnostic as the document shows it (`spec/diagnostics.md` §2.1).
+pub fn diagnostic_json(p: &Project, d: &Diagnostic) -> serde_json::Value {
+    let mut out = String::new();
+    entry(p, d).json().write(&mut out, 0);
+    serde_json::from_str(&out).expect("a diagnostic is valid JSON")
 }
 
 /// The JSON document of `prom check --json`, pretty-printed with an indent

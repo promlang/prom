@@ -13,10 +13,14 @@
 #
 # It is a recursive-descent parser that follows src/parser.rs flow by flow.
 # Values in prom cannot be changed in place, so the parser's state (which
-# token comes next, and how many errors were reported so far) is a `spot`
-# that each flow takes and gives back, inside a `parsed` result. A syntax
-# error makes a result with `ok: no`; the flow that reads a whole line (or a
-# whole declaration) then skips that line, as the Rust parser does.
+# token comes next, and the errors reported so far) is a `spot` that each
+# flow takes and gives back, inside a `parsed` result. A syntax error makes a
+# result with `ok: no`; the flow that reads a whole line (or a whole
+# declaration) then skips that line, as the Rust parser does.
+#
+# It reports the errors the Rust parser reports (E0100 to E0118), with the
+# same message, label, notes and range: `read_of` gives the tokens, the tree
+# and the errors of the lexer and the parser.
 #
 # Nothing here asks the AI: every flow is deterministic.
 #
@@ -35,7 +39,7 @@ cursor has:
 # Where the parser is.
 spot has:
     at: integer      "the next token to read, counted from 1"
-    errors: integer  "how many syntax errors were reported so far"
+    errors: list of lexer.problem  "the syntax errors reported so far"
 
 # A node of the tree. Each kind of node has more fields (spec/ast.md §4),
 # which it keeps when it is given to a flow; these are the ones every node
@@ -59,33 +63,59 @@ place has:
     line: integer
     col: integer
 
+# Where a token starts, and the line and column just after it ends.
+range has:
+    line: integer
+    col: integer
+    end_line: integer
+    end_col: integer
+
+# What reading a file gives back.
+file_read has:
+    tokens: list of lexer.token
+    tree: node                       "the `file` node"
+    problems: list of lexer.problem  "the errors of the lexer, then those of the parser"
+
 
 # ----- the whole file -----
 
 # The tree of a file, as the `file` node.
 flow tree_of source as text, gives node:
-    set tokens to run lexer.tokens_of
+    finish with (run read_of).tree
+
+# The tokens, the tree and the syntax errors of a file.
+flow read_of source as text, gives file_read:
+    set lexed to run lexer.lexed_of
+    set tokens to lexed.tokens
+    set problems to lexed.problems
     set source_lines to lines(source)
     set chunks to run chunks_of
     set declarations to []
     set waiting to []          # chunks that must be read together with the next one
     set total to count(chunks)
     set position to 0
+    # The file ends where its end of file token is: after its last character.
+    set ending to last(tokens)
     for each chunk in chunks:
         set position to position + 1
         set window to waiting + chunk
         set cur to run cursor_of with tokens: window
+        set indented_next to no
+        if position < total:
+            set indented_next to chunks[position + 1][1].kind is one of "indent", "prompt"
         set read to run declarations_in with last: position is total
         if read.ok:
             for each d in read.nodes:
                 add d to declarations
+            set problems to problems + read.next.errors
             set waiting to []
         else:
             set waiting to window
-    # The file ends where its end of file token is: after its last character.
-    set ending to last(tokens)
     set file to { kind: "file", line: 1, col: 1, end_line: ending.line, end_col: ending.col, declarations: declarations }
-    finish with file
+    finish with file_read:
+        tokens: tokens
+        tree: file
+        problems: problems
 
 # The file is read in chunks, each a line at the top level with the blocks
 # under it: one declaration, or what the parser skips after an error. Each
@@ -163,10 +193,12 @@ flow chunks_of tokens as list of lexer.token, gives list of list of lexer.token:
 # The declarations in a list of chunks, with an end of file after them.
 # `ok` is no when the last declaration ran past the end with an error and
 # the chunks must be read again with the next one; `last` says there is no
-# next one.
-flow declarations_in cur as cursor and last as yes/no, gives parsed:
+# next one. So it is when the Rust parser, skipping a bad line to the end of
+# these chunks, would go on to skip the next one too: when it starts with an
+# indented block or a prompt (`indented_next`).
+flow declarations_in cur as cursor and last as yes/no and indented_next as yes/no, gives parsed:
     set found to []
-    set s to { at: 1, errors: 0 }
+    set s to { at: 1, errors: [] }
     set k to run peek with at: 1
     repeat while k is not "eof":
         if k is "newline" or k is "dedent":
@@ -174,8 +206,8 @@ flow declarations_in cur as cursor and last as yes/no, gives parsed:
             # that opened it, after an error was reported.
             set s to { at: s.at + 1, errors: s.errors }
         else if k is "indent":
-            # Unexpected indentation at the top level (E0103).
-            set s to run skip_block with after: { at: s.at, errors: s.errors + 1 }
+            set here to run problem_here with after: s, code: "E0103", message: "unexpected indentation at top level", label: "", notes: []
+            set s to run skip_block with after: here
         else:
             set d to run declaration with after: s
             if d.ok:
@@ -185,6 +217,8 @@ flow declarations_in cur as cursor and last as yes/no, gives parsed:
                 if not last and d.next.at >= cur.size:
                     finish with run failed with after: d.next
                 set s to run recover_line with after: d.next
+                if indented_next and s.at >= cur.size:
+                    finish with run failed with after: s
         set k to run peek with at: s.at
     finish with run read_nodes with nodes: found, after: s
 
@@ -192,8 +226,9 @@ flow declarations_in cur as cursor and last as yes/no, gives parsed:
 # ----- tokens -----
 
 # The tokens of a chunk, in the three texts of a cursor, with an end of file
-# after them. `source_lines` are the lines of the file, to measure tokens.
-flow cursor_of tokens as list of lexer.token and source_lines as list of text, gives cursor:
+# after them, placed where the file's own (`ending`) is. `source_lines` are
+# the lines of the file, to measure tokens.
+flow cursor_of tokens as list of lexer.token and source_lines as list of text and ending as lexer.token, gives cursor:
     set codes to []
     set places to []
     set texts to []
@@ -207,7 +242,8 @@ flow cursor_of tokens as list of lexer.token and source_lines as list of text, g
         add t.text to texts
         set offset to offset + size
     add "eof      " to codes
-    add "0000000000000000000000000000000000000000" to places
+    set at to (run digits with n: ending.line, width: 6) + (run digits with n: ending.col, width: 6)
+    add at + "0000000000000000" + at to places
     finish with cursor:
         codes: join(codes, "")
         places: join(places, "")
@@ -217,11 +253,18 @@ flow cursor_of tokens as list of lexer.token and source_lines as list of text, g
 # Where a token ends: the line and column just after its last character.
 # Names, numbers and texts can be written longer than their `text` (a name
 # typed decomposed, `1_000`, a text with escapes), so those are measured in
-# the source. Layout tokens end where they start; a prompt ends where the
-# `newline` after it is (see `last_end`).
+# the source. An indent ends where the code of its line starts (for an
+# error at it); other layout tokens end where they start, and a prompt ends
+# where the `newline` after it is (see `last_end`).
 flow token_end t as lexer.token and source_lines as list of text, gives place:
     if t.kind is "keyword" or t.kind is "symbol":
         finish with { line: t.line, col: t.col + length(t.text) }
+    if t.kind is "indent":
+        set line to source_lines[t.line]
+        set col to t.col
+        repeat while part(line, col, col) is one of " ", "\t", "\r":
+            set col to col + 1
+        finish with { line: t.line, col: col }
     if t.kind is not one of "name", "text", "integer", "number":
         finish with { line: t.line, col: t.col }
     set line to source_lines[t.line]
@@ -363,7 +406,7 @@ flow found_name cur as cursor and text as text and at as place and after as spot
         nodes: []
         text: text
 
-# A part that could not be read; the error was already counted.
+# A part that could not be read; the error was already reported.
 flow failed after as spot, gives parsed:
     finish with parsed:
         ok: no
@@ -372,9 +415,86 @@ flow failed after as spot, gives parsed:
         nodes: []
         text: ""
 
-# A syntax error at `after`.
-flow error after as spot, gives parsed:
-    finish with run failed with after: { at: after.at, errors: after.errors + 1 }
+# `expected ..., found ...` at the token at `after` (E0100): the part
+# cannot be read.
+flow error cur as cursor and after as spot and expected as text, gives parsed:
+    set found to run describe with at: after.at
+    finish with run error_with with code: "E0100", message: "expected " + expected + ", found " + found, label: "", notes: []
+
+# Another syntax error at the token at `after`: the part cannot be read.
+flow error_with cur as cursor and after as spot and code as text and message as text and label as text and notes as list of text, gives parsed:
+    finish with run failed with after: (run problem_here)
+
+# A syntax error at the token at `after`, reported; the parser goes on.
+flow problem_here cur as cursor and after as spot and code as text and message as text and label as text and notes as list of text, gives spot:
+    set at to run token_range with at: after.at
+    finish with run problem_at
+
+# A syntax error at a range already worked out, reported; the parser goes
+# on.
+flow problem_at after as spot and code as text and message as text and at as range and label as text and notes as list of text, gives spot:
+    set found to run lexer.problem with line: at.line, col: at.col, end_line: at.end_line, end_col: at.end_col
+    finish with spot:
+        at: after.at
+        errors: after.errors + [found]
+
+# A word reserved for future use (spec/stability.md), wherever it appears:
+# as a name, a value or the start of a line (E0102).
+flow reserved cur as cursor and after as spot, gives parsed:
+    set k to run peek with at: after.at
+    finish with run error_with with code: "E0102", message: "`" + k + "` is reserved for future use", label: "", notes: ["prom keeps `" + k + "` free so a later version can give it a meaning without breaking programs; if it is a name, pick another one, for example `my_" + k + "`"]
+
+flow is_reserved code as text, gives yes/no:
+    finish with code is one of "break", "ensure", "wait"
+
+# The token at `at`, as an error names what it found.
+flow describe cur as cursor and at as integer, gives text:
+    set k to run peek with at: at
+    if run is_name with code: k:
+        finish with "identifier `" + (run text_at with at: at) + "`"
+    when k is "text": finish with "string"
+    when k is "integer" or "number": finish with "number"
+    when k is "prompt": finish with "prompt block"
+    when k is "newline": finish with "end of line"
+    when k is "indent": finish with "indented block"
+    when k is "dedent": finish with "end of block"
+    when k is "eof": finish with "end of file"
+    otherwise:
+        if run is_reserved with code: k:
+            finish with "reserved word `" + k + "`"
+        if run lexer.is_keyword with word: k:
+            finish with "keyword `" + k + "`"
+        finish with "`" + k + "`"
+
+# A token the parser expects (a `code`), as an error names it.
+flow expected_token code as text, gives text:
+    if code is "newline":
+        finish with "end of line"
+    if (run lexer.is_keyword with word: code) and not (run is_name with code: code):
+        finish with "keyword `" + code + "`"
+    finish with "`" + code + "`"
+
+# Where the token at `at` starts and ends, for an error. Here the layout
+# tokens have the length of what they stand for: an indent runs to the code
+# of its line (`token_end`); the end of a line takes in the line break,
+# unless it was added after a prompt or at the end of the file; a prompt
+# runs to the end of its last line, where the end of line after it is.
+flow token_range cur as cursor and at as integer, gives range:
+    set start to run place_of with at: at
+    set k to run peek with at: at
+    set e to run end_of with at: at
+    if k is "prompt":
+        set e to run place_of with at: at + 1
+    else if k is "newline":
+        set ending to run place_of with at: cur.size
+        set added to (at > 1 and (run peek with at: at - 1) is "prompt") or (start.line is ending.line and start.col is ending.col)
+        if not added:
+            set e to { line: start.line + 1, col: 1 }
+    finish with range:
+        line: start.line
+        col: start.col
+        end_line: e.line
+        end_col: e.col
 
 # Nothing was read, and that is fine: the caller tries something else.
 flow nothing after as spot, gives parsed:
@@ -387,7 +507,7 @@ flow nothing after as spot, gives parsed:
 flow expect_token cur as cursor and after as spot and code as text, gives parsed:
     if (run peek with at: after.at) is code:
         finish with run nothing with after: { at: after.at + 1, errors: after.errors }
-    finish with run error
+    finish with run error with expected: (run expected_token)
 
 flow end_of_line cur as cursor and after as spot, gives parsed:
     set k to run peek with at: after.at
@@ -395,14 +515,19 @@ flow end_of_line cur as cursor and after as spot, gives parsed:
         finish with run nothing with after: { at: after.at + 1, errors: after.errors }
     if k is "eof" or k is "dedent":
         finish with run nothing
-    finish with run error
+    finish with run error with expected: "end of line"
 
 # A name. A keyword is not a name (E0102).
 flow ident cur as cursor and after as spot, gives parsed:
-    if run is_name with code: (run peek with at: after.at):
+    set k to run peek with at: after.at
+    if run is_name with code: k:
         set at to run place_of with at: after.at
         finish with run found_name with text: (run text_at with at: after.at), after: { at: after.at + 1, errors: after.errors }
-    finish with run error
+    if run is_reserved with code: k:
+        finish with run reserved
+    if run lexer.is_keyword with word: k:
+        finish with run error_with with code: "E0102", message: "`" + k + "` is a keyword and cannot be used as a name", label: "", notes: ["pick another name, for example by adding a word: `my_" + k + "`"]
+    finish with run error with expected: "a name"
 
 # An answer of a choice: a name, or a quoted label (`"needs reply"`), kept
 # verbatim.
@@ -472,7 +597,7 @@ flow block_of cur as cursor and after as spot and kind as text, gives parsed:
     if not opened.ok:
         finish with opened
     if (run peek with at: opened.next.at) is not "indent":
-        finish with run error with after: opened.next
+        finish with run error with after: opened.next, expected: "an indented block"
     set s to { at: opened.next.at + 1, errors: opened.next.errors }
     set items to []
     set k to run peek with at: s.at
@@ -524,16 +649,18 @@ flow declaration cur as cursor and after as spot, gives parsed:
                 finish with run record_declaration
             if k2 is "is" and (run peek with at: after.at + 2) is "one":
                 finish with run choice_declaration
-        # Statements outside a flow (E0114), and anything else, are errors.
-        finish with run error
+        if run is_reserved with code: k:
+            finish with run reserved
+        if k is one of "ask", "set", "when", "if", "finish", "stop":
+            finish with run error_with with code: "E0114", message: "`" + k + "` can only be used inside a flow", label: "", notes: ["start a flow with `flow <name> <inputs>, gives <type>:` and indent the steps under it"]
+        finish with run error with expected: "a declaration (`flow`, `test`, `use`, `knowledge`, `<name> has:` or `<name> is one of:`)"
 
 # `use /support/billing as b`
 flow use_declaration cur as cursor and after as spot, gives parsed:
     set start to run place_of with at: after.at
     set s to { at: after.at + 1, errors: after.errors }
     if (run peek with at: s.at) is not "/":
-        # A module path starts with `/` (E0104).
-        finish with run error with after: s
+        finish with run error_with with after: s, code: "E0104", message: "a module path starts with `/` (the project root)", label: "", notes: ["for example `use /support/billing`"]
     set path to ""
     repeat while (run peek with at: s.at) is "/":
         set segment to run path_segment with after: { at: s.at + 1, errors: s.errors }
@@ -558,13 +685,13 @@ flow use_declaration cur as cursor and after as spot, gives parsed:
 # A file or folder name in a `use` path: `refund-policy`, `v2`. Parts joined
 # by `-` make one segment.
 flow path_segment cur as cursor and after as spot, gives parsed:
-    set first to run segment_part
+    set first to run segment_part with expected: "a folder or file name"
     if not first.ok:
         finish with first
     set text to first.text
     set s to first.next
     repeat while (run peek with at: s.at) is "-":
-        set more to run segment_part with after: { at: s.at + 1, errors: s.errors }
+        set more to run segment_part with after: { at: s.at + 1, errors: s.errors }, expected: "a name after `-`"
         if not more.ok:
             finish with more
         set text to text + "-" + more.text
@@ -573,7 +700,7 @@ flow path_segment cur as cursor and after as spot, gives parsed:
     finish with run found_name with after: s
 
 # A name, or a number written back from its value (`007` is `7`).
-flow segment_part cur as cursor and after as spot, gives parsed:
+flow segment_part cur as cursor and after as spot and expected as text, gives parsed:
     set k to run peek with at: after.at
     set at to run place_of with at: after.at
     set s to { at: after.at + 1, errors: after.errors }
@@ -594,7 +721,7 @@ flow knowledge_declaration cur as cursor and after as spot, gives parsed:
     if not word.ok:
         finish with word
     if (run peek with at: word.next.at) is not "text":
-        finish with run error with after: word.next
+        finish with run error with after: word.next, expected: "a file path in quotes"
     set path to run text_at with at: word.next.at
     set ended to run end_of_line with after: { at: word.next.at + 1, errors: word.next.errors }
     if not ended.ok:
@@ -730,8 +857,8 @@ flow type_of cur as cursor and after as spot and one_of as yes/no, gives parsed:
         finish with run read_node with after: item.next
     if k is "one" and k2 is "of":
         if not one_of:
-            # `one of` here needs its own declaration (E0115).
-            finish with run failed with after: { at: after.at + 2, errors: after.errors + 1 }
+            set here to run problem_here with code: "E0115", message: "`one of` here needs its own declaration", label: "", notes: ["declare it with `<name> is one of:` and use the name; inline `one of` is only for `answer is`"]
+            finish with run failed with after: { at: after.at + 2, errors: here.errors }
         set name to run label with after: { at: after.at + 2, errors: after.errors }
         if not name.ok:
             finish with name
@@ -799,7 +926,7 @@ flow flow_declaration cur as cursor and after as spot, gives parsed:
     if not body.ok:
         finish with body
     set e to run last_end with at: body.next.at
-    set n to { kind: "flow", line: start.line, col: start.col, end_line: e.line, end_col: e.col, name: name.text, inputs: inputs, gives: gives, gives_optional: gives_optional, has_syntax_errors: body.next.errors > colon.next.errors, body: body.nodes }
+    set n to { kind: "flow", line: start.line, col: start.col, end_line: e.line, end_col: e.col, name: name.text, inputs: inputs, gives: gives, gives_optional: gives_optional, has_syntax_errors: count(body.next.errors) > count(colon.next.errors), body: body.nodes }
     finish with run read_node with after: body.next
 
 # `order as b.order`, or just `ticket`.
@@ -827,7 +954,8 @@ flow body_of cur as cursor and after as spot, gives parsed:
     if k is "ask":
         # `ask` cannot follow `:` on the same line (E0108): this line is
         # skipped, and the body is empty.
-        set s to run recover_line with after: { at: after.at, errors: after.errors + 1 }
+        set here to run problem_here with code: "E0108", message: "`ask` cannot follow `:` on the same line", label: "", notes: ["put the `ask` on its own line in an indented block, with its prompt under it"]
+        set s to run recover_line with after: here
         finish with run nothing with after: s
     set one to run statement
     if not one.ok:
@@ -846,9 +974,14 @@ flow statement cur as cursor and after as spot, gives parsed:
     when k is "for": finish with run for_statement
     when k is "finish": finish with run finish_statement
     when k is "stop": finish with run stop_statement
-    when k is "otherwise" or "else" or "test" or "pretend" or "expect" or "flow":
-        # A line that cannot start a statement here (E0113, E0107).
-        finish with run error
+    when k is "otherwise":
+        finish with run error_with with code: "E0113", message: "`otherwise` without `when` lines right above it", label: "", notes: []
+    when k is "else":
+        finish with run error_with with code: "E0113", message: "`else` without an `if` right above it", label: "", notes: []
+    when k is "test" or "pretend" or "expect":
+        finish with run error_with with code: "E0107", message: "`" + k + "` belongs in a `test`, not inside a flow", label: "", notes: []
+    when k is "flow":
+        finish with run error_with with code: "E0107", message: "a flow cannot be declared inside another flow", label: "", notes: []
     otherwise:
         set k2 to run peek with at: after.at + 1
         # `remove` starts a statement only when a name or a text follows.
@@ -924,7 +1057,7 @@ flow ask_statement cur as cursor and after as spot, gives parsed:
                 if more:
                     set s to { at: s.at + 1, errors: s.errors }
         else:
-            finish with run error with after: { at: s.at - 1, errors: s.errors }
+            finish with run error with after: { at: s.at - 1, errors: s.errors }, expected: "`using` or `with`"
     for each code in [":", "newline"]:
         set word to run expect_token with after: s, code: code
         if not word.ok:
@@ -939,7 +1072,8 @@ flow ask_statement cur as cursor and after as spot, gives parsed:
     if trim(prompt) is "":
         # An `ask` with no prompt (E0109) is kept, with an empty prompt.
         set prompt to ""
-        set s to { at: s.at, errors: s.errors + 1 }
+        set at to { line: name.node.line, col: name.node.col, end_line: name.node.end_line, end_col: name.node.end_col }
+        set s to run problem_at with after: s, code: "E0109", message: "`ask " + name.text + "` has no prompt", label: "", notes: ["write the prompt as an indented block under the `ask` line"]
     set e to run last_end with at: s.at
     set n to { kind: "ask", line: start.line, col: start.col, end_line: e.line, end_col: e.col, name: name.text, about: about, answer: answer_type.node, using: using, with: documents, prompt: prompt }
     finish with run read_node with after: s
@@ -1130,7 +1264,8 @@ flow when_statement cur as cursor and after as spot, gives parsed:
     set s to header.next
     if header.text is "":
         # `when` tests a name (E0116); the statement is kept.
-        set s to { at: s.at, errors: s.errors + 1 }
+        set at to { line: header.node.line, col: header.node.col, end_line: header.node.end_line, end_col: header.node.end_col }
+        set s to run problem_at with after: s, code: "E0116", message: "`when` tests a name, like `when topic is billing:`", label: "", notes: ["for other conditions use `if`"]
     set body to run body_of with after: s
     if not body.ok:
         finish with body
@@ -1201,7 +1336,7 @@ flow for_statement cur as cursor and after as spot, gives parsed:
         set n to { kind: "for_range", line: start.line, col: start.col, end_line: e.line, end_col: e.col, variable: variable.text, from: low.node, to: high.node, body: body.nodes }
         finish with run read_node with after: body.next
     if k is not "in":
-        finish with run error with after: variable.next
+        finish with run error with after: variable.next, expected: "`in` or `from`"
     set items to run expression with after: s, whole: "value", in_list: no
     if not items.ok:
         finish with items
@@ -1328,7 +1463,7 @@ flow test_declaration cur as cursor and after as spot, gives parsed:
     set start to run place_of with at: after.at
     set s to { at: after.at + 1, errors: after.errors }
     if (run peek with at: s.at) is not "text":
-        finish with run error with after: s
+        finish with run error with after: s, expected: "a test name in quotes"
     set name to run text_at with at: s.at
     set s to { at: s.at + 1, errors: s.errors }
     set tested to missing
@@ -1348,21 +1483,26 @@ flow test_declaration cur as cursor and after as spot, gives parsed:
     set pretends to []
     set expectation to missing
     set result to missing
+    set s to lines.next
     for each line in lines.nodes:
+        # A second `expect` line of a kind is an error (E0110), at its
+        # `expect`; the last one counts.
+        set at to { line: line.line, col: line.col, end_line: line.line, end_col: line.col + 6 }
         if line.kind is "test_input":
             add line to inputs
         else if line.kind is "pretend":
             add line to pretends
         else if line.kind is "expect_result":
-            # With more than one `expect result` line (E0110), the last one counts.
+            if result is not missing:
+                set s to run problem_at with after: s, code: "E0110", message: "a test has at most one `expect result` line", label: "", notes: []
             set result to line
         else:
-            # With more than one `expect steps` or `expect stop` line
-            # (E0110), the last one counts.
+            if expectation is not missing:
+                set s to run problem_at with after: s, code: "E0110", message: "a test has one `expect steps` or `expect stop` line", label: "", notes: []
             set expectation to line
     set e to run last_end with at: lines.next.at
     set n to { kind: "test", line: start.line, col: start.col, end_line: e.line, end_col: e.col, name: name, flow_name: tested, inputs: inputs, pretends: pretends, expectation: expectation, result: result }
-    finish with run read_node with after: lines.next
+    finish with run read_node with after: s
 
 # One line of a test: an input, a `pretend` or an `expect`.
 flow test_line cur as cursor and after as spot, gives parsed:
@@ -1372,7 +1512,7 @@ flow test_line cur as cursor and after as spot, gives parsed:
     if k is "expect":
         finish with run expect_line
     if not (run is_name with code: k):
-        finish with run error
+        finish with run error with expected: "an input (`name: value`), `pretend` or `expect`"
     set name to run ident
     set colon to run expect_token with after: name.next, code: ":"
     if not colon.ok:
@@ -1424,7 +1564,7 @@ flow expect_line cur as cursor and after as spot, gives parsed:
     if k is "name" and (run text_at with at: after.at + 1) is "result":
         set k to "result"
     if k is not one of "steps", "stop", "result":
-        finish with run error with after: { at: after.at + 1, errors: after.errors }
+        finish with run error with after: { at: after.at + 1, errors: after.errors }, expected: "`steps:`, `stop:` or `result:`"
     set colon to run expect_token with after: { at: after.at + 2, errors: after.errors }, code: ":"
     if not colon.ok:
         finish with colon
@@ -1540,7 +1680,7 @@ flow comparison cur as cursor and after as spot and whole as text and in_list as
         if not key.ok:
             finish with key
         if run is_comparison with code: (run peek with at: key.next.at):
-            finish with run error with after: key.next
+            finish with run chained with after: key.next
         set n to { kind: "has", line: left.node.line, col: left.node.col, end_line: key.node.end_line, end_col: key.node.end_col, value: left.node, key: key.node }
         finish with run read_node with after: key.next
     set op to ""
@@ -1568,12 +1708,16 @@ flow comparison cur as cursor and after as spot and whole as text and in_list as
     if not right.ok:
         finish with right
     if run is_comparison with code: (run peek with at: right.next.at):
-        finish with run error with after: right.next
+        finish with run chained with after: right.next
     set n to { kind: "binary", line: left.node.line, col: left.node.col, end_line: right.node.end_line, end_col: right.node.end_col, op: op, left: left.node, right: right.node }
     finish with run read_node with after: right.next
 
 flow is_comparison code as text, gives yes/no:
     finish with code is one of "is", "==", "!=", "<", "<=", ">", ">="
+
+# A comparison right after another one (E0112).
+flow chained cur as cursor and after as spot, gives parsed:
+    finish with run error_with with code: "E0112", message: "comparisons cannot be chained", label: "", notes: ["combine them with `and`"]
 
 # The values after `is one of`, separated by commas, unless the comma
 # belongs to a list around them. A comparison may not follow (E0112).
@@ -1591,7 +1735,7 @@ flow one_of_items cur as cursor and after as spot and in_list as yes/no, gives p
         if more:
             set s to { at: s.at + 1, errors: s.errors }
     if run is_comparison with code: (run peek with at: s.at):
-        finish with run error with after: s
+        finish with run chained with after: s
     finish with run read_nodes with nodes: items, after: s
 
 flow additive cur as cursor and after as spot and whole as text and in_list as yes/no, gives parsed:
@@ -1673,7 +1817,13 @@ flow postfix cur as cursor and after as spot and whole as text and in_list as ye
         # Elsewhere than at the start of a whole value it needs parentheses
         # (E0118): its last value runs to the end of the line.
         if whole is not "value":
-            finish with run error with after: s
+            set shown to value.text
+            if shown is "":
+                set shown to "..."
+            set close to run end_of with at: s.at
+            set at to { line: value.node.line, col: value.node.col, end_line: close.line, end_col: close.col }
+            set here to run problem_at with after: s, code: "E0118", message: "put `" + shown + " with ...` in parentheses here", label: "it is not clear where its last field ends", notes: ["write `(" + shown + " with field: value)`; without parentheses, `with` stands only at the start of a whole value, as in `set w to " + shown + " with field: value`"]
+            finish with run failed with after: here
         finish with run update with base: value.node, after: { at: s.at + 1, errors: s.errors }
     finish with value
 
@@ -1784,8 +1934,10 @@ flow primary cur as cursor and after as spot and whole as text and in_list as ye
     when k is "{":
         finish with run record_braces with type: ""
     otherwise:
+        if run is_reserved with code: k:
+            finish with run reserved
         if not (run is_name with code: k):
-            finish with run error
+            finish with run error with expected: "a value"
         if k is "run" and (run is_name with code: (run peek with at: after.at + 1)):
             finish with run run_expression
         if k is "table" and (run peek with at: after.at + 1) is "of":
@@ -1850,7 +2002,11 @@ flow run_expression cur as cursor and after as spot and whole as text, gives par
         finish with arguments
     set operator_after to (run peek with at: arguments.next.at) is one of "is", "and", "or", "==", "!=", "<", "<=", ">", ">=", "+", "-", "*", "/"
     if has_arguments and (whole is "" or (whole is "condition" and operator_after)):
-        finish with run failed with after: { at: arguments.next.at, errors: arguments.next.errors + 1 }
+        set call to "run " + target.text + " with ..."
+        set close to run end_of with at: arguments.next.at - 1
+        set at to { line: start.line, col: start.col, end_line: close.line, end_col: close.col }
+        set here to run problem_at with after: arguments.next, code: "E0117", message: "put `" + call + "` in parentheses here", label: "it is not clear where its last argument ends", notes: ["write `(" + call + ")`, for example `if (run check with line: x) <= level:`"]
+        finish with run failed with after: here
     set e to run last_end with at: arguments.next.at
     set n to { kind: "run", line: start.line, col: start.col, end_line: e.line, end_col: e.col, target: target.text, arguments: arguments.nodes }
     finish with run read_node with after: arguments.next

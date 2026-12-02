@@ -1,6 +1,7 @@
 //! The prom lexer written in prom (`selfhost/lexer.prom`) gives exactly the
 //! tokens of the Rust lexer (`src/lexer.rs`), compared token by token in the
-//! `prom tokens` format (`spec/tokens.md`).
+//! `prom tokens` format (`spec/tokens.md`), and the same errors (E0001 to
+//! E0007), each with its code, message, label, notes and range.
 //!
 //! The prom lexer runs in-process on the interpreter. It never asks the AI:
 //! the `Ai` given to the runtime fails the test if it is ever called.
@@ -42,24 +43,74 @@ fn load_lexer() -> Project {
     p
 }
 
-/// The tokens of `src` from the Rust lexer, one `prom tokens` line each.
-fn rust_tokens(src: &str) -> Vec<String> {
+/// The tokens of `src` from the Rust lexer, one `prom tokens` line each,
+/// and its errors, one line each, sorted.
+fn rust_tokens(src: &str) -> (Vec<String>, Vec<String>) {
     let file = SourceFile::new(PathBuf::from("sample.prom"), src.to_string());
-    let (tokens, _diags) = lexer::lex(FileId(0), &file.text);
-    tokens.iter().map(|t| json_line(&file, t)).collect()
+    let (tokens, diags) = lexer::lex(FileId(0), &file.text);
+    let mut problems: Vec<String> = diags
+        .iter()
+        .map(|d| {
+            let (line, col) = file.line_col(d.span.start as usize);
+            let (end_line, end_col) = file.line_col(d.span.end as usize);
+            serde_json::json!({
+                "code": d.code,
+                "line": line,
+                "col": col,
+                "end_line": end_line,
+                "end_col": end_col,
+                "message": d.message,
+                "label": d.label,
+                "notes": d.notes,
+            })
+            .to_string()
+        })
+        .collect();
+    problems.sort();
+    (
+        tokens.iter().map(|t| json_line(&file, t)).collect(),
+        problems,
+    )
 }
 
-/// The tokens of `src` from the prom lexer, in the same format.
-fn prom_tokens(p: &Project, src: &str) -> Result<Vec<String>, String> {
+/// The tokens and the errors of `src` from the prom lexer, in the same
+/// format.
+fn prom_tokens(p: &Project, src: &str) -> Result<(Vec<String>, Vec<String>), String> {
     let mut rt = Runtime::new(p, &NoAi);
     let m = p.entry.expect("the lexer is the entry module");
-    let flow = rt.flow(m, "tokens_of").expect("flow tokens_of");
+    let flow = rt.flow(m, "lexed_of").expect("flow lexed_of");
     let inputs = HashMap::from([("source".to_string(), Value::text(src))]);
     let out = rt.run(m, flow, inputs).map_err(|h| format!("{h:?}"))?;
-    let Value::List(items) = out else {
-        return Err(format!("not a list: {out}"));
+    let Value::Record(r) = &out else {
+        return Err(format!("not a record: {out}"));
     };
-    items.iter().map(token_line).collect()
+    let Some(Value::List(items)) = r.get("tokens") else {
+        return Err(format!("no list of tokens: {out}"));
+    };
+    let tokens = items.iter().map(token_line).collect::<Result<_, _>>()?;
+    let mut problems: Vec<String> = r
+        .get("problems")
+        .map(Value::to_json)
+        .unwrap_or_default()
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|p| {
+            serde_json::json!({
+                "code": p["code"],
+                "line": p["line"],
+                "col": p["col"],
+                "end_line": p["end_line"],
+                "end_col": p["end_col"],
+                "message": p["message"],
+                "label": p["label"],
+                "notes": p["notes"],
+            })
+            .to_string()
+        })
+        .collect();
+    problems.sort();
+    Ok((tokens, problems))
 }
 
 /// One token record as a `prom tokens` line: keys in the fixed order, `text`
@@ -85,13 +136,30 @@ fn token_line(v: &Value) -> Result<String, String> {
     ))
 }
 
-/// `None` when both lexers agree, otherwise where and how they first differ.
-fn compare(p: &Project, src: &str) -> (usize, Option<String>) {
-    let want = rust_tokens(src);
-    let got = match prom_tokens(p, src) {
+/// How many tokens and errors `src` has, and `None` when both lexers
+/// agree, otherwise where and how they first differ.
+fn compare(p: &Project, src: &str) -> (usize, usize, Option<String>) {
+    let (want, want_problems) = rust_tokens(src);
+    let errors = want_problems.len();
+    let (got, got_problems) = match prom_tokens(p, src) {
         Ok(t) => t,
-        Err(e) => return (want.len(), Some(format!("the prom lexer failed: {e}"))),
+        Err(e) => {
+            return (
+                want.len(),
+                errors,
+                Some(format!("the prom lexer failed: {e}")),
+            );
+        }
     };
+    if want == got && want_problems != got_problems {
+        return (
+            want.len(),
+            errors,
+            Some(format!(
+                "errors differ\n    rust: {want_problems:#?}\n    prom: {got_problems:#?}"
+            )),
+        );
+    }
     let first_diff = (0..want.len().max(got.len())).find(|&i| want.get(i) != got.get(i));
     let report = first_diff.map(|i| {
         let show = |t: Option<&String>| t.cloned().unwrap_or_else(|| "(no token)".into());
@@ -102,7 +170,7 @@ fn compare(p: &Project, src: &str) -> (usize, Option<String>) {
             show(got.get(i)),
         )
     });
-    (want.len(), report)
+    (want.len(), errors, report)
 }
 
 fn prom_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -195,6 +263,47 @@ const INLINE: &[(&str, &str)] = &[
         "reserved words",
         "break ensure wait Break WAIT waits ensured map match return continue\n",
     ),
+    // Errors (E0001 to E0007): code, message, label, notes and range.
+    (
+        "unexpected characters",
+        "set x to 1 @ 2 $ ; ` ~ ^ | & % ' \\\n",
+    ),
+    ("a lone exclamation mark", "if not x ! y:\n    finish\n"),
+    (
+        "unexpected characters that are not ASCII",
+        "set x\u{a0}to 1 \u{2003} \u{301}x \u{663}\n",
+    ),
+    ("control characters", "set x to 1\u{0}\u{1b}\n"),
+    (
+        "tabs in indentation",
+        "if x:\n\t\ty\n \t z\n\t\n\t# comment\n",
+    ),
+    (
+        "indentation that matches no block",
+        "if x:\n        y\n    z\n  w\n",
+    ),
+    (
+        "indentation that matches no block, after a byte order mark",
+        "\u{feff}  a\n b\n",
+    ),
+    (
+        "integers too large",
+        "set x to 9223372036854775807 + 9223372036854775808 + 99_999_999_999_999_999_999 + 1.99999999999999999999\n",
+    ),
+    (
+        "unterminated texts",
+        "set x to \"abc\nset y to \"\nset z to \"é\r\n",
+    ),
+    ("unterminated text at the end", "set x to \"abc"),
+    (
+        "unknown escapes",
+        "set x to \"\\q \\é \\u \\u{} \\u{d800} \\u{110000} \\u{12345678} \\u{zz} \\u{41\"\n",
+    ),
+    (
+        "a text that goes on to the next line",
+        "set x to \"ab\\\n  cd\" + \"ef\\\n\\\n\"\nset y to \"g\\\nh\n",
+    ),
+    ("a backslash at the end of the file", "set x to \"a\\"),
     (
         "decomposed keyword",
         // `is` is plain ASCII; this checks that an accented name typed
@@ -236,12 +345,14 @@ fn the_prom_lexer_matches_the_rust_lexer() {
     }
 
     let mut tokens = 0;
+    let mut errors = 0;
     let mut mismatched = vec![];
     let mut reports = vec![];
     for (name, src) in &cases {
         let one = Instant::now();
-        let (count, diff) = compare(&lexer, src);
+        let (count, found, diff) = compare(&lexer, src);
         tokens += count;
+        errors += found;
         eprintln!(
             "{:>6} ms  {count:>5} tokens  {name}",
             one.elapsed().as_millis()
@@ -254,7 +365,7 @@ fn the_prom_lexer_matches_the_rust_lexer() {
         }
     }
     eprintln!(
-        "{} inputs, {tokens} tokens, {} matched, in {:.1} s",
+        "{} inputs, {tokens} tokens, {errors} errors, {} matched, in {:.1} s",
         cases.len(),
         cases.len() - mismatched.len(),
         started.elapsed().as_secs_f64()

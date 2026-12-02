@@ -96,6 +96,13 @@ pub fn load(target: &Path) -> (Project, Vec<Diagnostic>) {
     load_with(target, &|_| None)
 }
 
+/// Like [`load`], with the problems found loading the project (a file that
+/// cannot be read, a file name that is not a module path, `prom.toml`) apart
+/// from the syntax errors of the lexer and the parser, in that order.
+pub fn load_apart(target: &Path) -> (Project, Vec<Diagnostic>, Vec<Diagnostic>) {
+    load_parts(target, &|_| None)
+}
+
 /// Like [`load`], but `overlay` gives the text of a file instead of the disk
 /// when it returns `Some` (an editor's unsaved buffer, for `prom lsp`). A file
 /// given by `overlay` counts as existing even if it is not on disk yet.
@@ -103,8 +110,18 @@ pub fn load_with(
     target: &Path,
     overlay: &dyn Fn(&Path) -> Option<String>,
 ) -> (Project, Vec<Diagnostic>) {
+    let (project, mut diags, mut syntax) = load_parts(target, overlay);
+    diags.append(&mut syntax);
+    (project, diags)
+}
+
+fn load_parts(
+    target: &Path,
+    overlay: &dyn Fn(&Path) -> Option<String>,
+) -> (Project, Vec<Diagnostic>, Vec<Diagnostic>) {
     let read = |p: &Path| overlay(p).or_else(|| std::fs::read_to_string(p).ok());
     let mut diags = vec![];
+    let mut syntax = vec![];
     let target = std::fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
     let start_dir = if target.is_dir() {
         target.clone()
@@ -163,8 +180,8 @@ pub fn load_with(
 
         let (tokens, mut ld) = lexer::lex(file, &sources.get(file).text);
         let (ast, mut pd) = parser::parse(tokens);
-        diags.append(&mut ld);
-        diags.append(&mut pd);
+        syntax.append(&mut ld);
+        syntax.append(&mut pd);
 
         let stemmed = rel_path.with_extension("");
         let rel: String = stemmed
@@ -202,6 +219,7 @@ pub fn load_with(
             shapes: Default::default(),
         },
         diags,
+        syntax,
     )
 }
 

@@ -1,17 +1,20 @@
 //! The prom parser written in prom (`selfhost/parser.prom`) gives exactly the
 //! tree of the Rust parser (`src/parser.rs`), compared as JSON values in the
-//! `prom ast` format (`spec/ast.md`).
+//! `prom ast` format (`spec/ast.md`), and the same syntax errors: those of
+//! the lexer and the parser, each with its code, message, label, notes and
+//! range (`spec/diagnostics.md` §2.1).
 //!
 //! The prom parser runs in-process on the interpreter. It never asks the AI:
 //! the `Ai` given to the runtime fails the test if it is ever called.
 
+use prom::diag::Diagnostic;
 use prom::project::{self, Project};
 use prom::runtime::{Ai, Answer, AskRequest, Halt, Runtime};
 use prom::span::{FileId, SourceFile};
 use prom::value::Value;
 use prom::{ast_dump, lexer, parser};
 use serde_json::Value as Json;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -43,22 +46,96 @@ fn load_parser() -> Project {
     p
 }
 
-/// The tree of `src` from the Rust parser, as `prom ast` prints it.
-fn rust_tree(src: &str) -> Json {
+/// The tree of `src` from the Rust parser, as `prom ast` prints it, and the
+/// syntax errors of the Rust lexer and parser (see [`problem_lines`]).
+fn rust_tree(src: &str) -> (Json, Vec<String>) {
     let file = SourceFile::new(PathBuf::from("sample.prom"), src.to_string());
-    let (tokens, _) = lexer::lex(FileId(0), &file.text);
-    let (tree, _) = parser::parse(tokens.clone());
-    serde_json::from_str(&ast_dump::json(&file, &tokens, &tree)).expect("prom ast gives JSON")
+    let (tokens, mut diags) = lexer::lex(FileId(0), &file.text);
+    let (tree, mut pd) = parser::parse(tokens.clone());
+    diags.append(&mut pd);
+    let tree =
+        serde_json::from_str(&ast_dump::json(&file, &tokens, &tree)).expect("prom ast gives JSON");
+    (tree, rust_problems(&file, &diags))
 }
 
-/// The tree of `src` from the prom parser.
-fn prom_tree(p: &Project, src: &str) -> Result<Json, String> {
+/// Syntax errors from Rust, one line each, sorted.
+fn rust_problems(file: &SourceFile, diags: &[Diagnostic]) -> Vec<String> {
+    let mut out: Vec<String> = diags
+        .iter()
+        .map(|d| {
+            let (line, col) = file.line_col(d.span.start as usize);
+            let (end_line, end_col) = file.line_col(d.span.end as usize);
+            serde_json::json!({
+                "code": d.code,
+                "line": line,
+                "col": col,
+                "end_line": end_line,
+                "end_col": end_col,
+                "message": d.message,
+                "label": d.label,
+                "notes": d.notes,
+            })
+            .to_string()
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// Syntax errors from prom (`lexer.problem` records), one line each, in
+/// the same format, sorted.
+fn problem_lines(problems: &Json) -> Vec<String> {
+    let mut out: Vec<String> = problems
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|p| {
+            serde_json::json!({
+                "code": p["code"],
+                "line": p["line"],
+                "col": p["col"],
+                "end_line": p["end_line"],
+                "end_col": p["end_col"],
+                "message": p["message"],
+                "label": p["label"],
+                "notes": p["notes"],
+            })
+            .to_string()
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// The tree of `src` from the prom parser, and its syntax errors.
+fn prom_tree(p: &Project, src: &str) -> Result<(Json, Vec<String>), String> {
     let mut rt = Runtime::new(p, &NoAi);
     let m = p.entry.expect("the parser is the entry module");
-    let flow = rt.flow(m, "tree_of").expect("flow tree_of");
+    let flow = rt.flow(m, "read_of").expect("flow read_of");
     let inputs = HashMap::from([("source".to_string(), Value::text(src))]);
     let out = rt.run(m, flow, inputs).map_err(|h| format!("{h:?}"))?;
-    Ok(out.to_json())
+    let out = out.to_json();
+    Ok((out["tree"].clone(), problem_lines(&out["problems"])))
+}
+
+/// What differs between two lists of syntax errors.
+fn problem_difference(want: &[String], got: &[String]) -> Option<String> {
+    if want == got {
+        return None;
+    }
+    let mut out = vec![];
+    for w in want {
+        if want.iter().filter(|x| *x == w).count() > got.iter().filter(|x| *x == w).count() {
+            out.push(format!("    missing: {w}"));
+        }
+    }
+    for g in got {
+        if got.iter().filter(|x| *x == g).count() > want.iter().filter(|x| *x == g).count() {
+            out.push(format!("    extra:   {g}"));
+        }
+    }
+    out.dedup();
+    Some(format!("syntax errors differ:\n{}", out.join("\n")))
 }
 
 /// Where two JSON values first differ, as a path like
@@ -118,11 +195,19 @@ fn first_difference(want: &Json, got: &Json, path: &str) -> Option<String> {
     }
 }
 
-/// `None` when both parsers agree, otherwise where and how they first differ.
-fn compare(p: &Project, src: &str) -> Option<String> {
-    let want = rust_tree(src);
+/// `None` when both parsers agree, otherwise where and how they first
+/// differ. Counts the syntax errors compared, by code.
+fn compare_counting(p: &Project, src: &str, codes: &mut BTreeMap<String, usize>) -> Option<String> {
+    let (want, want_problems) = rust_tree(src);
+    for w in &want_problems {
+        let code: Json = serde_json::from_str(w).unwrap();
+        *codes
+            .entry(code["code"].as_str().unwrap_or("").to_string())
+            .or_insert(0) += 1;
+    }
     match prom_tree(p, src) {
-        Ok(got) => first_difference(&want, &got, "file"),
+        Ok((got, got_problems)) => first_difference(&want, &got, "file")
+            .or_else(|| problem_difference(&want_problems, &got_problems)),
         Err(e) => Some(format!("the prom parser failed: {e}")),
     }
 }
@@ -142,6 +227,69 @@ fn prom_files(dir: &Path, out: &mut Vec<PathBuf>) {
 /// and other corners that no file in the repository shows.
 const INLINE: &[(&str, &str)] = &[
     ("empty file", ""),
+    // Syntax errors (E0100 to E0118): code, message, label, notes and range.
+    (
+        "errors: what was expected, and what was found",
+        "flow f x as, gives:\n    set 1 to 2\n    set x 2\n    for each n of y:\n        finish\n    ask a b:\n        hi\n    ask a, answer is text, using:\n        hi\n    ask a, answer is text, nope:\n        hi\n    finish with (1\n    finish with [1, 2\n    finish with f(1\n    finish with { a 1 }\n    finish with x.\n    finish with x[1\n    remove x to y\n    stop x\n    hand over g\n    repeat x:\n        finish\n    1 2\n",
+    ),
+    (
+        "errors: declarations",
+        "use support\nuse /a/-b\nuse /a-\nuse /a as\nknowledge k\nknowledge k from x\ntest x:\n    finish\ntest \"t\" for:\n    x: 1\ntest \"t\":\n    set x to 1\n    expect nothing\n    expect steps a\nt has\nt is one of\nc is one of:\n    a b\n42\n\"text\"\n",
+    ),
+    (
+        "errors: keywords and reserved words",
+        "flow set:\n    finish\nflow f:\n    set if to 1\n    set x to wait\n    ensure x\n    finish with break\nbreak\nset x to 1\nask a:\n    hi\nwhen x is a:\n    finish\nif x:\n    finish\nfinish\nstop with 1\n",
+    ),
+    (
+        "errors: lines out of place",
+        "flow f:\n    otherwise:\n        finish\n    else:\n        finish\n    test \"t\":\n        x: 1\n    pretend a is b\n    expect steps: a\n    flow g:\n        finish\n    if x: ask a, answer is text:\n        hi\n    when x is a: ask b, answer is text:\n        hi\n    finish\n",
+    ),
+    (
+        "errors: indentation",
+        "    flow f:\n        finish\nflow g:\n    finish\n  flow h:\n      finish\n",
+    ),
+    (
+        "errors: an ask with no prompt",
+        "flow f:\n    ask a, answer is text:\n    ask b, answer is text:\n\n    ask c, answer is text:\n        \n    finish\n",
+    ),
+    (
+        "errors: an ask with no prompt at the end of the file",
+        "flow f:\n    ask a, answer is text:",
+    ),
+    (
+        "errors: two expect lines",
+        "test \"t\" for f:\n    expect steps: a\n    expect stop: \"x\"\n    expect result: 1\n    expect result: 2\n    expect steps: b\n",
+    ),
+    (
+        "errors: chained comparisons",
+        "flow f:\n    if a < b < c:\n        finish\n    if a has b is c:\n        finish\n    if a is one of 1, 2 is c:\n        finish\n    if a is not b == c:\n        finish\n",
+    ),
+    (
+        "errors: one of",
+        "t has:\n    a: one of x, y\nflow f x as one of a, b:\n    finish\n",
+    ),
+    (
+        "errors: when on a value that is not a name",
+        "flow f:\n    when x + 1 is 2:\n        finish\n    when count(x) is 2:\n        finish\n    when count(x) is 3:\n        finish\n    when \"a\" is b:\n        finish\n",
+    ),
+    (
+        "errors: run with arguments and copies in parentheses",
+        "flow f:\n    if run g with a: x <= 1:\n        finish\n    set r to 1 + run g.h with a: x, b: [1]\n    set r to [run g with a: \"x\"]\n    set r to 1 + w.x with a: 1\n    set r to [f(x) with a: 1]\n    set r to [(x) with a: 1]\n    finish\n",
+    ),
+    ("errors: what is found at the end", "flow f:\n    set x to"),
+    ("errors: a flow line at the end of the file", "flow f:"),
+    (
+        "errors: found an indented block, the end of a block, a prompt",
+        "flow f:\n    set x to (\n        1\n    )\n    finish with\n        1\nt has:\n    a:\nflow g:\n    ask a, answer is text, with:\n        hi\n",
+    ),
+    (
+        "errors: a bad line before the block of a flow",
+        "flow f:\n@\n    finish\nflow g:\n\n    finish\n",
+    ),
+    (
+        "errors: a bad line before blocks that match no indentation",
+        "set x\n    a\n  b\n    c\nflow g:\n    finish\n",
+    ),
     (
         "flow line with no block, then another flow",
         "flow f:\nflow g:\n    finish\nflow h:\n    finish\n",
@@ -297,9 +445,10 @@ fn compare_all() {
 
     let mut mismatched = vec![];
     let mut reports = vec![];
+    let mut codes = BTreeMap::new();
     for (name, src) in &cases {
         let one = Instant::now();
-        let diff = compare(&parser, src);
+        let diff = compare_counting(&parser, src, &mut codes);
         eprintln!(
             "{:>7} ms  {:>6} bytes  {name}",
             one.elapsed().as_millis(),
@@ -318,6 +467,16 @@ fn compare_all() {
         cases.len() - mismatched.len(),
         started.elapsed().as_secs_f64()
     );
+    let counted: Vec<String> = codes.iter().map(|(c, n)| format!("{c} {n}")).collect();
+    eprintln!("syntax errors compared, by code: {}", counted.join(", "));
+    // Every code of the lexer and the parser is compared at least once.
+    for code in [
+        "E0001", "E0003", "E0004", "E0005", "E0006", "E0007", "E0100", "E0102", "E0103", "E0104",
+        "E0107", "E0108", "E0109", "E0110", "E0112", "E0113", "E0114", "E0115", "E0116", "E0117",
+        "E0118",
+    ] {
+        assert!(codes.contains_key(code), "no input has {code}");
+    }
 
     assert!(
         reports.is_empty(),
@@ -390,11 +549,32 @@ fn broken(src: &str, seed: &mut u64) -> String {
                 let chars: Vec<char> = lines[i].chars().collect();
                 let at = next(seed) % (chars.len() + 1);
                 let put = [
-                    '(', ')', '[', ']', '{', '}', '"', ':', ',', ' ', '\r', '\\', '_',
+                    "(",
+                    ")",
+                    "[",
+                    "]",
+                    "{",
+                    "}",
+                    "\"",
+                    ":",
+                    ",",
+                    " ",
+                    "\r",
+                    "\\",
+                    "_",
+                    "\t",
+                    "!",
+                    "@",
+                    "#",
+                    "\u{a0}",
+                    "\\u{",
+                    "\\q",
+                    "99999999999999999999",
+                    "-",
                 ];
                 let c = put[next(seed) % put.len()];
                 let mut line: String = chars[..at].iter().collect();
-                line.push(c);
+                line.push_str(c);
                 line.extend(&chars[at..]);
                 lines[i] = line;
             }
@@ -475,19 +655,22 @@ fn compare_broken() {
     // other files already.
     files.retain(|f| !f.ends_with("selfhost/parser.prom"));
     let mut failures = vec![];
+    let mut codes = BTreeMap::new();
     for k in 0..cases {
         let f = &files[next(&mut seed) % files.len()];
         let src = broken(&std::fs::read_to_string(f).unwrap(), &mut seed);
-        if let Err(d) = nested(&rust_tree(&src), None) {
+        if let Err(d) = nested(&rust_tree(&src).0, None) {
             failures.push(format!("case {k}: {d}\n--- input ---\n{src}"));
         }
-        if let Some(d) = compare(&parser, &src) {
+        if let Some(d) = compare_counting(&parser, &src, &mut codes) {
             failures.push(format!(
                 "case {k}, from {}:\n{d}\n--- input ---\n{src}",
                 f.strip_prefix(root()).unwrap().display()
             ));
         }
     }
+    let counted: Vec<String> = codes.iter().map(|(c, n)| format!("{c} {n}")).collect();
+    eprintln!("syntax errors compared, by code: {}", counted.join(", "));
     eprintln!("{cases} broken inputs, {} differ", failures.len());
     assert!(
         failures.is_empty(),

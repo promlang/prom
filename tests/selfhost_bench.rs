@@ -316,15 +316,17 @@ fn checker_timings() {
         let mut modules = vec![];
         for m in &p.modules {
             let src = &p.sources.get(m.file).text;
-            let tokens = run_flow(&p, lexer_m, "tokens_of", source(src));
-            let tree = run_flow(&p, parser_m, "tree_of", source(src));
+            let Value::Record(read) = run_flow(&p, parser_m, "read_of", source(src)) else {
+                panic!("read_of gives a record");
+            };
             modules.push(record(vec![
                 ("name", Value::text(m.rel.as_str())),
                 ("short", Value::text(m.short.as_str())),
                 ("file", Value::text(relative(&p.root, &m.path))),
                 ("source", Value::text(src.as_str())),
-                ("tree", tree),
-                ("tokens", tokens),
+                ("tree", read["tree"].clone()),
+                ("tokens", read["tokens"].clone()),
+                ("problems", read["problems"].clone()),
             ]));
         }
         modules

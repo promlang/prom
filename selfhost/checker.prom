@@ -32,8 +32,9 @@ source_module has:
     short: text                 "the last part of its path, with `-` written `_`: `billing`"
     file: text                  "its file, relative to the project's root: `orders/status.prom`"
     source: text                "the text of the file"
-    tree: tree                  "the tree of the file, from `parser.tree_of`"
-    tokens: list of lexer.token "its tokens, from `lexer.tokens_of`"
+    tree: tree                  "the tree of the file, from `parser.read_of`"
+    tokens: list of lexer.token "its tokens, from `parser.read_of`"
+    problems: list of lexer.problem "its syntax errors, from `parser.read_of`: the lexer's and the parser's"
 
 # A document a question can be given with `with`: a `.md` or `.txt` file.
 document has:
@@ -50,7 +51,7 @@ project has:
     files: list of text           "every file under the root, relative to it, to find the file of a `knowledge` line"
     models: list of text          "the names of the models of prom.toml (or the built-in ones), sorted"
     shown_root: text              "the project's folder as the report shows it: `.` for the folder `prom check` runs in"
-    earlier: list of diagnostic   "the problems found before checking: reading the project and prom.toml, and the syntax of each file"
+    earlier: list of diagnostic   "the problems found while loading the project: a file that cannot be read, a file name that is not a module path, prom.toml"
 
 # A problem, in the shape of spec/diagnostics.md §2.1.
 diagnostic has:
@@ -418,7 +419,11 @@ flow check project as project, gives report:
                             add s.name to names
                     add { name: d.name, uses_ai: ai has key, steps: names, tests: value_or(tests[key], 0), offline_tests: value_or(offline_tests[key], 0) } to flows
             add { name: module, file: unit.scene.book.file, flows: flows } to summaries
-    set problems to run in_order with project: project, focus: focus, found: project.earlier + found
+    set syntax to []
+    for each m in project.modules:
+        for each p in m.problems:
+            add (run syntax_error with problem: p, file: m.file) to syntax
+    set problems to run in_order with project: project, focus: focus, found: project.earlier + syntax + found
     set errors to 0
     for each d in problems:
         if d.severity is "error":
@@ -1148,6 +1153,20 @@ flow step_in steps as table of list of step and module as text and flow_name as 
 
 
 # ----- problems -----
+
+# A syntax error of a file, from the lexer or the parser.
+flow syntax_error problem as lexer.problem and file as text, gives diagnostic:
+    finish with diagnostic:
+        severity: "error"
+        code: problem.code
+        message: problem.message
+        file: file
+        line: problem.line
+        col: problem.col
+        end_line: problem.end_line
+        end_col: problem.end_col
+        label: problem.label
+        notes: problem.notes
 
 # A problem at a span of a file. Codes that start with W are warnings.
 flow problem book as places.book and code as text and at as places.span and message as text and notes as list of text, gives diagnostic:
