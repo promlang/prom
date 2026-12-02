@@ -378,6 +378,24 @@ impl Text {
         })
     }
 
+    /// A view of each character, in order.
+    pub fn characters(&self) -> Vec<Text> {
+        if self.data.ascii {
+            return (0..self.end - self.start)
+                .map(|i| Text {
+                    data: self.data.clone(),
+                    start: self.start + i,
+                    end: self.start + i + 1,
+                    char_start: self.char_start + i,
+                    char_end: self.char_start + i + 1,
+                })
+                .collect();
+        }
+        let t = self.as_str();
+        self.pieces(t.char_indices().map(|(i, c)| &t[i..i + c.len_utf8()]))
+            .collect()
+    }
+
     /// Appends `more`: in place when this view is the only one of its string
     /// and covers all of it, otherwise into a new string.
     pub fn push_str(&mut self, more: &str) {

@@ -1207,6 +1207,13 @@ impl<'p, 'a> Runtime<'p, 'a> {
             }
             // `+` may append to its left side in place, so it takes it.
             Ex::Binary(BinOp::Add, l, r) => {
+                // Counting: two integers, nothing to take.
+                if let (Some(Value::Int(x)), Some(Value::Int(y))) = (lend(fr, l), lend(fr, r)) {
+                    return x
+                        .checked_add(*y)
+                        .map(Value::Int)
+                        .ok_or_else(|| Halt::Error("number too large".into()));
+                }
                 let a = self.eval(fr, l)?;
                 let held;
                 add(a, value!(self, fr, r, held))?
@@ -1472,6 +1479,7 @@ static MISSING: Value = Value::Missing;
 /// fields of a name or a value written in the program: lent by the frame or
 /// the code, so looking at it copies nothing. `None` for anything else, and
 /// where reading a field would fail.
+#[inline]
 fn lend<'f>(fr: &'f Frame<'_, '_>, e: &'f Ex<'_>) -> Option<&'f Value> {
     match e {
         Ex::Const(v) | Ex::Text(v) => Some(v),
@@ -1737,7 +1745,7 @@ fn text_builtin(name: &str, f: TextFn, args: &[&Value]) -> Result<Value, Halt> {
         TextFn::Length => Value::Int(text(0)?.char_len() as i64),
         TextFn::Characters => {
             let t = text(0)?;
-            text_list(t.pieces(t.char_indices().map(|(i, c)| &t[i..i + c.len_utf8()])))
+            Value::list(t.characters().into_iter().map(Value::Text).collect())
         }
         TextFn::Trim => {
             let t = text(0)?;
