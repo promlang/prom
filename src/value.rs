@@ -230,14 +230,14 @@ impl<T> Payload<T> {
         self.data
     }
 
-    fn has_shape(&self, key: u64) -> bool {
+    pub(crate) fn has_shape(&self, key: u64) -> bool {
         self.shape.load(Ordering::Relaxed) == key
     }
 
     /// Remembers that the payload has the shape `key`. A payload never
     /// changes while it is shared, so whoever finds it to have a shape is
     /// right for as long as it is shared.
-    fn set_shape(&self, key: u64) {
+    pub(crate) fn set_shape(&self, key: u64) {
         self.shape.store(key, Ordering::Relaxed);
     }
 }
@@ -526,27 +526,27 @@ impl Text {
         })
     }
 
-    /// Each character, in order (each kept in the value itself).
-    pub fn characters(&self) -> Vec<Text> {
+    /// Each character, in order, as a text (kept in the value itself).
+    pub fn characters(&self) -> Vec<Value> {
         let s = self.as_str();
+        let mut out = Vec::with_capacity(self.char_len());
         if self.ascii() {
-            return s
-                .as_bytes()
-                .chunks(1)
-                .map(|b| {
-                    let mut bytes = [0u8; INLINE];
-                    bytes[0] = b[0];
-                    Text(Repr::Inline {
-                        len: 1,
-                        chars: 1,
-                        bytes,
-                    })
-                })
-                .collect();
+            out.extend(s.bytes().map(|b| {
+                let mut bytes = [0u8; INLINE];
+                bytes[0] = b;
+                Value::Text(Text(Repr::Inline {
+                    len: 1,
+                    chars: 1,
+                    bytes,
+                }))
+            }));
+        } else {
+            out.extend(
+                s.char_indices()
+                    .map(|(i, c)| Value::Text(Text::inline(&s[i..i + c.len_utf8()], 1))),
+            );
         }
-        s.char_indices()
-            .map(|(i, c)| Text::inline(&s[i..i + c.len_utf8()], 1))
-            .collect()
+        out
     }
 
     /// Appends `more`: in place when this view is the only one of its string
@@ -1182,6 +1182,27 @@ impl Schema {
                 conform_fields(&format!("{name}.{}", o.name), &o.fields, r).map(Value::from_fields)
             }
             _ => self.read(&v.to_json()),
+        }
+    }
+
+    /// The record shape this is: a [`Schema::Record`], or the record a
+    /// [`Schema::Again`] points back to.
+    pub(crate) fn record_shape(&self) -> Option<Schema> {
+        match self {
+            Schema::Record { .. } => Some(self.clone()),
+            Schema::Again { .. } => self.again().filter(|s| matches!(s, Schema::Record { .. })),
+            _ => None,
+        }
+    }
+
+    /// Whether a record that has a shape still has it once a field of
+    /// shape `field` is set to `v` (`None`: a field the type does not
+    /// declare, which keeps any value).
+    pub(crate) fn fits_field(field: Option<&FieldSchema>, v: &Value) -> bool {
+        match (field, v) {
+            (None, _) => true,
+            (Some(f), Value::Missing) => f.optional,
+            (Some(f), v) => f.schema.fits(v),
         }
     }
 

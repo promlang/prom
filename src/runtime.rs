@@ -241,6 +241,9 @@ pub struct Runtime<'p, 'a> {
     irs: Vec<Option<&'p ir::Ir>>,
     /// The registers of the frames of the virtual machine.
     stack: Vec<Option<Value>>,
+    /// The flows the loop of the virtual machine is running others in
+    /// (see `vm::Frame`).
+    frames: Vec<vm::Frame>,
 }
 
 /// One `ask`, as both engines give it to [`Runtime::ask_with`].
@@ -270,6 +273,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
             engine: Engine::default_engine(),
             irs: vec![],
             stack: vec![],
+            frames: vec![],
         }
     }
 
@@ -1070,6 +1074,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                             engine: Engine::Tree,
                             irs: vec![],
                             stack: vec![],
+            frames: vec![],
                         };
                         let done = rt.branch(shared, b);
                         (done, rt.trace, rt.path)
@@ -1828,7 +1833,7 @@ fn text_builtin(name: &str, f: TextFn, args: &[&Value]) -> Result<Value, Halt> {
         TextFn::Length => Value::Int(text(0)?.char_len() as i64),
         TextFn::Characters => {
             let t = text(0)?;
-            Value::list(t.characters().into_iter().map(Value::Text).collect())
+            Value::list(t.characters())
         }
         TextFn::Trim => {
             let t = text(0)?;

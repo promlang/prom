@@ -125,6 +125,22 @@ impl IrCache {
     }
 }
 
+/// A flow the loop of the virtual machine is running another one in
+/// ([`Runtime::exec_loop`]): where to come back to.
+pub(super) struct Frame {
+    ir: *const Ir,
+    base: usize,
+    /// The instruction after the `run`, and the register its value goes to.
+    pc: usize,
+    dst: Reg,
+    /// Where the values given start: the stack is cut back there.
+    scratch: usize,
+}
+
+// SAFETY: `ir` is a shared reference to an IR (which is `Sync`: runs on
+// other threads read it too) that outlives the frame; see `exec_loop`.
+unsafe impl Send for Frame {}
+
 /// What running one instruction gives ([`Runtime::vm_step`]).
 #[cfg_attr(not(prom_native), allow(dead_code))]
 pub(super) enum Step {
@@ -246,6 +262,23 @@ fn discard(v: Option<Value>) {
     } else {
         drop(v);
     }
+}
+
+/// Lets go of the registers from `from` on: those that hold a value to
+/// free free it, and the stack is cut back there.
+#[inline]
+fn drop_frame(stack: &mut Vec<Option<Value>>, from: usize) {
+    for r in &mut stack[from..] {
+        if !matches!(
+            r,
+            None | Some(Value::Int(_) | Value::Num(_) | Value::Bool(_) | Value::Missing)
+        ) {
+            drop(r.take());
+        }
+    }
+    // SAFETY: what is left above `from` needs no drop (no value, or a
+    // number, yes/no or `missing`), so it can be forgotten.
+    unsafe { stack.set_len(from.min(stack.len())) };
 }
 
 /// `*slot = Some(v)`, dropping the value it had only when that needs it.
@@ -415,6 +448,17 @@ impl<'p, 'a> Runtime<'p, 'a> {
     /// (`None` for one not given): checks that each is there, gives each
     /// its declared shape, and runs the flow. The caller drops the frame.
     fn vm_start(&mut self, ir: &Ir, flow: &FlowDecl, nb: usize) -> Result<Value, Halt> {
+        self.vm_check(ir, flow, nb)?;
+        self.depth += 1;
+        let out = self.run_ir(ir, nb);
+        self.depth -= 1;
+        out
+    }
+
+    /// The checks [`Runtime::vm_start`] makes before it runs a flow: not
+    /// too deep, every input there, and each of its declared shape.
+    #[inline]
+    fn vm_check(&mut self, ir: &Ir, flow: &FlowDecl, nb: usize) -> Result<(), Halt> {
         if self.depth >= MAX_DEPTH {
             return Err(too_deep());
         }
@@ -445,10 +489,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 Err(e) => return Err(Halt::Error(format!("input `{}`: {e}", i.name.name))),
             }
         }
-        self.depth += 1;
-        let out = self.run_ir(ir, nb);
-        self.depth -= 1;
-        out
+        Ok(())
     }
 
     /// Runs a whole flow on the frame at `base`: natively when the engine
@@ -485,12 +526,40 @@ impl<'p, 'a> Runtime<'p, 'a> {
     /// instructions that jump, and the simplest ones, are here; the others
     /// are in [`Runtime::step`], so that this loop stays small.
     #[inline]
-    fn exec_at<const ONE: bool>(
+    fn exec_at<const ONE: bool>(&mut self, ir: &Ir, base: usize, pc: usize) -> Result<Step, Halt> {
+        if ONE {
+            return self.exec_loop::<true>(ir, base, pc, 0);
+        }
+        let entry = self.frames.len();
+        let out = self.exec_loop::<false>(ir, base, pc, entry);
+        if out.is_err() && self.frames.len() > entry {
+            // A flow run in this loop failed: the frames of the flows it
+            // was running in go.
+            drop_frame(&mut self.stack, self.frames[entry].scratch);
+            self.depth -= self.frames.len() - entry;
+            self.frames.truncate(entry);
+        }
+        out
+    }
+
+    /// The loop of [`Runtime::exec_at`]. A `run` of a flow that runs on
+    /// the virtual machine does not call it again: the flow's frame is made
+    /// above, the place to come back to is kept in `self.frames` (those
+    /// above `entry` are this loop's), and the loop goes on in the flow;
+    /// its `finish` comes back.
+    #[inline]
+    fn exec_loop<const ONE: bool>(
         &mut self,
         ir: &Ir,
         base: usize,
         mut pc: usize,
+        entry: usize,
     ) -> Result<Step, Halt> {
+        // SAFETY: an IR outlives every run of it: the caller's is lent for
+        // this call, and those of the flows it runs are kept by the
+        // project's cache (`ir_of`) for as long as the project.
+        let mut ir: &Ir = unsafe { &*(ir as *const Ir) };
+        let mut base = base;
         // The value of an operand, lent.
         macro_rules! rd {
             ($op:expr) => {
@@ -718,7 +787,22 @@ impl<'p, 'a> Runtime<'p, 'a> {
                     }
                     set!(counter, Value::Int(rounds as i64 + 1));
                 }
-                Ins::Ret { a } => return Ok(Step::Ret(own!(a))),
+                Ins::Ret { a } => {
+                    let v = own!(a);
+                    if !ONE && self.frames.len() > entry {
+                        // Back to the flow that ran this one.
+                        let f = self.frames.pop().expect("a frame");
+                        drop_frame(&mut self.stack, f.scratch);
+                        self.depth -= 1;
+                        // SAFETY: see above.
+                        ir = unsafe { &*f.ir };
+                        base = f.base;
+                        pc = f.pc;
+                        set!(f.dst, v);
+                        continue;
+                    }
+                    return Ok(Step::Ret(v));
+                }
                 // The commonest built-ins on a value that is lent, when they
                 // cannot fail, here; the others in `vm_builtin`.
                 Ins::Call {
@@ -771,9 +855,23 @@ impl<'p, 'a> Runtime<'p, 'a> {
                     let v = self.vm_builtin(ir, base, f, args)?;
                     set!(dst, v);
                 }
-                Ins::Run { dst, call } => {
+                Ins::Run { dst, call } if ONE => {
                     let v = self.vm_call(ir, base, call)?;
                     set!(dst, v);
+                }
+                Ins::Run { dst, call } => {
+                    if let Some((callee, nb, scratch)) = self.vm_push(ir, base, call, dst)? {
+                        self.frames.push(Frame {
+                            ir: ir as *const Ir,
+                            base,
+                            pc,
+                            dst,
+                            scratch,
+                        });
+                        ir = callee;
+                        base = nb;
+                        pc = 0;
+                    }
                 }
                 Ins::Record { dst, rec } => {
                     let v = self.vm_record(ir, base, rec)?;
@@ -963,11 +1061,21 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 }
                 set!(dst, v);
             }
-            Ins::UpdateField { dst, name, a } => {
+            Ins::UpdateField { dst, upd, a } => {
                 let v = own!(a);
+                let u = &ir.updates[upd as usize];
                 if let Some(Value::Record(r)) = &mut self.stack[base + dst as usize] {
+                    // A record known to have its type's shape keeps it when
+                    // the value fits the field.
+                    let keep = u.keep.as_ref().and_then(|(key, field)| {
+                        (r.has_shape(*key) && Schema::fits_field(field.as_ref(), &v))
+                            .then_some(*key)
+                    });
                     // Copies the fields first if another name shares them.
-                    Arc::make_mut(r).insert(ir.names[name as usize].clone(), v);
+                    Arc::make_mut(r).insert(u.name.clone(), v);
+                    if let Some(key) = keep {
+                        r.set_shape(key);
+                    }
                 }
             }
             Ins::Push { list, name, a } => {
@@ -1333,6 +1441,67 @@ impl<'p, 'a> Runtime<'p, 'a> {
         out
     }
 
+    /// `run` in the loop of the virtual machine: makes the frame of the
+    /// flow run and makes the checks of [`Runtime::vm_start`], when the
+    /// flow is to run in the loop: gives its IR, its frame and where the
+    /// values given start (the frame goes once it is back there). A flow
+    /// that does not (it runs natively, or has two inputs of one name) is
+    /// run here, and its value set in `dst`.
+    #[inline(never)]
+    fn vm_push(
+        &mut self,
+        ir: &Ir,
+        base: usize,
+        call: u32,
+        dst: Reg,
+    ) -> Result<Option<(&'p Ir, usize, usize)>, Halt> {
+        let c = &ir.calls[call as usize];
+        let callee = self.ir_of(c.id, c.module, c.decl);
+        if !callee.distinct_inputs
+            || self.engine == Engine::Native && native::code(&self.p.shapes.ir, callee).is_some()
+        {
+            let v = self.vm_call(ir, base, call)?;
+            put(&mut self.stack[base + dst as usize], v);
+            return Ok(None);
+        }
+        // The frame first; then the values given, in written order, each
+        // straight into the register of its input.
+        let nb = self.stack.len();
+        self.stack.resize(nb + callee.regs as usize, None);
+        for (&op, input) in c.args.iter().zip(c.arg_input.iter()) {
+            match own(&mut self.stack, base, ir, op) {
+                Ok(v) => match input {
+                    Some(i) => {
+                        let slot = nb + callee.inputs[*i as usize] as usize;
+                        put(&mut self.stack[slot], v);
+                    }
+                    None => discard(Some(v)),
+                },
+                Err(h) => {
+                    drop_frame(&mut self.stack, nb);
+                    return Err(h);
+                }
+            }
+        }
+        for (from, &slot) in c.inputs.iter().zip(callee.inputs.iter()) {
+            // Inputs not given explicitly are passed by name.
+            if let From::Name(Some(s)) = *from {
+                let v = self.stack[base + s as usize].clone();
+                self.stack[nb + slot as usize] = v;
+            }
+        }
+        let p = self.p;
+        let Decl::Flow(flow) = &p.modules[c.module].ast.decls[c.decl] else {
+            unreachable!("a call names a flow")
+        };
+        if let Err(h) = self.vm_check(callee, flow, nb) {
+            drop_frame(&mut self.stack, nb);
+            return Err(h);
+        }
+        self.depth += 1;
+        Ok(Some((callee, nb, nb)))
+    }
+
     /// Runtime entry point: `ask`.
     fn vm_ask(&mut self, ir: &Ir, base: usize, ask: u32) -> Result<Value, Halt> {
         let a = &ir.asks[ask as usize];
@@ -1408,6 +1577,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                             engine,
                             irs: irs.clone(),
                             stack: frame.to_vec(),
+                            frames: vec![],
                         };
                         let done = rt.vm_branch(ir, 0, start);
                         (done, rt.trace, rt.path)
@@ -1472,3 +1642,8 @@ impl<'p, 'a> Runtime<'p, 'a> {
         Ok(())
     }
 }
+
+
+
+
+

@@ -30,7 +30,8 @@
 use super::code::TextFn;
 use super::{Runtime, has_fallback};
 use crate::ast::*;
-use crate::value::{Name, Schema, Value, name};
+use crate::value::{FieldSchema, Name, Schema, Value, name};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::AtomicU32;
 
@@ -73,6 +74,10 @@ pub(super) enum Ty {
     Bool,
     List,
     Record,
+    /// A record of a declared type: its shape is `Lower::recs[i]`.
+    Rec(u32),
+    /// A list whose items have the shape `Lower::items[i]`.
+    ListOf(u32),
     Table,
     Any,
 }
@@ -82,9 +87,20 @@ impl Ty {
         match (self, other) {
             (Ty::None, t) | (t, Ty::None) => t,
             (a, b) if a == b => a,
+            (Ty::Rec(_) | Ty::Record, Ty::Rec(_) | Ty::Record) => Ty::Record,
+            (Ty::ListOf(_) | Ty::List, Ty::ListOf(_) | Ty::List) => Ty::List,
             _ => Ty::Any,
         }
     }
+}
+
+/// `with` on a record of a declared type: the field set, and what it takes
+/// for the record to keep the shape it has (see [`Ins::UpdateField`]).
+pub(super) struct UpdateInfo {
+    pub name: Name,
+    /// The key of the record's shape, and the shape of the field (`None`
+    /// when the type does not declare it: any value keeps the shape).
+    pub keep: Option<(u64, Option<FieldSchema>)>,
 }
 
 /// `x.a.b`: a variable (or loop item, or input) and the fields read from
@@ -147,6 +163,9 @@ pub(super) struct CallInfo {
     /// The values after `with`, in written order.
     pub args: Box<[Op]>,
     pub inputs: Box<[From]>,
+    /// For each value after `with`, the input it gives (`None` when a
+    /// later value gives the same input).
+    pub arg_input: Box<[Option<u32>]>,
 }
 
 #[derive(Clone, Copy)]
@@ -328,10 +347,12 @@ pub(super) enum Ins {
         dst: Reg,
         a: Op,
     },
-    /// Field `name` (a name) of the record in `dst` is `a`.
+    /// A field of the record in `dst` is `a` ([`UpdateInfo`]). A record
+    /// known to have the shape of its declared type keeps it when the value
+    /// fits the field, so it is not checked again when given to a flow.
     UpdateField {
         dst: Reg,
-        name: u32,
+        upd: u32,
         a: Op,
     },
     /// `add a to list`.
@@ -500,6 +521,7 @@ pub(super) struct Ir {
     pub consts: Box<[Value]>,
     pub texts: Box<[Box<str>]>,
     pub names: Box<[Name]>,
+    pub updates: Box<[UpdateInfo]>,
     pub paths: Box<[PathInfo]>,
     pub lists: Box<[Box<[Op]>]>,
     pub records: Box<[RecordInfo]>,
@@ -618,6 +640,11 @@ struct Lower<'r, 'p, 'a> {
     texts: Vec<Box<str>>,
     text_at: HashMap<String, u32>,
     names: Vec<Name>,
+    updates: Vec<UpdateInfo>,
+    /// The shapes of the record types met ([`Ty::Rec`]).
+    recs: RefCell<Vec<Schema>>,
+    /// The shapes of the items of lists ([`Ty::ListOf`]).
+    items: RefCell<Vec<Schema>>,
     paths: Vec<PathInfo>,
     lists: Vec<Box<[Op]>>,
     records: Vec<RecordInfo>,
@@ -652,6 +679,9 @@ impl<'p, 'a> Runtime<'p, 'a> {
             texts: vec![],
             text_at: HashMap::new(),
             names: vec![],
+            updates: vec![],
+            recs: RefCell::new(vec![]),
+            items: RefCell::new(vec![]),
             paths: vec![],
             lists: vec![],
             records: vec![],
@@ -798,6 +828,7 @@ impl<'p> Lower<'_, 'p, '_> {
             consts: self.consts.into(),
             texts: self.texts.into(),
             names: self.names.into(),
+            updates: self.updates.into(),
             paths: self.paths.into(),
             lists: self.lists.into(),
             records: self.records.into(),
@@ -851,6 +882,22 @@ impl<'p> Lower<'_, 'p, '_> {
     fn name(&mut self, s: &str) -> u32 {
         self.names.push(name(s));
         (self.names.len() - 1) as u32
+    }
+
+    /// The [`UpdateInfo`] of setting field `name` of a record of type `t`.
+    fn update(&mut self, t: Ty, name: &str) -> u32 {
+        let keep = match t {
+            Ty::Rec(i) => {
+                let key = self.recs.borrow()[i as usize].shape_key();
+                key.map(|k| (k, self.field_of(t, name)))
+            }
+            _ => None,
+        };
+        self.updates.push(UpdateInfo {
+            name: crate::value::name(name),
+            keep,
+        });
+        (self.updates.len() - 1) as u32
     }
 
     fn label(&mut self) -> Label {
@@ -918,10 +965,20 @@ impl<'p> Lower<'_, 'p, '_> {
     /// nothing changes.
     fn infer(&mut self) {
         for i in &self.flow.inputs {
+            let named;
             let t = match &i.ty {
-                Some(t) => self.type_ref(t),
-                None => Ty::Any,
+                Some(t) => t,
+                None => {
+                    // An input written without a type has the type of its
+                    // name.
+                    named = TypeRef::Named(QualName {
+                        parts: vec![i.name.clone()],
+                        span: i.name.span,
+                    });
+                    &named
+                }
             };
+            let t = self.type_ref(self.m, t);
             self.var_ty.insert(&i.name.name, t);
         }
         loop {
@@ -934,21 +991,101 @@ impl<'p> Lower<'_, 'p, '_> {
         }
     }
 
-    fn type_ref(&self, t: &TypeRef) -> Ty {
+    /// What is known of a value of type `t`, written in module `m`.
+    fn type_ref(&self, m: usize, t: &TypeRef) -> Ty {
         match t {
             TypeRef::YesNo(_) => Ty::Bool,
-            TypeRef::List(..) => Ty::List,
+            TypeRef::List(..) => self.shape_ty(&self.rt.schema_in(m, t, &mut vec![], true)),
             TypeRef::Table(..) => Ty::Table,
             TypeRef::OneOf(..) => Ty::Any,
             TypeRef::Named(q) => match q.parts.as_slice() {
                 [n] if n.name == "text" => Ty::Text,
                 [n] if n.name == "integer" => Ty::Int,
                 [n] if n.name == "number" => Ty::Any,
-                _ => match self.rt.type_decl(self.m, q) {
-                    Some((_, Decl::Record(_))) => Ty::Record,
+                _ => match self.rt.type_decl(m, q) {
+                    Some((_, Decl::Record(_))) => {
+                        self.rec_ty(&self.rt.schema_in(m, t, &mut vec![], true))
+                    }
                     _ => Ty::Any,
                 },
             },
+        }
+    }
+
+    /// What is known of a value of shape `s`.
+    fn shape_ty(&self, s: &Schema) -> Ty {
+        match s {
+            Schema::Text => Ty::Text,
+            Schema::Integer => Ty::Int,
+            Schema::Bool => Ty::Bool,
+            Schema::List(inner) => {
+                // The same shape is the same type (else two `set`s of one
+                // list type would join to a list of unknown items).
+                let key = inner.shape_key();
+                let mut items = self.items.borrow_mut();
+                let at = key
+                    .and_then(|k| items.iter().position(|s| s.shape_key() == Some(k)))
+                    .unwrap_or_else(|| {
+                        items.push((**inner).clone());
+                        items.len() - 1
+                    });
+                Ty::ListOf(at as u32)
+            }
+            Schema::Table(_) => Ty::Table,
+            Schema::Record { .. } | Schema::Again { .. } => self.rec_ty(s),
+            _ => Ty::Any,
+        }
+    }
+
+    /// What is known of an item of a list of type `t`.
+    fn item_ty(&self, t: Ty) -> Ty {
+        match t {
+            Ty::ListOf(i) => {
+                let s = self.items.borrow()[i as usize].clone();
+                self.shape_ty(&s)
+            }
+            _ => Ty::Any,
+        }
+    }
+
+    /// [`Ty::Rec`] for the record shape `s`.
+    fn rec_ty(&self, s: &Schema) -> Ty {
+        let Some(s) = s.record_shape() else {
+            return Ty::Record;
+        };
+        let Schema::Record { id, .. } = &s else {
+            return Ty::Record;
+        };
+        let mut recs = self.recs.borrow_mut();
+        let at = match recs
+            .iter()
+            .position(|r| matches!(r, Schema::Record { id: i, .. } if i == id))
+        {
+            Some(at) => at,
+            None => {
+                recs.push(s);
+                recs.len() - 1
+            }
+        };
+        Ty::Rec(at as u32)
+    }
+
+    /// The shape of field `name` of a record of type `t`.
+    fn field_of(&self, t: Ty, name: &str) -> Option<FieldSchema> {
+        let Ty::Rec(i) = t else {
+            return None;
+        };
+        let recs = self.recs.borrow();
+        let fields = recs[i as usize].fields()?;
+        fields.iter().find(|f| f.name == name).cloned()
+    }
+
+    /// What is known of `x.f`, `x` being of type `t`: a field that may be
+    /// missing is not known.
+    fn field_ty(&self, t: Ty, name: &str) -> Ty {
+        match self.field_of(t, name) {
+            Some(f) if !f.optional => self.shape_ty(&f.schema),
+            _ => Ty::Any,
         }
     }
 
@@ -976,8 +1113,11 @@ impl<'p> Lower<'_, 'p, '_> {
                         self.infer_block(b, loops);
                     }
                 }
-                Stmt::ForEach { var, body, .. } => {
-                    loops.push((&var.name, Ty::Any));
+                Stmt::ForEach {
+                    var, iter, body, ..
+                } => {
+                    let t = self.item_ty(self.ty_in(iter, loops));
+                    loops.push((&var.name, t));
                     self.infer_block(body, loops);
                     loops.pop();
                 }
@@ -1032,6 +1172,17 @@ impl<'p> Lower<'_, 'p, '_> {
                     _ => Ty::Any,
                 },
             },
+            ExprKind::Field(b, f) => {
+                let t = self.ty_in(b, loops);
+                self.field_ty(t, &f.name)
+            }
+            ExprKind::Update(b, _) => match self.ty_in(b, loops) {
+                t @ (Ty::Rec(_) | Ty::Record) => t,
+                _ => Ty::Any,
+            },
+            ExprKind::Run(run) => self.gives_ty(run),
+            // An item of a list is there (or the run fails).
+            ExprKind::Index(l, _) => self.item_ty(self.ty_in(l, loops)),
             ExprKind::OneOf { .. } | ExprKind::Has(..) => Ty::Bool,
             ExprKind::List(_) => Ty::List,
             ExprKind::NewTable(_) => Ty::Table,
@@ -1047,6 +1198,25 @@ impl<'p> Lower<'_, 'p, '_> {
                     _ => Ty::Any,
                 },
                 _ => Ty::Any,
+            },
+            _ => Ty::Any,
+        }
+    }
+
+    /// What is known of the value a `run` gives: the type the flow says.
+    fn gives_ty(&self, run: &Run) -> Ty {
+        let rt = self.rt;
+        let target = match run.target.parts.as_slice() {
+            [f] => rt.flow_at(self.m, &f.name).map(|d| (self.m, d)),
+            [module, f] => rt
+                .module(self.m, &module.name)
+                .and_then(|t| rt.flow_at(t, &f.name).map(|d| (t, d))),
+            _ => None,
+        };
+        match target.map(|(m, d)| (m, &rt.p.modules[m].ast.decls[d])) {
+            Some((m, Decl::Flow(f))) => match &f.gives {
+                Some(t) => self.type_ref(m, t),
+                None => Ty::Any,
             },
             _ => Ty::Any,
         }
@@ -1245,7 +1415,8 @@ impl<'p> Lower<'_, 'p, '_> {
                     item,
                     exit,
                 });
-                self.loops.push((&var.name, item, Ty::Any));
+                let t = self.item_ty(self.ty(iter));
+                self.loops.push((&var.name, item, t));
                 self.block(body, loop_slot);
                 self.loops.pop();
                 self.emit(Ins::Jmp { to: head });
@@ -1854,24 +2025,26 @@ impl<'p> Lower<'_, 'p, '_> {
                         })
                         .collect();
                     let dst = self.tmp();
+                    let t = self.ty(base);
                     self.emit(Ins::UpdateStart { dst, a });
                     for ((k, _), r) in fields.iter().zip(values) {
-                        let name = self.name(&k.name);
+                        let upd = self.update(t, &k.name);
                         self.emit(Ins::UpdateField {
                             dst,
-                            name,
+                            upd,
                             a: Op::Tmp(r),
                         });
                     }
                     return Op::Tmp(dst);
                 }
+                let t = self.ty(base);
                 let a = self.expr(base);
                 let dst = self.tmp();
                 self.emit(Ins::UpdateStart { dst, a });
                 for (k, v) in fields {
                     let a = self.expr(v);
-                    let name = self.name(&k.name);
-                    self.emit(Ins::UpdateField { dst, name, a });
+                    let upd = self.update(t, &k.name);
+                    self.emit(Ins::UpdateField { dst, upd, a });
                 }
                 Op::Tmp(dst)
             }
@@ -1917,6 +2090,14 @@ impl<'p> Lower<'_, 'p, '_> {
                     None => From::Name(self.lookup(name)),
                 }
             })
+            .collect::<Box<[From]>>();
+        let arg_input = (0..args.len())
+            .map(|k| {
+                let i = inputs
+                    .iter()
+                    .position(|f| matches!(f, From::Arg(j) if *j == k));
+                i.map(|i| i as u32)
+            })
             .collect();
         self.calls.push(CallInfo {
             module,
@@ -1924,6 +2105,7 @@ impl<'p> Lower<'_, 'p, '_> {
             id,
             args: args.into(),
             inputs,
+            arg_input,
         });
         let dst = self.tmp();
         self.emit(Ins::Run {
@@ -2023,6 +2205,7 @@ impl<'p> Lower<'_, 'p, '_> {
         let info = (self.inlines.len() - 1) as u32;
         self.emit(Ins::Inputs { info });
         // The tables of the flow, after this flow's.
+        let ub = self.updates.len() as u32;
         let (cb, tb, nb, pb, lb, rb, sb) = (
             self.consts.len() as u32,
             self.texts.len() as u32,
@@ -2046,6 +2229,12 @@ impl<'p> Lower<'_, 'p, '_> {
         self.consts.extend(callee.consts.iter().cloned());
         self.texts.extend(callee.texts.iter().cloned());
         self.names.extend(callee.names.iter().cloned());
+        for u in callee.updates.iter() {
+            self.updates.push(UpdateInfo {
+                name: u.name.clone(),
+                keep: u.keep.clone(),
+            });
+        }
         for p in callee.paths.iter() {
             self.paths.push(PathInfo {
                 slot: reg(p.slot),
@@ -2228,9 +2417,9 @@ impl<'p> Lower<'_, 'p, '_> {
                     dst: reg(dst),
                     a: op(a),
                 },
-                Ins::UpdateField { dst, name, a } => Ins::UpdateField {
+                Ins::UpdateField { dst, upd, a } => Ins::UpdateField {
                     dst: reg(dst),
-                    name: name + nb,
+                    upd: upd + ub,
                     a: op(a),
                 },
                 Ins::Push { list, name, a } => Ins::Push {
