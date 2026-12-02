@@ -72,11 +72,12 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 - Performance (PROM-42, milestone M7 part 2; spec/ir.md §1, §4, §5, §9):
   values are cheaper to make, copy and change, on every engine. The prom
-  checker on `selfhost/` takes CHECKER_VM on the virtual machine and
-  CHECKER_NATIVE on the native engine; the prom lexer and parser on its 8
-  modules READ_ALL; `prom check --selfhost selfhost` CLI_TIMES (processor
-  time, release build, `tests/selfhost_bench.rs`). Less than the 2 times
-  aimed at: most of what is left is spread over running flows (calls, about
+  checker on `selfhost/` takes 0.077 s instead of 0.107 s on the virtual
+  machine (1.4 times as fast) and 0.077 s instead of 0.108 s on the native
+  engine; the prom lexer and parser on its 8 modules 0.38 s instead of
+  0.41 s; `prom check --selfhost selfhost` 0.48 s instead of 0.54 s, and
+  0.12 s instead of 0.15 s with the parse cache (processor time, release
+  build, `tests/selfhost_bench.rs`). Less than the 2 times aimed at: most of what is left is spread over running flows (calls, about
   a fifth) and over many instructions that each cost little. Programs do
   exactly what they did.
   - A text of at most 14 bytes (a name, a keyword, a character, a number
@@ -103,7 +104,8 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   - Native code reads fields of records (paths), compares texts (`is
     "text"`, `when` on written texts) and works out `count` and `length`
     itself, with small helpers of the kernel, instead of a step of the
-    virtual machine.
+    virtual machine (a loop over the fields of records runs about twice as
+    fast); compiling takes about a fifth longer.
 - Flows run on a virtual machine. The first time a run needs a flow, it is
   lowered to an intermediate representation (IR): instructions over
   numbered registers, with explicit jumps between blocks, operations typed
