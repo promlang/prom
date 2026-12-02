@@ -321,7 +321,7 @@ PROM_CASES=3000 PROM_SEED=7 cargo test --release --test selfhost_checker -- --ig
 
 ### Status
 
-All 193 inputs match: 376 diagnostics with the codes of part 1, on the
+All 195 inputs match: 412 diagnostics with the codes of part 1, on the
 files, projects and error fixtures of the repository. Six fixtures were added for codes
 no file showed (`duplicate_names`, `empty_choice`, `use_twice`,
 `ambiguous_names`, `tests_flow`, `test_without_flow`), one for the
@@ -330,7 +330,7 @@ for the bugs of the Rust checker found on the way (`duplicate_first`,
 `ambiguous_types`, `question_slugs`, `unchecked_values`; see below).
 `KNOWN_MISMATCHES` is empty; as for the lexer and the parser, the test
 fails if an input stops matching or if a listed one starts to match. About
-16,500 randomly broken inputs were compared too; all match.
+18,000 randomly broken inputs were compared too; all match.
 
 Size: `checker.prom` 949 lines, `statements.prom` 756, `places.prom` 352,
 of which the types of the tree take 215 lines. Speed: checking the
