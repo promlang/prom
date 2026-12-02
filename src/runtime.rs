@@ -35,7 +35,11 @@ mod ir;
 mod native;
 mod vm;
 use code::{About, AskCode, Branch, Call, Code, Ex, From, RunCode, Slot, St, TextFn};
-pub use native::{NativeStats, native_stats};
+#[cfg(prom_native)]
+pub use native::PROM_RT_ABI;
+pub use native::{
+    NativeObject, NativeStats, native_object, native_stats, set_native_cache, use_native_code,
+};
 pub use vm::Engine;
 
 /// Which question: module index, flow name, question name.

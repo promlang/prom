@@ -1,13 +1,13 @@
 //! The command line for traces: saving the trace of `prom run`, and the
 //! `prom trace` and `prom replay` commands (spec/trace.md).
 
-use crate::{load_checked, paint};
-use prom::ast::FlowDecl;
-use prom::project::Project;
-use prom::runtime::{Halt, Runtime, StepKey, TraceEntry};
-use prom::testing;
-use prom::trace::{self, Recorded, Replay, Run};
-use prom::value::Value;
+use super::{load_checked, paint};
+use crate::ast::FlowDecl;
+use crate::project::Project;
+use crate::runtime::{Halt, Runtime, StepKey, TraceEntry};
+use crate::testing;
+use crate::trace::{self, Recorded, Replay, Run};
+use crate::value::Value;
 use serde_json::Value as Json;
 use std::collections::HashMap;
 use std::io::IsTerminal;

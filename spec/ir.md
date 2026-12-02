@@ -14,8 +14,8 @@ program:
   `prom replay`, `prom serve` and the browser playground;
 - the **native engine** (experimental, §9), which compiles the same IR to
   machine code with Cranelift, inside the `prom` process, with the Rust
-  runtime as its kernel (`PROM_ENGINE=native`, `prom run --native`); later
-  also ahead of time (`prom build`).
+  runtime as its kernel (`PROM_ENGINE=native`, `prom run --native`), and
+  also ahead of time into an executable (`prom build`).
 
 So the IR is shaped for both: explicit control flow, registers, operations
 typed where the types are known, and every service the code needs from the
@@ -323,16 +323,97 @@ instruction, as `vm_step`), `prom_rt_clear` (a register lets its value
 go) and the helpers above, which only look at values and never fail (a
 case they do not handle sends the instruction to `prom_rt_step`). They
 take the context of the running flow (its registers, the runtime, the IR)
-or the address of a value, and are the boundary an ahead-of-time build
-will link against. The address of a register's value is the register
+or the address of a value, and are the boundary native code is linked
+against: exported C symbols of the kernel, which generated code names
+through relocations. The address of a register's value is the register
 itself (`Option<Value>` holds a value in the same bytes as `Value`, which
 the engine checks with the layout).
+
+**Code without addresses.** Generated code holds no address of the
+process that compiled it: it finds the registers, the flow's constants
+(`Ir::consts`) and `missing` through the context, names a text of the IR
+by its number (`prom_rt_is_text(ctx, value, text)`), and calls the kernel
+through relocations. So the same machine code can be kept on disk and
+loaded into another process, or written to an object file and linked into
+an executable.
 
 `PROM_NATIVE_STATS=1` prints, when `prom` ends, how many flows were
 compiled, how many run on the virtual machine and why, how many
 instructions were compiled inline and through the kernel, and how long
 compiling took.
 
-**Cost.** A flow is compiled when it first runs, every time `prom` starts:
-on short runs, compiling can take longer than running. Compiled code is
-not cached between runs yet.
+**Cost, and the cache.** A flow is compiled when it first runs: on short
+runs, compiling can take longer than running (about 0.2 s for the 153
+flows `prom check --selfhost` runs on `selfhost/` without caches). So
+`prom run`, `test`, `check --selfhost`, `replay` and `serve` keep the code
+of each flow in `.prom-cache/native/` in the project root, and the next
+run loads it instead (`src/runtime/native/jit.rs`):
+
+- An entry holds the flow's machine code and its relocations (the
+  offset, the kind, and which kernel function), not an object file. A hit
+  is given to Cranelift's JIT module as bytes
+  (`Module::define_function_bytes`), which places the code in executable
+  memory and applies the relocations against the kernel of the running
+  process, as it does for code it has just compiled.
+- It is found by a hash of the flow's **fingerprint** and a **key**. The
+  fingerprint is what the code is made from: the instructions, the
+  registers, the kind of each constant and the value of each number and
+  yes/no (the code holds those), the labels of each switch and the inputs
+  of flows run in place. The key is the prom version, the fingerprint of
+  the sources prom was built from, `PROM_NATIVE_BUILD` (`build.rs`: also
+  `Cargo.lock`, so the version of Cranelift, the Rust compiler, the target
+  and the profile), the target triple, the code generator's settings and
+  the layout of values. Any change to one of them is a miss.
+- The entry holds the key and the fingerprint in full and a checksum of
+  the code, and is used only when all three match and the code makes
+  sense (each relocation of a known kind, naming a kernel function, inside
+  the code); anything else is compiled again and the entry written again,
+  whole or not at all (written to a file of its own, then renamed), like
+  the parse cache. `--no-cache` neither reads nor writes it; outside the
+  command line (the library) it is off unless
+  `runtime::set_native_cache` names a folder.
+
+On `prom check --selfhost selfhost` (release build, Apple M-series, the
+parse caches warm): 134 ms on the virtual machine; on the native engine,
+264 ms when it compiles its 87 flows and writes them to the cache, and
+148 ms when it loads them (7 ms of loading). Compiling a flow only after
+it ran a number of times (tiering by calls) was tried: on the checker,
+whose flows run thousands of times, it saved at most 10% of a cold run
+and never beat the virtual machine, so it was left out; the cache is what
+makes short runs cheap.
+
+**Ahead of time: `prom build`.** `prom build` (core.md §10) lowers every
+flow of the project and compiles each with the same code generator, for
+the host, as position-independent code, into one object file written
+with `cranelift-object` (`src/runtime/native/aot.rs`). The object holds:
+
+- each compiled flow, as a local function whose calls of the kernel are
+  left to the linker;
+- `prom_flows`: each flow's fingerprint and the address of its code;
+- `prom_program`: the project's files (`prom.toml`, the modules, the
+  `.md` and `.txt` documents), the flow to run and the build of prom;
+- `main`, which calls `prom_rt_main(argc, argv, program, length, flows,
+  count, &prom_rt_abi_<build>)`.
+
+The system's C compiler links it against `libprom_rt.a`, the prom library
+built as a static library (the `rt/` crate): the virtual machine, the
+kernel functions and `prom_rt_main`. Only a runtime of the same build
+defines `prom_rt_abi_<build>`, so linking against another one fails
+(and the runtime checks the build named in the program again). The
+executable loads the project from `prom_program`, lowers the flows as
+`prom run` does, and gives each flow the code whose fingerprint matches
+its IR; it compiles nothing. (The runtime is the whole prom library, so
+the executable still carries Cranelift, about 2.4 MB of it, which it
+never uses: a runtime without the compiler would make it smaller.) A
+flow without compiled code (`together`) runs on the virtual machine.
+`tests/engines.rs` builds the flow of each test of each example and
+fixture, runs it with the test's inputs and a provider that answers what
+the test pretends, and compares output, messages, exit code and trace
+with `prom run` on the virtual machine.
+
+On Apple silicon, a release build makes a 5.0 MB executable for
+`examples/reply` (4.1 MB stripped) in 0.08 s, and the same for
+`examples/support` (3 flows compiled), linking included. A loop of 10
+million additions takes 83 ms as an executable, 84 ms with `prom run
+--native` (cache warm), and 317 ms on the virtual machine; a run that does
+almost nothing takes the same time either way (about 10 ms).

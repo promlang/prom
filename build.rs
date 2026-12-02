@@ -45,6 +45,37 @@ fn main() {
     }
     println!("cargo:rustc-env=PROM_SOURCE_HASH={h:016x}");
 
+    // `PROM_NATIVE_BUILD`: what else machine code compiled by this build
+    // depends on besides the sources: the locked versions of the crates
+    // (Cranelift), the compiler, the target and the profile. The cache of
+    // native code (`.prom-cache/native/`) keys its entries with it, and
+    // `prom build` links only against a runtime built the same way.
+    println!("cargo:rerun-if-changed=Cargo.lock");
+    let lock = std::fs::read(root.join("Cargo.lock")).unwrap_or_default();
+    let mut h2 = h;
+    let mut eat = |bytes: &[u8]| {
+        for &b in bytes {
+            h2 ^= u64::from(b);
+            h2 = h2.wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    let rustc = std::env::var_os("RUSTC")
+        .and_then(|r| std::process::Command::new(r).arg("-vV").output().ok())
+        .map(|o| o.stdout)
+        .unwrap_or_default();
+    eat(&(lock.len() as u64).to_le_bytes());
+    eat(&lock);
+    eat(&rustc);
+    for k in ["TARGET", "PROFILE", "OPT_LEVEL", "DEBUG"] {
+        eat(k.as_bytes());
+        eat(std::env::var(k).unwrap_or_default().as_bytes());
+    }
+    println!("cargo:rustc-env=PROM_NATIVE_BUILD={h2:016x}");
+    println!(
+        "cargo:rustc-env=PROM_TARGET={}",
+        std::env::var("TARGET").unwrap_or_default()
+    );
+
     // `cfg(prom_native)`: the native engine (`src/runtime/native/`) is
     // built: the `native` feature, on a 64-bit target that is not
     // WebAssembly (Cranelift does not run in a browser).

@@ -264,6 +264,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "cranelift-object"
+version = "0.138.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "12a75921e380c620472c8338905b817a7fc292f49817b8694f62688292a30764"
+dependencies = [
+ "anyhow",
+ "cranelift-codegen",
+ "cranelift-control",
+ "cranelift-module",
+ "gimli",
+ "log",
+ "object",
+ "target-lexicon",
+]
+
+[[package]]
 name = "cranelift-srcgen"
 version = "0.138.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -655,6 +671,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "521739c6d2bac4aa25192232afe6841231376b2b26d4d9fae5ecf8ca5772e441"
 
 [[package]]
+name = "object"
+version = "0.40.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dd229a0361b9d0d4396176e02d65897f487eebeab7caa6d443855ee152ca0b9c"
+dependencies = [
+ "crc32fast",
+ "hashbrown 0.17.1",
+ "indexmap",
+ "memchr",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -699,6 +727,7 @@ dependencies = [
  "cranelift-jit",
  "cranelift-module",
  "cranelift-native",
+ "cranelift-object",
  "lsp-server",
  "lsp-types",
  "serde_json",
@@ -728,6 +757,13 @@ name = "prom-provider-claude-code"
 version = "0.6.0"
 dependencies = [
  "serde_json",
+]
+
+[[package]]
+name = "prom-rt"
+version = "0.6.0"
+dependencies = [
+ "prom",
 ]
 
 [[package]]

@@ -293,8 +293,9 @@ pub fn check(
 /// [`check`]; with `use_cache`, the trees of the Rust parser (used to load
 /// the project) and what the prom parser gives for each file are kept in
 /// `.prom-cache/` under the project root and taken from there when the
-/// file has not changed (`crate::cache`). The document is the same either
-/// way.
+/// file has not changed (`crate::cache`), and the native engine keeps the
+/// machine code of flows there (`.prom-cache/native/`). The document is the
+/// same either way.
 pub fn check_cached(
     target: &Path,
     shown_root: impl Fn(&Project) -> String,
@@ -309,6 +310,9 @@ pub fn check_cached(
     let root = shown_root(&project);
     if use_cache {
         selfhost_cached(&project.root);
+        // The native engine keeps the code of the checker's flows there
+        // too (`crate::runtime::set_native_cache`).
+        crate::runtime::set_native_cache(Some(&project.root));
     }
     let session = || match use_cache {
         true => Session::with_cache(SelfhostCache::new(&project.root, sources_hash())),

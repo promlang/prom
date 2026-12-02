@@ -1,0 +1,15 @@
+[package]
+name = "prom-rt"
+version = "0.6.0"
+edition = "2024"
+description = "The prom runtime as a static library: what executables made by `prom build` link against"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/promlang/prom"
+publish = false
+
+[lib]
+name = "prom_rt"
+crate-type = ["staticlib"]
+
+[dependencies]
+prom = { path = ".." }

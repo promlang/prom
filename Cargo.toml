@@ -27,6 +27,8 @@ cranelift-frontend = { version = "0.138", optional = true }
 cranelift-jit = { version = "0.138", optional = true }
 cranelift-module = { version = "0.138", optional = true }
 cranelift-native = { version = "0.138", optional = true }
+# `prom build`: native code written to an object file, linked by `cc`.
+cranelift-object = { version = "0.138", optional = true }
 
 [features]
 default = ["native"]
@@ -37,11 +39,12 @@ native = [
     "dep:cranelift-jit",
     "dep:cranelift-module",
     "dep:cranelift-native",
+    "dep:cranelift-object",
 ]
 
 [workspace]
-members = [".", "providers/anthropic", "providers/claude-code", "playground"]
-default-members = [".", "providers/anthropic", "providers/claude-code"]
+members = [".", "providers/anthropic", "providers/claude-code", "playground", "rt"]
+default-members = [".", "providers/anthropic", "providers/claude-code", "rt"]
 
 [profile.release]
 lto = true

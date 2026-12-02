@@ -6,14 +6,103 @@
 //! flows of both kinds run each other through the runtime entry points
 //! (`vm_call`, `vm_start`), so either can call the other.
 //!
+//! The machine code of a flow holds no address of the process that made
+//! it, so it is also kept between runs (`.prom-cache/native/`, see
+//! [`set_native_cache`]) and compiled ahead of time into an executable
+//! (`prom build`, `aot.rs`).
+//!
 //! The engine is built only with the `native` feature (on by default) and
 //! never for WebAssembly; elsewhere [`AVAILABLE`] is `false` and the virtual
 //! machine runs every flow.
 
 #[cfg(prom_native)]
+mod aot;
+#[cfg(prom_native)]
 mod jit;
 #[cfg(prom_native)]
-pub(super) use jit::{AVAILABLE, Jit, NativeFn, code, run, stats};
+pub(super) use jit::{AVAILABLE, Jit, NativeFn, code, run, set_ahead_of_time, set_cache, stats};
+
+/// Defined only by a runtime of this very build of prom (`build.rs`,
+/// `PROM_NATIVE_BUILD`): the object `prom build` writes refers to it, so it
+/// links only against such a runtime.
+#[cfg(prom_native)]
+#[unsafe(export_name = concat!("prom_rt_abi_", env!("PROM_NATIVE_BUILD")))]
+pub static PROM_RT_ABI: u8 = 0;
+
+/// An object file of a program's flows compiled ahead of time, made by
+/// [`native_object`] for `prom build`.
+pub struct NativeObject {
+    pub bytes: Vec<u8>,
+    /// How many flows were compiled to machine code.
+    pub native_flows: usize,
+    /// The flows left to the virtual machine, and why.
+    pub vm_flows: Vec<(String, usize)>,
+}
+
+/// Keeps the machine code of compiled flows in `.prom-cache/native/` under
+/// `root` (the project root), or nowhere with `None` (the default). An
+/// entry is found by a fingerprint of the flow's IR and a key naming the
+/// build of prom, the target and the code generator's settings; it is
+/// used only when both match and its checksum is right, else the flow is
+/// compiled again and the entry written again.
+pub fn set_native_cache(root: Option<&std::path::Path>) {
+    #[cfg(prom_native)]
+    set_cache(root.map(std::path::Path::to_path_buf));
+    #[cfg(not(prom_native))]
+    let _ = root;
+}
+
+/// Every flow of `project`, lowered and compiled to an object file;
+/// `program` is put in it as `prom_program` (see `src/runtime/native/aot.rs`).
+pub fn native_object(
+    project: &crate::project::Project,
+    program: &[u8],
+) -> Result<NativeObject, String> {
+    #[cfg(prom_native)]
+    {
+        struct NoAi;
+        impl super::Ai for NoAi {
+            fn ask(&self, _: &super::AskRequest) -> Result<super::Answer, super::Halt> {
+                Err(super::Halt::NeedsAi("no AI while building".into()))
+            }
+        }
+        let mut rt = super::Runtime::new(project, &NoAi);
+        let irs = rt.all_irs();
+        aot::object(&irs, program)
+    }
+    #[cfg(not(prom_native))]
+    {
+        let _ = (project, program);
+        Err("this build of prom has no native engine (the `native` feature)".into())
+    }
+}
+
+/// The machine code of the flows of a program `prom build` made: its
+/// fingerprint and address. From then on, a flow runs that code when its
+/// fingerprint is in `table`, and on the virtual machine otherwise; no flow
+/// is compiled in the process.
+///
+/// # Safety
+///
+/// Each address is code compiled by this build of prom for the flow with
+/// that fingerprint (the program's `prom_flows`), alive as long as the
+/// process.
+pub unsafe fn use_native_code(table: &[(u128, *const u8)]) {
+    #[cfg(prom_native)]
+    set_ahead_of_time(
+        table
+            .iter()
+            // SAFETY: as the caller promises.
+            .map(|&(fp, at)| {
+                (fp, unsafe {
+                    std::mem::transmute::<*const u8, NativeFn>(at)
+                })
+            })
+            .collect(),
+    );
+    #[cfg(not(prom_native))]
+    let _ = table;
+}
 
 #[cfg(not(prom_native))]
 mod off {
@@ -56,8 +145,12 @@ pub(super) use off::*;
 /// What the native engine has done in this process so far.
 #[derive(Clone, Debug, Default)]
 pub struct NativeStats {
-    /// Flows compiled to native code.
+    /// Flows compiled to native code (or found compiled: in the cache, or
+    /// in the program `prom build` made).
     pub native_flows: usize,
+    /// Of those, the flows whose code was found in the cache
+    /// (`.prom-cache/native/`) instead of compiled.
+    pub cached_flows: usize,
     /// Flows that run on the virtual machine instead, and why: the
     /// instruction or the problem that kept each from being compiled.
     pub vm_flows: Vec<(String, usize)>,

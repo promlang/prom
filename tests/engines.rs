@@ -18,7 +18,14 @@
 //! must also give the same document of the checker written in prom for
 //! every checker input: each `.prom` file under `examples/`,
 //! `tests/fixtures/` and `selfhost/`, and each folder that holds one. The engine is chosen for the whole process,
-//! so everything runs in one test.
+//! so everything runs in one test. The native engine runs twice, with a
+//! cache of compiled code: compiling, then loading each flow from the
+//! cache.
+//!
+//! In processes of their own: executables made by `prom build` do what
+//! `prom run` does on the virtual machine, for the flow of each test of each
+//! example and fixture; and the cache of native code (`.prom-cache/native/`)
+//! is used, repaired when damaged, and left alone with `--no-cache`.
 
 use prom::check_json;
 use prom::project;
@@ -90,13 +97,28 @@ fn the_engines_agree() {
     };
     let mut engines = vec![("tree", run_all(Engine::Tree))];
     if Engine::native_available() {
+        // Twice, with a cache of compiled code: compiled (and written to
+        // the cache), then found in the cache.
+        let cache = scratch("engines-cache");
+        prom::runtime::set_native_cache(Some(&cache));
         let before = prom::runtime::native_stats();
         engines.push(("native", run_all(Engine::Native)));
-        let after = prom::runtime::native_stats();
-        // The native engine really ran: it compiled flows.
+        let cold = prom::runtime::native_stats();
+        engines.push(("native, from the cache", run_all(Engine::Native)));
+        let warm = prom::runtime::native_stats();
+        prom::runtime::set_native_cache(None);
+        let _ = std::fs::remove_dir_all(&cache);
+        // The native engine really ran: it compiled flows...
         assert!(
-            after.native_flows > before.native_flows,
+            cold.native_flows > before.native_flows,
             "the native engine compiled nothing"
+        );
+        // ... and the second time found each in the cache.
+        let flows = warm.native_flows - cold.native_flows;
+        let found = warm.cached_flows - cold.cached_flows;
+        assert!(
+            flows > 0 && found == flows,
+            "{found} of {flows} flow(s) found in the cache"
         );
     }
     let vm = run_all(Engine::Vm);
@@ -207,4 +229,490 @@ fn every_checker_input_agrees() {
         differ.len(),
         differ.join("\n")
     );
+}
+
+// ----- `prom build` and the cache of native code -----
+
+/// A folder of its own under the system's temporary folder, empty.
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("prom-engines-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// What a run printed and how it ended.
+#[derive(Debug, PartialEq)]
+struct Ran {
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+fn ran(out: std::process::Output) -> Ran {
+    Ran {
+        code: out.status.code(),
+        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+        stderr: without_times(&String::from_utf8_lossy(&out.stderr)),
+    }
+}
+
+/// `text` with each time in milliseconds (`12 ms`) written `N ms`, and
+/// the note on what the native engine did left out.
+fn without_times(text: &str) -> String {
+    let mut out = String::new();
+    for line in text.lines().filter(|l| !l.starts_with("native: ")) {
+        let words: Vec<&str> = line.split(' ').collect();
+        let mut kept = vec![];
+        for (i, w) in words.iter().enumerate() {
+            let is_ms = words.get(i + 1) == Some(&"ms");
+            if is_ms && !w.is_empty() && w.chars().all(|c| c.is_ascii_digit()) {
+                kept.push("N");
+            } else {
+                kept.push(w);
+            }
+        }
+        out.push_str(&kept.join(" "));
+        out.push('\n');
+    }
+    out
+}
+
+/// A provider (spec/providers.md) that answers each question with the
+/// answer pretended for its step in `FAKE_ANSWERS` (a file of
+/// `step<TAB>json` lines: the first for the first time the step is asked,
+/// and so on; past the last one, it fails), else with the first option the
+/// schema allows, else with a text. It counts in the folder `FAKE_STATE`.
+#[cfg(unix)]
+const FAKE_PROVIDER: &str = r#"#!/bin/sh
+case "$1" in ready) exit 0 ;; prices) exit 1 ;; esac
+req=$(cat)
+step=$(printf '%s' "$req" | sed -n 's/.*"step":"\([^"]*\)".*/\1/p')
+count="$FAKE_STATE/$(printf '%s' "$step" | tr -c 'A-Za-z0-9' '_')"
+n=$(cat "$count" 2>/dev/null || echo 0)
+n=$((n + 1))
+echo "$n" > "$count"
+total=$(cat "$FAKE_STATE/all" 2>/dev/null || echo 0)
+echo $((total + 1)) > "$FAKE_STATE/all"
+if [ "$total" -gt 100 ]; then echo "too many questions" >&2; exit 1; fi
+has=$(awk -F '\t' -v s="$step" '$1 == s { k++ } END { print k + 0 }' "$FAKE_ANSWERS")
+if [ "$has" -gt 0 ]; then
+  ans=$(awk -F '\t' -v s="$step" -v n="$n" '$1 == s { k++; if (k == n) { print $2; exit } }' "$FAKE_ANSWERS")
+  if [ -z "$ans" ]; then echo "no more answers for $step" >&2; exit 1; fi
+else
+  first=$(printf '%s' "$req" | sed -n 's/.*"enum":\["\([^"]*\)".*/\1/p')
+  if [ -n "$first" ]; then ans="\"$first\""; else ans='"a made-up answer"'; fi
+fi
+printf '{"answer":%s,"usage":{"input_tokens":3,"output_tokens":2}}\n' "$ans"
+"#;
+
+/// A folder holding [`FAKE_PROVIDER`] under the names `auto` looks for.
+#[cfg(unix)]
+fn fake_providers(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    for name in ["anthropic", "claude-code"] {
+        let f = dir.join(format!("prom-provider-{name}"));
+        std::fs::write(&f, FAKE_PROVIDER).unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+/// A command run with only the providers in `providers` and the system's
+/// tools, and none of the variables that change how prom runs.
+fn isolated(program: &Path, providers: &Path) -> std::process::Command {
+    let mut c = std::process::Command::new(program);
+    for var in [
+        "PROM_ENGINE",
+        "PROM_INTERP",
+        "PROM_NATIVE_STATS",
+        "ANTHROPIC_API_KEY",
+    ] {
+        c.env_remove(var);
+    }
+    c.env("PATH", "/usr/bin:/bin")
+        .env("PROM_PROVIDERS", providers)
+        .env("NO_COLOR", "1");
+    c
+}
+
+fn prom_exe() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_prom"))
+}
+
+/// Whether `prom build` can run here: the native engine is built in, and
+/// the system has a C compiler to link with. The runtime library it links
+/// against is built first, as `cargo build -p prom-rt` (`cargo test` does
+/// not build it).
+#[cfg(unix)]
+fn can_build() -> bool {
+    if !Engine::native_available() {
+        eprintln!("skipped: no native engine in this build");
+        return false;
+    }
+    let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
+    if std::process::Command::new(&cc)
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        eprintln!("skipped: no C compiler (`{cc}`) to link with");
+        return false;
+    }
+    let lib = prom_exe().with_file_name("libprom_rt.a");
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let mut c = std::process::Command::new(cargo);
+    c.current_dir(root()).args(["build", "-q", "-p", "prom-rt"]);
+    if prom_exe().components().any(|c| c.as_os_str() == "release") {
+        c.arg("--release");
+    }
+    let out = c.output().expect("cargo runs");
+    assert!(
+        out.status.success() && lib.is_file(),
+        "cannot build the runtime library: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    true
+}
+
+/// One run to compare: a flow of a file, its inputs as JSON, and the
+/// answers its test pretends (lines for [`FAKE_PROVIDER`]).
+struct Case {
+    file: PathBuf,
+    flow: String,
+    input: String,
+    answers: String,
+    name: String,
+}
+
+/// A run for each test of each example and fixture whose flow, inputs and
+/// pretended answers can be read from it.
+fn cases() -> Vec<Case> {
+    let mut all = vec![];
+    targets(&root().join("examples"), &mut all);
+    targets(&root().join("tests/fixtures/offline"), &mut all);
+    let mut out = vec![];
+    let mut seen = std::collections::HashSet::new();
+    for target in all {
+        let (p, _) = project::load(&target);
+        let modules: Vec<usize> = match p.entry {
+            Some(m) => vec![m],
+            None => (0..p.modules.len()).collect(),
+        };
+        for m in modules {
+            for d in &p.modules[m].ast.decls {
+                let prom::ast::Decl::Test(t) = d else {
+                    continue;
+                };
+                let Ok(plan) = testing::plan(&p, m, t) else {
+                    continue;
+                };
+                let file = p.modules[m].path.clone();
+                if !seen.insert((file.clone(), t.name.clone())) {
+                    continue;
+                }
+                let input = serde_json::Value::Object(
+                    plan.inputs
+                        .iter()
+                        .map(|(k, v)| (k.clone(), v.to_json()))
+                        .collect(),
+                )
+                .to_string();
+                let mut answers = String::new();
+                let mut keys: Vec<_> = plan.answers.iter().collect();
+                keys.sort_by_key(|(k, _)| (k.flow.clone(), k.step.clone()));
+                for (k, vs) in keys {
+                    for v in vs {
+                        answers.push_str(&format!("{}.{}\t{}\n", k.flow, k.step, v.to_json()));
+                    }
+                }
+                out.push(Case {
+                    file,
+                    flow: plan.flow.name.name.clone(),
+                    input,
+                    answers,
+                    name: t.name.clone(),
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Runs `cmd` with the case's answers, counting from zero.
+fn run_case(cmd: std::process::Command, case: &Case, state: &Path) -> Ran {
+    ran(run_raw(cmd, case, state))
+}
+
+fn run_raw(mut cmd: std::process::Command, case: &Case, state: &Path) -> std::process::Output {
+    let _ = std::fs::remove_dir_all(state);
+    std::fs::create_dir_all(state).unwrap();
+    let answers = state.join("answers.tsv");
+    std::fs::write(&answers, &case.answers).unwrap();
+    cmd.env("FAKE_ANSWERS", &answers).env("FAKE_STATE", state);
+    cmd.output().expect("runs")
+}
+
+/// `prom build` makes an executable that does what `prom run` does on the
+/// virtual machine: for each test of each example and fixture, its flow,
+/// built and run with the test's inputs and a provider answering what the
+/// test pretends, gives the same output, messages and exit code, byte for
+/// byte; and its trace has the same content.
+#[cfg(unix)]
+#[test]
+fn built_executables_agree_with_prom_run() {
+    if !can_build() {
+        return;
+    }
+    let dir = scratch("build");
+    let providers = dir.join("providers");
+    std::fs::create_dir_all(&providers).unwrap();
+    fake_providers(&providers);
+    let cases = cases();
+    assert!(cases.len() > 15, "found only {} cases", cases.len());
+
+    // One executable for each flow, built in parallel.
+    let mut flows: Vec<(PathBuf, String)> = cases
+        .iter()
+        .map(|c| (c.file.clone(), c.flow.clone()))
+        .collect();
+    flows.sort();
+    flows.dedup();
+    let exes: Vec<PathBuf> = std::thread::scope(|s| {
+        let handles: Vec<_> = flows
+            .iter()
+            .enumerate()
+            .map(|(i, (file, flow))| {
+                let out = dir.join(format!("program-{i}"));
+                s.spawn(move || {
+                    let r = std::process::Command::new(prom_exe())
+                        .arg("build")
+                        .arg(file)
+                        .args(["--flow", flow, "-o"])
+                        .arg(&out)
+                        .env("NO_COLOR", "1")
+                        .output()
+                        .unwrap();
+                    assert!(
+                        r.status.success(),
+                        "prom build {} --flow {flow}: {}",
+                        file.display(),
+                        String::from_utf8_lossy(&r.stderr)
+                    );
+                    out
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    let exe_of = |case: &Case| {
+        let at = flows
+            .iter()
+            .position(|(f, n)| *f == case.file && *n == case.flow)
+            .unwrap();
+        exes[at].clone()
+    };
+
+    let mut differ = vec![];
+    let (mut native, mut finished) = (0, 0);
+    for (i, case) in cases.iter().enumerate() {
+        let state = dir.join(format!("state-{i}"));
+        let mut run = isolated(&prom_exe(), &providers);
+        run.arg("run")
+            .arg(&case.file)
+            .args(["--flow", &case.flow, "--input", &case.input, "--no-trace"])
+            .env("PROM_ENGINE", "vm");
+        let want = run_case(run, case, &state);
+        finished += usize::from(want.code == Some(0));
+        let mut exe = isolated(&exe_of(case), &providers);
+        exe.args(["--input", &case.input, "--no-trace"])
+            .env("PROM_NATIVE_STATS", "1");
+        let out = run_raw(exe, case, &state);
+        // The executable ran compiled code, not only the virtual machine.
+        if compiled(&String::from_utf8_lossy(&out.stderr)).0 > 0 {
+            native += 1;
+        }
+        let got = ran(out);
+        if got != want {
+            differ.push(format!(
+                "{} {:?} (flow {}):\n--- prom build\n{got:?}\n--- prom run\n{want:?}",
+                case.file.display(),
+                case.name,
+                case.flow
+            ));
+        }
+    }
+    assert!(
+        native > cases.len() / 2,
+        "only {native} run(s) of compiled code"
+    );
+    eprintln!(
+        "{} run(s) of {} executable(s) compared ({finished} finished); {native} ran compiled code",
+        cases.len(),
+        exes.len()
+    );
+    assert!(
+        differ.is_empty(),
+        "prom build and prom run disagree on {} of {} run(s):\n{}",
+        differ.len(),
+        cases.len(),
+        differ.join("\n")
+    );
+
+    // The trace: saved where the program runs, with the same content but
+    // for the times.
+    let case = cases
+        .iter()
+        .find(|c| c.file.ends_with("support/support.prom"))
+        .expect("a test of examples/support");
+    let project = case.file.parent().unwrap().to_path_buf();
+    let traces = project.join(".prom-traces");
+    let trace_of = |mut cmd: std::process::Command| {
+        let before: Vec<PathBuf> = files_in(&traces);
+        cmd.current_dir(&project);
+        let r = run_case(cmd, case, &dir.join("state-trace"));
+        let new: Vec<PathBuf> = files_in(&traces)
+            .into_iter()
+            .filter(|f| !before.contains(f))
+            .collect();
+        assert_eq!(new.len(), 1, "one trace: {r:?}");
+        let text = std::fs::read_to_string(&new[0]).unwrap();
+        let _ = std::fs::remove_file(&new[0]);
+        let mut json: serde_json::Value = serde_json::from_str(&text).unwrap();
+        forget_times(&mut json);
+        (r, json)
+    };
+    let mut run = isolated(&prom_exe(), &providers);
+    run.arg("run")
+        .arg(&case.file)
+        .args(["--flow", &case.flow, "--input", &case.input])
+        .env("PROM_ENGINE", "vm");
+    let (want, want_trace) = trace_of(run);
+    let mut exe = isolated(&exe_of(case), &providers);
+    exe.args(["--input", &case.input]);
+    let (got, got_trace) = trace_of(exe);
+    assert_eq!(
+        without_trace_line(&got.stderr),
+        without_trace_line(&want.stderr)
+    );
+    assert_eq!((&got.code, &got.stdout), (&want.code, &want.stdout));
+    assert_eq!(got_trace, want_trace);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn files_in(dir: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(dir)
+        .map(|r| r.flatten().map(|e| e.path()).collect())
+        .unwrap_or_default()
+}
+
+/// The `trace: <file>` line left out (the file is named by the time).
+#[cfg(unix)]
+fn without_trace_line(text: &str) -> String {
+    text.lines()
+        .filter(|l| !l.starts_with("trace: "))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The times of a trace left out.
+#[cfg(unix)]
+fn forget_times(j: &mut serde_json::Value) {
+    match j {
+        serde_json::Value::Object(o) => {
+            for k in ["started", "ended", "millis"] {
+                o.remove(k);
+            }
+            o.values_mut().for_each(forget_times);
+        }
+        serde_json::Value::Array(a) => a.iter_mut().for_each(forget_times),
+        _ => {}
+    }
+}
+
+/// From the note `PROM_NATIVE_STATS` prints: how many flows were compiled,
+/// and how many of them were found in the cache.
+fn compiled(stderr: &str) -> (usize, usize) {
+    let line = stderr
+        .lines()
+        .find(|l| l.starts_with("native: "))
+        .unwrap_or_else(|| panic!("no note of the native engine in {stderr}"));
+    let num = |s: &str| s.trim_start_matches('(').parse::<usize>().unwrap();
+    let words: Vec<&str> = line.split(' ').collect();
+    (num(words[1]), num(words[4]))
+}
+
+/// The cache of native code (`.prom-cache/native/`): a second run finds
+/// every flow compiled there and gives the same output; an entry that was
+/// damaged is compiled again and written again; `--no-cache` neither reads
+/// nor writes it.
+#[test]
+fn compiled_code_is_cached() {
+    if !Engine::native_available() {
+        return;
+    }
+    let dir = scratch("native-cache");
+    let src = std::fs::read_to_string(root().join("tests/fixtures/offline/values.prom")).unwrap();
+    let file = dir.join("values.prom");
+    std::fs::write(&file, src).unwrap();
+    let providers = dir.join("providers");
+    std::fs::create_dir_all(&providers).unwrap();
+    let input = r#"{"n": 300}"#;
+    let run = |more: &[&str]| {
+        let mut c = isolated(&prom_exe(), &providers);
+        c.arg("run")
+            .arg(&file)
+            .args(["--flow", "down", "--input", input, "--no-trace", "--native"])
+            .args(more)
+            .env("PROM_NATIVE_STATS", "1");
+        let out = c.output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        (ran(out), compiled(&stderr))
+    };
+    let mut vm = isolated(&prom_exe(), &providers);
+    vm.arg("run")
+        .arg(&file)
+        .args(["--flow", "down", "--input", input, "--no-trace"])
+        .env("PROM_ENGINE", "vm");
+    let want = ran(vm.output().unwrap());
+    assert_eq!(want.code, Some(0), "{want:?}");
+
+    let entries = || {
+        let mut out = vec![];
+        for d in files_in(&dir.join(".prom-cache/native")) {
+            out.extend(files_in(&d));
+        }
+        out
+    };
+    let (cold, (n, hits)) = run(&[]);
+    assert_eq!(cold, want);
+    assert!(
+        n > 0 && hits == 0,
+        "cold: {n} compiled, {hits} from the cache"
+    );
+    assert_eq!(entries().len(), n);
+    let (warm, counts) = run(&[]);
+    assert_eq!(warm, want);
+    assert_eq!(counts, (n, n), "warm: every flow from the cache");
+
+    // A damaged entry: its checksum no longer fits, so it is compiled and
+    // written again.
+    for e in entries() {
+        let mut bytes = std::fs::read(&e).unwrap();
+        let last = bytes.len() - 1;
+        bytes[last] ^= 0x55;
+        std::fs::write(&e, bytes).unwrap();
+    }
+    let (again, counts) = run(&[]);
+    assert_eq!(again, want);
+    assert_eq!(counts, (n, 0), "damaged entries are not used");
+    let (_, counts) = run(&[]);
+    assert_eq!(counts, (n, n), "and are written again");
+
+    // `--no-cache`: nothing read, nothing written.
+    std::fs::remove_dir_all(dir.join(".prom-cache")).unwrap();
+    let (off, counts) = run(&["--no-cache"]);
+    assert_eq!(off, want);
+    assert_eq!(counts, (n, 0));
+    assert!(entries().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
 }

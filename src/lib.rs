@@ -5,6 +5,8 @@ pub mod ast_dump;
 pub mod cache;
 pub mod check;
 pub mod check_json;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod cli;
 pub mod diag;
 pub mod estimate;
 pub mod lexer;

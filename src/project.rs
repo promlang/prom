@@ -461,6 +461,22 @@ pub fn from_memory_cached(
     cache: &ParseCache,
     cache_root: &Path,
 ) -> (Project, Vec<Diagnostic>) {
+    from_memory_parts(files, cache, cache_root, None)
+}
+
+/// [`from_memory`], with `entry` (one of the `.prom` files) as the entry
+/// instead of the first: the project of an executable made by
+/// `prom build`, whose files were copied into it.
+pub fn from_memory_with_entry(files: &[(&str, &str)], entry: &str) -> (Project, Vec<Diagnostic>) {
+    from_memory_parts(files, &ParseCache::off(), Path::new(""), Some(entry))
+}
+
+fn from_memory_parts(
+    files: &[(&str, &str)],
+    cache: &ParseCache,
+    cache_root: &Path,
+    entry_file: Option<&str>,
+) -> (Project, Vec<Diagnostic>) {
     let mut diags = vec![];
     let mut sources = SourceMap::default();
     let root = PathBuf::new();
@@ -473,10 +489,12 @@ pub fn from_memory_cached(
     };
     let mut sorted: Vec<&(&str, &str)> = files.iter().collect();
     sorted.sort_by_key(|(p, _)| *p);
-    let first = files
-        .iter()
-        .find(|(p, _)| p.ends_with(".prom"))
-        .map(|(p, _)| *p);
+    let first = entry_file.or_else(|| {
+        files
+            .iter()
+            .find(|(p, _)| p.ends_with(".prom"))
+            .map(|(p, _)| *p)
+    });
 
     let (mut modules, mut knowledge, mut entry) = (vec![], vec![], None);
     for (path, text) in sorted {

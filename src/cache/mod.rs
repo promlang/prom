@@ -23,7 +23,7 @@
 
 pub mod answers;
 mod ast_codec;
-mod bytes;
+pub(crate) mod bytes;
 #[cfg(not(target_arch = "wasm32"))]
 mod value_codec;
 
@@ -279,7 +279,7 @@ pub fn hash128(parts: &[&[u8]]) -> u128 {
 
 /// The file of an entry: `.prom-cache/<kind>/<hash>`. The first two digits
 /// of the hash are a folder, so no folder gets too many files.
-fn entry_path(root: &Path, kind: &str, key: &str, text: &str) -> PathBuf {
+pub(crate) fn entry_path(root: &Path, kind: &str, key: &str, text: &str) -> PathBuf {
     let h = hash128(&[kind.as_bytes(), key.as_bytes(), text.as_bytes()]);
     let name = format!("{h:032x}");
     root.join(DIR).join(kind).join(&name[..2]).join(&name[2..])
@@ -316,13 +316,13 @@ fn entry_payload<'a>(bytes: &'a [u8], key: &str, text: &str) -> Option<&'a [u8]>
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn read_entry(path: &Path, key: &str, text: &str) -> Option<Vec<u8>> {
+pub(crate) fn read_entry(path: &Path, key: &str, text: &str) -> Option<Vec<u8>> {
     let bytes = std::fs::read(path).ok()?;
     entry_payload(&bytes, key, text).map(<[u8]>::to_vec)
 }
 
 #[cfg(target_arch = "wasm32")]
-fn read_entry(_: &Path, _: &str, _: &str) -> Option<Vec<u8>> {
+pub(crate) fn read_entry(_: &Path, _: &str, _: &str) -> Option<Vec<u8>> {
     None
 }
 
@@ -330,7 +330,7 @@ fn read_entry(_: &Path, _: &str, _: &str) -> Option<Vec<u8>> {
 /// its own in the same folder, then renamed into place. Any failure (a
 /// folder that cannot be written, a full disk) leaves no entry, silently.
 #[cfg(not(target_arch = "wasm32"))]
-fn write_entry(path: &Path, key: &str, text: &str, payload: &[u8]) {
+pub(crate) fn write_entry(path: &Path, key: &str, text: &str, payload: &[u8]) {
     use std::io::Write;
     static COUNTER: AtomicUsize = AtomicUsize::new(0);
     let Some(dir) = path.parent() else { return };
@@ -352,7 +352,7 @@ fn write_entry(path: &Path, key: &str, text: &str, payload: &[u8]) {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn write_entry(_: &Path, _: &str, _: &str, _: &[u8]) {}
+pub(crate) fn write_entry(_: &Path, _: &str, _: &str, _: &[u8]) {}
 
 #[cfg(test)]
 mod tests {

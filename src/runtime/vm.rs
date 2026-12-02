@@ -366,6 +366,22 @@ impl<'p, 'a> Runtime<'p, 'a> {
         ir
     }
 
+    /// The IR of every flow of the project, lowered now (for `prom build`).
+    #[cfg_attr(not(prom_native), allow(dead_code))]
+    pub(super) fn all_irs(&mut self) -> Vec<&'p Ir> {
+        let p = self.p;
+        let mut out = vec![];
+        for (m, module) in p.modules.iter().enumerate() {
+            for (decl, d) in module.ast.decls.iter().enumerate() {
+                if matches!(d, Decl::Flow(_)) {
+                    let id = p.shapes.ir.id(m, decl);
+                    out.push(self.ir_of(id, m, decl));
+                }
+            }
+        }
+        out
+    }
+
     /// Runtime entry point: runs `flow` with `inputs` (one for each input
     /// it declares, in order).
     pub(super) fn vm_run(

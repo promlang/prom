@@ -140,6 +140,12 @@ the wrong way. Human-readable output (the layout of
   feature and `PROM_NATIVE_STATS` output may change or go in any release.
   What a program does on it is covered: the same as on the virtual
   machine.
+- `prom build` (core.md §10, ir.md §9): experimental. The command, its
+  options, what it needs to link (`libprom_rt.a`, `PROM_RT_LIB`, a C
+  compiler), the `prom-rt` crate and what an executable holds may change
+  or go in any release, and an executable is tied to the build of prom
+  that made it. What the executable does is covered: what `prom run` does
+  with the same flow and arguments.
 
 ## 3. How a breaking change is made
 

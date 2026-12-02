@@ -13,6 +13,8 @@
 //! `PROM_ENGINE=native` times the native engine instead of the virtual
 //! machine. A flow is compiled the first time it runs, so the best time
 //! leaves compiling out; each test then prints how long compiling took.
+//! `PROM_BENCH_NATIVE_CACHE=<folder>` keeps the compiled code in the cache of
+//! native code under that folder, so a second run loads it instead.
 
 use prom::lexer;
 use prom::project::{self, Project};
@@ -139,6 +141,7 @@ impl Clock {
 #[test]
 #[ignore = "a benchmark; run it with --release -- --ignored --nocapture"]
 fn lexer_timings() {
+    native_cache();
     let lexer = load_lexer();
     let own = std::fs::read_to_string(root().join("selfhost/lexer.prom")).unwrap();
     let inputs = [
@@ -165,6 +168,7 @@ fn lexer_timings() {
 #[test]
 #[ignore = "a benchmark; run it with --release -- --ignored --nocapture"]
 fn parser_timings() {
+    native_cache();
     let (p, diags) = project::load(&root().join("selfhost/parser.prom"));
     assert!(diags.is_empty(), "{diags:?}");
     let own = std::fs::read_to_string(root().join("selfhost/parser.prom")).unwrap();
@@ -276,6 +280,7 @@ fn run_flow(p: &Project, m: usize, flow: &str, inputs: Vec<(&str, Value)>) -> Va
 #[test]
 #[ignore = "a benchmark; run it with --release -- --ignored --nocapture"]
 fn checker_timings() {
+    native_cache();
     let runs: usize = std::env::var("PROM_BENCH_RUNS")
         .ok()
         .and_then(|s| s.parse().ok())
@@ -402,14 +407,25 @@ fn checker_timings() {
     compiling();
 }
 
-/// How long the native engine took to compile, so far, when it runs.
+/// With `PROM_BENCH_NATIVE_CACHE=<folder>`, the native engine keeps compiled
+/// code in `<folder>/.prom-cache/native/` and loads it from there on the
+/// next run.
+fn native_cache() {
+    if let Some(dir) = std::env::var_os("PROM_BENCH_NATIVE_CACHE") {
+        prom::runtime::set_native_cache(Some(std::path::Path::new(&dir)));
+    }
+}
+
+/// How long the native engine took to compile (or to load from the cache),
+/// so far, when it runs.
 fn compiling() {
     if prom::runtime::Engine::default_engine() == prom::runtime::Engine::Native {
         let s = prom::runtime::native_stats();
         eprintln!(
-            "{:>9.3} s  compiling {} flows to native code (so far in this process)",
+            "{:>9.3} s  compiling {} flows to native code ({} from the cache; so far in this process)",
             s.compile_time.as_secs_f64(),
-            s.native_flows
+            s.native_flows,
+            s.cached_flows
         );
     }
 }

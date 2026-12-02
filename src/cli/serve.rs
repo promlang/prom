@@ -5,12 +5,12 @@
 //! accept connections, and every flow run on its own thread so a request can
 //! time out. The project is read once at start and shared read-only.
 
-use crate::load_checked;
-use prom::project::Project;
-use prom::provider::Providers;
-use prom::runtime::{Ai, Answer, AskRequest, Halt, Runtime};
-use prom::trace::{self, Run};
-use prom::value::Value;
+use super::load_checked;
+use crate::project::Project;
+use crate::provider::Providers;
+use crate::runtime::{Ai, Answer, AskRequest, Halt, Runtime};
+use crate::trace::{self, Run};
+use crate::value::Value;
 use serde_json::{Value as Json, json};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -228,7 +228,7 @@ pub fn cmd_serve(args: &[String]) -> ExitCode {
     if reuse {
         // Development only: every caller gets the answer saved for the same
         // request, whoever asked it first.
-        let cache = prom::cache::answers::AnswerCache::new(&project.root);
+        let cache = crate::cache::answers::AnswerCache::new(&project.root);
         eprintln!(
             "prom serve: warning: --unsafe-reuse-answers: answers saved in {} are given to anyone who sends the same request; never use this in production",
             cache.dir().display()

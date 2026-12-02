@@ -6,6 +6,41 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ## [Unreleased]
 
+### Added
+
+- `prom build <file-or-folder> [-o out] [--flow name]` (PROM-43,
+  milestone M7 part 3; experimental; spec/core.md §10, spec/ir.md §9):
+  a standalone executable that runs one flow the way `prom run` does, with
+  the same arguments (`--input` JSON or a text), output, exit codes,
+  traces and providers. Every flow is compiled ahead of time to an object
+  file with `cranelift-object`, which also carries the project's files,
+  and the system's C compiler links it against the prom runtime as a
+  static library (`libprom_rt.a`, the new `prom-rt` crate; build it with
+  `cargo build -p prom-rt`). A flow the native engine does not compile
+  (`together`) runs on the virtual machine the executable carries. It
+  needs a build with the `native` feature and a C compiler on `PATH`; a
+  hello-world executable is about 5 MB (Apple silicon, release build) and
+  builds in under 0.1 s. Not on Windows yet. `tests/engines.rs` builds
+  the flow of every test of every example and fixture and compares each
+  run with `prom run` on the virtual machine, trace included.
+- A cache of native code (PROM-43; spec/ir.md §9): the native engine keeps
+  the machine code of each flow in `.prom-cache/native/` and loads it on
+  the next run instead of compiling it. An entry is found by a
+  fingerprint of the flow's IR and a key naming the prom version and
+  build (sources, `Cargo.lock`, compiler, profile), the target, the code
+  generator's settings and the layout of values; a corrupt entry is
+  compiled and written again. `prom check --selfhost selfhost` on the
+  native engine takes 148 ms with the cache instead of 264 ms (134 ms on
+  the virtual machine). `--no-cache` neither reads nor writes it. Native
+  code no longer holds addresses of the process that compiled it
+  (constants and texts are found through the context), and the kernel
+  functions are exported C symbols. Compiling a flow only once it is hot
+  (tiering) was measured and left out: it never beat the virtual machine
+  on the checker.
+- `PROM_NATIVE_STATS=1` also says how many flows were found in the cache.
+- The command line is in the library (`prom::cli`), which the `prom`
+  binary and executables made by `prom build` share.
+
 ## [0.6.0] - 2026-12-02
 
 ### Release builds

@@ -29,19 +29,28 @@ use super::super::vm::{IrCache, Step, fast_count, path, switch_to};
 use super::super::{Halt, MAX_DEPTH, MISSING, Runtime, is_text};
 use super::NativeStats;
 use crate::ast::BinOp;
+use crate::cache::bytes::{Reader, Writer};
+use crate::cache::{build_key, entry_path, hash128, read_entry, write_entry};
 use crate::value::Value;
+use cranelift_codegen::binemit::Reloc;
+use cranelift_codegen::control::ControlPlane;
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
-    AbiParam, Block, BlockArg, FuncRef, InstBuilder, MemFlagsData, Signature, UserFuncName,
-    Value as V, types,
+    AbiParam, Block, BlockArg, ExtFuncData, ExternalName, FuncRef, InstBuilder, MemFlagsData,
+    Signature, UserExternalName, UserFuncName, Value as V, types,
 };
+use cranelift_codegen::isa::TargetIsa;
+use cranelift_codegen::{Context, RelocTarget};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Switch};
 use cranelift_jit::{JITBuilder, JITModule};
-use cranelift_module::{FuncId, Linkage, Module, default_libcall_names};
+use cranelift_module::{
+    FuncId, Linkage, Module, ModuleReloc, ModuleRelocTarget, default_libcall_names,
+};
 use std::any::Any;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -60,6 +69,11 @@ pub(crate) struct Ctx {
     /// How deep flows run (`Runtime::depth`), read by the start of a flow
     /// run in place.
     depth: *const usize,
+    /// The flow's constants (`Ir::consts`), and `missing`: generated code
+    /// holds no address of its own, so it can be kept on disk and linked
+    /// into an executable (`prom build`).
+    consts: *const Value,
+    missing: *const Value,
     rt: *mut c_void,
     ir: *const Ir,
     base: usize,
@@ -71,6 +85,11 @@ pub(crate) struct Ctx {
 
 /// The size of a register.
 const SLOT: i32 = 32;
+
+/// Where generated code finds the parts of [`Ctx`] it reads.
+const AT_DEPTH: i32 = std::mem::offset_of!(Ctx, depth) as i32;
+const AT_CONSTS: i32 = std::mem::offset_of!(Ctx, consts) as i32;
+const AT_MISSING: i32 = std::mem::offset_of!(Ctx, missing) as i32;
 
 /// Where the parts of a register are, checked once (see [`layout`]).
 #[derive(Clone, Copy)]
@@ -164,6 +183,7 @@ fn probe() -> Option<Layout> {
 static NATIVE_FLOWS: AtomicUsize = AtomicUsize::new(0);
 static INLINE_INS: AtomicUsize = AtomicUsize::new(0);
 static KERNEL_INS: AtomicUsize = AtomicUsize::new(0);
+static CACHED_FLOWS: AtomicUsize = AtomicUsize::new(0);
 static COMPILE_NS: AtomicU64 = AtomicU64::new(0);
 static VM_FLOWS: Mutex<BTreeMap<String, usize>> = Mutex::new(BTreeMap::new());
 
@@ -176,6 +196,7 @@ pub(in crate::runtime) fn stats() -> NativeStats {
     let vm = VM_FLOWS.lock().unwrap_or_else(|e| e.into_inner());
     NativeStats {
         native_flows: NATIVE_FLOWS.load(Ordering::Relaxed),
+        cached_flows: CACHED_FLOWS.load(Ordering::Relaxed),
         vm_flows: vm.iter().map(|(k, v)| (k.clone(), *v)).collect(),
         inline_instructions: INLINE_INS.load(Ordering::Relaxed),
         kernel_instructions: KERNEL_INS.load(Ordering::Relaxed),
@@ -189,7 +210,8 @@ pub(in crate::runtime) fn stats() -> NativeStats {
 /// flow as the virtual machine does ([`Runtime::vm_step`]). Gives the next
 /// instruction; or `-2` when the flow returned and `-1` when it failed (the
 /// value or the failure in [`Ctx::out`]).
-unsafe extern "C" fn prom_rt_step(ctx: *mut Ctx, pc: i64) -> i64 {
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn prom_rt_step(ctx: *mut Ctx, pc: i64) -> i64 {
     // SAFETY: generated code passes the context `run` made, whose runtime
     // and IR outlive the call; nothing else uses them meanwhile.
     let c = unsafe { &mut *ctx };
@@ -218,7 +240,8 @@ unsafe extern "C" fn prom_rt_step(ctx: *mut Ctx, pc: i64) -> i64 {
 
 /// Runtime entry point for generated code: register `reg` of the frame
 /// has no value any more (what it held is freed).
-unsafe extern "C" fn prom_rt_clear(ctx: *mut Ctx, reg: i64) {
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn prom_rt_clear(ctx: *mut Ctx, reg: i64) {
     // SAFETY: as for `prom_rt_step`.
     let c = unsafe { &mut *ctx };
     let rt = unsafe { &mut *(c.rt as *mut Runtime) };
@@ -232,7 +255,8 @@ unsafe extern "C" fn prom_rt_clear(ctx: *mut Ctx, reg: i64) {
 /// Kernel helper for generated code: the value at path `p` of the running
 /// flow, lent; null when reading it fails (generated code then runs the
 /// instruction in the kernel, which fails as the virtual machine does).
-unsafe extern "C" fn prom_rt_path(ctx: *mut Ctx, p: i64) -> *const Value {
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn prom_rt_path(ctx: *mut Ctx, p: i64) -> *const Value {
     // SAFETY: as for `prom_rt_step`; the value is read before anything
     // changes the frame.
     let c = unsafe { &*ctx };
@@ -249,24 +273,26 @@ unsafe extern "C" fn prom_rt_path(ctx: *mut Ctx, p: i64) -> *const Value {
     }
 }
 
-/// Kernel helper for generated code: whether `v` is the text `len` bytes
-/// at `s` (`a is "text"`, as the language compares: text, an answer, or a
-/// choice with fields of that option); 1 or 0.
-unsafe extern "C" fn prom_rt_is_text(v: *const Value, s: *const u8, len: i64) -> i64 {
+/// Kernel helper for generated code: whether `v` is text `text` of the
+/// running flow (`a is "text"`, as the language compares: text, an answer,
+/// or a choice with fields of that option); 1 or 0.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn prom_rt_is_text(ctx: *mut Ctx, v: *const Value, text: i64) -> i64 {
     // SAFETY: `v` is a value generated code lent (a register, a constant
-    // or a field), and `s` a text of the IR, both alive for the call.
-    let (v, text) = unsafe {
-        (
-            &*v,
-            std::str::from_utf8_unchecked(std::slice::from_raw_parts(s, len as usize)),
-        )
-    };
-    catch_unwind(AssertUnwindSafe(|| i64::from(is_text(v, text)))).unwrap_or(-1)
+    // or a field), alive for the call; the context is as for
+    // `prom_rt_step`.
+    let (c, v) = unsafe { (&*ctx, &*v) };
+    let ir = unsafe { &*c.ir };
+    catch_unwind(AssertUnwindSafe(|| {
+        i64::from(is_text(v, &ir.texts[text as usize]))
+    }))
+    .unwrap_or(-1)
 }
 
 /// Kernel helper for generated code: the instruction a `when` on written
 /// texts (`Switch`) on `v` goes to.
-unsafe extern "C" fn prom_rt_switch(ctx: *mut Ctx, v: *const Value, table: i64) -> i64 {
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn prom_rt_switch(ctx: *mut Ctx, v: *const Value, table: i64) -> i64 {
     // SAFETY: as for `prom_rt_is_text`.
     let (c, v) = unsafe { (&*ctx, &*v) };
     let ir = unsafe { &*c.ir };
@@ -278,7 +304,8 @@ unsafe extern "C" fn prom_rt_switch(ctx: *mut Ctx, v: *const Value, table: i64) 
 
 /// Kernel helper for generated code: `count(v)` (`length` when `length`
 /// is 1) when it cannot fail; -1 otherwise (the kernel then runs it).
-unsafe extern "C" fn prom_rt_count(v: *const Value, length: i64) -> i64 {
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn prom_rt_count(v: *const Value, length: i64) -> i64 {
     // SAFETY: as for `prom_rt_is_text`.
     let v = unsafe { &*v };
     let f = if length == 1 {
@@ -302,6 +329,8 @@ pub(in crate::runtime) fn run(
     let mut ctx = Ctx {
         regs,
         depth,
+        consts: ir.consts.as_ptr(),
+        missing: &MISSING,
         rt: rt.cast(),
         ir,
         base,
@@ -324,19 +353,334 @@ pub(in crate::runtime) fn run(
 
 // ----- compiling -----
 
+/// The kernel functions generated code calls, by number: a relocation of
+/// compiled code names one by its number, so that code kept on disk
+/// (`.prom-cache/native/`) or written to an object file (`prom build`) is
+/// linked to the kernel of the process that runs it.
+pub(crate) const KERNEL: [&str; 6] = [
+    "prom_rt_step",
+    "prom_rt_clear",
+    "prom_rt_path",
+    "prom_rt_is_text",
+    "prom_rt_switch",
+    "prom_rt_count",
+];
+
+/// The signature of each function of [`KERNEL`], in that order.
+pub(crate) fn kernel_signatures(isa: &dyn TargetIsa) -> [Signature; 6] {
+    let (ptr, int) = (isa.pointer_type(), types::I64);
+    let sig = |params: &[types::Type], ret: Option<types::Type>| {
+        let mut s = Signature::new(isa.default_call_conv());
+        s.params.extend(params.iter().map(|&t| AbiParam::new(t)));
+        s.returns.extend(ret.map(AbiParam::new));
+        s
+    };
+    [
+        sig(&[ptr, int], Some(int)),
+        sig(&[ptr, int], None),
+        sig(&[ptr, int], Some(ptr)),
+        sig(&[ptr, ptr, int], Some(int)),
+        sig(&[ptr, ptr, int], Some(int)),
+        sig(&[ptr, int], Some(int)),
+    ]
+}
+
+/// The signature of a compiled flow ([`NativeFn`]): `(ctx) -> status`.
+pub(crate) fn flow_signature(isa: &dyn TargetIsa) -> Signature {
+    let mut s = Signature::new(isa.default_call_conv());
+    s.params.push(AbiParam::new(isa.pointer_type()));
+    s.returns.push(AbiParam::new(types::I64));
+    s
+}
+
+/// The kinds of relocation compiled code may hold, by number (in the
+/// cache): those Cranelift uses to call a function on the hosts the native
+/// engine runs on.
+const RELOCS: [Reloc; 11] = [
+    Reloc::Abs4,
+    Reloc::Abs8,
+    Reloc::X86PCRel4,
+    Reloc::X86CallPCRel4,
+    Reloc::X86CallPLTRel4,
+    Reloc::X86GOTPCRel4,
+    Reloc::Arm64Call,
+    Reloc::Aarch64AdrGotPage21,
+    Reloc::Aarch64Ld64GotLo12Nc,
+    Reloc::Aarch64AdrPrelPgHi21,
+    Reloc::Aarch64AddAbsLo12Nc,
+];
+
+/// The machine code of one flow ([`generate`]). It holds no address: the
+/// registers, the constants and `missing` are found through the context,
+/// and the kernel through relocations, so the code can be kept on disk and
+/// linked into another process or an executable.
+pub(crate) struct Machine {
+    pub align: u64,
+    pub bytes: Vec<u8>,
+    /// Where the code names a kernel function: the offset, the kind of
+    /// relocation, the function's number in [`KERNEL`] and the addend.
+    pub relocs: Vec<(u32, Reloc, u8, i64)>,
+    /// How many instructions were compiled inline, and through the kernel.
+    pub inline: usize,
+    pub kernel: usize,
+}
+
+impl Machine {
+    /// The relocations for a module whose kernel functions are `kernel`.
+    pub(crate) fn module_relocs(&self, kernel: &[FuncId; 6]) -> Vec<ModuleReloc> {
+        self.relocs
+            .iter()
+            .map(|&(offset, kind, f, addend)| ModuleReloc {
+                offset,
+                kind,
+                name: ModuleRelocTarget::user(0, kernel[f as usize].as_u32()),
+                addend,
+            })
+            .collect()
+    }
+
+    /// As kept in an entry of the cache.
+    fn encode(&self) -> Vec<u8> {
+        let mut w = Writer::default();
+        w.uint(self.align);
+        w.uint(self.inline as u64);
+        w.uint(self.kernel as u64);
+        w.len(self.relocs.len());
+        for &(offset, kind, f, addend) in &self.relocs {
+            let kind = RELOCS.iter().position(|k| *k == kind).unwrap_or(usize::MAX);
+            w.uint(u64::from(offset));
+            w.uint(kind as u64);
+            w.u8(f);
+            w.int(addend);
+        }
+        w.len(self.bytes.len());
+        w.buf.extend_from_slice(&self.bytes);
+        w.buf
+    }
+
+    /// An entry of the cache, if it makes sense: each relocation of a known
+    /// kind, naming a kernel function, inside the code.
+    fn decode(bytes: &[u8]) -> Option<Machine> {
+        let mut r = Reader::new(bytes);
+        let align = r.uint()?;
+        let inline = r.uint()? as usize;
+        let kernel = r.uint()? as usize;
+        let n = r.uint()? as usize;
+        let mut relocs = Vec::with_capacity(n.min(bytes.len()));
+        for _ in 0..n {
+            let offset = u32::try_from(r.uint()?).ok()?;
+            let kind = *RELOCS.get(usize::try_from(r.uint()?).ok()?)?;
+            let f = r.u8()?;
+            let addend = r.int()?;
+            if usize::from(f) >= KERNEL.len() {
+                return None;
+            }
+            relocs.push((offset, kind, f, addend));
+        }
+        let len = usize::try_from(r.uint()?).ok()?;
+        let code = r.bytes(len)?.to_vec();
+        let fits = relocs.iter().all(|&(offset, kind, ..)| {
+            let size = if kind == Reloc::Abs8 { 8 } else { 4 };
+            (offset as usize).saturating_add(size) <= code.len()
+        });
+        (r.at_end() && fits && align.is_power_of_two() && align <= 4096).then_some(Machine {
+            align,
+            bytes: code,
+            relocs,
+            inline,
+            kernel,
+        })
+    }
+}
+
+/// Why flow `ir` cannot be compiled, if it cannot.
+fn not_compiled(ir: &Ir) -> Option<&'static str> {
+    if layout().is_none() {
+        return Some("the layout of values is not the expected one");
+    }
+    if ir.code.iter().any(|i| matches!(i, Ins::Together { .. })) {
+        return Some("together");
+    }
+    None
+}
+
+/// Compiles flow `ir` to machine code for `isa`. An error says why the
+/// flow runs on the virtual machine instead.
+pub(crate) fn generate(
+    isa: &dyn TargetIsa,
+    cx: &mut Context,
+    fctx: &mut FunctionBuilderContext,
+    ir: &Ir,
+) -> Result<Machine, String> {
+    if let Some(why) = not_compiled(ir) {
+        return Err(why.into());
+    }
+    let lay = layout().expect("checked above");
+    cx.clear();
+    cx.func.signature = flow_signature(isa);
+    cx.func.name = UserFuncName::user(1, 0);
+    let (inline, kernel) = {
+        let mut b = FunctionBuilder::new(&mut cx.func, fctx);
+        let mut refs = vec![];
+        for (i, sig) in kernel_signatures(isa).into_iter().enumerate() {
+            let signature = b.import_signature(sig);
+            let name = b
+                .func
+                .declare_imported_user_function(UserExternalName::new(0, i as u32));
+            refs.push(b.import_function(ExtFuncData {
+                name: ExternalName::user(name),
+                signature,
+                colocated: false,
+                patchable: false,
+            }));
+        }
+        let helpers = Helpers {
+            path: refs[2],
+            is_text: refs[3],
+            switch: refs[4],
+            count: refs[5],
+        };
+        let mut g = Gen::new(&mut b, ir, lay, refs[0], refs[1], helpers);
+        g.flow();
+        let counts = (g.inline, g.kernel);
+        b.seal_all_blocks();
+        b.finalize(isa.frontend_config());
+        counts
+    };
+    let (bytes, align, raw) = {
+        let code = cx
+            .compile(isa, &mut ControlPlane::default())
+            .map_err(|e| format!("cranelift: {:?}", e.inner))?;
+        (
+            code.code_buffer().to_vec(),
+            code.buffer.min_alignment,
+            code.buffer.relocs().to_vec(),
+        )
+    };
+    let mut relocs = vec![];
+    for r in raw {
+        let f = match &r.target {
+            RelocTarget::ExternalName(ExternalName::User(u)) => {
+                Some(cx.func.params.user_named_funcs()[*u].index)
+            }
+            _ => None,
+        };
+        match f {
+            Some(f) if (f as usize) < KERNEL.len() && RELOCS.contains(&r.kind) => {
+                relocs.push((r.offset, r.kind, f as u8, r.addend))
+            }
+            _ => return Err(format!("a relocation of kind {:?}", r.kind)),
+        }
+    }
+    cx.clear();
+    Ok(Machine {
+        align: u64::from(align),
+        bytes,
+        relocs,
+        inline,
+        kernel,
+    })
+}
+
+/// What the machine code of `ir` is made from, hashed: the instructions,
+/// the registers, the constants (whole numbers, numbers and yes/no are
+/// written into the code; of the others, only their kind is looked at),
+/// the labels each switch jumps to and the inputs of flows run in place.
+/// Two flows with the same fingerprint compile to the same code (with the
+/// same build of prom: see [`native_key`]).
+pub(crate) fn fingerprint(ir: &Ir) -> u128 {
+    use std::fmt::Write;
+    let mut s = String::new();
+    let _ = write!(
+        s,
+        "regs {} vars {}\ncode {:?}\nconsts",
+        ir.regs, ir.vars, ir.code
+    );
+    for c in &ir.consts {
+        let _ = match c {
+            Value::Int(n) => write!(s, " i{n}"),
+            Value::Num(x) => write!(s, " n{:016x}", x.to_bits()),
+            Value::Bool(b) => write!(s, " b{}", u8::from(*b)),
+            Value::Missing => write!(s, " m"),
+            Value::Text(_) => write!(s, " t"),
+            Value::Choice(_) => write!(s, " c"),
+            Value::List(_) => write!(s, " l"),
+            Value::Record(_) => write!(s, " r"),
+            Value::Table(_) => write!(s, " T"),
+        };
+    }
+    let _ = write!(s, "\ntexts {}\nswitches", ir.texts.len());
+    for sw in &ir.switches {
+        let mut labels: Vec<u32> = sw.small.iter().map(|(_, l)| *l).collect();
+        let mut more: Vec<u32> = sw.map.values().copied().collect();
+        more.sort_unstable();
+        labels.extend(more);
+        let _ = write!(s, " {:?}/{}", labels, sw.default);
+    }
+    s.push_str("\ninlines");
+    for i in &ir.inlines {
+        let inputs: Vec<(u32, Fits)> = i.inputs.iter().map(|x| (x.0, x.4)).collect();
+        let _ = write!(s, " {inputs:?}");
+    }
+    hash128(&[s.as_bytes()])
+}
+
+/// What else the machine code depends on, in the key of each entry of the
+/// cache: the version of prom and the sources and build it comes from
+/// (`build.rs`), the target and the settings of the code generator, and
+/// the layout of values.
+fn native_key(isa: &dyn TargetIsa) -> String {
+    let isa_flags: Vec<String> = isa.isa_flags().iter().map(|f| f.to_string()).collect();
+    let lay = layout().map(|l| {
+        [l.none, l.int, l.num, l.boolean, l.missing, l.text]
+            .map(|t| t.to_string())
+            .join(",")
+    });
+    format!(
+        "{} native {} {} {} {} layout {}",
+        build_key(),
+        env!("PROM_NATIVE_BUILD"),
+        isa.triple(),
+        isa.flags().to_string().replace('\n', " "),
+        isa_flags.join(" "),
+        lay.unwrap_or_default()
+    )
+}
+
+/// The project root whose `.prom-cache/native/` keeps compiled code, if
+/// the cache is on (see [`super::set_native_cache`]).
+static CACHE_ROOT: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+pub(in crate::runtime) fn set_cache(root: Option<PathBuf>) {
+    *CACHE_ROOT.lock().unwrap_or_else(|e| e.into_inner()) = root;
+}
+
+fn cache_root() -> Option<PathBuf> {
+    CACHE_ROOT.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// The machine code of the flows of a program built with `prom build`, by
+/// fingerprint: when set, flows are never compiled in the process.
+static AHEAD: OnceLock<HashMap<u128, NativeFn>> = OnceLock::new();
+
+pub(in crate::runtime) fn set_ahead_of_time(code: HashMap<u128, NativeFn>) {
+    let _ = AHEAD.set(code);
+}
+
 /// The compiled code of a project's flows (in [`IrCache`]): freed with it.
 #[derive(Default)]
 pub(crate) struct Jit(Mutex<Option<State>>);
 
 struct State {
     module: JITModule,
-    ctx: cranelift_codegen::Context,
+    cx: Context,
     fctx: FunctionBuilderContext,
     /// Of a compiled flow: `(ctx) -> status`.
     sig: Signature,
-    step: FuncId,
-    clear: FuncId,
-    helpers: Helpers<FuncId>,
+    /// The functions of [`KERNEL`], in that order.
+    kernel: [FuncId; 6],
+    /// [`native_key`].
+    key: String,
 }
 
 /// The kernel helpers generated code calls besides `prom_rt_step` and
@@ -376,65 +720,66 @@ impl State {
             default_libcall_names(),
         )
         .map_err(|e| e.to_string())?;
-        b.symbol("prom_rt_step", prom_rt_step as *const u8);
-        b.symbol("prom_rt_clear", prom_rt_clear as *const u8);
-        b.symbol("prom_rt_path", prom_rt_path as *const u8);
-        b.symbol("prom_rt_is_text", prom_rt_is_text as *const u8);
-        b.symbol("prom_rt_switch", prom_rt_switch as *const u8);
-        b.symbol("prom_rt_count", prom_rt_count as *const u8);
+        let addresses: [*const u8; 6] = [
+            prom_rt_step as *const u8,
+            prom_rt_clear as *const u8,
+            prom_rt_path as *const u8,
+            prom_rt_is_text as *const u8,
+            prom_rt_switch as *const u8,
+            prom_rt_count as *const u8,
+        ];
+        for (name, at) in KERNEL.iter().zip(addresses) {
+            b.symbol(*name, at);
+        }
         let mut module = JITModule::new(b);
-        let ptr = module.target_config().pointer_type();
-        let mut sig = module.make_signature();
-        sig.params.push(AbiParam::new(ptr));
-        sig.returns.push(AbiParam::new(types::I64));
-        let mut step_sig = module.make_signature();
-        step_sig.params.push(AbiParam::new(ptr));
-        step_sig.params.push(AbiParam::new(types::I64));
-        step_sig.returns.push(AbiParam::new(types::I64));
-        let step = module
-            .declare_function("prom_rt_step", Linkage::Import, &step_sig)
-            .map_err(|e| e.to_string())?;
-        let mut clear_sig = module.make_signature();
-        clear_sig.params.push(AbiParam::new(ptr));
-        clear_sig.params.push(AbiParam::new(types::I64));
-        let clear = module
-            .declare_function("prom_rt_clear", Linkage::Import, &clear_sig)
-            .map_err(|e| e.to_string())?;
-        let mut declare = |name: &str, params: &[types::Type]| {
-            let mut sig = module.make_signature();
-            for &t in params {
-                sig.params.push(AbiParam::new(t));
-            }
-            sig.returns.push(AbiParam::new(if name == "prom_rt_path" {
-                ptr
-            } else {
-                types::I64
-            }));
-            module
-                .declare_function(name, Linkage::Import, &sig)
-                .map_err(|e| e.to_string())
-        };
-        let helpers = Helpers {
-            path: declare("prom_rt_path", &[ptr, types::I64])?,
-            is_text: declare("prom_rt_is_text", &[ptr, ptr, types::I64])?,
-            switch: declare("prom_rt_switch", &[ptr, ptr, types::I64])?,
-            count: declare("prom_rt_count", &[ptr, types::I64])?,
-        };
+        let sigs = kernel_signatures(module.isa());
+        let mut kernel = vec![];
+        for (name, sig) in KERNEL.iter().zip(&sigs) {
+            kernel.push(
+                module
+                    .declare_function(name, Linkage::Import, sig)
+                    .map_err(|e| e.to_string())?,
+            );
+        }
         Ok(State {
-            ctx: module.make_context(),
+            cx: module.make_context(),
+            sig: flow_signature(module.isa()),
+            key: native_key(module.isa()),
             module,
             fctx: FunctionBuilderContext::new(),
-            sig,
-            step,
-            clear,
-            helpers,
+            kernel: kernel.try_into().expect("one for each kernel function"),
         })
     }
 }
 
-/// The compiled code of flow `ir`, compiled the first time; `None` when it
-/// runs on the virtual machine.
+/// The compiled code of flow `ir`, compiled the first time (or found in
+/// the cache, or in the program `prom build` made); `None` when it runs on
+/// the virtual machine.
 pub(in crate::runtime) fn code(cache: &IrCache, ir: &Ir) -> Option<NativeFn> {
+    if let Some(f) = ir.native.get() {
+        return *f;
+    }
+    if let Some(ahead) = AHEAD.get() {
+        return *ir.native.get_or_init(|| {
+            let f = match not_compiled(ir) {
+                Some(why) => Err(why),
+                None => ahead
+                    .get(&fingerprint(ir))
+                    .copied()
+                    .ok_or("not in the program prom build made"),
+            };
+            match f {
+                Ok(f) => {
+                    NATIVE_FLOWS.fetch_add(1, Ordering::Relaxed);
+                    Some(f)
+                }
+                Err(why) => {
+                    fell_back(why);
+                    None
+                }
+            }
+        });
+    }
     *ir.native.get_or_init(|| {
         let started = Instant::now();
         let f = cache.1.compile(ir);
@@ -454,48 +799,54 @@ pub(in crate::runtime) fn code(cache: &IrCache, ir: &Ir) -> Option<NativeFn> {
 
 impl Jit {
     fn compile(&self, ir: &Ir) -> Result<NativeFn, String> {
-        let lay = layout().ok_or("the layout of values is not the expected one")?;
-        if ir.code.iter().any(|i| matches!(i, Ins::Together { .. })) {
-            return Err("together".into());
+        if let Some(why) = not_compiled(ir) {
+            return Err(why.into());
         }
         let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if guard.is_none() {
             *guard = Some(State::new()?);
         }
         let st = guard.as_mut().expect("made above");
+        // The cache: an entry is found by the key and the fingerprint, and
+        // used only when both match and its checksum is right.
+        let entry = cache_root().map(|root| {
+            let fp = format!("{:032x}", fingerprint(ir));
+            (entry_path(&root, "native", &st.key, &fp), fp)
+        });
+        let cached = entry
+            .as_ref()
+            .and_then(|(path, fp)| read_entry(path, &st.key, fp))
+            .and_then(|payload| Machine::decode(&payload));
+        let machine = match cached {
+            Some(m) => {
+                CACHED_FLOWS.fetch_add(1, Ordering::Relaxed);
+                m
+            }
+            None => {
+                let m = generate(st.module.isa(), &mut st.cx, &mut st.fctx, ir)?;
+                if let Some((path, fp)) = &entry {
+                    write_entry(path, &st.key, fp, &m.encode());
+                }
+                m
+            }
+        };
         let id = st
             .module
             .declare_anonymous_function(&st.sig)
             .map_err(|e| e.to_string())?;
-        st.ctx.func.signature = st.sig.clone();
-        st.ctx.func.name = UserFuncName::user(0, id.as_u32());
-        let config = st.module.target_config();
-        let counts = {
-            let mut b = FunctionBuilder::new(&mut st.ctx.func, &mut st.fctx);
-            let step = st.module.declare_func_in_func(st.step, b.func);
-            let clear = st.module.declare_func_in_func(st.clear, b.func);
-            let h = st.helpers;
-            let helpers = Helpers {
-                path: st.module.declare_func_in_func(h.path, b.func),
-                is_text: st.module.declare_func_in_func(h.is_text, b.func),
-                switch: st.module.declare_func_in_func(h.switch, b.func),
-                count: st.module.declare_func_in_func(h.count, b.func),
-            };
-            let mut g = Gen::new(&mut b, ir, lay, step, clear, helpers);
-            g.flow();
-            let counts = (g.inline, g.kernel);
-            b.seal_all_blocks();
-            b.finalize(config);
-            counts
-        };
-        let defined = st.module.define_function(id, &mut st.ctx);
-        st.module.clear_context(&mut st.ctx);
-        defined.map_err(|e| format!("cranelift: {e:?}"))?;
+        st.module
+            .define_function_bytes(
+                id,
+                machine.align,
+                &machine.bytes,
+                &machine.module_relocs(&st.kernel),
+            )
+            .map_err(|e| e.to_string())?;
         st.module
             .finalize_definitions()
             .map_err(|e| e.to_string())?;
-        INLINE_INS.fetch_add(counts.0, Ordering::Relaxed);
-        KERNEL_INS.fetch_add(counts.1, Ordering::Relaxed);
+        INLINE_INS.fetch_add(machine.inline, Ordering::Relaxed);
+        KERNEL_INS.fetch_add(machine.kernel, Ordering::Relaxed);
         let ptr = st.module.get_finalized_function(id);
         // SAFETY: the function was compiled with the signature of `NativeFn`.
         Ok(unsafe { std::mem::transmute::<*const u8, NativeFn>(ptr) })
@@ -770,29 +1121,35 @@ impl<'g, 'b> Gen<'g, 'b> {
     /// reading a field fails. `None` for a temporary (its value must be
     /// taken and freed: the kernel does that).
     fn value_of(&mut self, op: Op, slow: Block) -> Option<V> {
-        let ptr = self.b.func.dfg.value_type(self.ctx);
-        let addr = |v: &Value| v as *const Value as i64;
         Some(match op {
             Op::Tmp(_) => return None,
-            Op::Const(c) => {
-                let at = addr(&self.ir.consts[c as usize]);
-                self.b.ins().iconst(ptr, at)
-            }
+            Op::Const(c) => self.const_addr(c),
             // A register with no value reads as the constant (a variable)
             // or `missing` (a temporary).
             Op::Var(r, _) | Op::Move(r, _) | Op::Reg(r) => {
                 let other = match op {
-                    Op::Var(_, c) | Op::Move(_, c) => addr(&self.ir.consts[c as usize]),
-                    _ => addr(&MISSING),
+                    Op::Var(_, c) | Op::Move(_, c) => self.const_addr(c),
+                    _ => {
+                        let ptr = self.b.func.dfg.value_type(self.ctx);
+                        self.b.ins().load(ptr, mem(), self.ctx, AT_MISSING)
+                    }
                 };
                 let s = self.slot(r);
                 let t = self.tag(s);
                 let none = self.tag_is(t, self.lay.none);
-                let other = self.b.ins().iconst(ptr, other);
                 self.b.ins().select(none, other, s)
             }
             Op::Path(p) => self.path(p, slow),
         })
+    }
+
+    /// The address of constant `c` of the flow.
+    fn const_addr(&mut self, c: u32) -> V {
+        let ptr = self.b.func.dfg.value_type(self.ctx);
+        let consts = self.b.ins().load(ptr, mem(), self.ctx, AT_CONSTS);
+        self.b
+            .ins()
+            .iadd_imm_s(consts, i64::from(c) * i64::from(SLOT))
     }
 
     /// The address of the value at path `p`, or to `slow`.
@@ -1122,7 +1479,7 @@ impl<'g, 'b> Gen<'g, 'b> {
                     // but check how deep flows run.
                     Some(tags) => self.inline(pc, |g, slow| {
                         let ptr = g.b.func.dfg.value_type(g.ctx);
-                        let at = g.b.ins().load(ptr, mem(), g.ctx, 8);
+                        let at = g.b.ins().load(ptr, mem(), g.ctx, AT_DEPTH);
                         let depth = g.b.ins().load(types::I64, mem(), at, 0);
                         let ok =
                             g.b.ins()
@@ -1326,11 +1683,9 @@ impl<'g, 'b> Gen<'g, 'b> {
             // `a is "text"`: compared by the kernel's helper, without
             // running the instruction there.
             Ins::BrText { a, text, eq, t, f } if !matches!(a, Op::Tmp(_)) => {
-                let s = &self.ir.texts[text as usize];
-                let (at, len) = (s.as_ptr() as i64, s.len() as i64);
                 self.inline_branch(pc, |g, slow| {
                     let v = g.value_of(a, slow).expect("not a temporary");
-                    let yes = g.is_text(v, at, len, slow);
+                    let yes = g.is_text(v, text, slow);
                     let c = if eq {
                         yes
                     } else {
@@ -1340,11 +1695,9 @@ impl<'g, 'b> Gen<'g, 'b> {
                 })
             }
             Ins::IsText { dst, a, text, eq } if !matches!(a, Op::Tmp(_)) => {
-                let s = &self.ir.texts[text as usize];
-                let (at, len) = (s.as_ptr() as i64, s.len() as i64);
                 self.inline(pc, |g, slow| {
                     let v = g.value_of(a, slow).expect("not a temporary");
-                    let yes = g.is_text(v, at, len, slow);
+                    let yes = g.is_text(v, text, slow);
                     let d = g.writable(dst, slow);
                     let c = if eq {
                         yes
@@ -1387,13 +1740,14 @@ impl<'g, 'b> Gen<'g, 'b> {
         }
     }
 
-    /// Whether the value at `v` is the text `len` bytes at `at` (1 or 0),
-    /// or to `slow`.
-    fn is_text(&mut self, v: V, at: i64, len: i64, slow: Block) -> V {
-        let ptr = self.b.func.dfg.value_type(self.ctx);
-        let at = self.b.ins().iconst(ptr, at);
-        let len = self.b.ins().iconst(types::I64, len);
-        let call = self.b.ins().call(self.helpers.is_text, &[v, at, len]);
+    /// Whether the value at `v` is text `text` of the flow (1 or 0), or to
+    /// `slow`.
+    fn is_text(&mut self, v: V, text: u32, slow: Block) -> V {
+        let text = self.b.ins().iconst(types::I64, i64::from(text));
+        let call = self
+            .b
+            .ins()
+            .call(self.helpers.is_text, &[self.ctx, v, text]);
         let yes = self.b.inst_results(call)[0];
         let ok = self
             .b
