@@ -14,8 +14,28 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   written as a record (`mood { ... }`, E0250) and of `{ kind: x, ... }`
   when `x` is not an option (E0261). Problems inside them were not
   reported. Found by writing the checker in prom.
+- A bare name in a `when` line that is also a name made in the flow
+  (`when m is sad:` after `set sad to "x"`) was checked as the answer, while
+  the flow compares with the value when it runs, so the group looked
+  complete and the run stopped with "no `when` matched". It is E0261 now,
+  with a note to write the answer in quotes. Found by writing the checker
+  in prom.
 
 ### Self-hosting
+
+- The checker written in prom, part 3 (new `selfhost/offline.prom`): the
+  prom checker now gives the whole document of `prom check --json`. It
+  reports the last 8 codes of the Rust checker (`when` coverage E0260,
+  W0262 and E0263, `together` E0300 to E0302, paths that do not end E0270,
+  and E0297), and makes the summary: the modules reported on, and for each
+  flow its questions, whether it uses the AI (through `run`, across
+  modules), its tests, and its offline tests (the questions a test may
+  reach under its pretended answers). `tests/selfhost_checker.rs` compares
+  whole documents, with no list of codes: all 210 inputs match (905
+  diagnostics, 4,858 flows, 135 tests), and so do 42,000 randomly broken
+  ones. Values of the tree are
+  read through a choice with fields (`values.expr`) instead of untyped
+  records, and `places.prom` reads where nodes end from the tree.
 
 - The checker written in prom, part 2 (new `selfhost/values.prom` and
   `calls.prom`): it types values the way `prom check` does, so it reports

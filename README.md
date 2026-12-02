@@ -69,7 +69,7 @@ Phase 1. The first compiler and runtime are written in Rust, until prom can comp
 | M2 | Runtime: `prom run`, `prom test` ✓; AI providers as separate packages (`claude-code` verified live; `anthropic` written, not yet run with a key) |
 | M3 | Advanced deterministic features a compiler needs: text functions, maps, recursion, reading files |
 | M4 | Lexer and parser written in prom, checked against the Rust version on every fixture |
-| M5 | Checker written in prom; Rust stays as the runtime kernel |
+| M5 | Checker written in prom; Rust stays as the runtime kernel ✓ (`selfhost/`: gives the same `prom check --json` document as the Rust checker on every fixture; `prom check` still runs the Rust one) |
 
 Trace and replay ([spec/trace.md](spec/trace.md)) are in place: `prom run` saves a trace of each run, `prom replay` reproduces it without the AI.
 

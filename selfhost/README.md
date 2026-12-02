@@ -7,11 +7,12 @@ runtime kernel. This folder holds the parts written so far.
 |---|---|
 | `lexer.prom` | The lexer: cuts the text of a `.prom` file into tokens |
 | `parser.prom` | The parser: builds the tree of a file from the lexer's tokens |
-| `checker.prom` | The checker, parts 1 and 2: the problems of a project's names, declarations, modules, documents, statements, tests and the types of values |
-| `statements.prom` | The checker's walk through the statements of a flow |
+| `checker.prom` | The checker: the whole report of `prom check --json` for a project, its problems and the summary of its modules |
+| `statements.prom` | The checker's walk through the statements of a flow, `when` coverage and `together` included |
 | `values.prom` | The types of values, and what does not fit where a value is used |
 | `calls.prom` | The types of the built-in functions and their values |
-| `places.prom` | Where a node of the tree ends, for the range of a problem |
+| `offline.prom` | Which tests run offline: the questions a test may reach under its pretended answers |
+| `places.prom` | The range of a problem, from the ends of the nodes of the tree and, for one word of a line, from the tokens |
 | `samples/` | Lexer inputs for the odd corners of `spec/tokens.md`. Many are wrong on purpose, so they are left out of the project (`prom.toml`) |
 
 ## The lexer
@@ -205,22 +206,26 @@ now, and the parser was simplified where it worked around them:
 
 `checker.prom` is the third step, and the first one that looks at a whole
 project: its flow `check` takes the files of a project, each already read
-by `lexer.prom` and `parser.prom`, and gives the problems the Rust checker
-(`src/check.rs`) reports, in the shape `prom check --json` prints them
-([`spec/diagnostics.md`](../spec/diagnostics.md)): severity, code,
-message, notes, label, file, and the line and column where each problem
-starts and ends, sorted, with repeats left out the same way.
+by `lexer.prom` and `parser.prom`, and gives the whole document
+`prom check --json` prints ([`spec/diagnostics.md`](../spec/diagnostics.md)):
+every problem the Rust checker (`src/check.rs`) reports, with its
+severity, code, message, notes, label, file, and the line and column
+where it starts and ends, sorted, with repeats left out the same way; the
+counts of errors and warnings; and the summary of the modules reported
+on: for each flow, the questions it asks, whether it uses the AI, how
+many tests it has, and how many of them run offline.
 
-It is written in five files:
+It is written in six files:
 
 - `checker.prom`: the project, its declarations, and the types of the
-  tree (below). It collects the names
-  of every file first (types, flows, `use` and `knowledge` lines), resolves
-  the types of the fields of records and options and of the inputs and
-  results of flows once, then checks declarations, walks each flow, checks
-  each test, and finally keeps the files `prom check` reports on (without a
-  `prom.toml`, the file checked and the modules it uses) and sorts the
-  problems.
+  tree (below). It collects the names of every file first (types, flows,
+  `use` and `knowledge` lines), resolves the types of the fields of
+  records and options and of the inputs and results of flows once, then
+  checks declarations, walks each flow, checks each test, works out which
+  flows use the AI, and finally keeps the modules `prom check` reports on
+  (without a `prom.toml`, the file checked and the modules it uses,
+  through `use`, `run` and `hand over to`), sorts the problems and makes
+  the summary.
 - `statements.prom`: the walk through a flow, like `check_flow` in Rust.
   Values cannot be changed in place, so what the walk knows (the names
   made so far and their kind and type, the loops it is in, the questions
@@ -228,27 +233,34 @@ It is written in five files:
   end the flow, the paths checked with `is not missing`, the options of
   choices with fields known from `when` and `if`) is a `walk` record that
   each flow takes and gives back, changed with `with`
-  (`w with ends: yes`).
+  (`w with ends: yes`). The coverage of `when` groups, `together` and the
+  paths that do not end (E0270) are here too.
 - `values.prom`: the types of values, like `type_of` and `check_expr` in
   Rust. `type_of` gives back the walk with the type of the value in `ty`;
   `check_expr` checks a value where a type is wanted, so that `[]`, a
   record written out or a bare answer takes its type from there.
 - `calls.prom`: the built-in functions (`count`, `part`, `value_or`,
   `sort`, ...), what each takes and gives.
-- `places.prom`: ranges. When it was written, the tree only said where a
-  node starts; a problem also needs where it ends. These flows find the
-  node's first token among the lexer's tokens, walk to the node's last
-  token the way the Rust parser's spans end (a statement ends with the
-  value that decides it, parentheses are not part of a value,
-  `run ... with` ends after its last argument's closing parentheses, a
-  record written as a block ends where the block does), and read the
-  source to measure that token. Every node of the tree now has `end_line`
-  and `end_col` (`spec/ast.md` §2.2), so `places.prom` can be simplified
-  to read them; that is left for a later change. Two differences to keep
-  in mind: a range of a problem about a statement with a block covers only
-  its first line, and one about a record written as a block runs on to the
-  next block end after its last token (the start of the next line), while
-  the node ends at that last token.
+- `offline.prom`: which tests run offline, like `paths` and `paths_stmt`
+  in Rust. A test runs offline when it pins with `pretend` every question
+  it may reach: on every path for a test that expects a result, on the
+  paths to the expected stop for one that expects a stop, and, on a
+  question with one pretended answer, only in the `when` branch that
+  answer picks (quoted text may name an answer, `node.ask { ... }` and
+  `node.done` name an option). A flow run along the way asks its own
+  questions, on any of its paths; a flow that runs itself is walked once.
+  The bodies of every flow and the names of the project are one `world`
+  record, made once and given unchanged to each flow, so it is checked
+  against its type once.
+- `places.prom`: ranges. Every node of the tree has `end_line` and
+  `end_col` (`spec/ast.md` §2.2), so the range of a value, a type or a
+  statement is read from its node. Two differences from the node: a range
+  of a problem about a statement with a block covers only its first line,
+  up to the value that decides it; and one about a record written as a
+  block runs on to the next block end after its last token (the start of
+  the next line), while the node ends at that last token. The tokens are
+  still used for the problems about one word of a line (the name after
+  `ask`, an option of `one of`, a document after `with`).
 
 A type is a text: `text`, `number`, `integer`, `yes/no`, `list of ...`,
 `table of ...`, `optional ...`, `record /billing ticket 12` and
@@ -266,29 +278,28 @@ declaration (`"use"`, `record_type`, `choice_type`, `"knowledge"`,
 `"flow"`, `"test"`), each listing the fields the checker reads; the types
 of the tree are `type_node`, another choice with fields; the parts of
 declarations are records (`field_decl`, `option`, `input`, ...). In
-`statements.prom`, `statement` has an option for each kind of line. A flow
-reads the fields of a node in a `when` branch on its kind
-(`when s is "set":` and then `s.name`), and `prom check` checks every such
-read. Every option has `line` and `col`, so they are read without a `when`.
-Nodes keep all their fields when they are given to a flow, as records do,
-so the parser's records are used as they are; giving one to a flow checks
-the fields its option declares. Values (`spec/ast.md` §4.5) stay
-`parser.node`, read with `{ it: value }.it`: they have more kinds than
-anything else. With part 2 the checker reads all their fields, in 36
-places, unchecked (below).
+`statements.prom`, `statement` has an option for each kind of line, and in
+`values.prom`, `expr` one for each of the 18 kinds of value. A flow reads
+the fields of a node in a `when` branch on its kind (`when s is "set":`
+and then `s.name`, `when value is "binary":` and then `value.left`), or
+after `if value is "record" and value.type is missing`, and `prom check`
+checks every such read. Every option has where the node starts and ends,
+so those are read without a `when`. Nodes keep all their fields when they
+are given to a flow, as records do, so the parser's records are used as
+they are; giving one to a flow checks the fields its option declares.
 
 What the project is made of is given to `check` as a `project` record:
 the modules (path, short name, file, source, tokens, tree), the documents
 (`.md` and `.txt` files), every file under the root (for `knowledge`
-lines), the root as `prom check` writes it in a note, whether there is a
-`prom.toml`, the file checked, and the names of the models (for
-`using`). Loading the project (finding the root,
-reading `prom.toml`, listing the files) is not part of the checker.
+lines), the root as `prom check` writes it in a note and as the report
+shows it, whether there is a `prom.toml`, the file checked, the names of
+the models (for `using`), and the problems found before checking
+(`earlier`, below). Loading the project (finding the root, reading
+`prom.toml`, listing the files) is not part of the checker.
 
 ### Codes
 
-Parts 1 and 2 report these 43 codes. The same list is `IMPLEMENTED` in
-`tests/selfhost_checker.rs`.
+The prom checker reports every code of the Rust checker, 51 in all:
 
 | Group | Codes | Part |
 |---|---|---|
@@ -300,38 +311,39 @@ Parts 1 and 2 report these 43 codes. The same list is `IMPLEMENTED` in
 | The types of values | E0240, E0250, E0251, E0254, E0255, E0256, E0261, E0264, W0280 | 2 |
 | Names made in two branches, records, copies, options | E0246, E0247, E0252, E0259 | 2 |
 | Calls and questions | E0253, E0244, E0224, E0258 | 2 |
+| `when` coverage | E0260, W0262, E0263 | 3 |
+| `together` | E0300, E0301, E0302 | 3 |
+| Paths that do not end, a test that expects a stop and a result | E0270, E0297 | 3 |
 
 Every occurrence of these codes is reported, wherever the Rust checker
-finds it: while typing values, in tests (a value given to an input, a
-pretended answer, an expected result, each against its type), and in a
-`when` group (a value that is not an answer, or not written out). The two
-approximations of part 1 are gone: the type of a value made by `set` is
-its real type, so whether a `when` on it with no `otherwise` ends the flow
-is known exactly, and the item of a `for each` loop has the type of the
-list's items (a table there is E0256, not E0243). E0117 and E0118 are
-reported by the parser, so they come from the prom parser already.
+finds it. For `when` groups that includes quoted answers
+(`when kind is "needs reply":`), several answers in one branch
+(`when kind is question or complaint:`), the order of the answers in
+"no `when` for ..." (the order of the choice), `yes`/`no`, text and
+numbers (E0263, and then the lines after the group are reached), and a
+value handled twice shown as written (an answer as source writes it, a
+text in quotes escaped as Rust writes it). A `when` group that does not
+handle every value is treated as ending, as in Rust, so it is not also
+E0270; a flow with syntax errors in its body is never E0270.
 
-Two `ask` or `set` lines may make the same name in branches that never
-both run (core.md §5.2). `statements.prom` follows the Rust checker there:
-the walk knows where it is among the branches of `if` and `when` groups
-(`branches`), so a name made again in another branch is not E0241 or E0242,
-it must have the same type in both (E0246, naming the line of the other),
-and at the end of a group a name asked in some of its branches but not in
-every one that goes on is forgotten (E0240 after it, with a note).
-
-What part 3 adds: `when` coverage (E0260, W0262, E0263), `together`
-(E0300, E0301, E0302), paths that do not end (E0270), a test that expects
-a stop and a result (E0297), and the summary fields of
-`prom check --json` (`uses_ai`, `steps`, test counts, offline tests).
+The codes the prom checker does not report are the ones that do not come
+from the checker: E0001 to E0007 (the lexer), E0100 to E0118 (the parser)
+and E0200, E0205 and E0209 (loading the project and `prom.toml`). The
+prom lexer and parser recover from these errors exactly as the Rust ones
+do, and the trees match, but they do not report them yet. So the test
+gives the prom checker the problems the Rust loader, lexer and parser
+found (`earlier`); the prom checker puts them in the document with its
+own, in the modules reported on, sorted and counted.
 
 ### How the checker is tested
 
 `tests/selfhost_checker.rs` loads each project as `prom check` does, reads
 every file with the prom lexer and parser, runs `check` in-process with an
-AI that fails the test if it is ever asked, and compares the result with
-`prom check --json` restricted to the codes above. Code, severity, file,
-range, message, label and notes must all be the same; a problem missing on
-either side fails. Inputs: every `.prom` file under `examples/`,
+AI that fails the test if it is ever asked, and compares the document it
+gives with the document of `prom check --json`, as a whole: every field
+of every diagnostic, the counts, and the summary of every module and flow.
+There is no list of codes to compare: a problem missing on either side
+fails, whatever its code. Inputs: every `.prom` file under `examples/`,
 `tests/fixtures/` and `selfhost/` as `prom check <file>` sees it, every
 folder with a `.prom` file or a `prom.toml` as a project, and each error
 fixture as a project of its own (as `tests/diagnostics.rs` checks them).
@@ -344,8 +356,9 @@ A second test, ignored by default, breaks copies of the repository's
 files and projects at random (lines deleted, repeated, moved, re-indented,
 words replaced by other words of the file or by values of every type and
 shape: `2.5`, `missing`, `[1, "a"]`, `{ a: 1 }`, `x is one of 1, 2`, ...)
-and compares the checkers on them. It prints how many diagnostics of each
-code it compared:
+and compares the documents on them. It prints how many diagnostics of
+each code it compared, and how many flows, flows using the AI, tests and
+offline tests:
 
 ```sh
 PROM_CASES=3000 PROM_SEED=7 cargo test --release --test selfhost_checker -- --ignored --nocapture
@@ -353,39 +366,43 @@ PROM_CASES=3000 PROM_SEED=7 cargo test --release --test selfhost_checker -- --ig
 
 ### Status
 
-All 204 inputs match: 704 diagnostics with the codes of parts 1 and 2
-(412 with the codes of part 1 alone), on the files, projects and error
-fixtures of the repository. Part 1 added six fixtures for codes no file
-showed (`duplicate_names`, `empty_choice`, `use_twice`,
-`ambiguous_names`, `tests_flow`, `test_without_flow`), one for the
-ranges of every kind of statement and value (`unreached_lines`), and four
-for the bugs of the Rust checker found on the way (`duplicate_first`,
-`ambiguous_types`, `question_slugs`, `unchecked_values`); part 2 one more
-(`unchecked_arguments`; see below). `KNOWN_MISMATCHES` is empty; as for
-the lexer and the parser, the test fails if an input stops matching or if
-a listed one starts to match. About 18,000 randomly broken inputs were
-compared for part 1, and 23,000 more for part 2, 13,000 of them with
-values put in place of words (seeds 7, 99, 4242, 12345, 31337 and 2026 to
-2031). Every new code was compared there, from a few E0246 and E0224 per
-1,000 inputs to about 2,000 E0253 (a `run` of a flow that is not there);
-all match. They found two differences, both in the prom checker: the
-range of a record written as a block, in a file with a syntax error
-inside the block, now ends at the block end the Rust parser stops at
-(`places.dedent_after`); and an option listed twice is named as source
-writes it (`"if"`, in quotes, since `if` is a keyword), as the Rust
-checker does.
+Milestone M5 is complete: on every input, the prom checker gives the same
+document as `prom check --json`. All 210 inputs match, whole documents:
+905 diagnostics of 68 codes (the 51 of the checker, the rest from the
+lexer, the parser and the loader), and the summaries of 4,858 flows
+(129 using the AI) and 135 tests (108 offline). `KNOWN_MISMATCHES` is
+empty; as for the lexer and the parser, the test fails if an input stops
+matching or if a listed one starts to match.
 
-Size: `checker.prom` 1,015 lines, `statements.prom` 845, `values.prom`
-1,059, `calls.prom` 243, `places.prom` 360; 3,522 lines in all, about
-1,300 more than part 1. Speed: checking the selfhost project itself (7
-files, 5,850 lines, 270 KB), once the files are read, takes about 0.7 s in
-a release build (0.26 s for part 1, on 4,400 lines). The whole test takes
-about 17 s in a release build, most of it reading the selfhost files with
-the prom parser.
+Part 3 added two fixtures: `tests/fixtures/offline`, two modules whose
+tests reach questions through `run`, `hand over to`, loops, `together`,
+quoted answers and options with fields (every test it counts as offline
+passes with `prom test --offline`), and the error fixture `when_shadowed`
+for the bug below. The earlier parts added `duplicate_names`,
+`empty_choice`, `use_twice`, `ambiguous_names`, `tests_flow`,
+`test_without_flow`, `unreached_lines`, `duplicate_first`,
+`ambiguous_types`, `question_slugs`, `unchecked_values` and
+`unchecked_arguments`.
 
-The checker uses one built-in added for it, `decompose(t)` (Unicode NFD,
-`spec/core.md` §5.10): a name without accents, for E0207, is the
-decomposed name without its marks.
+The randomly broken inputs compared whole documents too, with every code:
+42,000 inputs for part 3 (seeds 7, 4242, 12345, 31337, 2026 to 2029 on
+the first commit of part 3, then 99, 5, 11, 17, 2030 and 2031 on the
+last, 3,000 each), about 320,000 diagnostics of 72 codes (for one seed of
+3,000: from 7 E0300 to 5,000 E0253, with 182 E0260, 144 E0270, 32 E0263,
+17 E0297 and 10 W0262) and the summaries of 37,600 tests, 27,100 of them
+offline. All match. Together with the 41,000 inputs of parts 1 and 2,
+that is about 83,000.
+
+Size: `checker.prom` 1,169 lines, `statements.prom` 981, `values.prom`
+1,337, `calls.prom` 241, `offline.prom` 290, `places.prom` 266; 4,284
+lines in all, about 760 more than part 2 (`places.prom` lost 94 to the
+ends of nodes, `values.prom` gained the 120 lines of `expr`). Speed:
+checking the selfhost project itself (8 files, 6,600 lines), once the
+files are read, takes about 1.0 s in a release build (0.7 s for part 2,
+on 5,850 lines); the Rust checker takes 18 ms for the same, whole command
+included. The whole test takes about 25 s in a release build, most of it
+reading the selfhost files with the prom parser, and 5 minutes in a debug
+build; the broken inputs run at about 15 per second in a release build.
 
 ### What writing the checker showed
 
@@ -422,18 +439,27 @@ fixture):
   E0250), and the fields of `{ kind: x, ... }` when `x` is not an option
   of the choice with fields wanted there (E0261). Now they are, in both
   checkers (`unchecked_arguments`).
+- Part 3 found that a name made in the flow was read as an answer in a
+  `when` line: `when m is sad:`, next to `set sad to "x"`, checked as the
+  answer `sad`, while the flow compares `m` with the text in `sad` when it
+  runs (and `if m is sad` was already E0250). The group looked complete,
+  and the flow stopped with "no `when` matched". The prom checker had the
+  same bug in its own code: `when callee is name:`, next to a variable
+  `name`, checked and never matched. Now such a value is E0261, covers no
+  answer and narrows nothing (`when_shadowed`).
 
-In the language, the most costly first. The first five are fixed now, and
-the checker uses the fixes:
+In the language, the most costly first. All but one (a record checked
+again each time it is given to a flow) are fixed now, and the checker
+uses the fixes:
 
 | Gap | What the checker does instead | Suggested fix |
 |---|---|---|
 | A record type could not hold itself: `stmt has: body: list of stmt` checked, but running a flow with such an input overflowed the stack (the runtime built the input's shape without end). **Fixed**: such types now work everywhere but as the answer of an `ask` (E0258) | Every child of a node is the flat `parser.node` (`kind`, `line`, `col`) | Done: the shape of a record is built once and referred to where it is met again |
-| No way to read the fields of a node whose kind is only known while running (no variants, no "this `node` is a `set` node"). **Fixed**: choices with fields (`spec/core.md` §5.13) | Was `{ it: n }.it`, a record written out with no declared type, so every field could be read, unchecked; a misspelt field read as `missing` | Done: `declaration`, `statement` and `type_node` are choices with fields, read in `when` branches; 17 of the 20 untyped reads are gone (values keep three) |
+| No way to read the fields of a node whose kind is only known while running (no variants, no "this `node` is a `set` node"). **Fixed**: choices with fields (`spec/core.md` §5.13) | Was `{ it: n }.it`, a record written out with no declared type, so every field could be read, unchecked; a misspelt field read as `missing` | Done: `declaration`, `statement`, `type_node` and, with part 3, `expr` (values) are choices with fields, read in `when` branches; no untyped read is left |
 | No record update: `walk` has 8 fields, and changing one means writing all 8. **Fixed**: `w with ends: yes` (§5.14) | Was seven helper flows (`report`, `ending`, `with_var`, `into_loop`, ...), about 120 lines | Done: about 30 lines; `ending`, `with_call` and `with_where` are gone, the others are one or three lines |
 | A value read from a table is optional, and there is no "or this default"; `add` and `set t[k]` need a variable that is a list or a table, not an optional one. **Fixed**: `value_or(x, default)` (§5.15) | Was four helper flows that differ only in their types (`list_table`, `text_table`, `flow_table`, `step_table`) | Done: the four flows are gone |
-| A new record holding a long list is checked item by item each time it is given to a flow, even when the list was checked before | The `scene` (module, tokens, names) is made once per module, never per flow or per call | Let the check of a record skip a list or record already known to have the field's type |
-| The tree says where a node starts, not where it ends | `places.prom` (350 lines) walks the tokens and reads the source again | Done: every node of `prom ast` and of `parser.prom` has `end_line` and `end_col` (`spec/ast.md` §2.2). `places.prom` can now be simplified to read them; it does not yet |
+| The tree says where a node starts, not where it ends. **Fixed**: every node of `prom ast` and of `parser.prom` has `end_line` and `end_col` (`spec/ast.md` §2.2) | Was `places.prom` (360 lines) walking the tokens and reading the source again | Done: `places.prom` reads the ends of nodes (266 lines); tokens are left for one word of a line |
+| A new record holding a long list is checked item by item each time it is given to a flow, even when the list was checked before | The `scene` (module, tokens, names) is made once per module, and the `world` of offline.prom once per project, never per flow or per call | Let the check of a record skip a list or record already known to have the field's type |
 | No integer division. **Fixed**: `div(a, b)` and `rem(a, b)` (§5.15) | Was a binary search over tokens halving with powers of two, made by doubling | Done: `places.token_at` halves with `div` |
 | No sort. **Fixed**: `sort(list)` and `sort(list, field)` (§5.15) | Problems are sorted by a text key (numbers padded to 9 digits) read back with `keys` of a table | Not used: the table also leaves out a problem found twice, which `sort` alone does not |
 | `flow`, `test`, `ask`, `knowledge` and `stop` cannot be names, though they name what a checker looks at | `decl`, `question`, `declared`, `after` | none needed; worth knowing |
@@ -456,7 +482,7 @@ The language, for a program of this size (3,500 lines of checker):
 - **Values are untyped.** They stay `parser.node`, read with
   `{ it: value }.it`: 36 reads whose fields are not checked. A choice with
   fields for the 20 kinds of value would check them; it is the next step
-  for the tree.
+  for the tree. (Done in part 3: `values.expr`.)
 - **Types are text.** `optional list of record /a ticket 3` is compared
   with `is` and taken apart with `starts_with` and `part`, with a
   separator (`\u{1}`) for the answers of an `ask`. A recursive choice
@@ -466,11 +492,62 @@ The language, for a program of this size (3,500 lines of checker):
 - **No constants and no early exit from a loop**: the list of built-ins is
   a flow, and a search through choices uses a flag (`owner is ""`).
 
+### What part 3 showed
+
+The language, for a program of this size (4,300 lines of checker):
+
+- **A bare answer and a name look the same.** In `when value is name:`,
+  `name` is the option `name` unless a value of that name was made, and
+  the checker used to read it as the option either way, while the runtime
+  read the value (fixed, above). Options that are keywords or the names of
+  types must be quoted anyway (`"integer"`, `"text"`, `"missing"`), so
+  `values.prom` quotes every option it compares with: `when value is
+  "binary":`.
+- **`when` on a choice must cover every option.** Most flows on values
+  care about one or two kinds, so they end with `otherwise:` and a line
+  that does nothing (`set out to out`): there is no empty statement.
+  `if value is "record" and value.type is missing` narrows as well and
+  needs no `otherwise`, but `if value is not "binary": finish` does not
+  narrow what follows, as for `missing`.
+- **No sets.** The questions a path reaches are lists joined by a
+  `union` flow that looks each one up; tables of `yes/no` serve elsewhere.
+- **Only lists and records are checked once.** A table given to a flow is
+  checked again at every `run`, so the bodies of all flows, a table, sit
+  in a `world` record made once.
+- **Rust's formats are not prom's.** `text_of(2.0)` is `2.0`, Rust writes
+  `2`; Rust's `{:?}` escapes control characters as `\u{1}`, and there is
+  no built-in for the number of a character, so `values.debug_text`
+  compares with `character_of(n)` for each control character. Rust also
+  escapes accents written on their own (`\u{301}`) and writes very large
+  numbers without exponents; the prom checker does neither. No input
+  shows them: it would take a `when` on text handling twice a text that
+  starts with a lone accent, or a number like `1e21` written out in full.
+
 ## Next steps
 
-Part 3 of the checker: `when` coverage (E0260, W0262, E0263), `together`
-(E0300 to E0302), paths that do not end (E0270), E0297, and the summary of
-each module (`uses_ai`, `steps`, test counts, offline tests), so the whole
-of `prom check --json` comes from prom. Smaller: simplify `places.prom` to
-read the `end_line` and `end_col` of the tree instead of walking tokens,
-and read values through a choice with fields.
+The checker is complete: milestone M5. What is left before prom checks
+itself:
+
+- **Syntax errors from prom.** The prom lexer and parser recover from
+  errors as the Rust ones do, but do not report them: the test gives the
+  Rust ones to the prom checker. Each needs its codes, messages and
+  ranges (E0001 to E0007, E0100 to E0118), compared the same way.
+- **`prom check --selfhost`**, an opt-in flag that runs the prom checker
+  instead of the Rust one. A sketch:
+  1. Put the selfhost sources in the binary (`include_str!`) and load them
+     as a project from memory, checked once by the Rust checker at build
+     or first use.
+  2. Move what the test does into the library (`src/selfhost.rs`): load
+     the target as now, read each file with `lexer.tokens_of` and
+     `parser.tree_of`, make the `project` value, run `checker.check` on a
+     thread with a large stack (the interpreter recurses deeply), with an
+     AI that refuses to be asked.
+  3. Print the document it gives for `--json`; for people, turn each
+     diagnostic back into a span (file, line and column to offsets) and
+     print it with the usual renderer, summary included, with the same
+     exit code.
+  4. `--selfhost=compare` runs both and reports any difference, so CI and
+     users can run the comparison on real projects.
+  The cost is speed: about 1 s for the 6,600 lines of `selfhost/` in a
+  release build, against a few milliseconds in Rust, most of it reading
+  the files with the prom parser; a debug build is about ten times slower.
