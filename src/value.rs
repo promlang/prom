@@ -318,6 +318,12 @@ impl Text {
         &self.data.s[self.start as usize..self.end as usize]
     }
 
+    /// Whether the text is `s`: the lengths first, then the bytes.
+    pub fn is(&self, s: &str) -> bool {
+        (self.end - self.start) as usize == s.len()
+            && &self.data.s.as_bytes()[self.start as usize..self.end as usize] == s.as_bytes()
+    }
+
     /// How many characters the text has.
     pub fn char_len(&self) -> usize {
         (self.char_end - self.char_start) as usize

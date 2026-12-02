@@ -1538,9 +1538,9 @@ fn compare(op: BinOp, a: &Value, b: &Value) -> Result<bool, Halt> {
 /// with fields whose option is `s`.
 fn is_text(v: &Value, s: &str) -> bool {
     match v {
-        Value::Text(t) | Value::Choice(t) => t.as_str() == s,
+        Value::Text(t) | Value::Choice(t) => t.is(s),
         Value::Record(r) => {
-            matches!(r.get("kind"), Some(Value::Text(t) | Value::Choice(t)) if t.as_str() == s)
+            matches!(r.get("kind"), Some(Value::Text(t) | Value::Choice(t)) if t.is(s))
         }
         _ => false,
     }
