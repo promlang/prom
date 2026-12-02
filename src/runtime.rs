@@ -172,6 +172,8 @@ pub struct Runtime<'p, 'a> {
     /// The flows run so far, made ready to run ([`code`]), by the address
     /// of the flow.
     codes: HashMap<usize, Arc<Code<'p>>, BuildAddress>,
+    /// Lists for frames and the values given to `run`, to use again.
+    spare: Vec<Vec<Option<Value>>>,
     /// The fields of each record type and the options of each choice with
     /// fields met in the inputs of flows, by the address of the
     /// declaration, so that every input of a type shares one shape, and a
@@ -196,6 +198,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
             trace: vec![],
             depth: 0,
             codes: HashMap::default(),
+            spare: vec![],
             shapes: RefCell::default(),
             in_order: false,
             record: false,
@@ -546,6 +549,19 @@ impl<'p, 'a> Runtime<'p, 'a> {
         c
     }
 
+    /// An empty list of values, from the ones given back, so that running a
+    /// flow allocates nothing for its frame most of the time.
+    fn spare(&mut self) -> Vec<Option<Value>> {
+        self.spare.pop().unwrap_or_default()
+    }
+
+    fn give_back(&mut self, mut v: Vec<Option<Value>>) {
+        if self.spare.len() < 64 {
+            v.clear();
+            self.spare.push(v);
+        }
+    }
+
     /// Runs `flow` with `inputs`, one for each input it declares, in order.
     fn run_flow(
         &mut self,
@@ -567,12 +583,14 @@ impl<'p, 'a> Runtime<'p, 'a> {
             }
         }
         let code = self.code(m, flow);
-        let mut slots = vec![None; code.slots];
+        let mut slots = self.spare();
+        slots.resize(code.slots, None);
+        let mut inputs = inputs;
         // Give inputs their declared shape (e.g. choices read from JSON text).
         for ((i, v), (schema, &slot)) in flow
             .inputs
             .iter()
-            .zip(inputs)
+            .zip(inputs.drain(..))
             .zip(code.schemas.iter().zip(&code.inputs))
         {
             let v = v.unwrap_or(Value::Missing);
@@ -585,10 +603,12 @@ impl<'p, 'a> Runtime<'p, 'a> {
             };
             slots[slot] = Some(v);
         }
+        self.give_back(inputs);
         let mut fr = Frame { code: &code, slots };
         self.depth += 1;
         let out = self.block(&mut fr, &code.body);
         self.depth -= 1;
+        self.give_back(fr.slots);
         match out? {
             Next::Done(v) => Ok(v),
             Next::Go if flow.gives.is_none() => Ok(Value::Missing),
@@ -946,6 +966,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                             trace: vec![],
                             depth,
                             codes: codes.clone(),
+                            spare: vec![],
                             shapes: RefCell::default(),
                             in_order: false,
                             record,
@@ -1025,19 +1046,23 @@ impl<'p, 'a> Runtime<'p, 'a> {
             Ok(t) => *t,
             Err(e) => return Err(Halt::Error(e.clone())),
         };
-        let mut given = Vec::with_capacity(run.args.len());
+        let mut given = self.spare();
         for e in &run.args {
-            given.push(self.eval(fr, e)?);
+            match self.eval(fr, e) {
+                Ok(v) => given.push(Some(v)),
+                Err(h) => {
+                    self.give_back(given);
+                    return Err(h);
+                }
+            }
         }
         // Inputs not given explicitly are passed by name.
-        let inputs = run
-            .inputs
-            .iter()
-            .map(|from| match from {
-                From::Arg(k) => Some(std::mem::replace(&mut given[*k], Value::Missing)),
-                From::Name(slot) => slot.and_then(|s| fr.slots[s].clone()),
-            })
-            .collect();
+        let mut inputs = self.spare();
+        inputs.extend(run.inputs.iter().map(|from| match from {
+            From::Arg(k) => given[*k].take(),
+            From::Name(slot) => slot.and_then(|s| fr.slots[s].clone()),
+        }));
+        self.give_back(given);
         // Only a running flow runs another, so this is never the outermost
         // run and needs no thread of its own.
         self.run_flow(tm, flow, inputs)
@@ -1564,8 +1589,8 @@ fn int_ref(name: &str, v: &Value) -> Result<i64, Halt> {
     }
 }
 
-fn text_list(items: Vec<Text>) -> Value {
-    Value::list(items.into_iter().map(Value::Text).collect())
+fn text_list(items: impl Iterator<Item = Text>) -> Value {
+    Value::list(items.map(Value::Text).collect())
 }
 
 /// The `i`-th item of a list, counting from 1. Used by `item(list, i)` and
@@ -1636,7 +1661,7 @@ fn text_builtin(name: &str, f: TextFn, args: &[&Value]) -> Result<Value, Halt> {
         }
         TextFn::Trim => {
             let t = text(0)?;
-            Value::Text(t.pieces([t.trim()]).remove(0))
+            Value::Text(t.pieces([t.trim()]).next().expect("one piece"))
         }
         TextFn::Lower => Value::text(text(0)?.to_lowercase()),
         TextFn::Upper => Value::text(text(0)?.to_uppercase()),

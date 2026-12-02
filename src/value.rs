@@ -324,10 +324,13 @@ impl Text {
     /// overlap, in order (as `split` or `lines` give them). The characters
     /// before each piece are counted once, so the whole call takes time
     /// linear in the length of the text.
-    pub fn pieces<'a>(&'a self, pieces: impl IntoIterator<Item = &'a str>) -> Vec<Text> {
+    pub fn pieces<'a>(
+        &'a self,
+        pieces: impl IntoIterator<Item = &'a str> + 'a,
+    ) -> impl Iterator<Item = Text> + 'a {
         let whole = self.as_str();
         let base = whole.as_ptr() as usize;
-        let count = |from: usize, to: usize| {
+        let count = move |from: usize, to: usize| {
             if self.data.ascii {
                 to - from
             } else {
@@ -336,25 +339,22 @@ impl Text {
         };
         // The byte and character offsets in `whole` reached so far.
         let (mut byte, mut chars) = (0, 0);
-        pieces
-            .into_iter()
-            .map(|p| {
-                let start = p.as_ptr() as usize - base;
-                let end = start + p.len();
-                assert!(byte <= start && end <= whole.len(), "not a piece in order");
-                chars += count(byte, start);
-                let char_start = chars;
-                chars += count(start, end);
-                byte = end;
-                Text {
-                    data: self.data.clone(),
-                    start: self.start + start,
-                    end: self.start + end,
-                    char_start: self.char_start + char_start,
-                    char_end: self.char_start + chars,
-                }
-            })
-            .collect()
+        pieces.into_iter().map(move |p| {
+            let start = p.as_ptr() as usize - base;
+            let end = start + p.len();
+            assert!(byte <= start && end <= whole.len(), "not a piece in order");
+            chars += count(byte, start);
+            let char_start = chars;
+            chars += count(start, end);
+            byte = end;
+            Text {
+                data: self.data.clone(),
+                start: self.start + start,
+                end: self.start + end,
+                char_start: self.char_start + char_start,
+                char_end: self.char_start + chars,
+            }
+        })
     }
 
     /// Appends `more`: in place when this view is the only one of its string
@@ -1595,7 +1595,7 @@ mod tests {
         let q = p.chars_range(2, 9);
         assert_eq!((q.as_str(), q.char_len()), ("€", 1));
         assert_eq!(p.chars_range(3, 1).as_str(), "");
-        let pieces = t.pieces(t.as_str().split('b'));
+        let pieces: Vec<Text> = t.pieces(t.as_str().split('b')).collect();
         let got: Vec<(&str, usize)> = pieces.iter().map(|x| (x.as_str(), x.char_len())).collect();
         assert_eq!(got, [("añ", 2), ("€c", 2)]);
         assert_eq!(pieces[1].chars_range(1, 2).as_str(), "c");
