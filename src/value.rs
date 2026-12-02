@@ -1079,7 +1079,7 @@ impl Checked {
 /// Hashes the addresses `Checked` is keyed by: they are not chosen by
 /// anyone, so a fast mix is enough.
 #[derive(Default, Clone, Copy)]
-struct BuildAddress;
+pub(crate) struct BuildAddress;
 
 impl std::hash::BuildHasher for BuildAddress {
     type Hasher = AddressHasher;
@@ -1088,7 +1088,7 @@ impl std::hash::BuildHasher for BuildAddress {
     }
 }
 
-struct AddressHasher(u64);
+pub(crate) struct AddressHasher(u64);
 
 impl std::hash::Hasher for AddressHasher {
     fn finish(&self) -> u64 {

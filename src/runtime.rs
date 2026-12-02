@@ -6,7 +6,7 @@
 
 use crate::ast::*;
 use crate::project::{Model, Project, name_key};
-use crate::value::{Checked, FieldSchema, OptionSchema, Schema, Text, Value};
+use crate::value::{BuildAddress, Checked, FieldSchema, OptionSchema, Schema, Text, Value};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Component, Path};
@@ -15,6 +15,9 @@ use std::sync::{Arc, Weak};
 use std::time::Instant;
 use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
+
+mod code;
+use code::{About, AskCode, Branch, Call, Code, Ex, From, RunCode, Slot, St, TextFn};
 
 /// Which question: module index, flow name, question name.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -107,51 +110,13 @@ enum Next {
     Done(Value),
 }
 
-struct Frame<'p, 'o> {
-    m: usize,
-    flow: &'p FlowDecl,
-    vars: Vars<'p>,
-    /// The variables of the `for each` loops around the running line,
-    /// innermost last.
-    loops: Vec<(&'p str, Value)>,
-    /// In a branch of `together`: the values from before the block, read in
-    /// place (never copied, never changed).
-    outer: Option<&'o Frame<'p, 'o>>,
-}
-
-impl<'p, 'o> Frame<'p, 'o> {
-    fn get(&self, name: &str) -> Option<&Value> {
-        self.loops
-            .iter()
-            .rev()
-            .find_map(|(n, v)| (*n == name).then_some(v))
-            .or_else(|| self.vars.get(name))
-            .or_else(|| self.outer.and_then(|o| o.get(name)))
-    }
-}
-
-/// The variables of a flow. A flow has few, so a list searched in order is
-/// faster than hashing each name.
-#[derive(Default)]
-struct Vars<'p>(Vec<(&'p str, Value)>);
-
-impl<'p> Vars<'p> {
-    fn get(&self, name: &str) -> Option<&Value> {
-        self.0.iter().find_map(|(n, v)| (*n == name).then_some(v))
-    }
-
-    fn get_mut(&mut self, name: &str) -> Option<&mut Value> {
-        self.0
-            .iter_mut()
-            .find_map(|(n, v)| (*n == name).then_some(v))
-    }
-
-    fn insert(&mut self, name: &'p str, value: Value) {
-        match self.get_mut(name) {
-            Some(slot) => *slot = value,
-            None => self.0.push((name, value)),
-        }
-    }
+/// The values of a running flow: a slot for each variable, input and loop
+/// item (see [`code`]), `None` while it has no value. The branches of
+/// `together` read the frame from before the block in place (never copied,
+/// never changed).
+struct Frame<'c, 'p> {
+    code: &'c Code<'p>,
+    slots: Vec<Option<Value>>,
 }
 
 /// The shape of a record type or of a choice with fields, kept in
@@ -189,9 +154,9 @@ pub struct Runtime<'p, 'a> {
     pub path: Vec<StepKey>,
     pub trace: Vec<TraceEntry>,
     depth: usize,
-    /// The shape of each input of each flow run so far, by the address of
-    /// the flow.
-    input_schemas: HashMap<usize, Arc<[Schema]>>,
+    /// The flows run so far, made ready to run ([`code`]), by the address
+    /// of the flow.
+    codes: HashMap<usize, Arc<Code<'p>>, BuildAddress>,
     /// Lists and records already given the shape of an input; see
     /// [`Checked`].
     checked: Checked,
@@ -217,7 +182,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
             path: vec![],
             trace: vec![],
             depth: 0,
-            input_schemas: HashMap::new(),
+            codes: HashMap::default(),
             checked: Checked::default(),
             shapes: RefCell::default(),
             in_order: false,
@@ -549,19 +514,15 @@ impl<'p, 'a> Runtime<'p, 'a> {
         })
     }
 
-    /// The shapes of the inputs of `flow`, in order.
-    fn input_schemas(&mut self, m: usize, flow: &'p FlowDecl) -> Arc<[Schema]> {
+    /// `flow` made ready to run, the first time it runs.
+    fn code(&mut self, m: usize, flow: &'p FlowDecl) -> Arc<Code<'p>> {
         let key = flow as *const FlowDecl as usize;
-        if let Some(s) = self.input_schemas.get(&key) {
-            return s.clone();
+        if let Some(c) = self.codes.get(&key) {
+            return c.clone();
         }
-        let schemas: Arc<[Schema]> = flow
-            .inputs
-            .iter()
-            .map(|i| self.input_schema_in(m, i, true))
-            .collect();
-        self.input_schemas.insert(key, schemas.clone());
-        schemas
+        let c = Arc::new(self.compile(m, flow));
+        self.codes.insert(key, c.clone());
+        c
     }
 
     /// Runs `flow` with `inputs`, one for each input it declares, in order.
@@ -584,10 +545,15 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 )));
             }
         }
+        let code = self.code(m, flow);
+        let mut slots = vec![None; code.slots];
         // Give inputs their declared shape (e.g. choices read from JSON text).
-        let schemas = self.input_schemas(m, flow);
-        let mut vars = Vars(Vec::with_capacity(flow.inputs.len() + 8));
-        for ((i, v), schema) in flow.inputs.iter().zip(inputs).zip(schemas.iter()) {
+        for ((i, v), (schema, &slot)) in flow
+            .inputs
+            .iter()
+            .zip(inputs)
+            .zip(code.schemas.iter().zip(&code.inputs))
+        {
             let v = v.unwrap_or(Value::Missing);
             let v = match schema.conform_in(&v, &mut self.checked) {
                 Ok(typed) => {
@@ -596,17 +562,11 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 }
                 Err(e) => return Err(Halt::Error(format!("input `{}`: {e}", i.name.name))),
             };
-            vars.insert(&i.name.name, v);
+            slots[slot] = Some(v);
         }
-        let mut fr = Frame {
-            m,
-            flow,
-            vars,
-            loops: vec![],
-            outer: None,
-        };
+        let mut fr = Frame { code: &code, slots };
         self.depth += 1;
-        let out = self.block(&mut fr, &flow.body);
+        let out = self.block(&mut fr, &code.body);
         self.depth -= 1;
         match out? {
             Next::Done(v) => Ok(v),
@@ -618,18 +578,8 @@ impl<'p, 'a> Runtime<'p, 'a> {
         }
     }
 
-    fn block(&mut self, fr: &mut Frame<'p, '_>, stmts: &'p [Stmt]) -> Result<Next, Halt> {
-        for (i, s) in stmts.iter().enumerate() {
-            if let Stmt::Ask(a) = s {
-                let fallback = has_fallback(&a.name.name, &stmts[i + 1..]);
-                let v = self.ask(fr, a, fallback)?;
-                fr.vars.insert(&a.name.name, v);
-                continue;
-            }
-            if let Stmt::Together { branches, .. } = s {
-                self.together(fr, branches, &stmts[i + 1..])?;
-                continue;
-            }
+    fn block(&mut self, fr: &mut Frame<'_, 'p>, stmts: &[St<'p>]) -> Result<Next, Halt> {
+        for s in stmts {
             if let Next::Done(v) = self.stmt(fr, s)? {
                 return Ok(Next::Done(v));
             }
@@ -637,62 +587,94 @@ impl<'p, 'a> Runtime<'p, 'a> {
         Ok(Next::Go)
     }
 
-    fn stmt(&mut self, fr: &mut Frame<'p, '_>, s: &'p Stmt) -> Result<Next, Halt> {
+    /// Runs the body of a loop once, with `item` in `slot`. The item has no
+    /// value once the loop is left, early or not.
+    fn round(
+        &mut self,
+        fr: &mut Frame<'_, 'p>,
+        slot: Slot,
+        item: Value,
+        body: &[St<'p>],
+    ) -> Result<Next, Halt> {
+        fr.slots[slot] = Some(item);
+        let r = self.block(fr, body);
+        if !matches!(r, Ok(Next::Go)) {
+            fr.slots[slot] = None;
+        }
+        r
+    }
+
+    fn stmt(&mut self, fr: &mut Frame<'_, 'p>, s: &St<'p>) -> Result<Next, Halt> {
         match s {
-            Stmt::Ask(a) => {
-                let v = self.ask(fr, a, false)?;
-                fr.vars.insert(&a.name.name, v);
+            St::Ask(a) => {
+                let v = self.ask(fr, a)?;
+                fr.slots[a.slot] = Some(v);
             }
-            Stmt::Set { name, value } => {
-                if !self.set_add(fr, &name.name, value)? {
+            St::Set { slot, value } => {
+                let v = self.eval(fr, value)?;
+                fr.slots[*slot] = Some(v);
+            }
+            // `set x to x + more`: appends to the text or list of `x` in
+            // place when no other name shares it, instead of copying it.
+            // The result is the one `value` gives: reading a variable
+            // cannot fail and does nothing else, so `more` can be read
+            // first.
+            St::SetAdd { slot, more, value } => {
+                if fr.slots[*slot].is_some() {
+                    let more = self.eval(fr, more)?;
+                    let current = fr.slots[*slot].replace(Value::Missing);
+                    let current = current.unwrap_or(Value::Missing);
+                    fr.slots[*slot] = Some(add(current, more)?);
+                } else {
                     let v = self.eval(fr, value)?;
-                    fr.vars.insert(&name.name, v);
+                    fr.slots[*slot] = Some(v);
                 }
             }
-            Stmt::Add { value, list, .. } => {
+            St::Add { value, slot, name } => {
                 let v = self.eval(fr, value)?;
-                match fr.vars.get_mut(list.name.as_str()) {
+                match slot.and_then(|s| fr.slots[s].as_mut()) {
                     // Copies the items first if another name shares them.
                     Some(Value::List(items)) => Arc::make_mut(items).push(v),
-                    _ => return Err(Halt::Error(format!("`{}` is not a list", list.name))),
+                    _ => return Err(Halt::Error(format!("`{name}` is not a list"))),
                 }
             }
-            Stmt::SetEntry {
-                table, key, value, ..
+            St::SetEntry {
+                slot,
+                name,
+                key,
+                value,
             } => {
                 let key = text_arg("set ...[...] to", self.eval(fr, key)?)?;
                 let v = self.eval(fr, value)?;
                 if matches!(v, Value::Missing) {
                     return Err(Halt::Error(format!(
-                        "cannot keep `missing` in table `{}` (key \"{key}\"); use `remove` to take a key out",
-                        table.name
+                        "cannot keep `missing` in table `{name}` (key \"{key}\"); use `remove` to take a key out"
                     )));
                 }
-                match fr.vars.get_mut(table.name.as_str()) {
+                match slot.and_then(|s| fr.slots[s].as_mut()) {
                     // Copies the entries first if another name shares them.
                     Some(Value::Table(t)) => {
                         Arc::make_mut(t).insert(key.to_string(), v);
                     }
-                    _ => return Err(Halt::Error(format!("`{}` is not a table", table.name))),
+                    _ => return Err(Halt::Error(format!("`{name}` is not a table"))),
                 }
             }
-            Stmt::Remove { key, table, .. } => {
+            St::Remove { key, slot, name } => {
                 let key = text_arg("remove ... from", self.eval(fr, key)?)?;
-                match fr.vars.get_mut(table.name.as_str()) {
+                match slot.and_then(|s| fr.slots[s].as_mut()) {
                     Some(Value::Table(t)) => {
                         // Nothing to copy when the key is not there.
                         if t.contains_key(key.as_str()) {
                             Arc::make_mut(t).remove(key.as_str());
                         }
                     }
-                    _ => return Err(Halt::Error(format!("`{}` is not a table", table.name))),
+                    _ => return Err(Halt::Error(format!("`{name}` is not a table"))),
                 }
             }
-            Stmt::If {
+            St::If {
                 cond,
                 then,
                 otherwise,
-                ..
             } => {
                 if self.truthy(fr, cond)? {
                     return self.block(fr, then);
@@ -700,56 +682,51 @@ impl<'p, 'a> Runtime<'p, 'a> {
                     return self.block(fr, b);
                 }
             }
-            Stmt::When(g) => {
-                let subject = self.eval(fr, &g.subject)?;
-                for arm in &g.arms {
-                    for v in &arm.values {
+            St::When {
+                subject,
+                arms,
+                otherwise,
+            } => {
+                let subject = self.eval(fr, subject)?;
+                for (values, body) in arms {
+                    for v in values {
                         if self.equals(fr, v, &subject)? {
-                            return self.block(fr, &arm.body);
+                            return self.block(fr, body);
                         }
                     }
                 }
-                match &g.otherwise {
+                match otherwise {
                     Some(b) => return self.block(fr, b),
                     None => return Err(Halt::Error(format!("no `when` matched `{subject}`"))),
                 }
             }
-            Stmt::ForEach {
-                var, iter, body, ..
-            } => {
+            St::ForEach { slot, iter, body } => {
                 let Value::List(items) = self.eval(fr, iter)? else {
                     return Err(Halt::Error("`for each` needs a list".into()));
                 };
                 for item in items.iter() {
-                    fr.loops.push((&var.name, item.clone()));
-                    let r = self.block(fr, body);
-                    fr.loops.pop();
-                    if let Next::Done(v) = r? {
+                    if let Next::Done(v) = self.round(fr, *slot, item.clone(), body)? {
                         return Ok(Next::Done(v));
                     }
                 }
+                fr.slots[*slot] = None;
             }
-            Stmt::ForRange {
-                var,
+            St::ForRange {
+                slot,
                 from,
                 to,
                 body,
-                ..
             } => {
                 let from = int_arg("for each ... from", self.eval(fr, from)?)?;
                 let to = int_arg("for each ... to", self.eval(fr, to)?)?;
                 for n in from..=to {
-                    fr.loops.push((&var.name, Value::Int(n)));
-                    let r = self.block(fr, body);
-                    fr.loops.pop();
-                    if let Next::Done(v) = r? {
+                    if let Next::Done(v) = self.round(fr, *slot, Value::Int(n), body)? {
                         return Ok(Next::Done(v));
                     }
                 }
+                fr.slots[*slot] = None;
             }
-            Stmt::RepeatWhile {
-                cond, body, span, ..
-            } => {
+            St::RepeatWhile { cond, body, span } => {
                 let limit = self.p.config.max_repeat;
                 let mut rounds: u64 = 0;
                 while self.truthy(fr, cond)? {
@@ -768,69 +745,57 @@ impl<'p, 'a> Runtime<'p, 'a> {
                     }
                 }
             }
-            Stmt::Finish { value, .. } => {
+            St::Finish(value) => {
                 let v = match value {
                     Some(e) => self.eval(fr, e)?,
                     None => Value::Missing,
                 };
                 return Ok(Next::Done(v));
             }
-            Stmt::Stop { message, .. } => {
+            St::Stop(message) => {
                 let msg = self.eval(fr, message)?;
                 return Err(Halt::Stop(msg.to_string()));
             }
-            Stmt::HandOver { run, .. } => {
+            St::HandOver(run) => {
                 let v = self.run_call(fr, run)?;
                 return Ok(Next::Done(v));
             }
-            Stmt::Together { branches, .. } => self.together(fr, branches, &[])?,
-            Stmt::Expr(e) => {
+            St::Together(branches) => self.together(fr, branches)?,
+            St::Expr(e) => {
                 self.eval(fr, e)?;
             }
         }
         Ok(Next::Go)
     }
 
-    fn ask(
-        &mut self,
-        fr: &mut Frame<'p, '_>,
-        a: &'p AskStmt,
-        fallback: bool,
-    ) -> Result<Value, Halt> {
+    fn ask(&mut self, fr: &Frame<'_, 'p>, a: &AskCode<'p>) -> Result<Value, Halt> {
+        let (m, flow, ask) = (fr.code.m, fr.code.flow, a.ask);
         let key = StepKey {
-            module: fr.m,
-            flow: fr.flow.name.name.clone(),
-            step: a.name.name.clone(),
+            module: m,
+            flow: flow.name.name.clone(),
+            step: ask.name.name.clone(),
         };
         let values: Vec<(String, Value)> = match &a.about {
-            Some(list) => {
+            About::Given(list) => {
                 let mut out = vec![];
-                for e in list {
-                    let name = e
-                        .as_path()
-                        .and_then(|p| p.last().map(|s| s.to_string()))
-                        .unwrap_or_else(|| "value".into());
-                    out.push((name, self.eval(fr, e)?));
+                for (name, e) in list {
+                    out.push((name.clone(), self.eval(fr, e)?));
                 }
                 out
             }
-            None => fr
-                .flow
-                .inputs
+            About::Inputs(inputs) => inputs
                 .iter()
-                .map(|i| {
-                    (
-                        i.name.name.clone(),
-                        fr.get(&i.name.name).cloned().unwrap_or(Value::Missing),
-                    )
+                .map(|(name, slot)| {
+                    let v = slot.and_then(|s| fr.slots[s].clone());
+                    (name.to_string(), v.unwrap_or(Value::Missing))
                 })
                 .collect(),
         };
         let mut documents = vec![];
-        for q in &a.with {
-            documents.push(self.document(fr.m, q)?);
+        for q in &ask.with {
+            documents.push(self.document(m, q)?);
         }
-        let model_name = a
+        let model_name = ask
             .using
             .as_ref()
             .map(|u| u.name.as_str())
@@ -841,18 +806,18 @@ impl<'p, 'a> Runtime<'p, 'a> {
             .models
             .get(model_name)
             .ok_or_else(|| Halt::Error(format!("unknown model `{model_name}`")))?;
-        let schema = self.schema(fr.m, &a.answer);
+        let schema = self.schema(m, &ask.answer);
 
         #[cfg(not(target_arch = "wasm32"))]
         let started = Instant::now();
         let req = AskRequest {
             key: &key,
-            prompt: &a.prompt,
+            prompt: &ask.prompt,
             schema: &schema,
             documents,
             values,
             model,
-            fallback,
+            fallback: a.fallback,
             retries: Default::default(),
         };
         let answer = self.ai.ask(&req);
@@ -862,7 +827,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
         let asked = self.record.then(|| {
             let full = crate::provider::request(&req);
             Asked {
-                prompt: a.prompt.clone(),
+                prompt: ask.prompt.clone(),
                 documents: req.documents.iter().map(|(n, _)| n.clone()).collect(),
                 values: req.values.clone(),
                 request: serde_json::json!({
@@ -906,6 +871,18 @@ impl<'p, 'a> Runtime<'p, 'a> {
         Ok(value)
     }
 
+    /// One line of `together`, reading the values from before the block:
+    /// where its value goes, and the value.
+    fn branch(&mut self, fr: &Frame<'_, 'p>, b: &Branch<'p>) -> Result<(Slot, Value), Halt> {
+        match b {
+            Branch::Ask(a) => self.ask(fr, a).map(|v| (a.slot, v)),
+            Branch::Set { slot, value } => self.eval(fr, value).map(|v| (*slot, v)),
+            Branch::Other => Err(Halt::Error(
+                "each line inside `together` is an `ask` or a `set`".into(),
+            )),
+        }
+    }
+
     /// Runs each branch of `together` on its own thread and waits for all.
     ///
     /// Branches read the values from before the block in place and each makes
@@ -916,26 +893,18 @@ impl<'p, 'a> Runtime<'p, 'a> {
     /// one fails, the questions the others asked are still recorded (when
     /// [`Runtime::record`] is set), in written order, marked `failed_block`.
     #[cfg(not(target_arch = "wasm32"))]
-    fn together(
-        &mut self,
-        fr: &mut Frame<'p, '_>,
-        branches: &'p [Stmt],
-        rest: &'p [Stmt],
-    ) -> Result<(), Halt> {
+    fn together(&mut self, fr: &mut Frame<'_, 'p>, branches: &[Branch<'p>]) -> Result<(), Halt> {
         if self.in_order {
-            return self.together_in_order(fr, branches, rest);
+            return self.together_in_order(fr, branches);
         }
-        type Done<'p> = (
-            Result<(&'p str, Value), Halt>,
-            Vec<TraceEntry>,
-            Vec<StepKey>,
-        );
+        type Done = (Result<(Slot, Value), Halt>, Vec<TraceEntry>, Vec<StepKey>);
         let (p, ai, depth, record) = (self.p, self.ai, self.depth, self.record);
+        let codes = &self.codes;
         let shared: &Frame = fr;
-        let results: Vec<Done<'p>> = std::thread::scope(|scope| {
+        let results: Vec<Done> = std::thread::scope(|scope| {
             let handles: Vec<_> = branches
                 .iter()
-                .map(|s| {
+                .map(|b| {
                     // Branches can run flows too, so they get the same
                     // large stack as the outermost run.
                     let builder = std::thread::Builder::new().stack_size(STACK_BYTES);
@@ -946,32 +915,13 @@ impl<'p, 'a> Runtime<'p, 'a> {
                             path: vec![],
                             trace: vec![],
                             depth,
-                            input_schemas: HashMap::new(),
+                            codes: codes.clone(),
                             checked: Checked::default(),
                             shapes: RefCell::default(),
                             in_order: false,
                             record,
                         };
-                        let mut own = Frame {
-                            m: shared.m,
-                            flow: shared.flow,
-                            vars: Vars::default(),
-                            loops: vec![],
-                            outer: Some(shared),
-                        };
-                        let done = match s {
-                            Stmt::Ask(a) => {
-                                let fallback = has_fallback(&a.name.name, rest);
-                                rt.ask(&mut own, a, fallback)
-                                    .map(|v| (a.name.name.as_str(), v))
-                            }
-                            Stmt::Set { name, value } => {
-                                rt.eval(&mut own, value).map(|v| (name.name.as_str(), v))
-                            }
-                            _ => Err(Halt::Error(
-                                "each line inside `together` is an `ask` or a `set`".into(),
-                            )),
-                        };
+                        let done = rt.branch(shared, b);
                         (done, rt.trace, rt.path)
                     })
                 })
@@ -999,8 +949,8 @@ impl<'p, 'a> Runtime<'p, 'a> {
             return Err(halt);
         }
         for (r, trace, path) in results {
-            if let Ok((name, value)) = r {
-                fr.vars.insert(name, value);
+            if let Ok((slot, value)) = r {
+                fr.slots[slot] = Some(value);
             }
             self.trace.extend(trace);
             self.path.extend(path);
@@ -1013,89 +963,50 @@ impl<'p, 'a> Runtime<'p, 'a> {
     /// only the values from before the block; results are merged in written
     /// order; the first branch written that fails decides).
     #[cfg(target_arch = "wasm32")]
-    fn together(
-        &mut self,
-        fr: &mut Frame<'p, '_>,
-        branches: &'p [Stmt],
-        rest: &'p [Stmt],
-    ) -> Result<(), Halt> {
-        self.together_in_order(fr, branches, rest)
+    fn together(&mut self, fr: &mut Frame<'_, 'p>, branches: &[Branch<'p>]) -> Result<(), Halt> {
+        self.together_in_order(fr, branches)
     }
 
     fn together_in_order(
         &mut self,
-        fr: &mut Frame<'p, '_>,
-        branches: &'p [Stmt],
-        rest: &'p [Stmt],
+        fr: &mut Frame<'_, 'p>,
+        branches: &[Branch<'p>],
     ) -> Result<(), Halt> {
         let mut done = Vec::with_capacity(branches.len());
         let mark = self.trace.len();
-        let failed = |rt: &mut Self, halt: Halt| {
-            for t in &mut rt.trace[mark..] {
-                t.failed_block = rt.record;
-            }
-            Err(halt)
-        };
-        {
-            let shared: &Frame = fr;
-            for s in branches {
-                let mut own = Frame {
-                    m: shared.m,
-                    flow: shared.flow,
-                    vars: Vars::default(),
-                    loops: vec![],
-                    outer: Some(shared),
-                };
-                let r = match s {
-                    Stmt::Ask(a) => {
-                        let fallback = has_fallback(&a.name.name, rest);
-                        self.ask(&mut own, a, fallback)
-                            .map(|v| (a.name.name.as_str(), v))
+        for b in branches {
+            match self.branch(fr, b) {
+                Ok(d) => done.push(d),
+                Err(halt) => {
+                    for t in &mut self.trace[mark..] {
+                        t.failed_block = self.record;
                     }
-                    Stmt::Set { name, value } => {
-                        self.eval(&mut own, value).map(|v| (name.name.as_str(), v))
-                    }
-                    _ => Err(Halt::Error(
-                        "each line inside `together` is an `ask` or a `set`".into(),
-                    )),
-                };
-                match r {
-                    Ok(d) => done.push(d),
-                    Err(halt) => return failed(self, halt),
+                    return Err(halt);
                 }
             }
         }
-        for (name, value) in done {
-            fr.vars.insert(name, value);
+        for (slot, value) in done {
+            fr.slots[slot] = Some(value);
         }
         Ok(())
     }
 
-    fn run_call(&mut self, fr: &mut Frame<'p, '_>, run: &'p Run) -> Result<Value, Halt> {
-        let (tm, flow) = match run.target.parts.as_slice() {
-            [f] => (fr.m, self.flow(fr.m, &f.name)),
-            [module, f] => match self.module(fr.m, &module.name) {
-                Some(t) => (t, self.flow(t, &f.name)),
-                None => (fr.m, None),
-            },
-            _ => (fr.m, None),
+    fn run_call(&mut self, fr: &Frame<'_, 'p>, run: &RunCode<'p>) -> Result<Value, Halt> {
+        let (tm, flow) = match &run.target {
+            Ok(t) => *t,
+            Err(e) => return Err(Halt::Error(e.clone())),
         };
-        let flow = flow.ok_or_else(|| Halt::Error(format!("no flow `{}`", run.target.text())))?;
         let mut given = Vec::with_capacity(run.args.len());
-        for (n, e) in &run.args {
-            given.push((n.name.as_str(), self.eval(fr, e)?));
+        for e in &run.args {
+            given.push(self.eval(fr, e)?);
         }
-        // Inputs not given explicitly are passed by name. When one is given
-        // twice, the last one counts.
-        let inputs = flow
+        // Inputs not given explicitly are passed by name.
+        let inputs = run
             .inputs
             .iter()
-            .map(|i| {
-                let name = i.name.name.as_str();
-                match given.iter().rposition(|(n, _)| *n == name) {
-                    Some(k) => Some(std::mem::replace(&mut given[k].1, Value::Missing)),
-                    None => fr.get(name).cloned(),
-                }
+            .map(|from| match from {
+                From::Arg(k) => Some(std::mem::replace(&mut given[*k], Value::Missing)),
+                From::Name(slot) => slot.and_then(|s| fr.slots[s].clone()),
             })
             .collect();
         // Only a running flow runs another, so this is never the outermost
@@ -1105,7 +1016,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
 
     // ----- expressions -----
 
-    fn truthy(&mut self, fr: &mut Frame<'p, '_>, e: &'p Expr) -> Result<bool, Halt> {
+    fn truthy(&mut self, fr: &Frame<'_, 'p>, e: &Ex<'p>) -> Result<bool, Halt> {
         match self.eval(fr, e)? {
             Value::Bool(b) => Ok(b),
             other => Err(Halt::Error(format!(
@@ -1115,54 +1026,44 @@ impl<'p, 'a> Runtime<'p, 'a> {
         }
     }
 
-    fn eval(&mut self, fr: &mut Frame<'p, '_>, e: &'p Expr) -> Result<Value, Halt> {
-        Ok(match &e.kind {
-            ExprKind::Int(n) => Value::Int(*n),
-            ExprKind::Float(f) => Value::Num(*f),
-            ExprKind::Str(s) => Value::text(s.as_str()),
-            ExprKind::Bool(b) => Value::Bool(*b),
-            ExprKind::Missing => Value::Missing,
-            // A name that is not a variable is an answer of a choice (`billing`).
-            ExprKind::Var(n) => fr
-                .get(n)
-                .cloned()
-                .unwrap_or_else(|| Value::Choice(n.as_str().into())),
-            // `node.done`: an option of a choice with fields, written
-            // without fields. Its first name is not a value here.
-            ExprKind::Field(base, f) if root_name(base).is_some_and(|n| fr.get(n).is_none()) => {
-                let q = e.as_qual();
-                match q.as_ref().and_then(|q| self.variant_kind(fr.m, q)) {
-                    Some(kind) => Value::record(BTreeMap::from([(
-                        "kind".to_string(),
-                        Value::Choice(kind.into()),
-                    )])),
-                    None => {
+    fn eval(&mut self, fr: &Frame<'_, 'p>, e: &Ex<'p>) -> Result<Value, Halt> {
+        Ok(match e {
+            Ex::Const(v) => v.clone(),
+            Ex::Text(t) => Value::Text(t.clone()),
+            Ex::Var { slot, label } => match &fr.slots[*slot] {
+                Some(v) => v.clone(),
+                None => label.clone(),
+            },
+            Ex::Field {
+                base,
+                name,
+                root,
+                unset,
+            } => {
+                if let Some(s) = root
+                    && fr.slots[*s].is_none()
+                {
+                    return unset.clone().map_err(Halt::Error);
+                }
+                match self.eval(fr, base)? {
+                    Value::Record(r) => r.get(*name).cloned().unwrap_or(Value::Missing),
+                    Value::Missing => {
                         return Err(Halt::Error(format!(
-                            "cannot read `.{}` of an answer",
-                            f.name
+                            "cannot read `.{name}` of a missing value"
+                        )));
+                    }
+                    other => {
+                        return Err(Halt::Error(format!(
+                            "{} has no field `{name}`",
+                            other.kind()
                         )));
                     }
                 }
             }
-            ExprKind::Field(base, f) => match self.eval(fr, base)? {
-                Value::Record(r) => r.get(&f.name).cloned().unwrap_or(Value::Missing),
-                Value::Missing => {
-                    return Err(Halt::Error(format!(
-                        "cannot read `.{}` of a missing value",
-                        f.name
-                    )));
-                }
-                other => {
-                    return Err(Halt::Error(format!(
-                        "{} has no field `{}`",
-                        other.kind(),
-                        f.name
-                    )));
-                }
-            },
+            Ex::Unset(v) => return v.clone().map_err(Halt::Error),
             // `list[i]` is `item(list, i)`: items are numbered from 1.
             // `table[k]` is the value of key `k`, or `missing`.
-            ExprKind::Index(base, idx) => {
+            Ex::Index(base, idx) => {
                 let (base, i) = (self.eval(fr, base)?, self.eval(fr, idx)?);
                 match &base {
                     Value::Table(t) => {
@@ -1172,8 +1073,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                     _ => item(&base, &i)?,
                 }
             }
-            ExprKind::NewTable(_) => Value::table(BTreeMap::new()),
-            ExprKind::Has(table, key) => {
+            Ex::Has(table, key) => {
                 let t = self.eval(fr, table)?;
                 let key = text_arg("has", self.eval(fr, key)?)?;
                 match t {
@@ -1186,10 +1086,10 @@ impl<'p, 'a> Runtime<'p, 'a> {
                     }
                 }
             }
-            ExprKind::Call(callee, args) => self.call(fr, callee, args)?,
-            ExprKind::Run(run) => self.run_call(fr, run)?,
-            ExprKind::Unary(UnOp::Not, inner) => Value::Bool(!self.truthy(fr, inner)?),
-            ExprKind::Unary(UnOp::Neg, inner) => match self.eval(fr, inner)? {
+            Ex::Call(c) => self.call(fr, c)?,
+            Ex::Run(run) => self.run_call(fr, run)?,
+            Ex::Not(inner) => Value::Bool(!self.truthy(fr, inner)?),
+            Ex::Neg(inner) => match self.eval(fr, inner)? {
                 Value::Int(n) => Value::Int(-n),
                 Value::Num(n) => Value::Num(-n),
                 other => {
@@ -1199,122 +1099,78 @@ impl<'p, 'a> Runtime<'p, 'a> {
                     )));
                 }
             },
-            ExprKind::Binary(op, l, r) => self.binary(fr, *op, l, r)?,
-            ExprKind::OneOf {
+            Ex::And(l, r) => Value::Bool(self.truthy(fr, l)? && self.truthy(fr, r)?),
+            Ex::Or(l, r) => Value::Bool(self.truthy(fr, l)? || self.truthy(fr, r)?),
+            Ex::IsText { value, text, eq } => {
+                let a = self.eval(fr, value)?;
+                Value::Bool(is_text(&a, text) == *eq)
+            }
+            Ex::Binary(op, l, r) => {
+                let (a, b) = (self.eval(fr, l)?, self.eval(fr, r)?);
+                binary(*op, a, b)?
+            }
+            Ex::OneOfValue {
+                value,
+                only,
+                negated,
+            } => {
+                let v = self.eval(fr, value)?;
+                let found = match self.eval(fr, only)? {
+                    Value::List(list) if !matches!(v, Value::List(_)) => list.contains(&v),
+                    other => other == v,
+                };
+                Value::Bool(found != *negated)
+            }
+            Ex::OneOf {
                 value,
                 items,
                 negated,
             } => {
                 let v = self.eval(fr, value)?;
                 let mut found = false;
-                if let [only] = items.as_slice()
-                    && !matches!(only.kind, ExprKind::Str(_))
-                {
-                    match self.eval(fr, only)? {
-                        Value::List(list) if !matches!(v, Value::List(_)) => {
-                            found = list.contains(&v);
-                        }
-                        other => found = other == v,
-                    }
-                } else {
-                    for it in items {
-                        if self.equals(fr, it, &v)? {
-                            found = true;
-                            break;
-                        }
+                for it in items {
+                    if self.equals(fr, it, &v)? {
+                        found = true;
+                        break;
                     }
                 }
                 Value::Bool(found != *negated)
             }
-            ExprKind::List(items) => Value::list(
-                items
-                    .iter()
-                    .map(|i| self.eval(fr, i))
-                    .collect::<Result<_, _>>()?,
-            ),
-            ExprKind::Record { ty, fields } => {
+            Ex::List(items) => {
+                let mut out = Vec::with_capacity(items.len());
+                for i in items {
+                    out.push(self.eval(fr, i)?);
+                }
+                Value::list(out)
+            }
+            Ex::Record { fields, kind } => {
                 let mut out = BTreeMap::new();
                 for (k, v) in fields {
-                    out.insert(k.name.clone(), self.eval(fr, v)?);
+                    out.insert(k.to_string(), self.eval(fr, v)?);
                 }
-                // `node.ask { ... }`: a value of a choice with fields says
-                // which option it is.
-                if let Some(q) = ty
-                    && q.parts.len() > 1
-                    && let Some(kind) = self.variant_kind(fr.m, q)
-                {
-                    out.insert("kind".into(), Value::Choice(kind.into()));
+                if let Some(kind) = kind {
+                    out.insert("kind".into(), kind.clone());
                 }
                 Value::record(out)
             }
-            ExprKind::Update(base, fields) => {
+            Ex::Update(base, fields) => {
                 let Value::Record(mut r) = self.eval(fr, base)? else {
                     return Err(Halt::Error("`with` needs a record".into()));
                 };
                 for (k, v) in fields {
                     let v = self.eval(fr, v)?;
                     // Copies the fields first if another name shares them.
-                    Arc::make_mut(&mut r).insert(k.name.clone(), v);
+                    Arc::make_mut(&mut r).insert(k.to_string(), v);
                 }
                 Value::Record(r)
             }
+            Ex::Fail(why) => return Err(Halt::Error(why.clone())),
         })
     }
 
-    fn binary(
-        &mut self,
-        fr: &mut Frame<'p, '_>,
-        op: BinOp,
-        l: &'p Expr,
-        r: &'p Expr,
-    ) -> Result<Value, Halt> {
-        match op {
-            BinOp::And => return Ok(Value::Bool(self.truthy(fr, l)? && self.truthy(fr, r)?)),
-            BinOp::Or => return Ok(Value::Bool(self.truthy(fr, l)? || self.truthy(fr, r)?)),
-            _ => {}
-        }
-        if let (BinOp::Eq | BinOp::Ne, ExprKind::Str(s)) = (op, &r.kind) {
-            let a = self.eval(fr, l)?;
-            return Ok(Value::Bool(is_text(&a, s) == (op == BinOp::Eq)));
-        }
-        let (a, b) = (self.eval(fr, l)?, self.eval(fr, r)?);
-        if op == BinOp::Add {
-            return add(a, b);
-        }
-        Ok(match op {
-            BinOp::Eq => Value::Bool(a == b),
-            BinOp::Ne => Value::Bool(a != b),
-            BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                let (Some(x), Some(y)) = (a.as_f64(), b.as_f64()) else {
-                    return Err(Halt::Error(format!(
-                        "cannot compare {} and {}",
-                        a.kind(),
-                        b.kind()
-                    )));
-                };
-                Value::Bool(match op {
-                    BinOp::Lt => x < y,
-                    BinOp::Le => x <= y,
-                    BinOp::Gt => x > y,
-                    _ => x >= y,
-                })
-            }
-            _ => arith(op, &a, &b)?,
-        })
-    }
-
-    fn call(
-        &mut self,
-        fr: &mut Frame<'p, '_>,
-        callee: &'p Expr,
-        args: &'p [Expr],
-    ) -> Result<Value, Halt> {
-        let name = match &callee.kind {
-            ExprKind::Var(n) => n.as_str(),
-            _ => return Err(Halt::Error("unknown function".into())),
-        };
-        match (name, args) {
-            ("count", [x]) => match self.eval(fr, x)? {
+    fn call(&mut self, fr: &Frame<'_, 'p>, c: &Call<'p>) -> Result<Value, Halt> {
+        match c {
+            Call::Count(x) => match self.eval(fr, x)? {
                 Value::List(items) => Ok(Value::Int(items.len() as i64)),
                 Value::Text(s) => Ok(Value::Int(s.char_len() as i64)),
                 Value::Table(t) => Ok(Value::Int(t.len() as i64)),
@@ -1325,7 +1181,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
             },
             // The keys in Unicode code point order (`BTreeMap` keeps them
             // sorted by their UTF-8 bytes, which is the same order).
-            ("keys", [x]) => match self.eval(fr, x)? {
+            Call::Keys(x) => match self.eval(fr, x)? {
                 Value::Table(t) => Ok(Value::list(
                     t.keys().map(|k| Value::text(k.as_str())).collect(),
                 )),
@@ -1334,139 +1190,134 @@ impl<'p, 'a> Runtime<'p, 'a> {
                     other.kind()
                 ))),
             },
-            ("sum", [list, field]) => {
-                let field = match &field.kind {
-                    ExprKind::Var(f) | ExprKind::Str(f) => f.clone(),
-                    _ => return Err(Halt::Error("`sum` needs a field name".into())),
-                };
+            Call::Sum(list, field) => {
                 let Value::List(items) = self.eval(fr, list)? else {
                     return Err(Halt::Error("`sum` needs a list".into()));
                 };
                 let mut total = Value::Int(0);
                 for it in items.iter() {
                     let v = match it {
-                        Value::Record(r) => r.get(&field).cloned().unwrap_or(Value::Missing),
+                        Value::Record(r) => r.get(*field).cloned().unwrap_or(Value::Missing),
                         other => other.clone(),
                     };
                     total = arith(BinOp::Add, &total, &v)?;
                 }
                 Ok(total)
             }
-            ("read_file", [path]) => {
-                let path = text_arg(name, self.eval(fr, path)?)?;
+            Call::ReadFile(path) => {
+                let path = text_arg("read_file", self.eval(fr, path)?)?;
                 read_project_file(self.p, &path).map(Value::text)
             }
-            ("first" | "last", [list]) => match self.eval(fr, list)? {
-                Value::List(items) => {
-                    let pick = if name == "first" {
-                        items.first()
-                    } else {
-                        items.last()
-                    };
-                    let pick = pick.cloned();
-                    pick.ok_or_else(|| {
-                        Halt::Error(format!("`{name}` of an empty list: the list has no items"))
-                    })
-                }
-                other => Err(Halt::Error(format!(
-                    "`{name}` needs a list, got {}",
-                    other.kind()
-                ))),
-            },
-            ("part", [list, from, to]) => {
-                let v = self.eval(fr, list)?;
-                let from = int_arg(name, self.eval(fr, from)?)?;
-                let to = int_arg(name, self.eval(fr, to)?)?;
-                match v {
+            Call::First(list) | Call::Last(list) => {
+                let name = if matches!(c, Call::First(_)) {
+                    "first"
+                } else {
+                    "last"
+                };
+                match self.eval(fr, list)? {
                     Value::List(items) => {
-                        let (skip, take) = part_range(from, to);
-                        Ok(Value::list(
-                            items.iter().skip(skip).take(take).cloned().collect(),
-                        ))
+                        let pick = if name == "first" {
+                            items.first()
+                        } else {
+                            items.last()
+                        };
+                        let pick = pick.cloned();
+                        pick.ok_or_else(|| {
+                            Halt::Error(format!("`{name}` of an empty list: the list has no items"))
+                        })
                     }
+                    other => Err(Halt::Error(format!(
+                        "`{name}` needs a list, got {}",
+                        other.kind()
+                    ))),
+                }
+            }
+            Call::Part(args) => {
+                let [list, from, to] = &**args;
+                let v = self.eval(fr, list)?;
+                let from = int_arg("part", self.eval(fr, from)?)?;
+                let to = int_arg("part", self.eval(fr, to)?)?;
+                let (skip, take) = part_range(from, to);
+                match v {
+                    Value::List(items) => Ok(Value::list(
+                        items.iter().skip(skip).take(take).cloned().collect(),
+                    )),
                     other => {
-                        let (skip, take) = part_range(from, to);
-                        let t = text_arg(name, other)?;
+                        let t = text_arg("part", other)?;
                         Ok(Value::Text(t.chars_range(skip, skip.saturating_add(take))))
                     }
                 }
             }
-            ("item", [list, i]) => {
+            Call::Item(list, i) => {
                 let (list, i) = (self.eval(fr, list)?, self.eval(fr, i)?);
                 item(&list, &i)
             }
             // The default is worked out only when it is needed.
-            ("value_or", [x, default]) => match self.eval(fr, x)? {
+            Call::ValueOr(x, default) => match self.eval(fr, x)? {
                 Value::Missing => self.eval(fr, default),
                 v => Ok(v),
             },
-            ("sort", [list, rest @ ..]) => {
-                let field = match rest {
-                    [] => None,
-                    [f] => match &f.kind {
-                        ExprKind::Var(f) | ExprKind::Str(f) => Some(f.as_str()),
-                        _ => return Err(Halt::Error("`sort` needs a field name".into())),
-                    },
-                    _ => return Err(Halt::Error("`sort` takes 1 or 2 values".into())),
-                };
+            Call::Sort(list, field) => {
                 let Value::List(items) = self.eval(fr, list)? else {
                     return Err(Halt::Error("`sort` needs a list".into()));
                 };
-                sort(&items, field).map(Value::list)
+                sort(&items, *field).map(Value::list)
             }
-            ("div" | "rem", [a, b]) => {
+            Call::Div(a, b) | Call::Rem(a, b) => {
+                let name = if matches!(c, Call::Div(..)) {
+                    "div"
+                } else {
+                    "rem"
+                };
                 let a = int_arg(name, self.eval(fr, a)?)?;
                 let b = int_arg(name, self.eval(fr, b)?)?;
                 div_rem(name, a, b)
             }
-            _ => {
+            Call::Plain(name, f, args) => {
                 let mut values = Vec::with_capacity(args.len());
                 for a in args {
                     values.push(self.eval(fr, a)?);
                 }
-                text_builtin(name, values)
+                text_builtin(name, *f, values)
             }
         }
     }
 
     /// Whether `e` equals `v`, without making a value for a text written in
     /// the program (`c is "#"`, `when c is "("`, `is one of "a", "b"`).
-    fn equals(&mut self, fr: &mut Frame<'p, '_>, e: &'p Expr, v: &Value) -> Result<bool, Halt> {
-        Ok(match &e.kind {
-            ExprKind::Str(s) => is_text(v, s),
+    fn equals(&mut self, fr: &Frame<'_, 'p>, e: &Ex<'p>, v: &Value) -> Result<bool, Halt> {
+        Ok(match e {
+            Ex::Text(t) => is_text(v, t.as_str()),
             _ => self.eval(fr, e)? == *v,
         })
     }
+}
 
-    /// `set x to x + more`, where `x` is a variable of this flow: appends to
-    /// the text or list of `x` in place when no other name shares it, instead
-    /// of copying it. Gives `false` (and does nothing) for any other `set`.
-    ///
-    /// The result is the one `eval` gives: reading a variable cannot fail
-    /// and does nothing else, so `more` can be read first.
-    fn set_add(
-        &mut self,
-        fr: &mut Frame<'p, '_>,
-        name: &'p str,
-        value: &'p Expr,
-    ) -> Result<bool, Halt> {
-        let ExprKind::Binary(BinOp::Add, l, r) = &value.kind else {
-            return Ok(false);
-        };
-        let own_variable = matches!(&l.kind, ExprKind::Var(n) if n == name)
-            && !fr.loops.iter().any(|(n, _)| *n == name)
-            && fr.vars.get(name).is_some();
-        if !own_variable {
-            return Ok(false);
-        }
-        let more = self.eval(fr, r)?;
-        let Some(slot) = fr.vars.get_mut(name) else {
-            return Err(Halt::Error(format!("`{name}` has no value")));
-        };
-        let current = std::mem::replace(slot, Value::Missing);
-        *slot = add(current, more)?;
-        Ok(true)
+/// `a <op> b` for the operators that work out both sides first.
+fn binary(op: BinOp, a: Value, b: Value) -> Result<Value, Halt> {
+    if op == BinOp::Add {
+        return add(a, b);
     }
+    Ok(match op {
+        BinOp::Eq => Value::Bool(a == b),
+        BinOp::Ne => Value::Bool(a != b),
+        BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+            let (Some(x), Some(y)) = (a.as_f64(), b.as_f64()) else {
+                return Err(Halt::Error(format!(
+                    "cannot compare {} and {}",
+                    a.kind(),
+                    b.kind()
+                )));
+            };
+            Value::Bool(match op {
+                BinOp::Lt => x < y,
+                BinOp::Le => x <= y,
+                BinOp::Gt => x > y,
+                _ => x >= y,
+            })
+        }
+        _ => arith(op, &a, &b)?,
+    })
 }
 
 /// Whether `v` is text (or an answer) spelled `s`, or a value of a choice
@@ -1478,15 +1329,6 @@ fn is_text(v: &Value, s: &str) -> bool {
             matches!(r.get("kind"), Some(Value::Text(t) | Value::Choice(t)) if t.as_str() == s)
         }
         _ => false,
-    }
-}
-
-/// The first name of `a.b.c`, for a value that is only a name and fields.
-fn root_name(e: &Expr) -> Option<&str> {
-    match &e.kind {
-        ExprKind::Var(n) => Some(n),
-        ExprKind::Field(base, _) => root_name(base),
-        _ => None,
     }
 }
 
@@ -1665,30 +1507,30 @@ fn number_of(t: &str) -> Option<Value> {
 }
 
 /// The built-ins that only look at their values (no flow state, no files).
-fn text_builtin(name: &str, args: Vec<Value>) -> Result<Value, Halt> {
+fn text_builtin(name: &str, f: TextFn, args: Vec<Value>) -> Result<Value, Halt> {
     let arg = |i: usize| args.get(i).cloned().unwrap_or(Value::Missing);
     let text = |i: usize| text_arg(name, arg(i));
-    Ok(match name {
-        "length" => Value::Int(text(0)?.char_len() as i64),
-        "characters" => {
+    Ok(match f {
+        TextFn::Length => Value::Int(text(0)?.char_len() as i64),
+        TextFn::Characters => {
             let t = text(0)?;
             text_list(t.pieces(t.char_indices().map(|(i, c)| &t[i..i + c.len_utf8()])))
         }
-        "trim" => {
+        TextFn::Trim => {
             let t = text(0)?;
             Value::Text(t.pieces([t.trim()]).remove(0))
         }
-        "lower" => Value::text(text(0)?.to_lowercase()),
-        "upper" => Value::text(text(0)?.to_uppercase()),
+        TextFn::Lower => Value::text(text(0)?.to_lowercase()),
+        TextFn::Upper => Value::text(text(0)?.to_uppercase()),
         // `str::lines` splits on `\n` and drops a `\r` before it.
-        "lines" => {
+        TextFn::Lines => {
             let t = text(0)?;
             text_list(t.pieces(t.lines()))
         }
-        "starts_with" => Value::Bool(text(0)?.starts_with(text(1)?.as_str())),
-        "ends_with" => Value::Bool(text(0)?.ends_with(text(1)?.as_str())),
-        "contains" => Value::Bool(text(0)?.contains(text(1)?.as_str())),
-        "split" => {
+        TextFn::StartsWith => Value::Bool(text(0)?.starts_with(text(1)?.as_str())),
+        TextFn::EndsWith => Value::Bool(text(0)?.ends_with(text(1)?.as_str())),
+        TextFn::Contains => Value::Bool(text(0)?.contains(text(1)?.as_str())),
+        TextFn::Split => {
             let (t, sep) = (text(0)?, text(1)?);
             if sep.is_empty() {
                 return Err(Halt::Error(
@@ -1697,7 +1539,7 @@ fn text_builtin(name: &str, args: Vec<Value>) -> Result<Value, Halt> {
             }
             text_list(t.pieces(t.split(sep.as_str())))
         }
-        "join" => {
+        TextFn::Join => {
             let Value::List(items) = arg(0) else {
                 return Err(Halt::Error("`join` needs a list of text".into()));
             };
@@ -1708,7 +1550,7 @@ fn text_builtin(name: &str, args: Vec<Value>) -> Result<Value, Halt> {
             let parts: Vec<&str> = parts.iter().map(Text::as_str).collect();
             Value::text(parts.join(&text(1)?))
         }
-        "text_of" => match arg(0) {
+        TextFn::TextOf => match arg(0) {
             v @ (Value::Text(_)
             | Value::Choice(_)
             | Value::Int(_)
@@ -1721,20 +1563,20 @@ fn text_builtin(name: &str, args: Vec<Value>) -> Result<Value, Halt> {
                 )));
             }
         },
-        "number_of" => number_of(&text(0)?).unwrap_or(Value::Missing),
+        TextFn::NumberOf => number_of(&text(0)?).unwrap_or(Value::Missing),
         // `number_of` gives an integer exactly for a whole number written
         // without a `.` that fits in 64 bits.
-        "integer_of" => match number_of(&text(0)?) {
+        TextFn::IntegerOf => match number_of(&text(0)?) {
             Some(n @ Value::Int(_)) => n,
             _ => Value::Missing,
         },
         // The same Unicode tests the lexer uses for names (spec §5.10).
-        "is_letter" => every_char(&text(0)?, char::is_alphabetic),
-        "is_numeric" => every_char(&text(0)?, char::is_numeric),
-        "is_mark" => every_char(&text(0)?, is_combining_mark),
-        "normalize" => Value::text(text(0)?.nfc().collect::<String>()),
-        "decompose" => Value::text(text(0)?.nfd().collect::<String>()),
-        "character_of" => {
+        TextFn::IsLetter => every_char(&text(0)?, char::is_alphabetic),
+        TextFn::IsNumeric => every_char(&text(0)?, char::is_numeric),
+        TextFn::IsMark => every_char(&text(0)?, is_combining_mark),
+        TextFn::Normalize => Value::text(text(0)?.nfc().collect::<String>()),
+        TextFn::Decompose => Value::text(text(0)?.nfd().collect::<String>()),
+        TextFn::CharacterOf => {
             let code = int_arg(name, arg(0))?;
             let ch = u32::try_from(code).ok().and_then(char::from_u32);
             match ch {
@@ -1746,7 +1588,7 @@ fn text_builtin(name: &str, args: Vec<Value>) -> Result<Value, Halt> {
                 }
             }
         }
-        _ => return Err(Halt::Error(format!("unknown function `{name}`"))),
+        TextFn::Unknown => return Err(Halt::Error(format!("unknown function `{name}`"))),
     })
 }
 

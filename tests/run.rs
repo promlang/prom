@@ -2022,3 +2022,151 @@ flow f, gives list of text:
     );
     assert_eq!(out.unwrap(), Value::Int(1));
 }
+
+// ----- names, as the interpreter finds them (src/runtime/code.rs) -----
+
+/// A loop item hides a variable of the same name only inside its loop, an
+/// inner loop's item hides an outer one's, and `add` changes the variable.
+#[test]
+fn loop_items_hide_names_only_inside_their_loop() {
+    let flow = "flow f, gives list of text:
+    set out to []
+    set x to \"outer\"
+    for each x in [\"a\", \"b\"]:
+        add x to out
+        for each x in [\"c\"]:
+            add x to out
+        add x to out
+    add x to out
+    for each n from 1 to 2:
+        for each n in [\"inner\"]:
+            add n to out
+        add text_of(n) to out
+    finish with out
+";
+    let out = run_flow("loop_names", flow, "f", &[]);
+    assert_eq!(
+        out.unwrap(),
+        texts(&[
+            "a", "c", "a", "b", "c", "b", "outer", "inner", "1", "inner", "2"
+        ])
+    );
+}
+
+/// Answers the value of the question's first value, as text.
+struct Echo;
+
+impl Ai for Echo {
+    fn ask(&self, req: &AskRequest) -> Result<Answer, Halt> {
+        let (name, v) = &req.values[0];
+        Ok(Answer {
+            value: Value::text(format!("{}={v}", req.key.step) + &format!(" ({name})")),
+            usage: None,
+            attempts: 1,
+        })
+    }
+}
+
+/// The branches of `together` read the values from before the block in
+/// place, loop items included, and a question without `about` sees the
+/// loop item that hides an input of the same name.
+#[test]
+fn together_reads_the_names_around_it() {
+    let f = temp_file(
+        "together_names",
+        "flow f message as text, gives list of text:
+    set out to []
+    set base to \"b\"
+    for each message in [\"x\", \"y\"]:
+        together:
+            set first to message + base
+            ask second, answer is text:
+                Say something.
+        add first + \" \" + second to out
+    ask third, answer is text:
+        Say something.
+    add third to out
+    finish with out
+",
+    );
+    let (p, mut diags) = project::load(&f);
+    diags.extend(prom::check::check(&p).diagnostics);
+    assert!(diags.is_empty(), "{diags:?}");
+    for in_order in [false, true] {
+        let mut rt = Runtime::new(&p, &Echo);
+        rt.in_order = in_order;
+        let flow = rt.flow(0, "f").unwrap();
+        let out = rt
+            .run(0, flow, HashMap::from([("message".to_string(), text("m"))]))
+            .unwrap();
+        assert_eq!(
+            out,
+            texts(&[
+                "xb second=x (message)",
+                "yb second=y (message)",
+                "third=m (message)"
+            ]),
+            "in order: {in_order}"
+        );
+    }
+}
+
+/// A list checked as part of a record given to one flow is known to every
+/// flow that takes the same type; once changed, it is checked again, even
+/// inside a new record.
+#[test]
+fn a_list_inside_a_record_is_checked_again_once_changed() {
+    let flow = "node has:
+    kind: text
+
+holder has:
+    items: list of node
+
+flow f, gives integer:
+    set items to [{ kind: \"a\" }]
+    set total to run size with h: { items: items }
+    set total to total + (run size_too with h: { items: items })
+    add { other: \"b\" } to items
+    finish with total + (run size with h: { items: items })
+
+flow size h as holder, gives integer:
+    finish with count(h.items)
+
+flow size_too h as holder, gives integer:
+    finish with count(h.items)
+";
+    let out = run_flow("checked_inside", flow, "f", &[]);
+    assert_eq!(
+        out,
+        Err(Halt::Error(
+            "input `h`: items: node is missing `kind`".into()
+        ))
+    );
+}
+
+/// A record with fields its type does not declare keeps them when it is
+/// given to flows again and again, inside a list, after it was checked.
+#[test]
+fn records_keep_their_fields_when_checked_once() {
+    let flow = "node has:
+    kind: text
+    note: text, optional
+
+flow f, gives list of node:
+    set all to [{ kind: \"a\", extra: 1 }, { kind: \"b\", note: \"n\" }]
+    for each n from 1 to 3:
+        set all to run same with all: all
+    finish with all
+
+flow same all as list of node, gives list of node:
+    finish with all
+";
+    let out = run_flow("open_checked_once", flow, "f", &[]).unwrap();
+    assert_eq!(
+        out.to_json(),
+        serde_json::json!([
+            {"kind": "a", "extra": 1, "note": null},
+            {"kind": "b", "note": "n"},
+        ])
+    );
+}

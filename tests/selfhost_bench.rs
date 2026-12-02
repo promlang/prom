@@ -3,7 +3,7 @@
 //! interpreter. Ignored by default; run it in a release build:
 //!
 //! ```sh
-//! cargo test --release --test selfhost_bench -- --ignored --nocapture
+//! cargo test --release --test selfhost_bench -- --ignored --nocapture --test-threads=1
 //! ```
 //!
 //! Each input is read a few times and the best time is printed (processor
