@@ -180,7 +180,7 @@ pub fn cmd_serve(args: &[String]) -> ExitCode {
         eprintln!("prom serve: {target} does not exist");
         return ExitCode::from(2);
     }
-    let Some(project) = load_checked(path) else {
+    let Some(project) = load_checked(path, true) else {
         return ExitCode::FAILURE;
     };
     let folder = path.is_dir();

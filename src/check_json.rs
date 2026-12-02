@@ -9,6 +9,7 @@
 //! questions each flow asks, whether it uses AI, and its test counts.
 
 use crate::ast_dump::J;
+use crate::cache::ParseCache;
 use crate::check::{self, CheckResult};
 use crate::diag::{Diagnostic, Severity};
 use crate::project::{self, Project};
@@ -41,7 +42,13 @@ impl Report {
 /// Load and check the project of `target`, as `prom check` does: with no
 /// `prom.toml`, only the file and the modules it uses are reported on.
 pub fn run(target: &Path) -> Report {
-    let (project, mut diags) = project::load(target);
+    run_cached(target, &ParseCache::off())
+}
+
+/// [`run`], with the trees of files taken from `cache` when it has them.
+/// The report is the same either way.
+pub fn run_cached(target: &Path, cache: &ParseCache) -> Report {
+    let (project, mut diags) = project::load_cached(target, &|_| None, cache);
     let result = check::check(&project);
     let focus = result.focus(&project);
     diags.extend(result.diagnostics.iter().cloned());

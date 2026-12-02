@@ -12,6 +12,7 @@
 pub mod analysis;
 pub mod pos;
 
+use crate::cache::ParseCache;
 use crate::check;
 use crate::diag::{self, Severity};
 use crate::project::{self, CONFIG_FILE, Project};
@@ -73,7 +74,10 @@ fn serve(connection: &Connection) -> Result<(), Box<dyn std::error::Error + Send
     let (id, _params) = connection.initialize_start()?;
     connection.initialize_finish(id, init)?;
 
-    let mut server = Server::default();
+    let mut server = Server {
+        cache: ParseCache::memory(),
+        ..Server::default()
+    };
     loop {
         let msg = if server.dirty {
             match connection.receiver.recv_timeout(DEBOUNCE) {
@@ -143,7 +147,19 @@ pub struct Analysis {
 
 /// Load and check a project, reading `overlay` before the disk.
 pub fn analyze(target: &Path, overlay: &dyn Fn(&Path) -> Option<String>) -> Analysis {
-    let (project, mut diags) = project::load_with(target, overlay);
+    analyze_cached(target, overlay, &ParseCache::off())
+}
+
+/// [`analyze`], with the tree of each file whose text has not changed taken
+/// from `cache` instead of lexing and parsing it again. The checker still
+/// runs on the whole project: a change to one file can change what every
+/// other file means (names are looked up across the project, spec §2.3).
+pub fn analyze_cached(
+    target: &Path,
+    overlay: &dyn Fn(&Path) -> Option<String>,
+    cache: &ParseCache,
+) -> Analysis {
+    let (project, mut diags) = project::load_cached(target, overlay, cache);
     let result = check::check(&project);
     let focus = result.focus(&project);
     diags.extend(result.diagnostics);
@@ -176,6 +192,8 @@ struct Server {
     published: HashMap<String, Vec<lsp_types::Diagnostic>>,
     /// An edit came in since the last check.
     dirty: bool,
+    /// The trees of the files read by the last check, by their text.
+    cache: ParseCache,
 }
 
 impl Server {
@@ -258,7 +276,8 @@ impl Server {
             };
             let docs = &self.docs;
             let overlay = |p: &Path| docs.get(p).map(|d| d.text.clone());
-            match catch_unwind(AssertUnwindSafe(|| analyze(target, &overlay))) {
+            let cache = &self.cache;
+            match catch_unwind(AssertUnwindSafe(|| analyze_cached(target, &overlay, cache))) {
                 Ok(a) => {
                     analyses.insert(key.clone(), a);
                 }
@@ -271,6 +290,8 @@ impl Server {
             }
         }
         self.analyses = analyses;
+        // Keep only the trees of the files as they are now.
+        self.cache.sweep();
         self.publish()
     }
 

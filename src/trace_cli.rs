@@ -353,7 +353,7 @@ pub fn cmd_replay(args: &[String]) -> ExitCode {
         );
         return ExitCode::FAILURE;
     }
-    let Some(project) = load_checked(&program) else {
+    let Some(project) = load_checked(&program, true) else {
         return ExitCode::FAILURE;
     };
     let Some(m) = project.entry else {

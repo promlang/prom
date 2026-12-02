@@ -84,6 +84,8 @@ fn error_fixtures() {
     let mut entries: Vec<PathBuf> = std::fs::read_dir(&dir)
         .unwrap()
         .map(|e| e.unwrap().path())
+        // Not `.prom-cache/`, left by a `prom check` run in place.
+        .filter(|p| !p.file_name().unwrap().to_string_lossy().starts_with('.'))
         .collect();
     entries.sort();
     assert!(entries.len() >= 25, "fixtures went missing");

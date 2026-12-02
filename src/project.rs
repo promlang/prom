@@ -4,11 +4,12 @@
 //! without imports. Prompt bodies are kept as text and never interpreted here.
 
 use crate::ast::File;
+use crate::cache::ParseCache;
 use crate::diag::Diagnostic;
 use crate::span::{FileId, SourceMap, Span};
-use crate::{lexer, parser};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 pub const CONFIG_FILE: &str = "prom.toml";
 const ALWAYS_SKIPPED: [&str; 3] = ["target", "node_modules", "dist"];
@@ -61,7 +62,9 @@ pub struct Module {
     pub rel: String,
     /// `billing` (with `-` written as `_`, so it can be used as a name)
     pub short: String,
-    pub ast: File,
+    /// Shared with the parse cache (`crate::cache`), which may give the
+    /// same tree to the next load of an unchanged file.
+    pub ast: Arc<File>,
 }
 
 pub struct KnowledgeFile {
@@ -100,7 +103,16 @@ pub fn load(target: &Path) -> (Project, Vec<Diagnostic>) {
 /// cannot be read, a file name that is not a module path, `prom.toml`) apart
 /// from the syntax errors of the lexer and the parser, in that order.
 pub fn load_apart(target: &Path) -> (Project, Vec<Diagnostic>, Vec<Diagnostic>) {
-    load_parts(target, &|_| None)
+    load_parts(target, &|_| None, &ParseCache::off())
+}
+
+/// [`load_apart`], with the trees of files taken from `cache` when it has
+/// them (see `crate::cache`). The project is the same either way.
+pub fn load_apart_cached(
+    target: &Path,
+    cache: &ParseCache,
+) -> (Project, Vec<Diagnostic>, Vec<Diagnostic>) {
+    load_parts(target, &|_| None, cache)
 }
 
 /// Like [`load`], but `overlay` gives the text of a file instead of the disk
@@ -110,7 +122,17 @@ pub fn load_with(
     target: &Path,
     overlay: &dyn Fn(&Path) -> Option<String>,
 ) -> (Project, Vec<Diagnostic>) {
-    let (project, mut diags, mut syntax) = load_parts(target, overlay);
+    load_cached(target, overlay, &ParseCache::off())
+}
+
+/// [`load_with`], with the trees of files taken from `cache` when it has
+/// them (see `crate::cache`). The project is the same either way.
+pub fn load_cached(
+    target: &Path,
+    overlay: &dyn Fn(&Path) -> Option<String>,
+    cache: &ParseCache,
+) -> (Project, Vec<Diagnostic>) {
+    let (project, mut diags, mut syntax) = load_parts(target, overlay, cache);
     diags.append(&mut syntax);
     (project, diags)
 }
@@ -118,6 +140,7 @@ pub fn load_with(
 fn load_parts(
     target: &Path,
     overlay: &dyn Fn(&Path) -> Option<String>,
+    cache: &ParseCache,
 ) -> (Project, Vec<Diagnostic>, Vec<Diagnostic>) {
     let read = |p: &Path| overlay(p).or_else(|| std::fs::read_to_string(p).ok());
     let mut diags = vec![];
@@ -178,10 +201,8 @@ fn load_parts(
         let file = sources.add(path.clone(), text);
         check_file_name(file, &rel_path, &mut diags);
 
-        let (tokens, mut ld) = lexer::lex(file, &sources.get(file).text);
-        let (ast, mut pd) = parser::parse(tokens);
-        syntax.append(&mut ld);
-        syntax.append(&mut pd);
+        let (ast, mut sd) = cache.parse(&root, file, &sources.get(file).text);
+        syntax.append(&mut sd);
 
         let stemmed = rel_path.with_extension("");
         let rel: String = stemmed
@@ -429,6 +450,17 @@ impl Project {
 /// optional `prom.toml`, and `.md` or `.txt` documents. The first `.prom`
 /// file is the entry. Nothing is read from disk, then or later.
 pub fn from_memory(files: &[(&str, &str)]) -> (Project, Vec<Diagnostic>) {
+    from_memory_cached(files, &ParseCache::off(), Path::new(""))
+}
+
+/// [`from_memory`], with the trees of files taken from `cache` when it has
+/// them, as if the project's folder were `cache_root` (used only to find a
+/// cache on disk). The project is the same either way.
+pub fn from_memory_cached(
+    files: &[(&str, &str)],
+    cache: &ParseCache,
+    cache_root: &Path,
+) -> (Project, Vec<Diagnostic>) {
     let mut diags = vec![];
     let mut sources = SourceMap::default();
     let root = PathBuf::new();
@@ -453,10 +485,8 @@ pub fn from_memory(files: &[(&str, &str)]) -> (Project, Vec<Diagnostic>) {
             Some("prom") => {
                 let file = sources.add(rel_path.clone(), text.to_string());
                 check_file_name(file, &rel_path, &mut diags);
-                let (tokens, mut ld) = lexer::lex(file, &sources.get(file).text);
-                let (ast, mut pd) = parser::parse(tokens);
-                diags.append(&mut ld);
-                diags.append(&mut pd);
+                let (ast, mut sd) = cache.parse(cache_root, file, &sources.get(file).text);
+                diags.append(&mut sd);
                 let stemmed = rel_path.with_extension("");
                 let rel: String = stemmed
                     .components()

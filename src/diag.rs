@@ -54,6 +54,22 @@ impl Diagnostic {
     }
 }
 
+/// A code as a [`Diagnostic`] holds it, from a code read back from
+/// somewhere (the checker written in prom, the parse cache). Codes are few,
+/// and each is kept once for the rest of the process.
+pub fn static_code(c: &str) -> &'static str {
+    use std::collections::BTreeSet;
+    use std::sync::Mutex;
+    static CODES: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
+    let mut codes = CODES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(&known) = codes.get(c) {
+        return known;
+    }
+    let kept: &'static str = Box::leak(c.to_string().into_boxed_str());
+    codes.insert(kept);
+    kept
+}
+
 pub struct Style {
     pub color: bool,
     /// Paths are shown relative to this directory when possible.

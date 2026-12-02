@@ -15,6 +15,7 @@
 //! module is how the two are compared on real projects
 //! (`prom check --selfhost=compare`).
 
+use crate::cache::{self, ParseCache, SelfhostCache};
 use crate::check_json;
 use crate::diag::{Diagnostic, Severity};
 use crate::project::{self, Project};
@@ -24,7 +25,7 @@ use crate::value::Value;
 use serde_json::Value as Json;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
 
 /// The selfhost project, as it is in `selfhost/`.
 const SOURCES: &[(&str, &str)] = &[
@@ -59,28 +60,38 @@ pub struct Selfhost {
     pub problems: Vec<Diagnostic>,
 }
 
+static LOADED: OnceLock<Selfhost> = OnceLock::new();
+
 /// The selfhost project, loaded on first use and kept for the rest of the
 /// process.
 pub fn selfhost() -> &'static Selfhost {
-    static LOADED: OnceLock<Selfhost> = OnceLock::new();
-    LOADED.get_or_init(|| {
-        let (project, problems) = project::from_memory(SOURCES);
-        let at = |rel: &str| {
-            project
-                .modules
-                .iter()
-                .position(|m| m.rel == rel)
-                .unwrap_or_else(|| panic!("the selfhost project has no module {rel}"))
-        };
-        let (lexer, parser, checker) = (at("/lexer"), at("/parser"), at("/checker"));
-        Selfhost {
-            project,
-            lexer,
-            parser,
-            checker,
-            problems,
-        }
-    })
+    LOADED.get_or_init(|| load_selfhost(&ParseCache::off(), Path::new("")))
+}
+
+/// [`selfhost`]; if it is not loaded yet, its files are read with the
+/// parse cache of the project at `root` (`.prom-cache/ast/`), which saves
+/// lexing and parsing 7,000 lines on every `prom check --selfhost`.
+pub fn selfhost_cached(root: &Path) -> &'static Selfhost {
+    LOADED.get_or_init(|| load_selfhost(&ParseCache::disk(), root))
+}
+
+fn load_selfhost(cache: &ParseCache, root: &Path) -> Selfhost {
+    let (project, problems) = project::from_memory_cached(SOURCES, cache, root);
+    let at = |rel: &str| {
+        project
+            .modules
+            .iter()
+            .position(|m| m.rel == rel)
+            .unwrap_or_else(|| panic!("the selfhost project has no module {rel}"))
+    };
+    let (lexer, parser, checker) = (at("/lexer"), at("/parser"), at("/checker"));
+    Selfhost {
+        project,
+        lexer,
+        parser,
+        checker,
+        problems,
+    }
 }
 
 /// The AI of the selfhost programs: they never ask, so a question is an
@@ -111,16 +122,45 @@ pub fn on_large_stack<T: Send>(f: impl FnOnce() -> T + Send) -> T {
     })
 }
 
+/// A hash of the selfhost sources built into prom: part of the key of what
+/// `prom check --selfhost` keeps in `.prom-cache/selfhost/`.
+pub fn sources_hash() -> u64 {
+    static HASH: OnceLock<u64> = OnceLock::new();
+    *HASH.get_or_init(|| {
+        let parts: Vec<&[u8]> = SOURCES
+            .iter()
+            .flat_map(|(path, text)| [path.as_bytes(), text.as_bytes()])
+            .collect();
+        cache::hash128(&parts) as u64
+    })
+}
+
 /// Runs the selfhost programs, and keeps what `parser.read_of` gives for
-/// each distinct source, so a file met again is read once.
+/// each distinct source, so a file met again is read once. With a
+/// [`SelfhostCache`], what it gives is also kept on disk, and a file read
+/// by an earlier `prom check --selfhost` is not read again.
 #[derive(Default)]
 pub struct Session {
     read: HashMap<String, Value>,
+    disk: Option<SelfhostCache>,
 }
 
 impl Session {
     pub fn new() -> Self {
         Session::default()
+    }
+
+    /// A session that keeps what the prom parser gives in `disk`.
+    pub fn with_cache(disk: SelfhostCache) -> Self {
+        Session {
+            read: HashMap::new(),
+            disk: Some(disk),
+        }
+    }
+
+    /// The on-disk cache of this session, if it has one.
+    pub fn cache(&self) -> Option<&SelfhostCache> {
+        self.disk.as_ref()
     }
 
     /// Run the flow `flow` of the selfhost module `m` (see [`Selfhost`]).
@@ -145,11 +185,18 @@ impl Session {
         if let Some(v) = self.read.get(source) {
             return Ok(v.clone());
         }
+        if let Some(v) = self.disk.as_ref().and_then(|d| d.get(source)) {
+            self.read.insert(source.to_string(), v.clone());
+            return Ok(v);
+        }
         let out = self.run(
             selfhost().parser,
             "read_of",
             vec![("source", Value::text(source))],
         )?;
+        if let Some(d) = &self.disk {
+            d.put(source, &out);
+        }
         self.read.insert(source.to_string(), out.clone());
         Ok(out)
     }
@@ -240,9 +287,34 @@ pub fn check(
     target: &Path,
     shown_root: impl Fn(&Project) -> String,
 ) -> (Project, Result<Json, String>) {
-    let (project, earlier, _syntax) = project::load_apart(target);
+    check_cached(target, shown_root, false)
+}
+
+/// [`check`]; with `use_cache`, the trees of the Rust parser (used to load
+/// the project) and what the prom parser gives for each file are kept in
+/// `.prom-cache/` under the project root and taken from there when the
+/// file has not changed (`crate::cache`). The document is the same either
+/// way.
+pub fn check_cached(
+    target: &Path,
+    shown_root: impl Fn(&Project) -> String,
+    use_cache: bool,
+) -> (Project, Result<Json, String>) {
+    let rust_cache = if use_cache {
+        ParseCache::disk()
+    } else {
+        ParseCache::off()
+    };
+    let (project, earlier, _syntax) = project::load_apart_cached(target, &rust_cache);
     let root = shown_root(&project);
-    let doc = on_large_stack(|| Session::new().check(&project, &earlier, &root));
+    if use_cache {
+        selfhost_cached(&project.root);
+    }
+    let session = || match use_cache {
+        true => Session::with_cache(SelfhostCache::new(&project.root, sources_hash())),
+        false => Session::new(),
+    };
+    let doc = on_large_stack(|| session().check(&project, &earlier, &root));
     (project, doc)
 }
 
@@ -278,7 +350,7 @@ pub fn diagnostics(p: &Project, doc: &Json) -> Vec<Diagnostic> {
                 } else {
                     Severity::Error
                 },
-                code: code(&text(d, "code")),
+                code: crate::diag::static_code(&text(d, "code")),
                 message: text(d, "message"),
                 span,
                 label: d["label"].as_str().map(String::from),
@@ -293,19 +365,6 @@ pub fn diagnostics(p: &Project, doc: &Json) -> Vec<Diagnostic> {
         .collect();
     check_json::sort(&mut out);
     out
-}
-
-/// A code as a [`Diagnostic`] holds it. Codes are few, and each is kept
-/// once for the rest of the process.
-fn code(c: &str) -> &'static str {
-    static CODES: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
-    let mut codes = CODES.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(&known) = codes.get(c) {
-        return known;
-    }
-    let kept: &'static str = Box::leak(c.to_string().into_boxed_str());
-    codes.insert(kept);
-    kept
 }
 
 fn record(fields: Vec<(&str, Value)>) -> Value {

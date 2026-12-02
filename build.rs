@@ -1,0 +1,65 @@
+//! Gives the compiler a fingerprint of its own sources, `PROM_SOURCE_HASH`:
+//! a hash of every file under `src/` and `selfhost/`. The parse cache
+//! (`src/cache/`) puts it in the key of each entry, with the version, so a
+//! build with any change to the lexer, the parser, the interpreter or the
+//! selfhost programs never reads what another build wrote, even when the
+//! version has not changed yet.
+
+use std::path::{Path, PathBuf};
+
+fn main() {
+    let root = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("set by cargo"));
+    let mut files = vec![];
+    for dir in ["src", "selfhost"] {
+        collect(&root.join(dir), &mut files);
+    }
+    files.sort();
+    // `src/` as a folder, so a new file there counts; the files of
+    // `selfhost/` one by one, because running `prom check selfhost` writes
+    // `selfhost/.prom-cache/`, which must not make cargo build again.
+    println!("cargo:rerun-if-changed=src");
+    for f in files
+        .iter()
+        .filter(|f| f.starts_with(root.join("selfhost")))
+    {
+        println!("cargo:rerun-if-changed={}", f.display());
+    }
+    println!("cargo:rerun-if-changed=build.rs");
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut eat = |bytes: &[u8]| {
+        for &b in bytes {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    for f in &files {
+        let rel = f.strip_prefix(&root).unwrap_or(f);
+        eat(rel.to_string_lossy().replace('\\', "/").as_bytes());
+        eat(&[0]);
+        // Line ends are made the same, so a checkout on Windows gives the
+        // same fingerprint.
+        let text = std::fs::read(f).unwrap_or_default();
+        let text: Vec<u8> = text.into_iter().filter(|&b| b != b'\r').collect();
+        eat(&(text.len() as u64).to_le_bytes());
+        eat(&text);
+    }
+    println!("cargo:rustc-env=PROM_SOURCE_HASH={h:016x}");
+}
+
+fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        if name.to_string_lossy().starts_with('.') {
+            continue;
+        }
+        if path.is_dir() {
+            collect(&path, out);
+        } else {
+            out.push(path);
+        }
+    }
+}

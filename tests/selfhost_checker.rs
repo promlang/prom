@@ -203,6 +203,8 @@ fn targets(scratch: &Path) -> Vec<(String, PathBuf)> {
     let mut entries: Vec<PathBuf> = std::fs::read_dir(&fixtures)
         .unwrap()
         .map(|e| e.unwrap().path())
+        // Not `.prom-cache/`, left by a `prom check` run in place.
+        .filter(|p| !p.file_name().unwrap().to_string_lossy().starts_with('.'))
         .collect();
     entries.sort();
     for entry in entries {

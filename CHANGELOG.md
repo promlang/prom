@@ -4,6 +4,33 @@ All notable changes to prom are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 the 0.x rules in [spec/stability.md](spec/stability.md).
 
+## [Unreleased]
+
+### Added
+
+- A parse cache, keyed by file content (spec/core.md §10). `prom check`,
+  `prom run` and `prom test` keep the parse tree of each file in
+  `.prom-cache/ast/` in the project root and do not lex and parse an
+  unchanged file again. `prom check --selfhost` also keeps what the parser
+  written in prom gives for each file (`.prom-cache/selfhost/`) and the
+  trees of the selfhost programs themselves: on `selfhost/` a second
+  `prom check --selfhost` takes about 0.2 s instead of 0.85 s, and on
+  `examples/support` about 14 ms instead of 27 ms (release build). An entry
+  holds its key (the prom version, a fingerprint of the sources prom was
+  built from and, for `--selfhost`, a hash of the selfhost programs) and
+  the source text, and is used only when both match and its checksum is
+  right; a corrupt entry is ignored and written again. Entries are written
+  to a file of their own and then renamed, so several `prom` processes can
+  share the cache. `--no-cache` turns it off; the folder is always safe to
+  delete. It is not used in the browser playground.
+- `prom lsp` keeps the parse tree of every file in memory and, after an
+  edit, reads again only the edited file; the checker still runs on the
+  whole project.
+- The library has `prom::cache` (`ParseCache`, `SelfhostCache`),
+  `project::load_cached`, `check_json::run_cached`,
+  `selfhost::check_cached` and `lsp::analyze_cached`. A module's tree
+  (`Module::ast`) is now an `Arc<File>`, shared with the cache.
+
 ## [0.5.0] - 2026-12-03
 
 ### Added

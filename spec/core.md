@@ -98,7 +98,7 @@ exclude = ["tests/fixtures"]
 
 ### 2.3. Automatic name lookup (no imports needed)
 
-When it runs, the runtime scans the project and builds a **name table** from the structure of every file: module names, type names, flow names. This table contains no prompts. It is cached by file content; a file that has not changed is not read again.
+When it runs, the runtime scans the project and builds a **name table** from the structure of every file: module names, type names, flow names. This table contains no prompts. It is cached by file content; a file that has not changed is not parsed again (see the parse cache in §10).
 
 Rules for looking up a name:
 
@@ -889,6 +889,8 @@ The built-in type names `text`, `number` and `integer` are not keywords, but the
 | `prom trace <trace.json>` | Shows a saved trace: the path, what each question saw, its answer and cost ([trace.md](trace.md)) |
 | `prom replay <trace.json>` | Runs again with the answers in the trace, without calling the AI, and compares the path and the outcome. `--to-test` prints a `test` that pins those answers |
 | `prom serve <file-or-folder>` | Serves the flows over HTTP as a JSON API: `GET /` lists them, `POST /flows/<flow>` runs one, each run traced ([serve.md](serve.md)) |
+
+**The parse cache.** `prom check` (with `--selfhost` too), `prom run` and `prom test` keep the parse tree of each file in `.prom-cache/` in the project root, so a file that has not changed is not lexed and parsed again. `prom check --selfhost` also keeps there what the parser written in prom gives for each file, which makes a second check of an unchanged project several times faster. An entry is found by the file's content, and is used only by the same version and build of prom (and for `--selfhost`, the same selfhost programs) that wrote it; anything else, a corrupt or unreadable entry included, is ignored and written again. The cache never changes a result. `--no-cache` neither reads nor writes it. `.prom-cache/` is always safe to delete; entries for old versions of files are not removed on their own, and keeping the folder out of version control is recommended. `prom lsp` keeps the same trees in memory instead: after an edit, only the edited file is read again, and the whole project is checked.
 
 ---
 

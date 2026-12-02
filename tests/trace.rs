@@ -18,7 +18,10 @@ fn project(name: &str, example: &str) -> PathBuf {
     std::fs::create_dir_all(dir.join("bin")).unwrap();
     for f in std::fs::read_dir(root().join("examples").join(example)).unwrap() {
         let f = f.unwrap().path();
-        std::fs::copy(&f, dir.join(f.file_name().unwrap())).unwrap();
+        // Not a folder: `.prom-cache/`, left by another test's `prom check`.
+        if f.is_file() {
+            std::fs::copy(&f, dir.join(f.file_name().unwrap())).unwrap();
+        }
     }
     std::fs::write(
         dir.join("prom.toml"),

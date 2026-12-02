@@ -1,4 +1,5 @@
 use prom::ast_dump;
+use prom::cache::ParseCache;
 use prom::check::FlowSummary;
 use prom::check_json;
 use prom::diag::{self, Diagnostic, Severity, Style};
@@ -29,6 +30,7 @@ Usage:
   prom run <file.prom> --input <json>   Give inputs as a JSON object
            [--flow <name>]              Pick the flow when a file has several
            [--no-trace]                 Do not save the trace in .prom-traces/
+           [--no-cache]                 Do not use or update .prom-cache/
   prom trace <trace.json>               Show a saved trace: what each question saw,
                                         its answer, tokens and time
   prom replay <trace.json>              Run again with the answers in the trace,
@@ -40,7 +42,7 @@ Usage:
            [--workers N] [--max-body 1MB] [--timeout 300] [--no-trace]
                                         PROM_SERVE_TOKEN, if set, is required as
                                         `Authorization: Bearer <token>`
-  prom test [file-or-folder] [--offline]
+  prom test [file-or-folder] [--offline] [--no-cache]
                                         Run tests. --offline never calls the AI
   prom check [file-or-folder]           Check a project (default: the current folder)
            [--json]                     Print the problems and the summary as one
@@ -48,6 +50,9 @@ Usage:
            [--selfhost]                 Check with the checker written in prom
                                         (selfhost/) instead of the Rust one
            [--selfhost=compare]         Run both checkers and print any difference
+           [--no-cache]                 Read every file again: do not use or update
+                                        the parse cache in .prom-cache/ (which is
+                                        always safe to delete)
   prom tokens <file.prom>               Print the tokens of one file as JSON Lines
                                         (format: spec/tokens.md)
   prom ast <file.prom>                  Print the parse tree of one file as JSON
@@ -112,9 +117,11 @@ fn cmd_check(args: &[String]) -> ExitCode {
     let mut json = false;
     let mut checker = Checker::Rust;
     let mut target = None;
+    let mut use_cache = true;
     for a in args {
         match a.as_str() {
             "--json" => json = true,
+            "--no-cache" => use_cache = false,
             "--selfhost" => checker = Checker::Prom,
             "--selfhost=compare" => checker = Checker::Compare,
             "--help" | "-h" => {
@@ -143,9 +150,9 @@ fn cmd_check(args: &[String]) -> ExitCode {
     match checker {
         Checker::Rust => {}
         #[cfg(not(target_arch = "wasm32"))]
-        Checker::Prom => return check_selfhost(path, json, color, &cwd),
+        Checker::Prom => return check_selfhost(path, json, color, &cwd, use_cache),
         #[cfg(not(target_arch = "wasm32"))]
-        Checker::Compare => return compare_checkers(path, &cwd),
+        Checker::Compare => return compare_checkers(path, &cwd, use_cache),
         #[cfg(target_arch = "wasm32")]
         _ => {
             eprintln!("prom check: --selfhost is not available here");
@@ -153,7 +160,7 @@ fn cmd_check(args: &[String]) -> ExitCode {
         }
     }
 
-    let report = check_json::run(path);
+    let report = check_json::run_cached(path, &parse_cache(use_cache));
     let errors = report.errors();
     if json {
         let doc = check_json::json(&report, &shown_root(&report.project, &cwd));
@@ -161,6 +168,16 @@ fn cmd_check(args: &[String]) -> ExitCode {
     }
     let modules = summary_rows(&report);
     print_check(&report.project, &report.diagnostics, &modules, &cwd, color)
+}
+
+/// The parse cache of `prom check`, `run` and `test`: on disk, in
+/// `.prom-cache/`, unless `--no-cache` is given.
+fn parse_cache(use_cache: bool) -> ParseCache {
+    if use_cache {
+        ParseCache::disk()
+    } else {
+        ParseCache::off()
+    }
 }
 
 /// Print a `prom check --json` document; the exit code says whether it has
@@ -184,8 +201,8 @@ fn print_document(doc: &str, errors: usize) -> ExitCode {
 /// `prom check --selfhost`: the same output as `prom check`, from the
 /// lexer, parser and checker written in prom.
 #[cfg(not(target_arch = "wasm32"))]
-fn check_selfhost(path: &Path, json: bool, color: bool, cwd: &Path) -> ExitCode {
-    let (project, doc) = prom::selfhost::check(path, |p| shown_root(p, cwd));
+fn check_selfhost(path: &Path, json: bool, color: bool, cwd: &Path, use_cache: bool) -> ExitCode {
+    let (project, doc) = prom::selfhost::check_cached(path, |p| shown_root(p, cwd), use_cache);
     let doc = match doc {
         Ok(doc) => doc,
         Err(e) => {
@@ -230,9 +247,9 @@ fn check_selfhost(path: &Path, json: bool, color: bool, cwd: &Path) -> ExitCode 
 /// written in prom on the same project and compare their documents. Exits
 /// with 0 when they are the same, 1 when they differ.
 #[cfg(not(target_arch = "wasm32"))]
-fn compare_checkers(path: &Path, cwd: &Path) -> ExitCode {
+fn compare_checkers(path: &Path, cwd: &Path, use_cache: bool) -> ExitCode {
     let started = std::time::Instant::now();
-    let report = check_json::run(path);
+    let report = check_json::run_cached(path, &parse_cache(use_cache));
     let root = shown_root(&report.project, cwd);
     let rust_doc = check_json::json(&report, &root);
     let rust_took = started.elapsed();
@@ -240,7 +257,7 @@ fn compare_checkers(path: &Path, cwd: &Path) -> ExitCode {
         serde_json::from_str(&rust_doc).expect("prom check --json gives JSON");
 
     let started = std::time::Instant::now();
-    let (_, prom_doc) = prom::selfhost::check(path, |_| root.clone());
+    let (_, prom_doc) = prom::selfhost::check_cached(path, |_| root.clone(), use_cache);
     let prom_took = started.elapsed();
     let prom = match prom_doc {
         Ok(doc) => doc,
@@ -434,11 +451,11 @@ fn paint(color: bool, code: &str, s: &str) -> String {
 }
 
 /// Load and check a project; print problems. `None` if it has errors.
-fn load_checked(path: &Path) -> Option<Project> {
+fn load_checked(path: &Path, use_cache: bool) -> Option<Project> {
     let color = std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none();
     let cwd = std::env::current_dir().unwrap_or_default();
     let style = Style { color, root: cwd };
-    let report = check_json::run(path);
+    let report = check_json::run_cached(path, &parse_cache(use_cache));
     let errors = report.errors();
     let project = report.project;
     if errors > 0 {
@@ -458,10 +475,12 @@ fn cmd_run(args: &[String]) -> ExitCode {
     let color = std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none();
     let (mut file, mut flow_name, mut input_json, mut text) = (None, None, None, None);
     let mut no_trace = false;
+    let mut use_cache = true;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--no-trace" => no_trace = true,
+            "--no-cache" => use_cache = false,
             "--flow" => flow_name = it.next().cloned(),
             "--input" => input_json = it.next().cloned(),
             _ if file.is_none() => file = Some(a.clone()),
@@ -476,7 +495,7 @@ fn cmd_run(args: &[String]) -> ExitCode {
         eprintln!("prom run: give a .prom file, e.g. `prom run reply.prom \"Hello\"`");
         return ExitCode::from(2);
     };
-    let Some(project) = load_checked(Path::new(&file)) else {
+    let Some(project) = load_checked(Path::new(&file), use_cache) else {
         return ExitCode::FAILURE;
     };
     let Some(m) = project.entry else {
@@ -704,12 +723,13 @@ fn cmd_ast(args: &[String]) -> ExitCode {
 fn cmd_test(args: &[String]) -> ExitCode {
     let color = std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none();
     let offline = args.iter().any(|a| a == "--offline");
+    let use_cache = !args.iter().any(|a| a == "--no-cache");
     let target = args
         .iter()
         .find(|a| !a.starts_with("--"))
         .map(String::as_str)
         .unwrap_or(".");
-    let Some(project) = load_checked(Path::new(target)) else {
+    let Some(project) = load_checked(Path::new(target), use_cache) else {
         return ExitCode::FAILURE;
     };
 
