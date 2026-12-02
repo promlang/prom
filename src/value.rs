@@ -113,6 +113,21 @@ impl Fields {
         Some(&self.0[at].1)
     }
 
+    /// [`Fields::get`], first at position `hint`, where the field was found
+    /// last time; `hint` then remembers where it is found now.
+    #[inline]
+    fn get_at(&self, k: &str, hint: &std::sync::atomic::AtomicU32) -> Option<&Value> {
+        use std::sync::atomic::Ordering::Relaxed;
+        if let Some((n, v)) = self.0.get(hint.load(Relaxed) as usize)
+            && same_name(n, k)
+        {
+            return Some(v);
+        }
+        let at = self.0.iter().position(|(n, _)| same_name(n, k))?;
+        hint.store(at as u32, Relaxed);
+        Some(&self.0[at].1)
+    }
+
     pub fn contains_key(&self, k: &str) -> bool {
         self.get(k).is_some()
     }
@@ -851,12 +866,39 @@ pub enum Schema {
     Any,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct FieldSchema {
     pub name: String,
     pub schema: Schema,
     pub optional: bool,
     pub desc: Option<String>,
+    /// Where the field was found in the last record checked against the
+    /// shape (records of one type keep their fields in one order), so a
+    /// long list of them is checked without searching each.
+    pub at: std::sync::atomic::AtomicU32,
+}
+
+impl FieldSchema {
+    pub fn new(name: impl Into<String>, schema: Schema, optional: bool, desc: Option<String>) -> FieldSchema {
+        FieldSchema {
+            name: name.into(),
+            schema,
+            optional,
+            desc,
+            at: Default::default(),
+        }
+    }
+}
+
+impl Clone for FieldSchema {
+    fn clone(&self) -> FieldSchema {
+        FieldSchema::new(
+            self.name.clone(),
+            self.schema.clone(),
+            self.optional,
+            self.desc.clone(),
+        )
+    }
 }
 
 /// One option of a [`Schema::Variant`]. An option without fields has
@@ -1228,14 +1270,20 @@ impl Schema {
     /// A list, record or table found to fit remembers it ([`Payload`]), so
     /// it is not looked into again.
     fn fits(&self, v: &Value) -> bool {
+        self.fits_keyed(self.key(), v)
+    }
+
+    /// [`Schema::fits`], `key` being `self.key()` (worked out once for
+    /// the items of a list).
+    #[inline]
+    fn fits_keyed(&self, key: Option<u64>, v: &Value) -> bool {
         let payload_shape = |k: u64| match v {
             Value::List(l) => Some((l.has_shape(k), &l.shape)),
             Value::Record(r) => Some((r.has_shape(k), &r.shape)),
             Value::Table(t) => Some((t.has_shape(k), &t.shape)),
             _ => None,
         };
-        let Some((k, (known, shape))) = self.key().and_then(|k| Some((k, payload_shape(k)?)))
-        else {
+        let Some((k, (known, shape))) = key.and_then(|k| Some((k, payload_shape(k)?))) else {
             return self.fits_here(v);
         };
         if known {
@@ -1268,8 +1316,14 @@ impl Schema {
             (Schema::Number, Value::Int(_)) => true,
             (Schema::Number, Value::Num(n)) => n.is_finite(),
             (Schema::Bool, Value::Bool(_)) => true,
-            (Schema::List(inner), Value::List(items)) => items.iter().all(|i| inner.fits(i)),
-            (Schema::Table(inner), Value::Table(t)) => t.values().all(|v| inner.fits(v)),
+            (Schema::List(inner), Value::List(items)) => {
+                let key = inner.key();
+                items.iter().all(|i| inner.fits_keyed(key, i))
+            }
+            (Schema::Table(inner), Value::Table(t)) => {
+                let key = inner.key();
+                t.values().all(|v| inner.fits_keyed(key, v))
+            }
             (Schema::Choice { options, .. }, Value::Choice(s)) => {
                 options.iter().any(|(n, _)| *s == **n)
             }
@@ -1498,7 +1552,7 @@ fn conform_fields(name: &str, fields: &[FieldSchema], r: Fields) -> Result<Field
 
 /// Whether every field of `fields` is in `r` and fits its shape.
 fn fields_fit(fields: &[FieldSchema], r: &Fields) -> bool {
-    fields.iter().all(|f| match r.get(&f.name) {
+    fields.iter().all(|f| match r.get_at(&f.name, &f.at) {
         Some(Value::Missing) => f.optional,
         Some(v) => f.schema.fits(v),
         None => false,
@@ -1548,18 +1602,8 @@ mod tests {
         let s = Schema::record(
             "assessment",
             vec![
-                FieldSchema {
-                    name: "eligible".into(),
-                    schema: Schema::Bool,
-                    optional: false,
-                    desc: None,
-                },
-                FieldSchema {
-                    name: "amount".into(),
-                    schema: Schema::Number,
-                    optional: true,
-                    desc: Some("VND".into()),
-                },
+                FieldSchema::new("eligible", Schema::Bool, false, None),
+                FieldSchema::new("amount", Schema::Number, true, Some("VND".into())),
             ],
         );
         let j = s.to_json_schema();
@@ -1660,12 +1704,7 @@ mod tests {
     }
 
     fn field(name: &str, schema: Schema, optional: bool) -> FieldSchema {
-        FieldSchema {
-            name: name.into(),
-            schema,
-            optional,
-            desc: None,
-        }
+        FieldSchema::new(name, schema, optional, None)
     }
 
     /// `v` without the fields its records do not declare in `s`.

@@ -450,11 +450,13 @@ impl<'p, 'a> Runtime<'p, 'a> {
                             let fields = r
                                 .fields
                                 .iter()
-                                .map(|f| FieldSchema {
-                                    name: f.name.name.clone(),
-                                    schema: self.schema_in(dm, &f.ty, above, shared),
-                                    optional: f.optional,
-                                    desc: f.desc.clone(),
+                                .map(|f| {
+                                    FieldSchema::new(
+                                        f.name.name.clone(),
+                                        self.schema_in(dm, &f.ty, above, shared),
+                                        f.optional,
+                                        f.desc.clone(),
+                                    )
                                 })
                                 .collect();
                             above.pop();
@@ -500,11 +502,13 @@ impl<'p, 'a> Runtime<'p, 'a> {
                                         .fields
                                         .iter()
                                         .flatten()
-                                        .map(|f| FieldSchema {
-                                            name: f.name.name.clone(),
-                                            schema: self.schema_in(dm, &f.ty, above, shared),
-                                            optional: f.optional,
-                                            desc: f.desc.clone(),
+                                        .map(|f| {
+                                            FieldSchema::new(
+                                                f.name.name.clone(),
+                                                self.schema_in(dm, &f.ty, above, shared),
+                                                f.optional,
+                                                f.desc.clone(),
+                                            )
                                         })
                                         .collect(),
                                 })

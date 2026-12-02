@@ -381,16 +381,16 @@ mod tests {
     fn defs_are_at_the_root() {
         let id = Schema::new_id();
         let fields = Arc::new_cyclic(|me: &Weak<Vec<FieldSchema>>| {
-            vec![FieldSchema {
-                name: "body".into(),
-                schema: Schema::List(Box::new(Schema::Again {
+            vec![FieldSchema::new(
+                "body",
+                Schema::List(Box::new(Schema::Again {
                     name: "stmt".into(),
                     fields: me.clone(),
                     id,
                 })),
-                optional: false,
-                desc: None,
-            }]
+                false,
+                None,
+            )]
         });
         let schema = Schema::Record {
             name: "stmt".into(),
