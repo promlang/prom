@@ -26,15 +26,12 @@
 #
 # Try it:  prom run selfhost/parser.prom --flow tree_of "set x to 1"
 
-# The tokens of the part of the file being parsed, kept in three texts.
-# This was written when a value given to a flow was checked against the
-# input's type at every `run`, record by record for a list, while a text was
-# checked in one piece. A list is now checked once (spec/core.md §5.6).
+# The tokens of the part of the file being parsed.
 cursor has:
-    codes: text    "for each token, what it is in 9 characters: a keyword, a symbol or a word the parser looks for (`to`, `with`, ...) as written; otherwise name, text, integer, number, prompt, newline, indent, dedent or eof"
-    places: text   "for each token, 40 digits: its line (6), its column (6), where its text starts (8) in `texts` and how long it is (8), and the line (6) and column (6) just after it"
-    texts: text    "the text of every token, one after the other"
-    size: integer  "how many tokens there are; the last one is always eof"
+    codes: list of text    "for each token, what it is: a keyword, a symbol or a word the parser looks for (`to`, `with`, ...) as written; otherwise name, text, integer, number, prompt, newline, indent, dedent or eof"
+    tokens: list of lexer.token  "the tokens; the last one is always eof"
+    source_lines: list of text  "the lines of the file, to find where a token ends"
+    size: integer  "how many tokens there are"
 
 # Where the parser is.
 spot has:
@@ -225,29 +222,18 @@ flow declarations_in cur as cursor and last as yes/no and indented_next as yes/n
 
 # ----- tokens -----
 
-# The tokens of a chunk, in the three texts of a cursor, with an end of file
-# after them, placed where the file's own (`ending`) is. `source_lines` are
-# the lines of the file, to measure tokens.
+# The tokens of a chunk, in a cursor, with an end of file after them: the
+# file's own (`ending`). `source_lines` are the lines of the file, to
+# measure tokens.
 flow cursor_of tokens as list of lexer.token and source_lines as list of text and ending as lexer.token, gives cursor:
     set codes to []
-    set places to []
-    set texts to []
-    set offset to 0
     for each t in tokens:
-        set code to run code_of with t: t
-        add part(code + "         ", 1, 9) to codes
-        set size to length(t.text)
-        set after to run token_end with t: t
-        add (run digits with n: t.line, width: 6) + (run digits with n: t.col, width: 6) + (run digits with n: offset, width: 8) + (run digits with n: size, width: 8) + (run digits with n: after.line, width: 6) + (run digits with n: after.col, width: 6) to places
-        add t.text to texts
-        set offset to offset + size
-    add "eof      " to codes
-    set at to (run digits with n: ending.line, width: 6) + (run digits with n: ending.col, width: 6)
-    add at + "0000000000000000" + at to places
+        add (run code_of with t: t) to codes
+    add "eof" to codes
     finish with cursor:
-        codes: join(codes, "")
-        places: join(places, "")
-        texts: join(texts, "")
+        codes: codes
+        tokens: tokens + [ending]
+        source_lines: source_lines
         size: count(tokens) + 1
 
 # Where a token ends: the line and column just after its last character.
@@ -311,17 +297,13 @@ flow code_of t as lexer.token, gives text:
         finish with "name"
     finish with t.kind
 
-# `n` written with `width` digits, zeros in front.
-flow digits n as integer and width as integer, gives text:
-    set written to text_of(n)
-    finish with part("00000000" + written, length(written) + 9 - width, length(written) + 8)
-
 # What the token at `at` is (see `code_of`). Past the end, it is the end.
 flow peek cur as cursor and at as integer, gives text:
-    set i to at
-    if i > cur.size:
-        set i to cur.size
-    finish with trim(part(cur.codes, i * 9 - 8, i * 9))
+    if at >= cur.size:
+        finish with cur.codes[cur.size]
+    if at < 1:
+        finish with ""
+    finish with cur.codes[at]
 
 # Whether a token is a name: a word the parser looks for is a name too.
 flow is_name code as text, gives yes/no:
@@ -330,30 +312,28 @@ flow is_name code as text, gives yes/no:
 # The text of the token at `at`: a name, the value of a text, the digits of
 # a number, a whole prompt.
 flow text_at cur as cursor and at as integer, gives text:
-    set base to at * 40 - 40
-    set start to integer_of(part(cur.places, base + 13, base + 20))
-    set size to integer_of(part(cur.places, base + 21, base + 28))
-    if start is not missing and size is not missing:
-        finish with part(cur.texts, start + 1, start + size)
-    finish with ""
+    if at < 1 or at > cur.size:
+        finish with ""
+    finish with cur.tokens[at].text
 
 # The line and column of the token at `at`.
 flow place_of cur as cursor and at as integer, gives place:
-    set base to at * 40 - 40
-    set line to integer_of(part(cur.places, base + 1, base + 6))
-    set col to integer_of(part(cur.places, base + 7, base + 12))
-    if line is not missing and col is not missing:
-        finish with { line: line, col: col }
-    finish with { line: 0, col: 0 }
+    if at < 1 or at > cur.size:
+        finish with { line: 0, col: 0 }
+    set t to cur.tokens[at]
+    finish with { line: t.line, col: t.col }
 
 # The line and column just after the token at `at`.
 flow end_of cur as cursor and at as integer, gives place:
-    set base to at * 40 - 40
-    set line to integer_of(part(cur.places, base + 29, base + 34))
-    set col to integer_of(part(cur.places, base + 35, base + 40))
-    if line is not missing and col is not missing:
-        finish with { line: line, col: col }
-    finish with { line: 0, col: 0 }
+    if at < 1 or at > cur.size:
+        finish with { line: 0, col: 0 }
+    set t to cur.tokens[at]
+    # Keywords, symbols and most layout tokens need no look at the source.
+    if t.kind is "keyword" or t.kind is "symbol":
+        finish with { line: t.line, col: t.col + length(t.text) }
+    if t.kind is one of "newline", "dedent", "eof", "prompt":
+        finish with { line: t.line, col: t.col }
+    finish with run token_end with t: t, source_lines: cur.source_lines
 
 # Where a node ends whose last token is right before `at` (spec/ast.md §2):
 # just after that token, passing over ends of lines, starts and ends of
@@ -383,17 +363,9 @@ flow read_node n as node and after as spot, gives parsed:
     finish with { ok: yes, next: after, node: n, nodes: [], text: "" }
 
 # The nodes that were read, and where the parser is after them.
+# Its `node` is none.
 flow read_nodes nodes as list of node and after as spot, gives parsed:
-    finish with { ok: yes, next: after, node: run no_node, nodes: nodes, text: "" }
-
-# The `node` of a result that has none.
-flow no_node, gives node:
-    finish with node:
-        kind: "none"
-        line: 0
-        col: 0
-        end_line: 0
-        end_col: 0
+    finish with { ok: yes, next: after, node: { kind: "none", line: 0, col: 0, end_line: 0, end_col: 0 }, nodes: nodes, text: "" }
 
 # A name or dotted name, with the place where it starts. It ends with the
 # last token read.
@@ -498,7 +470,7 @@ flow token_range cur as cursor and at as integer, gives range:
 
 # Nothing was read, and that is fine: the caller tries something else.
 flow nothing after as spot, gives parsed:
-    finish with run read_nodes with nodes: [], after: after
+    finish with { ok: yes, next: after, node: { kind: "none", line: 0, col: 0, end_line: 0, end_col: 0 }, nodes: [], text: "" }
 
 
 # ----- reading tokens -----
@@ -1630,10 +1602,28 @@ flow expect_line cur as cursor and after as spot, gives parsed:
 # for `when`, which groups lines on the same subject.
 
 flow expression cur as cursor and after as spot and whole as text and in_list as yes/no, gives parsed:
-    finish with run or_expression
+    # Most values are a single part (a name, a call, a number): it is read
+    # here at once, rather than through every level below.
+    set k to run peek with at: after.at
+    if k is "not" or k is "-":
+        finish with run or_expression
+    set value to run postfix
+    if not value.ok:
+        finish with value
+    if (run peek with at: value.next.at) is not one of "or", "and", "has", "is", "==", "!=", "<", "<=", ">", ">=", "+", "-", "*", "/":
+        finish with value
+    set value to run multiplicative_after with first: value
+    set value to run additive_after with first: value
+    set value to run comparison_after with first: value
+    set value to run and_after with first: value
+    finish with run or_after with first: value
 
 flow or_expression cur as cursor and after as spot and whole as text and in_list as yes/no, gives parsed:
-    set left to run and_expression
+    finish with run or_after with first: (run and_expression)
+
+# The rest of an `or` value, once its first part (`first`) is read.
+flow or_after cur as cursor and first as parsed and in_list as yes/no, gives parsed:
+    set left to first
     if not left.ok:
         finish with left
     repeat while (run peek with at: left.next.at) is "or":
@@ -1646,7 +1636,10 @@ flow or_expression cur as cursor and after as spot and whole as text and in_list
     finish with left
 
 flow and_expression cur as cursor and after as spot and whole as text and in_list as yes/no, gives parsed:
-    set left to run not_expression
+    finish with run and_after with first: (run not_expression)
+
+flow and_after cur as cursor and first as parsed and in_list as yes/no, gives parsed:
+    set left to first
     if not left.ok:
         finish with left
     repeat while (run peek with at: left.next.at) is "and":
@@ -1670,7 +1663,10 @@ flow not_expression cur as cursor and after as spot and whole as text and in_lis
 # A comparison, `is one of`, `has`, or the value alone. Comparisons cannot
 # be chained (E0112).
 flow comparison cur as cursor and after as spot and whole as text and in_list as yes/no, gives parsed:
-    set left to run additive
+    finish with run comparison_after with first: (run additive)
+
+flow comparison_after cur as cursor and first as parsed and in_list as yes/no, gives parsed:
+    set left to first
     if not left.ok:
         finish with left
     set s to left.next
@@ -1739,7 +1735,10 @@ flow one_of_items cur as cursor and after as spot and in_list as yes/no, gives p
     finish with run read_nodes with nodes: items, after: s
 
 flow additive cur as cursor and after as spot and whole as text and in_list as yes/no, gives parsed:
-    set left to run multiplicative
+    finish with run additive_after with first: (run multiplicative)
+
+flow additive_after cur as cursor and first as parsed and in_list as yes/no, gives parsed:
+    set left to first
     if not left.ok:
         finish with left
     set k to run peek with at: left.next.at
@@ -1753,7 +1752,10 @@ flow additive cur as cursor and after as spot and whole as text and in_list as y
     finish with left
 
 flow multiplicative cur as cursor and after as spot and whole as text and in_list as yes/no, gives parsed:
-    set left to run unary
+    finish with run multiplicative_after with first: (run unary)
+
+flow multiplicative_after cur as cursor and first as parsed and in_list as yes/no, gives parsed:
+    set left to first
     if not left.ok:
         finish with left
     set k to run peek with at: left.next.at

@@ -244,6 +244,10 @@ flow read_line line as text and line_number as integer and start as integer and 
     repeat while col <= size:
         set c to part(line, col, col)
         set next to col + 1
+        when c is " ":
+            # Spaces give no token: a run of them is passed over at once.
+            repeat while part(line, next, next) is " ":
+                set next to next + 1
         when c is "#":
             # A comment: the rest of the line is skipped.
             set next to size + 1

@@ -407,6 +407,120 @@ fn checker_timings() {
     compiling();
 }
 
+/// What `prom check --selfhost` spends in each step on a project: the prom
+/// lexer (`lexer.lexed_of`), the prom parser (`parser.read_of`, which lexes
+/// too, less the lexer's time), and the prom checker (`checker.check`), in
+/// processor time, each the best of `PROM_BENCH_RUNS` runs (5 by default).
+/// It is run on `selfhost/` and on every example of `examples/` (summed),
+/// through the same code as `prom check --selfhost --no-cache`
+/// (`prom::selfhost::Session`): `in-process` is the three in one session.
+/// The last column is the whole command, run as a process (time on the
+/// wall, best run), loading the project included.
+///
+/// ```sh
+/// cargo test --release --test selfhost_bench phases -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "a benchmark; run it with --release -- --ignored --nocapture"]
+fn phases() {
+    native_cache();
+    let runs: usize = std::env::var("PROM_BENCH_RUNS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(5);
+    let mut examples: Vec<PathBuf> = std::fs::read_dir(root().join("examples"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    examples.sort();
+    eprintln!(
+        "{:>10} {:>10} {:>10} {:>10} {:>10}  project",
+        "lexer", "parser", "checker", "in-process", "command"
+    );
+    for (name, targets) in [
+        ("selfhost/", vec![root().join("selfhost")]),
+        ("examples/", examples),
+    ] {
+        let mut sum = [Duration::ZERO; 5];
+        for target in &targets {
+            for (i, t) in phase_times(target, runs).into_iter().enumerate() {
+                sum[i] += t;
+            }
+        }
+        let [lex, read, check, whole, command] = sum;
+        let ms = |d: Duration| format!("{:.1} ms", d.as_secs_f64() * 1000.0);
+        eprintln!(
+            "{:>10} {:>10} {:>10} {:>10} {:>10}  {name} ({} project{})",
+            ms(lex),
+            ms(read.saturating_sub(lex)),
+            ms(check),
+            ms(whole),
+            ms(command),
+            targets.len(),
+            if targets.len() == 1 { "" } else { "s" }
+        );
+    }
+}
+
+/// For one project: the best times of the lexer, of the lexer and parser,
+/// of the checker, of the three in one session, and of the whole command.
+fn phase_times(target: &std::path::Path, runs: usize) -> [Duration; 5] {
+    use prom::selfhost::{Session, selfhost};
+    let (p, earlier, _) = project::load_apart_cached(target, &prom::cache::ParseCache::off());
+    let sh = selfhost();
+    let sources: Vec<String> = p
+        .modules
+        .iter()
+        .map(|m| p.sources.get(m.file).text.clone())
+        .collect();
+    let best = |f: &mut dyn FnMut() -> Duration| (0..runs).map(|_| f()).min().unwrap();
+    let lex = best(&mut || {
+        let session = Session::new();
+        let started = Clock::now();
+        for src in &sources {
+            let source = vec![("source", Value::text(src.as_str()))];
+            session.run(sh.lexer, "lexed_of", source).expect("lexed_of");
+        }
+        started.elapsed()
+    });
+    let read = best(&mut || {
+        let mut session = Session::new();
+        let started = Clock::now();
+        for src in &sources {
+            session.read(src).expect("read_of");
+        }
+        started.elapsed()
+    });
+    let check = best(&mut || {
+        let mut session = Session::new();
+        for src in &sources {
+            session.read(src).expect("read_of");
+        }
+        let started = Clock::now();
+        session.check(&p, &earlier, ".").expect("check");
+        started.elapsed()
+    });
+    let whole = best(&mut || {
+        let started = Clock::now();
+        Session::new().check(&p, &earlier, ".").expect("check");
+        started.elapsed()
+    });
+    let command = best(&mut || {
+        let started = Instant::now();
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_prom"))
+            .args(["check", "--selfhost", "--no-cache"])
+            .arg(target)
+            .output()
+            .expect("prom runs");
+        let elapsed = started.elapsed();
+        assert!(out.status.success(), "prom check --selfhost failed: {out:?}");
+        elapsed
+    });
+    [lex, read, check, whole, command]
+}
+
 /// With `PROM_BENCH_NATIVE_CACHE=<folder>`, the native engine keeps compiled
 /// code in `<folder>/.prom-cache/native/` and loads it from there on the
 /// next run.
