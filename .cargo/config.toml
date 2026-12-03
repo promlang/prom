@@ -1,0 +1,5 @@
+# Builds, tests and runs from this repository keep prom's user cache
+# (machine code of the selfhost programs, src/cache/mod.rs `user_dir`)
+# under target/, not in the developer's home folder.
+[env]
+PROM_CACHE_DIR = { value = "target/prom-user-cache", relative = true }
