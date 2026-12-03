@@ -6,6 +6,8 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-03
+
 ### Added
 
 - The front end written in prom on every command (PROM-48; spec/core.md
@@ -176,6 +178,9 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   the values that use it and freed with them. Copying a kept name is
   still copying an address, and names are equal by their text wherever
   they are kept.
+- The front end written in prom no longer lists hidden folders
+  (`.prom-cache`, `.git`) among a project's files, as the Rust front end
+  never did; with a large cache this took most of the checker's time.
 
 ## [0.6.0] - 2026-12-02
 
