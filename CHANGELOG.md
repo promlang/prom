@@ -6,6 +6,13 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-04
+
+The typed engines (M9) are the default, and the release binaries carry the
+native engine: `prom check --selfhost --no-cache selfhost` takes 0.09 s
+instead of 0.22 s, and 36 ms with its caches warm (Apple M1 Max). The
+entries below keep the numbers measured when each step landed.
+
 ### Added
 
 - Typed native code (PROM-58, M9 T7; spec/typed.md §6.2.1),
