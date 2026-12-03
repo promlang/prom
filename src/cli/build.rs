@@ -101,8 +101,11 @@ pub fn cmd_build(args: &[String]) -> ExitCode {
         }
     };
 
-    let program = program(&project, m, &flow);
-    let object = match crate::runtime::native_object(&project, &program.encode()) {
+    let mut program = program(&project, m, &flow);
+    // The flows compiled from their typed IR (spec/typed.md §6.2.1), run by
+    // the typed native engine: only when asked, for now.
+    program.typed = std::env::var("PROM_BUILD_TYPED").is_ok_and(|v| v == "1");
+    let object = match crate::runtime::native_object(&project, &program.encode(), program.typed) {
         Ok(o) => o,
         Err(e) => {
             eprintln!("prom build: {e}");
@@ -239,6 +242,7 @@ fn program(project: &Project, m: usize, flow: &str) -> Program {
         entry: rel(&project.modules[m].path),
         flow: flow.to_string(),
         files,
+        typed: false,
     }
 }
 

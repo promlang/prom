@@ -43,7 +43,23 @@ use crate::types::TypeId;
 mod dynops;
 mod kernel;
 mod ops;
+#[cfg(prom_native)]
+mod tnative;
 mod widen;
+#[cfg(prom_native)]
+pub(crate) use tnative::{Native, TFn, ahead_of_time, host_isa, set_ahead_of_time};
+
+/// Whether the typed native engine (`PROM_ENGINE=typed-native`) compiles a
+/// project's flows on a thread of its own while the program starts on the
+/// typed virtual machine (the default; `PROM_NATIVE_BACKGROUND=0` turns it
+/// off), or before the first run: for tests, which must run the compiled
+/// code.
+pub fn compile_in_background(on: bool) {
+    #[cfg(prom_native)]
+    tnative::set_background(on);
+    #[cfg(not(prom_native))]
+    let _ = on;
+}
 use ops::Op;
 #[cfg(test)]
 mod tests;
@@ -151,6 +167,9 @@ pub(crate) struct Stack {
     layouts: Option<std::ptr::NonNull<Layouts>>,
     /// The flows the loop is running others in ([`Saved`]).
     saved: Vec<Saved>,
+    /// The frames of compiled flows (`PROM_ENGINE=typed-native`).
+    #[cfg(prom_native)]
+    native: tnative::NStack,
 }
 
 /// A flow the loop of the typed engine runs another one in
@@ -732,11 +751,28 @@ impl<'p> Runtime<'p, '_> {
                 }
             }
         }
-        self.depth += 1;
-        let out = self.t_exec(prog, fl, fr, 0);
-        self.depth -= 1;
-        let out = out.map(|src| {
-            let (ty, p) = (fl.ty(src), fl.at(fr, src));
+        // On the flow's machine code (`typed-native`), what it gives at
+        // `room`; else on this engine, in the register `Ret` names.
+        let mut small = [0u64; 16];
+        let mut big = vec![];
+        let size = l.get(fl.tir.gives).size;
+        let room: *mut u8 = if size <= 128 {
+            small.as_mut_ptr() as *mut u8
+        } else {
+            big = vec![0u64; size.div_ceil(8)];
+            big.as_mut_ptr() as *mut u8
+        };
+        let out = match self.tn_run(prog, fl, fr, room) {
+            Some(r) => r.map(|()| room),
+            None => {
+                self.depth += 1;
+                let out = self.t_exec(prog, fl, fr, 0);
+                self.depth -= 1;
+                out.map(|src| fl.at(fr, src))
+            }
+        };
+        let out = out.map(|p| {
+            let ty = fl.tir.gives;
             // SAFETY: `Ret` gave the flow's value away: it is the caller's.
             unsafe {
                 let v = l.to_dyn_in(ty, p, Some(&mut self.tvm.cx));
@@ -744,6 +780,7 @@ impl<'p> Runtime<'p, '_> {
                 v
             }
         });
+        drop(big);
         // The inputs the flow borrows are still the caller's.
         for &r in &fl.tir.inputs {
             if fl.tir.regs[r as usize].own == Own::Borrowed {
@@ -1093,7 +1130,12 @@ impl<'p> Runtime<'p, '_> {
                     Op::Call { call } => {
                         let plan = &code.plans[call as usize];
                         let callee = &prog.flows[plan.callee as usize];
-                        if !callee.runs_typed(self.in_order) || self.depth >= MAX_DEPTH {
+                        // `typed-native`: the callee may be compiled by now
+                        // (`t_call` runs its code).
+                        if !callee.runs_typed(self.in_order)
+                            || self.depth >= MAX_DEPTH
+                            || self.engine == Engine::TypedNative
+                        {
                             match self.t_call(prog, fl, fr, call) {
                                 Ok(()) => continue,
                                 Err(h) => h,
@@ -1191,6 +1233,18 @@ impl<'p> Runtime<'p, '_> {
             }
             return Err(failed);
         }
+    }
+
+    /// Without the native engine, the typed engine runs every flow.
+    #[cfg(not(prom_native))]
+    fn tn_run(
+        &mut self,
+        _: &'p Program,
+        _: &'p Flow,
+        _: *mut u8,
+        _: *mut u8,
+    ) -> Option<Result<(), Halt>> {
+        None
     }
 
     /// How a flow ends that stops, fails or matches no `when` (the end of
@@ -2033,6 +2087,11 @@ impl<'p> Runtime<'p, '_> {
         for &(from, to, size) in plan.args.iter() {
             // SAFETY: an input's register, of the type of the value given.
             unsafe { copy_bytes(nf.add(to as usize), fr.add(from as usize), size as usize) };
+        }
+        // Its machine code, when it has some (`typed-native`).
+        if let Some(res) = self.tn_run(prog, callee, nf, out) {
+            self.tvm.pop(mark);
+            return res;
         }
         self.depth += 1;
         let res = self.t_exec(prog, callee, nf, 0);

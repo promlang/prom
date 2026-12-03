@@ -1,0 +1,1717 @@
+//! Machine code from the TIR of one flow (spec/typed.md §6.2, §6.2.1).
+//!
+//! The flow's frame is the typed engine's: a block of words, each register
+//! at the offset lowering gave it ([`super::super::Slot`]). Registers of one
+//! word or one byte (integers, yes/no, choices, the addresses of blocks)
+//! are kept in machine registers instead (Cranelift variables, made SSA by
+//! `cranelift-frontend`): they are written to the frame only before a
+//! function of the kernel reads them there (an instruction run by the typed
+//! engine, an unwind), and read back from it after one writes them. Every
+//! other register is read and written in the frame, at fixed offsets.
+//!
+//! The code holds no address of the process that made it: the flow's
+//! constants that are not plain bytes, the flows it runs and the kernel are
+//! all reached through the context and the flow's [`super::Env`], so it is
+//! kept on disk (`.prom-cache/native/`) and written into executables
+//! (`prom build`) as it is, without relocations.
+
+use super::super::{Flow, Program, Slot};
+use super::{
+    CTX_DEPTH, CTX_EMPTY_LIST, CTX_KERNEL, CTX_STACK, ENV_CALLEES, ENV_CODE, ENV_POOL, ENV_WORDS,
+    K, KERNEL_SIGS, Pool, STACK_CUR, STACK_END, fail, ptr,
+};
+use crate::runtime::MAX_DEPTH;
+use crate::runtime::tir::{
+    BlockId, Case, CmpOp, Conv, EXTRA, Inst, IntOp, KFn, Konst, Reg, Term, WHOLE,
+};
+use crate::typed::layout::{Body, NUMBER_FRACTION, NUMBER_WHOLE};
+use crate::typed::{HEAD, IMMORTAL, LIST_ITEMS, LIST_LEN, VARIANT_FIELDS};
+use crate::typed::{Kind, Layouts, Niche, Ptr};
+use crate::types::TypeId;
+use crate::value::{TEXT_DATA_AT, Text, Value};
+use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
+use cranelift_codegen::ir::{
+    AbiParam, AtomicRmwOp, Block, InstBuilder, MemFlagsData, SigRef, Signature, Type, Value as V,
+    types,
+};
+use cranelift_codegen::isa::CallConv;
+use cranelift_frontend::{FunctionBuilder, Switch, Variable};
+use std::collections::HashMap;
+
+/// Memory generated code touches: frames, blocks, the context. Always
+/// aligned to what is read, and valid.
+fn mem() -> MemFlagsData {
+    MemFlagsData::trusted()
+}
+
+const I64: Type = types::I64;
+const I8: Type = types::I8;
+
+/// The signature of a flow's code: `(ctx, env, frame, out) -> status`.
+pub(crate) fn flow_signature(cc: CallConv) -> Signature {
+    let mut s = Signature::new(cc);
+    for _ in 0..4 {
+        s.params.push(AbiParam::new(I64));
+    }
+    s.returns.push(AbiParam::new(I64));
+    s
+}
+
+/// The signature of kernel function `k`.
+fn kernel_signature(cc: CallConv, k: K) -> Signature {
+    let (params, ret) = KERNEL_SIGS[k as usize];
+    let mut s = Signature::new(cc);
+    for _ in 0..params {
+        s.params.push(AbiParam::new(I64));
+    }
+    if ret {
+        s.returns.push(AbiParam::new(I64));
+    }
+    s
+}
+
+/// Where a value is: a whole register, or bytes at an address.
+#[derive(Clone, Copy)]
+enum Loc {
+    Reg(Reg),
+    At(V, i32),
+}
+
+/// How many instructions were compiled to machine code that does their work,
+/// and how many to a call of the typed engine's function for them.
+#[derive(Default, Clone, Copy)]
+pub(crate) struct Counts {
+    pub inline: usize,
+    pub kernel: usize,
+}
+
+/// Builds the function of one flow.
+pub(super) struct Gen<'g, 'b> {
+    b: &'g mut FunctionBuilder<'b>,
+    fl: &'g Flow,
+    prog: &'g Program,
+    l: &'g Layouts,
+    pool: &'g Pool,
+    cc: CallConv,
+    ctx: V,
+    env: V,
+    fr: V,
+    out: V,
+    depth_at: V,
+    depth: V,
+    blocks: Vec<Block>,
+    /// The registers kept in machine registers, and their type.
+    vars: Vec<Option<(Variable, Type)>>,
+    /// For each unwind (`Tir::unwinds`), its cold block: drops what the
+    /// flow holds, then returns the failure.
+    unwinds: HashMap<u32, Block>,
+    failed: Block,
+    sigs: HashMap<u8, SigRef>,
+    flow_sig: SigRef,
+    /// The number of the instruction being compiled, over all blocks (the
+    /// typed engine's instruction is found by it: [`super::Native::insts`]).
+    at: u32,
+    /// The unwind of the instruction being compiled.
+    unwind: u32,
+    pub counts: Counts,
+}
+
+impl<'g, 'b> Gen<'g, 'b> {
+    pub(super) fn new(
+        b: &'g mut FunctionBuilder<'b>,
+        fl: &'g Flow,
+        prog: &'g Program,
+        pool: &'g Pool,
+        cc: CallConv,
+    ) -> Self {
+        let entry = b.create_block();
+        b.append_block_params_for_function_params(entry);
+        b.switch_to_block(entry);
+        let p = b.block_params(entry).to_vec();
+        let failed = b.create_block();
+        let flow_sig = b.import_signature(flow_signature(cc));
+        let l = &prog.layouts;
+        let vars = fl
+            .slots
+            .iter()
+            .map(|s| match s.size {
+                8 => Some((b.declare_var(I64), I64)),
+                1 => Some((b.declare_var(I8), I8)),
+                _ => None,
+            })
+            .collect();
+        let blocks = fl.tir.blocks.iter().map(|_| b.create_block()).collect();
+        let dummy = p[0];
+        Gen {
+            b,
+            fl,
+            prog,
+            l,
+            pool,
+            cc,
+            ctx: p[0],
+            env: p[1],
+            fr: p[2],
+            out: p[3],
+            depth_at: dummy,
+            depth: dummy,
+            blocks,
+            vars,
+            unwinds: HashMap::new(),
+            failed,
+            sigs: HashMap::new(),
+            flow_sig,
+            at: 0,
+            unwind: 0,
+            counts: Counts::default(),
+        }
+    }
+
+    // ----- the flow -----
+
+    /// The whole function: the start (the depth, the frame), each block,
+    /// the way out of a failure.
+    pub(super) fn flow(&mut self) {
+        let tir = &self.fl.tir;
+        // The depth of flows running each other: checked, one more.
+        let depth_at = self.b.ins().load(I64, mem(), self.ctx, CTX_DEPTH);
+        let depth = self.b.ins().load(I64, mem(), depth_at, 0);
+        self.depth_at = depth_at;
+        self.depth = depth;
+        let deep =
+            self.b
+                .ins()
+                .icmp_imm_s(IntCC::UnsignedGreaterThanOrEqual, depth, MAX_DEPTH as i64);
+        let too_deep = self.b.create_block();
+        let go = self.b.create_block();
+        self.b.ins().brif(deep, too_deep, &[], go, &[]);
+        self.b.switch_to_block(too_deep);
+        self.b.set_cold_block(too_deep);
+        self.call_kernel(K::TooDeep, &[self.ctx, self.env, self.fr]);
+        let one = self.b.ins().iconst(I64, 1);
+        self.b.ins().return_(&[one]);
+        self.b.switch_to_block(go);
+        let d1 = self.b.ins().iadd_imm_s(depth, 1);
+        self.b.ins().store(mem(), d1, depth_at, 0);
+        // The registers some path reads before it writes them: zeroed.
+        let zero = self.b.ins().iconst(I64, 0);
+        for &(from, to) in self.fl.zero.iter() {
+            for at in (from..to).step_by(8) {
+                self.b.ins().store(mem(), zero, self.fr, at as i32);
+            }
+        }
+        for (r, s) in self.fl.slots.iter().enumerate() {
+            let Some((v, ty)) = self.vars[r] else {
+                continue;
+            };
+            let zeroed = self
+                .fl
+                .zero
+                .iter()
+                .any(|&(from, to)| from <= s.at && s.at < to);
+            if zeroed {
+                let z = self.b.ins().iconst(ty, 0);
+                self.b.def_var(v, z);
+            }
+        }
+        // The inputs, into machine registers.
+        for &r in &tir.inputs {
+            if let Some((v, ty)) = self.vars[r as usize] {
+                let x = self.fload(ty, r, 0);
+                self.b.def_var(v, x);
+            }
+        }
+        let first = self.blocks[0];
+        self.b.ins().jump(first, &[]);
+        self.at = 0;
+        for bi in 0..tir.blocks.len() {
+            let bl = self.blocks[bi];
+            self.b.switch_to_block(bl);
+            let block = &tir.blocks[bi];
+            for (k, i) in block.code.iter().enumerate() {
+                self.unwind = block.unwind.get(k).copied().unwrap_or(0);
+                self.inst(i);
+                self.at += 1;
+            }
+            self.term(bi as BlockId);
+        }
+        self.fill_unwinds();
+        // A failure: the depth as it was, then the status.
+        let failed = self.failed;
+        self.b.switch_to_block(failed);
+        self.b.set_cold_block(failed);
+        self.b.ins().store(mem(), self.depth, self.depth_at, 0);
+        let one = self.b.ins().iconst(I64, 1);
+        self.b.ins().return_(&[one]);
+    }
+
+    fn slot(&self, r: Reg) -> Slot {
+        self.fl.slots[r as usize]
+    }
+
+    fn ty(&self, r: Reg) -> TypeId {
+        self.slot(r).ty
+    }
+
+    fn size(&self, r: Reg) -> usize {
+        self.slot(r).size as usize
+    }
+
+    fn kind(&self, r: Reg) -> &'g Kind {
+        &self.l.get(self.ty(r)).kind
+    }
+
+    fn var(&self, r: Reg) -> Option<(Variable, Type)> {
+        self.vars[r as usize]
+    }
+
+    /// A load from register `r` (at `off` in it), in the frame.
+    fn fload(&mut self, ty: Type, r: Reg, off: i32) -> V {
+        let at = self.slot(r).at as i32 + off;
+        self.b.ins().load(ty, mem(), self.fr, at)
+    }
+
+    /// A store of `x` into register `r`, in the frame.
+    fn fstore(&mut self, x: V, r: Reg) {
+        let at = self.slot(r).at as i32;
+        self.b.ins().store(mem(), x, self.fr, at);
+    }
+
+    /// The address of register `r` in the frame.
+    fn addr(&mut self, r: Reg) -> V {
+        let at = self.slot(r).at;
+        self.b.ins().iadd_imm_s(self.fr, i64::from(at))
+    }
+
+    /// The value of a register of one word or one byte.
+    fn get(&mut self, r: Reg) -> V {
+        match self.var(r) {
+            Some((v, _)) => self.b.use_var(v),
+            None => {
+                let ty = if self.size(r) == 1 { I8 } else { I64 };
+                self.fload(ty, r, 0)
+            }
+        }
+    }
+
+    /// Sets a register of one word or one byte.
+    fn set(&mut self, r: Reg, x: V) {
+        match self.var(r) {
+            Some((v, _)) => self.b.def_var(v, x),
+            None => {
+                self.fstore(x, r);
+            }
+        }
+    }
+
+    /// Writes a register kept in a machine register to the frame.
+    fn spill(&mut self, r: Reg) {
+        if let Some((v, _)) = self.var(r) {
+            let x = self.b.use_var(v);
+            self.fstore(x, r);
+        }
+    }
+
+    /// Reads a register kept in a machine register back from the frame.
+    fn reload(&mut self, r: Reg) {
+        if let Some((v, ty)) = self.var(r) {
+            let x = self.fload(ty, r, 0);
+            self.b.def_var(v, x);
+        }
+    }
+
+    /// The address and offset of `loc`, written to the frame first when it
+    /// is a register kept in a machine register.
+    fn place(&mut self, loc: Loc) -> (V, i32) {
+        match loc {
+            Loc::Reg(r) => {
+                self.spill(r);
+                (self.fr, self.slot(r).at as i32)
+            }
+            Loc::At(a, off) => (a, off),
+        }
+    }
+
+    /// Reads `size` bytes at `src` as values (8, 4, 2, 1 at a time).
+    fn read_bytes(&mut self, a: V, off: i32, size: usize) -> Vec<(i32, V)> {
+        let mut out = vec![];
+        let mut k = 0usize;
+        while k < size {
+            let (ty, n) = match size - k {
+                n if n >= 8 => (I64, 8),
+                n if n >= 4 => (types::I32, 4),
+                n if n >= 2 => (types::I16, 2),
+                _ => (I8, 1),
+            };
+            let x = self.b.ins().load(ty, mem(), a, off + k as i32);
+            out.push((k as i32, x));
+            k += n;
+        }
+        out
+    }
+
+    fn write_bytes(&mut self, a: V, off: i32, parts: &[(i32, V)]) {
+        for &(k, x) in parts {
+            self.b.ins().store(mem(), x, a, off + k);
+        }
+    }
+
+    /// Copies a value of `size` bytes from `src` to `dst` (the same type,
+    /// or the bytes of one at an address). Everything is read before
+    /// anything is written.
+    fn transfer(&mut self, dst: Loc, src: Loc, size: usize) {
+        if size == 0 {
+            return;
+        }
+        let scalar_ty = |size: usize| if size == 1 { I8 } else { I64 };
+        match (dst, src) {
+            (Loc::Reg(d), _) if self.var(d).is_some() => {
+                let x = match src {
+                    Loc::Reg(s) if self.var(s).is_some() => self.get(s),
+                    _ => {
+                        let (a, off) = self.place(src);
+                        self.b.ins().load(scalar_ty(size), mem(), a, off)
+                    }
+                };
+                self.set(d, x);
+            }
+            (_, Loc::Reg(s)) if self.var(s).is_some() => {
+                let x = self.get(s);
+                let (a, off) = self.place(dst);
+                self.b.ins().store(mem(), x, a, off);
+            }
+            _ => {
+                let (sa, soff) = self.place(src);
+                let parts = self.read_bytes(sa, soff, size);
+                let (da, doff) = self.place(dst);
+                self.write_bytes(da, doff, &parts);
+            }
+        }
+    }
+
+    fn sig(&mut self, k: K) -> SigRef {
+        if let Some(s) = self.sigs.get(&(k as u8)) {
+            return *s;
+        }
+        let s = self.b.import_signature(kernel_signature(self.cc, k));
+        self.sigs.insert(k as u8, s);
+        s
+    }
+
+    /// Calls kernel function `k` (through the context's table).
+    fn call_kernel(&mut self, k: K, args: &[V]) -> Option<V> {
+        let sig = self.sig(k);
+        let f = self
+            .b
+            .ins()
+            .load(I64, mem(), self.ctx, CTX_KERNEL + 8 * k as i32);
+        let call = self.b.ins().call_indirect(sig, f, args);
+        self.b.inst_results(call).first().copied()
+    }
+
+    fn iconst(&mut self, n: i64) -> V {
+        self.b.ins().iconst(I64, n)
+    }
+
+    /// The cold block that drops what the flow holds when the instruction
+    /// being compiled fails, then returns the failure (filled at the end,
+    /// [`Gen::fill_unwinds`]).
+    fn unwind_block(&mut self) -> Block {
+        let u = self.unwind;
+        if let Some(b) = self.unwinds.get(&u) {
+            return *b;
+        }
+        let bl = self.b.create_block();
+        self.b.set_cold_block(bl);
+        self.unwinds.insert(u, bl);
+        bl
+    }
+
+    /// Fills the blocks of [`Gen::unwind_block`].
+    fn fill_unwinds(&mut self) {
+        let mut all: Vec<(u32, Block)> = self.unwinds.iter().map(|(u, b)| (*u, *b)).collect();
+        all.sort_unstable_by_key(|(u, _)| *u);
+        for (u, bl) in all {
+            self.b.switch_to_block(bl);
+            let parts = &self.fl.tir.unwinds[u as usize];
+            if !parts.is_empty() {
+                for p in parts.iter() {
+                    if p.field == WHOLE {
+                        self.spill(p.reg);
+                    }
+                }
+                let u = self.iconst(i64::from(u));
+                self.call_kernel(K::Unwind, &[self.ctx, self.env, self.fr, u]);
+            }
+            let failed = self.failed;
+            self.b.ins().jump(failed, &[]);
+        }
+    }
+
+    /// Goes on when `ok`, else fails with `what` (a [`fail`] code) and
+    /// its two numbers.
+    fn check(&mut self, ok: V, what: i64, a: V, b: V) {
+        let go = self.b.create_block();
+        let bad = self.b.create_block();
+        self.b.ins().brif(ok, go, &[], bad, &[]);
+        self.b.switch_to_block(bad);
+        self.b.set_cold_block(bad);
+        let w = self.iconst(what);
+        self.call_kernel(K::Fail, &[self.ctx, self.env, w, a, b]);
+        let u = self.unwind_block();
+        self.b.ins().jump(u, &[]);
+        self.b.switch_to_block(go);
+    }
+
+    /// Goes to the unwind when the status `st` is not 0.
+    fn on_status(&mut self, st: V) {
+        let go = self.b.create_block();
+        let u = self.unwind_block();
+        self.b.ins().brif(st, u, &[], go, &[]);
+        self.b.switch_to_block(go);
+    }
+
+    // ----- counts -----
+
+    /// One more count of the block whose address is `p` (maybe null).
+    fn retain(&mut self, p: V) {
+        let nonnull = self.b.create_block();
+        let count = self.b.create_block();
+        let done = self.b.create_block();
+        self.b.ins().brif(p, nonnull, &[], done, &[]);
+        self.b.switch_to_block(nonnull);
+        let c = self.b.ins().load(I64, mem(), p, 0);
+        let mortal = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::UnsignedLessThan, c, IMMORTAL as i64);
+        self.b.ins().brif(mortal, count, &[], done, &[]);
+        self.b.switch_to_block(count);
+        let one = self.iconst(1);
+        self.b
+            .ins()
+            .atomic_rmw(I64, mem(), AtomicRmwOp::Add, p, one);
+        self.b.ins().jump(done, &[]);
+        self.b.switch_to_block(done);
+    }
+
+    /// One count less of the block whose address is `p` (maybe null), of a
+    /// value of type `t`: freed with its last.
+    fn release(&mut self, p: V, t: TypeId) {
+        let nonnull = self.b.create_block();
+        let count = self.b.create_block();
+        let free = self.b.create_block();
+        let done = self.b.create_block();
+        self.b.ins().brif(p, nonnull, &[], done, &[]);
+        self.b.switch_to_block(nonnull);
+        let c = self.b.ins().load(I64, mem(), p, 0);
+        let mortal = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::UnsignedLessThan, c, IMMORTAL as i64);
+        self.b.ins().brif(mortal, count, &[], done, &[]);
+        self.b.switch_to_block(count);
+        let one = self.iconst(1);
+        let old = self
+            .b
+            .ins()
+            .atomic_rmw(I64, mem(), AtomicRmwOp::Sub, p, one);
+        let last = self.b.ins().icmp_imm_s(IntCC::Equal, old, 1);
+        self.b.ins().brif(last, free, &[], done, &[]);
+        self.b.switch_to_block(free);
+        self.b.set_cold_block(free);
+        let t = self.iconst(i64::from(t.0));
+        self.call_kernel(K::Free, &[self.ctx, t, p]);
+        self.b.ins().jump(done, &[]);
+        self.b.switch_to_block(done);
+    }
+
+    /// One more count (`dup`) or one less of each pointer of the value of
+    /// type `t` at `loc`.
+    fn count(&mut self, t: TypeId, loc: Loc, dup: bool) {
+        let ptrs = &self.l.get(t).pointers;
+        if ptrs.is_empty() {
+            return;
+        }
+        // A register of one word that is a block's address: counted from
+        // the machine register.
+        if let (Loc::Reg(r), [Ptr::Block(0, bt)]) = (loc, &ptrs[..])
+            && self.var(r).is_some()
+        {
+            let w = self.get(r);
+            match dup {
+                true => self.retain(w),
+                false => self.release(w, *bt),
+            }
+            self.counts.inline += 1;
+            return;
+        }
+        let (a, o) = self.place(loc);
+        self.count_ptrs(ptrs, a, o, dup);
+        self.counts.inline += 1;
+    }
+
+    /// [`Gen::count`] of pointers `ptrs` of a value at `a + o`.
+    fn count_ptrs(&mut self, ptrs: &[Ptr], a: V, o: i32, dup: bool) {
+        for p in ptrs.iter() {
+            match *p {
+                Ptr::Block(off, bt) => {
+                    let w = self.b.ins().load(I64, mem(), a, o + off as i32);
+                    match dup {
+                        true => self.retain(w),
+                        false => self.release(w, bt),
+                    }
+                }
+                Ptr::Text(off) => {
+                    // Shared when its data word is neither null (kept in
+                    // place) nor 1 (`missing`).
+                    let o = o + off as i32;
+                    let data = self.b.ins().load(I64, mem(), a, o + TEXT_DATA_AT as i32);
+                    let shared = self.b.ins().icmp_imm_s(IntCC::UnsignedGreaterThan, data, 1);
+                    let at = self.b.ins().iadd_imm_s(a, i64::from(o));
+                    let k = if dup { K::TextDup } else { K::TextDrop };
+                    self.when(shared, |g| {
+                        g.call_kernel(k, &[at]);
+                    });
+                }
+                Ptr::Extra(off) => {
+                    // Null but for a record given fields its type does not
+                    // declare.
+                    let o = o + off as i32;
+                    let w = self.b.ins().load(I64, mem(), a, o);
+                    let at = self.b.ins().iadd_imm_s(a, i64::from(o));
+                    let how = if dup { ptr::DUP_EXTRA } else { ptr::DROP_EXTRA };
+                    self.when(w, |g| {
+                        let how = g.iconst(how);
+                        let z = g.iconst(0);
+                        g.call_kernel(K::Ptr, &[g.ctx, how, at, z]);
+                    });
+                }
+                Ptr::Choice(off) => {
+                    // An option is an odd word; an answer outside the list
+                    // the address of a counted block.
+                    let o = o + off as i32;
+                    let w = self.b.ins().load(I64, mem(), a, o);
+                    let odd = self.b.ins().band_imm_s(w, 1);
+                    let even = self.b.ins().icmp_imm_s(IntCC::Equal, odd, 0);
+                    let set = self.b.ins().icmp_imm_s(IntCC::NotEqual, w, 0);
+                    let block = self.b.ins().band(even, set);
+                    let at = self.b.ins().iadd_imm_s(a, i64::from(o));
+                    let how = if dup {
+                        ptr::DUP_CHOICE
+                    } else {
+                        ptr::DROP_CHOICE
+                    };
+                    self.when(block, |g| {
+                        let how = g.iconst(how);
+                        let z = g.iconst(0);
+                        g.call_kernel(K::Ptr, &[g.ctx, how, at, z]);
+                    });
+                }
+                Ptr::Dyn(off) => {
+                    let at = self.b.ins().iadd_imm_s(a, i64::from(o + off as i32));
+                    let how = self.iconst(if dup { ptr::DUP_DYN } else { ptr::DROP_DYN });
+                    let z = self.iconst(0);
+                    self.call_kernel(K::Ptr, &[self.ctx, how, at, z]);
+                }
+                Ptr::Guarded { flag, at, inner } => {
+                    let f = self.b.ins().load(I8, mem(), a, o + flag as i32);
+                    let there = self.b.ins().icmp_imm_s(IntCC::Equal, f, 0);
+                    let inner = &self.l.get(inner).pointers;
+                    self.when(there, |g| g.count_ptrs(inner, a, o + at as i32, dup));
+                }
+            }
+        }
+    }
+
+    /// Runs what `f` emits when `cond` (an integer) is not zero.
+    fn when(&mut self, cond: V, f: impl FnOnce(&mut Self)) {
+        let then = self.b.create_block();
+        let done = self.b.create_block();
+        self.b.ins().brif(cond, then, &[], done, &[]);
+        self.b.switch_to_block(then);
+        f(self);
+        self.b.ins().jump(done, &[]);
+        self.b.switch_to_block(done);
+    }
+
+    // ----- instructions -----
+
+    /// Runs instruction number [`Gen::at`] in the typed engine: the
+    /// registers it reads written to the frame first, those it reads or
+    /// writes read back after.
+    fn slow(&mut self, i: &Inst) {
+        let regs = std::cell::RefCell::new(vec![]);
+        self.fl
+            .tir
+            .defs_uses(i, &mut |r| regs.borrow_mut().push(r), &mut |r| {
+                regs.borrow_mut().push(r)
+            });
+        let mut regs = regs.into_inner();
+        regs.sort_unstable();
+        regs.dedup();
+        for &r in &regs {
+            self.spill(r);
+        }
+        let at = self.iconst(i64::from(self.at));
+        let st = self
+            .call_kernel(K::Slow, &[self.ctx, self.env, self.fr, at])
+            .expect("a status");
+        self.on_status(st);
+        for &r in &regs {
+            self.reload(r);
+        }
+        self.counts.kernel += 1;
+    }
+
+    fn inst(&mut self, i: &Inst) {
+        match *i {
+            Inst::Const { dst, k } => return self.konst(i, dst, k),
+            Inst::Copy { dst, src } | Inst::Move { dst, src } => {
+                let n = self.size(dst);
+                self.transfer(Loc::Reg(dst), Loc::Reg(src), n);
+            }
+            Inst::Convert { dst, src, how, .. } => match how {
+                Conv::IntToNum => {
+                    let n = self.get(src);
+                    let a = self.addr(dst);
+                    let tag = self.b.ins().iconst(I8, i64::from(NUMBER_WHOLE));
+                    self.b.ins().store(mem(), tag, a, 0);
+                    self.b.ins().store(mem(), n, a, 8);
+                }
+                Conv::Some => {
+                    let n = self.size(src);
+                    match self.kind(dst) {
+                        Kind::Optional {
+                            niche: Niche::Flag { flag, at },
+                            ..
+                        } => {
+                            let (flag, at) = (*flag as i32, *at as i32);
+                            let a = self.addr(dst);
+                            self.transfer(Loc::At(a, at), Loc::Reg(src), n);
+                            let z = self.b.ins().iconst(I8, 0);
+                            self.b.ins().store(mem(), z, a, flag);
+                        }
+                        _ => self.transfer(Loc::Reg(dst), Loc::Reg(src), n),
+                    }
+                }
+                Conv::Widen => {
+                    let (a, b) = (self.ty(src), self.ty(dst));
+                    if !super::super::widen::widens_natively(self.l, a, b) {
+                        return self.slow(i);
+                    }
+                    match self.record_moves(a, b) {
+                        Some(moves) => self.widen_record(dst, src, a, b, &moves),
+                        None => self.widen_by_kernel(dst, src),
+                    }
+                }
+            },
+            Inst::Narrow { dst, src, why, .. } => {
+                let Some(missing) = self.is_missing(src) else {
+                    return self.slow(i);
+                };
+                let ok = self.b.ins().icmp_imm_s(IntCC::Equal, missing, 0);
+                let (what, a) = match why {
+                    0 => (fail::THERE, 0),
+                    k => (fail::TEXT, i64::from(k)),
+                };
+                let a = self.iconst(a);
+                self.check(ok, what, a, a);
+                let n = self.size(dst);
+                match self.kind(src) {
+                    Kind::Optional {
+                        niche: Niche::Flag { at, .. },
+                        ..
+                    } => {
+                        let at = *at as i32;
+                        let s = self.addr(src);
+                        self.transfer(Loc::Reg(dst), Loc::At(s, at), n);
+                    }
+                    _ => self.transfer(Loc::Reg(dst), Loc::Reg(src), n),
+                }
+            }
+            Inst::Int { op, dst, a, b } if matches!(op, IntOp::Add | IntOp::Sub | IntOp::Mul) => {
+                let (x, y) = (self.get(a), self.get(b));
+                let (r, over) = match op {
+                    IntOp::Add => self.b.ins().sadd_overflow(x, y),
+                    IntOp::Sub => self.b.ins().ssub_overflow(x, y),
+                    _ => self.b.ins().smul_overflow(x, y),
+                };
+                let ok = self.b.ins().icmp_imm_s(IntCC::Equal, over, 0);
+                let z = self.iconst(0);
+                self.check(ok, fail::TOO_LARGE, z, z);
+                self.set(dst, r);
+            }
+            Inst::Int { op, dst, a, b } => {
+                // `div` and `rem`, rounded down (as `div_rem`).
+                let (x, y) = (self.get(a), self.get(b));
+                let nonzero = self.b.ins().icmp_imm_s(IntCC::NotEqual, y, 0);
+                let which = self.iconst(i64::from(op == IntOp::Rem));
+                self.check(nonzero, fail::DIV_ZERO, which, which);
+                let least = self.b.ins().icmp_imm_s(IntCC::Equal, x, i64::MIN);
+                let minus = self.b.ins().icmp_imm_s(IntCC::Equal, y, -1);
+                let over = self.b.ins().band(least, minus);
+                let ok = self.b.ins().icmp_imm_s(IntCC::Equal, over, 0);
+                let z = self.iconst(0);
+                self.check(ok, fail::TOO_LARGE, z, z);
+                let q = self.b.ins().sdiv(x, y);
+                let r = self.b.ins().srem(x, y);
+                // Rounded down: when the remainder's sign is not the
+                // divisor's, one less, and the divisor added.
+                let rnz = self.b.ins().icmp_imm_s(IntCC::NotEqual, r, 0);
+                let signs = self.b.ins().bxor(r, y);
+                let differ = self.b.ins().icmp_imm_s(IntCC::SignedLessThan, signs, 0);
+                let fix = self.b.ins().band(rnz, differ);
+                let fix = self.b.ins().uextend(I64, fix);
+                let v = match op {
+                    IntOp::Div => self.b.ins().isub(q, fix),
+                    _ => {
+                        let add = self.b.ins().imul(fix, y);
+                        self.b.ins().iadd(r, add)
+                    }
+                };
+                self.set(dst, v);
+            }
+            Inst::ICmp {
+                op,
+                exact,
+                dst,
+                a,
+                b,
+            } => {
+                let (x, y) = (self.get(a), self.get(b));
+                let c = if exact {
+                    self.b.ins().icmp(int_cc(op), x, y)
+                } else {
+                    let fx = self.b.ins().fcvt_from_sint(types::F64, x);
+                    let fy = self.b.ins().fcvt_from_sint(types::F64, y);
+                    self.b.ins().fcmp(float_cc(op), fx, fy)
+                };
+                self.set(dst, c);
+            }
+            Inst::Eq { dst, a, b, ne } => {
+                let same = match self.kind(a) {
+                    Kind::Text => self.text_eq(a, b),
+                    Kind::Integer => {
+                        let (x, y) = (self.get(a), self.get(b));
+                        let fx = self.b.ins().fcvt_from_sint(types::F64, x);
+                        let fy = self.b.ins().fcvt_from_sint(types::F64, y);
+                        self.b.ins().fcmp(FloatCC::Equal, fx, fy)
+                    }
+                    Kind::YesNo => {
+                        let (x, y) = (self.get(a), self.get(b));
+                        self.b.ins().icmp(IntCC::Equal, x, y)
+                    }
+                    _ => return self.slow(i),
+                };
+                let v = if ne {
+                    self.b.ins().bxor_imm_s(same, 1)
+                } else {
+                    same
+                };
+                self.set(dst, v);
+            }
+            Inst::Not { dst, a } => {
+                let x = self.get(a);
+                let v = self.b.ins().icmp_imm_s(IntCC::Equal, x, 0);
+                self.set(dst, v);
+            }
+            Inst::IsMissing { dst, src } => {
+                let Some(v) = self.is_missing(src) else {
+                    return self.slow(i);
+                };
+                self.set(dst, v);
+            }
+            Inst::IsOption { dst, src, option } => {
+                let v = match self.kind(src) {
+                    Kind::Variant(_) => {
+                        let b = self.get(src);
+                        let o = self.b.ins().load(I64, mem(), b, VARIANT_FIELDS as i32);
+                        self.b.ins().icmp_imm_s(IntCC::Equal, o, i64::from(option))
+                    }
+                    _ => {
+                        let w = self.get(src);
+                        let o = (i64::from(option) << 1) | 1;
+                        self.b.ins().icmp_imm_s(IntCC::Equal, w, o)
+                    }
+                };
+                self.set(dst, v);
+            }
+            Inst::Len { dst, src } => match self.kind(src) {
+                Kind::List { .. } => {
+                    let b = self.get(src);
+                    let n = self.b.ins().load(I64, mem(), b, LIST_LEN as i32);
+                    self.set(dst, n);
+                }
+                Kind::Text => {
+                    let a = self.addr(src);
+                    let n = self.text_len(a);
+                    self.set(dst, n);
+                }
+                _ => return self.slow(i),
+            },
+            Inst::Record { dst, rec } => {
+                let info = &self.fl.tir.records[rec as usize];
+                match (self.kind(dst), info.option) {
+                    (Kind::Record { body, boxed: false }, _) => {
+                        let d = self.addr(dst);
+                        self.record_body(d, 0, body, rec, false);
+                    }
+                    (Kind::Record { body, boxed: true }, _) => {
+                        let n = self.iconst((HEAD + body.size) as i64);
+                        let b = self.call_kernel(K::NewBlock, &[n]).expect("a block");
+                        self.record_body(b, HEAD as i32, body, rec, true);
+                        self.set(dst, b);
+                    }
+                    _ => return self.slow(i),
+                }
+            }
+            Inst::Field { dst, src, field } | Inst::Take { dst, src, field } => {
+                let Kind::Record { body, boxed } = self.kind(src) else {
+                    unreachable!("a record")
+                };
+                let f = &body.fields[field as usize];
+                let n = self.size(dst);
+                if *boxed {
+                    let b = self.get(src);
+                    let off = (HEAD + f.offset) as i32;
+                    self.transfer(Loc::Reg(dst), Loc::At(b, off), n);
+                } else {
+                    let s = self.addr(src);
+                    self.transfer(Loc::Reg(dst), Loc::At(s, f.offset as i32), n);
+                }
+            }
+            Inst::OptionField {
+                dst,
+                src,
+                option,
+                field,
+                check,
+            } => {
+                let Kind::Variant(v) = self.kind(src) else {
+                    unreachable!("a choice with fields")
+                };
+                let f = &v.options[option as usize].body.fields[field as usize];
+                let b = self.get(src);
+                if check {
+                    let o = self.b.ins().load(I64, mem(), b, VARIANT_FIELDS as i32);
+                    let ok = self.b.ins().icmp_imm_s(IntCC::Equal, o, i64::from(option));
+                    let r = self.iconst(i64::from(src));
+                    let w = self.iconst((i64::from(option) << 32) | i64::from(field));
+                    self.check(ok, fail::OPTION, r, w);
+                }
+                let n = self.size(dst);
+                let off = (HEAD + f.offset) as i32;
+                self.transfer(Loc::Reg(dst), Loc::At(b, off), n);
+            }
+            Inst::With {
+                dst,
+                src,
+                field,
+                val,
+                ..
+            } => match self.kind(src) {
+                Kind::Record { body, boxed: false } => {
+                    self.with_in_place(dst, src, body, field, val)
+                }
+                Kind::Record { body, boxed: true } => {
+                    self.with_boxed(i, dst, src, body, field, val)
+                }
+                _ => return self.slow(i),
+            },
+            Inst::Push { list, val, .. } => self.push(i, list, val),
+            Inst::Kernel { f, dst, args } => {
+                let a = &self.fl.tir.lists[args as usize];
+                match f {
+                    KFn::PartText => {
+                        let (d, t) = (self.addr(dst), self.addr(a[0]));
+                        let (from, to) = (self.get(a[1]), self.get(a[2]));
+                        self.call_kernel(K::PartText, &[d, t, from, to]);
+                    }
+                    KFn::IsLetter | KFn::IsNumeric | KFn::IsMark => {
+                        let v = self.char_test(f, a[0]);
+                        self.set(dst, v);
+                    }
+                    KFn::StartsWith | KFn::EndsWith | KFn::Contains => {
+                        let (x, y) = (self.addr(a[0]), self.addr(a[1]));
+                        let f = self.iconst(match f {
+                            KFn::StartsWith => 0,
+                            KFn::EndsWith => 1,
+                            _ => 2,
+                        });
+                        let r = self.call_kernel(K::TextTest, &[x, y, f]).expect("a result");
+                        let r = self.b.ins().ireduce(I8, r);
+                        self.set(dst, r);
+                    }
+                    KFn::Concat => {
+                        let (d, x, y) = (self.addr(dst), self.addr(a[0]), self.addr(a[1]));
+                        self.call_kernel(K::Concat, &[d, x, y]);
+                    }
+                    _ => return self.slow(i),
+                }
+            }
+            Inst::Index { dst, list, at } => {
+                let b = self.get(list);
+                let n = self.b.ins().load(I64, mem(), b, LIST_LEN as i32);
+                let k = self.get(at);
+                let k0 = self.b.ins().iadd_imm_s(k, -1);
+                let ok = self.b.ins().icmp(IntCC::UnsignedLessThan, k0, n);
+                self.check(ok, fail::INDEX, k, n);
+                self.item(dst, b, k0);
+            }
+            Inst::ItemAt { dst, list, at } => {
+                let b = self.get(list);
+                let k = self.get(at);
+                self.item(dst, b, k);
+            }
+            Inst::Call { dst, call } => self.call(dst, call),
+            Inst::Tick { counter, msg } => {
+                let n = self.get(counter);
+                let n = self.b.ins().iadd_imm_s(n, 1);
+                self.set(counter, n);
+                let ok = self.b.ins().icmp_imm_s(
+                    IntCC::UnsignedLessThanOrEqual,
+                    n,
+                    self.fl.tir.max_repeat as i64,
+                );
+                let m = self.iconst(i64::from(msg));
+                self.check(ok, fail::TEXT, m, m);
+            }
+            Inst::Dup { src } => {
+                let t = self.ty(src);
+                self.count(t, Loc::Reg(src), true);
+                return;
+            }
+            Inst::Drop { src } => {
+                let t = self.ty(src);
+                self.count(t, Loc::Reg(src), false);
+                return;
+            }
+            Inst::DropField { src, field } => {
+                let Kind::Record { body, .. } = self.kind(src) else {
+                    unreachable!("a record kept in place")
+                };
+                let a = self.addr(src);
+                if field == EXTRA {
+                    self.count_ptrs(&[Ptr::Extra(body.extra)], a, 0, false);
+                    self.counts.inline += 1;
+                } else {
+                    let f = &body.fields[field as usize];
+                    self.count(f.ty, Loc::At(a, f.offset as i32), false);
+                }
+                return;
+            }
+            Inst::Together { .. } => unreachable!("flows with `together` are not compiled"),
+            _ => return self.slow(i),
+        }
+        self.counts.inline += 1;
+    }
+
+    /// `dst = consts[k]`.
+    fn konst(&mut self, i: &Inst, dst: Reg, k: u32) {
+        let ty = self.ty(dst);
+        let kind = &self.l.get(ty).kind;
+        match (&self.fl.tir.consts[k as usize], kind) {
+            (Konst::Int(n), Kind::Integer) => {
+                let v = self.iconst(*n);
+                self.set(dst, v);
+            }
+            (Konst::Int(n), Kind::Number) => self.words(dst, &[u64::from(NUMBER_WHOLE), *n as u64]),
+            (Konst::Num(x), Kind::Number) => {
+                self.words(dst, &[u64::from(NUMBER_FRACTION), x.to_bits()])
+            }
+            (Konst::Bool(b), _) => {
+                let v = self.b.ins().iconst(I8, i64::from(*b));
+                self.set(dst, v);
+            }
+            (Konst::Option(o), _) => {
+                let v = self.iconst(((i64::from(*o)) << 1) | 1);
+                self.set(dst, v);
+            }
+            (Konst::EmptyList, _) => {
+                let v = self.b.ins().load(I64, mem(), self.ctx, CTX_EMPTY_LIST);
+                self.set(dst, v);
+            }
+            (Konst::Text(t), _) if t.words().is_some() => {
+                let [a, b] = t.words().expect("kept in place");
+                self.words(dst, &[a, b, 0]);
+            }
+            (Konst::Missing, Kind::Unit) | (Konst::Nothing, _) => {}
+            (Konst::Missing, Kind::Dyn) | (Konst::Text(_), _) | (Konst::Dyn(_), _) => {
+                // Words of the flow's pool: a view of the constant.
+                let (from, n) = self.pool.at[k as usize].expect("in the pool");
+                let pool = self.b.ins().load(I64, mem(), self.env, ENV_POOL);
+                let d = self.addr(dst);
+                for w in 0..n {
+                    let x = self.b.ins().load(I64, mem(), pool, ((from + w) * 8) as i32);
+                    self.b.ins().store(mem(), x, d, (w * 8) as i32);
+                }
+            }
+            (Konst::Missing, _) => {
+                let n = self.size(dst);
+                let mut room = vec![0u64; n.div_ceil(8)];
+                // SAFETY: zeroed room for a value of the type.
+                unsafe { self.l.missing_at(ty, room.as_mut_ptr() as *mut u8) };
+                match self.var(dst) {
+                    Some((_, t)) => {
+                        let w = if t == I8 {
+                            (room[0] & 0xff) as i64
+                        } else {
+                            room[0] as i64
+                        };
+                        let v = self.b.ins().iconst(t, w);
+                        self.set(dst, v);
+                    }
+                    None => self.words_sized(dst, &room, n),
+                }
+            }
+            (Konst::EmptyTable, _) => return self.slow(i),
+            (c, kind) => unreachable!("constant {c:?} in a register of {kind:?}"),
+        }
+        self.counts.inline += 1;
+    }
+
+    /// Writes words into register `dst` (not kept in a machine register).
+    fn words(&mut self, dst: Reg, ws: &[u64]) {
+        let n = self.size(dst);
+        self.words_sized(dst, ws, n);
+    }
+
+    fn words_sized(&mut self, dst: Reg, ws: &[u64], size: usize) {
+        let d = self.addr(dst);
+        self.store_words(d, 0, ws, size);
+    }
+
+    /// Stores `size` bytes of `ws` at `a + off`.
+    fn store_words(&mut self, a: V, off: i32, ws: &[u64], size: usize) {
+        let bytes: Vec<u8> = ws.iter().flat_map(|w| w.to_ne_bytes()).collect();
+        let mut k = 0usize;
+        while k < size {
+            let (ty, n) = match size - k {
+                n if n >= 8 => (I64, 8),
+                n if n >= 4 => (types::I32, 4),
+                n if n >= 2 => (types::I16, 2),
+                _ => (I8, 1),
+            };
+            let mut w = [0u8; 8];
+            w[..n].copy_from_slice(&bytes[k..k + n]);
+            let x = self.b.ins().iconst(ty, i64::from_ne_bytes(w));
+            self.b.ins().store(mem(), x, a, off + k as i32);
+            k += n;
+        }
+    }
+
+    /// Whether optional register `src` is `missing` (an `I8` 0 or 1), when
+    /// its niche can be told inline.
+    fn is_missing(&mut self, src: Reg) -> Option<V> {
+        let Kind::Optional { niche, .. } = self.kind(src) else {
+            return None;
+        };
+        Some(match *niche {
+            Niche::Null => {
+                let w = self.get(src);
+                self.b.ins().icmp_imm_s(IntCC::Equal, w, 0)
+            }
+            Niche::Text => {
+                let d = self.fload(I64, src, TEXT_DATA_AT as i32);
+                self.b.ins().icmp_imm_s(IntCC::Equal, d, 1)
+            }
+            Niche::Byte(b) => {
+                let x = match self.var(src) {
+                    Some(_) => self.get(src),
+                    None => self.fload(I8, src, 0),
+                };
+                self.b.ins().icmp_imm_s(IntCC::Equal, x, i64::from(b))
+            }
+            Niche::Flag { flag, .. } => {
+                let x = self.fload(I8, src, flag as i32);
+                self.b.ins().icmp_imm_s(IntCC::Equal, x, 1)
+            }
+            Niche::Same => return None,
+        })
+    }
+
+    /// Whether the texts in registers `a` and `b` are the same: two words
+    /// when both are kept in place, else the kernel.
+    fn text_eq(&mut self, a: Reg, b: Reg) -> V {
+        let (pa, pb) = (self.addr(a), self.addr(b));
+        let da = self.b.ins().load(I64, mem(), pa, TEXT_DATA_AT as i32);
+        let db = self.b.ins().load(I64, mem(), pb, TEXT_DATA_AT as i32);
+        let both = self.b.ins().bor(da, db);
+        let short = self.b.create_block();
+        let long = self.b.create_block();
+        let done = self.b.create_block();
+        self.b.append_block_param(done, I8);
+        self.b.ins().brif(both, long, &[], short, &[]);
+        self.b.switch_to_block(short);
+        let a0 = self.b.ins().load(I64, mem(), pa, 0);
+        let b0 = self.b.ins().load(I64, mem(), pb, 0);
+        let a1 = self.b.ins().load(I64, mem(), pa, 8);
+        let b1 = self.b.ins().load(I64, mem(), pb, 8);
+        let x0 = self.b.ins().bxor(a0, b0);
+        let x1 = self.b.ins().bxor(a1, b1);
+        let x = self.b.ins().bor(x0, x1);
+        let eq = self.b.ins().icmp_imm_s(IntCC::Equal, x, 0);
+        self.b.ins().jump(done, &[eq.into()]);
+        self.b.switch_to_block(long);
+        let r = self.call_kernel(K::TextEq, &[pa, pb]).expect("a result");
+        let r = self.b.ins().ireduce(I8, r);
+        self.b.ins().jump(done, &[r.into()]);
+        self.b.switch_to_block(done);
+        self.b.block_params(done)[0]
+    }
+
+    /// How many characters the text at `a` has.
+    fn text_len(&mut self, a: V) -> V {
+        let d = self.b.ins().load(I64, mem(), a, TEXT_DATA_AT as i32);
+        let short = self.b.create_block();
+        let long = self.b.create_block();
+        let done = self.b.create_block();
+        self.b.append_block_param(done, I64);
+        self.b.ins().brif(d, long, &[], short, &[]);
+        self.b.switch_to_block(short);
+        let n = self.b.ins().uload8(I64, mem(), a, 1);
+        self.b.ins().jump(done, &[n.into()]);
+        self.b.switch_to_block(long);
+        let n = self.call_kernel(K::TextLen, &[a]).expect("a result");
+        self.b.ins().jump(done, &[n.into()]);
+        self.b.switch_to_block(done);
+        self.b.block_params(done)[0]
+    }
+
+    /// Item `k` (from 0) of the list whose block is `b`, into `dst`.
+    fn item(&mut self, dst: Reg, b: V, k: V) {
+        let n = self.size(dst);
+        let off = self.b.ins().imul_imm_s(k, n as i64);
+        let p = self.b.ins().iadd(b, off);
+        self.transfer(Loc::Reg(dst), Loc::At(p, LIST_ITEMS as i32), n);
+    }
+
+    /// A record's body at `a + o`: its bytes for the fields left out
+    /// (`missing` and their bits) written at once, then each value given.
+    /// In a new block (`zeroed`), only the words that are not zero.
+    fn record_body(&mut self, a: V, o: i32, body: &Body, rec: u32, zeroed: bool) {
+        let info = &self.fl.tir.records[rec as usize];
+        let size = body.size;
+        let mut room = vec![0u64; size.div_ceil(8).max(1)];
+        let base = room.as_mut_ptr() as *mut u8;
+        for (f, v) in body.fields.iter().zip(info.values.iter()) {
+            if v.is_none() {
+                // SAFETY: inside the zeroed room of the body.
+                unsafe {
+                    self.l.missing_at(f.ty, base.add(f.offset));
+                    Layouts::put_bit(base.add(body.absent), f.bit.expect("optional"), true);
+                }
+            }
+        }
+        // The values first: one may be a view of what the record holds.
+        let mut parts: Vec<(i32, Vec<(i32, V)>)> = vec![];
+        let mut scalars: Vec<(i32, V)> = vec![];
+        for (f, v) in body.fields.iter().zip(info.values.iter()) {
+            if let Some(r) = *v {
+                if self.var(r).is_some() {
+                    let x = self.get(r);
+                    scalars.push((f.offset as i32, x));
+                } else {
+                    let n = self.size(r);
+                    let s = self.addr(r);
+                    let bytes = self.read_bytes(s, 0, n);
+                    parts.push((f.offset as i32, bytes));
+                }
+            }
+        }
+        if zeroed {
+            for (k, w) in room.iter().enumerate() {
+                if *w != 0 {
+                    let n = (size - k * 8).min(8);
+                    self.store_words(a, o + (k * 8) as i32, &[*w], n);
+                }
+            }
+        } else {
+            self.store_words(a, o, &room, size);
+        }
+        for (off, x) in scalars {
+            self.b.ins().store(mem(), x, a, o + off);
+        }
+        for (off, bytes) in parts {
+            self.write_bytes(a, o + off, &bytes);
+        }
+    }
+
+    /// `Widen` of `src` into `dst` by the kernel (`widen_copy`).
+    fn widen_by_kernel(&mut self, dst: Reg, src: Reg) {
+        let (a, b) = (self.ty(src), self.ty(dst));
+        self.spill(src);
+        let (s, d) = (self.addr(src), self.addr(dst));
+        let (a, b) = (self.iconst(i64::from(a.0)), self.iconst(i64::from(b.0)));
+        self.call_kernel(K::Widen, &[self.ctx, a, b, s, d]);
+        self.reload(dst);
+    }
+
+    /// When a record of type `a` kept in place widens to record type `b`
+    /// by moving its fields (each declared by `b`, at the same type, not
+    /// optional; the fields of `b` it lacks optional): for each field of
+    /// `b`, the offset of the field of `a` that goes there, or `None` (left
+    /// out).
+    fn record_moves(&self, a: TypeId, b: TypeId) -> Option<Vec<Option<usize>>> {
+        let (
+            Kind::Record {
+                body: x,
+                boxed: false,
+            },
+            Kind::Record { body: y, .. },
+        ) = (&self.l.get(a).kind, &self.l.get(b).kind)
+        else {
+            return None;
+        };
+        let all_declared = x
+            .fields
+            .iter()
+            .all(|g| g.bit.is_none() && y.field(g.name.as_str()).is_some_and(|f| f.ty == g.ty));
+        if !all_declared {
+            return None;
+        }
+        y.fields
+            .iter()
+            .map(|f| match x.field(f.name.as_str()) {
+                Some(g) => Some(Some(g.offset)),
+                None if f.bit.is_some() => Some(None),
+                None => None,
+            })
+            .collect()
+    }
+
+    /// `Widen` of a record kept in place by moving its fields
+    /// ([`Gen::record_moves`]): what `widen_copy` then a drop of `src` make,
+    /// when its `extra` word is null; else by the kernel.
+    fn widen_record(&mut self, dst: Reg, src: Reg, a: TypeId, b: TypeId, moves: &[Option<usize>]) {
+        let (Kind::Record { body: x, .. }, Kind::Record { body: y, boxed }) =
+            (&self.l.get(a).kind, &self.l.get(b).kind)
+        else {
+            unreachable!("records")
+        };
+        let s = self.addr(src);
+        let extra = self.b.ins().load(I64, mem(), s, x.extra as i32);
+        let fast = self.b.create_block();
+        let slow = self.b.create_block();
+        let done = self.b.create_block();
+        self.b.ins().brif(extra, slow, &[], fast, &[]);
+        self.b.switch_to_block(fast);
+        // The bytes of the fields left out, then each field moved.
+        let mut room = vec![0u64; y.size.div_ceil(8).max(1)];
+        let base = room.as_mut_ptr() as *mut u8;
+        for (f, m) in y.fields.iter().zip(moves) {
+            if m.is_none() {
+                // SAFETY: inside the zeroed room of the body.
+                unsafe {
+                    self.l.missing_at(f.ty, base.add(f.offset));
+                    Layouts::put_bit(base.add(y.absent), f.bit.expect("optional"), true);
+                }
+            }
+        }
+        let mut parts = vec![];
+        for (f, m) in y.fields.iter().zip(moves) {
+            if let Some(off) = *m {
+                let n = self.l.get(f.ty).size;
+                let bytes = self.read_bytes(s, off as i32, n);
+                parts.push((f.offset as i32, bytes));
+            }
+        }
+        let (to, o) = if *boxed {
+            let n = self.iconst((HEAD + y.size) as i64);
+            let blk = self.call_kernel(K::NewBlock, &[n]).expect("a block");
+            for (k, w) in room.iter().enumerate() {
+                if *w != 0 {
+                    let n = (y.size - k * 8).min(8);
+                    self.store_words(blk, (HEAD + k * 8) as i32, &[*w], n);
+                }
+            }
+            self.set(dst, blk);
+            (blk, HEAD as i32)
+        } else {
+            let d = self.addr(dst);
+            self.store_words(d, 0, &room, y.size);
+            (d, 0)
+        };
+        for (off, bytes) in parts {
+            self.write_bytes(to, o + off, &bytes);
+        }
+        self.b.ins().jump(done, &[]);
+        self.b.switch_to_block(slow);
+        self.widen_by_kernel(dst, src);
+        self.b.ins().jump(done, &[]);
+        self.b.switch_to_block(done);
+    }
+
+    /// `is_letter`, `is_numeric` or `is_mark` (`f`) of the text in `t`.
+    fn char_test(&mut self, f: KFn, t: Reg) -> V {
+        // One ASCII character kept in place, the common case, is told
+        // here: its lengths (bytes, characters) are 1 and 1, its byte at 2.
+        let a = self.addr(t);
+        let len = self.b.ins().load(types::I16, mem(), a, 0);
+        let data = self.b.ins().load(I64, mem(), a, TEXT_DATA_AT as i32);
+        let byte = self.b.ins().uload8(I64, mem(), a, 2);
+        let one = self.b.ins().icmp_imm_s(IntCC::Equal, len, 0x0101);
+        let inline = self.b.ins().icmp_imm_s(IntCC::Equal, data, 0);
+        let short = self.b.ins().band(one, inline);
+        let fast = self.b.create_block();
+        let slow = self.b.create_block();
+        let done = self.b.create_block();
+        self.b.append_block_param(done, I8);
+        self.b.ins().brif(short, fast, &[], slow, &[]);
+        self.b.switch_to_block(fast);
+        let v = match f {
+            KFn::IsLetter => {
+                let low = self.b.ins().bor_imm_s(byte, 0x20);
+                let k = self.b.ins().iadd_imm_s(low, -i64::from(b'a'));
+                self.b.ins().icmp_imm_s(IntCC::UnsignedLessThan, k, 26)
+            }
+            KFn::IsNumeric => {
+                let k = self.b.ins().iadd_imm_s(byte, -i64::from(b'0'));
+                self.b.ins().icmp_imm_s(IntCC::UnsignedLessThan, k, 10)
+            }
+            _ => self.b.ins().iconst(I8, 0),
+        };
+        self.b.ins().jump(done, &[v.into()]);
+        self.b.switch_to_block(slow);
+        let fk = self.iconst(match f {
+            KFn::IsLetter => 0,
+            KFn::IsNumeric => 1,
+            _ => 2,
+        });
+        let r = self.call_kernel(K::CharTest, &[a, fk]).expect("a result");
+        let r = self.b.ins().ireduce(I8, r);
+        self.b.ins().jump(done, &[r.into()]);
+        self.b.switch_to_block(done);
+        self.b.block_params(done)[0]
+    }
+
+    /// `add val to list`: in place when the list's block is held once and
+    /// has room, else through the typed engine (which copies or grows it).
+    fn push(&mut self, i: &Inst, list: Reg, val: Reg) {
+        let Kind::List { item } = self.kind(list) else {
+            unreachable!("a list")
+        };
+        let size = self.l.get(*item).size;
+        let b = self.get(list);
+        let c = self.b.ins().load(I64, mem(), b, 0);
+        let len = self.b.ins().load(I64, mem(), b, LIST_LEN as i32);
+        let cap = self.b.ins().load(I64, mem(), b, (LIST_LEN + 8) as i32);
+        let once = self.b.ins().icmp_imm_s(IntCC::Equal, c, 1);
+        let room = self.b.ins().icmp(IntCC::UnsignedLessThan, len, cap);
+        let fast_ok = self.b.ins().band(once, room);
+        let fast = self.b.create_block();
+        let slow = self.b.create_block();
+        let done = self.b.create_block();
+        self.b.ins().brif(fast_ok, fast, &[], slow, &[]);
+        self.b.switch_to_block(fast);
+        let off = self.b.ins().imul_imm_s(len, size as i64);
+        let p = self.b.ins().iadd(b, off);
+        self.transfer(Loc::At(p, LIST_ITEMS as i32), Loc::Reg(val), size);
+        let len1 = self.b.ins().iadd_imm_s(len, 1);
+        self.b.ins().store(mem(), len1, b, LIST_LEN as i32);
+        self.b.ins().jump(done, &[]);
+        self.b.switch_to_block(slow);
+        self.slow(i);
+        self.b.ins().jump(done, &[]);
+        self.b.switch_to_block(done);
+    }
+
+    /// `dst = src with field: val` on a boxed record: in place when its block
+    /// is held once, else through the typed engine (which copies it).
+    fn with_boxed(&mut self, i: &Inst, dst: Reg, src: Reg, body: &Body, field: u32, val: Reg) {
+        let f = &body.fields[field as usize];
+        let b = self.get(src);
+        let c = self.b.ins().load(I64, mem(), b, 0);
+        let once = self.b.ins().icmp_imm_s(IntCC::Equal, c, 1);
+        let fast = self.b.create_block();
+        let slow = self.b.create_block();
+        let done = self.b.create_block();
+        self.b.ins().brif(once, fast, &[], slow, &[]);
+        self.b.switch_to_block(fast);
+        let n = self.size(val);
+        // The value first (it may be a view inside the old one).
+        let keep: Vec<(i32, V)> = match self.var(val) {
+            Some(_) => vec![(0, self.get(val))],
+            None => {
+                let s = self.addr(val);
+                self.read_bytes(s, 0, n)
+            }
+        };
+        let at = (HEAD + f.offset) as i32;
+        self.count(f.ty, Loc::At(b, at), false);
+        self.write_bytes(b, at, &keep);
+        if let Some(bit) = f.bit {
+            let at = (HEAD + body.absent + bit as usize / 8) as i32;
+            let x = self.b.ins().load(I8, mem(), b, at);
+            let x = self.b.ins().band_imm_s(x, i64::from(!(1u8 << (bit % 8))));
+            self.b.ins().store(mem(), x, b, at);
+        }
+        self.set(dst, b);
+        self.b.ins().jump(done, &[]);
+        self.b.switch_to_block(slow);
+        self.slow(i);
+        self.b.ins().jump(done, &[]);
+        self.b.switch_to_block(done);
+    }
+
+    /// `dst = src with field: val` on a record kept in place.
+    fn with_in_place(&mut self, dst: Reg, src: Reg, body: &Body, field: u32, val: Reg) {
+        let f = &body.fields[field as usize];
+        let n = self.size(val);
+        // The value first (it may be a view inside the old one).
+        let keep: Vec<(i32, V)> = match self.var(val) {
+            Some(_) => vec![(0, self.get(val))],
+            None => {
+                let s = self.addr(val);
+                self.read_bytes(s, 0, n)
+            }
+        };
+        if dst != src {
+            let size = self.size(dst);
+            self.transfer(Loc::Reg(dst), Loc::Reg(src), size);
+        }
+        let d = self.addr(dst);
+        self.count(f.ty, Loc::At(d, f.offset as i32), false);
+        self.write_bytes(d, f.offset as i32, &keep);
+        if let Some(bit) = f.bit {
+            let at = (body.absent + bit as usize / 8) as i32;
+            let x = self.b.ins().load(I8, mem(), d, at);
+            let x = self.b.ins().band_imm_s(x, i64::from(!(1u8 << (bit % 8))));
+            self.b.ins().store(mem(), x, d, at);
+        }
+    }
+
+    /// `Call`: the callee's frame pushed on the engine's stack, the values
+    /// given copied into it, then its code called through its `Env`
+    /// (spec/typed.md §5.1: a status, the result written through `out`).
+    fn call(&mut self, dst: Reg, call: u32) {
+        let callee = &self.prog.flows[self.fl.callees[call as usize] as usize];
+        let c = &self.fl.tir.calls[call as usize];
+        let callees = self.b.ins().load(I64, mem(), self.env, ENV_CALLEES);
+        let cenv = self.b.ins().load(I64, mem(), callees, (call * 8) as i32);
+        let words = self.b.ins().load(I64, mem(), cenv, ENV_WORDS);
+        let stack = self.b.ins().load(I64, mem(), self.ctx, CTX_STACK);
+        let top = self.b.ins().load(I64, mem(), stack, STACK_CUR);
+        let end = self.b.ins().load(I64, mem(), stack, STACK_END);
+        let bytes = self.b.ins().ishl_imm_s(words, 3);
+        let need = self.b.ins().iadd(top, bytes);
+        let fits = self.b.ins().icmp(IntCC::UnsignedLessThanOrEqual, need, end);
+        let fast = self.b.create_block();
+        let grow = self.b.create_block();
+        let go = self.b.create_block();
+        self.b.append_block_param(go, I64);
+        self.b.ins().brif(fits, fast, &[], grow, &[]);
+        self.b.switch_to_block(fast);
+        self.b.ins().store(mem(), need, stack, STACK_CUR);
+        self.b.ins().jump(go, &[top.into()]);
+        self.b.switch_to_block(grow);
+        self.b.set_cold_block(grow);
+        let nf = self.call_kernel(K::Grow, &[stack, words]).expect("a frame");
+        self.b.ins().jump(go, &[nf.into()]);
+        self.b.switch_to_block(go);
+        let nf = self.b.block_params(go)[0];
+        for (k, &r) in c.args.iter().enumerate() {
+            let to = callee.slots[callee.tir.inputs[k] as usize];
+            let n = self.size(r);
+            self.transfer(Loc::At(nf, to.at as i32), Loc::Reg(r), n);
+        }
+        let code = self.b.ins().load(I64, mem(), cenv, ENV_CODE);
+        let out = self.addr(dst);
+        let sig = self.flow_sig;
+        let inst = self
+            .b
+            .ins()
+            .call_indirect(sig, code, &[self.ctx, cenv, nf, out]);
+        let st = self.b.inst_results(inst)[0];
+        self.b.ins().store(mem(), top, stack, STACK_CUR);
+        self.b.ins().store(mem(), end, stack, STACK_END);
+        self.on_status(st);
+        self.reload(dst);
+    }
+
+    // ----- ends of blocks -----
+
+    fn term(&mut self, bi: BlockId) {
+        let tir = &self.fl.tir;
+        match tir.blocks[bi as usize].end {
+            Term::Jmp(t) => {
+                let to = self.blocks[t as usize];
+                self.b.ins().jump(to, &[]);
+            }
+            Term::Br { cond, t, f } => {
+                let c = self.get(cond);
+                let (t, f) = (self.blocks[t as usize], self.blocks[f as usize]);
+                self.b.ins().brif(c, t, &[], f, &[]);
+            }
+            Term::Switch { src, table } => self.switch(src, table),
+            Term::Ret { src } | Term::Yield { src } => {
+                let n = self.l.get(tir.gives).size;
+                let out = self.out;
+                self.transfer(Loc::At(out, 0), Loc::Reg(src), n);
+                self.b.ins().store(mem(), self.depth, self.depth_at, 0);
+                let z = self.iconst(0);
+                self.b.ins().return_(&[z]);
+            }
+            Term::Stop { src } | Term::NoMatch { src } => {
+                self.spill(src);
+                self.end(bi)
+            }
+            Term::Fail { .. } => self.end(bi),
+        }
+    }
+
+    /// A block that ends the flow with a failure: the kernel makes it
+    /// (nothing to unwind: the flow gave what it held to the end).
+    fn end(&mut self, bi: BlockId) {
+        let b = self.iconst(i64::from(bi));
+        self.call_kernel(K::End, &[self.ctx, self.env, self.fr, b]);
+        let failed = self.failed;
+        self.b.ins().jump(failed, &[]);
+    }
+
+    fn switch(&mut self, src: Reg, table: u32) {
+        let s = &self.fl.tir.switches[table as usize];
+        let options_only = s.cases.iter().all(|(c, _)| matches!(c, Case::Option(_)));
+        let default = self.blocks[s.default as usize];
+        let mut sw = Switch::new();
+        let mut seen = std::collections::HashSet::new();
+        match self.kind(src) {
+            Kind::Choice { .. } if options_only => {
+                for (c, b) in s.cases.iter() {
+                    let Case::Option(o) = c else { unreachable!() };
+                    let key = (u128::from(*o) << 1) | 1;
+                    if seen.insert(key) {
+                        sw.set_entry(key, self.blocks[*b as usize]);
+                    }
+                }
+                // An option is an odd word; an answer outside the list (the
+                // address of a block) goes to the default.
+                let w = self.get(src);
+                let odd = self.b.ins().band_imm_s(w, 1);
+                let options = self.b.create_block();
+                self.b.ins().brif(odd, options, &[], default, &[]);
+                self.b.switch_to_block(options);
+                sw.emit(self.b, w, default);
+            }
+            Kind::Variant(_) if options_only => {
+                for (c, b) in s.cases.iter() {
+                    let Case::Option(o) = c else { unreachable!() };
+                    if seen.insert(u128::from(*o)) {
+                        sw.set_entry(u128::from(*o), self.blocks[*b as usize]);
+                    }
+                }
+                let p = self.get(src);
+                let o = self.b.ins().load(I64, mem(), p, VARIANT_FIELDS as i32);
+                sw.emit(self.b, o, default);
+            }
+            Kind::Text if s.cases.iter().all(|(c, _)| matches!(c, Case::Text(_))) => {
+                // A text kept in place is a case when its two words are
+                // the case's (a longer case is never kept in place, so it
+                // is never one); a shared text is looked at by the kernel.
+                let a = self.addr(src);
+                let data = self.b.ins().load(I64, mem(), a, TEXT_DATA_AT as i32);
+                let inline = self.b.create_block();
+                let shared = self.b.create_block();
+                self.b.ins().brif(data, shared, &[], inline, &[]);
+                self.b.switch_to_block(inline);
+                let w0 = self.b.ins().load(I64, mem(), a, 0);
+                let w1 = self.b.ins().load(I64, mem(), a, 8);
+                let mut done = std::collections::HashSet::new();
+                for (c, b) in s.cases.iter() {
+                    let Case::Text(t) = c else { unreachable!() };
+                    let Some([c0, c1]) = t.words() else { continue };
+                    if !done.insert((c0, c1)) {
+                        continue;
+                    }
+                    let x0 = self.b.ins().bxor_imm_s(w0, c0 as i64);
+                    let x1 = self.b.ins().bxor_imm_s(w1, c1 as i64);
+                    let x = self.b.ins().bor(x0, x1);
+                    let next = self.b.create_block();
+                    let to = self.blocks[*b as usize];
+                    self.b.ins().brif(x, next, &[], to, &[]);
+                    self.b.switch_to_block(next);
+                }
+                self.b.ins().jump(default, &[]);
+                self.b.switch_to_block(shared);
+                self.switch_by_kernel(src, table);
+            }
+            _ => self.switch_by_kernel(src, table),
+        }
+    }
+
+    /// A `Switch` whose case the kernel finds: its block is the answer.
+    fn switch_by_kernel(&mut self, src: Reg, table: u32) {
+        let s = &self.fl.tir.switches[table as usize];
+        let default = self.blocks[s.default as usize];
+        let mut sw = Switch::new();
+        {
+            {
+                self.spill(src);
+                let r = self.iconst(i64::from(src));
+                let t = self.iconst(i64::from(table));
+                let to = self
+                    .call_kernel(K::Switch, &[self.ctx, self.env, self.fr, r, t])
+                    .expect("a block");
+                let mut targets: Vec<BlockId> = s.cases.iter().map(|(_, b)| *b).collect();
+                targets.sort_unstable();
+                targets.dedup();
+                for b in targets {
+                    sw.set_entry(u128::from(b), self.blocks[b as usize]);
+                }
+                sw.emit(self.b, to, default);
+            }
+        }
+    }
+}
+
+fn int_cc(op: CmpOp) -> IntCC {
+    match op {
+        CmpOp::Eq => IntCC::Equal,
+        CmpOp::Ne => IntCC::NotEqual,
+        CmpOp::Lt => IntCC::SignedLessThan,
+        CmpOp::Le => IntCC::SignedLessThanOrEqual,
+        CmpOp::Gt => IntCC::SignedGreaterThan,
+        CmpOp::Ge => IntCC::SignedGreaterThanOrEqual,
+    }
+}
+
+fn float_cc(op: CmpOp) -> FloatCC {
+    match op {
+        CmpOp::Eq => FloatCC::Equal,
+        CmpOp::Ne => FloatCC::NotEqual,
+        CmpOp::Lt => FloatCC::LessThan,
+        CmpOp::Le => FloatCC::LessThanOrEqual,
+        CmpOp::Gt => FloatCC::GreaterThan,
+        CmpOp::Ge => FloatCC::GreaterThanOrEqual,
+    }
+}
+
+/// The words of the flow's constants that are not plain bytes (a long
+/// text, a `dyn` value, `missing` as a `dyn`): views of the TIR's
+/// constants, made again where the code runs (they hold its addresses).
+pub(super) fn pool_of(consts: &[Konst]) -> Pool {
+    type W = std::mem::MaybeUninit<u64>;
+    let mut words: Vec<W> = vec![];
+    let mut at = vec![None; consts.len()];
+    // SAFETY (each): the bytes of a value, a view (the TIR keeps it).
+    unsafe fn words_of(p: *const u8, size: usize) -> Vec<W> {
+        let mut out = vec![W::new(0); size.div_ceil(8)];
+        unsafe { std::ptr::copy_nonoverlapping(p, out.as_mut_ptr() as *mut u8, size) };
+        out
+    }
+    let missing = Value::Missing;
+    for (k, c) in consts.iter().enumerate() {
+        let ws = match c {
+            Konst::Text(t) if t.words().is_none() => unsafe {
+                words_of(t as *const Text as *const u8, 24)
+            },
+            Konst::Dyn(v) => unsafe { words_of(v as *const Value as *const u8, 32) },
+            Konst::Missing => unsafe { words_of(&missing as *const Value as *const u8, 32) },
+            _ => continue,
+        };
+        at[k] = Some((words.len(), ws.len()));
+        words.extend(ws);
+    }
+    Pool { words, at }
+}

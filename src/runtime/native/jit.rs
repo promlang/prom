@@ -192,6 +192,33 @@ fn fell_back(why: &str) {
     *m.entry(why.to_string()).or_default() += 1;
 }
 
+/// Counts what the typed native engine did (spec/typed.md §6.2.1) with the
+/// native engine's: flows compiled (or found), from the cache, left to the
+/// engines that interpret (and why), instructions inline and through the
+/// kernel, and the time it took.
+pub(in crate::runtime) fn note_typed(
+    native: usize,
+    cached: usize,
+    interpreted: usize,
+    why: &[String],
+    inline: usize,
+    kernel: usize,
+    took: Duration,
+) {
+    NATIVE_FLOWS.fetch_add(native, Ordering::Relaxed);
+    CACHED_FLOWS.fetch_add(cached, Ordering::Relaxed);
+    INLINE_INS.fetch_add(inline, Ordering::Relaxed);
+    KERNEL_INS.fetch_add(kernel, Ordering::Relaxed);
+    COMPILE_NS.fetch_add(took.as_nanos() as u64, Ordering::Relaxed);
+    let mut m = VM_FLOWS.lock().unwrap_or_else(|e| e.into_inner());
+    if interpreted > 0 {
+        *m.entry("not typed".to_string()).or_default() += interpreted;
+    }
+    for w in why {
+        *m.entry(w.clone()).or_default() += 1;
+    }
+}
+
 pub(in crate::runtime) fn stats() -> NativeStats {
     let vm = VM_FLOWS.lock().unwrap_or_else(|e| e.into_inner());
     NativeStats {
@@ -655,7 +682,7 @@ pub(in crate::runtime) fn set_cache(root: Option<PathBuf>) {
     *CACHE_ROOT.lock().unwrap_or_else(|e| e.into_inner()) = root;
 }
 
-fn cache_root() -> Option<PathBuf> {
+pub(in crate::runtime) fn cache_root() -> Option<PathBuf> {
     CACHE_ROOT.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 

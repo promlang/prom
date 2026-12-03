@@ -3,9 +3,10 @@
 > **Design, partly implemented.** This document is the plan for milestone
 > M9 (PROM-51). T1 (types from the checker, §2.6), T2 (hashed tables,
 > PROM-53), T3 (layouts and conversions, §3.10), T4 (the typed IR,
-> §2.7), T5 (ownership, §4.6) and T6 (the typed virtual machine,
-> `PROM_ENGINE=typed`, §6.6, not the default) are implemented; the rest
-> is not yet. Nothing in it is part of
+> §2.7), T5 (ownership, §4.6), T6 (the typed virtual machine,
+> `PROM_ENGINE=typed`, §6.6, not the default) and T7 (typed native code,
+> `PROM_ENGINE=typed-native`, §6.2.1, not the default) are implemented;
+> the rest is not yet. Nothing in it is part of
 > the language or of any promise in [`stability.md`](stability.md): like
 > the IR ([`ir.md`](ir.md)), the typed IR, layouts and calling convention
 > below are internal and may change in any release. What a program does stays defined by
@@ -1042,6 +1043,152 @@ The native engine compiles TIR instead of the IR:
   the engine uses `none`; on the prototype's typed loop both give the
   same code (§8), so the level is a measured choice, not a requirement.
 
+#### 6.2.1. Typed native code, as built (T7)
+
+T7 (PROM-58) builds §6.2 as a second engine, `PROM_ENGINE=typed-native`,
+not the default; `PROM_ENGINE=native` still means today's native engine
+(until T9). `prom build` compiles from TIR only when asked
+(`PROM_BUILD_TYPED=1`). The code is in `src/runtime/tvm/tnative.rs` (the
+runtime side: context, frames, kernel functions, compiling, the cache,
+ahead of time) and `src/runtime/tvm/tnative/codegen.rs` (Cranelift from
+TIR). What was decided on the way:
+
+- **The typed VM's frames.** Compiled code runs on the frames of §6.6: each
+  register at the offset lowering gave it, holding its type's layout. So
+  an instruction the code generator does not compile runs on the same
+  frame through the typed VM's own function for it (`t_inst`), and a flow
+  it does not compile runs on the typed VM. Registers of one word or one
+  byte (integers, yes/no, choices, the addresses of blocks) are kept in
+  machine registers (Cranelift variables); they are written to the frame
+  only before a kernel function reads them there (an instruction run by
+  the typed VM, an unwind, a `switch` the kernel decides), and read back
+  after one may have written them (`Tir::defs_uses`). Everything else is
+  loads and stores at fixed offsets.
+- **Calling convention** (§5.1, adapted to frames). A flow's code is
+  `status f(ctx, env, frame, out)`. The caller pushes the callee's frame on
+  a stack of its own (a bump of a pointer in chunks that never move, a call
+  of the kernel only when a chunk is full), copies each value given into
+  the callee's input register (an input the callee borrows stays the
+  caller's, one it takes is its, as the ownership pass decided), and calls
+  through the callee's `Env`. The callee checks and counts the depth
+  (today's limit and message), zeroes the registers some path reads before
+  it writes them (`ops::zeroed`, §6.6), writes what it gives through `out`
+  and returns 0; or drops what its unwind says it holds and returns 1, the
+  failure in the context. Failures are returned, never unwound. Inputs are
+  not passed in machine registers: the caller writes them where the
+  callee reads them, which keeps the typed VM and compiled code on one
+  frame layout and makes the fallback free.
+- **No address in the code.** The kernel functions are found in a table in
+  the context; the flows a flow runs, its frame size and the constants
+  that hold pointers (long texts, `dyn` values) through its `Env`, made in
+  the process that runs it; the empty list's block through the context.
+  Short texts, numbers, options and `missing` are immediates. So the code
+  has no relocation at all: the same bytes are kept in the cache and
+  written into executables, and a call of another flow is an indirect call
+  through its `Env` (where the code of a flow not compiled is a function
+  that runs it on the typed VM, or on the dynamic VM under the W0280 rule
+  of §6.6, from the frame the caller made).
+- **Inline**: constants, copies and moves, integers (`+ - *` with
+  `sadd_overflow` and friends, `div` and `rem` rounded down, each to a cold
+  block failing with today's message), comparisons (as numbers, or exactly
+  for loop counters), `not`, `is missing` and `Narrow` by niche, `is` on
+  texts (two words when both are kept in place, else the kernel), integers
+  and yes/no, `IsOption`, `Len` of lists and texts, field reads (fixed
+  offsets, through the block of a boxed record), `OptionField`, records
+  (kept in place: stored; boxed: a block from the kernel, then stored),
+  `with` (in place; a boxed record held once changed in place, else the
+  typed VM copies it), `add` (in place when the list's block is held once
+  and has room), `[i]` (a bounds check and a load), loop items, `Tick`,
+  `Dup`, `Drop` and `DropField` (each pointer of the layout counted inline:
+  a block's count tested for immortal then changed atomically, the block
+  freed by the kernel on its last count; a text only when shared; the
+  `extra` word, a choice's answer outside the list and a `dyn` value
+  through the kernel), `when` on a choice (on the option word, a jump table
+  by `cranelift_frontend::Switch`) or a choice with fields (on its option),
+  on a text kept in place (two-word compares; a shared text through the
+  kernel), and a structural record widened to a declared one whose fields
+  are moved (§3.5; through `widen_copy` otherwise). `part`, `starts_with`,
+  `ends_with`, `contains`, `+` of texts and the character tests (one ASCII
+  character inline) call kernel functions directly. Everything else
+  (tables, lists made whole, `ToDyn`, `FromDyn`, `ask`, `dyn`, numbers,
+  the other built-ins) runs through the typed VM's function. For the
+  selfhost programs: 16,657 TIR instructions inline, 1,085 through the
+  kernel.
+- **Which flows are compiled**: every flow the typed VM runs typed
+  (`Mode::Typed`); a flow with `together` runs on the typed VM when its
+  branches run in turn, else, as there, on the dynamic VM.
+- **Compiling.** On the first run on the engine, every such flow of the
+  project is compiled on threads (as TIR is made, §6.6) and loaded into one
+  `JITModule`; by default on a thread of its own, the program starting
+  meanwhile on the typed VM and moving to compiled code as it calls flows
+  once the code is in place (each `Env`'s code is swapped atomically;
+  `PROM_NATIVE_BACKGROUND=0`, or `prom::runtime::compile_in_background`,
+  compiles first; tests do). Cranelift's level was chosen by measuring:
+  `none` and `speed` give code of the same speed on the selfhost programs
+  (106 against 115 ms in one process), and `none` compiles faster (46-52
+  ms against 64-68 ms for the 308 flows), so `none` (`PROM_NATIVE_OPT`
+  picks). The backtracking register allocator is kept: the single-pass one
+  halves compiling but makes the code about 20% slower.
+- **The cache** (`.prom-cache/native/`, as today's native engine; off with
+  `--no-cache`): one entry per flow, named by a fingerprint of what the
+  code generator reads of its TIR (registers, instructions, constants,
+  records, switches, unwinds, the inputs of the flows it runs, the
+  registers to zero), under a key naming the build of prom, the target,
+  the code generator's settings, the kernel table and a hash of the layouts
+  of every type of the project (any change of a layout is a miss). For the
+  selfhost programs it takes compiling from about 50 ms to about 5 ms.
+- **`prom build`** (`PROM_BUILD_TYPED=1`): the object holds each compiled
+  flow's bytes as they are and the table of their fingerprints; the
+  program is marked typed, so the executable runs on the typed native
+  engine and finds each flow's code by the fingerprint of the TIR it makes
+  again (no code is compiled in the process; a flow not found runs on the
+  typed VM).
+- **Tested.** `tests/engines.rs` runs every example, fixture and checker
+  input on `typed-native` too, twice (compiling, then from the cache, every
+  flow found there), blocks counted (debug builds: a run that leaves one or
+  frees one twice panics); `prom run` of each test's flow gives the same
+  output, messages, exit code and trace as on the VM; and each test's flow
+  built with `PROM_BUILD_TYPED=1` does what `prom run` does.
+  `runtime::tvm::tests` runs every case it runs on the typed VM on compiled
+  code too and compares the two. `prom check --selfhost=compare` gives the
+  same document on every example and on `selfhost/`. `tests/typed_proto.rs`
+  is now a benchmark of the real engines against the hand-written model.
+  The kernel functions are plain Rust over the typed VM's own (tested
+  under Miri there); the generated code itself cannot run under Miri, and
+  is checked by the block counting above and by a run of the engine's
+  tests under AddressSanitizer.
+
+**Measured** (Apple M1 Max, release build, a busy machine; best of 11,
+wall time).
+
+| | `vm` | `typed` | `typed-native` |
+|---|---|---|---|
+| `prom check --selfhost --no-cache selfhost` | 201.5 ms, 2.34 billion instructions | 235.1 ms, 3.14 billion | 183.1 ms (191.1 ms compiling first), 5.68 billion (0.61 s of processor time on 8 threads) |
+| the lexer, parser and checker in one process (`selfhost_bench phases`, compiling left out) | 53.9 + 83.2 + 29.1 = 168.3 ms | 59.3 + 90.9 + 44.4 = 196.5 ms | 29.9 + 42.7 + 32.0 = 106.3 ms |
+| compiling the 308 flows | — | — | 46-52 ms (about 300 ms of processor time); about 5 ms from the cache |
+| *scan* (`bench/typed/kernels.prom`) | 53.9 ms | 53.1 ms | 24.0 ms (hand-written model 2.4 ms) |
+| *descend* | 65.0 ms | 42.4 ms | 12.1 ms (2.1 ms) |
+| *names* | 56.5 ms | 46.4 ms | 29.8 ms |
+
+So the estimate of §7 (6-10×, 20-35 ms) is missed by far. Compiled code
+runs the selfhost front end 1.6 times as fast as the VM once compiled
+(5.4× on *descend*), but a whole `prom check --selfhost --no-cache`
+gains only about 10%: compiling costs about as much as it saves in one
+short run (the cache, off with `--no-cache`, removes 90% of it; nine
+example projects, each a short command, take 726 ms against 167 ms on the
+VM, compiling each time), and what is left is not dispatch. A profile of
+the compiled front end: the generated code itself about 14% of the
+samples, conversions between typed values and `Value`s (the `dyn` joins
+of §2.7, the values each phase is given and gives back) about 25%,
+allocation and freeing about 15%, counts and drops of values done by the
+kernel (blocks freed, records widened by name, `widen_copy`) most of the
+rest. The kernels show the same: a list of structural records widened to
+`list of token` item by item (*scan*), counts kept atomic (T8). What would
+move it: fewer `dyn` joins and structural types (§2.6, PROM-63), counts
+not atomic (T8), reuse and closed records (T10), and less code per flow
+(1.2 MB of machine code for the selfhost programs, about 13 Cranelift
+instructions per TIR instruction), which would make compiling cheaper.
+
 ### 6.3. The virtual machine gets typed instructions
 
 The virtual machine interprets TIR directly: frames of typed slots,
@@ -1275,7 +1422,7 @@ output. Gains are estimates from §8 except where measured.
 | 3 | Layouts, `ToDyn`/`FromDyn`, fixed `Text` layout (T3, done: §3.10) | none | 0 |
 | 4 | TIR, lowering, verifier (T4, done: §2.7); ownership pass (T5, done: §4.6) | none (`PROM_TIR_DUMP` only) | 0 |
 | 5 | Typed VM, `PROM_ENGINE=typed` (T6, done: §6.6) | none | estimated 2-3× over today's VM; measured (§6.6): 204 → 243 ms (slower: the passes, conversions at `dyn` joins and an operation per TIR instruction), *descend* 1.5× faster |
-| 6 | Typed native code: JIT, cache, `prom build` (T7) | none (`PROM_ENGINE=typed-native`) | estimated 6-10× over today: 20-35 ms |
+| 6 | Typed native code: JIT, cache, `prom build` (T7, done: §6.2.1) | none (`PROM_ENGINE=typed-native`, `PROM_BUILD_TYPED=1`) | estimated 6-10× over today: 20-35 ms; measured (§6.2.1): 201 → 183 ms (compiling included), the front end in one process 168 → 106 ms, *descend* 5.4× faster |
 | 7 | Counts not atomic, shared marking for `together` (T8) | none | 20-30% of what is left (§8, `typed/arc`) |
 | 8 | Typed engines become the default; dynamic VM behind `vm-dyn` for one release, then removed (T9) | yes | — |
 | 9 | Reuse, closed records, TIR inlining, bounds checks hoisted (T10) | none | toward the 10 ms of the Rust front end |

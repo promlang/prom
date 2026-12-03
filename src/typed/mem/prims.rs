@@ -78,6 +78,27 @@ impl Layouts {
         }
     }
 
+    /// One more count (`dup`) or one less of the one pointer `at` (at
+    /// offset 0) of the value at `p`.
+    #[cfg(prom_native)]
+    pub(crate) unsafe fn count_ptr(&self, at: Ptr, p: *mut u8, dup: bool) {
+        // SAFETY: such a pointer at `p`.
+        unsafe {
+            match dup {
+                true => self.retain_ptrs(&[at], p, p),
+                false => self.drop_ptrs(&[at], p),
+            }
+        }
+    }
+
+    /// Frees block `b` of a value of type `t` whose last count was just
+    /// given back (by native code, which counts blocks itself).
+    #[cfg(prom_native)]
+    pub(crate) unsafe fn free_released(&self, t: TypeId, b: *mut u8) {
+        // SAFETY: nothing holds the block any more.
+        unsafe { self.free_block(t, b) }
+    }
+
     pub(crate) unsafe fn list_len_cap(b: *const u8) -> (usize, usize) {
         track::used(b, "the length read of");
         // SAFETY: a list's block.

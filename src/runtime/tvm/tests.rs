@@ -303,8 +303,29 @@ fn project() -> Project {
 }
 
 /// Runs flow `name` of `p` on `inputs` with `engine` (`in_order` runs the
-/// branches of `together` one after another).
+/// branches of `together` one after another). The typed engine's runs are
+/// made on its compiled code too (`typed-native`, where it is built in),
+/// which must give the same.
 fn run(
+    p: &Project,
+    engine: Engine,
+    name: &str,
+    inputs: &[(String, Value)],
+    in_order: bool,
+) -> Result<Value, Halt> {
+    let got = run_on(p, engine, name, inputs, in_order);
+    if engine == Engine::Typed && Engine::native_available() {
+        compile_in_background(false);
+        let native = run_on(p, Engine::TypedNative, name, inputs, in_order);
+        assert!(
+            same(&got, &native),
+            "flow `{name}` on {inputs:?}:\n  typed:        {got:?}\n  typed-native: {native:?}"
+        );
+    }
+    got
+}
+
+fn run_on(
     p: &Project,
     engine: Engine,
     name: &str,
@@ -380,6 +401,10 @@ fn every_instruction_gives_what_the_virtual_machine_gives() {
         }
     }
     count_blocks(false);
+    // The typed native engine compiled the flows it ran.
+    if Engine::native_available() {
+        assert!(crate::runtime::native_stats().native_flows > 30);
+    }
     // Both ways are taken: values that fail an instruction, and others.
     assert!(
         runs > 1500 && failed > 50 && failed < runs / 2,

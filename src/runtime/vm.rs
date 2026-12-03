@@ -32,6 +32,12 @@ pub enum Engine {
     /// §6.3): runs the typed IR of each flow; a flow it cannot run typed
     /// runs on the virtual machine ([`super::tvm`]).
     Typed,
+    /// The typed IR of each flow compiled to native code with Cranelift
+    /// (`PROM_ENGINE=typed-native`, spec/typed.md §6.2): a flow that is not
+    /// compiled runs on the typed virtual machine (or, as there, on the
+    /// virtual machine). Where the native engine is not built in, the
+    /// typed virtual machine runs every flow.
+    TypedNative,
 }
 
 static ENGINE: AtomicU8 = AtomicU8::new(0);
@@ -39,7 +45,7 @@ static ENGINE: AtomicU8 = AtomicU8::new(0);
 impl Engine {
     /// The engine new runtimes use: the one set by [`Engine::set_default`],
     /// else the one the environment variable `PROM_ENGINE` names (`vm`,
-    /// `native`, `typed` or `tree`), else `tree` when `PROM_INTERP` is `tree`, else
+    /// `native`, `typed`, `typed-native` or `tree`), else `tree` when `PROM_INTERP` is `tree`, else
     /// the virtual machine.
     pub fn default_engine() -> Engine {
         match ENGINE.load(Ordering::Relaxed) {
@@ -47,6 +53,7 @@ impl Engine {
             2 => Engine::Tree,
             3 => Engine::Native,
             4 => Engine::Typed,
+            5 => Engine::TypedNative,
             _ => {
                 let e = std::env::var("PROM_ENGINE")
                     .ok()
@@ -61,13 +68,15 @@ impl Engine {
         }
     }
 
-    /// The engine called `name`: `vm`, `native`, `typed` or `tree`.
+    /// The engine called `name`: `vm`, `native`, `typed`, `typed-native` or
+    /// `tree`.
     pub fn named(name: &str) -> Option<Engine> {
         match name {
             "vm" => Some(Engine::Vm),
             "tree" => Some(Engine::Tree),
             "native" => Some(Engine::Native),
             "typed" => Some(Engine::Typed),
+            "typed-native" => Some(Engine::TypedNative),
             _ => None,
         }
     }
@@ -79,6 +88,7 @@ impl Engine {
             Engine::Tree => 2,
             Engine::Native => 3,
             Engine::Typed => 4,
+            Engine::TypedNative => 5,
         };
         ENGINE.store(n, Ordering::Relaxed);
     }

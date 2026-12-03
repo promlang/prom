@@ -24,6 +24,10 @@ pub struct Program {
     pub flow: String,
     /// Each file, relative to the project root with `/`, and its text.
     pub files: Vec<(String, String)>,
+    /// Whether its flows were compiled from their typed IR
+    /// (`PROM_BUILD_TYPED=1`, spec/typed.md §6.2.1): they run on the typed
+    /// native engine.
+    pub typed: bool,
 }
 
 impl Program {
@@ -37,6 +41,9 @@ impl Program {
         for (path, text) in &self.files {
             w.str(path);
             w.str(text);
+        }
+        if self.typed {
+            w.str("typed");
         }
         w.buf
     }
@@ -54,11 +61,13 @@ impl Program {
         for _ in 0..n {
             files.push((r.str()?.to_string(), r.str()?.to_string()));
         }
+        let typed = !r.at_end() && r.str()? == "typed";
         Some(Program {
             build,
             entry,
             flow,
             files,
+            typed,
         })
     }
 
@@ -159,11 +168,19 @@ fn main(args: &[String], program: &[u8], table: &[(u128, *const u8)]) -> ExitCod
     // The flows run on their compiled code unless `PROM_ENGINE` (or
     // `PROM_INTERP`) names another engine.
     if std::env::var_os("PROM_ENGINE").is_none() && std::env::var_os("PROM_INTERP").is_none() {
-        crate::runtime::Engine::set_default(crate::runtime::Engine::Native);
+        crate::runtime::Engine::set_default(match program.typed {
+            true => crate::runtime::Engine::TypedNative,
+            false => crate::runtime::Engine::Native,
+        });
     }
     // SAFETY: the table is the object's, made with the program by the same
     // build of prom (checked above, and by the linker: `prom_rt_abi_*`).
-    unsafe { crate::runtime::use_native_code(table) };
+    unsafe {
+        match program.typed {
+            true => crate::runtime::use_typed_native_code(table),
+            false => crate::runtime::use_native_code(table),
+        }
+    };
     // `--no-cache` means nothing here: there is nothing to cache.
     args.retain(|a| a != "--no-cache");
     let flow = program.flow.clone();

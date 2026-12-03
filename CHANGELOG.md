@@ -8,6 +8,31 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Added
 
+- Typed native code (PROM-58, M9 T7; spec/typed.md §6.2.1),
+  `PROM_ENGINE=typed-native`, not the default (`PROM_ENGINE=native` is
+  unchanged): each flow's typed IR compiled by Cranelift, on the typed
+  virtual machine's frames, with integers, yes/no and addresses in machine
+  registers, fields at fixed offsets, overflow and bounds checks branching
+  to cold blocks with today's messages, short texts compared as two words,
+  `when` on a choice as a jump table, counts changed inline, calls through
+  each flow's `Env` with a status and an out pointer, and the typed VM's
+  functions for the rest. A flow not compiled runs on the typed VM (or, by
+  the W0280 rule, on the virtual machine). The code holds no address, so it
+  is kept in `.prom-cache/native/` (keyed by the layouts of the project's
+  types too) and written into executables by `prom build` with
+  `PROM_BUILD_TYPED=1`. By default the flows are compiled on a thread of
+  their own while the program starts on the typed VM
+  (`PROM_NATIVE_BACKGROUND=0` compiles first); Cranelift's `none` level,
+  chosen by measuring (`PROM_NATIVE_OPT=speed` picks the other).
+  Measured: `prom check --selfhost --no-cache selfhost` 201 ms on the
+  virtual machine, 183 ms on typed native code (compiling the 308 flows
+  takes about 50 ms, 5 ms from the cache); the front end in one process
+  168 → 106 ms; the *descend* kernel 65 → 12 ms. `tests/engines.rs` runs
+  every example, fixture and checker input on it (compiled, then from the
+  cache), its `prom run`s and its `prom build` executables against the
+  virtual machine; `tests/typed_proto.rs` benchmarks the real engines
+  against the hand-written model.
+
 - The typed virtual machine (PROM-57, M9 T6; spec/typed.md §6.6),
   `PROM_ENGINE=typed`, not the default: it runs each flow's typed IR, with
   ownership explicit, over frames of typed slots at fixed offsets (one

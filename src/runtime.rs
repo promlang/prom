@@ -41,7 +41,9 @@ use code::{About, AskCode, Branch, Call, Code, Ex, From, RunCode, Slot, St, Text
 pub use native::PROM_RT_ABI;
 pub use native::{
     NativeObject, NativeStats, native_object, native_stats, set_native_cache, use_native_code,
+    use_typed_native_code,
 };
+pub use tvm::compile_in_background;
 pub use tvm::count_blocks;
 pub use vm::Engine;
 
@@ -176,6 +178,11 @@ pub struct Shapes {
     ir: vm::IrCache,
     types: std::sync::OnceLock<HashMap<String, Vec<(usize, usize)>>>,
     checked: std::sync::OnceLock<crate::types::Types>,
+    /// The machine code of the flows of `typed` (`PROM_ENGINE=typed-native`).
+    /// Before `typed`, so that it goes first: a thread compiling it reads
+    /// `typed` until it is stopped.
+    #[cfg(prom_native)]
+    typed_native: std::sync::OnceLock<Box<tvm::Native>>,
     /// The flows ready for the typed engine (`PROM_ENGINE=typed`).
     typed: std::sync::OnceLock<Box<tvm::Program>>,
 }
@@ -187,6 +194,8 @@ impl Shapes {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn clear_types(&mut self) {
         self.checked.take();
+        #[cfg(prom_native)]
+        self.typed_native.take();
         self.typed.take();
     }
 
@@ -712,7 +721,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
         flow: &'p FlowDecl,
         inputs: Vec<Option<Value>>,
     ) -> Result<Value, Halt> {
-        if self.engine == Engine::Typed {
+        if matches!(self.engine, Engine::Typed | Engine::TypedNative) {
             return self.typed_run(m, flow, inputs);
         }
         if self.engine != Engine::Tree {

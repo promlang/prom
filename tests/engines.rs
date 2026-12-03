@@ -122,6 +122,30 @@ fn the_engines_agree() {
     // The typed engine, its blocks counted (debug builds).
     prom::runtime::count_blocks(true);
     engines.push(("typed", run_all(Engine::Typed)));
+    if Engine::native_available() {
+        prom::runtime::compile_in_background(false);
+        // Its compiled code (spec/typed.md §6.2.1), blocks counted too; twice,
+        // with a cache of compiled code: compiled, then found there.
+        let cache = scratch("engines-typed-cache");
+        prom::runtime::set_native_cache(Some(&cache));
+        let before = prom::runtime::native_stats();
+        engines.push(("typed-native", run_all(Engine::TypedNative)));
+        let cold = prom::runtime::native_stats();
+        engines.push(("typed-native, from the cache", run_all(Engine::TypedNative)));
+        let warm = prom::runtime::native_stats();
+        prom::runtime::set_native_cache(None);
+        let _ = std::fs::remove_dir_all(&cache);
+        assert!(
+            cold.native_flows > before.native_flows,
+            "the typed native engine compiled nothing"
+        );
+        let flows = warm.native_flows - cold.native_flows;
+        let found = warm.cached_flows - cold.cached_flows;
+        assert!(
+            flows > 0 && found == flows,
+            "typed native code: {found} of {flows} flow(s) found in the cache"
+        );
+    }
     prom::runtime::count_blocks(false);
     if Engine::native_available() {
         // Twice, with a cache of compiled code: compiled (and written to
@@ -246,6 +270,10 @@ fn every_checker_input_agrees() {
     }
     prom::runtime::count_blocks(true);
     others.push(("typed", documents(Engine::Typed)));
+    if Engine::native_available() {
+        prom::runtime::compile_in_background(false);
+        others.push(("typed-native", documents(Engine::TypedNative)));
+    }
     prom::runtime::count_blocks(false);
     let vm = documents(Engine::Vm);
     Engine::set_default(Engine::Vm);
@@ -491,19 +519,23 @@ fn built_executables_agree_with_prom_run() {
     let cases = cases();
     assert!(cases.len() > 15, "found only {} cases", cases.len());
 
-    // One executable for each flow, built in parallel.
+    // One executable for each flow, built in parallel: from the IR, and
+    // from the typed IR (`PROM_BUILD_TYPED=1`, spec/typed.md §6.2.1).
     let mut flows: Vec<(PathBuf, String)> = cases
         .iter()
         .map(|c| (c.file.clone(), c.flow.clone()))
         .collect();
     flows.sort();
     flows.dedup();
+    let builds: Vec<(usize, bool)> = (0..flows.len())
+        .flat_map(|i| [(i, false), (i, true)])
+        .collect();
     let exes: Vec<PathBuf> = std::thread::scope(|s| {
-        let handles: Vec<_> = flows
+        let handles: Vec<_> = builds
             .iter()
-            .enumerate()
-            .map(|(i, (file, flow))| {
-                let out = dir.join(format!("program-{i}"));
+            .map(|&(i, typed)| {
+                let (file, flow) = &flows[i];
+                let out = dir.join(format!("program-{i}{}", if typed { "-typed" } else { "" }));
                 s.spawn(move || {
                     let r = std::process::Command::new(prom_exe())
                         .arg("build")
@@ -512,11 +544,12 @@ fn built_executables_agree_with_prom_run() {
                         .arg(&out)
                         .env("NO_COLOR", "1")
                         .env("PROM_RT_LIB", rt)
+                        .env("PROM_BUILD_TYPED", if typed { "1" } else { "0" })
                         .output()
                         .unwrap();
                     assert!(
                         r.status.success(),
-                        "prom build {} --flow {flow}: {}",
+                        "prom build {} --flow {flow} (typed: {typed}): {}",
                         file.display(),
                         String::from_utf8_lossy(&r.stderr)
                     );
@@ -526,16 +559,16 @@ fn built_executables_agree_with_prom_run() {
             .collect();
         handles.into_iter().map(|h| h.join().unwrap()).collect()
     });
-    let exe_of = |case: &Case| {
+    let exe_of = |case: &Case, typed: bool| {
         let at = flows
             .iter()
             .position(|(f, n)| *f == case.file && *n == case.flow)
             .unwrap();
-        exes[at].clone()
+        exes[at * 2 + usize::from(typed)].clone()
     };
 
     let mut differ = vec![];
-    let (mut native, mut finished) = (0, 0);
+    let (mut native, mut typed_native, mut finished) = (0, 0, 0);
     for (i, case) in cases.iter().enumerate() {
         let state = dir.join(format!("state-{i}"));
         let mut run = isolated(&prom_exe(), &providers);
@@ -545,38 +578,44 @@ fn built_executables_agree_with_prom_run() {
             .env("PROM_ENGINE", "vm");
         let want = run_case(run, case, &state);
         finished += usize::from(want.code == Some(0));
-        let mut exe = isolated(&exe_of(case), &providers);
-        exe.args(["--input", &case.input, "--no-trace"])
-            .env("PROM_NATIVE_STATS", "1");
-        let out = run_raw(exe, case, &state);
-        // The executable ran compiled code, not only the virtual machine.
-        if compiled(&String::from_utf8_lossy(&out.stderr)).0 > 0 {
-            native += 1;
-        }
-        let got = ran(out);
-        if got != want {
-            differ.push(format!(
-                "{} {:?} (flow {}):\n--- prom build\n{got:?}\n--- prom run\n{want:?}",
-                case.file.display(),
-                case.name,
-                case.flow
-            ));
+        for typed in [false, true] {
+            let mut exe = isolated(&exe_of(case, typed), &providers);
+            exe.args(["--input", &case.input, "--no-trace"])
+                .env("PROM_NATIVE_STATS", "1");
+            let out = run_raw(exe, case, &state);
+            // The executable ran compiled code, not only the engines that
+            // interpret.
+            if compiled(&String::from_utf8_lossy(&out.stderr)).0 > 0 {
+                match typed {
+                    false => native += 1,
+                    true => typed_native += 1,
+                }
+            }
+            let got = ran(out);
+            if got != want {
+                differ.push(format!(
+                    "{} {:?} (flow {}, typed: {typed}):\n--- prom build\n{got:?}\n--- prom run\n{want:?}",
+                    case.file.display(),
+                    case.name,
+                    case.flow
+                ));
+            }
         }
     }
     assert!(
-        native > cases.len() / 2,
-        "only {native} run(s) of compiled code"
+        native > cases.len() / 2 && typed_native > cases.len() / 2,
+        "only {native} run(s) of compiled code, {typed_native} of typed compiled code"
     );
     eprintln!(
-        "{} run(s) of {} executable(s) compared ({finished} finished); {native} ran compiled code",
-        cases.len(),
+        "{} run(s) of {} executable(s) compared ({finished} finished); {native} ran compiled code, {typed_native} typed compiled code",
+        cases.len() * 2,
         exes.len()
     );
     assert!(
         differ.is_empty(),
         "prom build and prom run disagree on {} of {} run(s):\n{}",
         differ.len(),
-        cases.len(),
+        cases.len() * 2,
         differ.join("\n")
     );
 
@@ -609,7 +648,7 @@ fn built_executables_agree_with_prom_run() {
         .args(["--flow", &case.flow, "--input", &case.input])
         .env("PROM_ENGINE", "vm");
     let (want, want_trace) = trace_of(run);
-    let mut exe = isolated(&exe_of(case), &providers);
+    let mut exe = isolated(&exe_of(case, false), &providers);
     exe.args(["--input", &case.input]);
     let (got, got_trace) = trace_of(exe);
     assert_eq!(
@@ -644,7 +683,8 @@ fn typed_runs_agree_with_the_virtual_machine() {
             .arg("run")
             .arg(&case.file)
             .args(["--flow", &case.flow, "--input", &case.input])
-            .env("PROM_ENGINE", engine);
+            .env("PROM_ENGINE", engine)
+            .env("PROM_NATIVE_BACKGROUND", "0");
         if !trace {
             cmd.arg("--no-trace");
         }
@@ -677,21 +717,27 @@ fn typed_runs_agree_with_the_virtual_machine() {
         // With traces for the first few, without for the others.
         let trace = i < 12;
         let want = run("vm", case, &state, trace);
-        let got = run("typed", case, &state, trace);
         finished += usize::from(want.0.code == Some(0));
-        if got != want {
-            differ.push(format!(
-                "{} {:?} (flow {}):\n--- typed\n{got:?}\n--- vm\n{want:?}",
-                case.file.display(),
-                case.name,
-                case.flow
-            ));
+        let mut engines = vec!["typed"];
+        if Engine::native_available() {
+            engines.push("typed-native");
+        }
+        for engine in engines {
+            let got = run(engine, case, &state, trace);
+            if got != want {
+                differ.push(format!(
+                    "{} {:?} (flow {}):\n--- {engine}\n{got:?}\n--- vm\n{want:?}",
+                    case.file.display(),
+                    case.name,
+                    case.flow
+                ));
+            }
         }
     }
     eprintln!("{} run(s) compared ({finished} finished)", cases.len());
     assert!(
         differ.is_empty(),
-        "the typed engine and the virtual machine disagree on {} of {} run(s):\n{}",
+        "the typed engines and the virtual machine disagree on {} of {} run(s):\n{}",
         differ.len(),
         cases.len(),
         differ.join("\n")

@@ -20,7 +20,10 @@ mod aot;
 #[cfg(prom_native)]
 mod jit;
 #[cfg(prom_native)]
-pub(super) use jit::{AVAILABLE, Jit, NativeFn, code, run, set_ahead_of_time, set_cache, stats};
+pub(super) use jit::{
+    AVAILABLE, Jit, NativeFn, cache_root, code, note_typed, run, set_ahead_of_time, set_cache,
+    stats,
+};
 
 /// Defined only by a runtime of this very build of prom (`build.rs`,
 /// `PROM_NATIVE_BUILD`): the object `prom build` writes refers to it, so it
@@ -54,9 +57,13 @@ pub fn set_native_cache(root: Option<&std::path::Path>) {
 
 /// Every flow of `project`, lowered and compiled to an object file;
 /// `program` is put in it as `prom_program` (see `src/runtime/native/aot.rs`).
+/// With `typed`, the flows' typed IR is compiled instead (spec/typed.md
+/// §6.2.1: `PROM_BUILD_TYPED=1`), and the executable runs them on the typed
+/// native engine.
 pub fn native_object(
     project: &crate::project::Project,
     program: &[u8],
+    typed: bool,
 ) -> Result<NativeObject, String> {
     #[cfg(prom_native)]
     {
@@ -67,12 +74,15 @@ pub fn native_object(
             }
         }
         let mut rt = super::Runtime::new(project, &NoAi);
+        if typed {
+            return aot::typed_object(&rt, program);
+        }
         let irs = rt.all_irs();
         aot::object(&irs, program)
     }
     #[cfg(not(prom_native))]
     {
-        let _ = (project, program);
+        let _ = (project, program, typed);
         Err("this build of prom has no native engine (the `native` feature)".into())
     }
 }
@@ -96,6 +106,33 @@ pub unsafe fn use_native_code(table: &[(u128, *const u8)]) {
             .map(|&(fp, at)| {
                 (fp, unsafe {
                     std::mem::transmute::<*const u8, NativeFn>(at)
+                })
+            })
+            .collect(),
+    );
+    #[cfg(not(prom_native))]
+    let _ = table;
+}
+
+/// The machine code of the flows of a program `prom build` made from their
+/// typed IR (`PROM_BUILD_TYPED=1`): its fingerprint and address. From then
+/// on, the typed native engine runs a flow on that code when its
+/// fingerprint is in `table`, and on the typed virtual machine otherwise;
+/// no flow is compiled in the process.
+///
+/// # Safety
+///
+/// Each address is code compiled by this build of prom for the flow with
+/// that fingerprint, alive as long as the process.
+pub unsafe fn use_typed_native_code(table: &[(u128, *const u8)]) {
+    #[cfg(prom_native)]
+    super::tvm::set_ahead_of_time(
+        table
+            .iter()
+            // SAFETY: as the caller promises.
+            .map(|&(fp, at)| {
+                (fp, unsafe {
+                    std::mem::transmute::<*const u8, super::tvm::TFn>(at)
                 })
             })
             .collect(),

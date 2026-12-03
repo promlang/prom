@@ -17,7 +17,9 @@
 //!   a runtime of the same build of prom defines, so linking against
 //!   another one fails instead of running code that does not fit it.
 
+use super::super::Runtime;
 use super::super::ir::Ir;
+use super::super::tvm::{ahead_of_time, host_isa};
 use super::NativeObject;
 use super::jit::{KERNEL, fingerprint, flow_signature, generate, kernel_signatures};
 use cranelift_codegen::ir::{AbiParam, InstBuilder, Signature, UserFuncName, types};
@@ -51,7 +53,6 @@ pub(crate) fn object(irs: &[&Ir], program: &[u8]) -> Result<NativeObject, String
         .map_err(err)?;
     let builder = ObjectBuilder::new(isa, "prom_program", default_libcall_names()).map_err(err)?;
     let mut module = ObjectModule::new(builder);
-    let ptr = module.isa().pointer_type();
 
     let mut kernel = vec![];
     for (name, sig) in KERNEL.iter().zip(kernel_signatures(module.isa())) {
@@ -90,6 +91,57 @@ pub(crate) fn object(irs: &[&Ir], program: &[u8]) -> Result<NativeObject, String
         }
     }
 
+    let bytes = finish(module, &table, program)?;
+    Ok(NativeObject {
+        bytes,
+        native_flows: table.len(),
+        vm_flows: vm.into_iter().collect(),
+    })
+}
+
+/// For `PROM_BUILD_TYPED=1`: the object file of a program whose flows are
+/// compiled from their typed IR (spec/typed.md §6.2.1). The code of each
+/// holds no relocation; the table finds it by its fingerprint
+/// (`tvm::tnative::fingerprint`).
+pub(crate) fn typed_object(rt: &Runtime, program: &[u8]) -> Result<NativeObject, String> {
+    let isa = host_isa(true)?;
+    let builder =
+        ObjectBuilder::new(isa.clone(), "prom_program", default_libcall_names()).map_err(err)?;
+    let mut module = ObjectModule::new(builder);
+    let (machines, vm) = ahead_of_time(rt, &*isa);
+    let mut sig = Signature::new(module.isa().default_call_conv());
+    for _ in 0..4 {
+        sig.params.push(AbiParam::new(types::I64));
+    }
+    sig.returns.push(AbiParam::new(types::I64));
+    let mut table = vec![];
+    for (fp, m) in machines {
+        let name = format!("prom_typed_flow_{}", table.len());
+        let id = module
+            .declare_function(&name, Linkage::Local, &sig)
+            .map_err(err)?;
+        module
+            .define_function_bytes(id, m.align, &m.bytes, &[])
+            .map_err(err)?;
+        table.push((fp, id));
+    }
+    let bytes = finish(module, &table, program)?;
+    Ok(NativeObject {
+        bytes,
+        native_flows: table.len(),
+        vm_flows: vm,
+    })
+}
+
+/// The table of flows, the program and `main`, then the object's bytes.
+fn finish(
+    mut module: ObjectModule,
+    table: &[(u128, FuncId)],
+    program: &[u8],
+) -> Result<Vec<u8>, String> {
+    let ptr = module.isa().pointer_type();
+    let mut cx = module.make_context();
+    let mut fctx = FunctionBuilderContext::new();
     // The table of flows: each entry its fingerprint (two words, low half
     // first) and the address of its code.
     let flows = module
@@ -97,7 +149,7 @@ pub(crate) fn object(irs: &[&Ir], program: &[u8]) -> Result<NativeObject, String
         .map_err(err)?;
     let mut d = DataDescription::new();
     let mut bytes = Vec::with_capacity(table.len() * 24 + 8);
-    for (fp, _) in &table {
+    for (fp, _) in table {
         bytes.extend_from_slice(&(*fp as u64).to_ne_bytes());
         bytes.extend_from_slice(&((*fp >> 64) as u64).to_ne_bytes());
         bytes.extend_from_slice(&[0; 8]);
@@ -172,10 +224,5 @@ pub(crate) fn object(irs: &[&Ir], program: &[u8]) -> Result<NativeObject, String
     }
     module.define_function(main, &mut cx).map_err(err)?;
 
-    let bytes = module.finish().emit().map_err(err)?;
-    Ok(NativeObject {
-        bytes,
-        native_flows: table.len(),
-        vm_flows: vm.into_iter().collect(),
-    })
+    module.finish().emit().map_err(err)
 }
