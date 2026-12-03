@@ -26,7 +26,7 @@
 use super::super::code::TextFn;
 use super::super::ir::{Builtin, Fits, Ins, Ir, Op};
 use super::super::vm::{IrCache, Step, fast_count, path, switch_to};
-use super::super::{Halt, MAX_DEPTH, MISSING, Runtime, is_text};
+use super::super::{Halt, MAX_DEPTH, MISSING, Runtime, is_text_of};
 use super::NativeStats;
 use crate::ast::BinOp;
 use crate::cache::bytes::{Reader, Writer};
@@ -284,7 +284,7 @@ pub(crate) unsafe extern "C" fn prom_rt_is_text(ctx: *mut Ctx, v: *const Value, 
     let (c, v) = unsafe { (&*ctx, &*v) };
     let ir = unsafe { &*c.ir };
     catch_unwind(AssertUnwindSafe(|| {
-        i64::from(is_text(v, &ir.texts[text as usize]))
+        i64::from(is_text_of(v, &ir.texts[text as usize]))
     }))
     .unwrap_or(-1)
 }

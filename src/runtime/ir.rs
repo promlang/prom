@@ -30,7 +30,7 @@
 use super::code::TextFn;
 use super::{Runtime, has_fallback};
 use crate::ast::*;
-use crate::value::{FieldSchema, Name, Schema, Value, name};
+use crate::value::{FieldSchema, Name, Schema, Text, Value, name};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::AtomicU32;
@@ -138,9 +138,44 @@ pub(super) enum Builtin {
 /// What `when` or `one of` with only written answers jumps to: the label for
 /// each text, the first one written winning.
 pub(super) struct SwitchInfo {
-    pub small: Box<[(Box<str>, Label)]>,
+    pub small: Box<[(Text, Label)]>,
     pub map: HashMap<Box<str>, Label, BuildFnv>,
+    /// The short texts of `map` (kept in a value itself), by their two
+    /// words ([`Text::words`]), in a table of a power of two places found
+    /// by [`word_slot`]: each place holds the words and the label plus 1,
+    /// or 0 when empty. A short text is looked up here; a long one in
+    /// `map`.
+    pub words: Box<[([u64; 2], u32)]>,
     pub default: Label,
+}
+
+/// Where the probe for `w` starts in a table of `len` places (a power of
+/// two) of [`SwitchInfo::words`].
+#[inline(always)]
+pub(super) fn word_slot(w: [u64; 2], len: usize) -> usize {
+    let h = (w[0].wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ w[1]).wrapping_mul(0xc2b2_ae3d_27d4_eb4f);
+    (h >> 32) as usize & (len - 1)
+}
+
+/// The table of [`SwitchInfo::words`] for the texts of `map`.
+fn word_table(map: &HashMap<Box<str>, Label, BuildFnv>) -> Box<[([u64; 2], u32)]> {
+    let short: Vec<([u64; 2], Label)> = map
+        .iter()
+        .filter_map(|(t, &l)| Text::from(&**t).words().map(|w| (w, l)))
+        .collect();
+    if short.is_empty() {
+        return Box::new([]);
+    }
+    let len = (short.len() * 2).next_power_of_two();
+    let mut table = vec![([0u64; 2], 0u32); len];
+    for (w, l) in short {
+        let mut at = word_slot(w, len);
+        while table[at].1 != 0 {
+            at = (at + 1) & (len - 1);
+        }
+        table[at] = (w, l + 1);
+    }
+    table.into()
 }
 
 /// `{ ... }`: the values in written order, then the fields of the record in
@@ -152,6 +187,31 @@ pub(super) struct RecordInfo {
     pub values: Box<[Op]>,
     pub layout: Box<[(Name, Option<usize>)]>,
     pub kind: Option<Value>,
+    /// For each value, the field it goes to ([`NO_FIELD`] for a value a
+    /// later one of the same name replaces), so that each goes straight to
+    /// its place as it is worked out; empty for a record of more than 64
+    /// fields (see [`places`]).
+    pub place: Box<[u32]>,
+}
+
+/// In [`RecordInfo::place`]: the value goes to no field.
+pub(super) const NO_FIELD: u32 = u32::MAX;
+
+/// [`RecordInfo::place`] for `values` values and the fields `layout`.
+pub(super) fn places(values: usize, layout: &[(Name, Option<usize>)]) -> Box<[u32]> {
+    if layout.len() > 64 {
+        return Box::new([]);
+    }
+    let mut place = vec![NO_FIELD; values];
+    for (j, (_, from)) in layout.iter().enumerate() {
+        if let Some(i) = *from {
+            if place[i] != NO_FIELD {
+                return Box::new([]);
+            }
+            place[i] = j as u32;
+        }
+    }
+    place.into()
 }
 
 pub(super) struct CallInfo {
@@ -192,6 +252,10 @@ pub(super) struct InlineInfo {
     /// The register of each input, its name, its shape, what a value that
     /// has the shape remembers, and the values that fit it as they are.
     pub inputs: Box<[InlineInput]>,
+    /// The same, as the virtual machine checks them first: the register,
+    /// what a value of the shape remembers, and the values that fit as they
+    /// are (kept apart, so that the check reads little memory).
+    pub fast: Box<[(Reg, Option<u64>, Fits)]>,
 }
 
 /// One `ask`, with what it needs from the tree (owned, so that the IR can be
@@ -519,7 +583,7 @@ pub(super) struct Ir {
     pub schemas: Box<[(Schema, Option<u64>)]>,
     pub code: Box<[Ins]>,
     pub consts: Box<[Value]>,
-    pub texts: Box<[Box<str>]>,
+    pub texts: Box<[Text]>,
     pub names: Box<[Name]>,
     pub updates: Box<[UpdateInfo]>,
     pub paths: Box<[PathInfo]>,
@@ -637,7 +701,7 @@ struct Lower<'r, 'p, 'a> {
     /// Where the last label was placed: labels are placed in order.
     last_place: u32,
     consts: Vec<Value>,
-    texts: Vec<Box<str>>,
+    texts: Vec<Text>,
     text_at: HashMap<String, u32, BuildFnv>,
     names: Vec<Name>,
     updates: Vec<UpdateInfo>,
@@ -815,6 +879,10 @@ impl<'p> Lower<'_, 'p, '_> {
         let mut seen = inputs.clone();
         seen.sort_unstable();
         seen.dedup();
+        // The labels are where they end up only now.
+        for s in &mut self.switches {
+            s.words = word_table(&s.map);
+        }
         Ir {
             distinct_inputs: seen.len() == inputs.len(),
             fits,
@@ -1640,12 +1708,12 @@ impl<'p> Lower<'_, 'p, '_> {
     }
 
     fn switch(&mut self, cases: Vec<(String, Label)>, default: Label) -> u32 {
-        let mut small: Vec<(Box<str>, Label)> = vec![];
+        let mut small: Vec<(Text, Label)> = vec![];
         let mut map = HashMap::with_hasher(BuildFnv);
         for (t, l) in cases {
             if !map.contains_key(t.as_str()) {
                 map.insert(t.clone().into_boxed_str(), l);
-                small.push((t.into_boxed_str(), l));
+                small.push((Text::from(t), l));
             }
         }
         if small.len() > SMALL_SWITCH {
@@ -1653,9 +1721,12 @@ impl<'p> Lower<'_, 'p, '_> {
         } else {
             map.clear();
         }
+        // Made once the labels are where they end up (`finish`).
+        let words = Box::new([]);
         self.switches.push(SwitchInfo {
             small: small.into(),
             map,
+            words,
             default,
         });
         (self.switches.len() - 1) as u32
@@ -1993,11 +2064,15 @@ impl<'p> Lower<'_, 'p, '_> {
                 }
                 let direct = values.iter().all(|v| !matches!(v, Op::Path(_)))
                     && layout.len() - usize::from(kind.is_some()) == values.len();
+                let layout: Box<[(Name, Option<usize>)]> =
+                    layout.into_iter().map(|(k, i)| (name(k), i)).collect();
+                let place = places(values.len(), &layout);
                 self.records.push(RecordInfo {
                     direct,
                     values: values.into(),
-                    layout: layout.into_iter().map(|(k, i)| (name(k), i)).collect(),
+                    layout,
                     kind,
+                    place,
                 });
                 let dst = self.tmp();
                 self.emit(Ins::Record {
@@ -2184,23 +2259,29 @@ impl<'p> Lower<'_, 'p, '_> {
         for i in from_name {
             self.emit(i);
         }
+        let inputs: Box<[InlineInput]> = flow
+            .inputs
+            .iter()
+            .enumerate()
+            .map(|(k, i)| {
+                let (schema, key) = callee.schemas[k].clone();
+                (
+                    off + callee.inputs[k],
+                    i.name.name.clone(),
+                    schema,
+                    key,
+                    callee.fits[k],
+                )
+            })
+            .collect();
+        let fast = inputs
+            .iter()
+            .map(|(reg, _, _, key, fits)| (*reg, *key, *fits))
+            .collect();
         self.inlines.push(InlineInfo {
             flow: flow.name.name.clone(),
-            inputs: flow
-                .inputs
-                .iter()
-                .enumerate()
-                .map(|(k, i)| {
-                    let (schema, key) = callee.schemas[k].clone();
-                    (
-                        off + callee.inputs[k],
-                        i.name.name.clone(),
-                        schema,
-                        key,
-                        callee.fits[k],
-                    )
-                })
-                .collect(),
+            inputs,
+            fast,
         });
         let info = (self.inlines.len() - 1) as u32;
         self.emit(Ins::Inputs { info });
@@ -2258,20 +2339,24 @@ impl<'p> Lower<'_, 'p, '_> {
                 values: r.values.iter().map(|&o| op(o)).collect(),
                 layout: r.layout.clone(),
                 kind: r.kind.clone(),
+                place: r.place.clone(),
             });
         }
         for s in callee.switches.iter() {
+            let map = s
+                .map
+                .iter()
+                .map(|(t, l)| (t.clone(), at[*l as usize]))
+                .collect();
+            let words = Box::new([]);
             self.switches.push(SwitchInfo {
                 small: s
                     .small
                     .iter()
                     .map(|(t, l)| (t.clone(), at[*l as usize]))
                     .collect(),
-                map: s
-                    .map
-                    .iter()
-                    .map(|(t, l)| (t.clone(), at[*l as usize]))
-                    .collect(),
+                map,
+                words,
                 default: at[s.default as usize],
             });
         }

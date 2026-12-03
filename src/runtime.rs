@@ -6,7 +6,7 @@
 
 use crate::ast::*;
 use crate::project::{Model, Project, name_key};
-use crate::value::{BuildAddress, FieldSchema, OptionSchema, Payload, Schema, Text, Value};
+use crate::value::{BuildAddress, FieldSchema, OptionSchema, Payload, Record, Schema, Text, Value};
 use std::collections::HashMap;
 use std::path::{Component, Path};
 use std::sync::{Arc, Mutex, Weak};
@@ -1376,7 +1376,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 for (k, v) in fields {
                     let v = self.eval(fr, v)?;
                     // Copies the fields first if another name shares them.
-                    Arc::make_mut(&mut r).insert(k.clone(), v);
+                    r.insert(k.clone(), v);
                 }
                 Value::Record(r)
             }
@@ -1650,6 +1650,19 @@ pub(crate) fn is_text(v: &Value, s: &str) -> bool {
         Value::Text(t) | Value::Choice(t) => t.is(s),
         Value::Record(r) => {
             matches!(r.kind(), Some(Value::Text(t) | Value::Choice(t)) if t.is(s))
+        }
+        _ => false,
+    }
+}
+
+/// [`is_text`], `s` a text of the program (compared whole when both are
+/// short).
+#[inline]
+pub(crate) fn is_text_of(v: &Value, s: &Text) -> bool {
+    match v {
+        Value::Text(t) | Value::Choice(t) => t.same(s),
+        Value::Record(r) => {
+            matches!(r.kind(), Some(Value::Text(t) | Value::Choice(t)) if t.same(s))
         }
         _ => false,
     }

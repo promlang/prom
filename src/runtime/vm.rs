@@ -199,8 +199,32 @@ pub(super) fn path<'s>(
     ir: &'s Ir,
     p: u32,
 ) -> Result<&'s Value, Halt> {
-    let p = &ir.paths[p as usize];
-    let Some(mut v) = stack[base + p.slot as usize].as_ref() else {
+    let info = &ir.paths[p as usize];
+    path_from(stack[base + info.slot as usize].as_ref(), ir, info)
+}
+
+/// [`path`] on the frame at `regs` (see [`frame_at`]).
+#[inline]
+fn path_in(regs: *const Option<Value>, ir: &Ir, p: u32) -> Result<&Value, Halt> {
+    let info = &ir.paths[p as usize];
+    debug_assert!(info.slot < ir.regs);
+    // SAFETY: a register of the frame (see `frame_at`); the value is lent
+    // for as long as the instruction that reads it.
+    path_from(
+        unsafe { (*regs.add(info.slot as usize)).as_ref() },
+        ir,
+        info,
+    )
+}
+
+/// The fields of `p` read from `start`, the value of its variable.
+#[inline]
+fn path_from<'s>(
+    start: Option<&'s Value>,
+    ir: &'s Ir,
+    p: &'s super::ir::PathInfo,
+) -> Result<&'s Value, Halt> {
+    let Some(mut v) = start else {
         return match p.unset {
             Ok(c) => Ok(&ir.consts[c as usize]),
             Err(m) => Err(Halt::Error(ir.texts[m as usize].to_string())),
@@ -209,30 +233,139 @@ pub(super) fn path<'s>(
     for (name, hint) in p.names.iter() {
         v = match v {
             Value::Record(r) => r.get_hinted(name, hint).unwrap_or(&MISSING),
-            Value::Missing => {
-                return Err(Halt::Error(format!(
-                    "cannot read `.{name}` of a missing value"
-                )));
-            }
-            other => {
-                return Err(Halt::Error(format!(
-                    "{} has no field `{name}`",
-                    other.kind()
-                )));
-            }
+            other => return Err(no_field(other, name)),
         };
     }
     Ok(v)
 }
 
+/// Why field `name` of `v`, which is not a record, cannot be read.
+#[cold]
+#[inline(never)]
+fn no_field(v: &Value, name: &str) -> Halt {
+    match v {
+        Value::Missing => Halt::Error(format!("cannot read `.{name}` of a missing value")),
+        other => Halt::Error(format!("{} has no field `{name}`", other.kind())),
+    }
+}
+
+/// The first register of the frame at `base`. The frame of a flow has
+/// `ir.regs` registers on the stack, and the IR names no other, so the
+/// virtual machine reaches them from here without checking bounds.
+#[inline(always)]
+fn frame_at(stack: &mut [Option<Value>], base: usize, ir: &Ir) -> *mut Option<Value> {
+    assert!(
+        base + ir.regs as usize <= stack.len(),
+        "the frame is on the stack"
+    );
+    // SAFETY: in bounds, just checked.
+    unsafe { stack.as_mut_ptr().add(base) }
+}
+
+/// Makes a frame of `regs` registers with no value at the top of `stack`.
+#[inline]
+fn push_frame(stack: &mut Vec<Option<Value>>, regs: usize) {
+    let at = stack.len();
+    stack.reserve(regs);
+    // SAFETY: there is room for `regs` more registers; each is written
+    // before the length covers it.
+    unsafe {
+        let p = stack.as_mut_ptr().add(at);
+        for i in 0..regs {
+            p.add(i).write(None);
+        }
+        stack.set_len(at + regs);
+    }
+}
+
+/// [`own`] on the frame at `regs` (see [`frame_at`]).
+#[inline(always)]
+fn own_in(regs: *mut Option<Value>, ir: &Ir, op: Op) -> Result<Value, Halt> {
+    // SAFETY: a register of the frame.
+    let reg = |r: u32| unsafe {
+        debug_assert!(r < ir.regs);
+        &mut *regs.add(r as usize)
+    };
+    Ok(match op {
+        Op::Tmp(r) => reg(r).take().unwrap_or(Value::Missing),
+        Op::Move(r, c) => match reg(r).take() {
+            Some(v) => v,
+            None => ir.consts[c as usize].clone(),
+        },
+        op => read_in(regs, ir, op)?.clone(),
+    })
+}
+
+/// The register has no value: the one it had is dropped only when that
+/// needs it.
+#[inline(always)]
+fn clear(slot: &mut Option<Value>) {
+    if plain(slot) {
+        // SAFETY: the old value frees nothing when it goes.
+        unsafe { std::ptr::write(slot, None) }
+    } else {
+        *slot = None;
+    }
+}
+
+/// `*slot = v`, dropping the value it had only when that needs it.
+#[inline(always)]
+fn put_opt(slot: &mut Option<Value>, v: Option<Value>) {
+    if plain(slot) {
+        // SAFETY: the old value frees nothing when it goes.
+        unsafe { std::ptr::write(slot, v) }
+    } else {
+        *slot = v;
+    }
+}
+
+/// [`read`] on the frame at `regs` (see [`frame_at`]).
+#[inline(always)]
+fn read_in(regs: *const Option<Value>, ir: &Ir, op: Op) -> Result<&Value, Halt> {
+    // SAFETY: a register of the frame; the value is lent for as long as
+    // the instruction that reads it.
+    let reg = |r: u32| unsafe {
+        debug_assert!(r < ir.regs);
+        (*regs.add(r as usize)).as_ref()
+    };
+    Ok(match op {
+        Op::Tmp(r) | Op::Reg(r) => reg(r).unwrap_or(&MISSING),
+        Op::Var(r, label) | Op::Move(r, label) => match reg(r) {
+            Some(v) => v,
+            None => &ir.consts[label as usize],
+        },
+        Op::Const(c) => &ir.consts[c as usize],
+        Op::Path(p) => return path_at(regs, ir, p),
+    })
+}
+
+/// [`path_in`], the commonest case first, in place: one field of a record,
+/// found where it was found last time.
+#[inline(always)]
+fn path_at(regs: *const Option<Value>, ir: &Ir, p: u32) -> Result<&Value, Halt> {
+    let info = &ir.paths[p as usize];
+    debug_assert!(info.slot < ir.regs);
+    // SAFETY: a register of the frame (see `frame_at`).
+    if let (Some(Value::Record(r)), [(name, hint)]) =
+        (unsafe { &*regs.add(info.slot as usize) }, &*info.names)
+        && let Some((n, v)) = r
+            .as_slice()
+            .get(hint.load(std::sync::atomic::Ordering::Relaxed) as usize)
+        && crate::value::Name::ptr_eq(n, name)
+    {
+        return Ok(v);
+    }
+    path_in(regs, ir, p)
+}
+
 /// The text `v` is matched as by `when` and `is one of` on written texts
 /// (see [`is_text`]).
 #[inline]
-fn text_key(v: &Value) -> Option<&str> {
+fn text_key(v: &Value) -> Option<&Text> {
     match v {
-        Value::Text(t) | Value::Choice(t) => Some(t.as_str()),
+        Value::Text(t) | Value::Choice(t) => Some(t),
         Value::Record(r) => match r.kind() {
-            Some(Value::Text(t) | Value::Choice(t)) => Some(t.as_str()),
+            Some(Value::Text(t) | Value::Choice(t)) => Some(t),
             _ => None,
         },
         _ => None,
@@ -247,9 +380,28 @@ pub(super) fn switch_to(s: &super::ir::SwitchInfo, v: &Value) -> u32 {
         Some(k) if s.map.is_empty() => s
             .small
             .iter()
-            .find(|(t, _)| crate::value::same_bytes(t.as_bytes(), k.as_bytes()))
+            .find(|(t, _)| t.same(k))
             .map_or(s.default, |(_, l)| *l),
-        Some(k) => s.map.get(k).copied().unwrap_or(s.default),
+        // A short text: in the table of words (where every short text of
+        // the switch is), probed from its place until an empty one.
+        Some(k) if let Some(w) = k.words() => {
+            let len = s.words.len();
+            if len == 0 {
+                return s.default;
+            }
+            let mut at = super::ir::word_slot(w, len);
+            loop {
+                let (kw, l) = s.words[at];
+                if l == 0 {
+                    return s.default;
+                }
+                if kw == w {
+                    return l - 1;
+                }
+                at = (at + 1) & (len - 1);
+            }
+        }
+        Some(k) => s.map.get(k.as_str()).copied().unwrap_or(s.default),
     }
 }
 
@@ -268,13 +420,20 @@ pub(super) fn fast_count(v: &Value, f: Builtin) -> Option<i64> {
 /// it has one.
 #[inline(always)]
 fn discard(v: Option<Value>) {
-    if matches!(
-        v,
-        None | Some(Value::Int(_) | Value::Num(_) | Value::Bool(_) | Value::Missing)
-    ) {
+    if plain(&v) {
         std::mem::forget(v);
     } else {
         drop(v);
+    }
+}
+
+/// Whether a register's value frees nothing when it goes (see
+/// [`Value::is_plain`]).
+#[inline(always)]
+fn plain(v: &Option<Value>) -> bool {
+    match v {
+        None => true,
+        Some(v) => v.is_plain(),
     }
 }
 
@@ -283,24 +442,26 @@ fn discard(v: Option<Value>) {
 #[inline]
 fn drop_frame(stack: &mut Vec<Option<Value>>, from: usize) {
     for r in &mut stack[from..] {
-        if !matches!(
-            r,
-            None | Some(Value::Int(_) | Value::Num(_) | Value::Bool(_) | Value::Missing)
-        ) {
+        if !plain(r) {
             drop(r.take());
         }
     }
-    // SAFETY: what is left above `from` needs no drop (no value, or a
-    // number, yes/no or `missing`), so it can be forgotten.
+    // SAFETY: what is left above `from` frees nothing when it goes (see
+    // `plain`), so it can be forgotten.
     unsafe { stack.set_len(from.min(stack.len())) };
 }
 
 /// `*slot = Some(v)`, dropping the value it had only when that needs it.
+/// The old value is only looked at, not moved out: the new one is written
+/// straight over it.
 #[inline(always)]
 fn put(slot: &mut Option<Value>, v: Value) {
-    match slot.replace(v) {
-        None | Some(Value::Int(_) | Value::Num(_) | Value::Bool(_) | Value::Missing) => {}
-        old => drop(old),
+    if plain(slot) {
+        // SAFETY: the old value frees nothing when it goes (see `plain`),
+        // so it can be written over.
+        unsafe { std::ptr::write(slot, Some(v)) }
+    } else {
+        *slot = Some(v);
     }
 }
 
@@ -416,7 +577,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 self.stack[nb + slot as usize] = v;
             }
             self.give_back(inputs);
-            let out = self.vm_start(ir, flow, nb);
+            let out = self.vm_start(ir, nb);
             self.stack.truncate(nb);
             return out;
         }
@@ -477,8 +638,8 @@ impl<'p, 'a> Runtime<'p, 'a> {
     /// Runs `flow` on the frame at `nb`, its inputs in their registers
     /// (`None` for one not given): checks that each is there, gives each
     /// its declared shape, and runs the flow. The caller drops the frame.
-    fn vm_start(&mut self, ir: &Ir, flow: &FlowDecl, nb: usize) -> Result<Value, Halt> {
-        self.vm_check(ir, flow, nb)?;
+    fn vm_start(&mut self, ir: &Ir, nb: usize) -> Result<Value, Halt> {
+        self.vm_check(ir, nb)?;
         self.depth += 1;
         let out = self.run_ir(ir, nb);
         self.depth -= 1;
@@ -487,8 +648,38 @@ impl<'p, 'a> Runtime<'p, 'a> {
 
     /// The checks [`Runtime::vm_start`] makes before it runs a flow: not
     /// too deep, every input there, and each of its declared shape.
+    /// The common case first: every input there and of its type as it is,
+    /// found from the IR alone.
     #[inline]
-    fn vm_check(&mut self, ir: &Ir, flow: &FlowDecl, nb: usize) -> Result<(), Halt> {
+    fn vm_check(&mut self, ir: &Ir, nb: usize) -> Result<(), Halt> {
+        if self.depth < MAX_DEPTH {
+            let regs = frame_at(&mut self.stack, nb, ir);
+            let fit = ir
+                .inputs
+                .iter()
+                .zip(ir.fits.iter().zip(ir.schemas.iter()))
+                .all(|(&slot, (&fits, (_, key)))| {
+                    // SAFETY: an input's register is in the frame.
+                    unsafe { &*regs.add(slot as usize) }
+                        .as_ref()
+                        .is_some_and(|v| fits_as_is(fits, *key, v))
+                });
+            if fit {
+                return Ok(());
+            }
+        }
+        self.vm_check_all(ir, nb)
+    }
+
+    /// [`Runtime::vm_check`], each check in turn, for when one may fail or
+    /// an input must be given its type.
+    #[cold]
+    #[inline(never)]
+    fn vm_check_all(&mut self, ir: &Ir, nb: usize) -> Result<(), Halt> {
+        let p = self.p;
+        let Decl::Flow(flow) = &p.modules[ir.module].ast.decls[ir.decl] else {
+            unreachable!("the IR of a flow")
+        };
         if self.depth >= MAX_DEPTH {
             return Err(too_deep());
         }
@@ -590,27 +781,36 @@ impl<'p, 'a> Runtime<'p, 'a> {
         // project's cache (`ir_of`) for as long as the project.
         let mut ir: &Ir = unsafe { &*(ir as *const Ir) };
         let mut base = base;
+        // The frame's registers. The IR names only registers of its frame
+        // (`Ir::regs` of them, made by whoever runs the flow), so they are
+        // reached without a check of bounds; the address is found again
+        // after anything that may move the stack (`sync!`).
+        let mut regs: *mut Option<Value> = frame_at(&mut self.stack, base, ir);
+        macro_rules! sync {
+            () => {
+                regs = frame_at(&mut self.stack, base, ir)
+            };
+        }
+        macro_rules! reg {
+            ($r:expr) => {{
+                let r = $r as usize;
+                debug_assert!(r < ir.regs as usize);
+                // SAFETY: see `regs`.
+                unsafe { &mut *regs.add(r) }
+            }};
+        }
         // The value of an operand, lent.
         macro_rules! rd {
             ($op:expr) => {
-                read(&self.stack, base, ir, $op)?
+                read_in(regs, ir, $op)?
             };
         }
-        // Takes the value of a temporary read once (`None` for the others).
-        macro_rules! tk {
+        // Lets go of a temporary read once, or of a variable read for the
+        // last time, once the instruction has looked at it in place.
+        macro_rules! done {
             ($op:expr) => {
-                match $op {
-                    Op::Tmp(r) | Op::Move(r, _) => self.stack[base + r as usize].take(),
-                    _ => None,
-                }
-            };
-        }
-        // A look at an operand, from what `tk!` took or lent.
-        macro_rules! look {
-            ($taken:expr, $op:expr) => {
-                match &$taken {
-                    Some(v) => v,
-                    None => rd!($op),
+                if let Op::Tmp(r) | Op::Move(r, _) = $op {
+                    clear(reg!(r));
                 }
             };
         }
@@ -618,10 +818,8 @@ impl<'p, 'a> Runtime<'p, 'a> {
         macro_rules! own {
             ($op:expr) => {
                 match $op {
-                    Op::Tmp(r) => self.stack[base + r as usize]
-                        .take()
-                        .unwrap_or(Value::Missing),
-                    Op::Move(r, c) => match self.stack[base + r as usize].take() {
+                    Op::Tmp(r) => (*reg!(r)).take().unwrap_or(Value::Missing),
+                    Op::Move(r, c) => match (*reg!(r)).take() {
                         Some(v) => v,
                         None => ir.consts[c as usize].clone(),
                     },
@@ -632,7 +830,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
         macro_rules! set {
             ($dst:expr, $v:expr) => {{
                 let v = $v;
-                put(&mut self.stack[base + $dst as usize], v);
+                put(reg!($dst), v);
             }};
         }
         loop {
@@ -640,17 +838,18 @@ impl<'p, 'a> Runtime<'p, 'a> {
             pc += 1;
             match *ins {
                 Ins::Mov { dst, a } => set!(dst, own!(a)),
-                Ins::Clear { dst } => discard(self.stack[base + dst as usize].take()),
+                Ins::Clear { dst } => clear(reg!(dst)),
                 Ins::ClearRange { from, to } => {
-                    for r in &mut self.stack[base + from as usize..base + to as usize] {
-                        discard(r.take());
+                    for r in from..to {
+                        let r = reg!(r);
+                        clear(r);
                     }
                 }
                 Ins::Copy { dst, src } => {
-                    let v = self.stack[base + src as usize].clone();
+                    let v = (*reg!(src)).clone();
                     match v {
-                        Some(v) => put(&mut self.stack[base + dst as usize], v),
-                        None => discard(self.stack[base + dst as usize].take()),
+                        Some(v) => put(reg!(dst), v),
+                        None => clear(reg!(dst)),
                     }
                 }
                 Ins::AddInt { dst, a, b } => {
@@ -660,20 +859,23 @@ impl<'p, 'a> Runtime<'p, 'a> {
                     };
                     let v = match ints {
                         Some(sum) => checked(sum)?,
-                        None => self.vm_add(ir, base, a, b)?,
+                        None => {
+                            let v = self.vm_add(ir, base, a, b)?;
+                            sync!();
+                            v
+                        }
                     };
                     set!(dst, v);
                 }
                 Ins::SubInt { dst, a, b } | Ins::MulInt { dst, a, b } => {
                     let sub = matches!(ins, Ins::SubInt { .. });
-                    let (ta, tb) = (tk!(a), tk!(b));
-                    let v = match (look!(ta, a), look!(tb, b)) {
+                    let v = match (rd!(a), rd!(b)) {
                         (Value::Int(x), Value::Int(y)) if sub => checked(x.checked_sub(*y))?,
                         (Value::Int(x), Value::Int(y)) => checked(x.checked_mul(*y))?,
                         (x, y) => binary(if sub { BinOp::Sub } else { BinOp::Mul }, x, y)?,
                     };
-                    discard(ta);
-                    discard(tb);
+                    done!(a);
+                    done!(b);
                     set!(dst, v);
                 }
                 Ins::NeedInt { a, what } => {
@@ -681,21 +883,18 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 }
                 Ins::Jmp { to } => pc = to as usize,
                 Ins::Br { a, t, f } => {
-                    let ta = tk!(a);
-                    let c = condition(look!(ta, a))?;
-                    discard(ta);
+                    let c = condition(rd!(a))?;
+                    done!(a);
                     pc = if c { t } else { f } as usize;
                 }
                 Ins::BrCmp { op, a, b, t, f } => {
-                    let (ta, tb) = (tk!(a), tk!(b));
-                    let c = compare(op, look!(ta, a), look!(tb, b))?;
-                    discard(ta);
-                    discard(tb);
+                    let c = compare(op, rd!(a), rd!(b))?;
+                    done!(a);
+                    done!(b);
                     pc = if c { t } else { f } as usize;
                 }
                 Ins::BrCmpInt { op, a, b, t, f } => {
-                    let (ta, tb) = (tk!(a), tk!(b));
-                    let (x, y) = (look!(ta, a), look!(tb, b));
+                    let (x, y) = (rd!(a), rd!(b));
                     let c = match (x, y) {
                         // As `compare` does: by value, as numbers.
                         (Value::Int(x), Value::Int(y)) => {
@@ -711,48 +910,43 @@ impl<'p, 'a> Runtime<'p, 'a> {
                         }
                         (x, y) => compare(op, x, y)?,
                     };
-                    discard(ta);
-                    discard(tb);
+                    done!(a);
+                    done!(b);
                     pc = if c { t } else { f } as usize;
                 }
                 Ins::BrText { a, text, eq, t, f } => {
-                    let ta = tk!(a);
-                    let c = is_text(look!(ta, a), &ir.texts[text as usize]) == eq;
-                    discard(ta);
+                    let c = is_text_of(rd!(a), &ir.texts[text as usize]) == eq;
+                    done!(a);
                     pc = if c { t } else { f } as usize;
                 }
                 Ins::BrEq { a, b, t, f } => {
-                    let (ta, tb) = (tk!(a), tk!(b));
-                    let c = look!(ta, a) == look!(tb, b);
-                    discard(ta);
-                    discard(tb);
+                    let c = rd!(a) == rd!(b);
+                    done!(a);
+                    done!(b);
                     pc = if c { t } else { f } as usize;
                 }
                 Ins::BrIn { a, b, t, f } => {
-                    let (ta, tb) = (tk!(a), tk!(b));
-                    let v = look!(ta, a);
-                    let found = match look!(tb, b) {
+                    let v = rd!(a);
+                    let found = match rd!(b) {
                         Value::List(list) if !matches!(v, Value::List(_)) => list.contains(v),
                         other => other == v,
                     };
-                    discard(ta);
-                    discard(tb);
+                    done!(a);
+                    done!(b);
                     pc = if found { t } else { f } as usize;
                 }
                 Ins::BrMissing { a, t, f } => {
-                    let ta = tk!(a);
-                    let c = matches!(look!(ta, a), Value::Missing);
-                    discard(ta);
+                    let c = matches!(rd!(a), Value::Missing);
+                    done!(a);
                     pc = if c { t } else { f } as usize;
                 }
                 Ins::BrSet { slot, t, f } => {
-                    let c = self.stack[base + slot as usize].is_some();
+                    let c = (*reg!(slot)).is_some();
                     pc = if c { t } else { f } as usize;
                 }
                 Ins::Switch { a, table } => {
-                    let ta = tk!(a);
-                    let to = switch_to(&ir.switches[table as usize], look!(ta, a));
-                    discard(ta);
+                    let to = switch_to(&ir.switches[table as usize], rd!(a));
+                    done!(a);
                     pc = to as usize;
                 }
                 Ins::IterNext {
@@ -761,11 +955,11 @@ impl<'p, 'a> Runtime<'p, 'a> {
                     item,
                     exit,
                 } => {
-                    let i = match self.stack[base + at as usize] {
+                    let i = match *reg!(at) {
                         Some(Value::Int(i)) => i as usize,
                         _ => usize::MAX,
                     };
-                    let next = match &self.stack[base + list as usize] {
+                    let next = match &*reg!(list) {
                         Some(Value::List(items)) => items.get(i).cloned(),
                         _ => None,
                     };
@@ -782,17 +976,14 @@ impl<'p, 'a> Runtime<'p, 'a> {
                     end,
                     item,
                     exit,
-                } => match (
-                    &self.stack[base + cur as usize],
-                    &self.stack[base + end as usize],
-                ) {
+                } => match (&*reg!(cur), &*reg!(end)) {
                     (Some(Value::Int(c)), Some(Value::Int(e))) if c <= e => {
                         let (c, e) = (*c, *e);
                         set!(item, Value::Int(c));
                         // The counter holds a whole number: nothing to free.
-                        let counter = &mut self.stack[base + cur as usize];
+                        let counter = reg!(cur);
                         if c == e {
-                            discard(counter.take());
+                            clear(counter);
                         } else {
                             put(counter, Value::Int(c + 1));
                         }
@@ -804,7 +995,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                     limit,
                     msg,
                 } => {
-                    let rounds = match self.stack[base + counter as usize] {
+                    let rounds = match *reg!(counter) {
                         Some(Value::Int(n)) => n as u64,
                         _ => 0,
                     };
@@ -824,6 +1015,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                         ir = unsafe { &*f.ir };
                         base = f.base;
                         pc = f.pc;
+                        sync!();
                         set!(f.dst, v);
                         continue;
                     }
@@ -836,12 +1028,24 @@ impl<'p, 'a> Runtime<'p, 'a> {
                     dst,
                     args:
                         [
-                            a @ (Op::Var(..) | Op::Move(..) | Op::Path(_) | Op::Reg(_)),
-                            ..,
+                            a
+                            @ (Op::Var(..) | Op::Move(..) | Op::Path(_) | Op::Reg(_) | Op::Tmp(_)),
+                            b,
+                            c,
                         ],
-                } if fast_count(rd!(a), f).is_some() => {
-                    let n = fast_count(rd!(a), f).unwrap_or(0);
-                    set!(dst, Value::Int(n));
+                } => {
+                    let v = match fast_count(rd!(a), f) {
+                        Some(n) => {
+                            done!(a);
+                            Value::Int(n)
+                        }
+                        None => {
+                            let v = self.vm_builtin(ir, base, f, [a, b, c])?;
+                            sync!();
+                            v
+                        }
+                    };
+                    set!(dst, v);
                 }
                 Ins::Call {
                     f: Builtin::Text(TextFn::StartsWith, _),
@@ -883,7 +1087,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                     // free).
                     for op in [a, b] {
                         if let Op::Tmp(r) = op {
-                            self.stack[base + r as usize] = None;
+                            (*reg!(r)) = None;
                         }
                     }
                     set!(dst, Value::Int(v));
@@ -894,22 +1098,34 @@ impl<'p, 'a> Runtime<'p, 'a> {
                     dst,
                     args:
                         [
-                            a @ (Op::Var(..) | Op::Move(..) | Op::Path(_) | Op::Reg(_)),
-                            b @ (Op::Var(..) | Op::Move(..) | Op::Const(_)),
-                            c @ (Op::Var(..) | Op::Move(..) | Op::Const(_)),
+                            a
+                            @ (Op::Var(..) | Op::Move(..) | Op::Path(_) | Op::Reg(_) | Op::Tmp(_)),
+                            b @ (Op::Var(..) | Op::Move(..) | Op::Const(_) | Op::Tmp(_)),
+                            c @ (Op::Var(..) | Op::Move(..) | Op::Const(_) | Op::Tmp(_)),
                         ],
-                } if matches!(
-                    (rd!(a), rd!(b), rd!(c)),
-                    (Value::Text(_), Value::Int(_), Value::Int(_))
-                ) =>
-                {
-                    let (Value::Text(t), Value::Int(from), Value::Int(to)) =
-                        (rd!(a), rd!(b), rd!(c))
-                    else {
-                        unreachable!()
+                } => {
+                    // Only the text can fail to be read (a path): read
+                    // first, as `vm_builtin` would.
+                    let part = match (rd!(a), rd!(b), rd!(c)) {
+                        (Value::Text(t), Value::Int(from), Value::Int(to)) => {
+                            let (skip, take) = part_range(*from, *to);
+                            Some(Value::Text(t.chars_range(skip, skip.saturating_add(take))))
+                        }
+                        _ => None,
                     };
-                    let (skip, take) = part_range(*from, *to);
-                    let v = Value::Text(t.chars_range(skip, skip.saturating_add(take)));
+                    let v = match part {
+                        Some(v) => {
+                            done!(a);
+                            done!(b);
+                            done!(c);
+                            v
+                        }
+                        None => {
+                            let v = self.vm_builtin(ir, base, Builtin::Part, [a, b, c])?;
+                            sync!();
+                            v
+                        }
+                    };
                     set!(dst, v);
                 }
                 // `is_letter(c)`, `is_numeric(c)`, `is_mark(c)` of a text lent.
@@ -918,23 +1134,44 @@ impl<'p, 'a> Runtime<'p, 'a> {
                     dst,
                     args:
                         [
-                            a @ (Op::Var(..) | Op::Move(..) | Op::Path(_) | Op::Reg(_)),
-                            _,
-                            _,
+                            a
+                            @ (Op::Var(..) | Op::Move(..) | Op::Path(_) | Op::Reg(_) | Op::Tmp(_)),
+                            b,
+                            c,
                         ],
-                } if matches!(rd!(a), Value::Text(_)) => {
-                    let yes = match rd!(a) {
-                        Value::Text(x) => char_test(t, x),
-                        _ => false,
+                } => {
+                    let v = match rd!(a) {
+                        Value::Text(x) => {
+                            let yes = char_test(t, x);
+                            done!(a);
+                            Value::Bool(yes)
+                        }
+                        _ => {
+                            let f = match ins {
+                                Ins::Call { f, .. } => *f,
+                                _ => unreachable!(),
+                            };
+                            let v = self.vm_builtin(ir, base, f, [a, b, c])?;
+                            sync!();
+                            v
+                        }
                     };
-                    set!(dst, Value::Bool(yes));
+                    set!(dst, v);
                 }
                 Ins::Call { f, dst, args } => {
-                    let v = self.vm_builtin(ir, base, f, args)?;
+                    let v = {
+                        let v = self.vm_builtin(ir, base, f, args)?;
+                        sync!();
+                        v
+                    };
                     set!(dst, v);
                 }
                 Ins::Run { dst, call } if ONE => {
-                    let v = self.vm_call(ir, base, call)?;
+                    let v = {
+                        let v = self.vm_call(ir, base, call)?;
+                        sync!();
+                        v
+                    };
                     set!(dst, v);
                 }
                 Ins::Run { dst, call } => {
@@ -950,44 +1187,60 @@ impl<'p, 'a> Runtime<'p, 'a> {
                         base = nb;
                         pc = 0;
                     }
+                    sync!();
                 }
                 Ins::Record { dst, rec } => {
-                    let v = self.vm_record(ir, base, rec)?;
+                    let v = {
+                        let v = self.vm_record(ir, base, rec)?;
+                        sync!();
+                        v
+                    };
                     set!(dst, v);
                 }
                 // A flow run in place whose inputs are all there, each of
                 // its type as it is: nothing to check further.
                 Ins::Inputs { info }
                     if self.depth < MAX_DEPTH
-                        && ir.inlines[info as usize].inputs.iter().all(
-                            |(reg, _, _, key, fits)| {
-                                self.stack[base + *reg as usize]
+                        && ir.inlines[info as usize]
+                            .fast
+                            .iter()
+                            .all(|(reg, key, fits)| {
+                                (*reg!(*reg))
                                     .as_ref()
                                     .is_some_and(|v| fits_as_is(*fits, *key, v))
-                            },
-                        ) => {}
+                            }) => {}
                 // `list[i]` of a list lent, `i` a whole number in range.
                 Ins::Index {
                     dst,
-                    a: a @ (Op::Var(..) | Op::Move(..) | Op::Path(_) | Op::Reg(_)),
+                    a: a @ (Op::Var(..) | Op::Move(..) | Op::Path(_) | Op::Reg(_) | Op::Tmp(_)),
                     b: b @ (Op::Var(..) | Op::Move(..) | Op::Const(_) | Op::Tmp(_)),
-                } if matches!(
-                    (rd!(a), rd!(b)),
-                    (Value::List(items), Value::Int(i)) if *i >= 1 && *i as u64 <= items.len() as u64
-                ) =>
-                {
-                    let v = match (rd!(a), rd!(b)) {
-                        (Value::List(items), Value::Int(i)) => items[(*i - 1) as usize].clone(),
-                        _ => unreachable!(),
+                } => {
+                    // Only the list can fail to be read (a path): read
+                    // first, as `step` would.
+                    let item = match (rd!(a), rd!(b)) {
+                        (Value::List(items), Value::Int(i))
+                            if *i >= 1 && *i as u64 <= items.len() as u64 =>
+                        {
+                            Some(items[(*i - 1) as usize].clone())
+                        }
+                        _ => None,
                     };
-                    // A temporary is read once (a whole number: nothing to
-                    // free).
-                    if let Op::Tmp(r) = b {
-                        self.stack[base + r as usize] = None;
+                    match item {
+                        Some(v) => {
+                            done!(a);
+                            done!(b);
+                            set!(dst, v);
+                        }
+                        None => {
+                            self.step(ir, base, ins)?;
+                            sync!();
+                        }
                     }
-                    set!(dst, v);
                 }
-                ref other => self.step(ir, base, other)?,
+                ref other => {
+                    self.step(ir, base, other)?;
+                    sync!();
+                }
             }
             if ONE {
                 return Ok(Step::At(pc));
@@ -1119,7 +1372,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
             }
             Ins::IsText { dst, a, text, eq } => {
                 let ta = tk!(a);
-                let v = is_text(look!(ta, a), &ir.texts[text as usize]) == eq;
+                let v = is_text_of(look!(ta, a), &ir.texts[text as usize]) == eq;
                 set!(dst, Value::Bool(v));
             }
             Ins::Bin { op, dst, a, b } => {
@@ -1182,7 +1435,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                             .then_some(*key)
                     });
                     // Copies the fields first if another name shares them.
-                    Arc::make_mut(r).insert(u.name.clone(), v);
+                    r.insert(u.name.clone(), v);
                     if let Some(key) = keep {
                         r.set_shape(key);
                     }
@@ -1285,22 +1538,41 @@ impl<'p, 'a> Runtime<'p, 'a> {
     #[inline(never)]
     fn vm_record(&mut self, ir: &Ir, base: usize, rec: u32) -> Result<Value, Halt> {
         let rec = &ir.records[rec as usize];
+        let regs = frame_at(&mut self.stack, base, ir);
         if rec.direct {
+            let mut out = Record::with_capacity(rec.layout.len());
             // Reading these values cannot fail and each is used once:
             // they go straight to their fields.
-            let mut fields = Vec::with_capacity(rec.layout.len());
             for (k, from) in rec.layout.iter() {
                 let v = match from {
-                    Some(i) => own(&mut self.stack, base, ir, rec.values[*i])?,
+                    Some(i) => own_in(regs, ir, rec.values[*i])?,
                     None => rec.kind.clone().unwrap_or(Value::Missing),
                 };
-                fields.push((k.clone(), v));
+                out.push_last(k.clone(), v);
             }
-            return Ok(Value::sorted_record(fields));
+            return Ok(Value::Record(out));
         }
+        if !rec.place.is_empty() {
+            // Each value, as it is worked out, straight to its field.
+            let mut b = Record::builder(rec.layout.len());
+            for (&op, &j) in rec.values.iter().zip(rec.place.iter()) {
+                let v = own_in(regs, ir, op)?;
+                match j {
+                    super::ir::NO_FIELD => discard(Some(v)),
+                    j => b.put_at(j as usize, rec.layout[j as usize].0.clone(), v),
+                }
+            }
+            for (j, (k, from)) in rec.layout.iter().enumerate() {
+                if from.is_none() {
+                    b.put_at(j, k.clone(), rec.kind.clone().unwrap_or(Value::Missing));
+                }
+            }
+            return Ok(Value::Record(b.finish()));
+        }
+        let mut out = Record::with_capacity(rec.layout.len());
         let mut given = self.spare();
         for &op in rec.values.iter() {
-            match own(&mut self.stack, base, ir, op) {
+            match own_in(regs, ir, op) {
                 Ok(v) => given.push(Some(v)),
                 Err(h) => {
                     self.give_back(given);
@@ -1308,19 +1580,15 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 }
             }
         }
-        let fields = rec
-            .layout
-            .iter()
-            .map(|(k, from)| {
-                let v = match from {
-                    Some(i) => given[*i].take(),
-                    None => rec.kind.clone(),
-                };
-                (k.clone(), v.unwrap_or(Value::Missing))
-            })
-            .collect();
+        for (k, from) in rec.layout.iter() {
+            let v = match from {
+                Some(i) => given[*i].take(),
+                None => rec.kind.clone(),
+            };
+            out.push_last(k.clone(), v.unwrap_or(Value::Missing));
+        }
         self.give_back(given);
-        Ok(Value::sorted_record(fields))
+        Ok(Value::Record(out))
     }
 
     /// Runtime entry point: the built-ins with a fixed number of values.
@@ -1539,7 +1807,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
             for (&from, &slot) in c.inputs.iter().zip(callee.inputs.iter()) {
                 self.stack[nb + slot as usize] = take(&mut self.stack, from);
             }
-            self.vm_start(callee, flow, nb)
+            self.vm_start(callee, nb)
         } else {
             let mut inputs = self.spare();
             for &from in c.inputs.iter() {
@@ -1577,14 +1845,17 @@ impl<'p, 'a> Runtime<'p, 'a> {
         // The frame first; then the values given, in written order, each
         // straight into the register of its input.
         let nb = self.stack.len();
-        self.stack.resize(nb + callee.regs as usize, None);
+        push_frame(&mut self.stack, callee.regs as usize);
+        let regs = frame_at(&mut self.stack, base, ir);
+        let new = frame_at(&mut self.stack, nb, callee);
         for (&op, input) in c.args.iter().zip(c.arg_input.iter()) {
-            match own(&mut self.stack, base, ir, op) {
+            match own_in(regs, ir, op) {
+                // SAFETY: an input's register is in the new frame.
                 Ok(v) => match input {
-                    Some(i) => {
-                        let slot = nb + callee.inputs[*i as usize] as usize;
-                        put(&mut self.stack[slot], v);
-                    }
+                    Some(i) => put(
+                        unsafe { &mut *new.add(callee.inputs[*i as usize] as usize) },
+                        v,
+                    ),
                     None => discard(Some(v)),
                 },
                 Err(h) => {
@@ -1596,15 +1867,14 @@ impl<'p, 'a> Runtime<'p, 'a> {
         for (from, &slot) in c.inputs.iter().zip(callee.inputs.iter()) {
             // Inputs not given explicitly are passed by name.
             if let From::Name(Some(s)) = *from {
-                let v = self.stack[base + s as usize].clone();
-                self.stack[nb + slot as usize] = v;
+                // SAFETY: registers of the two frames (the new one above).
+                unsafe {
+                    let v = (*regs.add(s as usize)).clone();
+                    put_opt(&mut *new.add(slot as usize), v);
+                }
             }
         }
-        let p = self.p;
-        let Decl::Flow(flow) = &p.modules[c.module].ast.decls[c.decl] else {
-            unreachable!("a call names a flow")
-        };
-        if let Err(h) = self.vm_check(callee, flow, nb) {
+        if let Err(h) = self.vm_check(callee, nb) {
             drop_frame(&mut self.stack, nb);
             return Err(h);
         }

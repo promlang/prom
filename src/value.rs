@@ -30,7 +30,7 @@ pub enum Value {
     Bool(bool),
     Missing,
     List(Arc<Payload<Vec<Value>>>),
-    Record(Arc<Payload<Fields>>),
+    Record(Record),
     /// One answer of a choice, like `billing`.
     Choice(Text),
     /// A lookup table (`table of T`): text keys, kept sorted by Unicode code
@@ -275,9 +275,11 @@ pub fn kept_names() -> usize {
 }
 
 /// The fields of a record, kept in the order of their names (Unicode code
-/// point order, the byte order of UTF-8, as JSON objects are written). A
-/// record has few fields, so a list searched in order is faster to read,
-/// copy and drop than a tree.
+/// point order, the byte order of UTF-8, as JSON objects are written), as
+/// a list being built or changed. A record has few fields, so a list
+/// searched in order is faster to read, copy and drop than a tree. A
+/// record value keeps its fields in a [`Record`]; both read as a
+/// [`FieldSlice`].
 #[derive(Clone, Default, PartialEq)]
 pub struct Fields(Vec<(Name, Value)>);
 
@@ -286,17 +288,52 @@ impl Fields {
         Fields(Vec::new())
     }
 
-    /// Fields from names and values already in order, each name once.
-    fn from_sorted(fields: Vec<(Name, Value)>) -> Fields {
-        debug_assert!(fields.windows(2).all(|w| *w[0].0 < *w[1].0));
-        Fields(fields)
+    /// Sets field `k`, in its place.
+    pub fn insert(&mut self, k: Name, v: Value) {
+        if let Some((_, old)) = self.0.iter_mut().find(|(n, _)| Name::ptr_eq(n, &k)) {
+            *old = v;
+            return;
+        }
+        match self.0.binary_search_by(|(n, _)| (**n).cmp(&*k)) {
+            Ok(i) => self.0[i].1 = v,
+            Err(i) => self.0.insert(i, (k, v)),
+        }
+    }
+
+    /// [`Fields::insert`], making the name only when the field is new.
+    pub fn insert_str(&mut self, k: &str, v: Value) {
+        match self.0.binary_search_by(|(n, _)| (**n).cmp(k)) {
+            Ok(i) => self.0[i].1 = v,
+            Err(i) => self.0.insert(i, (data_name(k), v)),
+        }
+    }
+}
+
+impl Deref for Fields {
+    type Target = FieldSlice;
+    #[inline]
+    fn deref(&self) -> &FieldSlice {
+        FieldSlice::of(&self.0)
+    }
+}
+
+/// Fields in the order of their names, each name once: what a record
+/// ([`Record`]) and a list of fields being built ([`Fields`]) read as.
+#[repr(transparent)]
+pub struct FieldSlice([(Name, Value)]);
+
+impl FieldSlice {
+    #[inline(always)]
+    fn of(fields: &[(Name, Value)]) -> &FieldSlice {
+        // SAFETY: `FieldSlice` is a transparent wrapper of the slice.
+        unsafe { &*(fields as *const [(Name, Value)] as *const FieldSlice) }
     }
 
     pub fn get(&self, k: &str) -> Option<&Value> {
         self.0.iter().find(|(n, _)| same_name(n, k)).map(|(_, v)| v)
     }
 
-    /// [`Fields::get`], first by the address of the name.
+    /// [`FieldSlice::get`], first by the address of the name.
     pub fn get_name(&self, k: &Name) -> Option<&Value> {
         match self.0.iter().find(|(n, _)| Name::ptr_eq(n, k)) {
             Some((_, v)) => Some(v),
@@ -304,10 +341,11 @@ impl Fields {
         }
     }
 
-    /// [`Fields::get_name`], first at position `hint`, where the field was
-    /// found last time; `hint` then remembers where it is found now. Records
-    /// of one type keep their fields in one order, so a place in the program
-    /// that reads a field of such records mostly looks at one position.
+    /// [`FieldSlice::get_name`], first at position `hint`, where the field
+    /// was found last time; `hint` then remembers where it is found now.
+    /// Records of one type keep their fields in one order, so a place in
+    /// the program that reads a field of such records mostly looks at one
+    /// position.
     #[inline]
     pub(crate) fn get_hinted(
         &self,
@@ -329,8 +367,8 @@ impl Fields {
         Some(&self.0[at].1)
     }
 
-    /// [`Fields::get`], first at position `hint`, where the field was found
-    /// last time; `hint` then remembers where it is found now.
+    /// [`FieldSlice::get`], first at position `hint`, where the field was
+    /// found last time; `hint` then remembers where it is found now.
     #[inline]
     fn get_at(&self, k: &str, hint: &std::sync::atomic::AtomicU32) -> Option<&Value> {
         use std::sync::atomic::Ordering::Relaxed;
@@ -348,32 +386,11 @@ impl Fields {
     /// is), found by the address of its name first.
     #[inline]
     pub(crate) fn kind(&self) -> Option<&Value> {
-        static KIND: OnceLock<Name> = OnceLock::new();
-        self.get_name(KIND.get_or_init(|| name("kind")))
+        self.get_name(name_kind_ref())
     }
 
     pub fn contains_key(&self, k: &str) -> bool {
         self.get(k).is_some()
-    }
-
-    /// Sets field `k`, in its place.
-    pub fn insert(&mut self, k: Name, v: Value) {
-        if let Some((_, old)) = self.0.iter_mut().find(|(n, _)| Name::ptr_eq(n, &k)) {
-            *old = v;
-            return;
-        }
-        match self.0.binary_search_by(|(n, _)| (**n).cmp(&*k)) {
-            Ok(i) => self.0[i].1 = v,
-            Err(i) => self.0.insert(i, (k, v)),
-        }
-    }
-
-    /// [`Fields::insert`], making the name only when the field is new.
-    pub fn insert_str(&mut self, k: &str, v: Value) {
-        match self.0.binary_search_by(|(n, _)| (**n).cmp(k)) {
-            Ok(i) => self.0[i].1 = v,
-            Err(i) => self.0.insert(i, (data_name(k), v)),
-        }
     }
 
     pub fn len(&self) -> usize {
@@ -396,6 +413,23 @@ impl Fields {
     pub fn values(&self) -> impl Iterator<Item = &Value> {
         self.0.iter().map(|(_, v)| v)
     }
+
+    /// A list of the same fields, to change.
+    pub fn to_fields(&self) -> Fields {
+        Fields(self.0.to_vec())
+    }
+}
+
+impl PartialEq for FieldSlice {
+    fn eq(&self, other: &FieldSlice) -> bool {
+        self.0 == other.0
+    }
+}
+
+/// The name `kind`, made once.
+fn name_kind_ref() -> &'static Name {
+    static KIND: OnceLock<Name> = OnceLock::new();
+    KIND.get_or_init(|| name("kind"))
 }
 
 /// Whether two names are the same. Names are short: comparing their bytes
@@ -428,16 +462,463 @@ impl FromIterator<(String, Value)> for Fields {
     }
 }
 
-impl std::ops::Index<&str> for Fields {
+impl std::ops::Index<&str> for FieldSlice {
     type Output = Value;
     fn index(&self, k: &str) -> &Value {
         self.get(k).expect("no field of that name")
     }
 }
 
-impl fmt::Debug for Fields {
+impl fmt::Debug for FieldSlice {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.debug_map().entries(self.iter()).finish()
+    }
+}
+
+impl fmt::Debug for Fields {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        FieldSlice::fmt(self, f)
+    }
+}
+
+/// The fields of a record value, in one block of memory: a count of the
+/// values sharing them, the shape they were last found to have (as a
+/// [`Payload`] keeps it), how many fields there are and room for, then the
+/// fields themselves, in the order of their names. One allocation per
+/// record (not one for the count and one for the list), and a field is
+/// read one load closer to the value.
+///
+/// Like a payload, it is shared and copied on write: a change
+/// ([`Record::insert`]) first copies fields another value shares, and
+/// forgets the shape.
+pub struct Record {
+    ptr: std::ptr::NonNull<RecordHead>,
+}
+
+#[repr(C)]
+struct RecordHead {
+    count: std::sync::atomic::AtomicUsize,
+    shape: AtomicU64,
+    len: u32,
+    cap: u32,
+}
+
+/// Where the fields start in the block of a [`Record`].
+const RECORD_FIELDS: usize = std::mem::size_of::<RecordHead>();
+const _: () = assert!(RECORD_FIELDS.is_multiple_of(std::mem::align_of::<(Name, Value)>()));
+
+// The fields are values and names, which can be shared between threads; the
+// count is atomic, as an `Arc`'s.
+unsafe impl Send for Record {}
+unsafe impl Sync for Record {}
+
+impl Record {
+    fn layout(cap: usize) -> std::alloc::Layout {
+        let size = RECORD_FIELDS + cap * std::mem::size_of::<(Name, Value)>();
+        let align = std::mem::align_of::<RecordHead>().max(std::mem::align_of::<(Name, Value)>());
+        std::alloc::Layout::from_size_align(size, align).expect("a record of a sane size")
+    }
+
+    /// A record with no fields yet, and room for `cap`.
+    pub(crate) fn with_capacity(cap: usize) -> Record {
+        let ptr = match std::ptr::NonNull::new(blocks::take(cap)) {
+            Some(ptr) => ptr,
+            None => {
+                let layout = Record::layout(cap);
+                // SAFETY: the layout is never of size zero (the head is in it).
+                let raw = unsafe { std::alloc::alloc(layout) } as *mut RecordHead;
+                let Some(ptr) = std::ptr::NonNull::new(raw) else {
+                    std::alloc::handle_alloc_error(layout)
+                };
+                ptr
+            }
+        };
+        let head = RecordHead {
+            count: std::sync::atomic::AtomicUsize::new(1),
+            shape: AtomicU64::new(0),
+            len: 0,
+            cap: u32::try_from(cap).expect("a record of fewer than 2^32 fields"),
+        };
+        // SAFETY: a block for `cap` fields that nothing uses: the head is
+        // written.
+        unsafe { ptr.as_ptr().write(head) };
+        Record { ptr }
+    }
+
+    /// Fields already in the order of their names, each name once.
+    pub(crate) fn from_sorted(fields: Vec<(Name, Value)>) -> Record {
+        debug_assert!(fields.windows(2).all(|w| *w[0].0 < *w[1].0));
+        let mut r = Record::with_capacity(fields.len());
+        for (k, v) in fields {
+            r.push_last(k, v);
+        }
+        r
+    }
+
+    #[inline(always)]
+    fn head(&self) -> &RecordHead {
+        // SAFETY: the block lives as long as any `Record` pointing at it.
+        unsafe { self.ptr.as_ref() }
+    }
+
+    #[inline(always)]
+    fn base(&self) -> *mut (Name, Value) {
+        // SAFETY: the fields start right after the head, in the same block.
+        unsafe { (self.ptr.as_ptr() as *mut u8).add(RECORD_FIELDS) as *mut (Name, Value) }
+    }
+
+    /// The fields, in the order of their names.
+    #[inline(always)]
+    pub fn as_slice(&self) -> &[(Name, Value)] {
+        // SAFETY: the first `len` fields are written.
+        unsafe { std::slice::from_raw_parts(self.base(), self.head().len as usize) }
+    }
+
+    /// Whether no other value shares these fields.
+    #[inline]
+    fn is_unique(&self) -> bool {
+        self.head().count.load(Ordering::Acquire) == 1
+    }
+
+    /// Adds field `k` after the others, in a record no other value
+    /// shares; `k` must come after every name already there.
+    #[inline]
+    pub(crate) fn push_last(&mut self, k: Name, v: Value) {
+        debug_assert!(self.is_unique());
+        debug_assert!(self.as_slice().last().is_none_or(|(n, _)| **n < *k));
+        let (len, cap) = (self.head().len, self.head().cap);
+        if len == cap {
+            self.grow(1);
+        }
+        // SAFETY: there is room for field number `len`, and no other value
+        // reads this record.
+        unsafe {
+            self.base().add(len as usize).write((k, v));
+            (*self.ptr.as_ptr()).len = len + 1;
+        }
+    }
+
+    /// Room for `more` fields more, in a record no other value shares.
+    #[cold]
+    fn grow(&mut self, more: usize) {
+        let (len, cap) = (self.head().len as usize, self.head().cap as usize);
+        let want = (len + more).max(cap * 2).max(4);
+        let new = Record::layout(want);
+        // SAFETY: the block was allocated with the layout of `cap` fields;
+        // fields are moved as bytes, which is what moving them is.
+        let raw = unsafe {
+            std::alloc::realloc(
+                self.ptr.as_ptr() as *mut u8,
+                Record::layout(cap),
+                new.size(),
+            )
+        } as *mut RecordHead;
+        let Some(ptr) = std::ptr::NonNull::new(raw) else {
+            std::alloc::handle_alloc_error(new)
+        };
+        self.ptr = ptr;
+        // SAFETY: the record is not shared, so the head can be written.
+        unsafe {
+            (*ptr.as_ptr()).cap = u32::try_from(want).expect("a record of fewer than 2^32 fields")
+        };
+    }
+
+    /// The fields, to change: copied first when another value shares them,
+    /// with room for `more` fields more. The shape is forgotten.
+    fn make_mut(&mut self, more: usize) {
+        if !self.is_unique() {
+            let mut copy = Record::with_capacity(self.head().len as usize + more);
+            for (k, v) in self.as_slice() {
+                copy.push_last(k.clone(), v.clone());
+            }
+            *self = copy;
+        }
+        // SAFETY: the record is not shared now.
+        unsafe { *(*self.ptr.as_ptr()).shape.get_mut() = 0 };
+    }
+
+    /// Sets field `k`, in its place: copies the fields first if another
+    /// value shares them, and forgets the shape.
+    pub fn insert(&mut self, k: Name, v: Value) {
+        self.make_mut(1);
+        let len = self.head().len as usize;
+        // SAFETY: not shared (`make_mut`), so the fields can be changed.
+        let fields = unsafe { std::slice::from_raw_parts_mut(self.base(), len) };
+        if let Some((_, old)) = fields.iter_mut().find(|(n, _)| Name::ptr_eq(n, &k)) {
+            *old = v;
+            return;
+        }
+        match fields.binary_search_by(|(n, _)| (**n).cmp(&*k)) {
+            Ok(i) => fields[i].1 = v,
+            Err(i) => {
+                if self.head().len == self.head().cap {
+                    self.grow(1);
+                }
+                // SAFETY: there is room for one more field; the fields from
+                // `i` on move up one place, as bytes, and `i` is written.
+                unsafe {
+                    let at = self.base().add(i);
+                    std::ptr::copy(at, at.add(1), len - i);
+                    at.write((k, v));
+                    (*self.ptr.as_ptr()).len = (len + 1) as u32;
+                }
+            }
+        }
+    }
+
+    pub(crate) fn has_shape(&self, key: u64) -> bool {
+        self.head().shape.load(Ordering::Relaxed) == key
+    }
+
+    /// A record whose `cap` fields (at most 64) are written in any order:
+    /// see [`RecordBuilder`].
+    pub(crate) fn builder(cap: usize) -> RecordBuilder {
+        assert!(
+            cap <= 64,
+            "a record built in any order has at most 64 fields"
+        );
+        RecordBuilder {
+            rec: Record::with_capacity(cap),
+            cap,
+            written: 0,
+        }
+    }
+
+    /// Whether two records share their fields (as `Arc::ptr_eq`).
+    pub fn ptr_eq(a: &Record, b: &Record) -> bool {
+        a.ptr == b.ptr
+    }
+
+    /// Remembers that the record has the shape `key` (see
+    /// [`Payload::set_shape`]).
+    pub(crate) fn set_shape(&self, key: u64) {
+        self.head().shape.store(key, Ordering::Relaxed);
+    }
+
+    fn shape_cell(&self) -> &AtomicU64 {
+        &self.head().shape
+    }
+}
+
+impl Clone for Record {
+    #[inline]
+    fn clone(&self) -> Record {
+        // As `Arc::clone`: a count past `isize::MAX` aborts.
+        let old = self.head().count.fetch_add(1, Ordering::Relaxed);
+        if old > isize::MAX as usize {
+            std::process::abort();
+        }
+        Record { ptr: self.ptr }
+    }
+}
+
+impl Drop for Record {
+    #[inline]
+    fn drop(&mut self) {
+        // The only holder frees the block at once: no other value can
+        // count itself in meanwhile, as none holds the record (the load
+        // acquires what earlier holders released).
+        if self.head().count.load(Ordering::Acquire) == 1 {
+            self.free();
+            return;
+        }
+        // As `Arc`'s drop: the last holder frees the block.
+        if self.head().count.fetch_sub(1, Ordering::Release) != 1 {
+            return;
+        }
+        std::sync::atomic::fence(Ordering::Acquire);
+        self.free();
+    }
+}
+
+impl Record {
+    #[inline(never)]
+    fn free(&mut self) {
+        let (len, cap) = (self.head().len as usize, self.head().cap as usize);
+        // SAFETY: the last holder: nothing reads the block any more. Each
+        // field is dropped once; a value that frees nothing is not (most
+        // fields are numbers, yes/no and short texts).
+        unsafe {
+            let fields = self.base();
+            for i in 0..len {
+                let (n, v) = &mut *fields.add(i);
+                std::ptr::drop_in_place(n);
+                if !v.is_plain() {
+                    std::ptr::drop_in_place(v);
+                }
+            }
+            if !blocks::give(cap, self.ptr.as_ptr()) {
+                std::alloc::dealloc(self.ptr.as_ptr() as *mut u8, Record::layout(cap));
+            }
+        }
+    }
+}
+
+/// Blocks of records let go of, kept for the next records of the same
+/// size on the same thread: a program makes and drops many small records,
+/// and taking a block from here is much cheaper than from the allocator.
+///
+/// Each thread keeps at most [`blocks::KEEP`] blocks of each size up to
+/// [`blocks::SIZES`] fields (about 130 KB in all), and gives them back to
+/// the allocator when it ends. A block is any block of that size: one
+/// made on another thread is kept by the thread that lets it go.
+mod blocks {
+    use super::{Record, RecordHead};
+    use std::cell::Cell;
+    use std::ptr::null_mut;
+
+    /// The largest record, in fields, whose block is kept.
+    pub(super) const SIZES: usize = 12;
+    /// How many blocks of each size a thread keeps at most.
+    pub(super) const KEEP: u16 = 32;
+
+    /// The blocks kept, one list for each size, linked through their first
+    /// word.
+    struct Kept {
+        first: [Cell<*mut RecordHead>; SIZES + 1],
+        count: [Cell<u16>; SIZES + 1],
+    }
+
+    impl Drop for Kept {
+        fn drop(&mut self) {
+            for (cap, first) in self.first.iter().enumerate() {
+                let mut at = first.replace(null_mut());
+                while !at.is_null() {
+                    // SAFETY: a kept block: its first word links the next,
+                    // and it was allocated for `cap` fields.
+                    unsafe {
+                        let next = *(at as *mut *mut RecordHead);
+                        std::alloc::dealloc(at as *mut u8, Record::layout(cap));
+                        at = next;
+                    }
+                }
+                self.count[cap].set(0);
+            }
+        }
+    }
+
+    thread_local! {
+        static KEPT: Kept = const {
+            Kept {
+                first: [const { Cell::new(null_mut()) }; SIZES + 1],
+                count: [const { Cell::new(0) }; SIZES + 1],
+            }
+        };
+    }
+
+    /// A block kept for `cap` fields, or null.
+    #[inline]
+    pub(super) fn take(cap: usize) -> *mut RecordHead {
+        if cap > SIZES {
+            return null_mut();
+        }
+        KEPT.try_with(|k| {
+            let at = k.first[cap].get();
+            if !at.is_null() {
+                // SAFETY: a kept block links the next one in its first word.
+                k.first[cap].set(unsafe { *(at as *mut *mut RecordHead) });
+                k.count[cap].set(k.count[cap].get() - 1);
+            }
+            at
+        })
+        .unwrap_or(null_mut())
+    }
+
+    /// Keeps the block `at`, for `cap` fields, that nothing uses any more;
+    /// `false` when it is not kept (the caller frees it).
+    #[inline]
+    pub(super) fn give(cap: usize, at: *mut RecordHead) -> bool {
+        if cap > SIZES {
+            return false;
+        }
+        KEPT.try_with(|k| {
+            let n = k.count[cap].get();
+            if n >= KEEP {
+                return false;
+            }
+            // SAFETY: the block is not used: its first word links the list.
+            unsafe { *(at as *mut *mut RecordHead) = k.first[cap].get() };
+            k.first[cap].set(at);
+            k.count[cap].set(n + 1);
+            true
+        })
+        .unwrap_or(false)
+    }
+}
+
+/// A record being made, its fields written in any order (each straight to
+/// its place, in the order of their names), then [`RecordBuilder::finish`]ed
+/// once every one is. Dropped before that, it drops the fields written.
+pub(crate) struct RecordBuilder {
+    /// The record, of length 0 until finished.
+    rec: Record,
+    cap: usize,
+    /// Which fields are written, one bit each.
+    written: u64,
+}
+
+impl RecordBuilder {
+    /// Writes field number `j` (counted in the order of the names): name
+    /// `k`, value `v`. Each field is written once.
+    #[inline]
+    pub(crate) fn put_at(&mut self, j: usize, k: Name, v: Value) {
+        assert!(
+            j < self.cap && self.written & (1 << j) == 0,
+            "a field written once"
+        );
+        // SAFETY: room for `cap` fields; field `j` is not written yet.
+        unsafe { self.rec.base().add(j).write((k, v)) };
+        self.written |= 1 << j;
+    }
+
+    /// The record, every field written.
+    #[inline]
+    pub(crate) fn finish(self) -> Record {
+        let all = if self.cap == 64 {
+            u64::MAX
+        } else {
+            (1u64 << self.cap) - 1
+        };
+        assert_eq!(self.written, all, "every field written");
+        let me = std::mem::ManuallyDrop::new(self);
+        // SAFETY: the record is moved out of the builder, which is never
+        // dropped; every field is written and the record not shared yet.
+        unsafe {
+            let rec = std::ptr::read(&me.rec);
+            (*rec.ptr.as_ptr()).len = me.cap as u32;
+            rec
+        }
+    }
+}
+
+impl Drop for RecordBuilder {
+    fn drop(&mut self) {
+        for j in 0..self.cap {
+            if self.written & (1 << j) != 0 {
+                // SAFETY: field `j` is written, and dropped once.
+                unsafe { std::ptr::drop_in_place(self.rec.base().add(j)) };
+            }
+        }
+    }
+}
+
+impl Deref for Record {
+    type Target = FieldSlice;
+    #[inline(always)]
+    fn deref(&self) -> &FieldSlice {
+        FieldSlice::of(self.as_slice())
+    }
+}
+
+impl PartialEq for Record {
+    fn eq(&self, other: &Record) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl fmt::Debug for Record {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        FieldSlice::fmt(self, f)
     }
 }
 
@@ -547,7 +1028,8 @@ enum Repr {
         char_end: u32,
     },
     /// The bytes themselves (`len` of them, a whole UTF-8 string), and how
-    /// many characters they are.
+    /// many characters they are. The bytes past `len` are always zero
+    /// ([`Text::same`] compares two such texts whole).
     Inline {
         len: u8,
         chars: u8,
@@ -677,6 +1159,51 @@ impl Text {
         same_bytes(self.as_bytes(), s.as_bytes())
     }
 
+    /// Whether the two texts are the same. Two texts kept in the value
+    /// itself are compared whole, in two words: the bytes past the length
+    /// of such a text are always zero.
+    #[inline(always)]
+    pub(crate) fn same(&self, other: &Text) -> bool {
+        match (&self.0, &other.0) {
+            (
+                Repr::Inline {
+                    len: a, bytes: x, ..
+                },
+                Repr::Inline {
+                    len: b, bytes: y, ..
+                },
+            ) => a == b && x == y,
+            _ => same_bytes(self.as_bytes(), other.as_bytes()),
+        }
+    }
+
+    /// A text kept in the value itself, as two words: equal texts kept so
+    /// have equal words (see [`Text::same`]). `None` for a longer text.
+    #[inline(always)]
+    pub(crate) fn words(&self) -> Option<[u64; 2]> {
+        match &self.0 {
+            Repr::Inline { len, chars, bytes } => {
+                let mut b = [0u8; 16];
+                b[0] = *len;
+                b[1] = *chars;
+                b[2..].copy_from_slice(bytes);
+                let (lo, hi) = b.split_at(8);
+                Some([
+                    u64::from_le_bytes(lo.try_into().expect("8 bytes")),
+                    u64::from_le_bytes(hi.try_into().expect("8 bytes")),
+                ])
+            }
+            Repr::Shared { .. } => None,
+        }
+    }
+
+    /// Whether the text is kept in the value itself (dropping it frees
+    /// nothing).
+    #[inline(always)]
+    pub(crate) fn is_inline(&self) -> bool {
+        matches!(self.0, Repr::Inline { .. })
+    }
+
     /// How many characters the text has.
     #[inline]
     pub fn char_len(&self) -> usize {
@@ -698,7 +1225,33 @@ impl Text {
 
     /// Characters `from..to`, counted from 0 with `to` excluded, clamped to
     /// the text. Shares the string, or copies a short part.
+    #[inline]
     pub fn chars_range(&self, from: usize, to: usize) -> Text {
+        // A view of a longer string, all ASCII (a character is a byte),
+        // and a short part of it, the commonest case: the part is copied
+        // straight from the bytes.
+        if let Repr::Shared {
+            data,
+            start,
+            end,
+            char_start,
+            char_end,
+        } = &self.0
+            && end - start == char_end - char_start
+        {
+            let to = to.min((char_end - char_start) as usize);
+            let from = from.min(to);
+            if to - from <= INLINE {
+                let (b, e) = (*start as usize + from, *start as usize + to);
+                let bytes = &data.s.as_bytes()[b..e];
+                // SAFETY: ASCII bytes are a whole UTF-8 string.
+                return Text::inline(unsafe { std::str::from_utf8_unchecked(bytes) }, to - from);
+            }
+        }
+        self.chars_range_any(from, to)
+    }
+
+    fn chars_range_any(&self, from: usize, to: usize) -> Text {
         let to = to.min(self.char_len());
         let from = from.min(to);
         let Repr::Shared {
@@ -906,7 +1459,7 @@ impl From<&str> for Text {
 
 impl PartialEq for Text {
     fn eq(&self, other: &Text) -> bool {
-        same_bytes(self.as_bytes(), other.as_bytes())
+        self.same(other)
     }
 }
 
@@ -964,13 +1517,13 @@ impl Value {
     }
 
     pub fn from_fields(fields: Fields) -> Value {
-        Value::Record(Arc::new(Payload::new(fields)))
+        Value::Record(Record::from_sorted(fields.0))
     }
 
     /// A record made of fields already in the order of their names, each
     /// name once.
     pub(crate) fn sorted_record(fields: Vec<(Name, Value)>) -> Value {
-        Value::from_fields(Fields::from_sorted(fields))
+        Value::Record(Record::from_sorted(fields))
     }
 
     pub fn table(entries: BTreeMap<String, Value>) -> Value {
@@ -1069,6 +1622,18 @@ impl Value {
             Value::Record(r) => r.set_shape(key),
             Value::Table(t) => t.set_shape(key),
             _ => {}
+        }
+    }
+
+    /// Whether letting go of the value frees nothing: a number, yes/no,
+    /// `missing`, or a text or answer kept in the value itself. Such a
+    /// value can be forgotten instead of dropped.
+    #[inline(always)]
+    pub(crate) fn is_plain(&self) -> bool {
+        match self {
+            Value::Int(_) | Value::Num(_) | Value::Bool(_) | Value::Missing => true,
+            Value::Text(t) | Value::Choice(t) => t.is_inline(),
+            _ => false,
         }
     }
 }
@@ -1520,7 +2085,7 @@ impl Schema {
                 .collect::<Result<_, _>>()
                 .map(Value::table_of),
             (Schema::Record { name, fields, .. }, Value::Record(r)) => {
-                conform_fields(name, fields, Fields::clone(r)).map(Value::from_fields)
+                conform_fields(name, fields, r.to_fields()).map(Value::from_fields)
             }
             // A record with a `kind`, or the bare answer of an option
             // whose fields may all be missing.
@@ -1532,7 +2097,7 @@ impl Schema {
                     return self.read(&v.to_json());
                 };
                 let mut r = match v {
-                    Value::Record(r) => Fields::clone(r),
+                    Value::Record(r) => r.to_fields(),
                     _ => Fields::new(),
                 };
                 r.insert(name_kind(), Value::Choice(o.name.as_str().into()));
@@ -1594,7 +2159,7 @@ impl Schema {
     fn fits_keyed(&self, key: Option<u64>, v: &Value) -> bool {
         let payload_shape = |k: u64| match v {
             Value::List(l) => Some((l.has_shape(k), &l.shape)),
-            Value::Record(r) => Some((r.has_shape(k), &r.shape)),
+            Value::Record(r) => Some((r.has_shape(k), r.shape_cell())),
             Value::Table(t) => Some((t.has_shape(k), &t.shape)),
             _ => None,
         };
@@ -1866,7 +2431,7 @@ fn conform_fields(name: &str, fields: &[FieldSchema], r: Fields) -> Result<Field
 }
 
 /// Whether every field of `fields` is in `r` and fits its shape.
-fn fields_fit(fields: &[FieldSchema], r: &Fields) -> bool {
+fn fields_fit(fields: &[FieldSchema], r: &FieldSlice) -> bool {
     fields.iter().all(|f| match r.get_at(&f.name, &f.at) {
         Some(Value::Missing) => f.optional,
         Some(v) => f.schema.fits(v),
@@ -2146,7 +2711,7 @@ mod tests {
         let (Value::Record(a), Value::Record(b)) = (&full, &out) else {
             panic!()
         };
-        assert!(Arc::ptr_eq(a, b));
+        assert!(Record::ptr_eq(a, b));
         // The answers of the AI stay closed.
         let Value::Record(read) = record.read(&full.to_json()).unwrap() else {
             panic!()
