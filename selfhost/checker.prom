@@ -141,6 +141,8 @@ flow_info has:
     inputs: list of text        "the names of its inputs"
     input_types: list of text   "the type of each input, in the same order"
     gives_type: text            "the type of its result, `optional ...` when it may give none; empty when it gives nothing"
+    input_at: table of integer  "for each input name, its place in `inputs` (the first one, for a name listed twice)"
+    line: integer               "the line of the flow, to tell it from another one of the same name"
 
 # The declarations of a module, and where the checker is in it.
 unit has:
@@ -182,6 +184,15 @@ step_found has:
     found: yes/no
     key: text
     step: step
+
+# A name checked for accents (E0207), with where it is written: the token
+# `steps` tokens after the one at `line` and `col`. Its span is worked out
+# only for a problem.
+written_name has:
+    name: text
+    line: integer
+    col: integer
+    steps: integer
 
 # A table inside a type, for E0257: `where` says where, empty when there is
 # none. `seen` are the records already looked into.
@@ -333,12 +344,18 @@ argument has:
 # The report of a project: its problems, sorted as spec/diagnostics.md §4
 # says, and the summary of its modules.
 flow check project as project, gives report:
-    set collected to run collect
+    # The lines of each file are split once, for both passes.
+    set books to []
+    for each m in project.modules:
+        add { file: m.file, tokens: m.tokens, lines: lines(m.source) } to books
+    set collected to run collect with project: project, books: books
     set syms to collected.symbols
     set found to collected.diagnostics
     set units to []
+    set nth to 0
     for each m in project.modules:
-        set book to { file: m.file, tokens: m.tokens, lines: lines(m.source) }
+        set nth to nth + 1
+        set book to books[nth]
         set here to { module: m.name, book: book, symbols: syms }
         add unit { scene: here, declarations: m.tree.declarations } to units
         set found to found + (run check_declarations with scene: here, tree: m.tree)
@@ -491,7 +508,7 @@ flow padded n as integer, gives text:
 
 # The types, flows, `use` and `knowledge` lines of every file (src/check.rs,
 # `collect`): E0201, E0204, E0210, E0212, E0213 and E0207 for choices.
-flow collect project as project, gives collection:
+flow collect project as project and books as list of places.book, gives collection:
     set found to []
     set names to []
     set shorts to table of list of text
@@ -513,8 +530,10 @@ flow collect project as project, gives collection:
     set records to table of list of field_decl
     set choices to table of list of option
     set choice_order to []
+    set nth to 0
     for each m in project.modules:
-        set book to { file: m.file, tokens: m.tokens, lines: lines(m.source) }
+        set nth to nth + 1
+        set book to books[nth]
         set local_types to table of text
         set local_aliases to table of text
         set local_flows to table of flow_info
@@ -554,14 +573,15 @@ flow collect project as project, gives collection:
                     set inputs to []
                     for each i in d.inputs:
                         add i.name to inputs
-                    set local_flows[d.name] to { inputs: inputs, input_types: [], gives_type: "" }
+                    set local_flows[d.name] to { inputs: inputs, input_types: [], gives_type: "", input_at: table of integer, line: d.line }
             if type_name is not "":
-                set at to run places.word_span with book: book, line: d.line, col: d.col, steps: 0
                 if type_name is one of "text", "number", "integer":
+                    set at to run places.word_span with book: book, line: d.line, col: d.col, steps: 0
                     add (run problem with book: book, code: "E0210", at: at, message: "`" + type_name + "` is a built-in type", notes: []) to found
                 else if local_types has type_name:
                     # The first declaration is the one used, here as in the
                     # other files.
+                    set at to run places.word_span with book: book, line: d.line, col: d.col, steps: 0
                     add (run problem with book: book, code: "E0210", at: at, message: "`" + type_name + "` is declared twice in this file", notes: []) to found
                 else:
                     set local_types[type_name] to sym
@@ -624,15 +644,18 @@ flow resolve_declared project as project and symbols as symbols, gives symbols:
                     set done[d.name] to yes
                     set names to []
                     set types to []
+                    set input_at to table of integer
                     for each i in d.inputs:
                         add i.name to names
+                        if not (input_at has i.name):
+                            set input_at[i.name] to count(names)
                         add (run input_type with scene: light, i: i, quiet: yes).ty to types
                     set gives_type to ""
                     if d.gives is not missing:
                         set gives_type to (run resolve_type with scene: light, type: d.gives, quiet: yes).ty
                         if d.gives_optional:
                             set gives_type to "optional " + gives_type
-                    set local_flows[d.name] to { inputs: names, input_types: types, gives_type: gives_type }
+                    set local_flows[d.name] to { inputs: names, input_types: types, gives_type: gives_type, input_at: input_at, line: d.line }
         set flows[m.name] to local_flows
     finish with symbols with fields: fields, variants: variants, flows: flows
 
@@ -657,11 +680,11 @@ flow check_options book as places.book and name as text and line as integer and 
     set seen to table of yes/no
     set named to []
     for each o in options:
-        set at to run places.word_span with book: book, line: o.line, col: o.col, steps: 0
         if seen has o.name:
+            set at to run places.word_span with book: book, line: o.line, col: o.col, steps: 0
             add (run problem with book: book, code: "E0212", at: at, message: "option `" + (run label_text with label: o.name) + "` is listed twice", notes: []) to found
         set seen[o.name] to yes
-        add { name: o.name, at: at } to named
+        add { name: o.name, line: o.line, col: o.col, steps: 0 } to named
     if count(options) is 0:
         set at to run places.word_span with book: book, line: line, col: col, steps: 0
         add (run problem with book: book, code: "E0213", at: at, message: "`" + name + "` has no options", notes: []) to found
@@ -698,15 +721,16 @@ flow check_fields scene as scene and fields as list of field_decl and choice as 
     set seen to table of yes/no
     set named to []
     for each f in fields:
-        set at to run places.word_span with book: book, line: f.line, col: f.col, steps: 0
         if seen has f.name:
+            set at to run places.word_span with book: book, line: f.line, col: f.col, steps: 0
             add (run problem with book: book, code: "E0212", at: at, message: "field `" + f.name + "` is declared twice", notes: []) to found
         set seen[f.name] to yes
         if f.name is "kind" and choice is not "":
+            set at to run places.word_span with book: book, line: f.line, col: f.col, steps: 0
             set note to "a value of `" + choice + "` is written `{\"kind\": \"" + option + "\", ...}` in JSON; give the field another name"
             add (run problem with book: book, code: "E0214", at: at, message: "an option cannot have a field called `kind`: in JSON, `kind` says which option of `" + choice + "` a value is", notes: [note]) to found
         set found to found + (run resolve_type with scene: scene, type: f.type, quiet: no).diagnostics
-        add { name: f.name, at: at } to named
+        add { name: f.name, line: f.line, col: f.col, steps: 0 } to named
     finish with found + (run check_slugs with book: book, names: named)
 
 
@@ -726,7 +750,7 @@ flow slug name as text, gives text:
     finish with out
 
 # Two different names that become the same without accents (E0207).
-flow check_slugs book as places.book and names as list of places.named, gives list of diagnostic:
+flow check_slugs book as places.book and names as list of written_name, gives list of diagnostic:
     set found to []
     set seen to table of text
     for each n in names:
@@ -734,7 +758,8 @@ flow check_slugs book as places.book and names as list of places.named, gives li
         set before to seen[s]
         if before is not missing:
             if before is not n.name:
-                add (run problem with book: book, code: "E0207", at: n.at, message: "`" + n.name + "` and `" + before + "` both become `" + s + "` without accents", notes: ["names are written without accents in JSON and APIs; pick names that stay different"]) to found
+                set at to run places.word_span with book: book, line: n.line, col: n.col, steps: n.steps
+                add (run problem with book: book, code: "E0207", at: at, message: "`" + n.name + "` and `" + before + "` both become `" + s + "` without accents", notes: ["names are written without accents in JSON and APIs; pick names that stay different"]) to found
         else:
             set seen[s] to n.name
     finish with found
@@ -832,11 +857,12 @@ flow resolve_type scene as scene and type as type_node and quiet as yes/no, give
             set n to 0
             for each o in type.options:
                 set n to n + 1
-                set at to run places.option_span with book: book, line: type.line, col: type.col, n: n
                 if seen has o:
+                    set at to run places.option_span with book: book, line: type.line, col: type.col, n: n
                     add (run problem with book: book, code: "E0212", at: at, message: "option `" + (run label_text with label: o) + "` is listed twice", notes: []) to found
                 set seen[o] to yes
-                add { name: o, at: at } to options
+                # Option `n` is the token 2n after the type's first.
+                add { name: o, line: type.line, col: type.col, steps: 2 * n } to options
             set found to found + (run check_slugs with book: book, names: options)
         # Two `ask` lines with the same answers have two types: the place
         # of the type tells them apart.
@@ -1013,7 +1039,7 @@ flow check_test scene as scene and steps as table of list of step and world as o
         set w to (run statements.blank_walk with scene: scene, gives: "") with comparing: yes
 
         # Inputs.
-        set info to value_or(flows[tested], { inputs: [], input_types: [], gives_type: "" })
+        set info to value_or(flows[tested], { inputs: [], input_types: [], gives_type: "", input_at: table of integer, line: 0 })
         set names to info.inputs
         set given to []
         for each i in t.inputs:

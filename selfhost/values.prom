@@ -432,8 +432,12 @@ flow literal_key value as expr, gives text:
 # tabs and other control characters escaped.
 flow debug_text t as text, gives text:
     set out to "\""
+    # The control characters, made when a character may be one.
+    set controls to []
     for each c in characters(t):
-        if c is "\"":
+        if is_letter(c) or is_numeric(c) or c is " ":
+            set out to out + c
+        else if c is "\"":
             set out to out + "\\\""
         else if c is "\\":
             set out to out + "\\\\"
@@ -446,12 +450,17 @@ flow debug_text t as text, gives text:
         else if c is character_of(0):
             set out to out + "\\0"
         else:
+            if count(controls) is 0:
+                for each n from 1 to 31:
+                    add character_of(n) to controls
+                add character_of(127) to controls
             set code to -1
-            for each n from 1 to 31:
-                if c is character_of(n):
-                    set code to n
-            if c is character_of(127):
-                set code to 127
+            if c is one of controls:
+                for each n from 1 to 31:
+                    if c is character_of(n):
+                        set code to n
+                if c is character_of(127):
+                    set code to 127
             if code >= 0:
                 set out to out + "\\u{" + (run hex with n: code) + "}"
             else:
@@ -513,10 +522,13 @@ flow narrow w as statements.walk and path as text and ty as text, gives text:
 flow narrowed_option w as statements.walk and path as text and choice as text, gives text:
     if path is "":
         finish with ""
-    for each k from 1 to count(w.narrowed):
-        set parts to split(w.narrowed[count(w.narrowed) - k + 1], "\u{1}")
-        if parts[1] is path and parts[2] is choice:
-            finish with parts[3]
+    # The last fact on the path and the choice: `<path>\u{1}<choice>\u{1}<option>`.
+    set head to path + "\u{1}" + choice + "\u{1}"
+    set size to count(w.narrowed)
+    for each k from 1 to size:
+        set n to w.narrowed[size - k + 1]
+        if starts_with(n, head):
+            finish with part(n, length(head) + 1, length(n))
     finish with ""
 
 # The type of a field that every option of the choice has, with the same
@@ -558,6 +570,11 @@ flow type_of scene as checker.scene and w as statements.walk and value as expr, 
     when value is "missing":
         finish with w with ty: "missing"
     when value is "name":
+        # Most names are made in the flow and not optional: their type is
+        # known at once.
+        set v to run statements.lookup with w: w, name: value.name
+        if v.kind is not "" and not starts_with(v.ty, "optional "):
+            finish with w with ty: v.ty
         finish with run type_of_name with scene: scene, w: w, value: value
     when value is "field":
         finish with run type_of_field with scene: scene, w: w, value: value
@@ -609,7 +626,7 @@ flow type_of scene as checker.scene and w as statements.walk and value as expr, 
             set t to now.ty
             if elem is "unknown":
                 set elem to t
-            else if not (run assignable with expected: elem, actual: t):
+            else if elem is not t and not (run assignable with expected: elem, actual: t):
                 if run assignable with expected: t, actual: elem:
                     set elem to t
                 else:
@@ -635,7 +652,9 @@ flow type_of_name scene as checker.scene and w as statements.walk and value as e
         set name to value.name
         set v to run statements.lookup with w: w, name: name
         if v.kind is not "":
-            finish with w with ty: (run narrow with w: w, path: name, ty: v.ty)
+            if starts_with(v.ty, "optional "):
+                finish with w with ty: (run narrow with w: w, path: name, ty: v.ty)
+            finish with w with ty: v.ty
         set notes to []
         if name is one of w.partial:
             add "`" + name + "` is made in some of the branches above, but not in every one that goes on to here; make it in each of them, or before the branches" to notes
@@ -657,12 +676,31 @@ flow type_of_name scene as checker.scene and w as statements.walk and value as e
 # option is known, or `node.done`, a value of an option.
 flow type_of_field scene as checker.scene and w as statements.walk and value as expr, gives statements.walk:
     when value is "field":
-        set made to run option_value with scene: scene, w: w, value: value
-        if made.ty is not "":
-            finish with made
+        # `node.done` names no value of the flow: most fields are read from
+        # one, and are not looked for among the options.
+        set base to value.value
+        set base_path to ""
+        set root to ""
+        when base is "name":
+            set base_path to base.name
+            set root to base.name
+        otherwise:
+            set base_path to run path_of with value: base
+            set root to first(split(base_path, "."))
+        set v to run statements.lookup with w: w, name: root
+        if base_path is not "" and v.kind is "":
+            set made to run option_value with scene: scene, w: w, value: value
+            if made.ty is not "":
+                finish with made
         set syms to scene.symbols
-        set now to run type_of with scene: scene, w: w, value: value.value
-        set bt to now.ty
+        # A field of a name made in the flow, not optional: the name's type
+        # is known at once (values.type_of would find the same).
+        set bt to v.ty
+        if base_path is not root or v.kind is "" or starts_with(bt, "optional "):
+            set now to run type_of with scene: scene, w: w, value: value.value
+            set bt to now.ty
+        else:
+            set now to w
         if starts_with(bt, "optional "):
             set note to "check `" + (run expr_text with value: value.value) + " is not missing` before reading `." + value.name + "`"
             set now to run err with scene: scene, w: now, code: "W0280", at: (run span_of with scene: scene, value: value.value), message: "this value may be missing", notes: [note]
@@ -676,11 +714,13 @@ flow type_of_field scene as checker.scene and w as statements.walk and value as 
                 set message to (run shown with ty: bt) + " has no field `" + value.name + "`"
                 set now to run err with scene: scene, w: now, code: "E0251", at: (run field_span with scene: scene, value: value), message: message, notes: ["fields: " + (run field_names with fields: fields)]
         else if run is_variant with symbols: syms, ty: bt:
-            set now to run variant_field with scene: scene, w: now, base: value.value, choice: bt, name: value.name, at: (run field_span with scene: scene, value: value)
+            set now to run variant_field with scene: scene, w: now, field: value, base: value.value, choice: bt, name: value.name
             set ft to now.ty
         else if bt is not "unknown":
             set now to run err with scene: scene, w: now, code: "E0251", at: (run field_span with scene: scene, value: value), message: (run shown with ty: bt) + " has no fields", notes: []
-        finish with now with ty: (run narrow with w: now, path: (run path_of with value: value), ty: ft)
+        if starts_with(ft, "optional ") and base_path is not "":
+            finish with now with ty: (run narrow with w: now, path: base_path + "." + value.name, ty: ft)
+        finish with now with ty: ft
     otherwise:
         finish with w with ty: "unknown"
 
@@ -717,31 +757,31 @@ flow option_value scene as checker.scene and w as statements.walk and value as e
     otherwise:
         finish with w with ty: ""
 
-# `base.name` where `base` is a value of the choice with fields `choice`.
-# Its fields are known only where the option is (E0259).
-flow variant_field scene as checker.scene and w as statements.walk and base as expr and choice as text and name as text and at as places.span, gives statements.walk:
+# `base.name` (the value `field`) where `base` is a value of the choice with
+# fields `choice`. Its fields are known only where the option is (E0259).
+flow variant_field scene as checker.scene and w as statements.walk and field as expr and base as expr and choice as text and name as text, gives statements.walk:
     set syms to scene.symbols
-    set cname to run shown with ty: choice
     set opt to run narrowed_option with w: w, path: (run path_of with value: base), choice: choice
     if opt is "":
         set shared to run shared_field with symbols: syms, choice: choice, name: name
         if shared is not "":
             finish with w with ty: shared
+        set cname to run shown with ty: choice
         set path to run expr_text with value: base
         set notes to ["read `." + name + "` inside `when " + path + " is <option>:` or after `if " + path + " is <option>`, where `" + path + "` is known to be that option", "only a field that every option of `" + cname + "` has, with the same type, can be read anywhere"]
         if (run path_of with value: base) is "":
             add "give the value a name first (`set x to ...`), then write `when x is <option>:`" to notes
-        set now to run err with scene: scene, w: w, code: "E0259", at: at, message: "`" + path + "` may be any option of `" + cname + "`, so its fields are not known here", notes: notes
+        set now to run err with scene: scene, w: w, code: "E0259", at: (run field_span with scene: scene, value: field), message: "`" + path + "` may be any option of `" + cname + "`, so its fields are not known here", notes: notes
         finish with now with ty: "unknown"
     set fields to run option_fields with symbols: syms, ty: choice, option: opt
     set t to run field_type with fields: fields, name: name
     if t is not "":
         finish with w with ty: t
-    set owner to cname + "." + (run checker.label_text with label: opt)
+    set owner to (run shown with ty: choice) + "." + (run checker.label_text with label: opt)
     set note to owner + " has no fields"
     if count(fields) > 0:
         set note to "fields: " + (run field_names with fields: fields)
-    set now to run err with scene: scene, w: w, code: "E0251", at: at, message: owner + " has no field `" + name + "`", notes: [note]
+    set now to run err with scene: scene, w: w, code: "E0251", at: (run field_span with scene: scene, value: field), message: owner + " has no field `" + name + "`", notes: [note]
     finish with now with ty: "unknown"
 
 # `items[i]` or `table[key]`.
@@ -777,7 +817,7 @@ flow type_of_record scene as checker.scene and w as statements.walk and value as
             set now to run type_fields with scene: scene, w: w, fields: value.fields
             finish with now with ty: "unknown"
         set written to value_or(value.type, "")
-        set start to run statements.record_type_start with book: scene.book, line: value.line, col: value.col, type: written
+        # Where the type is written is worked out only for a problem.
         set c to run checker.variant_choice with symbols: syms, module: scene.module, name: written
         if c is not "":
             set opt to last(split(written, "."))
@@ -786,20 +826,24 @@ flow type_of_record scene as checker.scene and w as statements.walk and value as
                 set name to (run shown with ty: c) + "." + (run checker.label_text with label: opt)
                 set now to run check_fields with scene: scene, w: now, value: value, fields: value.fields, declared: (run option_fields with symbols: syms, ty: c, option: opt), owner: name, given: no
             else:
+                set start to run statements.record_type_start with book: scene.book, line: value.line, col: value.col, type: written
                 set last_at to run places.dotted_last with book: scene.book, i: start
                 set now to run no_option with scene: scene, w: now, choice: c, option: opt, at: (run places.token_span with book: scene.book, first: last_at, last: last_at)
                 set now to run type_fields with scene: scene, w: now, fields: value.fields
             finish with now with ty: c
         set r to run checker.resolve_name with symbols: syms, module: scene.module, name: written
-        set at to run places.dotted_span with book: scene.book, i: start
         if r.kind is "found":
             if starts_with(r.value, "choice "):
+                set start to run statements.record_type_start with book: scene.book, line: value.line, col: value.col, type: written
+                set at to run places.dotted_span with book: scene.book, i: start
                 set now to run err with scene: scene, w: w, code: "E0250", at: at, message: "`" + written + "` is a set of answers, not a record with fields", notes: []
                 set now to run type_fields with scene: scene, w: now, fields: value.fields
                 finish with now with ty: "unknown"
             set now to run check_record_fields with scene: scene, w: w, value: value, ty: r.value, given: no
             finish with now with ty: r.value
         set now to w
+        set start to run statements.record_type_start with book: scene.book, line: value.line, col: value.col, type: written
+        set at to run places.dotted_span with book: scene.book, i: start
         if r.kind is "ambiguous":
             set now to now with diagnostics: now.diagnostics + [(run checker.ambiguous_type with scene: scene, name: written, found_in: r.places, start: start, at: at)]
         else:
@@ -816,10 +860,9 @@ flow type_of_update scene as checker.scene and w as statements.walk and value as
         set syms to scene.symbols
         set now to run type_of with scene: scene, w: w, value: value.value
         set bt to now.ty
-        set base_at to run span_of with scene: scene, value: value.value
         set path to run expr_text with value: value.value
         if starts_with(bt, "optional "):
-            set now to run err with scene: scene, w: now, code: "W0280", at: base_at, message: "this value may be missing", notes: ["check `" + path + " is not missing` before copying it with `with`"]
+            set now to run err with scene: scene, w: now, code: "W0280", at: (run span_of with scene: scene, value: value.value), message: "this value may be missing", notes: ["check `" + path + " is not missing` before copying it with `with`"]
             set bt to part(bt, 10, length(bt))
         set declared to []
         set owner to ""
@@ -831,7 +874,7 @@ flow type_of_update scene as checker.scene and w as statements.walk and value as
             set opt to run narrowed_option with w: now, path: (run path_of with value: value.value), choice: bt
             if opt is "":
                 set note to "copy it with `with` inside `when " + path + " is <option>:`, where `" + path + "` is known to be that option"
-                set now to run err with scene: scene, w: now, code: "E0259", at: base_at, message: "`" + path + "` may be any option of `" + cname + "`, so its fields are not known here", notes: [note]
+                set now to run err with scene: scene, w: now, code: "E0259", at: (run span_of with scene: scene, value: value.value), message: "`" + path + "` may be any option of `" + cname + "`, so its fields are not known here", notes: [note]
                 set now to run type_fields with scene: scene, w: now, fields: value.fields
                 finish with now with ty: bt
             set declared to run option_fields with symbols: syms, ty: bt, option: opt
@@ -840,20 +883,21 @@ flow type_of_update scene as checker.scene and w as statements.walk and value as
             set now to run type_fields with scene: scene, w: now, fields: value.fields
             finish with now with ty: "unknown"
         else:
-            set now to run err with scene: scene, w: now, code: "E0247", at: base_at, message: "`with` makes a copy of a record with other values in some fields, but this is " + (run shown with ty: bt), notes: []
+            set now to run err with scene: scene, w: now, code: "E0247", at: (run span_of with scene: scene, value: value.value), message: "`with` makes a copy of a record with other values in some fields, but this is " + (run shown with ty: bt), notes: []
             set now to run type_fields with scene: scene, w: now, fields: value.fields
             finish with now with ty: "unknown"
         set seen to []
         for each f in value.fields:
-            set at to run name_span with scene: scene, line: f.line, col: f.col
             set fty to run field_type with fields: declared, name: f.name
             if fty is not "":
                 set now to run check_expr with scene: scene, w: now, value: f.value, expected: fty
             else:
+                set at to run name_span with scene: scene, line: f.line, col: f.col
                 set notes to ["fields: " + (run field_names with fields: declared), "`with` only changes fields the type has; to make a record with other fields, write a new one"]
                 set now to run err with scene: scene, w: now, code: "E0247", at: at, message: owner + " has no field `" + f.name + "`, so `with` cannot set it", notes: notes
                 set now to run type_of with scene: scene, w: now, value: f.value
             if f.name is one of seen:
+                set at to run name_span with scene: scene, line: f.line, col: f.col
                 set now to run err with scene: scene, w: now, code: "E0252", at: at, message: "field `" + f.name + "` is set twice", notes: []
             add f.name to seen
         finish with now with ty: bt
@@ -865,7 +909,11 @@ flow type_of_update scene as checker.scene and w as statements.walk and value as
 
 # A condition: yes/no (E0255).
 flow check_cond scene as checker.scene and w as statements.walk and value as expr, gives statements.walk:
-    set now to run type_of with scene: scene, w: w, value: value
+    # Most conditions compare: typed by their own flow, as type_of does.
+    when value is "binary":
+        set now to run type_of_binary with scene: scene, w: w, value: value
+    otherwise:
+        set now to run type_of with scene: scene, w: w, value: value
     if now.ty is not one of "yes/no", "unknown":
         set now to run err with scene: scene, w: now, code: "E0255", at: (run span_of with scene: scene, value: value), message: "a condition must be yes/no, found " + (run shown with ty: now.ty), notes: []
     finish with now
@@ -1034,8 +1082,11 @@ flow type_of_binary scene as checker.scene and w as statements.walk and value as
         set now to run type_of with scene: scene, w: now, value: value.right
         set rt to now.ty
         if op is one of "<", "<=", ">", ">=":
-            set now to run numeric_operand with scene: scene, w: now, value: value.left, ty: lt, op: op
-            set now to run numeric_operand with scene: scene, w: now, value: value.right, ty: rt, op: op
+            # Numbers are fine as they are; only others are looked into.
+            if not (run is_numeric with ty: lt):
+                set now to run numeric_operand with scene: scene, w: now, value: value.left, ty: lt, op: op
+            if not (run is_numeric with ty: rt):
+                set now to run numeric_operand with scene: scene, w: now, value: value.right, ty: rt, op: op
             finish with now with ty: "yes/no"
         if op is "+":
             if lt is "text" and rt is "text":
@@ -1064,8 +1115,10 @@ flow type_of_binary scene as checker.scene and w as statements.walk and value as
                 set message to "`+` joins text with text or adds numbers, found " + (run shown with ty: lt) + " and " + (run shown with ty: rt)
                 set now to run err with scene: scene, w: now, code: "E0250", at: (run span_of with scene: scene, value: bad), message: message, notes: [note]
                 finish with now with ty: "text"
-        set now to run numeric_operand with scene: scene, w: now, value: value.left, ty: lt, op: op
-        set now to run numeric_operand with scene: scene, w: now, value: value.right, ty: rt, op: op
+        if not (run is_numeric with ty: lt):
+            set now to run numeric_operand with scene: scene, w: now, value: value.left, ty: lt, op: op
+        if not (run is_numeric with ty: rt):
+            set now to run numeric_operand with scene: scene, w: now, value: value.right, ty: rt, op: op
         if op is "/":
             finish with now with ty: "number"
         finish with now with ty: (run arith_result with left: lt, right: rt)
@@ -1127,35 +1180,73 @@ flow answer_name w as statements.walk and value as expr, gives yes/no:
 # Records and lists written out take their type from here; a bare name can
 # stand for an answer of a choice.
 flow check_expr scene as checker.scene and w as statements.walk and value as expr and expected as text, gives statements.walk:
-    set syms to scene.symbols
     set target to expected
-    if value is not "missing":
-        set target to run strip_optional with ty: expected
-    if value is "record" and value.type is missing:
-        if starts_with(target, "record "):
-            finish with run check_record_fields with scene: scene, w: w, value: value, ty: target, given: no
-        if run is_variant with symbols: syms, ty: target:
-            finish with run variant_record with scene: scene, w: w, value: value, choice: target
-    if value is "list" and starts_with(target, "list of "):
-        set now to w
-        for each item in value.items:
-            set now to run check_expr with scene: scene, w: now, value: item, expected: part(target, 9, length(target))
+    if starts_with(expected, "optional ") and value is not "missing":
+        set target to part(expected, 10, length(expected))
+    set choice to starts_with(target, "choice ") or starts_with(target, "one of ")
+    # The type of a name made in the flow, not optional, is known at once
+    # (as type_of finds it); empty otherwise.
+    set actual to ""
+    when value is "record":
+        if value.type is missing:
+            if starts_with(target, "record "):
+                finish with run check_record_fields with scene: scene, w: w, value: value, ty: target, given: no
+            if run is_variant with symbols: scene.symbols, ty: target:
+                finish with run variant_record with scene: scene, w: w, value: value, choice: target
+    when value is "list":
+        if starts_with(target, "list of "):
+            set now to w
+            for each item in value.items:
+                set now to run check_expr with scene: scene, w: now, value: item, expected: part(target, 9, length(target))
+            finish with now
+    when value is "text":
+        if choice:
+            if value.value is one of (run options_of with symbols: scene.symbols, ty: target):
+                finish with run bare_option with scene: scene, w: w, value: value, choice: target, label: value.value
+    when value is "name":
+        set found to run statements.lookup with w: w, name: value.name
+        if found.kind is "":
+            if choice:
+                if value.name is one of (run options_of with symbols: scene.symbols, ty: target):
+                    finish with run bare_option with scene: scene, w: w, value: value, choice: target, label: value.name
+                finish with run err with scene: scene, w: w, code: "E0261", at: (run span_of with scene: scene, value: value), message: "`" + value.name + "` is not one of the answers (" + (run shown with ty: target) + ")", notes: []
+        else if not starts_with(found.ty, "optional "):
+            set actual to found.ty
+    # The commonest values typed by their own flow, as type_of does.
+    when value is "field":
+        set now to run type_of_field with scene: scene, w: w, value: value
+        if expected is now.ty or (run assignable with expected: expected, actual: now.ty):
+            finish with now
+        finish with run not_expected with scene: scene, w: now, value: value, expected: expected
+    when value is "binary":
+        set now to run type_of_binary with scene: scene, w: w, value: value
+        if expected is now.ty or (run assignable with expected: expected, actual: now.ty):
+            finish with now
+        finish with run not_expected with scene: scene, w: now, value: value, expected: expected
+    when value is "run":
+        set now to run check_run with scene: scene, w: w, line: value.line, col: value.col, hand_over: no, target: value.target, arguments: value.arguments
+        if expected is now.ty or (run assignable with expected: expected, actual: now.ty):
+            finish with now
+        finish with run not_expected with scene: scene, w: now, value: value, expected: expected
+    otherwise:
+        set actual to ""
+    if actual is "":
+        set now to run type_of with scene: scene, w: w, value: value
+        set actual to now.ty
+    else:
+        set now to w with ty: actual
+    # A type fits itself: most values are of the type wanted.
+    if expected is actual or (run assignable with expected: expected, actual: actual):
         finish with now
-    if value is "text" and (run is_choice with ty: target):
-        if value.value is one of (run options_of with symbols: syms, ty: target):
-            finish with run bare_option with scene: scene, w: w, value: value, choice: target, label: value.value
-    if value is "name" and (run is_choice with ty: target) and (run statements.lookup with w: w, name: value.name).kind is "":
-        if value.name is one of (run options_of with symbols: syms, ty: target):
-            finish with run bare_option with scene: scene, w: w, value: value, choice: target, label: value.name
-        finish with run err with scene: scene, w: w, code: "E0261", at: (run span_of with scene: scene, value: value), message: "`" + value.name + "` is not one of the answers (" + (run shown with ty: target) + ")", notes: []
-    set now to run type_of with scene: scene, w: w, value: value
-    set actual to now.ty
-    if run assignable with expected: expected, actual: actual:
-        finish with now
+    finish with run not_expected with scene: scene, w: now, value: value, expected: expected
+
+# E0250: a value whose type, in the walk's `ty`, is not the type wanted.
+flow not_expected scene as checker.scene and w as statements.walk and value as expr and expected as text, gives statements.walk:
+    set actual to w.ty
     set notes to []
     if starts_with(actual, "optional ") and (run assignable with expected: expected, actual: part(actual, 10, length(actual))):
         add "the value may be missing; check it with `is not missing` first" to notes
-    finish with run err with scene: scene, w: now, code: "E0250", at: (run span_of with scene: scene, value: value), message: "expected " + (run shown with ty: expected) + ", found " + (run shown with ty: actual), notes: notes
+    finish with run err with scene: scene, w: w, code: "E0250", at: (run span_of with scene: scene, value: value), message: "expected " + (run shown with ty: expected) + ", found " + (run shown with ty: actual), notes: notes
 
 # `{ kind: ask, name: "x" }` where a value of a choice with fields is
 # wanted: the option given as a field, as in JSON.
@@ -1244,9 +1335,9 @@ flow check_fields scene as checker.scene and w as statements.walk and value as e
     set now to w
     set seen to []
     for each f in fields:
-        set at to run name_span with scene: scene, line: f.line, col: f.col
         set fty to run field_type with fields: declared, name: f.name
         if fty is "":
+            set at to run name_span with scene: scene, line: f.line, col: f.col
             set now to run err with scene: scene, w: now, code: "E0252", at: at, message: owner + " has no field `" + f.name + "`", notes: ["fields: " + (run field_names with fields: declared)]
             set now to run type_of with scene: scene, w: now, value: f.value
         else if given:
@@ -1254,6 +1345,7 @@ flow check_fields scene as checker.scene and w as statements.walk and value as e
         else:
             set now to run check_expr with scene: scene, w: now, value: f.value, expected: fty
         if f.name is one of seen:
+            set at to run name_span with scene: scene, line: f.line, col: f.col
             set now to run err with scene: scene, w: now, code: "E0252", at: at, message: "field `" + f.name + "` is set twice", notes: []
         add f.name to seen
     set left_out to []
@@ -1275,9 +1367,7 @@ flow check_run scene as checker.scene and w as statements.walk and line as integ
     set syms to scene.symbols
     set book to scene.book
     set now to w
-    set target_at to (run places.token_at with book: book, line: line, col: col) + 1
-    if hand_over:
-        set target_at to target_at + 2
+    # Where the target is written is worked out only for a problem.
     set parts to split(target, ".")
     set home to ""
     set name to last(parts)
@@ -1286,6 +1376,7 @@ flow check_run scene as checker.scene and w as statements.walk and line as integ
     else if count(parts) is 2:
         set m to run checker.resolve_module with symbols: syms, module: scene.module, name: parts[1]
         if m.kind is "ambiguous":
+            set target_at to run target_token with book: book, line: line, col: col, hand_over: hand_over
             set at_module to run places.token_span with book: book, first: target_at, last: target_at
             set problem to run checker.ambiguous_module with book: book, name: parts[1], found_in: m.places, at: at_module
             set now to now with diagnostics: now.diagnostics + [problem]
@@ -1296,22 +1387,27 @@ flow check_run scene as checker.scene and w as statements.walk and line as integ
         if m.kind is "found":
             set home to m.value
     set found_info to value_or(syms.flows[home], table of checker.flow_info)[name]
-    set target_span to run places.dotted_span with book: book, i: target_at
     if home is "" or found_info is missing:
-        set now to run err with scene: scene, w: now, code: "E0253", at: target_span, message: "no flow `" + target + "`", notes: []
+        set now to run err with scene: scene, w: now, code: "E0253", at: (run target_span with book: book, line: line, col: col, hand_over: hand_over), message: "no flow `" + target + "`", notes: []
         for each a in arguments:
             set now to run type_of with scene: scene, w: now, value: a.value
         finish with now with ty: "unknown"
-    set info to value_or(found_info, { inputs: [], input_types: [], gives_type: "" })
+    set info to value_or(found_info, { inputs: [], input_types: [], gives_type: "", input_at: table of integer, line: 0 })
+    set input_at to info.input_at
     set passed to []
     for each a in arguments:
         add a.name to passed
-        set found to no
-        for each n from 1 to count(info.inputs):
-            if not found and info.inputs[n] is a.name:
-                set found to yes
-                set now to run check_given with scene: scene, w: now, value: a.value, expected: info.input_types[n]
-        if not found:
+        # The first input of that name.
+        set found_at to value_or(input_at[a.name], 0)
+        if found_at > 0:
+            set given to a.value
+            # Only a record or a list written out is given differently from
+            # a value checked against its type.
+            if given is "record" or given is "list":
+                set now to run check_given with scene: scene, w: now, value: given, expected: info.input_types[found_at]
+            else:
+                set now to run check_expr with scene: scene, w: now, value: given, expected: info.input_types[found_at]
+        else:
             set at to run name_span with scene: scene, line: a.line, col: a.col
             set now to run err with scene: scene, w: now, code: "E0253", at: at, message: "`" + target + "` has no input `" + a.name + "`", notes: ["inputs: " + join(info.inputs, ", ")]
             set now to run type_of with scene: scene, w: now, value: a.value
@@ -1323,14 +1419,25 @@ flow check_run scene as checker.scene and w as statements.walk and line as integ
             set v to run statements.lookup with w: now, name: input
             if v.kind is "":
                 set note to "pass it with `with " + input + ": <value>`; inputs with the same name as a value here are passed automatically"
-                set now to run err with scene: scene, w: now, code: "E0253", at: target_span, message: "`" + target + "` needs an input `" + input + "`", notes: [note]
+                set now to run err with scene: scene, w: now, code: "E0253", at: (run target_span with book: book, line: line, col: col, hand_over: hand_over), message: "`" + target + "` needs an input `" + input + "`", notes: [note]
             else if not (run assignable with expected: want, actual: v.ty):
                 set message to "`" + target + "` needs `" + input + "` as " + (run shown with ty: want) + ", but here it is " + (run shown with ty: v.ty)
-                set now to run err with scene: scene, w: now, code: "E0250", at: target_span, message: message, notes: []
+                set now to run err with scene: scene, w: now, code: "E0250", at: (run target_span with book: book, line: line, col: col, hand_over: hand_over), message: message, notes: []
     set gives to info.gives_type
     if gives is "":
         set gives to "nothing"
     finish with now with calls: now.calls + [home + " " + name], ty: gives
+
+# The token of the flow named by `run f` or `hand over to f` on a line.
+flow target_token book as places.book and line as integer and col as integer and hand_over as yes/no, gives integer:
+    set at to (run places.token_at with book: book, line: line, col: col) + 1
+    if hand_over:
+        finish with at + 2
+    finish with at
+
+# The span of the flow named by `run f` or `hand over to f`, dots and all.
+flow target_span book as places.book and line as integer and col as integer and hand_over as yes/no, gives places.span:
+    finish with run places.dotted_span with book: book, i: (run target_token with book: book, line: line, col: col, hand_over: hand_over)
 
 
 # ----- records inside themselves -----

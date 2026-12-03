@@ -52,6 +52,8 @@ branches has:
     groups: integer              "how many `if` and `when` groups the walk has entered"
     made: table of list of text  "for each name made by `ask` or `set`, where each line that made it is: `<line>;<place>`"
     asked: list of text          "the place of each question in `steps`, in the same order"
+    log: list of text            "the names made by `ask` or `set`, in the order of the lines that made them"
+    starts: list of integer      "for each group entered, how many names `log` had then"
 
 
 # ----- the statements of the tree -----
@@ -170,24 +172,41 @@ flow check_flow scene as checker.scene and f as checker.declaration, gives walk:
     when f is "flow":
         set book to scene.book
         set found to []
+        # The types of its inputs and result were resolved quietly when the
+        # names were collected (checker.resolve_declared). A type resolved
+        # there with nothing unknown and no `one of` has no problem to
+        # report, and is not resolved again.
+        set flows_here to value_or(scene.symbols.flows[scene.module], table of checker.flow_info)
+        set info to value_or(flows_here[f.name], { inputs: [], input_types: [], gives_type: "", input_at: table of integer, line: 0 })
+        set known to info.line is f.line and count(info.input_types) is count(f.inputs)
         set gives to ""
         if f.gives is not missing:
-            set t to run checker.resolve_type with scene: scene, type: f.gives, quiet: no
-            set gives to t.ty
-            # `gives text, optional`: a plain `finish` gives `missing`.
-            if f.gives_optional:
-                set gives to "optional " + t.ty
-            set found to found + t.diagnostics
+            set gives to info.gives_type
+            if not known or contains(gives, "unknown") or contains(gives, "one of "):
+                set t to run checker.resolve_type with scene: scene, type: f.gives, quiet: no
+                set gives to t.ty
+                # `gives text, optional`: a plain `finish` gives `missing`.
+                if f.gives_optional:
+                    set gives to "optional " + t.ty
+                set found to found + t.diagnostics
         set vars to table of variable
+        set nth to 0
         for each i in f.inputs:
-            set at to run places.word_span with book: book, line: i.line, col: i.col, steps: 0
+            set nth to nth + 1
+            # Where the input is written is worked out only for a problem.
             if i.name is "answer":
-                add (run answer_warning with book: book, at: at) to found
-            set t to run checker.input_type with scene: scene, i: i, quiet: no
-            set found to found + t.diagnostics
+                add (run answer_warning with book: book, at: (run places.word_span with book: book, line: i.line, col: i.col, steps: 0)) to found
+            set ty to ""
+            if known:
+                set ty to info.input_types[nth]
+            if ty is "" or contains(ty, "unknown") or contains(ty, "one of "):
+                set t to run checker.input_type with scene: scene, i: i, quiet: no
+                set found to found + t.diagnostics
+                set ty to t.ty
             if vars has i.name:
+                set at to run places.word_span with book: book, line: i.line, col: i.col, steps: 0
                 add (run checker.problem with book: book, code: "E0241", at: at, message: "input `" + i.name + "` is listed twice", notes: []) to found
-            set vars[i.name] to { kind: "input", ty: t.ty }
+            set vars[i.name] to { kind: "input", ty: ty }
         set w to (run blank_walk with scene: scene, gives: gives) with vars: vars, diagnostics: found
         set w to run check_block with scene: scene, w: w, statements: f.body
 
@@ -276,6 +295,9 @@ flow lookup w as walk and name as text, gives variable:
 # missing, and about which option it holds, is gone (src/check.rs,
 # `forget`).
 flow forget w as walk and name as text, gives walk:
+    # Nothing known: nothing to forget, and the walk is given back as it is.
+    if count(w.nonnull) is 0 and count(w.narrowed) is 0:
+        finish with w
     set present to []
     for each p in w.nonnull:
         if p is not name and not starts_with(p, name + "."):
@@ -290,6 +312,9 @@ flow forget w as walk and name as text, gives walk:
 # Entering a loop: a name the loop's body sets may be missing, or hold
 # another option, in the next round.
 flow forget_set_in w as walk and body as list of statement, gives walk:
+    # Nothing known yet: nothing to forget.
+    if count(w.nonnull) is 0 and count(w.narrowed) is 0:
+        finish with w
     set now to w
     for each name in run set_names with body: body:
         set now to run forget with w: now, name: name
@@ -347,6 +372,8 @@ flow no_branches, gives branches:
         groups: 0
         made: table of list of text
         asked: []
+        log: []
+        starts: []
 
 # The walk at a place among the branches.
 flow at_branch w as walk and branch as text, gives walk:
@@ -355,7 +382,7 @@ flow at_branch w as walk and branch as text, gives walk:
 # The walk entering a new `if` or `when` group; its number is the walk's
 # `where.groups`.
 flow into_group w as walk, gives walk:
-    finish with w with where: (w.where with groups: w.where.groups + 1)
+    finish with w with where: (w.where with groups: w.where.groups + 1, starts: w.where.starts + [count(w.where.log)])
 
 # A place inside branch `i` of group `group`, under `parent`.
 flow inside_branch parent as text and group as integer and i as integer, gives text:
@@ -364,10 +391,13 @@ flow inside_branch parent as text and group as integer and i as integer, gives t
 # Whether two places are in branches that never both run: different
 # branches of the same group.
 flow exclusive a as text and b as text, gives yes/no:
+    # A place names each group it is in once, so `b` is in another branch
+    # of group `g` when it has `g:` but not the branch of `a`.
+    set bb to " " + b + " "
     for each x in split(a, " "):
-        set gx to first(split(x, ":"))
-        for each y in split(b, " "):
-            if x is not y and gx is first(split(y, ":")):
+        if x is not "":
+            set gx to first(split(x, ":"))
+            if contains(bb, " " + gx + ":") and not contains(bb, " " + x + " "):
                 finish with yes
     finish with no
 
@@ -382,6 +412,9 @@ flow made_line made as text, gives integer:
 # Whether `name` was made by `ask` or `set` only in branches that never run
 # together with the place the walk is at (src/check.rs, `made_elsewhere`).
 flow made_elsewhere w as walk and name as text, gives yes/no:
+    # At the top of the flow, no branch is apart from the others.
+    if w.where.branch is "":
+        finish with no
     set defs to value_or(w.where.made[name], [])
     if count(defs) is 0:
         finish with no
@@ -398,14 +431,14 @@ flow with_made w as walk and name as text and line as integer, gives walk:
     for each p in w.partial:
         if p is not name:
             add p to partial
-    finish with w with where: (w.where with made: made), partial: partial
+    finish with w with where: (w.where with made: made, log: w.where.log + [name]), partial: partial
 
-# `name` made again, at `at`, by an `ask` or a `set` (`var`), in a
-# branch that never runs with the ones that made it before (src/check.rs,
+# `name` made again, by an `ask` or a `set` (`var`) at `line` and `col`, in
+# a branch that never runs with the ones that made it before (src/check.rs,
 # `made_again`). Both must give it the same type (E0246). A name that is
 # the answer of an `ask` in one of the branches cannot be changed after
 # them.
-flow made_again scene as checker.scene and w as walk and name as text and var as variable and at as places.span, gives walk:
+flow made_again scene as checker.scene and w as walk and name as text and var as variable and line as integer and col as integer, gives walk:
     set found to w.vars[name]
     if found is missing:
         finish with w
@@ -430,23 +463,13 @@ flow made_again scene as checker.scene and w as walk and name as text and var as
         set other to first(value_or(w.where.made[name], ["0;"]))
         set message to "`" + name + "` is " + (run values.shown with ty: b) + " here, but " + (run values.shown with ty: a) + " in the other branch (line " + text_of((run made_line with made: other)) + ")"
         set note to "a name made in branches that never both run needs the same type in each; give both the same type, or use two names"
+        set at to run places.word_span with book: scene.book, line: line, col: col, steps: 1
         set now to run values.err with scene: scene, w: now, code: "E0246", at: at, message: message, notes: [note]
     set kind to old.kind
     if old.kind is not var.kind:
         set kind to "ask"
     set now to run with_var with w: now, name: name, var: { kind: kind, ty: ty }
-    finish with run with_made with w: now, name: name, line: at.line
-
-# The branch of group `group` a place is in, or -1.
-flow branch_in place as text and group as integer, gives integer:
-    set tag to text_of(group)
-    for each x in split(place, " "):
-        set parts to split(x, ":")
-        if first(parts) is tag:
-            set i to integer_of(last(parts))
-            if i is not missing:
-                finish with i
-    finish with -1
+    finish with run with_made with w: now, name: name, line: line
 
 # The end of group `group`, whose branches start at `parent`
 # (src/check.rs, `close_group`). `carry_on`: for each branch, whether it
@@ -458,37 +481,53 @@ flow close_group w as walk and group as integer and parent as text and carry_on 
     set made to where.made
     set vars to w.vars
     set partial to w.partial
-    for each name in keys(made):
-        set inside to []
-        set top to []
-        set rest to []
-        set first_line to -1
-        for each d in value_or(made[name], []):
-            set place to run made_place with made: d
-            set i to run branch_in with place: place, group: group
-            if i < 0:
-                add d to rest
-            else:
-                if first_line < 0:
-                    set first_line to run made_line with made: d
-                if i is not one of inside:
-                    add i to inside
-                if place is (run inside_branch with parent: parent, group: group, i: i):
-                    add i to top
-        if count(inside) > 0:
-            set everywhere to yes
-            for each n from 1 to count(carry_on):
-                if carry_on[n] and (n - 1) is not one of top:
-                    set everywhere to no
-            set v to vars[name]
-            if everywhere:
-                set made[name] to rest + [text_of(first_line) + ";" + parent]
-            else if count(inside) > 1 and v is not missing:
-                if v.kind is "ask":
-                    set made[name] to rest
-                    remove name from vars
-                    if name is not one of partial:
-                        add name to partial
+    # Only a name made since the group was entered can have been made
+    # inside it.
+    set log to where.log
+    set head to trim(parent + " " + text_of(group) + ":")
+    set done to table of yes/no
+    for each k from where.starts[group] + 1 to count(log):
+        set name to log[k]
+        if not (done has name):
+            set done[name] to yes
+            set all to value_or(made[name], [])
+            set inside to []
+            set top to []
+            set rest to []
+            set first_line to -1
+            for each d in all:
+                set place to run made_place with made: d
+                # Inside the group, a place starts with the group's branch:
+                # `<parent> <group>:<i>`, and more for a group inside.
+                set i to -1
+                set deeper to no
+                if starts_with(place, head):
+                    set words to split(part(place, length(head) + 1, length(place)), " ")
+                    set i to value_or(integer_of(first(words)), -1)
+                    set deeper to count(words) > 1
+                if i < 0:
+                    add d to rest
+                else:
+                    if first_line < 0:
+                        set first_line to run made_line with made: d
+                    if i is not one of inside:
+                        add i to inside
+                    if not deeper:
+                        add i to top
+            if count(inside) > 0:
+                set everywhere to yes
+                for each n from 1 to count(carry_on):
+                    if carry_on[n] and (n - 1) is not one of top:
+                        set everywhere to no
+                set v to vars[name]
+                if everywhere:
+                    set made[name] to rest + [text_of(first_line) + ";" + parent]
+                else if count(inside) > 1 and v is not missing:
+                    if v.kind is "ask":
+                        set made[name] to rest
+                        remove name from vars
+                        if name is not one of partial:
+                            add name to partial
     finish with w with vars: vars, where: (where with made: made), partial: partial
 
 
@@ -506,7 +545,11 @@ flow check_block scene as checker.scene and w as walk and statements as list of 
             set warning to run checker.problem with book: scene.book, code: "W0271", at: at, message: "this line is never reached", notes: []
             set now to run report_one with w: now, problem: (warning with label: "the flow has already finished or stopped above")
             set warned to yes
-        set now to run check_statement with scene: scene, w: now, s: s
+        # `set`, the commonest line, straight to its check.
+        when s is "set":
+            set now to run check_set with scene: scene, w: (now with ends: no), s: s
+        otherwise:
+            set now to run check_statement with scene: scene, w: now, s: s
         if now.ends:
             set ended to yes
     finish with now with ends: ended
@@ -521,13 +564,14 @@ flow check_statement scene as checker.scene and w as walk and s as statement, gi
     when s is "set":
         finish with run check_set with scene: scene, w: now, s: s
     when s is "add":
-        set at to run places.last_word_span with book: book, line: s.line, col: s.col
         set v to run lookup with w: now, name: s.list
         if v.kind is "":
+            set at to run places.last_word_span with book: book, line: s.line, col: s.col
             set now to run values.err with scene: scene, w: now, code: "E0243", at: at, message: "`" + s.list + "` does not exist yet", notes: ["create it first: `set " + s.list + " to []`"]
         else if v.kind is not "set":
             # The value is still looked into, for its own problems; not
             # against the list, which cannot take it anyway.
+            set at to run places.last_word_span with book: book, line: s.line, col: s.col
             set now to run values.err with scene: scene, w: now, code: "E0243", at: at, message: "`" + s.list + "` cannot be changed", notes: ["copy it first: `set my_list to " + s.list + "`"]
         else if starts_with(v.ty, "list of "):
             set inner to part(v.ty, 9, length(v.ty))
@@ -538,10 +582,11 @@ flow check_statement scene as checker.scene and w as walk and s as statement, gi
                 finish with now
             finish with run values.check_expr with scene: scene, w: now, value: s.value, expected: inner
         else if v.ty is not "unknown":
+            set at to run places.last_word_span with book: book, line: s.line, col: s.col
             set now to run values.err with scene: scene, w: now, code: "E0250", at: at, message: "`add ... to` needs a list, but `" + s.list + "` is " + (run values.shown with ty: v.ty), notes: []
         finish with run values.type_of with scene: scene, w: now, value: s.value
     when s is set_entry:
-        set now to run changed_table with scene: scene, w: now, table: s.table, at: (run places.word_span with book: book, line: s.line, col: s.col, steps: 1), what: "set ...[...] to"
+        set now to run changed_table with scene: scene, w: now, table: s.table, line: s.line, col: s.col, what: "set ...[...] to"
         if now.ty is not "":
             set inner to now.ty
             set now to run values.check_expr with scene: scene, w: now, value: s.key, expected: "text"
@@ -549,7 +594,7 @@ flow check_statement scene as checker.scene and w as walk and s as statement, gi
         set now to run values.type_of with scene: scene, w: now, value: s.key
         finish with run values.type_of with scene: scene, w: now, value: s.value
     when s is remove:
-        set now to run changed_table with scene: scene, w: now, table: s.table, at: (run places.last_word_span with book: book, line: s.line, col: s.col), what: "remove ... from"
+        set now to run changed_table with scene: scene, w: now, table: s.table, line: s.line, col: s.col, what: "remove ... from"
         if now.ty is not "":
             finish with run values.check_expr with scene: scene, w: now, value: s.key, expected: "text"
         finish with run values.type_of with scene: scene, w: now, value: s.key
@@ -557,26 +602,39 @@ flow check_statement scene as checker.scene and w as walk and s as statement, gi
         set now to run values.check_cond with scene: scene, w: now, value: s.condition
         set entry to now
         # What the condition says when it is yes, for the first branch, and
-        # when it is no, for the other one.
-        set yes_facts to run values.variant_facts with scene: scene, w: now, value: s.condition
-        set no_facts to run values.variant_facts_when_no with scene: scene, w: now, value: s.condition
-        set now to now with nonnull: entry.nonnull + (run values.nonnull_facts with value: s.condition), narrowed: entry.narrowed + yes_facts
-        set parent to now.where.branch
-        set now to run into_group with w: now
-        set group to now.where.groups
-        set now to run at_branch with w: now, branch: (run inside_branch with parent: parent, group: group, i: 0)
+        # when it is no, for the other one. Only a comparison, `and`, `or`
+        # or `not` says anything.
+        set cond to s.condition
+        set yes_nonnull to []
+        set no_nonnull to []
+        set yes_facts to []
+        set no_facts to []
+        if cond is "binary" or cond is "unary":
+            set yes_facts to run values.variant_facts with scene: scene, w: now, value: cond
+            set no_facts to run values.variant_facts_when_no with scene: scene, w: now, value: cond
+            set yes_nonnull to run values.nonnull_facts with value: cond
+            set no_nonnull to run values.missing_facts with value: cond
+        if count(yes_nonnull) > 0 or count(yes_facts) > 0:
+            set now to now with nonnull: entry.nonnull + yes_nonnull, narrowed: entry.narrowed + yes_facts
+        # Into a new group, in its first branch.
+        set where to now.where
+        set parent to where.branch
+        set group to where.groups + 1
+        set now to now with where: (where with groups: group, starts: where.starts + [count(where.log)], branch: (run inside_branch with parent: parent, group: group, i: 0))
         set now to run check_block with scene: scene, w: now, statements: s.body
         set then_ends to now.ends
         set after_then to now
-        set now to now with nonnull: entry.nonnull + (run values.missing_facts with value: s.condition), narrowed: entry.narrowed + no_facts
+        set now to now with nonnull: entry.nonnull + no_nonnull, narrowed: entry.narrowed + no_facts
         set else_ends to no
-        set now to run at_branch with w: now, branch: (run inside_branch with parent: parent, group: group, i: 1)
         if s.else_body is not missing:
+            set now to run at_branch with w: now, branch: (run inside_branch with parent: parent, group: group, i: 1)
             set now to run check_block with scene: scene, w: now, statements: s.else_body
             set else_ends to now.ends
         set after_else to now
         set now to run at_branch with w: now, branch: parent
-        set now to run close_group with w: now, group: group, parent: parent, carry_on: [not then_ends, not else_ends]
+        # Only a name made inside the group can change at its end.
+        if count(now.where.log) > now.where.starts[group]:
+            set now to run close_group with w: now, group: group, parent: parent, carry_on: [not then_ends, not else_ends]
         # After the `if`, what holds at the end of each branch that goes
         # on: when one branch always ends the flow (`if x is missing:
         # finish`), what the other one knows holds for the rest of the block
@@ -734,38 +792,45 @@ flow reads_of scene as checker.scene and value as values.expr, gives list of pla
 flow check_set scene as checker.scene and w as walk and s as statement, gives walk:
     when s is "set":
         set book to scene.book
-        set at to run places.word_span with book: book, line: s.line, col: s.col, steps: 1
+        # Where the name is written is worked out only when it is needed.
         set now to run forget with w: w, name: s.name
         set v to run lookup with w: now, name: s.name
-        # Made again in a branch that never runs with the ones that made it.
-        if v.kind is not "" and (run made_elsewhere with w: now, name: s.name):
+        set kind to v.kind
+        # A new name.
+        if kind is "":
+            if s.name is "answer":
+                set at to run places.word_span with book: book, line: s.line, col: s.col, steps: 1
+                set now to run report_one with w: now, problem: (run answer_warning with book: book, at: at)
             set now to run values.type_of with scene: scene, w: now, value: s.value
-            finish with run made_again with scene: scene, w: now, name: s.name, var: { kind: "set", ty: now.ty }, at: at
-        if v.kind is not "" and v.kind is not "set":
+            set now to run with_var with w: now, name: s.name, var: { kind: "set", ty: now.ty }
+            finish with run with_made with w: now, name: s.name, line: s.line
+        # Made again in a branch that never runs with the ones that made it.
+        if run made_elsewhere with w: now, name: s.name:
+            set now to run values.type_of with scene: scene, w: now, value: s.value
+            finish with run made_again with scene: scene, w: now, name: s.name, var: { kind: "set", ty: now.ty }, line: s.line, col: s.col
+        if kind is not "set":
             set what to "the item of a `for each` loop"
-            if v.kind is "input":
+            if kind is "input":
                 set what to "an input of the flow"
-            else if v.kind is "ask":
+            else if kind is "ask":
                 set what to "the answer of an `ask`"
+            set at to run places.word_span with book: book, line: s.line, col: s.col, steps: 1
             set now to run values.err with scene: scene, w: now, code: "E0243", at: at, message: "`" + s.name + "` is " + what + " and cannot be changed", notes: ["store the new value under another name"]
             finish with run values.type_of with scene: scene, w: now, value: s.value
         # A variable that starts out missing takes the type of the first
         # value it is given, as an optional value (spec/core.md §5.2).
-        if v.kind is not "" and v.ty is "missing":
+        set ty to v.ty
+        if ty is "missing":
             set now to run values.type_of with scene: scene, w: now, value: s.value
             set ty to now.ty
             if ty is not "missing" and not starts_with(ty, "optional "):
                 set ty to "optional " + ty
-            finish with run with_var with w: now, name: s.name, var: { kind: v.kind, ty: ty }
-        if v.kind is not "" and not (run values.has_unknown with ty: v.ty):
-            finish with run values.check_expr with scene: scene, w: now, value: s.value, expected: v.ty
-        if v.kind is "" and s.name is "answer":
-            set now to run report_one with w: now, problem: (run answer_warning with book: book, at: at)
+            finish with run with_var with w: now, name: s.name, var: { kind: kind, ty: ty }
+        # A type with nothing unknown in it is checked against the value.
+        if not contains(ty, "unknown") or not (run values.has_unknown with ty: ty):
+            finish with run values.check_expr with scene: scene, w: now, value: s.value, expected: ty
         set now to run values.type_of with scene: scene, w: now, value: s.value
-        set now to run with_var with w: now, name: s.name, var: { kind: "set", ty: now.ty }
-        if v.kind is "":
-            set now to run with_made with w: now, name: s.name, line: s.line
-        finish with now
+        finish with run with_var with w: now, name: s.name, var: { kind: "set", ty: now.ty }
     otherwise:
         finish with w
 
@@ -773,8 +838,19 @@ flow check_set scene as checker.scene and w as walk and s as statement, gives wa
 # says which): the type of its values, in the walk's `ty`, or empty after
 # reporting why it cannot be changed (E0256, E0243) and when its type is not
 # known.
-flow changed_table scene as checker.scene and w as walk and table as text and at as places.span and what as text, gives walk:
+flow changed_table scene as checker.scene and w as walk and table as text and line as integer and col as integer and what as text, gives walk:
     set v to run lookup with w: w, name: table
+    # Where the table is named is worked out only for a problem: the word
+    # after `set` (`set prices[...]`), or the last of a `remove` line.
+    if (v.kind is "set" and starts_with(v.ty, "table of ")) or (v.kind is "set" and v.ty is "unknown"):
+        if starts_with(v.ty, "table of "):
+            finish with w with ty: part(v.ty, 10, length(v.ty))
+        finish with w with ty: ""
+    set at to { line: 0, col: 0, end_line: 0, end_col: 0 }
+    if what is "set ...[...] to":
+        set at to run places.word_span with book: scene.book, line: line, col: col, steps: 1
+    else:
+        set at to run places.last_word_span with book: scene.book, line: line, col: col
     if v.kind is not "" and not starts_with(v.ty, "table of ") and v.ty is not "unknown":
         set notes to []
         if starts_with(v.ty, "list of "):
@@ -801,13 +877,12 @@ flow check_ask scene as checker.scene and w as walk and s as statement, gives wa
         for each e in value_or(s.about, []):
             set now to run values.type_of with scene: scene, w: now, value: e
             set path to run values.path_of with value: e
-            set e_at to run values.span_of with scene: scene, value: e
             if path is "":
-                set now to run values.err with scene: scene, w: now, code: "E0244", at: e_at, message: "`about` takes names, like `ticket` or `order.items`", notes: ["compute the value first with `set`, then pass its name"]
+                set now to run values.err with scene: scene, w: now, code: "E0244", at: (run values.span_of with scene: scene, value: e), message: "`about` takes names, like `ticket` or `order.items`", notes: ["compute the value first with `set`, then pass its name"]
             else:
                 set last_name to last(split(path, "."))
                 if last_name is one of about_names:
-                    set now to run values.err with scene: scene, w: now, code: "E0244", at: e_at, message: "two values after `about` are both called `" + last_name + "`", notes: []
+                    set now to run values.err with scene: scene, w: now, code: "E0244", at: (run values.span_of with scene: scene, value: e), message: "two values after `about` are both called `" + last_name + "`", notes: []
                 add last_name to about_names
         set answer_type to run checker.resolve_type with scene: scene, type: s.answer, quiet: no
         set now to run report with w: now, found: answer_type.diagnostics
@@ -843,7 +918,7 @@ flow check_ask scene as checker.scene and w as walk and s as statement, gives wa
         set v to run lookup with w: now, name: s.name
         if v.kind is not "":
             if run made_elsewhere with w: now, name: s.name:
-                finish with run made_again with scene: scene, w: now, name: s.name, var: { kind: "ask", ty: answer_type.ty }, at: at
+                finish with run made_again with scene: scene, w: now, name: s.name, var: { kind: "ask", ty: answer_type.ty }, line: s.line, col: s.col
             finish with run report_one with w: now, problem: (run checker.problem with book: book, code: "E0241", at: at, message: "`" + s.name + "` is already used in this flow", notes: ["give it a different name"])
         set now to run with_var with w: now, name: s.name, var: { kind: "ask", ty: answer_type.ty }
         finish with run with_made with w: now, name: s.name, line: s.line
@@ -920,26 +995,30 @@ flow check_when scene as checker.scene and w as walk and s as statement, gives w
             if not now.ends:
                 set after to run meet with a: after, b: now
         set now to run restore with w: now, facts: after
-        set now to run close_group with w: now, group: group, parent: parent, carry_on: carry_on
+        if count(now.where.log) > now.where.starts[group]:
+            set now to run close_group with w: now, group: group, parent: parent, carry_on: carry_on
         if s.otherwise_body is missing:
-            set at to run places.statement_span with book: book, statement: s
             if choice:
                 set left to []
                 for each o in options:
                     if o is not one of covered:
                         add "`" + (run checker.label_text with label: o) + "`" to left
                 if count(left) > 0:
+                    set at to run places.statement_span with book: book, statement: s
                     set now to run values.err with scene: scene, w: now, code: "E0260", at: at, message: "no `when` for " + join(left, ", "), notes: ["every answer needs a path: add the missing `when` lines or an `otherwise:`"]
             else if base is "yes/no":
                 if not ("yes" is one of covered and "no" is one of covered):
+                    set at to run places.statement_span with book: book, statement: s
                     set now to run values.err with scene: scene, w: now, code: "E0260", at: at, message: "handle both `yes` and `no`, or add `otherwise:`", notes: []
             else if base is one of "text", "integer", "number":
                 set shown to run values.shown with ty: base
+                set at to run places.statement_span with book: book, statement: s
                 set now to run values.err with scene: scene, w: now, code: "E0263", at: at, message: "`when` on " + shown + " needs an `otherwise:`", notes: [shown + " has no closed list of values, so say what happens to the others"]
                 # Other values carry on after the group, so lines after it
                 # are not reported as unreachable.
                 set all_end to no
             else if base is not "unknown":
+                set at to run places.statement_span with book: book, statement: s
                 set now to run values.err with scene: scene, w: now, code: "E0260", at: at, message: "`when` on " + (run values.shown with ty: base) + " needs an `otherwise:`", notes: []
         # A group that does not handle every value was reported above
         # (E0260); treating it as ending avoids a second, derived E0270 for
@@ -973,7 +1052,6 @@ flow when_key w as walk and value as values.expr and choice as yes/no, gives tex
 # A value of a `when` line, against the subject's type `base`: an answer
 # of a choice (E0261), or a value written out for text and numbers (E0264).
 flow when_value scene as checker.scene and w as walk and value as values.expr and base as text and options as list of text and choice as yes/no, gives walk:
-    set at to run values.span_of with scene: scene, value: value
     if choice:
         set written to ""
         set shown to run values.shown with ty: base
@@ -983,16 +1061,16 @@ flow when_value scene as checker.scene and w as walk and value as values.expr an
                 set notes to []
                 if value.name is one of options:
                     add "a `when` line compares with the answers; write this one in quotes, `\"" + value.name + "\"`, or give the name made here another name" to notes
-                finish with run values.err with scene: scene, w: w, code: "E0261", at: at, message: "`" + value.name + "` is a name made in this flow, not one of the answers (" + shown + ")", notes: notes
+                finish with run values.err with scene: scene, w: w, code: "E0261", at: (run values.span_of with scene: scene, value: value), message: "`" + value.name + "` is a name made in this flow, not one of the answers (" + shown + ")", notes: notes
         when value is "text":
             set written to run values.quote with t: value.value
         otherwise:
-            finish with run values.err with scene: scene, w: w, code: "E0261", at: at, message: "write one of the answers: " + shown, notes: []
+            finish with run values.err with scene: scene, w: w, code: "E0261", at: (run values.span_of with scene: scene, value: value), message: "write one of the answers: " + shown, notes: []
         if value_or((run values.label_of with value: value), "") is not one of options:
-            finish with run values.err with scene: scene, w: w, code: "E0261", at: at, message: "`" + written + "` is not one of the answers (" + shown + ")", notes: []
+            finish with run values.err with scene: scene, w: w, code: "E0261", at: (run values.span_of with scene: scene, value: value), message: "`" + written + "` is not one of the answers (" + shown + ")", notes: []
         finish with w
     if base is one of "text", "integer", "number" and not (run written_out with value: value):
-        set now to run values.err with scene: scene, w: w, code: "E0264", at: at, message: "`when` on " + base + " takes values written out, like `\"(\"` or `0`", notes: ["to compare with a value kept in a name, use `if`"]
+        set now to run values.err with scene: scene, w: w, code: "E0264", at: (run values.span_of with scene: scene, value: value), message: "`when` on " + base + " takes values written out, like `\"(\"` or `0`", notes: ["to compare with a value kept in a name, use `if`"]
         # Looked into for its own problems, not compared.
         finish with run values.type_of with scene: scene, w: now, value: value
     set want to base
