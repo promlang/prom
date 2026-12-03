@@ -311,6 +311,8 @@ impl Types {
             (Type::Missing, Type::Optional(_)) => true,
             (Type::Optional(x), Type::Optional(y)) => self.fits_in(*x, *y, seen),
             (_, Type::Optional(y)) => self.fits_in(a, *y, seen),
+            // `[]` written in a record: no items, so a list of any type.
+            (Type::List(x), Type::List(_)) if *self.get(*x) == Type::Nothing => true,
             (Type::List(x), Type::List(y)) | (Type::Table(x), Type::Table(y)) => {
                 self.fits_in(*x, *y, seen)
             }
@@ -334,6 +336,53 @@ impl Types {
                     && x.iter()
                         .zip(y.iter())
                         .all(|((n, t), (m, u))| n == m && self.fits_in(*t, *u, seen))
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether a value of type `a` can be given where `b` is expected
+    /// without a check (`Conv::Widen`, spec/typed.md §2.7): it fits
+    /// ([`Types::fits`]), or it is a record (declared or structural) with
+    /// every field of the record type `b` (one left out only when
+    /// optional), each widening to the field's type, and fields `b` does
+    /// not declare (kept in `extra`, §3.5); or a list, table or optional
+    /// value of such.
+    pub fn widens(&self, a: TypeId, b: TypeId) -> bool {
+        self.widens_in(a, b, &mut vec![])
+    }
+
+    fn widens_in(&self, a: TypeId, b: TypeId, seen: &mut Vec<(TypeId, TypeId)>) -> bool {
+        if a == b || seen.contains(&(a, b)) || self.fits(a, b) {
+            return true;
+        }
+        match (self.get(a), self.get(b)) {
+            (Type::List(x), Type::List(y)) | (Type::Table(x), Type::Table(y)) => {
+                self.widens_in(*x, *y, seen)
+            }
+            (Type::Optional(x), Type::Optional(y)) => self.widens_in(*x, *y, seen),
+            (Type::Missing, Type::Optional(_)) => true,
+            (_, Type::Optional(y)) => self.widens_in(a, *y, seen),
+            (Type::Structural(_) | Type::Record { .. }, Type::Record { .. }) => {
+                let Some(want) = self.fields(b) else {
+                    return false;
+                };
+                let have: Vec<(String, TypeId)> = match self.get(a) {
+                    Type::Structural(f) => f.to_vec(),
+                    _ => match self.fields(a) {
+                        Some(f) => f.iter().map(|(n, t, _)| (n.clone(), *t)).collect(),
+                        None => return false,
+                    },
+                };
+                seen.push((a, b));
+                let ok = want
+                    .iter()
+                    .all(|(n, t, opt)| match have.iter().find(|(m, _)| m == n) {
+                        Some((_, u)) => self.widens_in(*u, *t, seen),
+                        None => *opt,
+                    });
+                seen.pop();
+                ok
             }
             _ => false,
         }
@@ -367,6 +416,10 @@ impl Types {
                 let t = self.join(a, y);
                 self.optional(t)
             }
+            // `[]` written in a record ([`Types::empty_list`]) takes the
+            // item type of the other list.
+            (Type::List(x), Type::List(_)) if *self.get(x) == Type::Nothing => b,
+            (Type::List(_), Type::List(y)) if *self.get(y) == Type::Nothing => a,
             (Type::List(x), Type::List(y)) => {
                 let t = self.join(x, y);
                 self.intern(Type::List(t))
@@ -388,8 +441,110 @@ impl Types {
                     .collect();
                 self.intern(Type::Structural(fields.into()))
             }
+            // Two records of different fields: the declared record type both
+            // fit, when there is one.
+            (
+                Type::Structural(_) | Type::Record { .. },
+                Type::Structural(_) | Type::Record { .. },
+            ) => match self.common_record(a, b) {
+                Some(r) => r,
+                None => self.dyn_type(),
+            },
             _ => self.dyn_type(),
         }
+    }
+
+    /// The declared record type that values of both `a` and `b` widen to
+    /// ([`Types::widens`]: their other fields kept in its `extra` word,
+    /// spec/typed.md §3.5): of those, the one that declares the most
+    /// fields, then the one met first.
+    fn common_record(&self, a: TypeId, b: TypeId) -> Option<TypeId> {
+        let mut best: Option<(usize, TypeId)> = None;
+        for (&r, fields) in &self.fields {
+            if !(self.widens(a, r) && self.widens(b, r)) {
+                continue;
+            }
+            let better = match best {
+                None => true,
+                Some((n, t)) => fields.len() > n || (fields.len() == n && r < t),
+            };
+            if better {
+                best = Some((fields.len(), r));
+            }
+        }
+        best.map(|(_, r)| r)
+    }
+
+    /// Whether `t` is `dyn` or holds it: in a list, table, optional value or
+    /// a field of a structural record.
+    fn holds_dyn(&self, t: TypeId) -> bool {
+        match self.get(t) {
+            Type::Dyn => true,
+            Type::List(x) | Type::Table(x) | Type::Optional(x) => self.holds_dyn(*x),
+            Type::Structural(f) => f.iter().any(|(_, t)| self.holds_dyn(*t)),
+            _ => false,
+        }
+    }
+
+    /// `t` with each structural record type in it (in lists, tables and
+    /// optional values too) replaced by the declared type whose fields are
+    /// exactly its own ([`Types::same_record`]), where there is one.
+    fn declared(&mut self, t: TypeId) -> TypeId {
+        match self.get(t).clone() {
+            Type::Structural(_) => self.same_record(t).unwrap_or(t),
+            Type::List(x) => {
+                let y = self.declared(x);
+                if y == x {
+                    t
+                } else {
+                    self.intern(Type::List(y))
+                }
+            }
+            Type::Table(x) => {
+                let y = self.declared(x);
+                if y == x {
+                    t
+                } else {
+                    self.intern(Type::Table(y))
+                }
+            }
+            Type::Optional(x) => {
+                let y = self.declared(x);
+                if y == x {
+                    t
+                } else {
+                    self.intern(Type::Optional(y))
+                }
+            }
+            _ => t,
+        }
+    }
+
+    /// The declared record type whose fields are exactly those of the
+    /// structural type `s`, each of whose values fits the field's type:
+    /// a variable that holds only such records holds values of that type
+    /// (built so, not widened where it is given to one). `None` when there
+    /// is no such type, or more than one.
+    fn same_record(&self, s: TypeId) -> Option<TypeId> {
+        let Type::Structural(have) = self.get(s) else {
+            return None;
+        };
+        let mut found = None;
+        for (&r, fields) in &self.fields {
+            if fields.len() != have.len()
+                || !fields
+                    .iter()
+                    .all(|(n, _, _)| have.iter().any(|(m, _)| m == n))
+                || !self.fits(s, r)
+            {
+                continue;
+            }
+            if found.is_some() {
+                return None;
+            }
+            found = Some(r);
+        }
+        found
     }
 
     /// `T, optional`; `dyn` stays `dyn` (it may be `missing` already).
@@ -583,6 +738,9 @@ impl<'t, 'v> Refine<'t, 'v> {
                     Given::EmptyList => empty_list = true,
                 }
             }
+            // Records only of one shape, which a declared type has exactly:
+            // values of that type.
+            let t = t.map(|t| self.types.declared(t));
             let t = match t {
                 Some(t) if !empty_list || matches!(self.types.get(t), Type::List(_)) => Some(t),
                 Some(_) => Some(self.types.dyn_type()),
@@ -724,8 +882,11 @@ impl<'t, 'v> Refine<'t, 'v> {
                 kids = [self.expr(a), self.expr(b)];
             }
             ExprKind::Call(_, args) => {
-                for a in args {
-                    self.expr(a);
+                for (k, a) in args.iter().enumerate() {
+                    let t = self.expr(a);
+                    if k == 0 {
+                        kids[0] = t;
+                    }
                 }
             }
             ExprKind::Run(r) => {
@@ -740,9 +901,7 @@ impl<'t, 'v> Refine<'t, 'v> {
                 }
             }
             ExprKind::List(items) => {
-                for i in items {
-                    self.expr(i);
-                }
+                fields = items.iter().map(|i| self.expr(i)).collect();
             }
             ExprKind::Update(b, fs) => {
                 kids[0] = self.expr(b);
@@ -768,6 +927,55 @@ impl<'t, 'v> Refine<'t, 'v> {
             return self.structural(e, id, have.to_vec(), fs, &fields);
         }
         if !matches!(self.types.get(id), Type::Dyn) {
+            // A variable the checker gives a type with `dyn` inside (`list
+            // of dyn` for a list made with `add`): the join of what it is
+            // given, when every value of that has the checker's type.
+            if let ExprKind::Var(n) = &e.kind
+                && self.types.holds_dyn(id)
+                && !self.loops.iter().any(|(l, _)| l == n)
+                && !self.maybe_unset.contains(&addr(e))
+                && let Some(&i) = self.names.at.get(n.as_str())
+            {
+                self.holes = true;
+                if let Some(t) = self.vars[i]
+                    && t != id
+                    && !matches!(self.types.get(t), Type::Dyn)
+                    && self.types.fits(t, id)
+                {
+                    if self.write {
+                        self.types.set_expr(e, t);
+                    }
+                    return Some(t);
+                }
+            }
+            // A list written out that the checker gives `list of dyn` (its
+            // items records written without a type): a list of the join of
+            // its items' types.
+            if let ExprKind::List(items) = &e.kind
+                && !items.is_empty()
+                && self.types.holds_dyn(id)
+            {
+                self.holes = true;
+                let mut item: Option<TypeId> = None;
+                for t in &fields {
+                    let Some(t) = *t else { return Some(id) };
+                    item = Some(match item {
+                        None => t,
+                        Some(i) => self.types.join(i, t),
+                    });
+                }
+                if let Some(i) = item
+                    && !matches!(self.types.get(i), Type::Dyn)
+                {
+                    let t = self.types.intern(Type::List(i));
+                    if t != id && self.types.fits(t, id) {
+                        if self.write {
+                            self.types.set_expr(e, t);
+                        }
+                        return Some(t);
+                    }
+                }
+            }
             return Some(id);
         }
         if matches!(
@@ -777,6 +985,7 @@ impl<'t, 'v> Refine<'t, 'v> {
                 | ExprKind::Index(..)
                 | ExprKind::Update(..)
                 | ExprKind::Binary(..)
+                | ExprKind::Call(..)
         ) {
             self.holes = true;
         }
@@ -802,10 +1011,50 @@ impl<'t, 'v> Refine<'t, 'v> {
         given: &[Partial],
     ) -> Partial {
         let dyn_type = self.types.dyn_type();
-        let holes = have.iter().any(|(_, t)| *t == dyn_type);
         // A name written twice: left as the checker has it.
         let twice = (1..have.len()).any(|i| have[i].0 == have[i - 1].0);
-        if !holes || twice {
+        if twice {
+            return Some(id);
+        }
+        // `[]` written for a field (the checker's `list of dyn`): a list of
+        // no items, which fits a list of any type ([`Types::fits`]), so
+        // that `{ at: 1, errors: [] }` joins with a declared type whose
+        // `errors` is a list of something.
+        let (have, id) = {
+            let list_of_dyn = self.types.find(&Type::List(dyn_type));
+            let empty = |k: &str| {
+                written.iter().rev().find(|(n, _)| n.name == k).is_some_and(
+                    |(_, v)| matches!(&v.kind, ExprKind::List(items) if items.is_empty()),
+                )
+            };
+            if list_of_dyn.is_some()
+                && have
+                    .iter()
+                    .any(|(n, t)| Some(*t) == list_of_dyn && empty(n))
+            {
+                let nothing = self.types.intern(Type::Nothing);
+                let none = self.types.intern(Type::List(nothing));
+                let out: Vec<(String, TypeId)> = have
+                    .into_iter()
+                    .map(|(n, t)| {
+                        let t = if Some(t) == list_of_dyn && empty(&n) {
+                            none
+                        } else {
+                            t
+                        };
+                        (n, t)
+                    })
+                    .collect();
+                let t = self.types.intern(Type::Structural(out.clone().into()));
+                // Known now, whatever the rounds find: written at once.
+                self.types.set_expr(e, t);
+                (out, t)
+            } else {
+                (have, id)
+            }
+        };
+        let holes = have.iter().any(|(_, t)| *t == dyn_type);
+        if !holes {
             return Some(id);
         }
         self.holes = true;
@@ -853,6 +1102,17 @@ impl<'t, 'v> Refine<'t, 'v> {
                         .fields(b)
                         .and_then(|fs| fs.iter().find(|(n, _, _)| *n == f.name))
                         .map_or(dyn_type, |(_, t, _)| *t),
+                    _ => dyn_type,
+                })
+            }
+            // `first(xs)`, `last(xs)`: an item of the list.
+            ExprKind::Call(f, args)
+                if args.len() == 1
+                    && matches!(&f.kind, ExprKind::Var(n) if n == "first" || n == "last") =>
+            {
+                let Ok(b) = known(first) else { return None };
+                Some(match self.types.get(b) {
+                    Type::List(i) => *i,
                     _ => dyn_type,
                 })
             }

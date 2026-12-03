@@ -87,7 +87,12 @@ impl<'p> Runtime<'p, '_> {
             DynOp::Arith(op) => put(binary(op, lent(0), lent(1))?),
             DynOp::Neg => {
                 let v = match lent(0) {
-                    Value::Int(n) => Value::Int(n.wrapping_neg()),
+                    // The least integer has no opposite: too large, as `-`
+                    // of two integers says.
+                    Value::Int(n) => n
+                        .checked_neg()
+                        .map(Value::Int)
+                        .ok_or_else(|| Halt::Error("number too large".into()))?,
                     Value::Num(n) => Value::Num(-n),
                     other => {
                         return Err(Halt::Error(format!(

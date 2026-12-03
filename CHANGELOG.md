@@ -56,6 +56,21 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Changed
 
+- The typed engines are faster and smaller (PROM-63; spec/typed.md §6.6,
+  *Made faster*). The types lowering reads join more sharply (records of
+  different fields join to the declared type both widen to, `[]` written
+  as a field fits a list of any type, a variable of one record shape takes
+  the declared type that has exactly its fields), so 99.7% of the
+  repository's instructions are typed (99.1% before) and the selfhost
+  programs cross into `dyn` 17 times instead of 118. The typed virtual
+  machine fuses comparisons with their branch, constants into the
+  operations that read them, copies read once, and jumps to loop tests
+  (25% fewer operations run); its bridges share the project's shapes; the
+  crossings keep only lists and tables near the top of a value; the
+  ownership pass allocates less. `prom check --selfhost --no-cache
+  selfhost`: `typed` 232 → 197 ms (the virtual machine: 198 ms), 121 →
+  79 MB; `typed-native` 188 → 170 ms, 146 → 107 MB. Output is unchanged.
+
 - Ownership in the typed IR (PROM-56, M9 T5; spec/typed.md §4.6), made
   only when asked and run by no engine yet: every flow's TIR says where a
   value is handed over, copied (`Dup`) or dropped, field by field for
@@ -172,6 +187,13 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   checked again when given to a flow: it halved the checks of inputs, but
   checking each record as it is made cost more than it saved (+4%
   instructions). Building with one code unit made no difference.
+
+### Fixed
+
+- `-` of the least integer fails with `number too large` on every engine,
+  as `+`, `-` and `*` past the integers do; the virtual machine's debug
+  build panicked on it, and its release build, the tree interpreter and
+  the typed engines gave the least integer back.
 
 ## [0.7.0] - 2026-12-03
 

@@ -224,7 +224,10 @@ them in place of its own inference. What was decided on the way:
   of §2.3, an integer and a number give `number`, lists, tables and
   optional values join what they hold, two structural records with the
   same fields join field by field, and `[]` takes the item type of the
-  other lists. Definite assignment marks each read of a variable that may
+  other lists. PROM-63 made the join sharper (§6.6, *Made faster*): two
+  records of different fields join to the declared type both widen to,
+  `[]` written as a field fits a list of any type, and a variable of one
+  record shape that a declared type has exactly takes that type. Definite assignment marks each read of a variable that may
   find it without a value (a branch that does not set it, a loop that may
   not run).
 - **Holes.** Where the checker says `unknown` (most often a value made
@@ -1320,7 +1323,7 @@ still `vm`. What was decided on the way:
   TIR says `once`); an entry is the same value both ways (§3.10's round
   trip). They are kept from one run of a project to the next (the lexer's
   tokens are the parser's input), at most 131,072, and let go with the
-  project.
+  project. (PROM-63 keeps fewer: see *Made faster* below.)
 - **Widening** (`Conv::Widen`) is done on typed memory: fields moved into
   the places of the declared type, the others into `extra`, an optional
   field left out marked so, item by item for lists and tables; what
@@ -1357,8 +1360,10 @@ recursion past the depth limit, `repeat while` past its limit, `stop`,
 seeds; 600 in a longer run, 40,000 runs) and by hand at each instruction's
 edges, against the virtual machine: the same values, the same failures
 and messages, no block left. (The one difference found: `-` of the least
-integer, which the virtual machine's debug build panics on; both give it
-back in a release build.) `prom check --selfhost=compare` gives the same
+integer, which the virtual machine's debug build panicked on and its
+release build gave back; since PROM-63 every engine fails it with `number
+too large`, as `+`, `-` and `*` past the integers do, and
+`tests/fixtures/offline/overflow.prom` checks it on each.) `prom check --selfhost=compare` gives the same
 document as the Rust checker on every example and on `selfhost/` with
 `PROM_ENGINE=typed`. The playground builds for WebAssembly, takes an
 engine (`set_engine`, or `"engine": "typed"` in a run request), and its
@@ -1369,7 +1374,8 @@ also with `-Zmiri-strict-provenance`): frames and constants copy words as
 `MaybeUninit<u64>` and read pointers as pointers, so pointers keep their
 provenance.
 
-**Measured** (Apple M1 Max, release build; best of 11, wall time).
+**Measured** (Apple M1 Max, release build; best of 11, wall time), as T6
+left it; PROM-63's numbers are below.
 
 | | `vm` | `typed` |
 |---|---|---|
@@ -1407,6 +1413,123 @@ fewer `dyn` joins (a sharper join of record types, §2.6), constant operands
 and fused operations in TIR, records reused when they die (T10), and the
 counts made not atomic (T8); and native code from TIR (T7), where an
 operation is a few machine instructions instead of a dispatch.
+
+**Made faster (PROM-63).** Each lever measured on its own; kept where it
+paid. Numbers: Apple M1 Max, release build, best of 11 wall time of `prom
+check --selfhost --no-cache selfhost` (a machine shared with other work,
+so ±3 ms), instructions retired, peak resident memory; before is
+`origin/main` with T7 (PROM-58), after is this ticket.
+
+- **Sharper joins (§2.6), in `src/types.rs`.** The checker's own types and
+  diagnostics are unchanged; what changes is the table lowering reads:
+  - two records of different fields join to the declared record type
+    both widen to (`Types::widens`, extra fields kept in `extra`), the one
+    with the most fields when several do (the parser's
+    `{ kind: "name", ... }` and `{ kind: "list", items: ... }` join to
+    `node`);
+  - `[]` written as a field (`{ at: 1, errors: [] }`) is a list of
+    `nothing`, which fits and joins a list of any type (so that record
+    joins with `spot`);
+  - a variable that only ever holds records of one shape, which exactly
+    one declared type has (same field names, each value fitting), and
+    lists, tables and optional values of such, takes that declared type,
+    and a record written out where such a type is wanted is made of it at
+    once (`lower::record`), not made structural and widened;
+  - holes also take the join of a variable whose checker type merely holds
+    `dyn` (`list of dyn` for a list made with `add`), a list written out
+    whose items are records written without a type, and `first(xs)`,
+    `last(xs)`.
+
+  What is typed (`tests/tir.rs`, 40 programs with the new fixture): before,
+  99.1% typed, 1,185 instructions at the boundary, 135 on `dyn`; after,
+  99.7%, 375 and 36. The selfhost project: 103 at the boundary and 15 on
+  `dyn` before, 13 and 4 after (99.9% typed); `walk`'s `scene`, the
+  parser's `spot` and `node` variables are typed now. What is left is a
+  variable given two unrelated types (`add_statement`'s `value`: a record
+  or what `expression` gives), `ask`, and `with` that adds a field.
+  Alone this took the check from about 230 to 210 ms and 3.13 to 2.88
+  billion instructions (timed to 10 ms then). The test now holds the selfhost project to 99.8% typed
+  and 0.1% on `dyn`.
+- **Fewer, fatter operations (`tvm::ops`), from a count of the operations
+  run and of pairs of them** (a temporary counter, not kept): 22.6 million
+  operations before, the commonest pairs a text constant then a text
+  comparison then a branch (1.2 million), a jump to a block that only
+  tests and branches (0.8 million), a constant then an integer comparison
+  or `+`, a field of a record kept in place copied out only to be compared.
+  The code step now fuses, with no change to TIR: a comparison of texts,
+  integers or `is_letter`/`is_numeric`/`is_mark` with the branch on it
+  (`BrTextEq`, `BrICmp`, `BrCharTest`; the yes/no is not written when only
+  the branch reads it); a constant operand into the operation
+  (`IAddK`, `ISubK`, `BrICmpK`, `TextEqK`) when its register is written
+  once, by that constant, and the constant's own write when nothing else
+  reads it; a copy (a field of a record kept in place, a variable) read
+  once, by the next operation, which then reads the original in place; and
+  a jump to an operation that branches, returns or jumps, which takes its
+  place (the test of a loop at its end). 17.0 million operations run after
+  (−25%). Alone: 210 → 200 ms, then 190 ms with the forwarding of copies.
+  Folding `Dup` and `Drop` into moves was not done: T5 already makes a
+  move where a value dies, and the counts show no hot `Dup`/`Drop` pair
+  with a copy (the drops left, 0.9 million of texts, mostly test a short
+  text and do nothing).
+- **Conversions and memory.** The bridges' shapes are now the project's
+  shared ones (`Runtime::shared_schema`), as `vm_start`'s are: one shape
+  per record type, so a value checked for one flow is known to fit all,
+  and lowering no longer builds a fresh shape tree for every input of
+  every flow (that alone was 18 MB and a few ms). The crossings keep only
+  lists and tables at the top of a value converted or right inside it
+  (`KEPT_DEPTH`: the tokens a run of the lexer gives back, found again when
+  the checker is given them), and nothing of what a run is given; a run
+  drops the `Value`s it was given once they are typed, and
+  `Runtime::run` drops its map of inputs. With the joins sharper, the
+  conversions a run makes inside itself are few, so this costs nothing
+  measurable; peak memory 123 → 79 MB. A cache bounded more tightly, or
+  none (tried: 220-240 ms, 73 MB), is slower. The rest of the memory is
+  the program (about 9 MB: TIR, code, types) and the trees the checker is
+  given, held twice while it runs: as the parser's `Value`s and as the
+  checker's typed records (the parser's `node`s are not the checker's
+  `declaration`s, so they are converted, not shared).
+- **Build cost.** The passes keep each flow's slots and regions across
+  the rounds of ownership, the effects of an instruction are worked out
+  without allocating (`own::Few`), and a round of few flows runs on the
+  calling thread: ownership 11 → 9.5 ms, verification 2.9 → 2.4 ms;
+  making the program 22 → about 17 ms after the checker's types (7.5 ms,
+  which both engines pay). A cache of verified TIR on disk was not made:
+  `--no-cache` (what is measured) would not read it, and the type table
+  whose ids TIR names would have to be kept too; making the program on a
+  thread of its own while the project loads was tried and gave nothing
+  (the run waits for it almost at once).
+
+| `prom check --selfhost --no-cache selfhost` | before | after |
+|---|---|---|
+| `vm` | 197.5 ms, 2.335 G instructions, 55 MB | 198.3 ms, 2.344 G, 55 MB |
+| `typed` | 232.1 ms, 3.123 G, 121 MB | 196.7 ms, 2.668 G, 79 MB |
+| `typed-native` (`PROM_NATIVE_BACKGROUND=0`) | 188.0 ms, 5.374 G, 146 MB | 169.6 ms, 5.047 G, 107 MB |
+
+| `bench/typed/kernels.prom` | `vm` | `typed` before | `typed` after |
+|---|---|---|---|
+| *scan* (n = 200,000) | 64.9 ms | 63.2 ms | 39.5 ms |
+| *descend* (n = 200,000) | 661.6 ms | 433.4 ms | 417.4 ms |
+| *names* (n = 200,000) | 62.6 ms | 53.2 ms | 52.0 ms |
+
+Tested as T6 is (`tests/engines.rs` on every engine, `typed-native`
+included, blocks counted; `--selfhost=compare` with `typed` and
+`typed-native` on every example and `selfhost/`); `runtime::tvm::tests`
+has a flow `fused` that takes every fused operation both ways, on
+generated values and by hand at the integers' edges, also under Miri
+(with `-Zmiri-strict-provenance`) and AddressSanitizer.
+
+So the typed engine now runs the selfhost check as fast as the virtual
+machine, not the 1.5× faster PROM-63 aimed at, and in 1.45× its memory,
+not 1.2×. A profile after: the engine's loop 38% of the run (17 million
+operations at about 3 ns), widening the parser's records to `node` 8%
+(their extra fields made `Value`s: the parser builds every node twice),
+the conversions where runs begin and end 12% (the project's trees checked
+against their shapes and made typed for the checker, its result made a
+`Value`), kernel functions and records 6%, making the program 6%. What is
+left needs more than this engine: native code (T7, now faster too:
+188 → 170 ms) where an operation is not a dispatch, a checker whose input
+is the parser's typed trees (no conversion between runs), and records
+reused when they die (T10).
 
 ## 7. Migration
 

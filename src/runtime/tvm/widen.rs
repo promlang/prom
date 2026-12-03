@@ -25,6 +25,8 @@ fn fits(l: &Layouts, a: TypeId, b: TypeId, seen: &mut Vec<(TypeId, TypeId)>) -> 
         (Kind::Unit, Kind::Optional { .. }) => true,
         (Kind::Optional { inner: x, .. }, Kind::Optional { inner: y, .. }) => fits(l, *x, *y, seen),
         (_, Kind::Optional { inner, .. }) => fits(l, a, *inner, seen),
+        // A list of `nothing` (`[]` written in a record) is empty.
+        (Kind::List { item: x }, Kind::List { .. }) if matches!(l.get(*x).kind, Kind::Unit) => true,
         (Kind::List { item: x }, Kind::List { item: y })
         | (Kind::Table { item: x }, Kind::Table { item: y }) => fits(l, *x, *y, seen),
         (Kind::Choice { options: x }, Kind::Choice { options: y }) => x == y,

@@ -206,16 +206,17 @@ fn every_flow_of_the_repository_has_verified_tir() {
     report(&format!("{count} programs"), &all);
     report("the selfhost project", &selfhost);
     assert!(all.flows > 2000, "only {} flows", all.flows);
-    // The front end written in prom is nearly all typed.
+    // The front end written in prom is nearly all typed (spec/typed.md
+    // §6.6: 99.9% since the joins of PROM-63).
     assert!(selfhost.flows > 200, "{selfhost:?}");
     assert!(
-        selfhost.typed * 100 >= selfhost.total * 98,
+        selfhost.typed * 1000 >= selfhost.total * 998,
         "the selfhost programs are typed less: {} of {}",
         selfhost.typed,
         selfhost.total
     );
     assert!(
-        selfhost.dyn_ops * 100 <= selfhost.total,
+        selfhost.dyn_ops * 1000 <= selfhost.total,
         "the selfhost programs work on `dyn` more: {} of {}",
         selfhost.dyn_ops,
         selfhost.total

@@ -1984,10 +1984,20 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
                 Kind::Record { .. } | Kind::Variant(_) | Kind::Table { .. }
             )
         };
-        let target = self
-            .checked(e)
-            .filter(|&t| typed(t))
-            .or(want.filter(|&t| typed(t)));
+        let checked = self.checked(e);
+        // Given where a declared record type is wanted, which the record's
+        // own type widens to: made of that type at once (no widening after)
+        // when it has no field the type does not declare.
+        if let (Some(c), Some(w)) = (checked, want)
+            && c != w
+            && matches!(self.types.get(w), Type::Record { .. })
+            && matches!(self.layouts.get(w).kind, Kind::Record { .. })
+            && widens(self.types, c, w)
+            && let Some(r) = self.typed_record(w, fields, None)
+        {
+            return r;
+        }
+        let target = checked.filter(|&t| typed(t)).or(want.filter(|&t| typed(t)));
         // `node.ask { ... }`: the option of a choice with fields.
         let named_kind = ty
             .as_ref()

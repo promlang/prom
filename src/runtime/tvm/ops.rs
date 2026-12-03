@@ -108,6 +108,27 @@ pub(super) enum Op {
         t: u32,
         f: u32,
     },
+    /// `IAdd`, `ISub` of a constant (a register given only that constant).
+    IAddK {
+        dst: u32,
+        a: u32,
+        k: i32,
+    },
+    ISubK {
+        dst: u32,
+        a: u32,
+        k: i32,
+    },
+    /// `BrICmp` of `a` and a constant `k`, its yes/no read by the branch
+    /// only (so not written).
+    BrICmpK {
+        op: CmpOp,
+        exact: bool,
+        a: u32,
+        k: i32,
+        t: u32,
+        f: u32,
+    },
     Not {
         dst: u32,
         a: u32,
@@ -117,6 +138,30 @@ pub(super) enum Op {
         a: u32,
         b: u32,
         ne: bool,
+    },
+    /// `TextEq` of `a` and the text constant at `k` in [`Code::pool`].
+    TextEqK {
+        dst: u32,
+        a: u32,
+        k: u32,
+        ne: bool,
+    },
+    /// `TextEq` (of a register, or with `konst` of the text at `b` in
+    /// [`Code::pool`]) then `Br` on it, its yes/no read by the branch only.
+    BrTextEq {
+        a: u32,
+        b: u32,
+        ne: bool,
+        konst: bool,
+        t: u32,
+        f: u32,
+    },
+    /// `CharTest` then `Br` on it, its yes/no read by the branch only.
+    BrCharTest {
+        x: u32,
+        f: u8,
+        t: u32,
+        no: u32,
     },
     /// Item `at` (from 0) of the list at `list`, of `size` bytes.
     ItemAt {
@@ -316,6 +361,193 @@ fn copy_op(dst: u32, src: u32, size: usize) -> Op {
     }
 }
 
+/// What the operations made of a flow's TIR need to know of its registers
+/// to fuse operations: how many times each is read, and the constant a
+/// register written only once, by a constant, always holds.
+struct Regs {
+    /// How many instructions and terminators read each register, and
+    /// unwinds name it.
+    uses: Vec<u32>,
+    /// The integer of a register of type `integer` written once, by a
+    /// constant that fits 32 bits.
+    int: Vec<Option<i32>>,
+    /// The text of a register of type `text` written once, by a constant
+    /// (its number in [`Tir::consts`]).
+    text: Vec<Option<u32>>,
+}
+
+impl Regs {
+    fn of(tir: &Tir, l: &Layouts) -> Regs {
+        let n = tir.regs.len();
+        let mut uses = vec![0u32; n];
+        let mut defs = vec![0u32; n];
+        for &r in &tir.inputs {
+            defs[r as usize] += 1;
+        }
+        let mut konst: Vec<Option<u32>> = vec![None; n];
+        for b in &tir.blocks {
+            for i in &b.code {
+                tir.defs_uses(i, &mut |r| uses[r as usize] += 1, &mut |r| {
+                    defs[r as usize] += 1
+                });
+                if let Inst::Const { dst, k } = *i {
+                    konst[dst as usize] = Some(k);
+                }
+                if let Inst::Together { t } = *i {
+                    for &(r, _) in tir.togethers[t as usize].iter() {
+                        defs[r as usize] += 2;
+                        uses[r as usize] += 2;
+                    }
+                }
+            }
+            tir.term_uses(&b.end, &mut |r| uses[r as usize] += 1);
+        }
+        for u in &tir.unwinds {
+            for p in u.iter() {
+                uses[p.reg as usize] += 1;
+            }
+        }
+        let mut int = vec![None; n];
+        let mut text = vec![None; n];
+        for r in 0..n {
+            let Some(k) = konst[r] else { continue };
+            if defs[r] != 1 {
+                continue;
+            }
+            match (&tir.consts[k as usize], &l.get(tir.regs[r].ty).kind) {
+                (Konst::Int(v), Kind::Integer) => int[r] = i32::try_from(*v).ok(),
+                (Konst::Text(_), Kind::Text) => text[r] = Some(k),
+                _ => {}
+            }
+        }
+        Regs { uses, int, text }
+    }
+}
+
+/// Takes back the operation just made in the block (which starts at
+/// `start`) when it only writes the constant of register `kr` (at offset
+/// `kat`) that the operation about to be made takes in itself, and nothing
+/// else reads it.
+fn unconst(ops: &mut Vec<Op>, unwind: &mut Vec<u32>, start: u32, regs: &Regs, kr: Reg, kat: u32) {
+    if regs.uses[kr as usize] != 1 || ops.len() <= start as usize {
+        return;
+    }
+    let wrote = match ops.last() {
+        Some(Op::Word { dst, .. }) | Some(Op::Words { dst, .. }) => *dst == kat,
+        _ => false,
+    };
+    if wrote {
+        ops.pop();
+        unwind.pop();
+    }
+}
+
+/// `op` reading in place what the operation just made in the block (which
+/// starts at `start`) copied, when that copy is all that operation does and
+/// nothing else reads what it wrote (a field of a record kept in place, a
+/// variable read once): the copy taken back.
+fn forward(
+    ops: &mut Vec<Op>,
+    unwind: &mut Vec<u32>,
+    start: u32,
+    regs: &Regs,
+    reg_at: &HashMap<u32, Reg>,
+    mut op: Op,
+) -> Op {
+    if ops.len() <= start as usize {
+        return op;
+    }
+    let (dst, src) = match ops.last() {
+        Some(&Op::Copy8 { dst, src } | &Op::Copy16 { dst, src } | &Op::Copy24 { dst, src }) => {
+            (dst, src)
+        }
+        _ => return op,
+    };
+    if !reg_at
+        .get(&dst)
+        .is_some_and(|&r| regs.uses[r as usize] == 1)
+    {
+        return op;
+    }
+    let mut found = false;
+    if !reads_mut(&mut op, &mut |at| {
+        if *at == dst {
+            *at = src;
+            found = true;
+        }
+    }) || !found
+    {
+        return op;
+    }
+    ops.pop();
+    unwind.pop();
+    op
+}
+
+/// Calls `f` on each offset `op` only reads; `false` for an operation
+/// that may do more with an operand (give it away, keep it, drop it).
+fn reads_mut(op: &mut Op, f: &mut impl FnMut(&mut u32)) -> bool {
+    match op {
+        Op::IAdd { a, b, .. }
+        | Op::ISub { a, b, .. }
+        | Op::IMul { a, b, .. }
+        | Op::ICmp { a, b, .. }
+        | Op::ICmpX { a, b, .. }
+        | Op::BrICmp { a, b, .. }
+        | Op::TextEq { a, b, .. }
+        | Op::TextTest { a, b, .. } => {
+            f(a);
+            f(b);
+        }
+        Op::BrTextEq { a, b, konst, .. } => {
+            f(a);
+            if !*konst {
+                f(b);
+            }
+        }
+        Op::IAddK { a, .. }
+        | Op::ISubK { a, .. }
+        | Op::BrICmpK { a, .. }
+        | Op::TextEqK { a, .. }
+        | Op::Not { a, .. } => f(a),
+        Op::CharTest { t, .. } => f(t),
+        Op::BrCharTest { x, .. } => f(x),
+        Op::ListLen { src, .. }
+        | Op::TextLen { src, .. }
+        | Op::IsNull { src, .. }
+        | Op::IsByte { src, .. }
+        | Op::IsNoText { src, .. }
+        | Op::IsWord { src, .. }
+        | Op::IsVariant { src, .. }
+        | Op::Boxed8 { src, .. }
+        | Op::Boxed24 { src, .. }
+        | Op::BoxedN { src, .. } => f(src),
+        Op::ItemAt { list, at, .. } | Op::Index { list, at, .. } => {
+            f(list);
+            f(at);
+        }
+        Op::PartText { t, from, to, .. } => {
+            f(t);
+            f(from);
+            f(to);
+        }
+        Op::Br { cond, .. } => f(cond),
+        _ => return false,
+    }
+    true
+}
+
+/// `op` with its operands swapped: `a op b` is `b (swapped op) a`.
+fn swapped(op: CmpOp) -> CmpOp {
+    match op {
+        CmpOp::Lt => CmpOp::Gt,
+        CmpOp::Le => CmpOp::Ge,
+        CmpOp::Gt => CmpOp::Lt,
+        CmpOp::Ge => CmpOp::Le,
+        op => op,
+    }
+}
+
 /// Makes the code of `tir`, whose callees are `callees` (their TIR, by
 /// call), over `l`.
 pub(super) fn decode(
@@ -332,6 +564,14 @@ pub(super) fn decode(
     let mut insts: Vec<Inst> = vec![];
     let mut pool: Vec<W> = vec![];
     let mut starts = vec![0u32; tir.blocks.len()];
+    let regs = Regs::of(tir, l);
+    // The register at each offset of the frame (those that take room).
+    let reg_at: HashMap<u32, Reg> = slots
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.size > 0)
+        .map(|(r, s)| (s.at, r as Reg))
+        .collect();
     // The ops whose targets are blocks, to make places once all are known.
     for (bi, block) in tir.blocks.iter().enumerate() {
         starts[bi] = ops.len() as u32;
@@ -346,11 +586,13 @@ pub(super) fn decode(
                 });
                 unwind.push(u);
             };
+            let start = starts[bi];
             let push = |ops: &mut Vec<Op>, unwind: &mut Vec<u32>, op: Op| {
                 // A copy of nothing is no operation.
                 if let Op::Jmp { to: u32::MAX } = op {
                     return;
                 }
+                let op = forward(ops, unwind, start, &regs, &reg_at, op);
                 ops.push(op);
                 unwind.push(u);
             };
@@ -492,13 +734,31 @@ pub(super) fn decode(
                     }
                 }
                 Inst::Int { op, dst, a, b } if op != IntOp::Div && op != IntOp::Rem => {
-                    let (dst, a, b) = (at(dst), at(a), at(b));
-                    let op = match op {
-                        IntOp::Add => Op::IAdd { dst, a, b },
-                        IntOp::Sub => Op::ISub { dst, a, b },
-                        _ => Op::IMul { dst, a, b },
+                    // Of a constant: the constant in the operation.
+                    let konst = match op {
+                        IntOp::Add => regs.int[b as usize]
+                            .map(|k| (a, b, k))
+                            .or(regs.int[a as usize].map(|k| (b, a, k))),
+                        IntOp::Sub => regs.int[b as usize].map(|k| (a, b, k)),
+                        _ => None,
                     };
-                    push(&mut ops, &mut unwind, op);
+                    if let Some((x, kr, k)) = konst {
+                        unconst(&mut ops, &mut unwind, starts[bi], &regs, kr, at(kr));
+                        let (dst, a) = (at(dst), at(x));
+                        let op = match op {
+                            IntOp::Add => Op::IAddK { dst, a, k },
+                            _ => Op::ISubK { dst, a, k },
+                        };
+                        push(&mut ops, &mut unwind, op);
+                    } else {
+                        let (dst, a, b) = (at(dst), at(a), at(b));
+                        let op = match op {
+                            IntOp::Add => Op::IAdd { dst, a, b },
+                            IntOp::Sub => Op::ISub { dst, a, b },
+                            _ => Op::IMul { dst, a, b },
+                        };
+                        push(&mut ops, &mut unwind, op);
+                    }
                 }
                 Inst::ICmp {
                     op,
@@ -522,16 +782,35 @@ pub(super) fn decode(
                         a: at(a),
                     },
                 ),
-                Inst::Eq { dst, a, b, ne } if matches!(l.get(ty(a)).kind, Kind::Text) => push(
-                    &mut ops,
-                    &mut unwind,
-                    Op::TextEq {
-                        dst: at(dst),
-                        a: at(a),
-                        b: at(b),
-                        ne,
-                    },
-                ),
+                Inst::Eq { dst, a, b, ne } if matches!(l.get(ty(a)).kind, Kind::Text) => {
+                    let konst = regs.text[b as usize]
+                        .map(|c| (a, b, c))
+                        .or(regs.text[a as usize].map(|c| (b, a, c)));
+                    let op = match konst {
+                        Some((x, kr, c)) => {
+                            unconst(&mut ops, &mut unwind, starts[bi], &regs, kr, at(kr));
+                            let Konst::Text(t) = &tir.consts[c as usize] else {
+                                unreachable!("a text constant")
+                            };
+                            // SAFETY: a text's 24 bytes (a view: the flow's
+                            // constants keep its string).
+                            pool.extend(unsafe { words_of(t as *const Text as *const u8, 24) });
+                            Op::TextEqK {
+                                dst: at(dst),
+                                a: at(x),
+                                k: (pool.len() - 3) as u32,
+                                ne,
+                            }
+                        }
+                        None => Op::TextEq {
+                            dst: at(dst),
+                            a: at(a),
+                            b: at(b),
+                            ne,
+                        },
+                    };
+                    push(&mut ops, &mut unwind, op);
+                }
                 Inst::ItemAt { dst, list, at: k } => push(
                     &mut ops,
                     &mut unwind,
@@ -699,34 +978,107 @@ pub(super) fn decode(
             Term::Jmp(t) if t as usize == bi + 1 => continue,
             Term::Jmp(t) => Op::Jmp { to: t },
             Term::Br { cond, t, f } => {
-                // `ICmp` into the condition just before: one operation.
-                let last = match ops.last() {
-                    Some(&Op::ICmp { op, dst, a, b }) => Some((op, false, dst, a, b)),
-                    Some(&Op::ICmpX { op, dst, a, b }) => Some((op, true, dst, a, b)),
-                    _ => None,
-                };
-                match last {
-                    Some((op, exact, dst, a, b))
-                        if dst == at(cond) && ops.len() > starts[bi] as usize =>
-                    {
+                // The comparison into the condition just before: one
+                // operation; the condition is not written when only the
+                // branch reads it.
+                let only = regs.uses[cond as usize] == 1;
+                let inside = ops.len() > starts[bi] as usize;
+                let made = match (ops.last(), block.code.last()) {
+                    (_, _) if !inside => None,
+                    (
+                        Some(
+                            &Op::ICmp {
+                                dst, a: oa, b: ob, ..
+                            }
+                            | &Op::ICmpX {
+                                dst, a: oa, b: ob, ..
+                            },
+                        ),
+                        Some(&Inst::ICmp {
+                            op, exact, a, b, ..
+                        }),
+                    ) if dst == at(cond) => {
                         ops.pop();
                         unwind.pop();
-                        Op::BrICmp {
-                            op,
-                            exact,
-                            dst,
+                        // (The operands' offsets are the operation's: a copy
+                        // before it may have been read in place.)
+                        let konst = regs.int[b as usize]
+                            .filter(|_| ob == at(b))
+                            .map(|k| (op, oa, b, k))
+                            .or(regs.int[a as usize]
+                                .filter(|_| oa == at(a))
+                                .map(|k| (swapped(op), ob, a, k)));
+                        Some(match konst {
+                            Some((op, x, kr, k)) if only => {
+                                unconst(&mut ops, &mut unwind, starts[bi], &regs, kr, at(kr));
+                                Op::BrICmpK {
+                                    op,
+                                    exact,
+                                    a: x,
+                                    k,
+                                    t,
+                                    f,
+                                }
+                            }
+                            _ => Op::BrICmp {
+                                op,
+                                exact,
+                                dst,
+                                a: oa,
+                                b: ob,
+                                t,
+                                f,
+                            },
+                        })
+                    }
+                    (Some(&Op::TextEq { dst, a, b, ne }), _) if dst == at(cond) && only => {
+                        ops.pop();
+                        unwind.pop();
+                        Some(Op::BrTextEq {
                             a,
                             b,
+                            ne,
+                            konst: false,
                             t,
                             f,
-                        }
+                        })
                     }
-                    _ => Op::Br {
-                        cond: at(cond),
-                        t,
-                        f,
-                    },
-                }
+                    (Some(&Op::TextEqK { dst, a, k, ne }), _) if dst == at(cond) && only => {
+                        ops.pop();
+                        unwind.pop();
+                        Some(Op::BrTextEq {
+                            a,
+                            b: k,
+                            ne,
+                            konst: true,
+                            t,
+                            f,
+                        })
+                    }
+                    (
+                        Some(&Op::CharTest {
+                            dst,
+                            t: x,
+                            f: which,
+                        }),
+                        _,
+                    ) if dst == at(cond) && only => {
+                        ops.pop();
+                        unwind.pop();
+                        Some(Op::BrCharTest {
+                            x,
+                            f: which,
+                            t,
+                            no: f,
+                        })
+                    }
+                    _ => None,
+                };
+                made.unwrap_or(Op::Br {
+                    cond: at(cond),
+                    t,
+                    f,
+                })
             }
             Term::Switch { src, table } => Op::Switch { src, table },
             Term::Ret { src } | Term::Yield { src } => Op::Ret { src },
@@ -737,11 +1089,33 @@ pub(super) fn decode(
         ops.push(op);
         unwind.push(0);
     }
+    // A jump to an operation that branches, returns or jumps: that
+    // operation in its place (the test of a loop at its end).
+    for i in 0..ops.len() {
+        for _ in 0..4 {
+            let Op::Jmp { to } = ops[i] else { break };
+            let there = ops[starts[to as usize] as usize];
+            match there {
+                Op::Jmp { .. }
+                | Op::Br { .. }
+                | Op::BrICmp { .. }
+                | Op::BrICmpK { .. }
+                | Op::BrTextEq { .. }
+                | Op::BrCharTest { .. }
+                | Op::Ret { .. } => ops[i] = there,
+                _ => break,
+            }
+        }
+    }
     // Jumps go to the places of their blocks.
     for op in ops.iter_mut() {
         match op {
             Op::Jmp { to } => *to = starts[*to as usize],
-            Op::Br { t, f, .. } | Op::BrICmp { t, f, .. } => {
+            Op::Br { t, f, .. }
+            | Op::BrICmp { t, f, .. }
+            | Op::BrICmpK { t, f, .. }
+            | Op::BrTextEq { t, f, .. }
+            | Op::BrCharTest { t, no: f, .. } => {
                 *t = starts[*t as usize];
                 *f = starts[*f as usize];
             }

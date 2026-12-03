@@ -852,43 +852,7 @@ pub fn kernel_result(types: &Types, layouts: &Layouts, f: KFn, args: &[TypeId]) 
 /// fields `b` does not declare (kept in `extra`, spec/typed.md §3.5); or
 /// a list, table or optional value of such.
 pub fn widens(types: &Types, a: TypeId, b: TypeId) -> bool {
-    widens_in(types, a, b, &mut vec![])
-}
-
-fn widens_in(types: &Types, a: TypeId, b: TypeId, seen: &mut Vec<(TypeId, TypeId)>) -> bool {
-    if a == b || seen.contains(&(a, b)) || types.fits(a, b) {
-        return true;
-    }
-    match (types.get(a), types.get(b)) {
-        (Type::List(x), Type::List(y)) | (Type::Table(x), Type::Table(y)) => {
-            widens_in(types, *x, *y, seen)
-        }
-        (Type::Optional(x), Type::Optional(y)) => widens_in(types, *x, *y, seen),
-        (Type::Missing, Type::Optional(_)) => true,
-        (_, Type::Optional(y)) => widens_in(types, a, *y, seen),
-        (Type::Structural(_) | Type::Record { .. }, Type::Record { .. }) => {
-            let Some(want) = types.fields(b) else {
-                return false;
-            };
-            let have: Vec<(String, TypeId)> = match types.get(a) {
-                Type::Structural(f) => f.to_vec(),
-                _ => match types.fields(a) {
-                    Some(f) => f.iter().map(|(n, t, _)| (n.clone(), *t)).collect(),
-                    None => return false,
-                },
-            };
-            seen.push((a, b));
-            let ok = want
-                .iter()
-                .all(|(n, t, opt)| match have.iter().find(|(m, _)| m == n) {
-                    Some((_, u)) => widens_in(types, *u, *t, seen),
-                    None => *opt,
-                });
-            seen.pop();
-            ok
-        }
-        _ => false,
-    }
+    types.widens(a, b)
 }
 
 /// `T, optional` of `t` as the language makes it: `dyn` and optional

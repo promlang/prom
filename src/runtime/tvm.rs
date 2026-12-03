@@ -718,6 +718,8 @@ impl<'p> Runtime<'p, '_> {
         }
         let mark = self.tvm.mark();
         let fr = self.tvm.push(fl.words, &fl.zero);
+        // The values given are found among the crossings, not kept there.
+        self.tvm.cx.set_found_only(true);
         for (k, ((name, ty, schema), v)) in bridge.inputs.iter().zip(&inputs).enumerate() {
             let v = v.as_ref().expect("checked above");
             let made = match schema {
@@ -742,6 +744,7 @@ impl<'p> Runtime<'p, '_> {
             match made.map_err(|e| format!("input `{name}`: {e}")) {
                 Ok(()) => {}
                 Err(e) => {
+                    self.tvm.cx.set_found_only(false);
                     for &r in &fl.tir.inputs[..k] {
                         // SAFETY: made above.
                         unsafe { l.drop_value(fl.ty(r), fl.at(fr, r)) };
@@ -751,6 +754,9 @@ impl<'p> Runtime<'p, '_> {
                 }
             }
         }
+        self.tvm.cx.set_found_only(false);
+        // What the run was given is the caller's; the run has its own.
+        drop(inputs);
         // On the flow's machine code (`typed-native`), what it gives at
         // `room`; else on this engine, in the register `Ret` names.
         let mut small = [0u64; 16];
@@ -965,20 +971,73 @@ impl<'p> Runtime<'p, '_> {
                         pc = if c { t } else { f } as usize;
                         continue;
                     }
+                    Op::IAddK { dst, a, k } => match int(fr, a).checked_add(i64::from(k)) {
+                        Some(v) => {
+                            wr(fr, dst, v as u64);
+                            continue;
+                        }
+                        None => Halt::Error("number too large".into()),
+                    },
+                    Op::ISubK { dst, a, k } => match int(fr, a).checked_sub(i64::from(k)) {
+                        Some(v) => {
+                            wr(fr, dst, v as u64);
+                            continue;
+                        }
+                        None => Halt::Error("number too large".into()),
+                    },
+                    Op::BrICmpK {
+                        op,
+                        exact,
+                        a,
+                        k,
+                        t,
+                        f,
+                    } => {
+                        let c = match exact {
+                            true => cmp_i64(op, int(fr, a), i64::from(k)),
+                            false => cmp_f64(op, int(fr, a) as f64, f64::from(k)),
+                        };
+                        pc = if c { t } else { f } as usize;
+                        continue;
+                    }
+                    Op::TextEqK { dst, a, k, ne } => {
+                        let y = code.pool.as_ptr().add(k as usize) as *const u8;
+                        let same = text_eq(fr.add(a as usize), y);
+                        wr(fr, dst, u64::from(same != ne));
+                        continue;
+                    }
+                    Op::BrTextEq {
+                        a,
+                        b,
+                        ne,
+                        konst,
+                        t,
+                        f,
+                    } => {
+                        let y = match konst {
+                            true => code.pool.as_ptr().add(b as usize) as *const u8,
+                            false => fr.add(b as usize) as *const u8,
+                        };
+                        let c = text_eq(fr.add(a as usize), y) != ne;
+                        pc = if c { t } else { f } as usize;
+                        continue;
+                    }
+                    Op::BrCharTest { x, f, t, no } => {
+                        let x = &*(fr.add(x as usize) as *const Text);
+                        let f = match f {
+                            0 => super::code::TextFn::IsLetter,
+                            1 => super::code::TextFn::IsNumeric,
+                            _ => super::code::TextFn::IsMark,
+                        };
+                        pc = if char_test(f, x) { t } else { no } as usize;
+                        continue;
+                    }
                     Op::Not { dst, a } => {
                         wr(fr, dst, u64::from(byte(fr, a) == 0));
                         continue;
                     }
                     Op::TextEq { dst, a, b, ne } => {
-                        // Two texts kept in place are equal when their first
-                        // two words are (spec/typed.md §3.10).
-                        let same = if rd(fr, a + DATA) == 0 && rd(fr, b + DATA) == 0 {
-                            rd(fr, a) == rd(fr, b) && rd(fr, a + 8) == rd(fr, b + 8)
-                        } else {
-                            let x = &*(fr.add(a as usize) as *const Text);
-                            let y = &*(fr.add(b as usize) as *const Text);
-                            x.as_str() == y.as_str()
-                        };
+                        let same = text_eq(fr.add(a as usize), fr.add(b as usize));
                         wr(fr, dst, u64::from(same != ne));
                         continue;
                     }
@@ -1516,12 +1575,14 @@ impl<'p> Runtime<'p, '_> {
                 }
                 Inst::Neg { dst, a } => match l.get(fl.ty(a)).kind {
                     Kind::Integer => {
-                        let n = fl.int(fr, a);
-                        fl.set_int(fr, dst, n.wrapping_neg());
+                        // The least integer has no opposite: too large, as
+                        // `-` of two integers says.
+                        let n = fl.int(fr, a).checked_neg();
+                        fl.set_int(fr, dst, n.ok_or_else(too_large)?);
                     }
                     _ => {
                         let v = match l.to_dyn(fl.ty(a), fl.at(fr, a)) {
-                            Value::Int(n) => Value::Int(n.wrapping_neg()),
+                            Value::Int(n) => Value::Int(n.checked_neg().ok_or_else(too_large)?),
                             Value::Num(n) => Value::Num(-n),
                             other => unreachable!("a number: {other:?}"),
                         };
@@ -2181,6 +2242,31 @@ impl<'p> Runtime<'p, '_> {
         }
         Ok(())
     }
+}
+
+/// Whether the texts at `x` and `y` are equal. Two texts kept in place are
+/// equal when their first two words are (spec/typed.md §3.10).
+///
+/// # Safety
+///
+/// `x` and `y` hold texts (8-aligned).
+#[inline(always)]
+unsafe fn text_eq(x: *const u8, y: *const u8) -> bool {
+    const DATA: usize = crate::value::TEXT_DATA_AT;
+    // SAFETY: as the caller promises.
+    unsafe {
+        let w = |p: *const u8, at: usize| (p.add(at) as *const u64).read();
+        if w(x, DATA) == 0 && w(y, DATA) == 0 {
+            w(x, 0) == w(y, 0) && w(x, 8) == w(y, 8)
+        } else {
+            (*(x as *const Text)).as_str() == (*(y as *const Text)).as_str()
+        }
+    }
+}
+
+/// The failure of integer arithmetic past the integers.
+fn too_large() -> Halt {
+    Halt::Error("number too large".into())
 }
 
 fn cmp_i64(op: CmpOp, x: i64, y: i64) -> bool {

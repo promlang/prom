@@ -234,14 +234,106 @@ pub(super) enum Def {
     Moved { src: Reg, field: u32 },
 }
 
+/// A short list, kept inline up to `N` items (most instructions read or are
+/// given one to three registers), so that working out an instruction's
+/// effects allocates nothing most of the time.
+#[derive(Clone)]
+pub(super) struct Few<T: Copy + Default, const N: usize> {
+    len: u32,
+    inline: [T; N],
+    more: Vec<T>,
+}
+
+impl<T: Copy + Default, const N: usize> Default for Few<T, N> {
+    fn default() -> Self {
+        Few {
+            len: 0,
+            inline: [T::default(); N],
+            more: Vec::new(),
+        }
+    }
+}
+
+impl<T: Copy + Default, const N: usize> Few<T, N> {
+    pub fn push(&mut self, x: T) {
+        let n = self.len as usize;
+        if n < N {
+            self.inline[n] = x;
+        } else {
+            if n == N {
+                self.more.extend_from_slice(&self.inline);
+            }
+            self.more.push(x);
+        }
+        self.len += 1;
+    }
+}
+
+impl<T: Copy + Default, const N: usize> Extend<T> for Few<T, N> {
+    fn extend<I: IntoIterator<Item = T>>(&mut self, items: I) {
+        for x in items {
+            self.push(x);
+        }
+    }
+}
+
+impl<T: Copy + Default, const N: usize> std::ops::Deref for Few<T, N> {
+    type Target = [T];
+    fn deref(&self) -> &[T] {
+        let n = self.len as usize;
+        if n <= N {
+            &self.inline[..n]
+        } else {
+            &self.more
+        }
+    }
+}
+
+impl<T: Copy + Default + std::fmt::Debug, const N: usize> std::fmt::Debug for Few<T, N> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.iter()).finish()
+    }
+}
+
+impl<'a, T: Copy + Default, const N: usize> IntoIterator for &'a Few<T, N> {
+    type Item = &'a T;
+    type IntoIter = std::slice::Iter<'a, T>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl<T: Copy + Default, const N: usize> IntoIterator for Few<T, N> {
+    type Item = T;
+    type IntoIter = FewIter<T, N>;
+    fn into_iter(self) -> FewIter<T, N> {
+        FewIter { few: self, at: 0 }
+    }
+}
+
+/// The items of a [`Few`], taken.
+pub(super) struct FewIter<T: Copy + Default, const N: usize> {
+    few: Few<T, N>,
+    at: usize,
+}
+
+impl<T: Copy + Default, const N: usize> Iterator for FewIter<T, N> {
+    type Item = T;
+    fn next(&mut self) -> Option<T> {
+        let x = self.few.get(self.at).copied();
+        self.at += 1;
+        x
+    }
+}
+
 /// What an instruction reads, is given, and writes.
 #[derive(Default, Debug)]
 pub(super) struct Fx {
     /// Parts read (lent to the instruction for its length).
-    pub reads: Vec<(Reg, u32)>,
+    pub reads: Few<(Reg, u32), 3>,
     /// Registers given to it (each one count of the value; a register may
     /// be given more than once).
-    pub gives: Vec<Reg>,
+    pub gives: Few<Reg, 3>,
     pub def: Option<(Reg, Def)>,
     /// `together`: its branches' registers.
     pub more_defs: Vec<Reg>,
@@ -532,9 +624,9 @@ pub(super) fn effects(tir: &Tir, slots: &Slots, i: &Inst) -> Fx {
 /// What a terminator reads and is given, and where it may go.
 #[derive(Default, Debug, Clone)]
 pub(super) struct TermFx {
-    pub reads: Vec<Reg>,
+    pub reads: Few<Reg, 1>,
     pub gives: Option<Reg>,
-    pub succs: Vec<BlockId>,
+    pub succs: Few<BlockId, 2>,
 }
 
 pub(super) fn term_effects(tir: &Tir, t: &Term) -> TermFx {
@@ -732,17 +824,30 @@ pub(super) fn own_all(tirs: &mut [Tir], layouts: &Layouts) -> Signatures {
     let mut queued = vec![true; tirs.len()];
     let found: Vec<std::sync::Mutex<Option<Box<[bool]>>>> =
         tirs.iter().map(|_| std::sync::Mutex::new(None)).collect();
+    // The slots and regions of each flow, which the rounds do not change:
+    // made once.
+    let made: Vec<std::sync::Mutex<Option<(Slots, Regions)>>> =
+        tirs.iter().map(|_| std::sync::Mutex::new(None)).collect();
     while queued.iter().any(|q| *q) {
         {
-            let (sigs, queued) = (&sigs, &queued);
-            super::par_each(tirs, |k, t| {
-                if !queued[k] {
-                    return;
-                }
+            let sigs = &sigs;
+            // Only the flows queued: a small round runs on this thread.
+            let mut round: Vec<(usize, &mut Tir)> = tirs
+                .iter_mut()
+                .enumerate()
+                .filter(|(k, _)| queued[*k])
+                .collect();
+            super::par_each(&mut round, |_, (k, t)| {
+                let k = *k;
                 set_call_modes(t, sigs);
-                let slots = Slots::new(t, shared.get());
-                let regions = Regions::new(t).unwrap_or_else(|e| panic!("flow `{}`: {e}", t.name));
-                let an = An::modes(t, &slots, &regions, None);
+                let mut cell = made[k].lock().unwrap_or_else(|e| e.into_inner());
+                let (slots, regions) = cell.get_or_insert_with(|| {
+                    let slots = Slots::new(t, shared.get());
+                    let regions =
+                        Regions::new(t).unwrap_or_else(|e| panic!("flow `{}`: {e}", t.name));
+                    (slots, regions)
+                });
+                let an = An::modes(t, slots, regions, None);
                 let new: Box<[bool]> = t.inputs.iter().map(|&r| an.owned[r as usize]).collect();
                 *found[k].lock().unwrap_or_else(|e| e.into_inner()) = Some(new);
             });
@@ -767,10 +872,11 @@ pub(super) fn own_all(tirs: &mut [Tir], layouts: &Layouts) -> Signatures {
         }
         queued = next;
     }
-    super::par_each(tirs, |_, t| {
+    super::par_each(tirs, |k, t| {
         set_call_modes(t, &sigs);
         let own = sigs.of(t.module, t.decl, t.inputs.len());
-        own_flow(t, shared.get(), &own);
+        let kept = made[k].lock().unwrap_or_else(|e| e.into_inner()).take();
+        own_flow(t, shared.get(), &own, kept);
     });
     sigs
 }
@@ -1395,9 +1501,12 @@ fn naive(tir: &Tir, slots: &Slots) -> (usize, usize) {
 }
 
 /// The pass on one flow, its inputs' modes given (`inputs`).
-fn own_flow(tir: &mut Tir, layouts: &Layouts, inputs: &[bool]) {
-    let slots = Slots::new(tir, layouts);
-    let regions = Regions::new(tir).unwrap_or_else(|e| panic!("flow `{}`: {e}", tir.name));
+fn own_flow(tir: &mut Tir, layouts: &Layouts, inputs: &[bool], made: Option<(Slots, Regions)>) {
+    let (slots, regions) = made.unwrap_or_else(|| {
+        let slots = Slots::new(tir, layouts);
+        let regions = Regions::new(tir).unwrap_or_else(|e| panic!("flow `{}`: {e}", tir.name));
+        (slots, regions)
+    });
     let (naive_dups, naive_drops) = naive(tir, &slots);
     let an = An::modes(tir, &slots, &regions, Some(inputs));
     let zin = an.zeros();
@@ -1482,7 +1591,7 @@ impl Plan {
                 redefined.extend(&fx.more_defs);
                 // 1. Copies of what is given and still needed.
                 let mut moved: Vec<Reg> = vec![];
-                let mut given: Vec<Reg> = fx.gives.clone();
+                let mut given: Vec<Reg> = fx.gives.to_vec();
                 given.sort();
                 given.dedup();
                 for &x in &given {

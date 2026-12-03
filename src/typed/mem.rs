@@ -203,7 +203,19 @@ pub struct Crossings {
     values: HashMap<(usize, u32), (Value, *mut u8), AddrHash>,
     /// By the address of a `Value`'s payload and a type: the block.
     blocks: HashMap<(usize, u32), *mut u8, AddrHash>,
+    /// How deep in the value being converted the conversion is: only lists
+    /// and tables at the top or right inside it are kept ([`KEPT_DEPTH`]).
+    depth: u32,
+    /// Whether values made typed are kept ([`Crossings::set_found_only`]).
+    found_only: bool,
 }
+
+/// How deep in a value converted a list or table is kept: the value itself
+/// and its fields or items. A value that crosses whole again (the tokens a
+/// run of the lexer gives, given to the checker in a record made around
+/// them) is found; what is deeper is converted again if it crosses again,
+/// but is not kept alive twice, typed and as a `Value`, meanwhile.
+const KEPT_DEPTH: u32 = 1;
 
 /// The most entries kept: past them, all are let go.
 const CROSSINGS_KEPT: usize = 1 << 17;
@@ -252,6 +264,19 @@ impl Crossings {
         unsafe { retain(b) };
         self.values.insert((b.addr(), t.0), (v.clone(), b));
         self.blocks.insert((a, t.0), b);
+    }
+
+    /// With `on`, values made typed are found here (one that crossed
+    /// before) but not kept: the values a dynamic caller gives a run, which
+    /// it seldom gets back, are not kept alive by the crossings while the
+    /// run goes on.
+    pub fn set_found_only(&mut self, on: bool) {
+        self.found_only = on;
+    }
+
+    /// Whether a value of `kind` met where the conversion is now is kept.
+    fn keeps(&self, kind: &Kind) -> bool {
+        self.depth <= KEPT_DEPTH && matches!(kind, Kind::List { .. } | Kind::Table { .. })
     }
 
     /// Lets every entry go: one count less of each block, each `Value`
@@ -579,9 +604,16 @@ impl Layouts {
         {
             return v.clone();
         }
+        if let Some(c) = cx.as_deref_mut() {
+            c.depth += 1;
+        }
         // SAFETY: as the caller promises.
         let v = unsafe { self.to_dyn_new(t, p, cx.as_deref_mut()) };
+        if let Some(c) = cx.as_deref_mut() {
+            c.depth -= 1;
+        }
         if let Some(c) = cx
+            && c.keeps(&self.get(t).kind)
             && let Some(b) = unsafe { crossing_block(&self.get(t).kind, p) }
         {
             // SAFETY: a block of a value of `t`.
@@ -761,9 +793,18 @@ impl Layouts {
             }
             return Ok(());
         }
+        if let Some(c) = cx.as_deref_mut() {
+            c.depth += 1;
+        }
         // SAFETY: as the caller promises.
-        unsafe { self.adopt_new(t, v, dst, cx.as_deref_mut()) }?;
+        let made = unsafe { self.adopt_new(t, v, dst, cx.as_deref_mut()) };
+        if let Some(c) = cx.as_deref_mut() {
+            c.depth -= 1;
+        }
+        made?;
         if let (Some(c), Some(_)) = (cx, key)
+            && !c.found_only
+            && c.keeps(&self.get(t).kind)
             && let Some(b) = unsafe { crossing_block(&self.get(t).kind, dst) }
         {
             // SAFETY: the block just made for `v`.

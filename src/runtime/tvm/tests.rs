@@ -82,6 +82,34 @@ flow int_cmp a as integer and b as integer, gives list of yes/no:
 flow int_neg a as integer, gives integer:
     finish with -a
 
+flow fused t as text and n as integer and p as point, gives list of integer:
+    set out to []
+    set count to 0
+    for each size from 1 to length(t):
+        set c to part(t, size, size)
+        if c is "a" or c is "é":
+            add size to out
+        else if c is not "b" and is_letter(c):
+            set count to count + 1
+        if not is_numeric(c):
+            set count to count - 1
+    set k to n
+    repeat while k < 5:
+        set k to k + 2
+    if 3 >= n:
+        add 1 to out
+    if p.x < 10 and p.x - 1 > n:
+        add p.x to out
+    when t is "a":
+        add 2 to out
+    when t is "bc":
+        add 4 to out
+    otherwise:
+        add 3 to out
+    add count to out
+    add k to out
+    finish with out
+
 flow num_ops a as number and b as number, gives list of number:
     finish with [a + b, a - b, a * b, -a]
 
@@ -384,12 +412,6 @@ fn every_instruction_gives_what_the_virtual_machine_gives() {
                 .collect();
             let in_order = seed % 2 == 0;
             let want = run(&p, Engine::Vm, &flow.name.name, &inputs, in_order);
-            // `-a` of the least integer: the virtual machine's `-` panics in
-            // a debug build (and gives the least integer again in a release
-            // build, as the typed engine does in both).
-            if want == Err(Halt::Error("the run crashed".into())) && cfg!(debug_assertions) {
-                continue;
-            }
             let got = run(&p, Engine::Typed, &flow.name.name, &inputs, in_order);
             assert!(
                 same(&want, &got),
@@ -419,9 +441,31 @@ fn edges_give_what_the_virtual_machine_gives() {
     count_blocks(true);
     let int = |n: i64| Value::Int(n);
     let text = |s: &str| Value::text(s);
+    let point = |x: i64, y: i64| {
+        Value::record(
+            [("x", int(x)), ("y", int(y))]
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v))
+                .collect(),
+        )
+    };
     let cases: Vec<(&str, Vec<(&str, Value)>)> = vec![
         ("int_add", vec![("a", int(i64::MAX)), ("b", int(1))]),
         ("int_sub", vec![("a", int(i64::MIN)), ("b", int(1))]),
+        ("int_neg", vec![("a", int(i64::MIN))]),
+        ("int_neg", vec![("a", int(i64::MAX))]),
+        (
+            "fused",
+            vec![
+                ("t", text("ab1é c")),
+                ("n", int(i64::MIN)),
+                ("p", point(5, 0)),
+            ],
+        ),
+        (
+            "fused",
+            vec![("t", text("a")), ("n", int(i64::MAX)), ("p", point(9, 1))],
+        ),
         ("int_mul", vec![("a", int(i64::MAX)), ("b", int(2))]),
         ("int_div", vec![("a", int(-7)), ("b", int(2))]),
         ("int_div", vec![("a", int(7)), ("b", int(0))]),
@@ -640,6 +684,21 @@ fn miri_flows_run_typed() {
         (
             "list_item",
             vec![("items", Value::list(vec![point(1, None)])), ("i", int(2))],
+        ),
+        (
+            "fused",
+            vec![
+                ("t", text("bé a longer text, 1")),
+                ("n", int(1)),
+                ("p", point(4, None)),
+            ],
+        ),
+        (
+            "text_eq",
+            vec![
+                ("a", text("a text longer than fourteen")),
+                ("b", text("a text longer than fourteen")),
+            ],
         ),
     ];
     for (flow, inputs) in cases {

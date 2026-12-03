@@ -194,7 +194,7 @@ pub fn schema_of(rt: &Runtime, p: &Project, types: &Types, ty: TypeId) -> Option
             let Decl::Record(r) = &p.modules[*module].ast.decls[*decl] else {
                 return None;
             };
-            rt.schema(*module, &named(&r.name.name))
+            rt.shared_schema(*module, &named(&r.name.name))
         }
         Type::Choice {
             decl: Some((module, decl)),
@@ -203,7 +203,7 @@ pub fn schema_of(rt: &Runtime, p: &Project, types: &Types, ty: TypeId) -> Option
             let Decl::Choice(c) = &p.modules[*module].ast.decls[*decl] else {
                 return None;
             };
-            rt.schema(*module, &named(&c.name.name))
+            rt.shared_schema(*module, &named(&c.name.name))
         }
         Type::Choice { options, .. } => Schema::Choice {
             name: None,

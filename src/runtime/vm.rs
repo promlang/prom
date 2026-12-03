@@ -1376,7 +1376,9 @@ impl<'p, 'a> Runtime<'p, 'a> {
             Ins::Neg { dst, a } => {
                 let ta = tk!(a);
                 let v = match look!(ta, a) {
-                    Value::Int(n) => Value::Int(-n),
+                    // The least integer has no opposite: too large, as `-`
+                    // of two integers says.
+                    Value::Int(n) => checked(n.checked_neg())?,
                     Value::Num(n) => Value::Num(-n),
                     other => {
                         return Err(Halt::Error(format!(

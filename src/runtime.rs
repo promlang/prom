@@ -437,6 +437,13 @@ impl<'p, 'a> Runtime<'p, 'a> {
         self.schema_in(m, t, &mut vec![], false)
     }
 
+    /// [`Runtime::schema`], with the shape of each record type (and choice
+    /// with fields) the one the project keeps, as the inputs of flows have
+    /// it: built once, the same wherever the type is met.
+    pub(crate) fn shared_schema(&self, m: usize, t: &TypeRef) -> Schema {
+        self.schema_in(m, t, &mut vec![], true)
+    }
+
     /// `node.ask`, the type of a record written out: the option `ask` when
     /// `node` is a choice with fields that has it.
     pub fn variant_kind(&self, m: usize, q: &QualName) -> Option<&'p str> {
@@ -668,13 +675,16 @@ impl<'p, 'a> Runtime<'p, 'a> {
         &mut self,
         m: usize,
         flow: &'p FlowDecl,
-        inputs: HashMap<String, Value>,
+        given: HashMap<String, Value>,
     ) -> Result<Value, Halt> {
         let inputs: Vec<Option<Value>> = flow
             .inputs
             .iter()
-            .map(|i| inputs.get(&i.name.name).cloned())
+            .map(|i| given.get(&i.name.name).cloned())
             .collect();
+        // The run holds what it is given; a value the caller no longer has
+        // can go when the run is done with it.
+        drop(given);
         if self.depth > 0 || cfg!(target_arch = "wasm32") {
             // In WebAssembly there are no threads; the host sets the stack size.
             return self.run_flow(m, flow, inputs);
@@ -1357,7 +1367,12 @@ impl<'p, 'a> Runtime<'p, 'a> {
             Ex::Neg(inner) => {
                 let held;
                 match value!(self, fr, inner, held) {
-                    Value::Int(n) => Value::Int(-n),
+                    // The least integer has no opposite: too large, as `-`
+                    // of two integers says.
+                    Value::Int(n) => n
+                        .checked_neg()
+                        .map(Value::Int)
+                        .ok_or_else(|| Halt::Error("number too large".into()))?,
                     Value::Num(n) => Value::Num(-n),
                     other => {
                         return Err(Halt::Error(format!(

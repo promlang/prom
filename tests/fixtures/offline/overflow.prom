@@ -1,0 +1,48 @@
+# Integers past the largest or the least: every engine fails the run with
+# the same message, for `+`, `-` and `*` of two integers and for `-` of
+# one, whose opposite of the least integer is past the largest. The tests
+# that overflow fail on purpose: `tests/engines.rs` checks that every
+# engine fails them alike, message included.
+
+flow least, gives integer:
+    finish with -9223372036854775807 - 1
+
+flow least_plus_one, gives integer:
+    finish with (run least) + 1
+
+flow negate n as integer, gives integer:
+    finish with -n
+
+flow negate_least, gives integer:
+    set n to run least
+    finish with -n
+
+flow add_past n as integer, gives integer:
+    finish with n + 1
+
+flow subtract_past, gives integer:
+    finish with (run least) - 1
+
+flow multiply_past n as integer, gives integer:
+    finish with n * 2
+
+test "the largest integer negated" for negate:
+    n: 9223372036854775807
+    expect result: -9223372036854775807
+
+test "the least integer, worked out" for least_plus_one:
+    expect result: -9223372036854775807
+
+test "the least integer negated is too large (fails on purpose)" for negate_least:
+    expect result: 0
+
+test "one more than the largest integer (fails on purpose)" for add_past:
+    n: 9223372036854775807
+    expect result: 0
+
+test "one less than the least integer (fails on purpose)" for subtract_past:
+    expect result: 0
+
+test "twice the largest integer (fails on purpose)" for multiply_past:
+    n: 9223372036854775807
+    expect result: 0

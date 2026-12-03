@@ -77,7 +77,7 @@ pub fn literal_in(
         ExprKind::Missing => Value::Missing,
         ExprKind::Var(n) => Value::Choice(n.as_str().into()),
         ExprKind::Unary(UnOp::Neg, i) => match literal(i)? {
-            Value::Int(n) => Value::Int(-n),
+            Value::Int(n) => Value::Int(n.checked_neg().ok_or("number too large")?),
             Value::Num(n) => Value::Num(-n),
             _ => return Err("`-` needs a number".into()),
         },
