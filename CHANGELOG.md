@@ -97,6 +97,36 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   - `tests/selfhost_bench.rs` gains `phases`: the lexer, parser and
     checker timed apart on `selfhost/` and on `examples/`, and the whole
     command.
+- The checker written in prom is about twice as fast (PROM-46), with the
+  same output, byte for byte (`prom check --selfhost=compare` and
+  `prom test --selfhost=compare --offline` on `selfhost/` and every
+  example; `tests/selfhost_checker.rs`, also on 15,000 randomly broken
+  files). The checker step of `tests/selfhost_bench.rs phases` on
+  `selfhost/` takes 32 ms instead of 67 ms (release build, best of 9,
+  processor time; 200 million cycles down to 96 million, 752 million
+  instructions down to 368 million); on the nine examples together,
+  2.9 ms instead of 3.5 ms. What changed, in `selfhost/`:
+  - Where a problem is (a span, found among the tokens and measured in
+    the source) is worked out only when the problem is reported, not for
+    every `set`, input, field, option, `run`, record and `with` copy.
+  - The end of an `if` or `when` group looks only at the names made
+    inside it, and only when there are any: the walk keeps the order in
+    which names were made and where each group started in it. A place is
+    read with `starts_with` instead of being split, and whether two places
+    are in different branches is told with `contains`.
+  - Shorter common paths: the type of a name made in the flow, or of a
+    field of one, is read at once; `check_expr`, `check_cond` and
+    `check_block` send fields, comparisons, `run` and `set` lines straight
+    to their check; `run` finds the inputs given in a table of their
+    places; a walk shared with another name is no longer copied when
+    nothing changes in it.
+  - The types of a flow's inputs and result, resolved quietly when the
+    names are collected, are not resolved again when they cannot hold a
+    problem; the lines of each file are split once; `debug_text` no longer
+    compares each character with 32 control characters.
+  - Runtime: the list of the project's files given to the checker (for
+    `knowledge` paths) takes the type of each entry from the listing of
+    its folder instead of asking the file system again.
 
 ### Fixed
 
