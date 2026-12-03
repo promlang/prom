@@ -27,7 +27,7 @@ pub mod answers;
 mod ast_codec;
 pub(crate) mod bytes;
 #[cfg(not(target_arch = "wasm32"))]
-mod value_codec;
+pub(crate) mod value_codec;
 
 use crate::ast::File;
 use crate::diag::Diagnostic;

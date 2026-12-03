@@ -93,8 +93,13 @@ fn load_selfhost(cache: &ParseCache) -> Selfhost {
     // project they check, so it is kept in the user's cache, `--no-cache`
     // or not: an entry is found only by the build of prom, the layouts of
     // the types and the flow's typed IR, so it cannot be another's.
+    // So is their typed program (the type table and the TIR of every flow,
+    // spec/typed.md §6.10), found by the build of prom (its sources, the
+    // selfhost programs among them, and how it was compiled) and the
+    // selfhost sources.
     if let Some(dir) = cache::user_dir() {
-        project.shapes.keep_code_in(dir);
+        project.shapes.keep_code_in(dir.clone());
+        project.shapes.keep_program_in(dir, program_key());
     }
     Selfhost {
         project,
@@ -144,6 +149,16 @@ pub fn sources_hash() -> u64 {
             .collect();
         cache::hash128(&parts) as u64
     })
+}
+
+/// The key of the selfhost programs' typed program in the user's cache.
+fn program_key() -> String {
+    format!(
+        "{} typed program {} selfhost {:016x}",
+        cache::build_key(),
+        env!("PROM_NATIVE_BUILD"),
+        sources_hash()
+    )
 }
 
 /// Runs the selfhost programs, and keeps what `parser.read_of` gives for
@@ -225,9 +240,18 @@ impl Session {
             .into_iter()
             .map(|(k, v)| (k.to_string(), v))
             .collect::<HashMap<_, _>>();
-        rt.run(m, f, inputs).map_err(|h| match h {
+        let out = rt.run(m, f, inputs).map_err(|h| match h {
             Halt::Stop(m) | Halt::Error(m) | Halt::NeedsAi(m) => m,
-        })
+        });
+        // A typed program made by this run, not by `Runtime::prepare` (`prom
+        // lsp --selfhost`, tests), is written to the user's cache on a thread
+        // of its own (once; the entry appears whole or not at all).
+        if rt.program_to_keep() {
+            let _ = std::thread::Builder::new()
+                .name("prom-keep".into())
+                .spawn(|| Runtime::new(&selfhost().project, &NoAi).keep_program());
+        }
+        out
     }
 
     /// What `parser.read_of` gives for `source`: its `tokens`, its `tree`

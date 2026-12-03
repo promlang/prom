@@ -61,6 +61,8 @@ pub fn compile_in_background(on: bool) {
     let _ = on;
 }
 use ops::Op;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod keep_tests;
 #[cfg(test)]
 mod tests;
 
@@ -134,9 +136,24 @@ pub(crate) struct Program {
     schemas: Vec<Option<Schema>>,
     /// How long making it took, in microseconds (`PROM_TYPED_STATS`).
     pub made_us: u128,
+    /// Whether its flows were read from where the project keeps them
+    /// between processes ([`Shapes::keep_program_in`]): then its TIR names
+    /// the table kept with them, else the checker's ([`Program::types`]).
+    kept: bool,
     /// The crossings ([`crate::typed::Crossings`]) runs of the project
     /// keep from one to the next.
     crossings: std::sync::Mutex<crate::typed::Crossings>,
+}
+
+impl Program {
+    /// The type table its TIR names.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) fn types<'p>(&self, rt: &Runtime<'p, '_>) -> &'p crate::types::Types {
+        match rt.kept_program() {
+            Some(k) if self.kept => &k.types,
+            _ => rt.checked_types(),
+        }
+    }
 }
 
 impl Drop for Program {
@@ -151,6 +168,30 @@ impl Drop for Program {
 unsafe impl Send for Program {}
 // SAFETY: as above: nothing in a program changes once it is made.
 unsafe impl Sync for Program {}
+
+/// A typed program read from where the project keeps it between processes
+/// ([`Runtime::program_types`]; spec/typed.md §6.10): its type table and the
+/// layouts of its types, read first, and the bytes of its flows, read when
+/// the program is made of them ([`Runtime::typed_program`]).
+pub(crate) struct KeptProgram {
+    types: crate::types::Types,
+    layouts: Arc<Layouts>,
+    #[cfg(not(target_arch = "wasm32"))]
+    flows: Mutex<Option<(crate::cache::Payload, usize)>>,
+}
+
+/// What writing a typed program made in this process needs besides it: the
+/// signatures ownership gave its flows, and which flows' types may not hold.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub(crate) struct ToKeep {
+    sigs: super::tir::Signatures,
+    unsound: Vec<bool>,
+}
+
+/// The source text of the entry of a typed program (its key names the
+/// project and the build): one entry per key.
+#[cfg(not(target_arch = "wasm32"))]
+const KEPT_TEXT: &str = "typed program";
 
 /// The engine's stack of frames: chunks of words that never move, so that
 /// the address of a frame stays good while flows it runs push theirs.
@@ -438,13 +479,151 @@ unsafe fn list_len(b: *const u8) -> usize {
 type Out = Result<Reg, Halt>;
 
 impl<'p> Runtime<'p, '_> {
-    /// The layouts of the project's types, made once and kept with it: the
-    /// typed program's ([`Runtime::typed_program`]).
+    /// The layouts of [`Runtime::program_types`], made once and kept with
+    /// the project: the typed program's ([`Runtime::typed_program`]), but
+    /// when the flows kept with the types are not sound (then the program is
+    /// made again, of the checker's types, with layouts of its own).
     pub(crate) fn typed_layouts(&self) -> &'p Arc<Layouts> {
         self.p
             .shapes
             .layouts
-            .get_or_init(|| Arc::new(Layouts::new(self.checked_types())))
+            .get_or_init(|| match self.kept_program() {
+                Some(k) => k.layouts.clone(),
+                None => Arc::new(Layouts::new(self.checked_types())),
+            })
+    }
+
+    /// The type table values are made typed with before the typed program
+    /// is ready ([`Runtime::adopt_ahead`]) and that the program names: the
+    /// one kept with the program between processes when there is one
+    /// ([`Shapes::keep_program_in`]), else the checker's
+    /// ([`Runtime::checked_types`]). The two are never mixed: the TIR of a
+    /// program names the table it was kept with, or the checker's when it
+    /// is made in this process ([`Program::types`]).
+    pub(crate) fn program_types(&self) -> &'p crate::types::Types {
+        match self.kept_program() {
+            Some(k) => &k.types,
+            None => self.checked_types(),
+        }
+    }
+
+    /// The typed program kept where the project keeps it
+    /// ([`Shapes::keep_program_in`]): its type table, read and checked
+    /// once (`tir::keep`), and its flows, read when the program is made;
+    /// `None` when the project keeps none, there is no entry for its key,
+    /// or the entry is not whole or not one.
+    fn kept_program(&self) -> Option<&'p KeptProgram> {
+        self.p
+            .shapes
+            .kept
+            .get_or_init(|| self.read_kept_program())
+            .as_ref()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn read_kept_program(&self) -> Option<KeptProgram> {
+        let (root, key) = self.p.shapes.program_cache.get()?;
+        let started = std::time::Instant::now();
+        let path = crate::cache::entry_path(root, "typed", key, KEPT_TEXT);
+        let kept = crate::cache::read_entry(&path, key, KEPT_TEXT).and_then(|payload| {
+            let (types, at) = super::tir::keep::decode_types(self.p, &payload)?;
+            Some(KeptProgram {
+                layouts: Arc::new(Layouts::new(&types)),
+                types,
+                flows: Mutex::new(Some((payload, at))),
+            })
+        });
+        if std::env::var_os("PROM_TYPED_STATS").is_some() {
+            eprintln!(
+                "typed: the types kept with the program in {}: {} in {} us",
+                root.display(),
+                if kept.is_some() { "read" } else { "not found" },
+                started.elapsed().as_micros()
+            );
+        }
+        kept
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn read_kept_program(&self) -> Option<KeptProgram> {
+        None
+    }
+
+    /// The flows kept with the program's types ([`Runtime::kept_program`]),
+    /// read and checked, once: the TIR of each and which flows' types may
+    /// not hold. `None` when there are none, or they are not the project's
+    /// or not sound: then the program is made in this process.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn kept_flows(&self, k: &KeptProgram) -> Option<(Vec<Tir>, Vec<bool>)> {
+        let (payload, at) = k.flows.lock().unwrap_or_else(|e| e.into_inner()).take()?;
+        let started = std::time::Instant::now();
+        let flows = super::tir::keep::decode_flows(self, &k.types, &k.layouts, &payload[at..]);
+        if std::env::var_os("PROM_TYPED_STATS").is_some() {
+            eprintln!(
+                "typed: the flows kept with the program: {} in {} us",
+                if flows.is_some() {
+                    "read and verified"
+                } else {
+                    "not sound"
+                },
+                started.elapsed().as_micros()
+            );
+        }
+        flows.map(|f| (f.tirs, f.unsound))
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn kept_flows(&self, _: &KeptProgram) -> Option<(Vec<Tir>, Vec<bool>)> {
+        None
+    }
+
+    /// Whether the typed program was made in this process for a project
+    /// that keeps it between processes, and is not written yet
+    /// ([`Runtime::keep_program`]).
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) fn program_to_keep(&self) -> bool {
+        self.p
+            .shapes
+            .to_keep
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+    }
+
+    /// Writes the typed program where the project keeps it between
+    /// processes ([`Shapes::keep_program_in`]), when it was made in this
+    /// process rather than read from there; once. `Runtime::prepare` calls
+    /// it once the program is made, so the runs need not wait for it.
+    pub(crate) fn keep_program(&self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some((root, key)) = self.p.shapes.program_cache.get() else {
+                return;
+            };
+            let Some(prog) = self.p.shapes.typed.get() else {
+                return;
+            };
+            let Some(k) = self
+                .p
+                .shapes
+                .to_keep
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take()
+            else {
+                return;
+            };
+            let flows: Vec<(&Tir, bool)> = prog
+                .flows
+                .iter()
+                .zip(&k.unsound)
+                .map(|(f, &u)| (&f.tir, u))
+                .collect();
+            if let Some(payload) = super::tir::keep::encode(prog.types(self), &flows, &k.sigs) {
+                let path = crate::cache::entry_path(root, "typed", key, KEPT_TEXT);
+                crate::cache::write_entry(&path, key, KEPT_TEXT, &payload);
+            }
+        }
     }
 
     /// For the typed engines, while the typed program is being made
@@ -478,7 +657,7 @@ impl<'p> Runtime<'p, '_> {
             return;
         };
         let Some(t) = self
-            .checked_types()
+            .program_types()
             .find(&crate::types::Type::Record { module: m, decl })
         else {
             return;
@@ -495,9 +674,11 @@ impl<'p> Runtime<'p, '_> {
             std::thread::available_parallelism()
                 .map_or(1, usize::from)
                 .min(values.len())
-                // Meanwhile the flows are lowered on most of the cores: two
-                // threads are done before them (spec/typed.md §6.8).
-                .min(2)
+                // When the flows are lowered meanwhile, they take most of
+                // the cores: two threads are done before them (spec/typed.md
+                // §6.8). A program read from the cache is ready sooner than
+                // the values: then every core (§6.10).
+                .min(if self.kept_program().is_some() { 8 } else { 2 })
         };
         let mut made = Made::default();
         if threads <= 1 {
@@ -539,6 +720,15 @@ impl<'p> Runtime<'p, '_> {
             });
         }
         let prog = self.typed_program();
+        if !std::ptr::eq(&*prog.layouts, layouts) {
+            // The program was made again (the flows kept with the types
+            // these values were made of are not sound): let them go.
+            let mut cx = crate::typed::Crossings::default();
+            // SAFETY: made with `layouts`, which outlive this.
+            unsafe { cx.keep_made(layouts, made) };
+            cx.clear(layouts);
+            return;
+        }
         let mut cx = prog.crossings.lock().unwrap_or_else(|e| e.into_inner());
         // SAFETY: made with the program's layouts.
         unsafe { cx.keep_made(&prog.layouts, made) };
@@ -565,12 +755,44 @@ impl<'p> Runtime<'p, '_> {
             }
             let _ = what;
         };
-        let types = self.checked_types();
-        lap("types");
-        let layouts = self.typed_layouts().clone();
-        lap("layouts");
-        let (tirs, _) = self.tir_owned_all(&layouts);
-        lap("tir");
+        let kept = self.kept_program();
+        let flows = kept.and_then(|k| self.kept_flows(k));
+        lap("kept");
+        let (types, layouts, tirs, unsound, from_kept) = match (kept, flows) {
+            (Some(k), Some((tirs, unsound))) => (&k.types, k.layouts.clone(), tirs, unsound, true),
+            _ => {
+                let types = self.checked_types();
+                lap("types");
+                // The layouts values were made typed with ahead, unless they
+                // are those of a table kept with flows that are not sound.
+                let layouts = match kept {
+                    None => self.typed_layouts().clone(),
+                    Some(_) => Arc::new(Layouts::new(types)),
+                };
+                lap("layouts");
+                let (tirs, sigs) = self.tir_owned_all(&layouts);
+                let unsound: Vec<bool> = tirs
+                    .iter()
+                    .map(|t| match &self.p.modules[t.module].ast.decls[t.decl] {
+                        Decl::Flow(f) => types.is_unsound(f),
+                        _ => unreachable!("the TIR of a flow"),
+                    })
+                    .collect();
+                if self.p.shapes.program_cache.get().is_some() {
+                    *self
+                        .p
+                        .shapes
+                        .to_keep
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner()) = Some(ToKeep {
+                        sigs,
+                        unsound: unsound.clone(),
+                    });
+                }
+                lap("tir");
+                (types, layouts, tirs, unsound, false)
+            }
+        };
         // Debugging aids (spec/ir.md §7): the typed IR and the checker's
         // types of the flows named, as the dynamic engines print them when
         // they lower a flow.
@@ -593,7 +815,8 @@ impl<'p> Runtime<'p, '_> {
             }
         }
         #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
-        let mut prog = self.program_of(layouts, tirs);
+        let mut prog = self.program_of(types, layouts, tirs, &unsound);
+        prog.kept = from_kept;
         lap("code");
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -643,9 +866,14 @@ impl<'p> Runtime<'p, '_> {
 
     /// The flows of `tirs` made ready to run: their slots, the flow each
     /// call runs, and whether each runs typed.
-    fn program_of(&self, layouts: Arc<Layouts>, tirs: Vec<Tir>) -> Program {
+    fn program_of(
+        &self,
+        types: &crate::types::Types,
+        layouts: Arc<Layouts>,
+        tirs: Vec<Tir>,
+        unsound: &[bool],
+    ) -> Program {
         let p = self.p;
-        let types = self.checked_types();
         let by_decl: HashMap<(usize, usize), u32> = tirs
             .iter()
             .enumerate()
@@ -654,7 +882,8 @@ impl<'p> Runtime<'p, '_> {
         let mut schemas: Vec<Option<Schema>> = vec![None; types.len()];
         let mut flows: Vec<Flow> = tirs
             .into_iter()
-            .map(|tir| {
+            .zip(unsound)
+            .map(|(tir, &unsound)| {
                 let Decl::Flow(decl) = &p.modules[tir.module].ast.decls[tir.decl] else {
                     unreachable!("the TIR of a flow")
                 };
@@ -682,7 +911,7 @@ impl<'p> Runtime<'p, '_> {
                     .blocks
                     .iter()
                     .any(|b| b.code.iter().any(|i| matches!(i, Inst::Together { .. })));
-                let mode = if types.is_unsound(decl) {
+                let mode = if unsound {
                     Mode::Dynamic(UNSOUND)
                 } else if tir.reasons.contains_key(super::tir::R_NEVER) {
                     Mode::Dynamic(NEVER_FITS)
@@ -760,6 +989,7 @@ impl<'p> Runtime<'p, '_> {
             by_decl,
             schemas,
             made_us: 0,
+            kept: false,
             crossings: Default::default(),
         }
     }

@@ -1376,11 +1376,10 @@ It was not the default until T9. What was decided on the way:
   round on its own) and verification run on threads, one flow at a time
   (at most 8; one in WebAssembly). For the selfhost project (308 flows)
   that is about 25 ms after the checker's types (13 ms, which the virtual
-  machine pays too), against about 60 ms on one thread. TIR is not kept on
-  disk: with the passes on threads it is a small part of a run (below),
-  and a cache would have to keep the type table (whose ids TIR names)
-  stable from one process to the next; left for T7, whose native code
-  needs a cache anyway (§6.2).
+  machine pays too), against about 60 ms on one thread. TIR was not kept
+  on disk then: with the passes on threads it was a small part of a run
+  (below); since PROM-66 the selfhost programs' is kept in the user's
+  cache, with the type table it names (§6.10).
 - **The engine's code.** Each flow's TIR becomes one flat list of
   operations (`tvm::ops::Op`, at most 24 bytes) whose operands are
   offsets in the frame, with what the layouts say worked out once: the
@@ -1909,7 +1908,8 @@ the way:
   `prom check --selfhost` of a small project takes about 32 ms instead of
   18, and opening a file in `prom lsp --selfhost` about 30 ms instead of
   19. Most of it is the ownership pass in rounds (about 10 ms); keeping
-  TIR in the user's cache, or making it lazily, would remove it.
+  TIR in the user's cache, or making it lazily, would remove it (PROM-66
+  keeps it: §6.10).
 - **`prom build`** compiles from TIR (§6.2.1); `PROM_BUILD_DYN=1` compiles
   the dynamic IR, for one release. An executable runs the engine it was
   built for unless `PROM_ENGINE` names another.
@@ -1974,6 +1974,143 @@ The playground (WebAssembly in Node, the typed VM against the dynamic
 one, best of 10): the tests of the 9 example files 1.6-2.3 ms against
 2.9 ms; the kernels of §8 (*scan* 20,000, *descend* 2,000, *names*
 20,000) 11.4 → 8.5, 13.6 → 11.3 and 15.3 → 14.0 ms.
+
+### 6.10. The typed program in the user's cache, as built (PROM-66)
+
+PROM-66 keeps the selfhost programs' typed program in the user's cache,
+as their machine code already is (§6.7), so that a process that finds it
+does not make it: neither the Rust checker's types of the 320 flows nor
+their TIR, ownership and verification. The code is in
+`src/runtime/tir/keep.rs` (the format) and `src/runtime/tvm.rs`
+(`Runtime::program_types`, `kept_program`, `keep_program`).
+
+- **What is kept.** One entry, `.prom-cache/typed/` in the user's cache
+  (`cache::user_dir`; `PROM_CACHE_DIR=` turns it off), with or without
+  `--no-cache`, in the format of every entry (`prom-cache 2`, the key and
+  source text in full, the checksum of `bytes::sum`, written to a file of
+  its own then renamed): the type table the TIR names, without the types
+  of expressions and variables (those are found by the addresses of one
+  process's trees, and only lowering reads them), then for each flow, in
+  the order the project declares them, its TIR as the engines run it
+  (ownership explicit and verified), the signature the ownership rounds
+  gave it, and whether the checker warned W0280 in it. Constants are
+  written as their texts and numbers (`dyn` constants in `value_codec`'s
+  form) and made again as lowering makes them (`Text::constant`); the
+  shapes of the bridges are made again from the project
+  (`Runtime::shared_schema`). A program that asks is not kept (a question
+  names the trees of the project); the selfhost programs never ask.
+- **The key** names the build of prom (its version and the hash of its
+  sources, the selfhost programs among them), what `PROM_NATIVE_BUILD`
+  names (the compiler, the locked crates, the target and the profile: the
+  layouts depend on them), and the hash of the selfhost sources; the
+  payload starts with the version of its own format. So the ids of the
+  table are those the TIR of the same entry names: the table and the TIR
+  are written together and read together, never one with another
+  process's other, and no id needs to be stable across processes (the
+  checker gives the same ids for the same trees, as the native code cache
+  already relies on, but nothing here depends on it).
+- **What is not kept**: the typed VM's operations (`tvm::ops`) and the
+  frames' zeroing. They hold addresses of the constants of the process
+  (texts, `dyn` values) and the slots of the flows they call; made again
+  from the TIR read, on threads, they take about 2 ms. Neither are the
+  schemas of the inputs (made again from the project, as the bridges').
+- **Read in two steps.** The type table (and its layouts) is read first,
+  as soon as the selfhost project is loaded (about 1 ms): values read from
+  `.prom-cache/selfhost/` are made typed with its layouts
+  (`Runtime::adopt_ahead`, §6.8) while the flows are read. With the
+  program ready sooner, that now runs on up to 8 threads, not 2. The
+  flows are read on threads (about 2 ms), then verified (about 3 ms).
+- **Trusted, and checked.** Anything but a whole entry for exactly this
+  key is a miss: a missing, cut, unreadable or changed file (checksum),
+  another version of the format or of entries, another build. What a
+  whole entry holds is still checked before it is used, so that bytes
+  changed with a checksum made for them (no prom writes such an entry)
+  never reach the engines: the table must be one `Types::intern` could
+  have made (each type once, every id it names in it), every record and
+  choice it names declared where it says in the project, each record type
+  with its fields; the flows must be the project's flows, in order; each
+  call must run one of them with a value for each input; and every flow's
+  TIR passes the verifier again (§2.7), its count balance and the
+  ownership of its calls included (`Runtime::verify_owned`, the very
+  check of a program made in the process). The verifier is about 3 ms on
+  threads, off the critical path (the values made typed ahead take
+  longer), so it stays: a kept program is as verified as one made. What
+  the verifier cannot tell (a constant or a message changed, a program of
+  the same shape that does something else) is what the checksum and the
+  key exclude: an entry is only ever written by the same build of prom
+  for the same sources, whole.
+- **A miss** makes the program as before (the checker's types, lowering,
+  ownership, verification) and writes it again: by `Runtime::prepare`
+  once the program is made (on its thread, while the run goes on), or,
+  where nothing prepares it (`prom lsp --selfhost`), by the first run, on
+  a thread of its own. When the table reads well but its flows do not
+  (the one case where values were made typed ahead with a table not used
+  after), those values are let go and the program is made of the
+  checker's types, with layouts of its own (`Program::layouts`, not the
+  project's).
+- **User projects** are not kept, though `Shapes::keep_program_in` takes
+  any project: their programs ask (questions would need the trees' types
+  kept too), they are small (the typed program of the 9 examples is about
+  1-3 ms each to make), and the key would have to name every source of
+  the project; left for when a user project's program costs as much.
+
+Tested: `runtime::tvm::keep_tests` (a program read back is the program
+made, its TIR, modes, zeroing and native fingerprint the same, and runs
+the same on values made from its inputs' types; an entry cut, emptied,
+changed, of the version before, of another key or with bytes added is a
+miss, the program made again and written again byte for byte; payload
+bytes cut anywhere, of another format or of another project are not
+read, bytes changed with a right checksum never make it panic; a flow
+whose `gives`, input type, frame or count balance is changed and written
+with a right checksum is refused by the verifier; values made ahead with
+a table whose flows are refused are let go and the program made again);
+`tests/cache.rs` (`bad_typed_program_entries_are_misses`: the same report
+from `prom check --selfhost` on `vm` and `native` with the entry missing,
+broken in eight ways and kept, the entry written again each time); and
+`--selfhost=compare` with `vm`, `native`, `vm-dyn` and `native-dyn` on
+every example and `selfhost/`, cold and warm.
+
+**Measured** (Apple M1 Max, release build, best of 11 wall time, a
+machine shared with other work (±2 ms); before is `origin/main` with
+PROM-60 (T9)). "Warm" has `.prom-cache/selfhost/` and the user cache
+filled; "cold" has `.prom-cache/selfhost/` removed before each run, the
+user cache filled (as in §6.8); "no user cache" is `PROM_CACHE_DIR=` (the
+program made each time, nothing written); "fresh" removes the kept
+program before each run (made and written each time).
+
+| | before | after |
+|---|---|---|
+| `prom check --selfhost selfhost`, warm, `vm-dyn` | 56.9 ms | 56.6 ms |
+| the same, `vm` | 59.7 ms | 45.5 ms |
+| the same, `native` | 50.4 ms | 35.6 ms |
+| cold, `vm` / `native` | 182.1 / 111.9 ms | 166.2 / 93.9 ms |
+| no user cache, `vm` / `native` | 60.1 / 66.1 ms | 60.9 / 66.6 ms |
+| fresh, `vm` / `native` | 181.8 / 111.4 ms | 181.5 / 111.5 ms |
+| `prom check --selfhost examples/support`, warm, `vm-dyn` / `vm` / `native` | 19.2 / 31.9 / 32.3 ms | 18.7 / 14.4 / 14.5 ms |
+| 9 examples, `prom check --selfhost`, warm (best of 7 each, summed), `native` / `vm` | 289.4 / 284.6 ms | 129.0 / 132.5 ms |
+| `prom lsp --selfhost`, opening `examples/support/support.prom` (to its diagnostics, a new server each time), `native` / `vm` / `vm-dyn` | 29.2 / 28.4 / 17.9 ms | 12.7 / 11.9 / 18.8 ms |
+| the same, `selfhost/checker.prom`, `native` | 116.3 ms | 100.0 ms |
+
+The typed program of the selfhost programs is now made in about 8 ms
+instead of 27 (`PROM_TYPED_STATS=1`: the table 1 ms, the flows read 2 ms
+and verified 3 ms, the operations 2 ms). So T9's regression on short
+commands is gone (a small project 32 → 14 ms, opening a file in the
+language server 29 → 13 ms, below the dynamic VM's 19 and 18), and the
+warm selfhost check is 15 ms faster on both typed engines; cold commands
+are not slower (the entry is written on the thread that made the
+program, while the run goes on).
+
+The targets of the ticket for the warm selfhost check (`native` ≤ 30 ms,
+`vm` ≤ 40 ms) are not reached: 35.6 and 45.5 ms. With the program off the
+critical path, what is left of a warm run is: the process (about 3 ms,
+`prom --version`), loading the project and reading
+`.prom-cache/selfhost/` on threads (about 8 ms to the last entry), making
+the largest file's read typed (`adopt_ahead`, about 5 ms for
+`parser.prom`'s tokens and tree: one value, one thread), then the
+checker's run itself (about 16 ms on `native`, 27 ms on `vm`). The next
+steps are there, not in the program: keeping the reads typed in
+`.prom-cache/selfhost/` (or splitting a boxed record's adoption across
+threads, its lists made first), and a faster checker.
 
 ## 7. Migration
 

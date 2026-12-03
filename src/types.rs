@@ -260,6 +260,61 @@ impl Types {
         self.table.is_empty()
     }
 
+    /// The fields of every declared record type met, by type, in order.
+    pub fn all_fields(&self) -> Vec<(TypeId, &[FieldType])> {
+        let mut out: Vec<_> = self.fields.iter().map(|(t, f)| (*t, &f[..])).collect();
+        out.sort_unstable_by_key(|(t, _)| *t);
+        out
+    }
+
+    /// The options of every choice with fields met, by type, in order.
+    pub fn all_variants(&self) -> Vec<(TypeId, &[VariantOption])> {
+        let mut out: Vec<_> = self.variants.iter().map(|(t, o)| (*t, &o[..])).collect();
+        out.sort_unstable_by_key(|(t, _)| *t);
+        out
+    }
+
+    /// A table of types alone, without the types of any expression or flow
+    /// (they are found by the addresses of trees of one process): the one
+    /// of a typed program kept between processes (`runtime::tvm`'s user
+    /// cache). `None` unless it is a table [`Types::intern`] could have
+    /// made: each type once, and every type a type names, a field or an
+    /// option has in it.
+    pub fn from_table(
+        table: Vec<Type>,
+        fields: Vec<(TypeId, Box<[FieldType]>)>,
+        variants: Vec<(TypeId, Box<[VariantOption]>)>,
+    ) -> Option<Types> {
+        let n = table.len();
+        let ok = |t: &TypeId| (t.0 as usize) < n;
+        let mut types = Types::default();
+        for t in table {
+            let named_ok = match &t {
+                Type::List(i) | Type::Table(i) | Type::Optional(i) => ok(i),
+                Type::Structural(f) => f.iter().all(|(_, t)| ok(t)),
+                _ => true,
+            };
+            if !named_ok || types.find(&t).is_some() {
+                return None;
+            }
+            types.intern(t);
+        }
+        for (t, f) in fields {
+            if !ok(&t) || !f.iter().all(|(_, t, _)| ok(t)) {
+                return None;
+            }
+            types.fields.insert(t, f);
+        }
+        for (t, o) in variants {
+            if !ok(&t) || !o.iter().all(|(_, f)| f.iter().all(|(_, t, _)| ok(t))) {
+                return None;
+            }
+            types.variants.insert(t, o);
+        }
+        types.dyn_id = types.find(&Type::Dyn);
+        Some(types)
+    }
+
     /// A type as prom writes it, for dumps and messages.
     pub fn show(&self, id: TypeId, p: &crate::project::Project) -> String {
         match self.get(id) {

@@ -194,6 +194,19 @@ pub struct Shapes {
     /// built-in selfhost programs keep theirs in the user's cache
     /// (`crate::selfhost`), the same for every project they check.
     code_cache: std::sync::OnceLock<std::path::PathBuf>,
+    /// Where the typed program of this project (its type table and the
+    /// TIR of its flows) is kept between processes, and the key of its
+    /// entry ([`Shapes::keep_program_in`]): the selfhost programs keep
+    /// theirs in the user's cache.
+    program_cache: std::sync::OnceLock<(std::path::PathBuf, String)>,
+    /// The typed program read from there, checked: `None` when there is
+    /// none (no cache, a miss). Read once, when the typed engines first
+    /// need the program's types ([`Runtime::program_types`]).
+    kept: std::sync::OnceLock<Option<tvm::KeptProgram>>,
+    /// What writing the typed program to `program_cache` needs besides the
+    /// program, when it was made here rather than read
+    /// ([`Runtime::keep_program`]).
+    to_keep: Mutex<Option<tvm::ToKeep>>,
 }
 
 impl Shapes {
@@ -207,6 +220,11 @@ impl Shapes {
         self.typed_native.take();
         self.typed.take();
         self.layouts.take();
+        self.kept.take();
+        self.to_keep
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
     }
 
     /// Keep the native code of this project's flows under `root` (in
@@ -215,6 +233,17 @@ impl Shapes {
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) fn keep_code_in(&self, root: std::path::PathBuf) {
         let _ = self.code_cache.set(root);
+    }
+
+    /// Keep the typed program of this project (its type table and the TIR
+    /// of its flows, spec/typed.md §6.10) under `root` (in
+    /// `.prom-cache/typed/` there), its entry found by `key`, which must
+    /// name everything the program is made from: the build of prom and the
+    /// project's sources. Set before the first run; a later call changes
+    /// nothing.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) fn keep_program_in(&self, root: std::path::PathBuf, key: String) {
+        let _ = self.program_cache.set((root, key));
     }
 
     /// Where the code of this project's flows is kept, if it is kept apart
@@ -355,11 +384,15 @@ impl<'p, 'a> Runtime<'p, 'a> {
     /// code. Everything is kept by the project, so a run started meanwhile,
     /// on another thread, waits for what is being made and makes nothing
     /// twice. `prom check --selfhost` makes the selfhost program this way
-    /// while it loads the project (`crate::selfhost`).
+    /// while it loads the project (`crate::selfhost`). When the project
+    /// keeps its typed program between processes and it was made here
+    /// rather than read, it is then written there
+    /// ([`Runtime::keep_program`]), while the runs go on.
     pub fn prepare(&self) {
         match self.engine {
             Engine::Vm => {
                 self.typed_program();
+                self.keep_program();
             }
             Engine::Native => {
                 let prog = self.typed_program();
@@ -367,6 +400,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 self.tn_native(prog);
                 #[cfg(not(prom_native))]
                 let _ = prog;
+                self.keep_program();
             }
             _ => {
                 self.checked_types();

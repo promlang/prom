@@ -55,6 +55,18 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Changed
 
+- The selfhost programs' typed program (the type table and the verified
+  typed IR of their 320 flows) is kept in the user's cache next to their
+  machine code (PROM-66; spec/typed.md §6.10), so a process that finds it
+  makes neither the Rust checker's types nor the typed IR: about 8 ms
+  instead of 27. Read back, it is checked (the table against the
+  project's declarations, the flows against the project's, and every flow
+  through the verifier again); a missing, cut, changed, old or another
+  build's entry is a miss, made and written again. Measured: `prom check
+  --selfhost examples/support` 32 → 14 ms, opening a file in `prom lsp
+  --selfhost` 29 → 13 ms (T9's regression), a warm `prom check --selfhost
+  selfhost` 50 → 36 ms on `native` and 60 → 46 ms on `vm`.
+
 - A cached `prom check --selfhost` is faster (PROM-65; spec/typed.md
   §6.8). The entries of `.prom-cache/selfhost/` are read, decoded and
   written on several threads; an entry's checksum is summed eight bytes at

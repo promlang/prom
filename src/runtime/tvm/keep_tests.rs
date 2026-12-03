@@ -1,0 +1,356 @@
+//! The typed program kept between processes (spec/typed.md §6.10): read
+//! back, it is the program made in the process, flow for flow, and runs as
+//! it does; an entry cut, changed, of another format or for another project
+//! is a miss, never used, and the program made again is written again.
+
+use super::*;
+use crate::project::{Project, from_memory};
+use crate::runtime::tir::keep;
+use crate::typed::values::Gen;
+
+/// The flows of the typed engine's tests that do not ask (a program that
+/// asks is not kept).
+fn source() -> String {
+    let src = super::tests::SRC;
+    src[..src.find("flow together_ask").expect("the last flow")].to_string()
+        + r#"
+flow both t as text, gives text:
+    together:
+        set a to length(t)
+        set b to t + "!"
+    finish with b + text_of(a)
+"#
+}
+
+fn project(src: &str) -> Project {
+    let (p, diags) = from_memory(&[("main.prom", src)]);
+    assert!(diags.is_empty());
+    p
+}
+
+struct NoAi;
+
+impl Ai for NoAi {
+    fn ask(&self, _: &AskRequest) -> Result<Answer, Halt> {
+        Err(Halt::Error("no questions".into()))
+    }
+}
+
+use crate::runtime::{Ai, Answer, AskRequest};
+
+/// A folder of its own in the user's cache of the tests (under `target/`,
+/// `.cargo/config.toml`).
+fn folder(name: &str) -> std::path::PathBuf {
+    let dir = crate::cache::user_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join(format!("test-typed-program-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+const KEY: &str = "test typed program";
+
+/// The project of `src`, keeping its typed program in `dir`, its program
+/// made (or read) and written as `prom check --selfhost` does.
+fn prepared(src: &str, dir: &std::path::Path) -> Project {
+    let p = project(src);
+    p.shapes.keep_program_in(dir.to_path_buf(), KEY.into());
+    let mut rt = Runtime::new(&p, &NoAi);
+    rt.engine = Engine::Vm;
+    rt.prepare();
+    p
+}
+
+fn was_read(p: &Project) -> bool {
+    let rt = Runtime::new(p, &NoAi);
+    rt.typed_program().kept
+}
+
+fn entry(dir: &std::path::Path) -> std::path::PathBuf {
+    crate::cache::entry_path(dir, "typed", KEY, KEPT_TEXT)
+}
+
+/// Every flow as the engines see it: its TIR (all of it), how it runs and
+/// its code's fingerprint.
+fn flows(p: &Project) -> Vec<String> {
+    let rt = Runtime::new(p, &NoAi);
+    let prog = rt.typed_program();
+    (0..prog.flows.len())
+        .map(|k| {
+            let f = &prog.flows[k];
+            #[cfg(prom_native)]
+            let fp = tnative::fingerprint(prog, k);
+            #[cfg(not(prom_native))]
+            let fp = 0;
+            format!(
+                "{:?} {:?} {:?} {fp:x}\n{}",
+                f.tir,
+                f.mode,
+                f.zero,
+                f.tir.dump(prog.types(&rt), &prog.layouts, p)
+            )
+        })
+        .map(|s: String| without_shape_ids(&s))
+        .collect()
+}
+
+/// `s` with the numbers of the shapes of the bridges (`id: 20`) left out:
+/// each project numbers its own.
+fn without_shape_ids(s: &str) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(at) = rest.find("id: ") {
+        out.push_str(&rest[..at + 4]);
+        rest = rest[at + 4..].trim_start_matches(|c: char| c.is_ascii_digit());
+    }
+    out.push_str(rest);
+    out
+}
+
+#[test]
+fn a_kept_program_is_the_program_made() {
+    let dir = folder("same");
+    let src = source();
+    let made = prepared(&src, &dir);
+    assert!(!was_read(&made));
+    assert!(entry(&dir).exists(), "written by `prepare`");
+    let read = prepared(&src, &dir);
+    assert!(was_read(&read));
+    assert_eq!(flows(&made), flows(&read));
+    // And it runs as the one made, on values made from the inputs' types.
+    let rt = Runtime::new(&made, &NoAi);
+    let types = rt.checked_types();
+    let layouts = crate::typed::Layouts::new(types);
+    let mut runs = 0;
+    for flow in rt.flows(0) {
+        let ft = types.flow(flow).expect("typed");
+        for seed in 0..5u64 {
+            let mut g = Gen::new(&layouts, seed * 31 + 7);
+            let inputs: HashMap<String, Value> = ft
+                .inputs
+                .iter()
+                .map(|(n, t)| (n.clone(), g.value(&layouts, *t)))
+                .collect();
+            let run = |p: &Project| {
+                let mut rt = Runtime::new(p, &NoAi);
+                rt.engine = Engine::Vm;
+                let f = rt.flow(0, &flow.name.name).expect("a flow");
+                rt.run(0, f, inputs.clone())
+            };
+            let (a, b) = (run(&made), run(&read));
+            let same = match (&a, &b) {
+                (Ok(x), Ok(y)) => crate::typed::same_value(x, y),
+                (Err(x), Err(y)) => x == y,
+                _ => false,
+            };
+            assert!(same, "flow `{}`: {a:?} / {b:?}", flow.name.name);
+            runs += 1;
+        }
+    }
+    assert!(runs > 100);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Ways to break a kept program's entry (as `tests/cache.rs` breaks the
+/// entries of `.prom-cache/`).
+fn break_entry(path: &std::path::Path, good: &[u8], how: usize) {
+    let mut b = good.to_vec();
+    match how {
+        0 => b.clear(),
+        1 => b.truncate(b.len() / 2),
+        2 => {
+            let at = b.len() - 3;
+            b[at] ^= 0x40;
+        }
+        3 => b = b"not an entry".to_vec(),
+        // The version before (`prom-cache 1`).
+        4 => b[11] = b'1',
+        // Another key (another build of prom).
+        5 => {
+            let at = b
+                .windows(KEY.len())
+                .position(|w| w == KEY.as_bytes())
+                .unwrap();
+            b[at] = b'T';
+        }
+        _ => b.extend_from_slice(b"trailing"),
+    }
+    std::fs::write(path, b).unwrap();
+}
+
+#[test]
+fn a_bad_entry_is_a_miss_and_is_written_again() {
+    let dir = folder("bad");
+    let src = source();
+    let want = flows(&prepared(&src, &dir));
+    let good = std::fs::read(entry(&dir)).unwrap();
+    for how in 0..7 {
+        break_entry(&entry(&dir), &good, how);
+        let p = prepared(&src, &dir);
+        assert!(!was_read(&p), "broken with {how}");
+        assert_eq!(flows(&p), want, "broken with {how}");
+        assert_eq!(
+            std::fs::read(entry(&dir)).unwrap(),
+            good,
+            "written again after {how}"
+        );
+        assert!(was_read(&prepared(&src, &dir)));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The payload of the entry of the program of `src`.
+fn payload(src: &str, dir: &std::path::Path) -> Vec<u8> {
+    prepared(src, dir);
+    crate::cache::read_entry(&entry(dir), KEY, KEPT_TEXT)
+        .expect("written")
+        .to_vec()
+}
+
+/// What [`keep`] reads of `bytes` for the project `p`: `None` when it is
+/// not a program of it.
+fn decode(p: &Project, bytes: &[u8]) -> Option<keep::Flows> {
+    let rt = Runtime::new(p, &NoAi);
+    let (types, at) = keep::decode_types(p, bytes)?;
+    let layouts = Layouts::new(&types);
+    keep::decode_flows(&rt, &types, &layouts, &bytes[at..])
+}
+
+#[test]
+fn bytes_that_are_not_the_projects_program_are_not_read() {
+    let dir = folder("bytes");
+    let src = source();
+    let good = payload(&src, &dir);
+    let p = project(&src);
+    assert!(decode(&p, &good).is_some());
+    // Cut anywhere.
+    for cut in (0..good.len()).step_by(good.len() / 97 + 1) {
+        assert!(decode(&p, &good[..cut]).is_none(), "cut at {cut}");
+    }
+    // Another format.
+    let mut other = good.clone();
+    other[0] = 2;
+    assert!(decode(&p, &other).is_none());
+    // Bytes changed with a right checksum (as no entry written by prom
+    // has): never a panic; what is read is verified.
+    for at in (0..good.len()).step_by(good.len() / 211 + 1) {
+        for bit in [0x01u8, 0x80] {
+            let mut b = good.clone();
+            b[at] ^= bit;
+            let _ = decode(&p, &b);
+        }
+    }
+    // Another project's program: here one flow more.
+    let more = payload(
+        &format!("flow first:\n    finish\n\n{src}"),
+        &folder("bytes-more"),
+    );
+    assert!(decode(&p, &more).is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// TIR that is not sound, written as prom writes a program, is not read:
+/// the verifier runs again on what is read.
+#[test]
+fn a_program_that_is_not_sound_is_not_read() {
+    let dir = folder("unsound");
+    let src = source();
+    let good = payload(&src, &dir);
+    let p = project(&src);
+    let (types, at) = keep::decode_types(&p, &good).unwrap();
+    let layouts = Layouts::new(&types);
+    let rt = Runtime::new(&p, &NoAi);
+    let tamper = |change: &dyn Fn(&mut Tir, &Types)| {
+        let mut f = keep::decode_flows(&rt, &types, &layouts, &good[at..]).unwrap();
+        let k = f.tirs.iter().position(|t| t.name == "int_add").unwrap();
+        change(&mut f.tirs[k], &types);
+        let flows: Vec<(&Tir, bool)> = f
+            .tirs
+            .iter()
+            .zip(&f.unsound)
+            .map(|(t, &u)| (t, u))
+            .collect();
+        let bytes = keep::encode(&types, &flows, &f.sigs).unwrap();
+        decode(&p, &bytes)
+    };
+    use crate::types::{Type, Types};
+    assert!(tamper(&|_, _| {}).is_some(), "unchanged");
+    // What it gives: a text, not an integer.
+    assert!(
+        tamper(&|t, ty| t.gives = ty.find(&Type::Text).unwrap()).is_none(),
+        "gives"
+    );
+    // An input of another type.
+    assert!(
+        tamper(&|t, ty| t.regs[0].ty = ty.find(&Type::Text).unwrap()).is_none(),
+        "an input"
+    );
+    // A register outside the frame.
+    assert!(tamper(&|t, _| t.frame = 0).is_none(), "the frame");
+    // A drop missing: the counts do not balance.
+    assert!(
+        tamper(&|t, _| {
+            for b in &mut t.blocks {
+                b.code.push(Inst::Drop { src: t.inputs[0] });
+                b.unwind.push(0);
+            }
+        })
+        .is_none(),
+        "counts"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Types that read well with flows that are not sound: values made typed
+/// ahead with the kept types are let go, and the program is made again of
+/// the checker's types, with layouts of its own.
+#[test]
+fn values_made_ahead_of_flows_that_are_not_sound_are_let_go() {
+    let dir = folder("ahead");
+    let src = source();
+    let good = payload(&src, &dir);
+    let p = project(&src);
+    let (types, at) = keep::decode_types(&p, &good).unwrap();
+    let layouts = Layouts::new(&types);
+    let rt = Runtime::new(&p, &NoAi);
+    let mut f = keep::decode_flows(&rt, &types, &layouts, &good[at..]).unwrap();
+    let k = f.tirs.iter().position(|t| t.name == "int_add").unwrap();
+    f.tirs[k].frame = 0;
+    let flows: Vec<(&Tir, bool)> = f
+        .tirs
+        .iter()
+        .zip(&f.unsound)
+        .map(|(t, &u)| (t, u))
+        .collect();
+    let bytes = keep::encode(&types, &flows, &f.sigs).unwrap();
+    crate::cache::write_entry(&entry(&dir), KEY, KEPT_TEXT, &bytes);
+
+    let p = project(&src);
+    p.shapes.keep_program_in(dir.clone(), KEY.into());
+    let mut rt = Runtime::new(&p, &NoAi);
+    rt.engine = Engine::Vm;
+    let point = Value::record(
+        [("x", Value::Int(1)), ("y", Value::Int(2))]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect(),
+    );
+    rt.adopt_ahead(0, "point", &[point.clone(), point.clone()]);
+    let prog = rt.typed_program();
+    assert!(!prog.kept);
+    assert!(!std::ptr::eq(&*prog.layouts, &**rt.typed_layouts()));
+    let f = rt.flow(0, "int_add").unwrap();
+    let got = rt.run(
+        0,
+        f,
+        [("a", 2), ("b", 3)]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), Value::Int(v)))
+            .collect(),
+    );
+    assert!(matches!(got, Ok(Value::Int(5))), "{got:?}");
+    // Written again, sound.
+    rt.prepare();
+    assert!(was_read(&prepared(&src, &dir)));
+    let _ = std::fs::remove_dir_all(&dir);
+}

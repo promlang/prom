@@ -31,7 +31,7 @@ impl Ai for FirstOption {
 
 /// One flow for each typed instruction (and kernel function), on its
 /// input types.
-const SRC: &str = r#"
+pub(super) const SRC: &str = r#"
 point has:
     x: integer
     y: integer

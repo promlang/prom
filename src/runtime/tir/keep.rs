@@ -1,0 +1,1391 @@
+//! A typed program as bytes, to keep it between processes (spec/typed.md
+//! §6.10): the type table the TIR names, then each flow's TIR as the typed
+//! engines run it (ownership explicit and verified), with the signature
+//! ownership gave it and whether the checker found its types may not hold
+//! (W0280).
+//!
+//! The type table has no types of expressions or variables (they are found
+//! by the addresses of the trees of one process, [`Types`]): only what
+//! layouts, schemas and the verifier read. The ids are the ones the TIR
+//! names, so the table and the TIR are kept and read back together, never
+//! one with another process's other.
+//!
+//! What is read back is checked before it is used: the table is one
+//! [`Types::intern`] could have made ([`Types::from_table`]), every record
+//! and choice it names is declared where it says in the project, the flows
+//! are the project's flows, in order, each call runs one of them with as
+//! many values as it has inputs, and each flow's TIR passes the verifier
+//! again, its count balance and the ownership of its calls included
+//! ([`super::verify_owned`]). Anything else (bytes cut or changed, another
+//! format) gives `None`: a miss.
+
+use super::*;
+use crate::cache::bytes::{Reader, Writer};
+use crate::types::{FieldType, VariantOption};
+use std::collections::HashMap;
+
+/// The version of the format; another one is a miss. (The key of an entry
+/// names the build of prom too: a prom whose TIR changes never reads one
+/// written by another.)
+const FORMAT: u64 = 1;
+
+/// The flows of a typed program read back ([`decode_flows`]): the TIR of
+/// each flow in the order the project declares them, which flows' types may
+/// not hold, and the signatures ownership gave them.
+pub(crate) struct Flows {
+    pub tirs: Vec<Tir>,
+    pub unsound: Vec<bool>,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub sigs: Signatures,
+}
+
+/// The bytes of a typed program: `types`, and for each flow its TIR, the
+/// signature ownership gave it ([`Signatures`]) and whether its types may
+/// not hold. `None` for what is not kept: a program that asks (the
+/// questions name the trees of the project).
+pub(crate) fn encode(types: &Types, flows: &[(&Tir, bool)], sigs: &Signatures) -> Option<Vec<u8>> {
+    let mut w = Writer::default();
+    w.uint(FORMAT);
+    w.len(types.len());
+    for i in 0..types.len() {
+        ty(&mut w, types.get(TypeId(i as u32)));
+    }
+    let fields = types.all_fields();
+    w.len(fields.len());
+    for (t, f) in fields {
+        w.uint(t.0.into());
+        field_types(&mut w, f);
+    }
+    let variants = types.all_variants();
+    w.len(variants.len());
+    for (t, o) in variants {
+        w.uint(t.0.into());
+        w.len(o.len());
+        for (name, f) in o {
+            w.str(name);
+            field_types(&mut w, f);
+        }
+    }
+    w.len(flows.len());
+    for (t, unsound) in flows {
+        if !t.asks.is_empty() || !t.owned {
+            return None;
+        }
+        w.len(t.module);
+        w.len(t.decl);
+        w.bool(*unsound);
+        let own = sigs.owned.get(&(t.module, t.decl))?;
+        w.len(own.len());
+        for &o in own.iter() {
+            w.bool(o);
+        }
+        let mut fw = Writer::default();
+        tir(&mut fw, t)?;
+        w.len(fw.buf.len());
+        w.buf.extend_from_slice(&fw.buf);
+    }
+    Some(w.buf)
+}
+
+/// The type table of the typed program of `bytes` ([`encode`]) for the
+/// project `p`, checked as the module says, and where the flows start in
+/// `bytes` ([`decode_flows`]); `None` when it is not one. Read first, and
+/// alone: values can be made typed with its layouts while the flows are
+/// read.
+pub(crate) fn decode_types(p: &Project, bytes: &[u8]) -> Option<(Types, usize)> {
+    let mut r = Reader::new(bytes);
+    if r.uint()? != FORMAT {
+        return None;
+    }
+    let n = r.len()?;
+    let mut table = Vec::with_capacity(n);
+    for _ in 0..n {
+        table.push(read_ty(&mut r)?);
+    }
+    let mut fields = vec![];
+    for _ in 0..r.len()? {
+        fields.push((TypeId(r.u32()?), read_field_types(&mut r)?));
+    }
+    let mut variants = vec![];
+    for _ in 0..r.len()? {
+        let t = TypeId(r.u32()?);
+        let mut o: Vec<VariantOption> = vec![];
+        for _ in 0..r.len()? {
+            o.push((r.string()?, read_field_types(&mut r)?));
+        }
+        variants.push((t, o.into_boxed_slice()));
+    }
+    let types = Types::from_table(table, fields, variants)?;
+    // Every record and choice the table names is declared where it says,
+    // and every record type has its fields.
+    for i in 0..types.len() {
+        let id = TypeId(i as u32);
+        let declared = match types.get(id) {
+            Type::Record { module, decl } => {
+                matches!(
+                    p.modules.get(*module).and_then(|m| m.ast.decls.get(*decl)),
+                    Some(Decl::Record(_))
+                ) && types.has_fields(id)
+            }
+            Type::Choice {
+                decl: Some((module, decl)),
+                ..
+            } => matches!(
+                p.modules.get(*module).and_then(|m| m.ast.decls.get(*decl)),
+                Some(Decl::Choice(_))
+            ),
+            _ => true,
+        };
+        if !declared {
+            return None;
+        }
+    }
+    Some((types, bytes.len() - r.rest().len()))
+}
+
+/// The flows of a typed program ([`encode`]): `bytes` from where
+/// [`decode_types`] says they start, `types` and `layouts` what it read
+/// and their layouts. Checked as the module says; `None` when they are not
+/// the project's.
+pub(crate) fn decode_flows(
+    rt: &Runtime,
+    types: &Types,
+    layouts: &Layouts,
+    bytes: &[u8],
+) -> Option<Flows> {
+    let p = rt.p;
+    let mut r = Reader::new(bytes);
+    // The flows of the project, in order.
+    let want: Vec<(usize, usize)> = p
+        .modules
+        .iter()
+        .enumerate()
+        .flat_map(|(m, module)| {
+            module
+                .ast
+                .decls
+                .iter()
+                .enumerate()
+                .filter(|(_, d)| matches!(d, Decl::Flow(_)))
+                .map(move |(d, _)| (m, d))
+        })
+        .collect();
+    if r.len()? != want.len() {
+        return None;
+    }
+    let mut sigs = Signatures::default();
+    let mut unsound = Vec::with_capacity(want.len());
+    let mut blobs = Vec::with_capacity(want.len());
+    for &(m, d) in &want {
+        if (r.number()?, r.number()?) != (m, d) {
+            return None;
+        }
+        unsound.push(r.bool()?);
+        let mut own = vec![];
+        for _ in 0..r.len()? {
+            own.push(r.bool()?);
+        }
+        sigs.owned.insert((m, d), own.into());
+        let n = r.len()?;
+        blobs.push(r.bytes(n)?);
+    }
+    if !r.at_end() {
+        return None;
+    }
+    // Each flow read on threads, as lowering makes them.
+    let ai = rt.ai;
+    let mut made: Vec<Option<Tir>> = blobs.iter().map(|_| None).collect();
+    par_each(&mut made, |k, out| {
+        let rt = Runtime::new(p, ai);
+        let (m, d) = want[k];
+        *out = read_tir(&rt, types, m, d, blobs[k]);
+    });
+    let tirs: Vec<Tir> = made.into_iter().collect::<Option<_>>()?;
+    // The calls run flows of the project with a value for each input, and
+    // give them as each takes them.
+    let by_decl: HashMap<(usize, usize), usize> =
+        want.iter().enumerate().map(|(k, &w)| (w, k)).collect();
+    for t in &tirs {
+        for c in &t.calls {
+            let g = &tirs[*by_decl.get(&(c.module, c.decl))?];
+            if c.args.len() != g.inputs.len()
+                || c.owned.len() != g.inputs.len()
+                || c.inputs.len() != g.inputs.len()
+            {
+                return None;
+            }
+        }
+    }
+    Runtime::verify_owned(&tirs, &sigs, types, layouts, None).ok()?;
+    Some(Flows {
+        tirs,
+        unsound,
+        sigs,
+    })
+}
+
+/// A number that is not a count (a module, a declaration, how many
+/// times): [`Reader::len`] would refuse one above the bytes left.
+trait Number {
+    fn number(&mut self) -> Option<usize>;
+}
+
+impl Number for Reader<'_> {
+    fn number(&mut self) -> Option<usize> {
+        usize::try_from(self.uint()?).ok()
+    }
+}
+
+fn ty(w: &mut Writer, t: &Type) {
+    match t {
+        Type::Dyn => w.u8(0),
+        Type::Integer => w.u8(1),
+        Type::Number => w.u8(2),
+        Type::YesNo => w.u8(3),
+        Type::Text => w.u8(4),
+        Type::Missing => w.u8(5),
+        Type::Nothing => w.u8(6),
+        Type::List(i) => {
+            w.u8(7);
+            w.uint(i.0.into());
+        }
+        Type::Table(i) => {
+            w.u8(8);
+            w.uint(i.0.into());
+        }
+        Type::Optional(i) => {
+            w.u8(9);
+            w.uint(i.0.into());
+        }
+        Type::Record { module, decl } => {
+            w.u8(10);
+            w.len(*module);
+            w.len(*decl);
+        }
+        Type::Choice { decl, options } => {
+            w.u8(11);
+            match decl {
+                Some((m, d)) => {
+                    w.u8(1);
+                    w.len(*m);
+                    w.len(*d);
+                }
+                None => w.u8(0),
+            }
+            w.len(options.len());
+            for o in options.iter() {
+                w.str(o);
+            }
+        }
+        Type::Structural(f) => {
+            w.u8(12);
+            w.len(f.len());
+            for (name, t) in f.iter() {
+                w.str(name);
+                w.uint(t.0.into());
+            }
+        }
+    }
+}
+
+fn read_ty(r: &mut Reader) -> Option<Type> {
+    Some(match r.u8()? {
+        0 => Type::Dyn,
+        1 => Type::Integer,
+        2 => Type::Number,
+        3 => Type::YesNo,
+        4 => Type::Text,
+        5 => Type::Missing,
+        6 => Type::Nothing,
+        7 => Type::List(TypeId(r.u32()?)),
+        8 => Type::Table(TypeId(r.u32()?)),
+        9 => Type::Optional(TypeId(r.u32()?)),
+        10 => Type::Record {
+            module: r.number()?,
+            decl: r.number()?,
+        },
+        11 => {
+            let decl = match r.u8()? {
+                0 => None,
+                1 => Some((r.number()?, r.number()?)),
+                _ => return None,
+            };
+            let mut options = vec![];
+            for _ in 0..r.len()? {
+                options.push(r.string()?);
+            }
+            Type::Choice {
+                decl,
+                options: options.into(),
+            }
+        }
+        12 => {
+            let mut f = vec![];
+            for _ in 0..r.len()? {
+                f.push((r.string()?, TypeId(r.u32()?)));
+            }
+            Type::Structural(f.into())
+        }
+        _ => return None,
+    })
+}
+
+fn field_types(w: &mut Writer, f: &[FieldType]) {
+    w.len(f.len());
+    for (name, t, optional) in f {
+        w.str(name);
+        w.uint(t.0.into());
+        w.bool(*optional);
+    }
+}
+
+fn read_field_types(r: &mut Reader) -> Option<Box<[FieldType]>> {
+    let mut f = vec![];
+    for _ in 0..r.len()? {
+        f.push((r.string()?, TypeId(r.u32()?), r.bool()?));
+    }
+    Some(f.into())
+}
+
+fn regs(w: &mut Writer, regs: &[Reg]) {
+    w.len(regs.len());
+    for &g in regs {
+        w.uint(g.into());
+    }
+}
+
+fn read_regs(r: &mut Reader) -> Option<Box<[Reg]>> {
+    let mut out = vec![];
+    for _ in 0..r.len()? {
+        out.push(r.u32()?);
+    }
+    Some(out.into())
+}
+
+/// `None` when the TIR holds what is not kept (questions).
+fn tir(w: &mut Writer, t: &Tir) -> Option<()> {
+    w.str(&t.name);
+    w.len(t.regs.len());
+    for g in &t.regs {
+        w.uint(g.ty.0.into());
+        w.uint(g.at.into());
+        w.u8(match g.role {
+            Role::Input => 0,
+            Role::Var => 1,
+            Role::Present => 2,
+            Role::Item => 3,
+            Role::Temp => 4,
+        });
+        match &g.name {
+            Some(n) => {
+                w.u8(1);
+                w.str(n);
+            }
+            None => w.u8(0),
+        }
+        w.u8(match g.own {
+            Own::Bytes => 0,
+            Own::Owned => 1,
+            Own::Borrowed => 2,
+        });
+    }
+    w.uint(t.frame.into());
+    regs(w, &t.inputs);
+    w.uint(t.gives.0.into());
+    w.len(t.blocks.len());
+    for b in &t.blocks {
+        w.len(b.code.len());
+        for i in &b.code {
+            inst(w, i);
+        }
+        term(w, &b.end);
+        w.len(b.unwind.len());
+        for &u in &b.unwind {
+            w.uint(u.into());
+        }
+    }
+    w.len(t.consts.len());
+    for k in &t.consts {
+        konst(w, k)?;
+    }
+    w.len(t.texts.len());
+    for s in &t.texts {
+        w.str(s.as_str());
+    }
+    w.len(t.lists.len());
+    for l in &t.lists {
+        regs(w, l);
+    }
+    w.len(t.records.len());
+    for rec in &t.records {
+        opt_u32(w, rec.option);
+        w.len(rec.values.len());
+        for v in rec.values.iter() {
+            opt_u32(w, *v);
+        }
+    }
+    w.len(t.calls.len());
+    for c in &t.calls {
+        w.len(c.module);
+        w.len(c.decl);
+        w.str(&c.flow);
+        regs(w, &c.args);
+        w.len(c.owned.len());
+        for &o in c.owned.iter() {
+            w.bool(o);
+        }
+        w.len(c.inputs.len());
+        for i in c.inputs.iter() {
+            w.uint(i.0.into());
+        }
+        w.uint(c.gives.0.into());
+    }
+    w.len(t.switches.len());
+    for s in &t.switches {
+        w.len(s.cases.len());
+        for (case, b) in s.cases.iter() {
+            match case {
+                Case::Option(o) => {
+                    w.u8(0);
+                    w.uint((*o).into());
+                }
+                Case::Text(s) => {
+                    w.u8(1);
+                    w.str(s.as_str());
+                }
+            }
+            w.uint((*b).into());
+        }
+        w.uint(s.default.into());
+    }
+    w.len(t.togethers.len());
+    for branches in &t.togethers {
+        w.len(branches.len());
+        for &(g, b) in branches.iter() {
+            w.uint(g.into());
+            w.uint(b.into());
+        }
+    }
+    w.len(t.together_reads.len());
+    for l in &t.together_reads {
+        regs(w, l);
+    }
+    w.uint(t.max_repeat);
+    w.str(&t.bridge.flow);
+    w.len(t.bridge.inputs.len());
+    for (name, ty, schema) in t.bridge.inputs.iter() {
+        w.str(name);
+        w.uint(ty.0.into());
+        w.bool(schema.is_some());
+    }
+    w.uint(t.bridge.gives.0.into());
+    w.len(t.reasons.len());
+    for (why, n) in &t.reasons {
+        w.str(why);
+        w.len(*n);
+    }
+    w.uint(t.dyn_ty.0.into());
+    w.len(t.unwinds.len());
+    for u in &t.unwinds {
+        w.len(u.len());
+        for part in u.iter() {
+            w.uint(part.reg.into());
+            w.uint(part.field.into());
+        }
+    }
+    w.len(t.naive.0);
+    w.len(t.naive.1);
+    w.len(t.edge_blocks);
+    w.uint(t.renamed_from.into());
+    Some(())
+}
+
+fn read_tir(rt: &Runtime, types: &Types, module: usize, decl: usize, bytes: &[u8]) -> Option<Tir> {
+    let r = &mut Reader::new(bytes);
+    let name = r.string()?;
+    let mut regs_ = vec![];
+    for _ in 0..r.len()? {
+        let ty = TypeId(r.u32()?);
+        let at = r.u32()?;
+        let role = match r.u8()? {
+            0 => Role::Input,
+            1 => Role::Var,
+            2 => Role::Present,
+            3 => Role::Item,
+            4 => Role::Temp,
+            _ => return None,
+        };
+        let name = match r.u8()? {
+            0 => None,
+            1 => Some(r.str()?.into()),
+            _ => return None,
+        };
+        let own = match r.u8()? {
+            0 => Own::Bytes,
+            1 => Own::Owned,
+            2 => Own::Borrowed,
+            _ => return None,
+        };
+        regs_.push(RegInfo {
+            ty,
+            at,
+            role,
+            name,
+            own,
+        });
+    }
+    let frame = r.u32()?;
+    let inputs = read_regs(r)?.into_vec();
+    let gives = TypeId(r.u32()?);
+    let mut blocks = vec![];
+    for _ in 0..r.len()? {
+        let mut code = vec![];
+        for _ in 0..r.len()? {
+            code.push(read_inst(r)?);
+        }
+        let end = read_term(r)?;
+        let mut unwind = vec![];
+        for _ in 0..r.len()? {
+            unwind.push(r.u32()?);
+        }
+        blocks.push(Block { code, end, unwind });
+    }
+    let mut consts = vec![];
+    for _ in 0..r.len()? {
+        consts.push(read_konst(r)?);
+    }
+    let mut texts = vec![];
+    for _ in 0..r.len()? {
+        texts.push(Text::from(r.str()?));
+    }
+    let mut lists = vec![];
+    for _ in 0..r.len()? {
+        lists.push(read_regs(r)?);
+    }
+    let mut records = vec![];
+    for _ in 0..r.len()? {
+        let option = read_opt_u32(r)?;
+        let mut values = vec![];
+        for _ in 0..r.len()? {
+            values.push(read_opt_u32(r)?);
+        }
+        records.push(RecordInfo {
+            option,
+            values: values.into(),
+        });
+    }
+    let mut calls = vec![];
+    for _ in 0..r.len()? {
+        let module = r.number()?;
+        let decl = r.number()?;
+        let flow = r.string()?;
+        let args = read_regs(r)?;
+        let mut owned = vec![];
+        for _ in 0..r.len()? {
+            owned.push(r.bool()?);
+        }
+        let mut ins = vec![];
+        for _ in 0..r.len()? {
+            ins.push(TypeId(r.u32()?));
+        }
+        let gives = TypeId(r.u32()?);
+        calls.push(CallInfo {
+            module,
+            decl,
+            flow,
+            args,
+            owned: owned.into(),
+            inputs: ins.into(),
+            gives,
+        });
+    }
+    let mut switches = vec![];
+    for _ in 0..r.len()? {
+        let mut cases = vec![];
+        for _ in 0..r.len()? {
+            let case = match r.u8()? {
+                0 => Case::Option(r.u32()?),
+                1 => Case::Text(Text::from(r.str()?)),
+                _ => return None,
+            };
+            cases.push((case, r.u32()?));
+        }
+        switches.push(SwitchInfo {
+            cases: cases.into(),
+            default: r.u32()?,
+        });
+    }
+    let mut togethers = vec![];
+    for _ in 0..r.len()? {
+        let mut branches = vec![];
+        for _ in 0..r.len()? {
+            branches.push((r.u32()?, r.u32()?));
+        }
+        togethers.push(branches.into_boxed_slice());
+    }
+    let mut together_reads = vec![];
+    for _ in 0..r.len()? {
+        together_reads.push(read_regs(r)?);
+    }
+    let max_repeat = r.uint()?;
+    let bridge_flow = r.string()?;
+    let mut bridge_inputs = vec![];
+    for _ in 0..r.len()? {
+        let name = r.string()?;
+        let ty = TypeId(r.u32()?);
+        if ty.0 as usize >= types.len() {
+            return None;
+        }
+        // Today's shape of the type, made again in this process: the
+        // project's own (`Runtime::shared_schema`).
+        let schema = crate::typed::schema_of(rt, rt.p, types, ty);
+        if schema.is_some() != r.bool()? {
+            return None;
+        }
+        bridge_inputs.push((name, ty, schema));
+    }
+    let bridge = Bridge {
+        flow: bridge_flow,
+        inputs: bridge_inputs.into(),
+        gives: TypeId(r.u32()?),
+    };
+    let mut reasons = BTreeMap::new();
+    for _ in 0..r.len()? {
+        let why = reason(r.str()?);
+        reasons.insert(why, r.number()?);
+    }
+    let dyn_ty = TypeId(r.u32()?);
+    let mut unwinds = vec![];
+    for _ in 0..r.len()? {
+        let mut u = vec![];
+        for _ in 0..r.len()? {
+            u.push(Part {
+                reg: r.u32()?,
+                field: r.u32()?,
+            });
+        }
+        unwinds.push(u.into_boxed_slice());
+    }
+    let naive = (r.number()?, r.number()?);
+    let edge_blocks = r.number()?;
+    let renamed_from = r.u32()?;
+    if !r.at_end() {
+        return None;
+    }
+    Some(Tir {
+        module,
+        decl,
+        name,
+        regs: regs_,
+        frame,
+        inputs,
+        gives,
+        blocks,
+        consts,
+        texts,
+        lists,
+        records,
+        calls,
+        asks: vec![],
+        switches,
+        togethers,
+        together_reads,
+        max_repeat,
+        bridge,
+        reasons,
+        dyn_ty,
+        owned: true,
+        unwinds,
+        naive,
+        edge_blocks,
+        renamed_from,
+    })
+}
+
+/// The reason lowering gave (a text of the program, [`Tir::reasons`]) read
+/// back: each kept once per process.
+fn reason(s: &str) -> &'static str {
+    static KEPT: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(k) = kept.iter().find(|k| **k == s) {
+        return k;
+    }
+    let k: &'static str = Box::leak(s.to_string().into_boxed_str());
+    kept.push(k);
+    k
+}
+
+fn opt_u32(w: &mut Writer, v: Option<u32>) {
+    match v {
+        Some(v) => {
+            w.u8(1);
+            w.uint(v.into());
+        }
+        None => w.u8(0),
+    }
+}
+
+fn read_opt_u32(r: &mut Reader) -> Option<Option<u32>> {
+    match r.u8()? {
+        0 => Some(None),
+        1 => Some(Some(r.u32()?)),
+        _ => None,
+    }
+}
+
+fn konst(w: &mut Writer, k: &Konst) -> Option<()> {
+    match k {
+        Konst::Int(n) => {
+            w.u8(0);
+            w.int(*n);
+        }
+        Konst::Num(f) => {
+            w.u8(1);
+            w.f64(*f);
+        }
+        Konst::Bool(b) => {
+            w.u8(2);
+            w.bool(*b);
+        }
+        Konst::Text(s) => {
+            w.u8(3);
+            w.str(s.as_str());
+        }
+        Konst::Missing => w.u8(4),
+        Konst::Nothing => w.u8(5),
+        Konst::Option(o) => {
+            w.u8(6);
+            w.uint((*o).into());
+        }
+        Konst::EmptyList => w.u8(7),
+        Konst::EmptyTable => w.u8(8),
+        Konst::Dyn(v) => {
+            w.u8(9);
+            let bytes = crate::cache::value_codec::encode(v)?;
+            w.len(bytes.len());
+            w.buf.extend_from_slice(&bytes);
+        }
+    }
+    Some(())
+}
+
+fn read_konst(r: &mut Reader) -> Option<Konst> {
+    Some(match r.u8()? {
+        0 => Konst::Int(r.int()?),
+        1 => Konst::Num(r.f64()?),
+        2 => Konst::Bool(r.bool()?),
+        3 => Konst::Text(Text::constant(r.str()?)),
+        4 => Konst::Missing,
+        5 => Konst::Nothing,
+        6 => Konst::Option(r.u32()?),
+        7 => Konst::EmptyList,
+        8 => Konst::EmptyTable,
+        9 => {
+            let n = r.len()?;
+            Konst::Dyn(crate::cache::value_codec::decode(r.bytes(n)?)?)
+        }
+        _ => return None,
+    })
+}
+
+fn cmp(c: CmpOp) -> u8 {
+    match c {
+        CmpOp::Eq => 0,
+        CmpOp::Ne => 1,
+        CmpOp::Lt => 2,
+        CmpOp::Le => 3,
+        CmpOp::Gt => 4,
+        CmpOp::Ge => 5,
+    }
+}
+
+fn cmp_of(k: u32) -> Option<CmpOp> {
+    Some(match k {
+        0 => CmpOp::Eq,
+        1 => CmpOp::Ne,
+        2 => CmpOp::Lt,
+        3 => CmpOp::Le,
+        4 => CmpOp::Gt,
+        5 => CmpOp::Ge,
+        _ => return None,
+    })
+}
+
+fn binop(w: &mut Writer, op: BinOp) {
+    w.u8(match op {
+        BinOp::Or => 0,
+        BinOp::And => 1,
+        BinOp::Eq => 2,
+        BinOp::Ne => 3,
+        BinOp::Lt => 4,
+        BinOp::Le => 5,
+        BinOp::Gt => 6,
+        BinOp::Ge => 7,
+        BinOp::Add => 8,
+        BinOp::Sub => 9,
+        BinOp::Mul => 10,
+        BinOp::Div => 11,
+    });
+}
+
+fn read_binop(r: &mut Reader) -> Option<BinOp> {
+    Some(match r.u8()? {
+        0 => BinOp::Or,
+        1 => BinOp::And,
+        2 => BinOp::Eq,
+        3 => BinOp::Ne,
+        4 => BinOp::Lt,
+        5 => BinOp::Le,
+        6 => BinOp::Gt,
+        7 => BinOp::Ge,
+        8 => BinOp::Add,
+        9 => BinOp::Sub,
+        10 => BinOp::Mul,
+        11 => BinOp::Div,
+        _ => return None,
+    })
+}
+
+fn kfn(w: &mut Writer, f: KFn) {
+    let (k, arg): (u8, u32) = match f {
+        KFn::Concat => (0, 0),
+        KFn::ListConcat => (1, 0),
+        KFn::Keys => (2, 0),
+        KFn::Sum(n) => (3, n),
+        KFn::ReadFile => (4, 0),
+        KFn::First => (5, 0),
+        KFn::Last => (6, 0),
+        KFn::PartText => (7, 0),
+        KFn::PartList => (8, 0),
+        KFn::Sort => (9, 0),
+        KFn::SortBy(n) => (10, n),
+        KFn::Characters => (11, 0),
+        KFn::Trim => (12, 0),
+        KFn::Lower => (13, 0),
+        KFn::Upper => (14, 0),
+        KFn::Lines => (15, 0),
+        KFn::StartsWith => (16, 0),
+        KFn::EndsWith => (17, 0),
+        KFn::Contains => (18, 0),
+        KFn::Split => (19, 0),
+        KFn::Join => (20, 0),
+        KFn::TextOf => (21, 0),
+        KFn::NumberOf => (22, 0),
+        KFn::IntegerOf => (23, 0),
+        KFn::IsLetter => (24, 0),
+        KFn::IsNumeric => (25, 0),
+        KFn::IsMark => (26, 0),
+        KFn::Normalize => (27, 0),
+        KFn::Decompose => (28, 0),
+        KFn::CharacterOf => (29, 0),
+        KFn::ListHas => (30, 0),
+    };
+    w.u8(k);
+    w.uint(arg.into());
+}
+
+fn read_kfn(r: &mut Reader) -> Option<KFn> {
+    let k = r.u8()?;
+    let n = r.u32()?;
+    Some(match k {
+        0 => KFn::Concat,
+        1 => KFn::ListConcat,
+        2 => KFn::Keys,
+        3 => KFn::Sum(n),
+        4 => KFn::ReadFile,
+        5 => KFn::First,
+        6 => KFn::Last,
+        7 => KFn::PartText,
+        8 => KFn::PartList,
+        9 => KFn::Sort,
+        10 => KFn::SortBy(n),
+        11 => KFn::Characters,
+        12 => KFn::Trim,
+        13 => KFn::Lower,
+        14 => KFn::Upper,
+        15 => KFn::Lines,
+        16 => KFn::StartsWith,
+        17 => KFn::EndsWith,
+        18 => KFn::Contains,
+        19 => KFn::Split,
+        20 => KFn::Join,
+        21 => KFn::TextOf,
+        22 => KFn::NumberOf,
+        23 => KFn::IntegerOf,
+        24 => KFn::IsLetter,
+        25 => KFn::IsNumeric,
+        26 => KFn::IsMark,
+        27 => KFn::Normalize,
+        28 => KFn::Decompose,
+        29 => KFn::CharacterOf,
+        30 => KFn::ListHas,
+        _ => return None,
+    })
+}
+
+fn dynop(w: &mut Writer, op: DynOp) {
+    let (k, n) = match op {
+        DynOp::Field(n) => (0, n),
+        DynOp::Index => (1, 0),
+        DynOp::Has => (2, 0),
+        DynOp::Add => (3, 0),
+        DynOp::Arith(b) => {
+            w.u8(4);
+            binop(w, b);
+            return;
+        }
+        DynOp::Neg => (5, 0),
+        DynOp::Cmp(b) => {
+            w.u8(6);
+            binop(w, b);
+            return;
+        }
+        DynOp::In => (7, 0),
+        DynOp::IsText(n) => (8, n),
+        DynOp::IsMissing => (9, 0),
+        DynOp::Builtin(n) => (10, n),
+        DynOp::Record(n) => (11, n),
+        DynOp::List => (12, 0),
+        DynOp::With(n) => (13, n),
+        DynOp::Push(n) => (14, n),
+        DynOp::SetEntry(n) => (15, n),
+        DynOp::Remove(n) => (16, n),
+    };
+    w.u8(k);
+    w.uint(n.into());
+}
+
+fn read_dynop(r: &mut Reader) -> Option<DynOp> {
+    let k = r.u8()?;
+    match k {
+        4 => return Some(DynOp::Arith(read_binop(r)?)),
+        6 => return Some(DynOp::Cmp(read_binop(r)?)),
+        _ => {}
+    }
+    let n = r.u32()?;
+    Some(match k {
+        0 => DynOp::Field(n),
+        1 => DynOp::Index,
+        2 => DynOp::Has,
+        3 => DynOp::Add,
+        5 => DynOp::Neg,
+        7 => DynOp::In,
+        8 => DynOp::IsText(n),
+        9 => DynOp::IsMissing,
+        10 => DynOp::Builtin(n),
+        11 => DynOp::Record(n),
+        12 => DynOp::List,
+        13 => DynOp::With(n),
+        14 => DynOp::Push(n),
+        15 => DynOp::SetEntry(n),
+        16 => DynOp::Remove(n),
+        _ => return None,
+    })
+}
+
+fn why(w: &mut Writer, y: Why) {
+    let (k, n) = match y {
+        Why::Value => (0, 0),
+        Why::Answer => (1, 0),
+        Why::Condition => (2, 0),
+        Why::Need(n) => (3, n),
+        Why::Input(n) => (4, n),
+        Why::Result => (5, 0),
+    };
+    w.u8(k);
+    w.uint(n.into());
+}
+
+fn read_why(r: &mut Reader) -> Option<Why> {
+    let k = r.u8()?;
+    let n = r.u32()?;
+    Some(match k {
+        0 => Why::Value,
+        1 => Why::Answer,
+        2 => Why::Condition,
+        3 => Why::Need(n),
+        4 => Why::Input(n),
+        5 => Why::Result,
+        _ => return None,
+    })
+}
+
+/// An instruction: its tag, then its operands in the order they are
+/// declared, each a number (yes/no as 0 or 1).
+fn inst(w: &mut Writer, i: &Inst) {
+    let mut put = |tag: u8, ns: &[u32]| {
+        w.u8(tag);
+        for &n in ns {
+            w.uint(n.into());
+        }
+    };
+    let b = u32::from;
+    match *i {
+        Inst::Const { dst, k } => put(0, &[dst, k]),
+        Inst::Copy { dst, src } => put(1, &[dst, src]),
+        Inst::Move { dst, src } => put(2, &[dst, src]),
+        Inst::Convert { dst, src, how, mv } => {
+            let how = match how {
+                Conv::IntToNum => 0,
+                Conv::Some => 1,
+                Conv::Widen => 2,
+            };
+            put(3, &[dst, src, how, b(mv)]);
+        }
+        Inst::Narrow { dst, src, why, mv } => put(4, &[dst, src, why, b(mv)]),
+        Inst::ToDyn { dst, src } => put(5, &[dst, src]),
+        Inst::FromDyn { dst, src, why: y } => {
+            put(6, &[dst, src]);
+            why(w, y);
+        }
+        Inst::Int { op, dst, a, b: bb } => {
+            let op = match op {
+                IntOp::Add => 0,
+                IntOp::Sub => 1,
+                IntOp::Mul => 2,
+                IntOp::Div => 3,
+                IntOp::Rem => 4,
+            };
+            put(7, &[op, dst, a, bb]);
+        }
+        Inst::Num { op, dst, a, b: bb } => {
+            let op = match op {
+                NumOp::Add => 0,
+                NumOp::Sub => 1,
+                NumOp::Mul => 2,
+                NumOp::Div => 3,
+            };
+            put(8, &[op, dst, a, bb]);
+        }
+        Inst::Neg { dst, a } => put(9, &[dst, a]),
+        Inst::ICmp {
+            op,
+            exact,
+            dst,
+            a,
+            b: bb,
+        } => put(10, &[cmp(op).into(), b(exact), dst, a, bb]),
+        Inst::NCmp { op, dst, a, b: bb } => put(11, &[cmp(op).into(), dst, a, bb]),
+        Inst::Eq { dst, a, b: bb, ne } => put(12, &[dst, a, bb, b(ne)]),
+        Inst::Not { dst, a } => put(13, &[dst, a]),
+        Inst::IsMissing { dst, src } => put(14, &[dst, src]),
+        Inst::IsOption { dst, src, option } => put(15, &[dst, src, option]),
+        Inst::Len { dst, src } => put(16, &[dst, src]),
+        Inst::Kernel { f, dst, args } => {
+            put(17, &[dst, args]);
+            kfn(w, f);
+        }
+        Inst::Record { dst, rec } => put(18, &[dst, rec]),
+        Inst::Field { dst, src, field } => put(19, &[dst, src, field]),
+        Inst::Take { dst, src, field } => put(20, &[dst, src, field]),
+        Inst::OptionField {
+            dst,
+            src,
+            option,
+            field,
+            check,
+        } => put(21, &[dst, src, option, field, b(check)]),
+        Inst::With {
+            dst,
+            src,
+            field,
+            val,
+            once,
+        } => put(22, &[dst, src, field, val, b(once)]),
+        Inst::List { dst, items } => put(23, &[dst, items]),
+        Inst::Index { dst, list, at } => put(24, &[dst, list, at]),
+        Inst::ItemAt { dst, list, at } => put(25, &[dst, list, at]),
+        Inst::Push { list, val, once } => put(26, &[list, val, b(once)]),
+        Inst::TableGet { dst, table, key } => put(27, &[dst, table, key]),
+        Inst::TableHas { dst, table, key } => put(28, &[dst, table, key]),
+        Inst::TableSet {
+            table,
+            key,
+            val,
+            name,
+            once,
+        } => put(29, &[table, key, val, name, b(once)]),
+        Inst::TableRemove { table, key, once } => put(30, &[table, key, b(once)]),
+        Inst::Call { dst, call } => put(31, &[dst, call]),
+        Inst::Ask { dst, ask } => put(32, &[dst, ask]),
+        Inst::Together { t } => put(33, &[t]),
+        Inst::Tick { counter, msg } => put(34, &[counter, msg]),
+        Inst::Dyn { op, dst, args } => {
+            put(35, &[dst, args]);
+            dynop(w, op);
+        }
+        Inst::Dup { src } => put(36, &[src]),
+        Inst::Drop { src } => put(37, &[src]),
+        Inst::DropField { src, field } => put(38, &[src, field]),
+    }
+}
+
+fn read_inst(r: &mut Reader) -> Option<Inst> {
+    let tag = r.u8()?;
+    let mut n = || r.u32();
+    let flag = |v: u32| match v {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    };
+    Some(match tag {
+        0 => Inst::Const { dst: n()?, k: n()? },
+        1 => Inst::Copy {
+            dst: n()?,
+            src: n()?,
+        },
+        2 => Inst::Move {
+            dst: n()?,
+            src: n()?,
+        },
+        3 => {
+            let (dst, src) = (n()?, n()?);
+            let how = match n()? {
+                0 => Conv::IntToNum,
+                1 => Conv::Some,
+                2 => Conv::Widen,
+                _ => return None,
+            };
+            Inst::Convert {
+                dst,
+                src,
+                how,
+                mv: flag(n()?)?,
+            }
+        }
+        4 => Inst::Narrow {
+            dst: n()?,
+            src: n()?,
+            why: n()?,
+            mv: flag(n()?)?,
+        },
+        5 => Inst::ToDyn {
+            dst: n()?,
+            src: n()?,
+        },
+        6 => {
+            let (dst, src) = (n()?, n()?);
+            Inst::FromDyn {
+                dst,
+                src,
+                why: read_why(r)?,
+            }
+        }
+        7 => {
+            let op = match n()? {
+                0 => IntOp::Add,
+                1 => IntOp::Sub,
+                2 => IntOp::Mul,
+                3 => IntOp::Div,
+                4 => IntOp::Rem,
+                _ => return None,
+            };
+            Inst::Int {
+                op,
+                dst: n()?,
+                a: n()?,
+                b: n()?,
+            }
+        }
+        8 => {
+            let op = match n()? {
+                0 => NumOp::Add,
+                1 => NumOp::Sub,
+                2 => NumOp::Mul,
+                3 => NumOp::Div,
+                _ => return None,
+            };
+            Inst::Num {
+                op,
+                dst: n()?,
+                a: n()?,
+                b: n()?,
+            }
+        }
+        9 => Inst::Neg { dst: n()?, a: n()? },
+        10 => {
+            let op = cmp_of(n()?)?;
+            Inst::ICmp {
+                op,
+                exact: flag(n()?)?,
+                dst: n()?,
+                a: n()?,
+                b: n()?,
+            }
+        }
+        11 => {
+            let op = cmp_of(n()?)?;
+            Inst::NCmp {
+                op,
+                dst: n()?,
+                a: n()?,
+                b: n()?,
+            }
+        }
+        12 => Inst::Eq {
+            dst: n()?,
+            a: n()?,
+            b: n()?,
+            ne: flag(n()?)?,
+        },
+        13 => Inst::Not { dst: n()?, a: n()? },
+        14 => Inst::IsMissing {
+            dst: n()?,
+            src: n()?,
+        },
+        15 => Inst::IsOption {
+            dst: n()?,
+            src: n()?,
+            option: n()?,
+        },
+        16 => Inst::Len {
+            dst: n()?,
+            src: n()?,
+        },
+        17 => {
+            let (dst, args) = (n()?, n()?);
+            Inst::Kernel {
+                f: read_kfn(r)?,
+                dst,
+                args,
+            }
+        }
+        18 => Inst::Record {
+            dst: n()?,
+            rec: n()?,
+        },
+        19 => Inst::Field {
+            dst: n()?,
+            src: n()?,
+            field: n()?,
+        },
+        20 => Inst::Take {
+            dst: n()?,
+            src: n()?,
+            field: n()?,
+        },
+        21 => Inst::OptionField {
+            dst: n()?,
+            src: n()?,
+            option: n()?,
+            field: n()?,
+            check: flag(n()?)?,
+        },
+        22 => Inst::With {
+            dst: n()?,
+            src: n()?,
+            field: n()?,
+            val: n()?,
+            once: flag(n()?)?,
+        },
+        23 => Inst::List {
+            dst: n()?,
+            items: n()?,
+        },
+        24 => Inst::Index {
+            dst: n()?,
+            list: n()?,
+            at: n()?,
+        },
+        25 => Inst::ItemAt {
+            dst: n()?,
+            list: n()?,
+            at: n()?,
+        },
+        26 => Inst::Push {
+            list: n()?,
+            val: n()?,
+            once: flag(n()?)?,
+        },
+        27 => Inst::TableGet {
+            dst: n()?,
+            table: n()?,
+            key: n()?,
+        },
+        28 => Inst::TableHas {
+            dst: n()?,
+            table: n()?,
+            key: n()?,
+        },
+        29 => Inst::TableSet {
+            table: n()?,
+            key: n()?,
+            val: n()?,
+            name: n()?,
+            once: flag(n()?)?,
+        },
+        30 => Inst::TableRemove {
+            table: n()?,
+            key: n()?,
+            once: flag(n()?)?,
+        },
+        31 => Inst::Call {
+            dst: n()?,
+            call: n()?,
+        },
+        // Questions are not kept ([`encode`]).
+        32 => return None,
+        33 => Inst::Together { t: n()? },
+        34 => Inst::Tick {
+            counter: n()?,
+            msg: n()?,
+        },
+        35 => {
+            let (dst, args) = (n()?, n()?);
+            Inst::Dyn {
+                op: read_dynop(r)?,
+                dst,
+                args,
+            }
+        }
+        36 => Inst::Dup { src: n()? },
+        37 => Inst::Drop { src: n()? },
+        38 => Inst::DropField {
+            src: n()?,
+            field: n()?,
+        },
+        _ => return None,
+    })
+}
+
+fn term(w: &mut Writer, t: &Term) {
+    let mut put = |tag: u8, ns: &[u32]| {
+        w.u8(tag);
+        for &n in ns {
+            w.uint(n.into());
+        }
+    };
+    match *t {
+        Term::Jmp(b) => put(0, &[b]),
+        Term::Br { cond, t, f } => put(1, &[cond, t, f]),
+        Term::Switch { src, table } => put(2, &[src, table]),
+        Term::Ret { src } => put(3, &[src]),
+        Term::Yield { src } => put(4, &[src]),
+        Term::Stop { src } => put(5, &[src]),
+        Term::Fail { msg } => put(6, &[msg]),
+        Term::NoMatch { src } => put(7, &[src]),
+    }
+}
+
+fn read_term(r: &mut Reader) -> Option<Term> {
+    let tag = r.u8()?;
+    let mut n = || r.u32();
+    Some(match tag {
+        0 => Term::Jmp(n()?),
+        1 => Term::Br {
+            cond: n()?,
+            t: n()?,
+            f: n()?,
+        },
+        2 => Term::Switch {
+            src: n()?,
+            table: n()?,
+        },
+        3 => Term::Ret { src: n()? },
+        4 => Term::Yield { src: n()? },
+        5 => Term::Stop { src: n()? },
+        6 => Term::Fail { msg: n()? },
+        7 => Term::NoMatch { src: n()? },
+        _ => return None,
+    })
+}

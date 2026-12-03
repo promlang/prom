@@ -30,6 +30,8 @@
 
 mod balance;
 mod bridge;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod keep;
 mod lower;
 pub(crate) use lower::R_NEVER;
 mod own;
@@ -2103,8 +2105,29 @@ impl<'p> Runtime<'p, '_> {
         });
         let mut tirs: Vec<Tir> = made.into_iter().map(|t| t.expect("lowered")).collect();
         let sigs = own::own_all(&mut tirs, layouts);
+        if let Err(e) = Runtime::verify_owned(&tirs, &sigs, types, layouts, Some(p)) {
+            panic!("{e}");
+        }
+        (tirs, sigs)
+    }
+
+    /// Verifies the TIR of every flow of a project, ownership explicit
+    /// ([`Runtime::tir_owned_all`]): each flow on its own, its count
+    /// balance too, and each call gives its inputs as the flow it runs
+    /// takes them (`sigs`). The first failure, naming the flow (and with
+    /// `dump`, the project, its TIR).
+    pub(crate) fn verify_owned(
+        tirs: &[Tir],
+        sigs: &Signatures,
+        types: &Types,
+        layouts: &Layouts,
+        dump: Option<&Project>,
+    ) -> Result<(), String> {
+        let shared = SharedLayouts(layouts);
         let failed = std::sync::Mutex::new(None);
-        par_each(&mut tirs, |_, tir| {
+        let mut each: Vec<&Tir> = tirs.iter().collect();
+        par_each(&mut each, |_, tir| {
+            let tir: &Tir = tir;
             let layouts = shared.get();
             let v = Verifier {
                 tir,
@@ -2124,18 +2147,21 @@ impl<'p> Runtime<'p, '_> {
             if let Err(e) = v.verify().and(calls) {
                 let mut f = failed.lock().unwrap_or_else(|e| e.into_inner());
                 if f.is_none() {
-                    *f = Some(format!(
-                        "the TIR of flow `{}`, ownership made explicit, is not sound: {e}\n{}",
+                    let mut msg = format!(
+                        "the TIR of flow `{}`, ownership made explicit, is not sound: {e}",
                         tir.name,
-                        tir.dump(types, layouts, p)
-                    ));
+                    );
+                    if let Some(p) = dump {
+                        msg = format!("{msg}\n{}", tir.dump(types, layouts, p));
+                    }
+                    *f = Some(msg);
                 }
             }
         });
-        if let Some(e) = failed.into_inner().unwrap_or_else(|e| e.into_inner()) {
-            panic!("{e}");
+        match failed.into_inner().unwrap_or_else(|e| e.into_inner()) {
+            Some(e) => Err(e),
+            None => Ok(()),
         }
-        (tirs, sigs)
     }
 
     /// The TIR of flow `decl` of module `m` with ownership explicit

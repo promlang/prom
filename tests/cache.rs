@@ -450,3 +450,83 @@ fn processes_filling_one_cache_at_once_leave_it_whole() {
         }
     }
 }
+
+/// The selfhost programs' typed program in the user's cache (spec/typed.md
+/// §6.10): a missing, cut, changed, old or another build's entry is a miss
+/// on the typed engines, the report is the same as without it, and the
+/// entry is written again, the same bytes; a good one is read.
+#[test]
+fn bad_typed_program_entries_are_misses() {
+    let dir = support();
+    let user = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("prom-typed-program-{}", std::process::id()));
+    let run = |engine: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_prom"))
+            .args(["check", "--selfhost", "--json", "--no-cache", "."])
+            .current_dir(&dir)
+            .env("NO_COLOR", "1")
+            .env("PROM_ENGINE", engine)
+            .env("PROM_CACHE_DIR", &user)
+            .env("PROM_TYPED_STATS", "1")
+            .output()
+            .unwrap();
+        let read = String::from_utf8_lossy(&out.stderr)
+            .contains("the flows kept with the program: read and verified");
+        ((out.stdout, out.status.code()), read)
+    };
+    let typed = || {
+        let mut e: Vec<PathBuf> = entries(&user)
+            .into_iter()
+            .filter(|e| {
+                e.parent()
+                    .and_then(|d| d.parent())
+                    .is_some_and(|d| d.ends_with("typed"))
+            })
+            .collect();
+        e.sort();
+        e
+    };
+    let (want, _) = run("vm-dyn");
+    for engine in ["vm", "native"] {
+        let _ = std::fs::remove_dir_all(&user);
+        assert_eq!(run(engine), (want.clone(), false), "{engine}, none kept");
+        let e = typed();
+        assert_eq!(e.len(), 1, "{engine}: one entry");
+        let good = std::fs::read(&e[0]).unwrap();
+        assert_eq!(run(engine), (want.clone(), true), "{engine}, kept");
+        for how in 0..8 {
+            match how {
+                6 => {
+                    let mut b = good.clone();
+                    b[11] = b'1';
+                    std::fs::write(&e[0], b).unwrap();
+                }
+                7 => {
+                    // Another build of prom: another key, in the entry.
+                    let mut b = good.clone();
+                    let at = b.windows(7).position(|w| w == b"sources").unwrap();
+                    b[at] = b'S';
+                    std::fs::write(&e[0], b).unwrap();
+                }
+                _ => corrupt(&e[0], how),
+            }
+            assert_eq!(
+                run(engine),
+                (want.clone(), false),
+                "{engine}, broken with {how}"
+            );
+            if how == 4 {
+                std::fs::remove_dir(&e[0]).unwrap();
+                std::fs::write(&e[0], &good).unwrap();
+                continue;
+            }
+            assert_eq!(
+                std::fs::read(&e[0]).unwrap(),
+                good,
+                "{engine}: written again after {how}"
+            );
+            assert_eq!(run(engine), (want.clone(), true), "{engine}, after {how}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&user);
+}
