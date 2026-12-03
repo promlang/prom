@@ -29,6 +29,14 @@ What it does:
 The server needs `prom` on your `PATH`, or the full path to it in the
 settings below.
 
+`prom lsp --selfhost` (or `{"selfhost": true}` as the client's
+`initializationOptions`) reads and checks with the front end written in
+prom (`selfhost/`) instead of the Rust one. It publishes and answers the
+same, more slowly: about 45 ms per keystroke on a file of 2,000 lines, and
+about 100 ms in a project of 7,200 lines, against a few milliseconds
+([selfhost/README.md](../selfhost/README.md)). It is for trying the prom
+front end out; the default stays the Rust one.
+
 ### VS Code
 
 The prom extension in [`vscode/`](vscode/) starts the server for you. To

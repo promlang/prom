@@ -8,6 +8,25 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Added
 
+- The front end written in prom on every command (PROM-48; spec/core.md
+  §10, selfhost/README.md): `--selfhost` and `--selfhost=compare` now also
+  work with `--estimate` (on `prom run` and `prom test`), `prom replay` and
+  `prom build`, with the same promise as on `prom run`: the output and exit
+  code of the default path, byte for byte, and `same:` or `differ:` on
+  stderr with `--selfhost=compare`. With `--estimate`, the flows each flow
+  runs or hands over to come from the checker written in prom too (its new
+  flow `calls_of`; `check` and `calls_of` share the walk of the
+  declarations, `walk`), and `--selfhost=compare` compares them with the
+  Rust checker's. `prom build --selfhost` compiles the flows of the prom
+  parser's trees; the executable is the same program. `prom lsp
+  --selfhost` (or `"selfhost": true` in `initializationOptions`) takes its
+  diagnostics from the prom checker and its trees from the prom parser,
+  keeping what the parser gave for each unchanged file; it publishes and
+  answers what `prom lsp` does. After a keystroke it checks a lone file of
+  2,000 lines in about 44 ms and `selfhost/parser.prom` (2,061 lines, in a
+  project of 7,200) in about 103 ms, against 2 and 7 ms (release build), so
+  the Rust front end with its parse cache stays the default for `prom lsp`.
+
 - `--selfhost` and `--selfhost=compare` on `prom run`, `prom test` and
   `prom serve` (PROM-44; spec/core.md §10, spec/ast.md §7,
   selfhost/README.md): the program is read and checked by the lexer,

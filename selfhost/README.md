@@ -733,3 +733,83 @@ under a millisecond each); on `selfhost/` it is about 15 ms per 2,000
 lines (about 70 ms of the 180 ms), half of it turning the prom values of
 the tokens and the tree into JSON first. Reading the values directly would
 save that half.
+
+## Every command (PROM-48)
+
+Every command that reads a program can now use the front end written in
+prom, with the same flags and the same promise: the output and the exit
+code are those of the default path, byte for byte, and `--selfhost=compare`
+says `same:` or `differ:` on stderr.
+
+```sh
+prom run --selfhost examples/support/support.prom --estimate --input '{}'
+prom test --selfhost=compare --estimate examples/support
+prom replay --selfhost .prom-traces/<trace>.json
+prom build --selfhost examples/reply/reply.prom -o reply
+prom lsp --selfhost
+```
+
+- **`--estimate`** (on `prom run` and `prom test`) follows a flow into the
+  flows it runs or hands over to. With `--selfhost`, those come from the
+  checker written in prom too: its flow `calls_of` gives, for each flow,
+  the flows it runs, in the order they are written, as `<module> <flow>`
+  (the part of `check` that walks the declarations and flows is the flow
+  `walk`, shared by both). `--selfhost=compare` compares them with the
+  Rust checker's as well, and its `same:` line says `trees, calls and
+  document`. This runs the prom checker a second time; with the cache on,
+  the files are not read again.
+- **`prom replay`** loads the traced program with the front end asked for,
+  and replays the trace on its trees.
+- **`prom build`** compiles the flows of the trees of the parser written in
+  prom. The executable is the same program either way: it carries the
+  project's files and loads them with the Rust front end when it starts
+  (it has no other), which gives the same trees, so each flow finds its
+  compiled code by the same fingerprint.
+- **`prom lsp --selfhost`** (or `"selfhost": true` in the client's
+  `initializationOptions`): diagnostics come from the prom checker, and the
+  trees that go to definition, hover, symbols and completion read come
+  from the prom parser. The server keeps what the prom parser gave for
+  each text it has seen (and forgets the texts no open project has any
+  more), so after a keystroke only the edited file is read again; the
+  checker runs on the whole project, as the Rust one does. A file the prom
+  parser's tree cannot be read back from (it has syntax errors the tree
+  cannot hold) keeps an empty tree: its problems are reported, its names
+  are not shown.
+
+`tests/cli.rs` checks each command against the default path, with both
+flags; `src/lsp/tests.rs` checks that `prom lsp --selfhost` sees the same
+problems, focus and trees as `prom lsp` on every example and on a file cut
+at every seventh byte as it is typed, and that a server publishes the same
+diagnostics edit after edit; `tests/lsp.rs` drives `prom lsp --selfhost`
+over stdio.
+
+### Speed
+
+Whole command, release build, best of five:
+
+| Command | Rust front end | `--selfhost` | `--selfhost --no-cache` |
+|---|---|---|---|
+| `prom run support.prom --estimate` (`examples/support`) | 15 ms | 37 ms | 36 ms |
+| `prom test --estimate` (`examples/support`) | 15 ms | 30 ms | 36 ms |
+| `prom test selfhost --estimate` | 24 ms | 168 ms | 484 ms |
+| `prom build reply.prom` (`examples/reply`) | 63 ms | 74 ms | 79 ms |
+
+`prom lsp --selfhost`, the time to check again after a keystroke (median
+of five, release build, `src/lsp/tests.rs`, `recheck_latency_selfhost`):
+
+| File | `prom lsp` | `prom lsp --selfhost` |
+|---|---|---|
+| A lone file of 2,000 lines (100 flows that ask, branch, loop and run each other) | 1.8 ms | 44 ms |
+| `selfhost/parser.prom` (2,061 lines) in the selfhost project (8 files, 7,200 lines) | 7 ms | 103 ms |
+
+```sh
+cargo test --release --lib lsp::tests::recheck_latency_selfhost -- --ignored --nocapture
+```
+
+On a lone file of 2,000 lines it answers well within a keystroke. In a
+project of 7,200 lines it is at the edge (about 100 ms, to read the edited
+file with the prom parser and check the whole project with the prom
+checker), so `prom lsp` stays on the Rust front end and its
+parse cache by default, and `--selfhost` is a setting to choose. Checking
+only the modules an edit can change, or the selfhost programs compiled
+ahead of time (PROM-49), may bring it under.
