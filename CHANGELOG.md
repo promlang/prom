@@ -56,6 +56,18 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Changed
 
+- A cached `prom check --selfhost` is faster (PROM-65; spec/typed.md
+  §6.8). The entries of `.prom-cache/selfhost/` are read, decoded and
+  written on several threads; an entry's checksum is summed eight bytes at
+  a time instead of FNV-1a's one, so the format of cache entries is now
+  `prom-cache 2` (entries of earlier versions are misses and are written
+  again); the typed engines make what the cache kept typed while the
+  typed program is being made, instead of at the start of the run; the
+  values read are let go on another thread. `prom check --selfhost
+  selfhost` with a warm cache: `vm` 71.5 → 56.1 ms, `typed` 75.8 →
+  60.6 ms, `typed-native` 65.4 → 50.1 ms; with a cold one 238 → 222,
+  199 → 183 and 127 → 111 ms. `--no-cache` is unchanged.
+
 - The front end written in prom runs as one typed run (PROM-64;
   spec/typed.md §6.7). The checker's types of the tree list every field of
   every kind of node, and `selfhost/parser.prom` makes its nodes as values

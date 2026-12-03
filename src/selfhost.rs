@@ -252,17 +252,28 @@ impl Session {
         Ok(out)
     }
 
-    /// What is known of the file `source` without reading it: kept in
-    /// memory, or on disk.
-    fn known(&mut self, source: &str) -> Option<Value> {
-        if let Some(v) = self.read.get(source) {
-            return Some(v.clone());
+    /// What is known of each file of `sources` without reading it: kept in
+    /// memory, or on disk (the entries decoded on several threads,
+    /// [`SelfhostCache::get_all`]).
+    fn known(&mut self, sources: &[&str]) -> Vec<Option<Value>> {
+        let mut out: Vec<Option<Value>> =
+            sources.iter().map(|s| self.read.get(*s).cloned()).collect();
+        let Some(d) = &self.disk else { return out };
+        let (at, wanted): (Vec<usize>, Vec<&str>) = sources
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| out[*i].is_none())
+            .map(|(i, s)| (i, *s))
+            .unzip();
+        for (i, v) in at.into_iter().zip(d.get_all(&wanted)) {
+            if let Some(v) = &v
+                && self.keep
+            {
+                self.read.insert(sources[i].to_string(), v.clone());
+            }
+            out[i] = v;
         }
-        let v = self.disk.as_ref().and_then(|d| d.get(source))?;
-        if self.keep {
-            self.read.insert(source.to_string(), v.clone());
-        }
-        Some(v)
+        out
     }
 
     /// The project as the prom checker takes it (`project` in
@@ -274,10 +285,19 @@ impl Session {
         earlier: &[Diagnostic],
         shown_root: &str,
     ) -> Result<Value, String> {
+        let texts: Vec<&str> = p
+            .modules
+            .iter()
+            .map(|m| p.sources.get(m.file).text.as_str())
+            .collect();
+        let known = self.known(&texts);
         let mut modules = vec![];
-        for m in &p.modules {
+        for (m, read) in p.modules.iter().zip(known) {
             let src = &p.sources.get(m.file).text;
-            let read = self.read(src)?;
+            let read = match read {
+                Some(r) => r,
+                None => self.read(src)?,
+            };
             let field = |name: &str| match &read {
                 Value::Record(r) => r.get(name).cloned().unwrap_or(Value::Missing),
                 _ => Value::Missing,
@@ -321,22 +341,37 @@ impl Session {
         shown_root: &str,
         reads: bool,
     ) -> Result<(Json, Vec<Value>), String> {
-        let mut known = vec![];
+        let texts: Vec<&str> = p
+            .modules
+            .iter()
+            .map(|m| p.sources.get(m.file).text.as_str())
+            .collect();
+        let known = self.known(&texts);
+        // The typed engines make what is known typed while the selfhost
+        // program is made (`Runtime::prepare`), the largest files first.
+        let mut ahead: Vec<(usize, &Value)> = texts
+            .iter()
+            .zip(&known)
+            .filter_map(|(t, k)| Some((t.len(), k.as_ref()?)))
+            .collect();
+        ahead.sort_by_key(|(n, _)| std::cmp::Reverse(*n));
+        let ahead: Vec<Value> = ahead.into_iter().map(|(_, v)| v.clone()).collect();
+        let sh = selfhost();
+        Runtime::new(&sh.project, &NoAi).adopt_ahead(sh.parser, "file_read", &ahead);
+        drop(ahead);
         let mut sources = vec![];
-        for m in &p.modules {
+        for (m, read) in p.modules.iter().zip(&known) {
             let src = &p.sources.get(m.file).text;
-            let read = self.known(src);
             let mut fields = vec![
                 ("name", Value::text(m.rel.as_str())),
                 ("short", Value::text(m.short.as_str())),
                 ("file", Value::text(relative(&p.root, &m.path))),
                 ("source", Value::text(src.as_str())),
             ];
-            if let Some(r) = &read {
+            if let Some(r) = read {
                 fields.push(("read", r.clone()));
             }
             sources.push(record(fields));
-            known.push(read);
         }
         let unread = known.iter().filter(|r| r.is_none()).count();
         let give = unread > 0 && (reads || self.keep || self.disk.is_some());
@@ -353,23 +388,31 @@ impl Session {
         let Value::Record(out) = out else {
             return Err("check_sources gives a record".into());
         };
+        let report = out
+            .get("report")
+            .cloned()
+            .unwrap_or(Value::Missing)
+            .to_json();
         let mut given = match out.get("reads") {
             Some(Value::List(l)) => l.iter().cloned().collect(),
             _ => vec![],
         }
         .into_iter();
         let mut all = vec![];
+        // What is neither kept nor given back: let go on another thread.
+        let mut spare = vec![];
+        let mut to_write = vec![];
         if give {
             for (m, read) in p.modules.iter().zip(known) {
                 let read = match read {
                     Some(r) => r,
                     None => {
-                        let src = &p.sources.get(m.file).text;
+                        let src = p.sources.get(m.file).text.as_str();
                         let r = given
                             .next()
                             .ok_or("check_sources gave fewer reads than files read")?;
-                        if let Some(d) = &self.disk {
-                            d.put(src, &r);
+                        if self.disk.is_some() {
+                            to_write.push((src, r.clone()));
                         }
                         if self.keep {
                             self.read.insert(src.to_string(), r.clone());
@@ -379,14 +422,36 @@ impl Session {
                 };
                 if reads {
                     all.push(read);
+                } else {
+                    spare.push(read);
                 }
             }
         } else if reads {
             all = known.into_iter().flatten().collect();
+        } else {
+            spare = known.into_iter().flatten().collect();
         }
-        let report = out.get("report").cloned().unwrap_or(Value::Missing);
-        Ok((report.to_json(), all))
+        if let Some(d) = &self.disk {
+            d.put_all(&to_write);
+        }
+        drop_later((
+            spare,
+            to_write.into_iter().map(|(_, r)| r).collect::<Vec<_>>(),
+            given,
+            out,
+        ));
+        Ok((report, all))
     }
+}
+
+/// Drop `v` on a thread of its own: the trees read from
+/// `.prom-cache/selfhost/` are a million values, a few milliseconds to let
+/// go that the command need not wait for (the process may end first).
+fn drop_later<T: Send + 'static>(v: T) {
+    // When no thread can be started, the closure, and `v`, are dropped here.
+    let _ = std::thread::Builder::new()
+        .name("prom-drop".into())
+        .spawn(move || drop(v));
 }
 
 /// The project as the prom checker takes it, with `modules`.

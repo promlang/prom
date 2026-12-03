@@ -33,7 +33,7 @@ use crate::ast::File;
 use crate::diag::Diagnostic;
 use crate::span::FileId;
 use crate::{lexer, parser};
-use bytes::{FNV_START, fnv};
+use bytes::{FNV_START, fnv, sum};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -268,6 +268,10 @@ pub fn same_tree(file: FileId, a: &File, b: &File) -> bool {
     }
 }
 
+/// The stack of a thread of [`on_threads`].
+#[cfg(not(target_arch = "wasm32"))]
+const THREAD_STACK_BYTES: usize = 64 << 20;
+
 /// What the prom parser (`parser.read_of`) gives for each file, kept in
 /// `.prom-cache/selfhost/` for `prom check --selfhost`. The key adds a hash
 /// of the selfhost programs built into prom to [`build_key`].
@@ -297,6 +301,7 @@ impl SelfhostCache {
         }
     }
 
+    /// What is kept for `source`, if its entry is there and whole.
     pub fn get(&self, source: &str) -> Option<crate::value::Value> {
         let path = entry_path(&self.dir, "selfhost", &self.key, source);
         let v = read_entry(&path, &self.key, source).and_then(|p| value_codec::decode(&p));
@@ -307,9 +312,31 @@ impl SelfhostCache {
         v
     }
 
+    /// [`SelfhostCache::get`] of each of `sources`, in order, the entries
+    /// read and decoded on several threads ([`on_threads`]).
+    pub fn get_all(&self, sources: &[&str]) -> Vec<Option<crate::value::Value>> {
+        on_threads(
+            sources.len(),
+            |i| sources[i].len(),
+            |i| self.get(sources[i]),
+        )
+    }
+
     pub fn put(&self, source: &str, v: &crate::value::Value) {
         let path = entry_path(&self.dir, "selfhost", &self.key, source);
-        write_entry(&path, &self.key, source, &value_codec::encode(v));
+        if let Some(payload) = value_codec::encode(v) {
+            write_entry(&path, &self.key, source, &payload);
+        }
+    }
+
+    /// [`SelfhostCache::put`] of each source and its value, encoded and
+    /// written on several threads.
+    pub fn put_all(&self, entries: &[(&str, crate::value::Value)]) {
+        on_threads(
+            entries.len(),
+            |i| entries[i].0.len(),
+            |i| self.put(entries[i].0, &entries[i].1),
+        );
     }
 
     /// How many files were found in the cache, and how many were not.
@@ -319,6 +346,62 @@ impl SelfhostCache {
             self.misses.load(Ordering::Relaxed),
         )
     }
+}
+
+/// `f` of each of `0..n`, in order, worked out on as many threads as there
+/// are cores (at most `n`): the largest first (by `size`), each thread
+/// taking the next when it is done with one. The threads have a large
+/// stack: decoding and encoding recurse as deep as values are nested.
+#[cfg(not(target_arch = "wasm32"))]
+fn on_threads<T: Send>(
+    n: usize,
+    size: impl Fn(usize) -> usize,
+    f: impl Fn(usize) -> T + Sync,
+) -> Vec<T> {
+    let threads = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(n);
+    if threads <= 1 {
+        return (0..n).map(f).collect();
+    }
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse(size(i)));
+    let next = AtomicUsize::new(0);
+    let take = || {
+        let mut got = vec![];
+        loop {
+            let k = next.fetch_add(1, Ordering::Relaxed);
+            let Some(&i) = order.get(k) else { break };
+            got.push((i, f(i)));
+        }
+        got
+    };
+    let mut out: Vec<Option<T>> = (0..n).map(|_| None).collect();
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads)
+            .map(|_| {
+                std::thread::Builder::new()
+                    .name("prom-cache".into())
+                    .stack_size(THREAD_STACK_BYTES)
+                    .spawn_scoped(scope, take)
+            })
+            .collect();
+        let mut got = vec![];
+        for w in workers.into_iter().flatten() {
+            match w.join() {
+                Ok(mut g) => got.append(&mut g),
+                Err(e) => std::panic::resume_unwind(e),
+            }
+        }
+        // What no thread took (none could be started) is done here.
+        got.append(&mut take());
+        for (i, v) in got {
+            out[i] = Some(v);
+        }
+    });
+    out.into_iter()
+        .map(|v| v.expect("every item is done"))
+        .collect()
 }
 
 /// A hash of some text, for keys: two FNV-1a hashes from different starts.
@@ -372,18 +455,20 @@ pub(crate) fn entry_path(root: &Path, kind: &str, key: &str, text: &str) -> Path
 }
 
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-const MAGIC: &[u8] = b"prom-cache 1\n";
+/// The first line of every entry: the version of the format of entries.
+/// An entry of another version (`prom-cache 1`: its checksum was FNV-1a) is
+/// a miss, and is written again.
+const MAGIC: &[u8] = b"prom-cache 2\n";
 
 /// An entry: the magic line, the key, the source text, a checksum of the
-/// payload, then the payload.
+/// payload ([`bytes::sum`]), then the payload.
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 fn entry_bytes(key: &str, text: &str, payload: &[u8]) -> Vec<u8> {
     let mut w = bytes::Writer::default();
     w.buf.extend_from_slice(MAGIC);
     w.str(key);
     w.str(text);
-    w.buf
-        .extend_from_slice(&fnv(FNV_START, payload).to_le_bytes());
+    w.buf.extend_from_slice(&sum(payload).to_le_bytes());
     w.buf.extend_from_slice(payload);
     w.buf
 }
@@ -396,19 +481,34 @@ fn entry_payload<'a>(bytes: &'a [u8], key: &str, text: &str) -> Option<&'a [u8]>
     if r.str()? != key || r.str()? != text {
         return None;
     }
-    let sum = u64::from_le_bytes(r.bytes(8)?.try_into().ok()?);
+    let want = u64::from_le_bytes(r.bytes(8)?.try_into().ok()?);
     let payload = r.rest();
-    (fnv(FNV_START, payload) == sum).then_some(payload)
+    (sum(payload) == want).then_some(payload)
+}
+
+/// The payload of an entry read from disk: the bytes of the whole file,
+/// and where the payload starts in them (it is not copied).
+pub(crate) struct Payload {
+    bytes: Vec<u8>,
+    at: usize,
+}
+
+impl std::ops::Deref for Payload {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        &self.bytes[self.at..]
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn read_entry(path: &Path, key: &str, text: &str) -> Option<Vec<u8>> {
+pub(crate) fn read_entry(path: &Path, key: &str, text: &str) -> Option<Payload> {
     let bytes = std::fs::read(path).ok()?;
-    entry_payload(&bytes, key, text).map(<[u8]>::to_vec)
+    let at = bytes.len() - entry_payload(&bytes, key, text)?.len();
+    Some(Payload { bytes, at })
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn read_entry(_: &Path, _: &str, _: &str) -> Option<Vec<u8>> {
+pub(crate) fn read_entry(_: &Path, _: &str, _: &str) -> Option<Payload> {
     None
 }
 
@@ -456,6 +556,61 @@ mod tests {
         let mut bad = e.clone();
         *bad.last_mut().unwrap() ^= 1;
         assert_eq!(entry_payload(&bad, "k", "text"), None);
+    }
+
+    /// An entry of the version before (whose checksum was FNV-1a) is not
+    /// read, even for the same key and text.
+    #[test]
+    fn an_entry_of_another_version_is_not_read() {
+        let e = entry_bytes("k", "text", b"payload");
+        let mut old = b"prom-cache 1\n".to_vec();
+        old.extend_from_slice(&e[MAGIC.len()..]);
+        assert_eq!(entry_payload(&old, "k", "text"), None);
+        let mut w = bytes::Writer::default();
+        w.buf.extend_from_slice(b"prom-cache 1\n");
+        w.str("k");
+        w.str("text");
+        w.buf
+            .extend_from_slice(&fnv(FNV_START, b"payload").to_le_bytes());
+        w.buf.extend_from_slice(b"payload");
+        assert_eq!(entry_payload(&w.buf, "k", "text"), None);
+    }
+
+    /// An entry of `.prom-cache/selfhost/` whose payload is cut or changed
+    /// is a miss, whether or not its checksum was made for the bad payload
+    /// (then the value does not decode), one entry at a time or several
+    /// at once on threads.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_bad_selfhost_entry_is_a_miss() {
+        use crate::value::Value;
+        let dir = std::env::temp_dir().join(format!("prom-selfhost-entry-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let c = SelfhostCache::with_key(&dir, "k");
+        let v = Value::list(vec![Value::text("a long enough text"), Value::Int(7)]);
+        let sources = ["a", "b", "c", "d"];
+        for s in sources {
+            c.put(s, &v);
+        }
+        assert_eq!(c.get_all(&sources), vec![Some(v.clone()); 4]);
+        assert_eq!(c.stats(), (4, 0));
+        let payload = value_codec::encode(&v).unwrap();
+        let path = |s: &str| entry_path(&dir, "selfhost", "k", s);
+        // Cut, with the checksum of what is left.
+        write_entry(&path("a"), "k", "a", &payload[..payload.len() - 2]);
+        // Changed, with the checksum of the change.
+        let mut changed = payload.clone();
+        changed[0] = 42;
+        write_entry(&path("b"), "k", "b", &changed);
+        // Cut after the checksum: the checksum is wrong.
+        let whole = std::fs::read(path("c")).unwrap();
+        std::fs::write(path("c"), &whole[..whole.len() - 3]).unwrap();
+        assert_eq!(c.get_all(&sources), vec![None, None, None, Some(v.clone())]);
+        assert_eq!(c.stats(), (5, 3));
+        for s in ["a", "b", "c"] {
+            assert_eq!(c.get(s), None);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

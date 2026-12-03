@@ -205,6 +205,14 @@ pub struct Layouts {
     table: Vec<Layout>,
 }
 
+// SAFETY: the layouts hold blocks of options without fields (`Fixed`),
+// made once with them, immortal and never changed; everything else is
+// plain data. So they may be shared by the threads that make values of
+// them (`Runtime::adopt_ahead`) and the runs of the typed program.
+unsafe impl Send for Layouts {}
+// SAFETY: as above.
+unsafe impl Sync for Layouts {}
+
 impl std::fmt::Debug for Layouts {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         f.debug_struct("Layouts")

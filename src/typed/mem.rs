@@ -267,6 +267,34 @@ impl Crossings {
         self.blocks.insert((a, t.0), b);
     }
 
+    /// Keeps what [`Layouts::adopt_parts`] made: each part is found here
+    /// when its `Value` crosses again. The count of each block that `made`
+    /// holds is given to the crossings, or let go when an entry for the
+    /// block or the `Value` is there already.
+    ///
+    /// # Safety
+    ///
+    /// `made` was made with `l`, the layouts of these crossings.
+    pub(crate) unsafe fn keep_made(&mut self, l: &Layouts, made: Made) {
+        for (v, t, b) in made.parts {
+            let Some(a) = value_addr(&v) else {
+                // SAFETY: the count `made` held.
+                unsafe { l.release_block(t, b) };
+                continue;
+            };
+            if self.values.len() >= CROSSINGS_KEPT {
+                self.clear(l);
+            }
+            if self.values.contains_key(&(b.addr(), t.0)) || self.blocks.contains_key(&(a, t.0)) {
+                // SAFETY: as above.
+                unsafe { l.release_block(t, b) };
+                continue;
+            }
+            self.values.insert((b.addr(), t.0), (v, b));
+            self.blocks.insert((a, t.0), b);
+        }
+    }
+
     /// With `on`, values made typed are found here (one that crossed
     /// before) but not kept: the values a dynamic caller gives a run, which
     /// it seldom gets back, are not kept alive by the crossings while the
@@ -292,6 +320,26 @@ impl Crossings {
 
     pub fn is_empty(&self) -> bool {
         self.values.is_empty()
+    }
+}
+
+/// Values made typed ahead of the run they are given to
+/// ([`Layouts::adopt_parts`]): for each, the `Value`, its type and its
+/// block, of which this holds one count until it is kept
+/// ([`Crossings::keep_made`]).
+#[derive(Default)]
+pub(crate) struct Made {
+    parts: Vec<(Value, TypeId, *mut u8)>,
+}
+
+// SAFETY: the blocks are this value's alone (made for it, not shared with
+// any other value), and the thread it is sent to is the only one that
+// counts them from then on.
+unsafe impl Send for Made {}
+
+impl Made {
+    pub(crate) fn append(&mut self, other: &mut Made) {
+        self.parts.append(&mut other.parts);
     }
 }
 
@@ -916,6 +964,50 @@ impl Layouts {
             unsafe { c.remember(self, b, t, v) };
         }
         Ok(())
+    }
+
+    /// Makes typed, ahead of the run that will be given it, `v`, a value
+    /// of type `t` (trusted to have it, as by [`Layouts::adopt_at`]): the
+    /// parts of it that crossings remember ([`crossing_block`]): `v` itself
+    /// when it is one, else, through a record kept in place or an optional
+    /// value, each of its fields or its value. A part that does not have
+    /// its type is left out (the run makes it, and fails, as it would).
+    pub(crate) fn adopt_parts(&self, t: TypeId, v: &Value, out: &mut Made) {
+        let kind = &self.get(t).kind;
+        match (kind, v) {
+            (
+                Kind::List { .. }
+                | Kind::Table { .. }
+                | Kind::Record { boxed: true, .. }
+                | Kind::Variant(_),
+                _,
+            ) if value_addr(v).is_some() && self.get(t).size == 8 => {
+                let mut word = 0u64;
+                let dst = (&raw mut word).cast::<u8>();
+                // SAFETY: a zeroed word, the room of a value of `t`; what is
+                // there is dropped unless its block is kept.
+                unsafe {
+                    match self.adopt_in(t, v, dst, None) {
+                        Ok(()) => match crossing_block(kind, dst) {
+                            Some(b) => out.parts.push((v.clone(), t, b)),
+                            None => self.drop_value(t, dst),
+                        },
+                        Err(_) => self.drop_value(t, dst),
+                    }
+                }
+            }
+            (Kind::Optional { inner, .. }, v) if !matches!(v, Value::Missing) => {
+                self.adopt_parts(*inner, v, out);
+            }
+            (Kind::Record { body, boxed: false }, Value::Record(r)) => {
+                for (n, x) in r.iter() {
+                    if let Some(f) = body.field(n.as_str()) {
+                        self.adopt_parts(f.ty, x, out);
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 
     unsafe fn adopt_new(

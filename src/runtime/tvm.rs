@@ -37,7 +37,7 @@ use super::tir::{
 };
 use super::*;
 use crate::typed::layout::Body;
-use crate::typed::{Kind, Layouts, Niche, track};
+use crate::typed::{Kind, Layouts, Made, Niche, track};
 use crate::types::TypeId;
 
 mod dynops;
@@ -120,7 +120,8 @@ impl Flow {
 /// the layouts of its types. Made once per project ([`Runtime::typed_program`])
 /// and kept with it.
 pub(crate) struct Program {
-    pub layouts: Layouts,
+    /// Shared with the project ([`Runtime::typed_layouts`]).
+    pub layouts: Arc<Layouts>,
     pub flows: Vec<Flow>,
     /// Each flow's number, by module and declaration (where a run starts).
     by_decl: HashMap<(usize, usize), u32>,
@@ -433,6 +434,112 @@ unsafe fn list_len(b: *const u8) -> usize {
 type Out = Result<Reg, Halt>;
 
 impl<'p> Runtime<'p, '_> {
+    /// The layouts of the project's types, made once and kept with it: the
+    /// typed program's ([`Runtime::typed_program`]).
+    pub(crate) fn typed_layouts(&self) -> &'p Arc<Layouts> {
+        self.p
+            .shapes
+            .layouts
+            .get_or_init(|| Arc::new(Layouts::new(self.checked_types())))
+    }
+
+    /// For the typed engines, while the typed program is being made
+    /// (`Runtime::prepare` on another thread): makes `values`, each a
+    /// value of the record type `name` declared in module `m`, typed
+    /// meanwhile, before the run that is given them (only the layouts are
+    /// waited for); then keeps them among the crossings of the project's
+    /// runs ([`Program`]), so that the next run finds each part made when
+    /// it is given the same `Value` (`FromDyn` of a value that crossed
+    /// before). `crate::selfhost` gives what it read from
+    /// `.prom-cache/selfhost/` this way. The values are trusted to have
+    /// the type ([`Runtime::trusted`]): a part that does not is left out,
+    /// and the run makes it as it would. Nothing is done on the other
+    /// engines, once the typed program is made (the run makes the values
+    /// typed as soon), or when blocks are counted (the run starts with no
+    /// crossings then).
+    pub fn adopt_ahead(&self, m: usize, name: &str, values: &[Value]) {
+        if !matches!(self.engine, Engine::Typed | Engine::TypedNative)
+            || self.p.shapes.typed.get().is_some()
+            || counting()
+            || values.is_empty()
+        {
+            return;
+        }
+        let Some(decl) = self.p.modules[m]
+            .ast
+            .decls
+            .iter()
+            .position(|d| matches!(d, Decl::Record(r) if r.name.name == name))
+        else {
+            return;
+        };
+        let Some(t) = self
+            .checked_types()
+            .find(&crate::types::Type::Record { module: m, decl })
+        else {
+            return;
+        };
+        let layouts: &Layouts = self.typed_layouts();
+        let one = |v: &Value| {
+            let mut made = Made::default();
+            layouts.adopt_parts(t, v, &mut made);
+            made
+        };
+        let threads = if cfg!(target_arch = "wasm32") {
+            1
+        } else {
+            std::thread::available_parallelism()
+                .map_or(1, usize::from)
+                .min(values.len())
+                // Meanwhile the flows are lowered on most of the cores: two
+                // threads are done before them (spec/typed.md §6.8).
+                .min(2)
+        };
+        let mut made = Made::default();
+        if threads <= 1 {
+            for v in values {
+                made.append(&mut one(v));
+            }
+        } else {
+            // Each thread takes the next value when it is done with one (so
+            // the largest are best given first).
+            let next = std::sync::atomic::AtomicUsize::new(0);
+            let take = || {
+                let mut got = Made::default();
+                loop {
+                    let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(v) = values.get(k) else { break };
+                    got.append(&mut one(v));
+                }
+                got
+            };
+            std::thread::scope(|scope| {
+                let workers: Vec<_> = (0..threads)
+                    .map(|_| {
+                        std::thread::Builder::new()
+                            .name("prom-adopt".into())
+                            // Making a value typed recurses as deep as it
+                            // is nested, as in a run.
+                            .stack_size(STACK_BYTES)
+                            .spawn_scoped(scope, take)
+                    })
+                    .collect();
+                for w in workers.into_iter().flatten() {
+                    match w.join() {
+                        Ok(mut got) => made.append(&mut got),
+                        Err(e) => std::panic::resume_unwind(e),
+                    }
+                }
+                // What no thread took (none could be started) is made here.
+                made.append(&mut take());
+            });
+        }
+        let prog = self.typed_program();
+        let mut cx = prog.crossings.lock().unwrap_or_else(|e| e.into_inner());
+        // SAFETY: made with the program's layouts.
+        unsafe { cx.keep_made(&prog.layouts, made) };
+    }
+
     /// The flows of the project ready for the typed engine, made the first
     /// time a flow of it runs there.
     pub(super) fn typed_program(&self) -> &'p Program {
@@ -456,7 +563,7 @@ impl<'p> Runtime<'p, '_> {
         };
         let types = self.checked_types();
         lap("types");
-        let layouts = Layouts::new(types);
+        let layouts = self.typed_layouts().clone();
         lap("layouts");
         let (tirs, _) = self.tir_owned_all(&layouts);
         lap("tir");
@@ -511,7 +618,7 @@ impl<'p> Runtime<'p, '_> {
 
     /// The flows of `tirs` made ready to run: their slots, the flow each
     /// call runs, and whether each runs typed.
-    fn program_of(&self, layouts: Layouts, tirs: Vec<Tir>) -> Program {
+    fn program_of(&self, layouts: Arc<Layouts>, tirs: Vec<Tir>) -> Program {
         let p = self.p;
         let types = self.checked_types();
         let by_decl: HashMap<(usize, usize), u32> = tirs
@@ -651,7 +758,7 @@ impl<'p> Runtime<'p, '_> {
         if !fl.runs_typed() {
             return self.vm_run(m, flow, inputs);
         }
-        self.tvm.layouts = Some(std::ptr::NonNull::from(&prog.layouts));
+        self.tvm.layouts = Some(std::ptr::NonNull::from(&*prog.layouts));
         let outer = self.depth == 0;
         let count = outer && counting() && !track::counting();
         if outer {
@@ -2319,7 +2426,7 @@ impl<'p> Runtime<'p, '_> {
                             frames: vec![],
                             tvm: Stack::default(),
                         };
-                        rt.tvm.layouts = Some(std::ptr::NonNull::from(&prog.layouts));
+                        rt.tvm.layouts = Some(std::ptr::NonNull::from(&*prog.layouts));
                         let mine = rt.tvm.push(fl.words, &[]);
                         // SAFETY: frames of `fl.words` words; the copy holds
                         // views of the flow's values.

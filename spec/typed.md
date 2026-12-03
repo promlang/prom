@@ -1792,7 +1792,8 @@ What did not pay, or costs:
   files, `value_codec` on one thread) and making it typed (about 12 ms)
   are now most of the cached run besides the checker (about 16 ms); a
   file whose tree is cached is still made typed from `Value`s. Decoding on
-  several threads would make both engines faster there; it was not done.
+  several threads would make both engines faster there; it was not done
+  here (PROM-65 did it: §6.8).
 
 Tested as before (`tests/engines.rs` on every engine with blocks counted;
 `tests/selfhost_parser.rs`, `tests/selfhost_tree.rs`,
@@ -1800,6 +1801,79 @@ Tested as before (`tests/engines.rs` on every engine with blocks counted;
 `typed-native` and `native` on every example and `selfhost/`, with and
 without the cache), and the typed engine's tests and
 `tests/selfhost_checker.rs` on `typed-native` under AddressSanitizer.
+
+### 6.8. Loading `.prom-cache/selfhost/`, as built (PROM-65)
+
+PROM-65 takes reading what `.prom-cache/selfhost/` keeps off the critical
+path of a cached `prom check --selfhost` on every engine. Numbers: Apple
+M1 Max, release build, best of 11 wall time of `prom check --selfhost
+selfhost`; cold is with `selfhost/.prom-cache/selfhost/` removed before
+each run (the selfhost programs' machine code stays in the user's cache),
+warm with it filled; before is `origin/main` with PROM-64.
+
+| `prom check --selfhost selfhost` | cold before | cold after | warm before | warm after |
+|---|---|---|---|---|
+| `vm` | 238.4 ms | 221.6 ms | 71.5 ms | 56.1 ms |
+| `typed` | 198.8 ms | 182.6 ms | 75.8 ms | 60.6 ms |
+| `typed-native` | 127.3 ms | 110.9 ms | 65.4 ms | 50.1 ms |
+
+`--no-cache` is unchanged (216.8 / 160.7 / 89.8 ms before, 219.0 / 160.1
+/ 89.1 ms after).
+
+- **Entries read on several threads.** `SelfhostCache::get_all` reads and
+  decodes the entries of the files of a project on as many threads as
+  there are cores, the largest first; `put_all` encodes and writes the new
+  ones the same way. Decoding the selfhost files took about 25 ms on one
+  thread, now about 6 ms. The format stays the one of `value_codec` (it
+  was already binary: LEB128 numbers, each field name written once per
+  entry); a record is now decoded in place instead of through a list of
+  its fields first.
+- **A faster checksum, a new version.** An entry's checksum was FNV-1a, a
+  byte at a time (about 4 ms over the 3.3 MB of the selfhost entries); it
+  is now `bytes::sum`, eight bytes at a time in four lanes, and a change
+  of any one word always changes it. The first line of every entry is now
+  `prom-cache 2`: entries written by an earlier prom (`.prom-cache/ast/`,
+  `selfhost/`, `native/` and the user's cache) are misses and are written
+  again. The payload is no longer copied out of the file read. Keys,
+  invalidation and the rule that anything but a whole entry for exactly
+  this key and text is a miss are unchanged. A value nested deeper than
+  an entry may be (4,000) is no longer written at all, so the threads
+  encoding and decoding need a bounded stack (64 MB).
+- **Made typed while the typed program is made.** The typed engines spent
+  about 12 ms making what was read typed (`FromDyn`) at the start of the
+  run, after the typed program (about 28 ms, `Runtime::prepare`) was
+  ready. The layouts of the project's types are now made first and kept
+  apart (`Shapes::layouts`, shared with the `Program` as an `Arc`), and
+  `Runtime::adopt_ahead` makes each file's `parser.file_read` typed on two
+  threads as soon as the layouts exist, while the flows are lowered on
+  the other cores (more threads made lowering slower than it gained); the
+  parts the crossings remember (the `tokens` and `problems` lists and the
+  `tree`) are then kept among the crossings of the program's runs
+  (`Crossings::keep_made`), so the run finds each made when the same
+  `Value` is given (`FromDyn` of a value that crossed before, §3.10). A
+  part that does not have its type is left out and the run fails on it as
+  before. It is done only while the typed program is being made, never
+  when blocks are counted, and on no other engine. The run's own `FromDyn`
+  of the sources went from about 12 ms to about 10 µs.
+- **Let go on another thread.** The million `Value`s read from the cache
+  (and the reads written to it) are dropped on a thread of their own
+  rather than before the command ends (about 4 ms).
+
+What is left of a warm `typed-native` run is the typed program (about
+27 ms: the Rust checker's types of the selfhost programs 9 ms, lowering
+15 ms, the rest 3 ms) then the checker's run (about 17 ms); the cache's
+part is hidden behind the first. So the target of 40 ms is not reached by
+loading the cache faster: it needs the typed program made or kept faster
+(a cache of the selfhost programs' types and TIR in the user's cache, as
+their machine code is) or a faster checker. On `vm`, decoding (6 ms) is
+now hidden behind making the checker's types (12 ms).
+
+Tested: `cargo test --workspace` (with a test that a cut, changed or
+old-version entry is a miss on `vm`, `typed` and `typed-native`, gives the
+same report as `--no-cache` and is written again; a cut entry with a
+checksum made for what is left does not decode), and `--selfhost=compare`
+with `vm`, `typed` and `typed-native` on every example and `selfhost/`,
+with a cold and a warm cache.
 
 ## 7. Migration
 

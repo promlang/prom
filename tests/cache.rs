@@ -333,6 +333,82 @@ fn check_selfhost_json_is_the_same_with_and_without_the_cache() {
     }
 }
 
+/// A cut, changed or old entry of `.prom-cache/selfhost/` is a miss on
+/// every engine: the file is read again by the prom parser, the report is
+/// the same as without the cache, and the entry is written again. On the
+/// typed engines, what is read from the cache is made typed ahead of the
+/// run (`Runtime::adopt_ahead`); a bad entry never gets that far.
+#[test]
+fn bad_selfhost_entries_are_misses_on_every_engine() {
+    let dir = support();
+    let args = ["check", "--selfhost", "--json", "."];
+    let run = |engine: &str, args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_prom"))
+            .args(args)
+            .current_dir(&dir)
+            .env("NO_COLOR", "1")
+            .env("PROM_ENGINE", engine)
+            .output()
+            .unwrap();
+        (out.stdout, out.status.code())
+    };
+    let want = run("vm", &["check", "--selfhost", "--json", "--no-cache", "."]);
+    let selfhost_entries = || {
+        let mut e: Vec<PathBuf> = entries(&dir)
+            .into_iter()
+            .filter(|e| e.to_string_lossy().contains("selfhost"))
+            .collect();
+        e.sort();
+        e
+    };
+    for engine in ["vm", "typed", "typed-native"] {
+        let _ = std::fs::remove_dir_all(dir.join(".prom-cache"));
+        assert_eq!(run(engine, &args), want, "{engine}, cold");
+        let good: Vec<(PathBuf, Vec<u8>)> = selfhost_entries()
+            .into_iter()
+            .map(|e| {
+                let b = std::fs::read(&e).unwrap();
+                (e, b)
+            })
+            .collect();
+        assert_eq!(good.len(), 3, "an entry for each file");
+        assert_eq!(run(engine, &args), want, "{engine}, warm");
+        for how in 0..8 {
+            for (e, bytes) in &good {
+                match how {
+                    6 => {
+                        // An entry of the version before (`prom-cache 1`).
+                        let mut b = bytes.clone();
+                        b[11] = b'1';
+                        std::fs::write(e, b).unwrap();
+                    }
+                    7 => {
+                        // Cut in the middle of its payload.
+                        std::fs::write(e, &bytes[..bytes.len() - bytes.len() / 4]).unwrap();
+                    }
+                    _ => corrupt(e, how),
+                }
+            }
+            assert_eq!(run(engine, &args), want, "{engine}, corrupted with {how}");
+            if how != 4 {
+                for (e, bytes) in &good {
+                    assert_eq!(
+                        &std::fs::read(e).unwrap(),
+                        bytes,
+                        "{engine}: written again after {how}"
+                    );
+                }
+                assert_eq!(run(engine, &args), want, "{engine}, after {how}");
+            } else {
+                for (e, bytes) in &good {
+                    std::fs::remove_dir(e).unwrap();
+                    std::fs::write(e, bytes).unwrap();
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn processes_filling_one_cache_at_once_leave_it_whole() {
     let dir = scratch("concurrent");

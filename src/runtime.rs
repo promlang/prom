@@ -185,6 +185,10 @@ pub struct Shapes {
     typed_native: std::sync::OnceLock<Box<tvm::Native>>,
     /// The flows ready for the typed engine (`PROM_ENGINE=typed`).
     typed: std::sync::OnceLock<Box<tvm::Program>>,
+    /// The layouts of the types of `checked`: the ones of `typed`, made
+    /// first, so that values can be made typed before `typed` is ready
+    /// ([`Runtime::adopt_ahead`]).
+    layouts: std::sync::OnceLock<Arc<crate::typed::Layouts>>,
     /// Where the native engines (`native`, `typed-native`) keep the code
     /// of this project's flows whatever [`set_native_cache`] says: the
     /// built-in selfhost programs keep theirs in the user's cache
@@ -202,6 +206,7 @@ impl Shapes {
         #[cfg(prom_native)]
         self.typed_native.take();
         self.typed.take();
+        self.layouts.take();
     }
 
     /// Keep the native code of this project's flows under `root` (in

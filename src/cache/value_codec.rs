@@ -9,13 +9,14 @@
 //! data for the rest of the process.
 
 use super::bytes::{Reader, Writer};
-use crate::value::{Entries, Name, Text, Value, data_name};
+use crate::value::{Entries, Name, Record, Text, Value, data_name};
 use std::collections::HashMap;
 
-pub fn encode(v: &Value) -> Vec<u8> {
+/// The bytes of `v`; `None` when it is nested deeper than [`MAX_DEPTH`]
+/// (it could not be read back).
+pub fn encode(v: &Value) -> Option<Vec<u8>> {
     let mut e = Enc::default();
-    e.value(v);
-    e.w.buf
+    e.value(v).then_some(e.w.buf)
 }
 
 pub fn decode(bytes: &[u8]) -> Option<Value> {
@@ -31,10 +32,22 @@ pub fn decode(bytes: &[u8]) -> Option<Value> {
 struct Enc {
     w: Writer,
     names: HashMap<String, u64>,
+    depth: u32,
 }
 
 impl Enc {
-    fn value(&mut self, v: &Value) {
+    /// Writes `v`: whether it is not nested too deeply to be read back.
+    fn value(&mut self, v: &Value) -> bool {
+        if self.depth >= MAX_DEPTH {
+            return false;
+        }
+        self.depth += 1;
+        let ok = self.value_in(v);
+        self.depth -= 1;
+        ok
+    }
+
+    fn value_in(&mut self, v: &Value) -> bool {
         match v {
             Value::Text(s) => {
                 self.w.u8(0);
@@ -54,7 +67,9 @@ impl Enc {
                 self.w.u8(6);
                 self.w.len(items.len());
                 for i in items.iter() {
-                    self.value(i);
+                    if !self.value(i) {
+                        return false;
+                    }
                 }
             }
             Value::Record(fields) => {
@@ -62,7 +77,9 @@ impl Enc {
                 self.w.len(fields.len());
                 for (k, v) in fields.iter() {
                     self.name(k);
-                    self.value(v);
+                    if !self.value(v) {
+                        return false;
+                    }
                 }
             }
             Value::Choice(s) => {
@@ -74,10 +91,13 @@ impl Enc {
                 self.w.len(entries.len());
                 for (k, v) in entries.iter() {
                     self.w.str(k);
-                    self.value(v);
+                    if !self.value(v) {
+                        return false;
+                    }
                 }
             }
         }
+        true
     }
 
     /// A name met before is its number; a new one is the next number, then
@@ -96,9 +116,9 @@ impl Enc {
 }
 
 /// How deeply lists and records may be nested in an entry. Deeper values
-/// are not read from the cache (the prom parser runs again): this runs on
-/// the large stack of `crate::selfhost::on_large_stack`, but nothing real
-/// comes close.
+/// are neither written nor read (the prom parser runs again): they are
+/// encoded and decoded on threads of a smaller stack than the prom
+/// programs' (`super::on_threads`), and nothing real comes close.
 const MAX_DEPTH: u32 = 4_000;
 
 struct Dec<'a> {
@@ -135,17 +155,22 @@ impl Dec<'_> {
             }
             7 => {
                 let n = self.r.len()?;
-                let mut fields: Vec<(Name, Value)> = Vec::with_capacity(n);
+                // Made in place: no list of the fields first.
+                let mut fields = Record::with_capacity(n);
                 for _ in 0..n {
                     let k = self.name()?;
                     // In order of their names, each once, as records keep
                     // them.
-                    if fields.last().is_some_and(|(last, _)| **last >= *k) {
+                    if fields
+                        .as_slice()
+                        .last()
+                        .is_some_and(|(last, _)| **last >= *k)
+                    {
                         return None;
                     }
-                    fields.push((k, self.value()?));
+                    fields.push_last(k, self.value()?);
                 }
-                Value::sorted_record(fields)
+                Value::Record(fields)
             }
             8 => Value::Choice(self.r.str()?.into()),
             9 => {
@@ -192,7 +217,7 @@ mod tests {
         fields.insert("t".to_string(), Value::table(table));
         let rec = Value::record(fields);
         let v = Value::list(vec![rec.clone(), rec, Value::Bool(false)]);
-        let back = decode(&encode(&v)).unwrap();
+        let back = decode(&encode(&v).unwrap()).unwrap();
         // `==` is prom's equality (a choice equals its text): compare the
         // exact form too.
         assert_eq!(format!("{v:?}"), format!("{back:?}"));
@@ -211,10 +236,10 @@ mod tests {
         let mut first: Option<Vec<u8>> = None;
         for order in table_orders() {
             let t = Value::table_of(table_made_in(&order));
-            let bytes = encode(&t);
+            let bytes = encode(&t).unwrap();
             let back = decode(&bytes).unwrap();
             assert_eq!(back, t);
-            assert_eq!(encode(&back), bytes);
+            assert_eq!(encode(&back).unwrap(), bytes);
             match &first {
                 None => first = Some(bytes),
                 Some(f) => assert_eq!(f, &bytes),
@@ -234,7 +259,7 @@ mod tests {
     #[test]
     fn bad_bytes_give_none() {
         let v = Value::list(vec![Value::text("a"), Value::Int(1)]);
-        let bytes = encode(&v);
+        let bytes = encode(&v).unwrap();
         for cut in 0..bytes.len() {
             assert!(decode(&bytes[..cut]).is_none());
         }
@@ -254,5 +279,26 @@ mod tests {
         let deep = [6, 1].repeat(5_000);
         let refused = crate::selfhost::on_large_stack(|| decode(&deep).is_none());
         assert!(refused);
+    }
+
+    /// A value nested deeper than an entry may be is not written (it could
+    /// not be read back); one just shallow enough is, and reads back.
+    #[test]
+    fn values_too_deep_are_not_written() {
+        let nested = |depth: u32| {
+            let mut v = Value::Missing;
+            for _ in 1..depth {
+                v = Value::list(vec![v]);
+            }
+            v
+        };
+        let (deep, ok) = crate::selfhost::on_large_stack(|| {
+            let deep = encode(&nested(MAX_DEPTH + 1)).is_none();
+            let v = nested(MAX_DEPTH);
+            let ok = encode(&v).and_then(|b| decode(&b)).is_some_and(|b| b == v);
+            (deep, ok)
+        });
+        assert!(deep);
+        assert!(ok);
     }
 }
