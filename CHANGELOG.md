@@ -6,6 +6,29 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ## [Unreleased]
 
+### Added
+
+- The typed virtual machine (PROM-57, M9 T6; spec/typed.md §6.6),
+  `PROM_ENGINE=typed`, not the default: it runs each flow's typed IR, with
+  ownership explicit, over frames of typed slots at fixed offsets (one
+  flat list of operations per flow, layouts worked out once), calls in one
+  loop with today's depth limit, failures returned and unwound flow by
+  flow. A run starts through the flow's bridge, with today's checks and
+  messages. A flow where the checker warned of a value that may be
+  missing (W0280), a flow that runs one, a flow with two inputs of one
+  name, and a flow with `together` whose branches run at the same time,
+  run whole on today's virtual machine, so output, messages, exit codes
+  and traces stay the same. Values that cross between typed memory and
+  `Value`s are kept, so one that crosses again is not converted again.
+  The TIR of a project is made on threads (about 22 ms for the selfhost
+  programs). The playground can pick it (`set_engine`, or `"engine":
+  "typed"` in a run). Measured: `prom check --selfhost --no-cache
+  selfhost` 204 ms on the virtual machine, 243 ms on the typed one; the
+  *descend* kernel 659 → 433 ms. `tests/engines.rs` runs every example,
+  fixture and checker input on it, with every block counted, and `prom
+  run` of each test's flow compares output and traces; each instruction
+  is tested against the virtual machine on generated values.
+
 ### Changed
 
 - Ownership in the typed IR (PROM-56, M9 T5; spec/typed.md §4.6), made

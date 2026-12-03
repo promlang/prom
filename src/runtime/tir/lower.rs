@@ -690,7 +690,7 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
                 let slot = self.vars.get(table.name.as_str()).copied();
                 match slot.map(|s| (s, self.tyof(s))) {
                     Some((slot, Type::Table(_))) => {
-                        let what = self.text("remove");
+                        let what = self.text("remove ... from");
                         let k = self.coerce(k, self.b.text, Why::Need(what));
                         self.need_set(&table.name, &msg);
                         self.emit(Inst::TableRemove {
@@ -762,6 +762,7 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
                 let more = self.temp(self.b.bool_);
                 self.emit(Inst::ICmp {
                     op: CmpOp::Lt,
+                    exact: true,
                     dst: more,
                     a: at,
                     b: n,
@@ -819,6 +820,7 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
                 let more = self.temp(self.b.bool_);
                 self.emit(Inst::ICmp {
                     op: CmpOp::Le,
+                    exact: true,
                     dst: more,
                     a: cur,
                     b: end,
@@ -841,6 +843,7 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
                 let last = self.temp(self.b.bool_);
                 self.emit(Inst::ICmp {
                     op: CmpOp::Eq,
+                    exact: true,
                     dst: last,
                     a: cur,
                     b: end,
@@ -1062,6 +1065,7 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
             prompt: a.prompt.clone(),
             answer: a.answer.clone(),
             using: a.using.as_ref().map(|u| u.name.clone()),
+            with: a.with.clone(),
             fallback: has_fallback(&a.name.name, rest),
             about: about.into(),
             given,
@@ -1409,7 +1413,13 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
         if ta == tb && ta != self.b.dyn_ {
             let dst = self.temp(self.b.bool_);
             self.emit(match x {
-                Type::Integer => Inst::ICmp { op, dst, a, b },
+                Type::Integer => Inst::ICmp {
+                    op,
+                    exact: false,
+                    dst,
+                    a,
+                    b,
+                },
                 Type::Number => Inst::NCmp { op, dst, a, b },
                 _ => Inst::Eq { dst, a, b, ne },
             });
@@ -1617,7 +1627,13 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
                 let dst = self.temp(self.b.bool_);
                 match (self.tyof(a), self.tyof(b)) {
                     (Type::Integer, Type::Integer) => {
-                        self.emit(Inst::ICmp { op: cmp, dst, a, b });
+                        self.emit(Inst::ICmp {
+                            op: cmp,
+                            exact: false,
+                            dst,
+                            a,
+                            b,
+                        });
                         dst
                     }
                     (Type::Integer | Type::Number, Type::Integer | Type::Number) => {
@@ -2693,7 +2709,7 @@ impl Pools<'_> {
 }
 
 /// The register an instruction writes, for those that write one.
-fn dst_of(i: &Inst) -> Option<Reg> {
+pub(super) fn dst_of(i: &Inst) -> Option<Reg> {
     let mut i = *i;
     dst_mut(&mut i).map(|d| *d)
 }
@@ -2816,7 +2832,7 @@ pub(super) fn inst_regs(i: &mut Inst, f: &mut impl FnMut(&mut Reg)) {
     }
 }
 
-fn term_regs(t: &Term, f: &mut impl FnMut(Reg)) {
+pub(super) fn term_regs(t: &Term, f: &mut impl FnMut(Reg)) {
     let mut t = *t;
     term_regs_mut(&mut t, &mut |r| f(*r));
 }

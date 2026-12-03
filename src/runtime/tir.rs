@@ -372,9 +372,12 @@ pub enum Inst {
         dst: Reg,
         a: Reg,
     },
-    /// Integers compared (as the language compares them: as numbers).
+    /// Integers compared: as the language compares them (as numbers,
+    /// `f64`), or, with `exact`, as integers (the counters of loops, as
+    /// today's loops compare them).
     ICmp {
         op: CmpOp,
+        exact: bool,
         dst: Reg,
         a: Reg,
         b: Reg,
@@ -639,6 +642,8 @@ pub struct AskInfo {
     pub prompt: String,
     pub answer: TypeRef,
     pub using: Option<String>,
+    /// The documents given with `with`.
+    pub with: Vec<crate::ast::QualName>,
     pub fallback: bool,
     /// The values asked about, by name: given (`about ...`), or the
     /// flow's inputs.
@@ -1028,6 +1033,62 @@ impl Tir {
             note(&mut c, kind.into(), class);
         }
         c
+    }
+
+    /// Calls `used` on every register instruction `i` reads (through the
+    /// flow's tables too; the register an instruction changes in place,
+    /// `add`'s list say, included), then `def` on the one it writes.
+    pub(crate) fn defs_uses(
+        &self,
+        i: &Inst,
+        used: &mut impl FnMut(Reg),
+        def: &mut impl FnMut(Reg),
+    ) {
+        let dst = lower::dst_of(i);
+        let in_place = matches!(
+            i,
+            Inst::With { .. }
+                | Inst::Dyn {
+                    op: DynOp::Push(_) | DynOp::SetEntry(_) | DynOp::Remove(_),
+                    ..
+                }
+        );
+        let mut copy = *i;
+        let mut seen_dst = false;
+        lower::inst_regs(&mut copy, &mut |r| {
+            // The destination is named first; it is read too when it is
+            // changed in place.
+            if Some(*r) == dst && !seen_dst && !in_place {
+                seen_dst = true;
+            } else {
+                used(*r);
+            }
+        });
+        match *i {
+            Inst::Kernel { args: k, .. } | Inst::List { items: k, .. } => {
+                self.lists[k as usize].iter().for_each(|&r| used(r))
+            }
+            Inst::Dyn { args, .. } => self.lists[args as usize].iter().for_each(|&r| used(r)),
+            Inst::Record { rec, .. } => self.records[rec as usize]
+                .values
+                .iter()
+                .flatten()
+                .for_each(|&r| used(r)),
+            Inst::Call { call, .. } => self.calls[call as usize].args.iter().for_each(|&r| used(r)),
+            Inst::Ask { ask, .. } => self.asks[ask as usize]
+                .about
+                .iter()
+                .for_each(|(_, r)| used(*r)),
+            _ => {}
+        }
+        if let Some(d) = dst {
+            def(d);
+        }
+    }
+
+    /// Calls `f` on every register terminator `t` reads.
+    pub(crate) fn term_uses(&self, t: &Term, f: &mut impl FnMut(Reg)) {
+        lower::term_regs(t, f)
     }
 
     /// How many copies, drops and moves ownership made ([`OwnCounts`]).
@@ -1745,9 +1806,16 @@ impl Tir {
                 format!("r{dst} = n{} r{a}, r{b}", format!("{op:?}").to_lowercase())
             }
             Inst::Neg { dst, a } => format!("r{dst} = neg r{a}"),
-            Inst::ICmp { op, dst, a, b } => {
+            Inst::ICmp {
+                op,
+                exact,
+                dst,
+                a,
+                b,
+            } => {
                 format!(
-                    "r{dst} = icmp {} r{a}, r{b}",
+                    "r{dst} = icmp{} {} r{a}, r{b}",
+                    if exact { " exact" } else { "" },
                     format!("{op:?}").to_lowercase()
                 )
             }
@@ -1963,6 +2031,58 @@ impl Tir {
 
 // ----- making TIR -----
 
+/// The layouts, lent to the threads that lower flows: they are only read
+/// (the blocks of options without fields they hold are never changed).
+pub(crate) struct SharedLayouts<'l>(pub(crate) &'l Layouts);
+
+// SAFETY: see above.
+unsafe impl Sync for SharedLayouts<'_> {}
+
+impl<'l> SharedLayouts<'l> {
+    pub(crate) fn get(&self) -> &'l Layouts {
+        self.0
+    }
+}
+
+/// Calls `f` on each item of `items` (with its number), on as many threads
+/// as the machine has cores (at most 8; one in WebAssembly), each on a run
+/// of the items in turn.
+pub(crate) fn par_each<T: Send>(items: &mut [T], f: impl Fn(usize, &mut T) + Sync) {
+    let threads = if cfg!(target_arch = "wasm32") {
+        1
+    } else {
+        std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .min(8)
+    };
+    if threads <= 1 || items.len() < 16 {
+        for (k, t) in items.iter_mut().enumerate() {
+            f(k, t);
+        }
+        return;
+    }
+    // Small runs handed out in turn, so that a few long flows do not keep
+    // one thread busy while the others wait.
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let chunk = 4;
+    let cells: Vec<std::sync::Mutex<&mut [T]>> =
+        items.chunks_mut(chunk).map(std::sync::Mutex::new).collect();
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                loop {
+                    let c = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(cell) = cells.get(c) else { break };
+                    let mut run = cell.lock().unwrap_or_else(|e| e.into_inner());
+                    for (k, t) in run.iter_mut().enumerate() {
+                        f(c * chunk + k, t);
+                    }
+                }
+            });
+        }
+    });
+}
+
 impl<'p> Runtime<'p, '_> {
     /// The TIR of flow `decl` of module `m`, verified (a failure panics,
     /// naming the flow). `layouts` are those of the project's types
@@ -1994,16 +2114,29 @@ impl<'p> Runtime<'p, '_> {
     /// the flow).
     pub(crate) fn tir_owned_all(&self, layouts: &Layouts) -> (Vec<Tir>, Signatures) {
         let types = self.checked_types();
-        let mut tirs = vec![];
+        let mut flows = vec![];
         for (m, module) in self.p.modules.iter().enumerate() {
             for (d, decl) in module.ast.decls.iter().enumerate() {
                 if let Decl::Flow(_) = decl {
-                    tirs.push(self.tir(m, d, layouts));
+                    flows.push((m, d));
                 }
             }
         }
+        // Each flow is lowered on its own: on threads, each with a runtime
+        // of its own (lowering only reads the project).
+        let (p, ai) = (self.p, self.ai);
+        let shared = SharedLayouts(layouts);
+        let mut made: Vec<Option<Tir>> = flows.iter().map(|_| None).collect();
+        par_each(&mut made, |k, out| {
+            let rt = Runtime::new(p, ai);
+            let (m, d) = flows[k];
+            *out = Some(rt.tir(m, d, shared.get()));
+        });
+        let mut tirs: Vec<Tir> = made.into_iter().map(|t| t.expect("lowered")).collect();
         let sigs = own::own_all(&mut tirs, layouts);
-        for tir in &tirs {
+        let failed = std::sync::Mutex::new(None);
+        par_each(&mut tirs, |_, tir| {
+            let layouts = shared.get();
             let v = Verifier {
                 tir,
                 types,
@@ -2020,12 +2153,18 @@ impl<'p> Runtime<'p, '_> {
                         _ => Ok(()),
                     });
             if let Err(e) = v.verify().and(calls) {
-                panic!(
-                    "the TIR of flow `{}`, ownership made explicit, is not sound: {e}\n{}",
-                    tir.name,
-                    tir.dump(types, layouts, self.p)
-                );
+                let mut f = failed.lock().unwrap_or_else(|e| e.into_inner());
+                if f.is_none() {
+                    *f = Some(format!(
+                        "the TIR of flow `{}`, ownership made explicit, is not sound: {e}\n{}",
+                        tir.name,
+                        tir.dump(types, layouts, p)
+                    ));
+                }
             }
+        });
+        if let Some(e) = failed.into_inner().unwrap_or_else(|e| e.into_inner()) {
+            panic!("{e}");
         }
         (tirs, sigs)
     }

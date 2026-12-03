@@ -25,9 +25,8 @@ pub mod values;
 mod tests;
 
 pub use layout::{Kind, Layout, Layouts, Niche, Ptr};
-pub use mem::same_value;
-#[cfg(test)]
-pub(crate) use mem::track;
+pub use mem::track;
+pub use mem::{Crossings, same_value};
 
 use crate::ast::{Decl, Ident, QualName, TypeRef};
 use crate::project::Project;

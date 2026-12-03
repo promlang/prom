@@ -136,7 +136,7 @@ pub struct Body {
     /// Relative to the start of the body.
     pub pointers: Box<[Ptr]>,
     /// Where a field is found by its name.
-    pub index: HashMap<Box<str>, u32>,
+    pub index: HashMap<Box<str>, u32, NameHash>,
 }
 
 #[derive(Debug)]
@@ -172,6 +172,32 @@ pub struct VariantOption {
     /// while the layouts live, given for every value of the option that
     /// has no extra fields (no allocation).
     pub fixed: Option<mem::Fixed>,
+}
+
+/// The hasher of [`Body::index`]: names of fields are short and come from
+/// the program, so a fast hash (FNV-1a over 8 bytes at a time) serves.
+pub type NameHash = std::hash::BuildHasherDefault<NameHasher>;
+
+#[derive(Default)]
+pub struct NameHasher(u64);
+
+impl std::hash::Hasher for NameHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        let mut h = self.0 ^ 0xcbf2_9ce4_8422_2325;
+        let (words, rest) = bytes.as_chunks::<8>();
+        for c in words {
+            let w = u64::from_le_bytes(*c);
+            h = (h ^ w).wrapping_mul(0x0100_0000_01b3).rotate_left(29);
+        }
+        for &b in rest {
+            h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+        }
+        self.0 = h;
+    }
 }
 
 /// The layouts of the types of one [`Types`] table, by [`TypeId`].

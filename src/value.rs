@@ -843,6 +843,11 @@ impl Record {
         a.ptr == b.ptr
     }
 
+    /// The address of the fields: the same for records that share them.
+    pub(crate) fn addr(&self) -> usize {
+        self.ptr.as_ptr() as usize
+    }
+
     /// Remembers that the record has the shape `key` (see
     /// [`Payload::set_shape`]).
     pub(crate) fn set_shape(&self, key: u64) {

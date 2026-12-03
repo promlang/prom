@@ -212,7 +212,11 @@ fn check_and_type(project: &Project, record: bool) -> (CheckResult, Types) {
     for (m, module) in project.modules.iter().enumerate() {
         for d in &module.ast.decls {
             if let Decl::Flow(f) = d {
+                let before = c.diags.len();
                 c.check_flow(m, f);
+                if record && c.diags[before..].iter().any(|d| d.code == "W0280") {
+                    c.types.set_unsound(f);
+                }
             }
         }
     }

@@ -704,9 +704,8 @@ impl Signatures {
 /// inference to a fixed point, then the pass on each flow. Gives the
 /// signatures found.
 pub(super) fn own_all(tirs: &mut [Tir], layouts: &Layouts) -> Signatures {
-    for t in tirs.iter_mut() {
-        rename(t, layouts);
-    }
+    let shared = super::SharedLayouts(layouts);
+    super::par_each(tirs, |_, t| rename(t, shared.get()));
     // Every input borrowed at first; a flow is looked at again when an
     // input of a flow it runs becomes owned (inputs only ever become
     // owned, so this ends).
@@ -727,32 +726,52 @@ pub(super) fn own_all(tirs: &mut [Tir], layouts: &Layouts) -> Signatures {
             }
         }
     }
-    let mut todo: Vec<usize> = (0..tirs.len()).rev().collect();
+    // In rounds: the flows queued are looked at (on threads) with what is
+    // known of the others, then those that run one whose inputs changed
+    // are queued again.
     let mut queued = vec![true; tirs.len()];
-    while let Some(k) = todo.pop() {
-        queued[k] = false;
-        let t = &mut tirs[k];
-        set_call_modes(t, &sigs);
-        let slots = Slots::new(t, layouts);
-        let regions = Regions::new(t).unwrap_or_else(|e| panic!("flow `{}`: {e}", t.name));
-        let an = An::modes(t, &slots, &regions, None);
-        let new: Box<[bool]> = t.inputs.iter().map(|&r| an.owned[r as usize]).collect();
-        let key = (t.module, t.decl);
-        if sigs.owned.get(&key) != Some(&new) {
-            sigs.owned.insert(key, new);
-            for &c in &callers[k] {
-                if !queued[c] {
-                    queued[c] = true;
-                    todo.push(c);
+    let found: Vec<std::sync::Mutex<Option<Box<[bool]>>>> =
+        tirs.iter().map(|_| std::sync::Mutex::new(None)).collect();
+    while queued.iter().any(|q| *q) {
+        {
+            let (sigs, queued) = (&sigs, &queued);
+            super::par_each(tirs, |k, t| {
+                if !queued[k] {
+                    return;
+                }
+                set_call_modes(t, sigs);
+                let slots = Slots::new(t, shared.get());
+                let regions = Regions::new(t).unwrap_or_else(|e| panic!("flow `{}`: {e}", t.name));
+                let an = An::modes(t, &slots, &regions, None);
+                let new: Box<[bool]> = t.inputs.iter().map(|&r| an.owned[r as usize]).collect();
+                *found[k].lock().unwrap_or_else(|e| e.into_inner()) = Some(new);
+            });
+        }
+        let mut next = vec![false; tirs.len()];
+        for k in 0..tirs.len() {
+            if !queued[k] {
+                continue;
+            }
+            let new = found[k]
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take()
+                .expect("looked at");
+            let key = (tirs[k].module, tirs[k].decl);
+            if sigs.owned.get(&key) != Some(&new) {
+                sigs.owned.insert(key, new);
+                for &c in &callers[k] {
+                    next[c] = true;
                 }
             }
         }
+        queued = next;
     }
-    for t in tirs.iter_mut() {
+    super::par_each(tirs, |_, t| {
         set_call_modes(t, &sigs);
         let own = sigs.of(t.module, t.decl, t.inputs.len());
-        own_flow(t, layouts, &own);
-    }
+        own_flow(t, shared.get(), &own);
+    });
     sigs
 }
 

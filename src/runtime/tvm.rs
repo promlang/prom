@@ -1,0 +1,2147 @@
+//! The typed virtual machine (spec/typed.md §6.3, §6.6; M9 T6):
+//! `PROM_ENGINE=typed`.
+//!
+//! It runs TIR ([`super::tir`]) with ownership explicit (§4.6) directly:
+//!
+//! - **Frames of typed slots.** A frame is a block of words on the
+//!   engine's stack ([`Stack`]); each register is at the offset lowering
+//!   gave it (`RegInfo::at`) and holds a value laid out as its type's
+//!   layout says (`crate::typed`). Nothing is allocated per instruction;
+//!   values are read and written in place.
+//! - **One dispatch per instruction**, a `match` on [`Inst`]; the commonest
+//!   ones are in the loop ([`Runtime::t_exec`]), the others in functions of
+//!   their own, so that the loop stays small.
+//! - **Counts** change only at `Dup`, `Drop` and `DropField` (and inside
+//!   the instructions given values: records, lists, `with`, `add`, ...):
+//!   views and moves are the same bytes.
+//! - **Calls** follow §5.1: the values given are copied into the callee's
+//!   frame; an input the callee borrows stays the caller's, one it takes is
+//!   the callee's. Failures are returned (`Err(Halt)`), never unwound: the
+//!   flow that fails drops what its unwind list says it holds.
+//! - **Bridges** (§3.9, §5.3). A flow that cannot run typed (see [`Mode`])
+//!   runs whole on the dynamic virtual machine: a typed flow that runs it
+//!   gives it its values made `Value`s and adopts what it gives. Runs start
+//!   through the flow's bridge ([`super::tir::Bridge`]), with today's
+//!   checks and messages; what a run gives goes back through `ToDyn`.
+//! - **Kernel functions** ([`kernel`]) and the operations on `dyn` values
+//!   ([`dynops`]) are today's, with today's messages: on typed values where
+//!   that is simple, through today's functions on `Value`s elsewhere.
+//!
+//! The TIR of every flow of a project is made, ownership made explicit and
+//! verified once, the first time a flow of the project runs on this engine,
+//! and kept with the project ([`Program`]; see [`cache`] for the copy kept
+//! on disk).
+
+use super::tir::{
+    BlockId, Case, CmpOp, Conv, EXTRA, Inst, IntOp, Konst, Own, Part, Reg, Term, Tir, WHOLE, Why,
+};
+use super::*;
+use crate::typed::layout::Body;
+use crate::typed::{Kind, Layouts, Niche, track};
+use crate::types::TypeId;
+
+mod dynops;
+mod kernel;
+mod ops;
+mod widen;
+use ops::Op;
+#[cfg(test)]
+mod tests;
+
+/// A register as the engine reaches it.
+#[derive(Clone, Copy, Debug)]
+struct Slot {
+    /// Its offset in the frame.
+    at: u32,
+    /// The size of its type's layout.
+    size: u32,
+    ty: TypeId,
+}
+
+/// Whether a flow runs on this engine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Mode {
+    Typed,
+    /// Typed when the branches of `together` run one after another
+    /// ([`Runtime::in_order`]: the playground, WebAssembly); otherwise on
+    /// the dynamic virtual machine, which runs them at the same time.
+    Together,
+    /// On the dynamic virtual machine, whole, for the reason given.
+    Dynamic(&'static str),
+}
+
+/// [`Mode::Dynamic`]: the checker warned of a value that may be missing,
+/// used unchecked (W0280), so its types may not hold where the flow runs
+/// (spec/typed.md §6.6).
+pub(crate) const UNSOUND: &str = "the checker warned of a value that may be missing (W0280)";
+/// [`Mode::Dynamic`]: the flow runs one that is [`UNSOUND`].
+pub(crate) const RUNS_UNSOUND: &str = "runs a flow whose types may not hold";
+/// [`Mode::Dynamic`]: two inputs of one name (the last one is kept).
+pub(crate) const SAME_NAMES: &str = "two inputs of one name";
+
+/// A flow, ready to run.
+pub(crate) struct Flow {
+    pub tir: Tir,
+    slots: Box<[Slot]>,
+    /// For each call, the flow it runs (its number in [`Program::flows`]).
+    callees: Box<[u32]>,
+    /// The operations the engine runs ([`ops`]).
+    code: ops::Code,
+    /// The bytes of a new frame to zero ([`ops::zeroed`]).
+    zero: Box<[(u32, u32)]>,
+    /// The size of a frame, in words.
+    words: usize,
+    pub mode: Mode,
+}
+
+impl Flow {
+    fn runs_typed(&self, in_order: bool) -> bool {
+        match self.mode {
+            Mode::Typed => true,
+            Mode::Together => in_order,
+            Mode::Dynamic(_) => false,
+        }
+    }
+}
+
+/// The TIR of every flow of a project, made ready for this engine, with
+/// the layouts of its types. Made once per project ([`Runtime::typed_program`])
+/// and kept with it.
+pub(crate) struct Program {
+    pub layouts: Layouts,
+    pub flows: Vec<Flow>,
+    /// Each flow's number, by module and declaration (where a run starts).
+    by_decl: HashMap<(usize, usize), u32>,
+    /// For each type that a value given to an input is checked against
+    /// (`FromDyn` of an input), today's shape of it (by `TypeId`).
+    schemas: Vec<Option<Schema>>,
+    /// How long making it took, in microseconds (`PROM_TYPED_STATS`).
+    pub made_us: u128,
+    /// The crossings ([`crate::typed::Crossings`]) runs of the project
+    /// keep from one to the next.
+    crossings: std::sync::Mutex<crate::typed::Crossings>,
+}
+
+impl Drop for Program {
+    fn drop(&mut self) {
+        let cx = self.crossings.get_mut().unwrap_or_else(|e| e.into_inner());
+        cx.clear(&self.layouts);
+    }
+}
+
+// SAFETY: the layouts hold blocks of options without fields, made once,
+// immortal and never changed; everything else is plain data.
+unsafe impl Send for Program {}
+// SAFETY: as above: nothing in a program changes once it is made.
+unsafe impl Sync for Program {}
+
+/// The engine's stack of frames: chunks of words that never move, so that
+/// the address of a frame stays good while flows it runs push theirs.
+#[derive(Default)]
+pub(crate) struct Stack {
+    /// Each chunk's words and how many: reached only through these
+    /// pointers (frames below the top keep theirs while others are made).
+    chunks: Vec<(*mut u64, usize)>,
+    chunk: usize,
+    top: usize,
+    /// The values that crossed between typed memory and `Value`s in this
+    /// run, so that one that crosses again is not converted again.
+    cx: crate::typed::Crossings,
+    /// The layouts the crossings were made with (the program's).
+    layouts: Option<std::ptr::NonNull<Layouts>>,
+    /// The flows the loop is running others in ([`Saved`]).
+    saved: Vec<Saved>,
+}
+
+/// A flow the loop of the typed engine runs another one in
+/// ([`Runtime::t_exec`]): where to come back to.
+struct Saved {
+    fl: *const Flow,
+    fr: *mut u8,
+    /// The operation after the `Call`.
+    pc: u32,
+    call: u32,
+    /// Where the stack was before the callee's frame.
+    mark: Mark,
+}
+
+/// Where the stack was before a frame was pushed ([`Stack::pop`]).
+#[derive(Clone, Copy)]
+struct Mark {
+    chunk: usize,
+    top: usize,
+}
+
+const CHUNK_WORDS: usize = 1 << 16;
+
+impl Stack {
+    fn mark(&self) -> Mark {
+        Mark {
+            chunk: self.chunk,
+            top: self.top,
+        }
+    }
+
+    /// A frame of `words` words, those of `zero` (byte ranges) zeroed: the
+    /// registers some path reads before it writes them (zeroes are a value
+    /// of every type that dropping frees nothing for). The others are
+    /// written before they are read (the verifier proves it): in debug
+    /// builds they are filled with a pattern no value has instead.
+    #[inline]
+    fn push(&mut self, words: usize, zero: &[(u32, u32)]) -> *mut u8 {
+        let new_chunk = |n: usize| {
+            let n = CHUNK_WORDS.max(n);
+            (
+                Box::into_raw(vec![0u64; n].into_boxed_slice()) as *mut u64,
+                n,
+            )
+        };
+        if self.chunks.is_empty() {
+            self.chunks.push(new_chunk(words));
+        }
+        if self.top + words > self.chunks[self.chunk].1 {
+            self.chunk += 1;
+            self.top = 0;
+            if self.chunk == self.chunks.len() {
+                self.chunks.push(new_chunk(words));
+            } else if self.chunks[self.chunk].1 < words {
+                // No frame is in it: a larger one in its place.
+                let (old, n) = self.chunks[self.chunk];
+                // SAFETY: made by `new_chunk`, of `n` words.
+                drop(unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(old, n)) });
+                self.chunks[self.chunk] = new_chunk(words);
+            }
+        }
+        // SAFETY: `words` words of the chunk from `top` are free.
+        unsafe {
+            let frame = self.chunks[self.chunk].0.add(self.top);
+            if cfg!(debug_assertions) {
+                std::ptr::write_bytes(frame, 0xAB, words);
+            }
+            for &(from, to) in zero {
+                std::ptr::write_bytes(frame.add(from as usize / 8), 0, (to - from) as usize / 8);
+            }
+            self.top += words;
+            frame as *mut u8
+        }
+    }
+
+    #[inline]
+    fn pop(&mut self, m: Mark) {
+        self.chunk = m.chunk;
+        self.top = m.top;
+    }
+}
+
+// SAFETY: the stack's frames hold typed values whose counts are atomic
+// (until T8), and the layouts it points to are shared and never changed.
+unsafe impl Send for Stack {}
+
+impl Drop for Stack {
+    fn drop(&mut self) {
+        for &(c, n) in &self.chunks {
+            // SAFETY: made in `push`, of `n` words; no frame is used now.
+            drop(unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(c, n)) });
+        }
+        // The crossings hold counts of typed blocks: let them go with the
+        // layouts they were made with.
+        if let Some(l) = self.layouts {
+            // SAFETY: the layouts are the program's, kept by the project,
+            // which outlives every runtime of it (and so this stack).
+            self.cx.clear(unsafe { l.as_ref() });
+        }
+    }
+}
+
+/// Whether runs on this engine count their blocks (debug builds): set by
+/// tests, or `PROM_TYPED_TRACK=1`. A run that leaves a block, frees one
+/// twice or touches a freed one panics.
+static TRACK: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Makes runs on the typed engine count their blocks (in debug builds; in
+/// release builds blocks are never counted): a run that ends with a block
+/// it made still there panics, naming how many, and so does one that frees
+/// a block twice. For tests (`tests/engines.rs`).
+#[doc(hidden)]
+pub fn count_blocks(on: bool) {
+    TRACK.store(if on { 2 } else { 1 }, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn counting() -> bool {
+    if !cfg!(debug_assertions) {
+        return false;
+    }
+    match TRACK.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => {
+            let on = std::env::var("PROM_TYPED_TRACK").is_ok_and(|v| v == "1");
+            count_blocks(on);
+            on
+        }
+        n => n == 2,
+    }
+}
+
+fn too_deep() -> Halt {
+    Halt::Error(format!(
+        "flows called each other more than {MAX_DEPTH} levels deep"
+    ))
+}
+
+/// A word copied as it is, pointers with their provenance.
+type W = std::mem::MaybeUninit<u64>;
+
+/// Copies `size` bytes (a register's value) from `src` to `dst`; the two
+/// may be the same.
+#[inline(always)]
+unsafe fn copy_bytes(dst: *mut u8, src: *const u8, size: usize) {
+    // SAFETY: as the caller promises: both hold `size` bytes, aligned to 8
+    // when `size` is a multiple of 8.
+    unsafe {
+        match size {
+            0 => {}
+            1 => *dst = *src,
+            8 => (dst as *mut W).write((src as *const W).read()),
+            16 => {
+                let (a, b) = ((src as *const W).read(), (src as *const W).add(1).read());
+                (dst as *mut W).write(a);
+                (dst as *mut W).add(1).write(b);
+            }
+            24 => {
+                let s = src as *const W;
+                let (a, b, c) = (s.read(), s.add(1).read(), s.add(2).read());
+                let d = dst as *mut W;
+                d.write(a);
+                d.add(1).write(b);
+                d.add(2).write(c);
+            }
+            _ => std::ptr::copy(src, dst, size),
+        }
+    }
+}
+
+impl Flow {
+    #[inline(always)]
+    fn slot(&self, r: Reg) -> Slot {
+        debug_assert!((r as usize) < self.slots.len());
+        // SAFETY: the TIR is verified: every register it names is in the
+        // frame.
+        unsafe { *self.slots.get_unchecked(r as usize) }
+    }
+
+    /// Where register `r` is in frame `fr`.
+    #[inline(always)]
+    fn at(&self, fr: *mut u8, r: Reg) -> *mut u8 {
+        // SAFETY: the register's offset is inside the frame.
+        unsafe { fr.add(self.slot(r).at as usize) }
+    }
+
+    #[inline(always)]
+    fn ty(&self, r: Reg) -> TypeId {
+        self.slot(r).ty
+    }
+
+    #[inline(always)]
+    fn int(&self, fr: *mut u8, r: Reg) -> i64 {
+        // SAFETY: an integer register.
+        unsafe { (self.at(fr, r) as *const i64).read() }
+    }
+
+    #[inline(always)]
+    fn set_int(&self, fr: *mut u8, r: Reg, v: i64) {
+        // SAFETY: an integer register.
+        unsafe { (self.at(fr, r) as *mut i64).write(v) }
+    }
+
+    #[inline(always)]
+    fn set_bool(&self, fr: *mut u8, r: Reg, v: bool) {
+        // SAFETY: a yes/no register.
+        unsafe { *self.at(fr, r) = u8::from(v) }
+    }
+
+    #[inline(always)]
+    fn text<'f>(&self, fr: *mut u8, r: Reg) -> &'f Text {
+        // SAFETY: a text register, alive while the instruction runs.
+        unsafe { &*(self.at(fr, r) as *const Text) }
+    }
+
+    #[inline(always)]
+    fn value<'f>(&self, fr: *mut u8, r: Reg) -> &'f Value {
+        // SAFETY: a `dyn` register, alive while the instruction runs.
+        unsafe { &*(self.at(fr, r) as *const Value) }
+    }
+
+    /// Copies the bytes of register `src` into `dst` (of one size).
+    #[inline(always)]
+    fn copy(&self, fr: *mut u8, dst: Reg, src: Reg) {
+        let size = self.slot(dst).size as usize;
+        // SAFETY: two registers of one type.
+        unsafe { copy_bytes(self.at(fr, dst), self.at(fr, src), size) }
+    }
+}
+
+/// The body of record type `t` and whether it is boxed.
+#[inline(always)]
+fn record_of(l: &Layouts, t: TypeId) -> (&Body, bool) {
+    match &l.get(t).kind {
+        Kind::Record { body, boxed } => (body, *boxed),
+        _ => unreachable!("a record"),
+    }
+}
+
+/// Where the body of the record of type `t` at `p` is: `p`, or its block.
+#[inline(always)]
+unsafe fn body_at(boxed: bool, p: *mut u8) -> *mut u8 {
+    if boxed {
+        // SAFETY: a boxed record's word: the address of its block.
+        unsafe { (p as *const *mut u8).read().add(8) }
+    } else {
+        p
+    }
+}
+
+/// The list block in the word at `p`.
+#[inline(always)]
+unsafe fn block_of(p: *const u8) -> *mut u8 {
+    // SAFETY: a list's, table's or boxed value's word.
+    unsafe { (p as *const *mut u8).read() }
+}
+
+#[inline(always)]
+unsafe fn list_len(b: *const u8) -> usize {
+    // SAFETY: a list's block: the count, then the length.
+    unsafe { (b.add(8) as *const usize).read() }
+}
+
+/// What `Ret` or `Yield` gives: the register.
+type Out = Result<Reg, Halt>;
+
+impl<'p> Runtime<'p, '_> {
+    /// The flows of the project ready for the typed engine, made the first
+    /// time a flow of it runs there.
+    pub(super) fn typed_program(&self) -> &'p Program {
+        self.p
+            .shapes
+            .typed
+            .get_or_init(|| Box::new(self.make_program()))
+    }
+
+    /// Makes the [`Program`] of the project: from the cache on disk when it
+    /// has the TIR of these very sources ([`cache`]), else lowering every
+    /// flow, making its ownership explicit and verifying it.
+    fn make_program(&self) -> Program {
+        #[cfg(not(target_arch = "wasm32"))]
+        let started = std::time::Instant::now();
+        let lap = |what: &str| {
+            #[cfg(not(target_arch = "wasm32"))]
+            if std::env::var_os("PROM_TYPED_STATS").is_some() {
+                eprintln!("typed: {what} at {} us", started.elapsed().as_micros());
+            }
+            let _ = what;
+        };
+        let types = self.checked_types();
+        lap("types");
+        let layouts = Layouts::new(types);
+        lap("layouts");
+        let (tirs, _) = self.tir_owned_all(&layouts);
+        lap("tir");
+        #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
+        let mut prog = self.program_of(layouts, tirs);
+        lap("code");
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            prog.made_us = started.elapsed().as_micros();
+        }
+        if std::env::var_os("PROM_TYPED_STATS").is_some() {
+            let typed = prog
+                .flows
+                .iter()
+                .filter(|f| f.runs_typed(self.in_order))
+                .count();
+            eprintln!(
+                "typed: {} of {} flows typed; made in {} us",
+                typed,
+                prog.flows.len(),
+                prog.made_us,
+            );
+            for f in &prog.flows {
+                if let Mode::Dynamic(why) = f.mode {
+                    eprintln!("typed:   {} runs on the dynamic engine: {why}", f.tir.name);
+                }
+                if std::env::var("PROM_TYPED_STATS").is_ok_and(|v| v == "2") {
+                    for b in &f.tir.blocks {
+                        for i in &b.code {
+                            let (d, s, what) = match *i {
+                                Inst::FromDyn { dst, src, why } => {
+                                    (dst, src, format!("from_dyn {why:?}"))
+                                }
+                                Inst::ToDyn { dst, src } => (dst, src, "to_dyn".to_string()),
+                                Inst::Convert {
+                                    dst,
+                                    src,
+                                    how: Conv::Widen,
+                                    ..
+                                } => (dst, src, "widen".to_string()),
+                                _ => continue,
+                            };
+                            eprintln!(
+                                "typed:   {}: {what} {} -> {}",
+                                f.tir.name,
+                                types.show(f.tir.regs[s as usize].ty, self.p),
+                                types.show(f.tir.regs[d as usize].ty, self.p)
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        prog
+    }
+
+    /// The flows of `tirs` made ready to run: their slots, the flow each
+    /// call runs, and whether each runs typed.
+    fn program_of(&self, layouts: Layouts, tirs: Vec<Tir>) -> Program {
+        let p = self.p;
+        let types = self.checked_types();
+        let by_decl: HashMap<(usize, usize), u32> = tirs
+            .iter()
+            .enumerate()
+            .map(|(k, t)| ((t.module, t.decl), k as u32))
+            .collect();
+        let mut schemas: Vec<Option<Schema>> = vec![None; types.len()];
+        let mut flows: Vec<Flow> = tirs
+            .into_iter()
+            .map(|tir| {
+                let Decl::Flow(decl) = &p.modules[tir.module].ast.decls[tir.decl] else {
+                    unreachable!("the TIR of a flow")
+                };
+                let slots = tir
+                    .regs
+                    .iter()
+                    .map(|r| Slot {
+                        at: r.at,
+                        size: layouts.get(r.ty).size as u32,
+                        ty: r.ty,
+                    })
+                    .collect();
+                let callees = tir
+                    .calls
+                    .iter()
+                    .map(|c| by_decl[&(c.module, c.decl)])
+                    .collect();
+                let distinct = {
+                    let mut names: Vec<&str> =
+                        decl.inputs.iter().map(|i| i.name.name.as_str()).collect();
+                    names.sort_unstable();
+                    names.windows(2).all(|w| w[0] != w[1])
+                };
+                let together = tir
+                    .blocks
+                    .iter()
+                    .any(|b| b.code.iter().any(|i| matches!(i, Inst::Together { .. })));
+                let mode = if types.is_unsound(decl) {
+                    Mode::Dynamic(UNSOUND)
+                } else if !distinct {
+                    Mode::Dynamic(SAME_NAMES)
+                } else if together {
+                    Mode::Together
+                } else {
+                    Mode::Typed
+                };
+                for b in &tir.blocks {
+                    for i in &b.code {
+                        if let Inst::FromDyn {
+                            dst,
+                            why: Why::Input(_),
+                            ..
+                        } = *i
+                        {
+                            let ty = tir.regs[dst as usize].ty;
+                            if schemas[ty.0 as usize].is_none() {
+                                schemas[ty.0 as usize] =
+                                    crate::typed::schema_of(self, p, types, ty);
+                            }
+                        }
+                    }
+                }
+                Flow {
+                    words: (tir.frame as usize).div_ceil(8).max(1),
+                    tir,
+                    slots,
+                    callees,
+                    code: ops::Code::default(),
+                    zero: Box::new([]),
+                    mode,
+                }
+            })
+            .collect();
+        // Where each flow's inputs are in its frame, for the calls of it.
+        let inputs: Vec<Vec<Slot>> = flows
+            .iter()
+            .map(|f| f.tir.inputs.iter().map(|&r| f.slots[r as usize]).collect())
+            .collect();
+        let shared = super::tir::SharedLayouts(&layouts);
+        super::tir::par_each(&mut flows, |_, f| {
+            let callees: Vec<(u32, Vec<Slot>)> = f
+                .callees
+                .iter()
+                .map(|&g| (g, inputs[g as usize].clone()))
+                .collect();
+            f.code = ops::decode(&f.tir, shared.get(), &f.slots, &callees);
+            f.zero = ops::zeroed(&f.tir, &f.slots);
+        });
+        // A flow that runs one whose types may not hold may not hold either.
+        loop {
+            let mut changed = false;
+            for k in 0..flows.len() {
+                if matches!(flows[k].mode, Mode::Dynamic(_)) {
+                    continue;
+                }
+                let taints = flows[k].callees.iter().any(|&g| {
+                    matches!(flows[g as usize].mode, Mode::Dynamic(w) if w == UNSOUND || w == RUNS_UNSOUND)
+                });
+                if taints {
+                    flows[k].mode = Mode::Dynamic(RUNS_UNSOUND);
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        Program {
+            layouts,
+            flows,
+            by_decl,
+            schemas,
+            made_us: 0,
+            crossings: Default::default(),
+        }
+    }
+
+    /// Runtime entry point of the typed engine: runs `flow` with `inputs`
+    /// (one for each input it declares, in order), checked as today
+    /// (`vm_start`), on this engine or, for a flow that does not run
+    /// typed, on the dynamic one.
+    pub(super) fn typed_run(
+        &mut self,
+        m: usize,
+        flow: &'p FlowDecl,
+        inputs: Vec<Option<Value>>,
+    ) -> Result<Value, Halt> {
+        let prog = self.typed_program();
+        let decl = self.p.modules[m]
+            .ast
+            .decls
+            .iter()
+            .position(|d| matches!(d, Decl::Flow(f) if std::ptr::eq(f, flow)))
+            .expect("the flow is declared in its module");
+        let fl = &prog.flows[prog.by_decl[&(m, decl)] as usize];
+        if !fl.runs_typed(self.in_order) {
+            return self.vm_run(m, flow, inputs);
+        }
+        self.tvm.layouts = Some(std::ptr::NonNull::from(&prog.layouts));
+        let outer = self.depth == 0;
+        let count = outer && counting() && !track::counting();
+        if outer {
+            // The crossings of the runs of the project before (a value a
+            // run gives is often given to the next one), unless blocks are
+            // counted: then each run starts and ends with none.
+            let mut kept = prog.crossings.lock().unwrap_or_else(|e| e.into_inner());
+            std::mem::swap(&mut self.tvm.cx, &mut kept);
+            if count {
+                self.tvm.cx.clear(&prog.layouts);
+            }
+        }
+        if count {
+            track::start();
+        }
+        let out = self.t_enter(prog, fl, inputs);
+        if count {
+            self.tvm.cx.clear(&prog.layouts);
+            let live = track::live();
+            track::stop();
+            assert_eq!(
+                live, 0,
+                "the typed engine left {live} block(s) of a run of `{}`",
+                fl.tir.name
+            );
+        }
+        if outer {
+            let mut kept = prog.crossings.lock().unwrap_or_else(|e| e.into_inner());
+            std::mem::swap(&mut self.tvm.cx, &mut kept);
+            // What another runtime kept meanwhile goes.
+            self.tvm.cx.clear(&prog.layouts);
+        }
+        out
+    }
+
+    /// Runs flow `fl` on `Value`s given by a dynamic caller: the checks of
+    /// `vm_start`, in its order and with its messages, then the flow; what
+    /// it gives, as a `Value`.
+    fn t_enter(
+        &mut self,
+        prog: &'p Program,
+        fl: &'p Flow,
+        inputs: Vec<Option<Value>>,
+    ) -> Result<Value, Halt> {
+        if self.depth >= MAX_DEPTH {
+            return Err(too_deep());
+        }
+        let l = &prog.layouts;
+        let bridge = &fl.tir.bridge;
+        for ((name, ..), v) in bridge.inputs.iter().zip(&inputs) {
+            if v.is_none() {
+                return Err(Halt::Error(format!(
+                    "flow `{}` needs input `{name}`",
+                    bridge.flow
+                )));
+            }
+        }
+        let mark = self.tvm.mark();
+        let fr = self.tvm.push(fl.words, &fl.zero);
+        for (k, ((name, ty, schema), v)) in bridge.inputs.iter().zip(&inputs).enumerate() {
+            let v = v.as_ref().expect("checked above");
+            let made = match schema {
+                Some(schema) => schema.conform(v).map(|v| {
+                    // SAFETY: the input's register, zeroed.
+                    let dst = fl.at(fr, fl.tir.inputs[k]);
+                    unsafe {
+                        std::ptr::write_bytes(dst, 0, l.get(*ty).size);
+                        l.adopt_in(*ty, &v, dst, Some(&mut self.tvm.cx))
+                            .unwrap_or_else(|e| panic!("a value that has the type ({e}): {v:?}"))
+                    }
+                }),
+                None => {
+                    // SAFETY: as above.
+                    let dst = fl.at(fr, fl.tir.inputs[k]);
+                    unsafe {
+                        std::ptr::write_bytes(dst, 0, l.get(*ty).size);
+                        l.adopt_in(*ty, v, dst, Some(&mut self.tvm.cx))
+                    }
+                }
+            };
+            match made.map_err(|e| format!("input `{name}`: {e}")) {
+                Ok(()) => {}
+                Err(e) => {
+                    for &r in &fl.tir.inputs[..k] {
+                        // SAFETY: made above.
+                        unsafe { l.drop_value(fl.ty(r), fl.at(fr, r)) };
+                    }
+                    self.tvm.pop(mark);
+                    return Err(Halt::Error(e));
+                }
+            }
+        }
+        self.depth += 1;
+        let out = self.t_exec(prog, fl, fr, 0);
+        self.depth -= 1;
+        let out = out.map(|src| {
+            let (ty, p) = (fl.ty(src), fl.at(fr, src));
+            // SAFETY: `Ret` gave the flow's value away: it is the caller's.
+            unsafe {
+                let v = l.to_dyn_in(ty, p, Some(&mut self.tvm.cx));
+                l.drop_value(ty, p);
+                v
+            }
+        });
+        // The inputs the flow borrows are still the caller's.
+        for &r in &fl.tir.inputs {
+            if fl.tir.regs[r as usize].own == Own::Borrowed {
+                // SAFETY: made above, and borrowed: the flow left them.
+                unsafe { l.drop_value(fl.ty(r), fl.at(fr, r)) };
+            }
+        }
+        self.tvm.pop(mark);
+        out
+    }
+
+    /// Runs the operations of flow `fl` on frame `fr` from the start of
+    /// block `entry` until the flow (or a branch of `together`) ends: the
+    /// register `Ret` or `Yield` gives.
+    ///
+    /// A `Call` of a flow that runs typed does not call this again: the
+    /// caller's place is kept on [`Stack::saved`] (those above where this
+    /// call started are its), the callee's frame is made, and the loop goes
+    /// on in the callee; its `Ret` comes back. A failure unwinds each flow
+    /// it went through.
+    fn t_exec(&mut self, prog: &'p Program, fl: &'p Flow, fr: *mut u8, entry: BlockId) -> Out {
+        let (mut fl, mut fr) = (fl, fr);
+        let mut code = &fl.code;
+        let l = &prog.layouts;
+        let base = self.tvm.saved.len();
+        let mut pc = code.starts[entry as usize] as usize;
+        #[inline(always)]
+        unsafe fn rd(fr: *mut u8, at: u32) -> u64 {
+            // SAFETY: a word of the frame.
+            unsafe { (fr.add(at as usize) as *const u64).read() }
+        }
+        #[inline(always)]
+        unsafe fn wr(fr: *mut u8, at: u32, w: u64) {
+            // SAFETY: a word of the frame.
+            unsafe { (fr.add(at as usize) as *mut u64).write(w) }
+        }
+        #[inline(always)]
+        unsafe fn rdw(fr: *mut u8, at: u32) -> W {
+            // SAFETY: a word of the frame.
+            unsafe { (fr.add(at as usize) as *const W).read() }
+        }
+        #[inline(always)]
+        unsafe fn wrw(fr: *mut u8, at: u32, w: W) {
+            // SAFETY: a word of the frame.
+            unsafe { (fr.add(at as usize) as *mut W).write(w) }
+        }
+        #[inline(always)]
+        unsafe fn rdp(fr: *mut u8, at: u32) -> *mut u8 {
+            // SAFETY: a pointer word of the frame.
+            unsafe { (fr.add(at as usize) as *const *mut u8).read() }
+        }
+        #[inline(always)]
+        unsafe fn int(fr: *mut u8, at: u32) -> i64 {
+            // SAFETY: an integer of the frame.
+            unsafe { (fr.add(at as usize) as *const i64).read() }
+        }
+        #[inline(always)]
+        unsafe fn byte(fr: *mut u8, at: u32) -> u8 {
+            // SAFETY: a byte of the frame.
+            unsafe { *fr.add(at as usize) }
+        }
+        const DATA: u32 = crate::value::TEXT_DATA_AT as u32;
+        loop {
+            debug_assert!(pc < code.ops.len());
+            // SAFETY: every jump goes to an operation of the flow, and every
+            // block ends with one that jumps, returns or fails.
+            let op = unsafe { *code.ops.get_unchecked(pc) };
+            pc += 1;
+            // SAFETY (each arm): the TIR is verified, so each operand holds a
+            // value of its type where it is read, and the counts balance
+            // (spec/typed.md §2.5, §4.6); the offsets are those of its
+            // registers in the frame.
+            let failed = unsafe {
+                match op {
+                    Op::Copy8 { dst, src } => {
+                        wrw(fr, dst, rdw(fr, src));
+                        continue;
+                    }
+                    Op::Copy16 { dst, src } => {
+                        let (a, b) = (rdw(fr, src), rdw(fr, src + 8));
+                        wrw(fr, dst, a);
+                        wrw(fr, dst + 8, b);
+                        continue;
+                    }
+                    Op::Copy24 { dst, src } => {
+                        let (a, b, c) = (rdw(fr, src), rdw(fr, src + 8), rdw(fr, src + 16));
+                        wrw(fr, dst, a);
+                        wrw(fr, dst + 8, b);
+                        wrw(fr, dst + 16, c);
+                        continue;
+                    }
+                    Op::CopyN { dst, src, size } => {
+                        std::ptr::copy(fr.add(src as usize), fr.add(dst as usize), size as usize);
+                        continue;
+                    }
+                    Op::Boxed8 { dst, src, off } => {
+                        let b = rdp(fr, src);
+                        wrw(fr, dst, (b.add(off as usize) as *const W).read());
+                        continue;
+                    }
+                    Op::Boxed24 { dst, src, off } => {
+                        let b = rdp(fr, src).add(off as usize) as *const W;
+                        let (x, y, z) = (b.read(), b.add(1).read(), b.add(2).read());
+                        wrw(fr, dst, x);
+                        wrw(fr, dst + 8, y);
+                        wrw(fr, dst + 16, z);
+                        continue;
+                    }
+                    Op::BoxedN {
+                        dst,
+                        src,
+                        off,
+                        size,
+                    } => {
+                        let b = rdp(fr, src).add(off as usize);
+                        std::ptr::copy_nonoverlapping(b, fr.add(dst as usize), size as usize);
+                        continue;
+                    }
+                    Op::Word { dst, w } => {
+                        wr(fr, dst, w);
+                        continue;
+                    }
+                    Op::EmptyList { dst } => {
+                        (fr.add(dst as usize) as *mut *mut u8).write(Layouts::empty_list_block());
+                        continue;
+                    }
+                    Op::Words { dst, k, n } => {
+                        let from = code.pool.as_ptr().add(k as usize);
+                        std::ptr::copy_nonoverlapping(
+                            from,
+                            fr.add(dst as usize) as *mut W,
+                            n as usize,
+                        );
+                        continue;
+                    }
+                    Op::IAdd { dst, a, b } => match int(fr, a).checked_add(int(fr, b)) {
+                        Some(v) => {
+                            wr(fr, dst, v as u64);
+                            continue;
+                        }
+                        None => Halt::Error("number too large".into()),
+                    },
+                    Op::ISub { dst, a, b } => match int(fr, a).checked_sub(int(fr, b)) {
+                        Some(v) => {
+                            wr(fr, dst, v as u64);
+                            continue;
+                        }
+                        None => Halt::Error("number too large".into()),
+                    },
+                    Op::IMul { dst, a, b } => match int(fr, a).checked_mul(int(fr, b)) {
+                        Some(v) => {
+                            wr(fr, dst, v as u64);
+                            continue;
+                        }
+                        None => Halt::Error("number too large".into()),
+                    },
+                    Op::ICmp { op, dst, a, b } => {
+                        // As today: by value, as numbers.
+                        let c = cmp_f64(op, int(fr, a) as f64, int(fr, b) as f64);
+                        wr(fr, dst, u64::from(c));
+                        continue;
+                    }
+                    Op::ICmpX { op, dst, a, b } => {
+                        let c = cmp_i64(op, int(fr, a), int(fr, b));
+                        wr(fr, dst, u64::from(c));
+                        continue;
+                    }
+                    Op::BrICmp {
+                        op,
+                        exact,
+                        dst,
+                        a,
+                        b,
+                        t,
+                        f,
+                    } => {
+                        let c = match exact {
+                            true => cmp_i64(op, int(fr, a), int(fr, b)),
+                            false => cmp_f64(op, int(fr, a) as f64, int(fr, b) as f64),
+                        };
+                        wr(fr, dst, u64::from(c));
+                        pc = if c { t } else { f } as usize;
+                        continue;
+                    }
+                    Op::Not { dst, a } => {
+                        wr(fr, dst, u64::from(byte(fr, a) == 0));
+                        continue;
+                    }
+                    Op::TextEq { dst, a, b, ne } => {
+                        // Two texts kept in place are equal when their first
+                        // two words are (spec/typed.md §3.10).
+                        let same = if rd(fr, a + DATA) == 0 && rd(fr, b + DATA) == 0 {
+                            rd(fr, a) == rd(fr, b) && rd(fr, a + 8) == rd(fr, b + 8)
+                        } else {
+                            let x = &*(fr.add(a as usize) as *const Text);
+                            let y = &*(fr.add(b as usize) as *const Text);
+                            x.as_str() == y.as_str()
+                        };
+                        wr(fr, dst, u64::from(same != ne));
+                        continue;
+                    }
+                    Op::ItemAt {
+                        dst,
+                        list,
+                        at,
+                        size,
+                    } => {
+                        let b = rdp(fr, list);
+                        let k = int(fr, at) as usize;
+                        let size = size as usize;
+                        copy_bytes(fr.add(dst as usize), b.add(24 + k * size), size);
+                        continue;
+                    }
+                    Op::ListLen { dst, src } => {
+                        wr(fr, dst, list_len(rdp(fr, src)) as u64);
+                        continue;
+                    }
+                    Op::TextLen { dst, src } => {
+                        let n = (*(fr.add(src as usize) as *const Text)).char_len();
+                        wr(fr, dst, n as u64);
+                        continue;
+                    }
+                    Op::IsNull { dst, src } => {
+                        wr(fr, dst, u64::from(rd(fr, src) == 0));
+                        continue;
+                    }
+                    Op::IsByte { dst, src, b } => {
+                        wr(fr, dst, u64::from(byte(fr, src) == b));
+                        continue;
+                    }
+                    Op::IsNoText { dst, src } => {
+                        wr(fr, dst, u64::from(rd(fr, src) == 1));
+                        continue;
+                    }
+                    Op::IsWord { dst, src, w } => {
+                        wr(fr, dst, u64::from(rd(fr, src) == w));
+                        continue;
+                    }
+                    Op::IsVariant { dst, src, o } => {
+                        let b = rdp(fr, src) as *const u64;
+                        wr(fr, dst, u64::from(b.add(1).read() == u64::from(o)));
+                        continue;
+                    }
+                    Op::DupBlock { src } => {
+                        let b = rdp(fr, src);
+                        if !b.is_null() {
+                            Layouts::retain_block(b);
+                        }
+                        continue;
+                    }
+                    Op::DropBlock { src, ty } => {
+                        l.release_block(ty, rdp(fr, src));
+                        continue;
+                    }
+                    Op::DupText { src } => {
+                        if rd(fr, src + DATA) > 1 {
+                            std::mem::forget((*(fr.add(src as usize) as *const Text)).clone());
+                        }
+                        continue;
+                    }
+                    Op::DropText { src } => {
+                        if rd(fr, src + DATA) > 1 {
+                            std::ptr::drop_in_place(fr.add(src as usize) as *mut Text);
+                        }
+                        continue;
+                    }
+                    Op::Dup { src, ty } => {
+                        l.dup_at(ty, fr.add(src as usize));
+                        continue;
+                    }
+                    Op::Drop { src, ty } => {
+                        l.drop_value(ty, fr.add(src as usize));
+                        continue;
+                    }
+                    Op::Widen { dst, src, a, b } => {
+                        // Given its value: copied widened, then dropped.
+                        let s = fr.add(src as usize);
+                        widen::widen_copy(l, a, b, s, fr.add(dst as usize));
+                        l.drop_value(a, s);
+                        continue;
+                    }
+                    Op::Tick { counter, msg } => {
+                        let n = int(fr, counter) + 1;
+                        wr(fr, counter, n as u64);
+                        if n as u64 > fl.tir.max_repeat {
+                            Halt::Error(fl.tir.texts[msg as usize].to_string())
+                        } else {
+                            continue;
+                        }
+                    }
+                    Op::Index {
+                        dst,
+                        list,
+                        at,
+                        size,
+                    } => {
+                        let b = rdp(fr, list);
+                        let n = list_len(b);
+                        let i = int(fr, at);
+                        if i >= 1 && i as u64 <= n as u64 {
+                            let size = size as usize;
+                            copy_bytes(
+                                fr.add(dst as usize),
+                                b.add(24 + (i - 1) as usize * size),
+                                size,
+                            );
+                            continue;
+                        }
+                        Halt::Error(format!(
+                            "no item number {i}: the list has {n} item(s), numbered from 1"
+                        ))
+                    }
+                    Op::PartText { dst, t, from, to } => {
+                        let x = &*(fr.add(t as usize) as *const Text);
+                        let (skip, take) = part_range(int(fr, from), int(fr, to));
+                        let part = x.chars_range(skip, skip.saturating_add(take));
+                        std::ptr::write(fr.add(dst as usize) as *mut Text, part);
+                        continue;
+                    }
+                    Op::CharTest { dst, t, f } => {
+                        let x = &*(fr.add(t as usize) as *const Text);
+                        let f = match f {
+                            0 => super::code::TextFn::IsLetter,
+                            1 => super::code::TextFn::IsNumeric,
+                            _ => super::code::TextFn::IsMark,
+                        };
+                        wr(fr, dst, u64::from(char_test(f, x)));
+                        continue;
+                    }
+                    Op::TextTest { dst, a, b, f } => {
+                        let x = &*(fr.add(a as usize) as *const Text);
+                        let y = (*(fr.add(b as usize) as *const Text)).as_str();
+                        let v = match f {
+                            0 => x.starts_with(y),
+                            1 => x.ends_with(y),
+                            _ => x.contains(y),
+                        };
+                        wr(fr, dst, u64::from(v));
+                        continue;
+                    }
+                    Op::Concat { dst, a, b } => {
+                        let mut t = (*(fr.add(a as usize) as *const Text)).clone();
+                        t.push_str((*(fr.add(b as usize) as *const Text)).as_str());
+                        std::ptr::write(fr.add(dst as usize) as *mut Text, t);
+                        continue;
+                    }
+                    Op::Call { call } => {
+                        let plan = &code.plans[call as usize];
+                        let callee = &prog.flows[plan.callee as usize];
+                        if !callee.runs_typed(self.in_order) || self.depth >= MAX_DEPTH {
+                            match self.t_call(prog, fl, fr, call) {
+                                Ok(()) => continue,
+                                Err(h) => h,
+                            }
+                        } else {
+                            let mark = self.tvm.mark();
+                            let nf = self.tvm.push(callee.words, &callee.zero);
+                            for &(from, to, size) in plan.args.iter() {
+                                copy_bytes(
+                                    nf.add(to as usize),
+                                    fr.add(from as usize),
+                                    size as usize,
+                                );
+                            }
+                            self.tvm.saved.push(Saved {
+                                fl: fl as *const Flow,
+                                fr,
+                                pc: pc as u32,
+                                call,
+                                mark,
+                            });
+                            self.depth += 1;
+                            fl = callee;
+                            fr = nf;
+                            code = &fl.code;
+                            pc = code.starts[0] as usize;
+                            continue;
+                        }
+                    }
+                    Op::Slow { i } => match self.t_inst(prog, fl, fr, &code.insts[i as usize]) {
+                        Ok(()) => continue,
+                        Err(h) => h,
+                    },
+                    Op::Jmp { to } => {
+                        pc = to as usize;
+                        continue;
+                    }
+                    Op::Br { cond, t, f } => {
+                        pc = if byte(fr, cond) != 0 { t } else { f } as usize;
+                        continue;
+                    }
+                    Op::Switch { src, table } => {
+                        let b = self.t_switch(prog, fl, fr, src, table);
+                        pc = code.starts[b as usize] as usize;
+                        continue;
+                    }
+                    Op::Ret { src } => {
+                        if self.tvm.saved.len() == base {
+                            return Ok(src);
+                        }
+                        // Back to the flow that ran this one.
+                        let back = self.tvm.saved.pop().expect("a flow to go back to");
+                        self.depth -= 1;
+                        // SAFETY: a flow of the program, which outlives the run.
+                        let caller: &'p Flow = &*back.fl;
+                        let dst = caller.code.plans[back.call as usize].dst;
+                        copy_bytes(
+                            caller.at(back.fr, dst),
+                            fl.at(fr, src),
+                            fl.slot(src).size as usize,
+                        );
+                        self.tvm.pop(back.mark);
+                        fl = caller;
+                        fr = back.fr;
+                        code = &fl.code;
+                        pc = back.pc as usize;
+                        continue;
+                    }
+                    Op::End { b } => {
+                        let h = self.t_end(prog, fl, fr, b);
+                        // Nothing to unwind here: the flow ended.
+                        pc = 0;
+                        h
+                    }
+                }
+            };
+            if pc != 0 {
+                let u = code.unwind[pc - 1];
+                for p in fl.tir.unwinds[u as usize].iter() {
+                    self.t_drop_part(prog, fl, fr, *p);
+                }
+            }
+            // The flows this loop was running others in fail too, each
+            // dropping what it held at its `Call`.
+            while self.tvm.saved.len() > base {
+                let back = self.tvm.saved.pop().expect("a flow to go back to");
+                self.depth -= 1;
+                self.tvm.pop(back.mark);
+                // SAFETY: a flow of the program, which outlives the run.
+                let caller: &'p Flow = unsafe { &*back.fl };
+                let u = caller.code.unwind[back.pc as usize - 1];
+                for p in caller.tir.unwinds[u as usize].iter() {
+                    self.t_drop_part(prog, caller, back.fr, *p);
+                }
+            }
+            return Err(failed);
+        }
+    }
+
+    /// How a flow ends that stops, fails or matches no `when` (the end of
+    /// block `b`).
+    #[inline(never)]
+    fn t_end(&mut self, prog: &Program, fl: &Flow, fr: *mut u8, b: u32) -> Halt {
+        let l = &prog.layouts;
+        let tir = &fl.tir;
+        match tir.blocks[b as usize].end {
+            Term::Stop { src } => {
+                let (ty, p) = (fl.ty(src), fl.at(fr, src));
+                // SAFETY: given to `Stop`.
+                let msg = unsafe {
+                    let v = l.to_dyn(ty, p);
+                    l.drop_value(ty, p);
+                    v.to_string()
+                };
+                Halt::Stop(msg)
+            }
+            Term::Fail { msg } => Halt::Error(tir.texts[msg as usize].to_string()),
+            Term::NoMatch { src } => {
+                let (ty, p) = (fl.ty(src), fl.at(fr, src));
+                // SAFETY: given to `NoMatch`.
+                let v = unsafe {
+                    let v = l.to_dyn(ty, p);
+                    l.drop_value(ty, p);
+                    v
+                };
+                Halt::Error(format!("no `when` matched `{v}`"))
+            }
+            ref other => unreachable!("not an end: {other:?}"),
+        }
+    }
+
+    /// Drops part `p` of a register (an unwind).
+    fn t_drop_part(&mut self, prog: &Program, fl: &Flow, fr: *mut u8, p: Part) {
+        let l = &prog.layouts;
+        let (ty, at) = (fl.ty(p.reg), fl.at(fr, p.reg));
+        // SAFETY: the flow holds the part (the verifier proved it).
+        unsafe {
+            match p.field {
+                WHOLE => l.drop_value(ty, at),
+                EXTRA => {
+                    let (body, _) = record_of(l, ty);
+                    l.drop_extra_at(at.add(body.extra));
+                }
+                f => {
+                    let (body, _) = record_of(l, ty);
+                    let fl = &body.fields[f as usize];
+                    l.drop_value(fl.ty, at.add(fl.offset));
+                }
+            }
+        }
+    }
+
+    /// `dst = consts[k]`: a constant without pointers, or a view of one
+    /// (the flow's constants keep it alive), or a new empty table.
+    #[inline]
+    fn t_const(&mut self, prog: &Program, fl: &Flow, fr: *mut u8, dst: Reg, k: u32) {
+        let l = &prog.layouts;
+        let p = fl.at(fr, dst);
+        let ty = fl.ty(dst);
+        // SAFETY: room for a value of `dst`'s type, holding nothing to drop.
+        unsafe {
+            match (&fl.tir.consts[k as usize], &l.get(ty).kind) {
+                (Konst::Int(n), Kind::Integer) => (p as *mut i64).write(*n),
+                (Konst::Int(n), Kind::Number) => {
+                    *p = crate::typed::layout::NUMBER_WHOLE;
+                    (p.add(8) as *mut i64).write(*n);
+                }
+                (Konst::Num(x), Kind::Number) => {
+                    *p = crate::typed::layout::NUMBER_FRACTION;
+                    (p.add(8) as *mut f64).write(*x);
+                }
+                (Konst::Bool(b), _) => *p = u8::from(*b),
+                (Konst::Text(t), _) => {
+                    std::ptr::copy_nonoverlapping(t as *const Text as *const u8, p, 24)
+                }
+                (Konst::Dyn(v), _) => {
+                    std::ptr::copy_nonoverlapping(v as *const Value as *const u8, p, 32)
+                }
+                (Konst::Missing, Kind::Dyn) => std::ptr::write(p as *mut Value, Value::Missing),
+                (Konst::Missing, Kind::Unit) | (Konst::Nothing, _) => {}
+                (Konst::Missing, _) => l.missing_at(ty, p),
+                (Konst::Option(o), _) => (p as *mut u64).write(((*o as u64) << 1) | 1),
+                (Konst::EmptyList, _) => (p as *mut *mut u8).write(Layouts::empty_list_block()),
+                (Konst::EmptyTable, _) => (p as *mut *mut u8).write(Layouts::table_new()),
+                (k, kind) => unreachable!("constant {k:?} in a register of {kind:?}"),
+            }
+        }
+    }
+
+    /// Where a `Switch` on `src` goes: the block of the first case it is.
+    fn t_switch(
+        &mut self,
+        prog: &Program,
+        fl: &Flow,
+        fr: *mut u8,
+        src: Reg,
+        table: u32,
+    ) -> BlockId {
+        let l = &prog.layouts;
+        let s = &fl.tir.switches[table as usize];
+        let p = fl.at(fr, src);
+        // SAFETY: a value of `src`'s type.
+        unsafe {
+            match &l.get(fl.ty(src)).kind {
+                Kind::Choice { options } => {
+                    let w = (p as *const u64).read();
+                    for (c, b) in s.cases.iter() {
+                        let hit = match c {
+                            Case::Option(o) => w == ((*o as u64) << 1) | 1,
+                            Case::Text(t) => l
+                                .choice_text_at(options, p)
+                                .is_some_and(|x| x.as_str() == t.as_str()),
+                        };
+                        if hit {
+                            return *b;
+                        }
+                    }
+                }
+                Kind::Variant(v) => {
+                    let base = block_of(p).add(8);
+                    let o = (base as *const u64).read();
+                    for (c, b) in s.cases.iter() {
+                        let hit = match c {
+                            Case::Option(k) => o == *k as u64,
+                            Case::Text(t) => {
+                                let name = match v.options.get(o as usize) {
+                                    Some(opt) => opt.name.as_str(),
+                                    None => (*(base.add(8) as *const Text)).as_str(),
+                                };
+                                name == t.as_str()
+                            }
+                        };
+                        if hit {
+                            return *b;
+                        }
+                    }
+                }
+                Kind::Text => {
+                    let x = &*(p as *const Text);
+                    for (c, b) in s.cases.iter() {
+                        if let Case::Text(t) = c
+                            && x.same(t)
+                        {
+                            return *b;
+                        }
+                    }
+                }
+                Kind::Dyn => {
+                    let v = &*(p as *const Value);
+                    let key = match v {
+                        Value::Text(t) | Value::Choice(t) => Some(t),
+                        Value::Record(r) => match r.kind() {
+                            Some(Value::Text(t) | Value::Choice(t)) => Some(t),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    if let Some(k) = key {
+                        for (c, b) in s.cases.iter() {
+                            if let Case::Text(t) = c
+                                && k.same(t)
+                            {
+                                return *b;
+                            }
+                        }
+                    }
+                }
+                other => unreachable!("a switch on {other:?}"),
+            }
+        }
+        s.default
+    }
+
+    /// The instructions [`Runtime::t_exec`] does not run in its loop.
+    #[inline(never)]
+    fn t_inst(
+        &mut self,
+        prog: &'p Program,
+        fl: &'p Flow,
+        fr: *mut u8,
+        i: &Inst,
+    ) -> Result<(), Halt> {
+        let l = &prog.layouts;
+        let tir = &fl.tir;
+        // SAFETY (all below): the TIR is verified, so every register holds
+        // a value of its type where it is read, and the counts balance.
+        unsafe {
+            match *i {
+                Inst::Convert { dst, src, how, .. } => match how {
+                    Conv::IntToNum => {
+                        let n = fl.int(fr, src);
+                        let p = fl.at(fr, dst);
+                        *p = crate::typed::layout::NUMBER_WHOLE;
+                        (p.add(8) as *mut i64).write(n);
+                    }
+                    Conv::Some => {
+                        let size = fl.slot(src).size as usize;
+                        let (s, d) = (fl.at(fr, src), fl.at(fr, dst));
+                        match l.get(fl.ty(dst)).kind {
+                            Kind::Optional {
+                                niche: Niche::Flag { flag, at },
+                                ..
+                            } => {
+                                std::ptr::copy(s, d.add(at), size);
+                                *d.add(flag) = 0;
+                            }
+                            _ => std::ptr::copy(s, d, size),
+                        }
+                    }
+                    Conv::Widen => {
+                        // A record of a wider type given where a declared
+                        // one is expected: its fields moved into place, the
+                        // others into `extra` (spec/typed.md §3.5), as
+                        // `FromDyn` makes them.
+                        let (sty, s) = (fl.ty(src), fl.at(fr, src));
+                        let v = l.to_dyn(sty, s);
+                        l.drop_value(sty, s);
+                        self.t_adopt(prog, fl, fr, dst, &v)?;
+                    }
+                },
+                Inst::Narrow { dst, src, why, .. } => {
+                    let t = fl.ty(src);
+                    let s = fl.at(fr, src);
+                    if l.is_missing_at(t, s) {
+                        return Err(Halt::Error(match why {
+                            0 => "a value the checker found is there is missing".into(),
+                            k => tir.texts[k as usize].to_string(),
+                        }));
+                    }
+                    let at = match l.get(t).kind {
+                        Kind::Optional {
+                            niche: Niche::Flag { at, .. },
+                            ..
+                        } => at,
+                        _ => 0,
+                    };
+                    copy_bytes(fl.at(fr, dst), s.add(at), fl.slot(dst).size as usize);
+                }
+                Inst::ToDyn { dst, src } => {
+                    let v = l.to_dyn_in(fl.ty(src), fl.at(fr, src), Some(&mut self.tvm.cx));
+                    std::ptr::write(fl.at(fr, dst) as *mut Value, v);
+                }
+                Inst::FromDyn { dst, src, why } => {
+                    let v = fl.value(fr, src);
+                    self.t_from_dyn(prog, fl, fr, dst, why, v)?;
+                }
+                Inst::Int { op, dst, a, b } => {
+                    let (x, y) = (fl.int(fr, a), fl.int(fr, b));
+                    let name = if op == IntOp::Div { "div" } else { "rem" };
+                    match div_rem(name, x, y)? {
+                        Value::Int(v) => fl.set_int(fr, dst, v),
+                        _ => unreachable!("an integer"),
+                    }
+                }
+                Inst::Num { op, dst, a, b } => {
+                    let x = l.to_dyn(fl.ty(a), fl.at(fr, a));
+                    let y = l.to_dyn(fl.ty(b), fl.at(fr, b));
+                    let op = match op {
+                        super::tir::NumOp::Add => BinOp::Add,
+                        super::tir::NumOp::Sub => BinOp::Sub,
+                        super::tir::NumOp::Mul => BinOp::Mul,
+                        super::tir::NumOp::Div => BinOp::Div,
+                    };
+                    let v = arith(op, &x, &y)?;
+                    self.t_adopt(prog, fl, fr, dst, &v)?;
+                }
+                Inst::Neg { dst, a } => match l.get(fl.ty(a)).kind {
+                    Kind::Integer => {
+                        let n = fl.int(fr, a);
+                        fl.set_int(fr, dst, n.wrapping_neg());
+                    }
+                    _ => {
+                        let v = match l.to_dyn(fl.ty(a), fl.at(fr, a)) {
+                            Value::Int(n) => Value::Int(n.wrapping_neg()),
+                            Value::Num(n) => Value::Num(-n),
+                            other => unreachable!("a number: {other:?}"),
+                        };
+                        self.t_adopt(prog, fl, fr, dst, &v)?;
+                    }
+                },
+                Inst::NCmp { op, dst, a, b } => {
+                    let x = Layouts::number_at(fl.at(fr, a));
+                    let y = Layouts::number_at(fl.at(fr, b));
+                    fl.set_bool(fr, dst, cmp_f64(op, x, y));
+                }
+                Inst::Eq { dst, a, b, ne } => {
+                    let v = l.compare(fl.ty(a), fl.at(fr, a), fl.at(fr, b), false);
+                    fl.set_bool(fr, dst, v != ne);
+                }
+                Inst::IsOption { dst, src, option } => {
+                    let p = fl.at(fr, src);
+                    let v = match &l.get(fl.ty(src)).kind {
+                        Kind::Variant(_) => {
+                            (block_of(p).add(8) as *const u64).read() == option as u64
+                        }
+                        _ => (p as *const u64).read() == ((option as u64) << 1) | 1,
+                    };
+                    fl.set_bool(fr, dst, v);
+                }
+                Inst::Kernel { f, dst, args } => return self.t_kernel(prog, fl, fr, f, dst, args),
+                Inst::Record { dst, rec } => self.t_record(prog, fl, fr, dst, rec),
+                Inst::OptionField {
+                    dst,
+                    src,
+                    option,
+                    field,
+                    check,
+                } => {
+                    let Kind::Variant(v) = &l.get(fl.ty(src)).kind else {
+                        unreachable!("a choice with fields")
+                    };
+                    let base = block_of(fl.at(fr, src)).add(8);
+                    let o = &v.options[option as usize];
+                    let f = &o.body.fields[field as usize];
+                    if check && (base as *const u64).read() != option as u64 {
+                        return Err(Halt::Error(format!(
+                            "cannot read `.{}`: the value is not `{}`",
+                            f.name.as_str(),
+                            o.name.as_str()
+                        )));
+                    }
+                    copy_bytes(
+                        fl.at(fr, dst),
+                        base.add(f.offset),
+                        fl.slot(dst).size as usize,
+                    );
+                }
+                Inst::With {
+                    dst,
+                    src,
+                    field,
+                    val,
+                    once,
+                } => self.t_with(prog, fl, fr, dst, src, field, val, once),
+                Inst::List { dst, items } => {
+                    let items = &tir.lists[items as usize];
+                    let size = match l.get(fl.ty(dst)).kind {
+                        Kind::List { item } => l.get(item).size,
+                        _ => unreachable!("a list"),
+                    };
+                    let b = if items.is_empty() {
+                        Layouts::empty_list_block()
+                    } else {
+                        let b = Layouts::new_block(24 + items.len() * size);
+                        Layouts::set_list_len_cap(b, items.len(), items.len());
+                        for (k, &r) in items.iter().enumerate() {
+                            copy_bytes(b.add(24 + k * size), fl.at(fr, r), size);
+                        }
+                        b
+                    };
+                    (fl.at(fr, dst) as *mut *mut u8).write(b);
+                }
+                Inst::Index { dst, list, at } => {
+                    let b = block_of(fl.at(fr, list));
+                    let n = list_len(b);
+                    let i = fl.int(fr, at);
+                    if i < 1 || i as u64 > n as u64 {
+                        return Err(Halt::Error(format!(
+                            "no item number {i}: the list has {n} item(s), numbered from 1"
+                        )));
+                    }
+                    let size = fl.slot(dst).size as usize;
+                    copy_bytes(fl.at(fr, dst), b.add(24 + (i - 1) as usize * size), size);
+                }
+                Inst::Push { list, val, once } => self.t_push(prog, fl, fr, list, val, once),
+                Inst::TableGet { dst, table, key } => {
+                    let Kind::Table { item } = l.get(fl.ty(table)).kind else {
+                        unreachable!("a table")
+                    };
+                    let b = block_of(fl.at(fr, table));
+                    let d = fl.at(fr, dst);
+                    match l.table_item(item, b, fl.text(fr, key).as_str()) {
+                        Some(p) => {
+                            let size = l.get(item).size;
+                            match l.get(fl.ty(dst)).kind {
+                                Kind::Optional {
+                                    niche: Niche::Flag { flag, at },
+                                    ..
+                                } => {
+                                    copy_bytes(d.add(at), p, size);
+                                    *d.add(flag) = 0;
+                                }
+                                _ => copy_bytes(d, p, size),
+                            }
+                        }
+                        None => l.missing_at(fl.ty(dst), d),
+                    }
+                }
+                Inst::TableHas { dst, table, key } => {
+                    let Kind::Table { item } = l.get(fl.ty(table)).kind else {
+                        unreachable!("a table")
+                    };
+                    let b = block_of(fl.at(fr, table));
+                    let v = l.table_item(item, b, fl.text(fr, key).as_str()).is_some();
+                    fl.set_bool(fr, dst, v);
+                }
+                Inst::TableSet {
+                    table,
+                    key,
+                    val,
+                    name,
+                    once,
+                } => {
+                    let Kind::Table { item } = l.get(fl.ty(table)).kind else {
+                        unreachable!("a table")
+                    };
+                    let tp = fl.at(fr, table) as *mut *mut u8;
+                    let vp = fl.at(fr, val);
+                    let mut v = vp as *const u8;
+                    if fl.ty(val) != item {
+                        if l.is_missing_at(fl.ty(val), vp) {
+                            // Given the table and the value: drops them.
+                            l.release_block(fl.ty(table), tp.read());
+                            return Err(Halt::Error(format!(
+                                "cannot keep `missing` in table `{}` (key \"{}\"); use `remove` to take a key out",
+                                tir.texts[name as usize].as_str(),
+                                fl.text(fr, key).as_str()
+                            )));
+                        }
+                        if let Kind::Optional {
+                            niche: Niche::Flag { at, .. },
+                            ..
+                        } = l.get(fl.ty(val)).kind
+                        {
+                            v = vp.add(at);
+                        }
+                    }
+                    let b = self.t_unique_table(prog, item, fl.ty(table), tp, once);
+                    let k = fl.text(fr, key).clone().compact();
+                    l.table_set(item, b, &k, v);
+                }
+                Inst::TableRemove { table, key, once } => {
+                    let Kind::Table { item } = l.get(fl.ty(table)).kind else {
+                        unreachable!("a table")
+                    };
+                    let tp = fl.at(fr, table) as *mut *mut u8;
+                    let k = fl.text(fr, key).as_str();
+                    if l.table_item(item, tp.read(), k).is_some() {
+                        let b = self.t_unique_table(prog, item, fl.ty(table), tp, once);
+                        l.table_remove(item, b, k);
+                    }
+                }
+                Inst::Call { call, .. } => return self.t_call(prog, fl, fr, call),
+                Inst::Ask { dst, ask } => {
+                    let a = &tir.asks[ask as usize];
+                    let values: Vec<(String, Value)> = a
+                        .about
+                        .iter()
+                        .map(|(n, r)| (n.clone(), fl.value(fr, *r).clone()))
+                        .collect();
+                    let Decl::Flow(flow) = &self.p.modules[tir.module].ast.decls[tir.decl] else {
+                        unreachable!("the TIR of a flow")
+                    };
+                    let q = Question {
+                        m: tir.module,
+                        flow: &flow.name.name,
+                        name: &a.name,
+                        prompt: &a.prompt,
+                        answer: &a.answer,
+                        using: a.using.as_deref(),
+                        with: &a.with,
+                        fallback: a.fallback,
+                    };
+                    let v = self.ask_with(&q, values)?;
+                    std::ptr::write(fl.at(fr, dst) as *mut Value, v);
+                }
+                Inst::Together { t } => return self.t_together(prog, fl, fr, t),
+                Inst::Tick { counter, msg } => {
+                    let n = fl.int(fr, counter) + 1;
+                    fl.set_int(fr, counter, n);
+                    if n as u64 > tir.max_repeat {
+                        return Err(Halt::Error(tir.texts[msg as usize].to_string()));
+                    }
+                }
+                Inst::Dyn { op, dst, args } => return self.t_dyn(prog, fl, fr, op, dst, args),
+                Inst::DropField { src, field } => {
+                    self.t_drop_part(prog, fl, fr, Part { reg: src, field })
+                }
+                // The others run in the loop of `t_exec`.
+                Inst::Copy { dst, src } | Inst::Move { dst, src } => fl.copy(fr, dst, src),
+                Inst::Const { dst, k } => self.t_const(prog, fl, fr, dst, k),
+                Inst::Field { dst, src, field } | Inst::Take { dst, src, field } => {
+                    let (body, boxed) = record_of(l, fl.ty(src));
+                    let f = &body.fields[field as usize];
+                    let from = body_at(boxed, fl.at(fr, src)).add(f.offset);
+                    copy_bytes(fl.at(fr, dst), from, fl.slot(dst).size as usize);
+                }
+                Inst::ICmp {
+                    op,
+                    exact,
+                    dst,
+                    a,
+                    b,
+                } => {
+                    let (x, y) = (fl.int(fr, a), fl.int(fr, b));
+                    let v = match exact {
+                        true => cmp_i64(op, x, y),
+                        false => cmp_f64(op, x as f64, y as f64),
+                    };
+                    fl.set_bool(fr, dst, v);
+                }
+                Inst::Dup { src } => l.dup_at(fl.ty(src), fl.at(fr, src)),
+                Inst::Drop { src } => l.drop_value(fl.ty(src), fl.at(fr, src)),
+                Inst::Not { dst, a } => {
+                    let v = *fl.at(fr, a) == 0;
+                    fl.set_bool(fr, dst, v);
+                }
+                Inst::ItemAt { dst, list, at } => {
+                    let blk = block_of(fl.at(fr, list));
+                    let size = fl.slot(dst).size as usize;
+                    let k = fl.int(fr, at) as usize;
+                    copy_bytes(fl.at(fr, dst), blk.add(24 + k * size), size);
+                }
+                Inst::IsMissing { dst, src } => {
+                    let v = l.is_missing_at(fl.ty(src), fl.at(fr, src));
+                    fl.set_bool(fr, dst, v);
+                }
+                Inst::Len { dst, src } => {
+                    let p = fl.at(fr, src);
+                    let n = match &l.get(fl.ty(src)).kind {
+                        Kind::List { .. } => list_len(block_of(p)),
+                        Kind::Table { .. } => Layouts::table_len(block_of(p)),
+                        _ => (*(p as *const Text)).char_len(),
+                    };
+                    fl.set_int(fr, dst, n as i64);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Makes at register `dst` (whose value was given away or never made)
+    /// the value of its type that `v` is, known to have the type.
+    fn t_adopt(
+        &mut self,
+        prog: &Program,
+        fl: &Flow,
+        fr: *mut u8,
+        dst: Reg,
+        v: &Value,
+    ) -> Result<(), Halt> {
+        let l = &prog.layouts;
+        let (ty, p) = (fl.ty(dst), fl.at(fr, dst));
+        // SAFETY: room for a value of `ty`, zeroed first.
+        unsafe {
+            std::ptr::write_bytes(p, 0, fl.slot(dst).size as usize);
+            if let Err(e) = l.adopt_in(ty, v, p, Some(&mut self.tvm.cx)) {
+                l.drop_value(ty, p);
+                return Err(Halt::Error(format!(
+                    "a value of another type than the checker's: {e}"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// `FromDyn`: the `dyn` value `v` as a value of `dst`'s type, with
+    /// today's check and message for `why`.
+    fn t_from_dyn(
+        &mut self,
+        prog: &Program,
+        fl: &Flow,
+        fr: *mut u8,
+        dst: Reg,
+        why: Why,
+        v: &Value,
+    ) -> Result<(), Halt> {
+        let l = &prog.layouts;
+        let ty = fl.ty(dst);
+        let name = |k: u32| fl.tir.texts[k as usize].as_str();
+        match why {
+            Why::Condition if !matches!(v, Value::Bool(_)) => {
+                return Err(Halt::Error(format!(
+                    "a condition must be yes/no, got {}",
+                    v.kind()
+                )));
+            }
+            Why::Need(k) => {
+                let name = name(k);
+                let wrong = match (&l.get(ty).kind, v) {
+                    (Kind::Integer, Value::Int(_)) => None,
+                    (Kind::Integer, _) if name == "item" => Some(
+                        "only lists have numbered items, and the number must be whole".to_string(),
+                    ),
+                    (Kind::Integer, other) => Some(format!(
+                        "`{name}` needs a whole number, got {}",
+                        other.kind()
+                    )),
+                    (Kind::Text, Value::Text(_)) => None,
+                    (Kind::Text, other) => {
+                        Some(format!("`{name}` needs text, got {}", other.kind()))
+                    }
+                    (Kind::List { .. }, Value::List(_)) => None,
+                    (Kind::List { .. }, _) => Some("`for each` needs a list".to_string()),
+                    _ => None,
+                };
+                if let Some(e) = wrong {
+                    return Err(Halt::Error(e));
+                }
+            }
+            Why::Answer => {
+                // An answer outside the list that goes to `otherwise` may
+                // come as a text (a pretended answer): the same answer.
+                let mut kind = &l.get(ty).kind;
+                if let Kind::Optional { inner, .. } = kind {
+                    kind = &l.get(*inner).kind;
+                }
+                if let (Kind::Choice { .. }, Value::Text(t)) = (kind, v) {
+                    return self.t_adopt(prog, fl, fr, dst, &Value::Choice(t.clone()));
+                }
+            }
+            Why::Input(k) => {
+                // Today's check of a value given to an input (`vm_start`),
+                // then the value it gives made typed.
+                if let Some(schema) = prog.schemas[ty.0 as usize].as_ref() {
+                    let v = schema
+                        .conform(v)
+                        .map_err(|e| Halt::Error(format!("input `{}`: {e}", name(k))))?;
+                    return self.t_adopt(prog, fl, fr, dst, &v);
+                }
+            }
+            _ => {}
+        }
+        self.t_adopt(prog, fl, fr, dst, v)
+    }
+
+    /// The table in the word at `tp`, made held once: copied when it is not.
+    unsafe fn t_unique_table(
+        &mut self,
+        prog: &Program,
+        item: TypeId,
+        t: TypeId,
+        tp: *mut *mut u8,
+        once: bool,
+    ) -> *mut u8 {
+        let l = &prog.layouts;
+        // SAFETY: a table's word.
+        unsafe {
+            let b = tp.read();
+            // `once` is not trusted: a block that crossed into a `Value`
+            // is held by the crossings too (and so is copied first).
+            let _ = once;
+            if Layouts::count_of(b) == 1 {
+                return b;
+            }
+            let copy = l.table_copy(item, b);
+            l.release_block(t, b);
+            tp.write(copy);
+            copy
+        }
+    }
+
+    /// `Record`: the values given are moved into the new record.
+    unsafe fn t_record(&mut self, prog: &Program, fl: &Flow, fr: *mut u8, dst: Reg, rec: u32) {
+        let l = &prog.layouts;
+        let info = &fl.tir.records[rec as usize];
+        let ty = fl.ty(dst);
+        // SAFETY: the values given are moved into the record.
+        unsafe {
+            let (body, base) = match (&l.get(ty).kind, info.option) {
+                (Kind::Record { body, boxed: false }, _) => {
+                    let p = fl.at(fr, dst);
+                    std::ptr::write_bytes(p, 0, body.size);
+                    (body, p)
+                }
+                (Kind::Record { body, boxed: true }, _) => {
+                    let b = Layouts::new_block(8 + body.size);
+                    (fl.at(fr, dst) as *mut *mut u8).write(b);
+                    (body, b.add(8))
+                }
+                (Kind::Variant(v), Some(o)) => {
+                    let ob = &v.options[o as usize].body;
+                    if ob.fields.is_empty()
+                        && let Some(b) = l.option_block(ty, o as usize)
+                    {
+                        (fl.at(fr, dst) as *mut *mut u8).write(b);
+                        return;
+                    }
+                    let b = Layouts::new_block(8 + ob.size);
+                    (b.add(8) as *mut u64).write(o as u64);
+                    (fl.at(fr, dst) as *mut *mut u8).write(b);
+                    (ob, b.add(8))
+                }
+                _ => unreachable!("a record"),
+            };
+            for (f, v) in body.fields.iter().zip(info.values.iter()) {
+                match v {
+                    Some(r) => {
+                        copy_bytes(base.add(f.offset), fl.at(fr, *r), fl.slot(*r).size as usize)
+                    }
+                    None => {
+                        l.missing_at(f.ty, base.add(f.offset));
+                        Layouts::put_bit(base.add(body.absent), f.bit.expect("optional"), true);
+                    }
+                }
+            }
+        }
+    }
+
+    /// `dst = src with field: val`: `src` and `val` are given to it.
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn t_with(
+        &mut self,
+        prog: &Program,
+        fl: &Flow,
+        fr: *mut u8,
+        dst: Reg,
+        src: Reg,
+        field: u32,
+        val: Reg,
+        once: bool,
+    ) {
+        let l = &prog.layouts;
+        let ty = fl.ty(src);
+        let (body, boxed) = record_of(l, ty);
+        let f = &body.fields[field as usize];
+        let size = l.get(f.ty).size;
+        // SAFETY: `src` and `val` are given: moved into `dst`.
+        unsafe {
+            let base = if boxed {
+                let b = block_of(fl.at(fr, src));
+                let _ = once;
+                let b = if Layouts::count_of(b) == 1 {
+                    b
+                } else {
+                    let copy = Layouts::new_block(8 + body.size);
+                    l.copy_body(body, b.add(8), copy.add(8));
+                    l.release_block(ty, b);
+                    copy
+                };
+                (fl.at(fr, dst) as *mut *mut u8).write(b);
+                b.add(8)
+            } else {
+                if dst != src {
+                    std::ptr::copy(fl.at(fr, src), fl.at(fr, dst), body.size);
+                }
+                fl.at(fr, dst)
+            };
+            // The value first (it may be a view inside the old one).
+            let mut tmp = [0u64; 32];
+            let mut big = vec![];
+            let keep: *mut u8 = if size <= 256 {
+                tmp.as_mut_ptr() as *mut u8
+            } else {
+                big = vec![0u64; size.div_ceil(8)];
+                big.as_mut_ptr() as *mut u8
+            };
+            std::ptr::copy_nonoverlapping(fl.at(fr, val), keep, size);
+            l.drop_value(f.ty, base.add(f.offset));
+            std::ptr::copy_nonoverlapping(keep, base.add(f.offset), size);
+            drop(big);
+            if let Some(bit) = f.bit {
+                Layouts::put_bit(base.add(body.absent), bit, false);
+            }
+        }
+    }
+
+    /// `add val to list`: the list and the value are given; the list's
+    /// word is written back.
+    unsafe fn t_push(
+        &mut self,
+        prog: &Program,
+        fl: &Flow,
+        fr: *mut u8,
+        list: Reg,
+        val: Reg,
+        once: bool,
+    ) {
+        let l = &prog.layouts;
+        let ty = fl.ty(list);
+        let Kind::List { item } = l.get(ty).kind else {
+            unreachable!("a list")
+        };
+        let size = l.get(item).size;
+        // SAFETY: the list and the value are given.
+        unsafe {
+            let lp = fl.at(fr, list) as *mut *mut u8;
+            let b = lp.read();
+            let empty = b == Layouts::empty_list_block();
+            let _ = once;
+            let held_once = !empty && Layouts::count_of(b) == 1;
+            let (len, cap) = Layouts::list_len_cap(b);
+            let b = if held_once && len < cap {
+                b
+            } else {
+                let new_cap = (cap * 2).max(4).max(len + 1);
+                let nb = Layouts::new_block(24 + new_cap * size);
+                if held_once {
+                    std::ptr::copy_nonoverlapping(b.add(24), nb.add(24), len * size);
+                    Layouts::free_raw(b, 24 + cap * size);
+                } else {
+                    for k in 0..len {
+                        l.copy(item, b.add(24 + k * size), nb.add(24 + k * size));
+                    }
+                    if !empty {
+                        l.release_block(ty, b);
+                    }
+                }
+                Layouts::set_list_len_cap(nb, len, new_cap);
+                nb
+            };
+            copy_bytes(b.add(24 + len * size), fl.at(fr, val), size);
+            (b.add(8) as *mut usize).write(len + 1);
+            lp.write(b);
+        }
+    }
+
+    /// `Call`: runs the flow on this engine (§5.1) or, through its bridge,
+    /// on the dynamic one.
+    fn t_call(
+        &mut self,
+        prog: &'p Program,
+        fl: &'p Flow,
+        fr: *mut u8,
+        call: u32,
+    ) -> Result<(), Halt> {
+        let plan = &fl.code.plans[call as usize];
+        let callee = &prog.flows[plan.callee as usize];
+        let out = fl.at(fr, plan.dst);
+        if !callee.runs_typed(self.in_order) {
+            return self.t_call_dyn(prog, fl, fr, call, out);
+        }
+        if self.depth >= MAX_DEPTH {
+            let l = &prog.layouts;
+            let c = &fl.tir.calls[call as usize];
+            // Given the inputs the callee takes: drops them.
+            for (k, &r) in c.args.iter().enumerate() {
+                if c.owned.get(k) == Some(&true) {
+                    // SAFETY: given to the call.
+                    unsafe { l.drop_value(fl.ty(r), fl.at(fr, r)) };
+                }
+            }
+            return Err(too_deep());
+        }
+        let mark = self.tvm.mark();
+        let nf = self.tvm.push(callee.words, &callee.zero);
+        for &(from, to, size) in plan.args.iter() {
+            // SAFETY: an input's register, of the type of the value given.
+            unsafe { copy_bytes(nf.add(to as usize), fr.add(from as usize), size as usize) };
+        }
+        self.depth += 1;
+        let res = self.t_exec(prog, callee, nf, 0);
+        self.depth -= 1;
+        let res = res.map(|src| {
+            // SAFETY: `Ret` gave its value away: it is the caller's now.
+            unsafe { copy_bytes(out, callee.at(nf, src), callee.slot(src).size as usize) }
+        });
+        self.tvm.pop(mark);
+        res
+    }
+
+    /// `Call` of a flow that runs on the dynamic engine: the values given
+    /// as `Value`s, what it gives adopted.
+    #[inline(never)]
+    fn t_call_dyn(
+        &mut self,
+        prog: &Program,
+        fl: &Flow,
+        fr: *mut u8,
+        call: u32,
+        out: *mut u8,
+    ) -> Result<(), Halt> {
+        let l = &prog.layouts;
+        let c = &fl.tir.calls[call as usize];
+        let mut values = Vec::with_capacity(c.args.len());
+        for (k, &r) in c.args.iter().enumerate() {
+            let (ty, p) = (fl.ty(r), fl.at(fr, r));
+            // SAFETY: a value of the input's type, given or lent.
+            unsafe {
+                values.push(Some(l.to_dyn_in(ty, p, Some(&mut self.tvm.cx))));
+                if c.owned.get(k) == Some(&true) {
+                    l.drop_value(ty, p);
+                }
+            }
+        }
+        let id = self.p.shapes.ir.id(c.module, c.decl);
+        let ir = self.ir_of(id, c.module, c.decl);
+        let Decl::Flow(flow) = &self.p.modules[c.module].ast.decls[c.decl] else {
+            unreachable!("a call runs a flow")
+        };
+        let v = self.vm_enter(ir, flow, values)?;
+        let size = l.get(c.gives).size;
+        // SAFETY: room for the value the call gives, zeroed first.
+        unsafe {
+            std::ptr::write_bytes(out, 0, size);
+            if let Err(e) = l.adopt_in(c.gives, &v, out, Some(&mut self.tvm.cx)) {
+                l.drop_value(c.gives, out);
+                return Err(Halt::Error(format!(
+                    "flow `{}` gave a value of another type: {e}",
+                    c.flow
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// `Together`, its branches one after another, in written order (only
+    /// when [`Runtime::in_order`]; otherwise the flow runs on the dynamic
+    /// engine, which runs them at the same time).
+    fn t_together(
+        &mut self,
+        prog: &'p Program,
+        fl: &'p Flow,
+        fr: *mut u8,
+        t: u32,
+    ) -> Result<(), Halt> {
+        let l = &prog.layouts;
+        let branches = &fl.tir.togethers[t as usize];
+        let mark = self.trace.len();
+        for (k, &(res, entry)) in branches.iter().enumerate() {
+            match self.t_exec(prog, fl, fr, entry) {
+                Ok(src) => fl.copy(fr, res, src),
+                Err(h) => {
+                    // What the branches that ended gave goes with the
+                    // failure.
+                    for &(r, _) in &branches[..k] {
+                        // SAFETY: given by a branch that ended.
+                        unsafe { l.drop_value(fl.ty(r), fl.at(fr, r)) };
+                    }
+                    for t in &mut self.trace[mark..] {
+                        t.failed_block = self.record;
+                    }
+                    return Err(h);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn cmp_i64(op: CmpOp, x: i64, y: i64) -> bool {
+    match op {
+        CmpOp::Eq => x == y,
+        CmpOp::Ne => x != y,
+        CmpOp::Lt => x < y,
+        CmpOp::Le => x <= y,
+        CmpOp::Gt => x > y,
+        CmpOp::Ge => x >= y,
+    }
+}
+
+fn cmp_f64(op: CmpOp, x: f64, y: f64) -> bool {
+    match op {
+        CmpOp::Eq => x == y,
+        CmpOp::Ne => x != y,
+        CmpOp::Lt => x < y,
+        CmpOp::Le => x <= y,
+        CmpOp::Gt => x > y,
+        CmpOp::Ge => x >= y,
+    }
+}

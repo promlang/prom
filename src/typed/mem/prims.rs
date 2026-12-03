@@ -1,8 +1,9 @@
-//! The operations a typed engine does on memory, over the layouts' tables,
-//! for the reference interpreter of TIR (`runtime::tir::reference`, tests
-//! of ownership, spec/typed.md §4): copies and drops in place, blocks of
-//! records, lists and tables made, read and changed. Only tests use them;
-//! the engines of T6 and T7 will do the same at the same offsets.
+//! The operations a typed engine does on memory, over the layouts' tables
+//! (spec/typed.md §4): copies and drops in place, blocks of records, lists
+//! and tables made, read and changed. The typed virtual machine
+//! (`runtime::tvm`) and the reference interpreter of TIR
+//! (`runtime::tir::reference`, tests) use them; native code (T7) will do
+//! the same at the same offsets.
 
 #![allow(clippy::missing_safety_doc)]
 
@@ -38,6 +39,13 @@ impl Layouts {
         empty_list()
     }
 
+    /// One more count of block `b` (not null).
+    #[inline]
+    pub(crate) unsafe fn retain_block(b: *mut u8) {
+        // SAFETY: a live block.
+        unsafe { retain(b) }
+    }
+
     /// The count of block `b`.
     pub(crate) unsafe fn count_of(b: *const u8) -> usize {
         track::used(b, "the count read of");
@@ -60,6 +68,7 @@ impl Layouts {
 
     /// One count less of block `b` of a value of type `t`, freed with its
     /// last.
+    #[inline]
     pub(crate) unsafe fn release_block(&self, t: TypeId, b: *mut u8) {
         // SAFETY: a block of a value of `t`.
         unsafe {
@@ -158,7 +167,12 @@ impl Layouts {
                 return;
             }
             let t = Self::table(b);
-            let i = t.index.values().max().map_or(0, |m| m + 1);
+            // A new item goes after the room of every other (an item taken
+            // out leaves its room unused).
+            let i = match size {
+                0 => 0,
+                size => (t.items.len() * 8 / size) as u32,
+            };
             let words = ((i as usize + 1) * size).div_ceil(8);
             if t.items.len() < words {
                 t.items.resize(words, 0);
@@ -170,6 +184,7 @@ impl Layouts {
     }
 
     /// The keys of table `b`.
+    #[cfg(test)]
     pub(crate) unsafe fn table_keys(b: *mut u8) -> Vec<String> {
         // SAFETY: a table's block.
         unsafe { Self::table(b) }
@@ -177,6 +192,12 @@ impl Layouts {
             .keys()
             .map(|k| k.as_str().to_string())
             .collect()
+    }
+
+    /// The keys of table `b`, as texts.
+    pub(crate) unsafe fn table_key_texts(b: *mut u8) -> Vec<Text> {
+        // SAFETY: a table's block.
+        unsafe { Self::table(b) }.index.keys().cloned().collect()
     }
 
     /// `remove key from b`.
@@ -211,5 +232,44 @@ impl Layouts {
             }
         }
         copy as *mut u8
+    }
+}
+
+impl Layouts {
+    /// The answer a choice's word stands for (`None` for `missing`).
+    pub(crate) unsafe fn choice_text_at<'a>(
+        &self,
+        options: &'a [Text],
+        p: *const u8,
+    ) -> Option<&'a Text> {
+        // SAFETY: a choice's word at `p`; an answer outside the list lives
+        // as long as the value.
+        unsafe { self.choice_text(options, rd_ptr(p)) }
+    }
+
+    /// The value of the number at `p`, as `f64` (as today's `==` and `<`
+    /// compare numbers).
+    pub(crate) unsafe fn number_at(p: *const u8) -> f64 {
+        // SAFETY: a number at `p`.
+        unsafe { number(p) }
+    }
+
+    /// Whether bit `b` of the bits at `bits` is set.
+    pub(crate) unsafe fn bit_at(bits: *const u8, b: u32) -> bool {
+        // SAFETY: the bits of a body.
+        unsafe { bit(bits, b) }
+    }
+
+    /// The extra fields at the `extra` word `p`.
+    pub(crate) unsafe fn extra_pairs<'a>(p: *const u8) -> &'a [(Name, Value)] {
+        // SAFETY: an `extra` word.
+        unsafe { extra(p) }
+    }
+
+    /// Writes the extra fields `fields` (sorted by name) at the `extra`
+    /// word `p`, which holds nothing.
+    pub(crate) unsafe fn set_extra(p: *mut u8, fields: Vec<(Name, Value)>) {
+        // SAFETY: an `extra` word.
+        unsafe { write_extra(p, fields) }
     }
 }

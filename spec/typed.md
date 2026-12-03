@@ -3,8 +3,9 @@
 > **Design, partly implemented.** This document is the plan for milestone
 > M9 (PROM-51). T1 (types from the checker, §2.6), T2 (hashed tables,
 > PROM-53), T3 (layouts and conversions, §3.10), T4 (the typed IR,
-> §2.7) and T5 (ownership, §4.6) are implemented, T3 to T5 used by no
-> engine yet; the rest is not yet. Nothing in it is part of
+> §2.7), T5 (ownership, §4.6) and T6 (the typed virtual machine,
+> `PROM_ENGINE=typed`, §6.6, not the default) are implemented; the rest
+> is not yet. Nothing in it is part of
 > the language or of any promise in [`stability.md`](stability.md): like
 > the IR ([`ir.md`](ir.md)), the typed IR, layouts and calling convention
 > below are internal and may change in any release. What a program does stays defined by
@@ -424,7 +425,8 @@ yields a value of its register's type. A failure panics, naming the flow,
 with its dump. The count balance of §4.4 is checked there too once
 ownership is explicit (T5, §4.6).
 
-**Gaps left to the engines.** Two checks have no counterpart today. A
+**Gaps left to the engines** (settled by T6, §6.6: flows the checker
+warned W0280 in run on the dynamic engine). Two checks have no counterpart today. A
 `Narrow` where the checker says the value is there fails if it is not:
 today such a value (a program that ignored warning W0280) is read as
 `missing` by the next operation, which may give it on or fail with
@@ -1079,6 +1081,186 @@ those are tested at the source:
 - the selfhost programs (`--selfhost=compare`), which exercise records,
   lists, tables and choices with fields at scale.
 
+### 6.6. The typed virtual machine, as built (T6)
+
+T6 (PROM-57) builds §6.3: `PROM_ENGINE=typed` runs flows on a virtual
+machine of TIR (`src/runtime/tvm.rs` and `tvm/`). The default engine is
+still `vm`. What was decided on the way:
+
+- **Made once per project.** The first run on the engine lowers every
+  flow of the project to TIR, makes its ownership explicit and verifies
+  it (§2.7, §4.6), then makes each flow's code; the project keeps it
+  (`Project::shapes`, next to the IR) and every run of the project uses
+  it. Lowering, ownership (the inputs' modes in rounds, each flow of a
+  round on its own) and verification run on threads, one flow at a time
+  (at most 8; one in WebAssembly). For the selfhost project (308 flows)
+  that is about 25 ms after the checker's types (13 ms, which the virtual
+  machine pays too), against about 60 ms on one thread. TIR is not kept on
+  disk: with the passes on threads it is a small part of a run (below),
+  and a cache would have to keep the type table (whose ids TIR names)
+  stable from one process to the next; left for T7, whose native code
+  needs a cache anyway (§6.2).
+- **The engine's code.** Each flow's TIR becomes one flat list of
+  operations (`tvm::ops::Op`, at most 24 bytes) whose operands are
+  offsets in the frame, with what the layouts say worked out once: the
+  size of each copy, the offset of each field read (in the register for a
+  record kept in place, in the block for a boxed one), how `missing` is
+  told (a null word, a byte, a text's data word), which values hold one
+  block or one text (so `Dup` and `Drop` are one count). Constants are
+  words written in place (a long text or a `dyn` constant as a view of
+  the flow's constants, §4.6). An integer comparison and the branch on it
+  are one operation; a jump to the next block is none. Instructions that
+  need more (records, `with`, `add`, tables, kernel functions, `ask`,
+  `dyn`) keep their TIR form and run in a function of their own.
+- **Frames.** A frame is a run of words on the engine's stack (chunks
+  that never move). It is not zeroed: a forward analysis
+  (`tvm::ops::zeroed`) finds the registers some path reads, drops or
+  unwinds before writing them (a variable that may have no value yet, its
+  presence flag) and only those are zeroed, zeroes being a value of every
+  type that dropping frees nothing for (§3.10). Debug builds fill the rest
+  with a pattern no value has.
+- **Calls** (§5.1). A `run` of a flow that runs typed does not recurse
+  into the interpreter: the caller's place is kept and the loop goes on in
+  the callee, as in today's virtual machine. The values given are copied
+  into the callee's frame: those it borrows stay the caller's, those it
+  takes are its. A failure is returned, never unwound: the flow that fails
+  drops what its unwind list holds, then each flow it ran in drops what
+  its `Call` held. The depth is counted with today's limit and message.
+- **Bridges.** A run starts through the flow's bridge: today's checks of
+  the values given (`vm_start`, in its order, with its messages), then
+  the values made typed; what the flow gives goes back through `ToDyn`. A
+  typed flow runs a flow that does not run typed (below) with its values
+  made `Value`s, on the dynamic virtual machine, and adopts what it
+  gives. A flow the dynamic machine runs runs every flow it runs there.
+- **Which flows run typed.** All, except: a flow where the checker warned
+  of a value that may be missing and is used unchecked (W0280, below), a
+  flow that runs one of those (transitively), a flow with two inputs of
+  one name (the last one is kept: left to the dynamic machine), and a
+  flow with `together` unless its branches run one after another
+  (`Runtime::in_order`: the playground, WebAssembly); with threads, the
+  dynamic machine runs the branches at the same time, and the trace of a
+  block that fails holds the questions of every branch, so running them
+  in turn would differ. `PROM_TYPED_STATS=1` prints which flows run where
+  and why, and the time the program took to make.
+- **The gaps of §2.7 (W0280).** A `Narrow` where the checker says the
+  value is there, and a `FromDyn` of a value whose operation was not
+  typed, can fail where today's runtime goes on, with `missing` or a value
+  of another type, until the next operation fails with its own message or
+  takes it. Both happen only where the checker's types do not hold, and
+  the checker's types fail to hold only where it warned W0280 (a value
+  that may be missing, used without a check): the other gaps of §2.4 are
+  checked widenings, which fail exactly where today's checks do. So the
+  checker now notes each flow it warned W0280 in (`Types::is_unsound`),
+  and such a flow, and every flow that runs it (its result may then not
+  be of its type either), runs whole on the dynamic virtual machine:
+  observably as today, by construction, with no deferred failures to
+  reproduce. A program without the warning runs typed. Were one of the two
+  checks to fail all the same (a checker bug), the run fails with a
+  message that names the broken assumption (`a value the checker found is
+  there is missing`, `a value of another type than the checker's`)
+  rather than going on with a value of the wrong layout.
+- **Crossings.** A `dyn` variable (the join of two record types, §2.7)
+  makes typed values cross into `Value`s and back again and again; the
+  selfhost checker gives its `scene` (all the books and symbols) through
+  one to every flow it checks. A conversion that copies the whole value
+  each time makes that quadratic (`walk` took 580 ms). So the values that
+  crossed are kept (`typed::Crossings`): a list, table, boxed record or
+  choice with fields made into a `Value` gives the same `Value` the next
+  time it crosses (with the shapes it remembers, so today's check of it
+  is one look), and that `Value` made typed gives the same block. Each
+  entry holds a count of its block and a clone of its `Value`, so neither
+  changes in place while kept (the engine therefore tests the count where
+  TIR says `once`); an entry is the same value both ways (§3.10's round
+  trip). They are kept from one run of a project to the next (the lexer's
+  tokens are the parser's input), at most 131,072, and let go with the
+  project.
+- **Widening** (`Conv::Widen`) is done on typed memory: fields moved into
+  the places of the declared type, the others into `extra`, an optional
+  field left out marked so, item by item for lists and tables; what
+  `FromDyn(ToDyn(x))` makes, without the `Value`s (a choice with fields
+  still goes through them).
+- **Kernel functions** on texts that the selfhost programs use most
+  (`part`, `starts_with`, `contains`, `is_letter`, `+`, `text_of` of an
+  integer) and on lists (`first`, `last`, `+`, `part`, `is one of`,
+  `keys`, `characters`) work on typed values; the others make `Value`s of
+  their values and call today's function (`text_builtin`, `sort`, ...),
+  so their results and messages are today's by construction. Operations
+  on `dyn` values are today's (`binary`, `compare`, `add`, `item`, the
+  built-ins by name as `vm_builtin` runs them).
+- **Corrections to T4.** Loops compare their counter as integers, as
+  today's loops do (`ICmp` with `exact`); comparisons the program writes
+  compare as numbers (`f64`), as today. The message of a key of `remove`
+  that is not text names `remove ... from`, as today. Each `ask` keeps the
+  documents given with `with`.
+
+**Tested.** `tests/engines.rs` runs every example, fixture and checker
+input on the typed engine too (the outcome of each test, failure messages
+included; the document of the checker written in prom, and the tests on
+its trees), with every run's blocks counted (debug builds: a run that
+leaves a block, frees one twice or touches a freed one panics), and `prom
+run` of the flow of each test of each example and fixture, with a provider
+answering what it pretends, gives the same output, messages, exit code and
+trace on both engines. `runtime::tvm::tests` runs a flow for each typed
+instruction and kernel function (integers at their extremes, numbers whole
+and not, texts short, long and non-ASCII, records kept in place and boxed,
+optional fields left out and `missing`, extra fields, lists, tables, a
+choice and a choice with fields, structural records widened, calls,
+recursion past the depth limit, `repeat while` past its limit, `stop`,
+`together`) on values made from its input types (`typed::values::Gen`, 30
+seeds; 600 in a longer run, 40,000 runs) and by hand at each instruction's
+edges, against the virtual machine: the same values, the same failures
+and messages, no block left. (The one difference found: `-` of the least
+integer, which the virtual machine's debug build panics on; both give it
+back in a release build.) `prom check --selfhost=compare` gives the same
+document as the Rust checker on every example and on `selfhost/` with
+`PROM_ENGINE=typed`. The playground builds for WebAssembly, takes an
+engine (`set_engine`, or `"engine": "typed"` in a run request), and its
+tests run the picker's examples on both engines. The engine's tests run
+under AddressSanitizer, and a few flows of each kind under Miri
+(`cargo +nightly miri test --no-default-features --lib tvm::tests::miri`,
+also with `-Zmiri-strict-provenance`): frames and constants copy words as
+`MaybeUninit<u64>` and read pointers as pointers, so pointers keep their
+provenance.
+
+**Measured** (Apple M1 Max, release build; best of 11, wall time).
+
+| | `vm` | `typed` |
+|---|---|---|
+| `prom check --selfhost --no-cache selfhost` | 204 ms, 2.34 billion instructions | 243 ms, 3.15 billion instructions |
+| of which: the checker's types of the selfhost programs (both) | 7 ms | 7 ms |
+| of which: TIR, ownership, verification and code of its 308 flows | (IR lowered as flows run) | 22 ms (on threads) |
+| peak memory | 53 MB | 125 MB (the crossings kept) |
+| *scan* (`bench/typed/kernels.prom`, n = 200,000) | 65.6 ms | 62.8 ms |
+| *descend* | 659 ms | 433 ms (1.5×) |
+| *names* | 61.7 ms | 53.2 ms |
+
+(The native engine, for comparison: 379 ms on the selfhost check, its
+compiling included.)
+
+**Where the time goes**, from a profile of `prom check --selfhost
+--no-cache selfhost` on the typed engine: the loop of the engine itself (dispatch of
+about 23 million operations; the commonest are copies of a word, branches,
+constants, integer comparisons fused with their branch, text comparisons,
+calls and drops of texts) about 25% of the samples, the functions that run
+the instructions it does not inline (records, `add`, tables, kernel
+functions) 15%, making the program (on threads, so more samples than its
+22 ms of wall time) 11%, conversions between typed values and `Value`s
+(the `dyn` joins of the selfhost programs, and the values a run is given
+and gives back: the lexer's tokens, the parser's trees) about 12%, and
+allocation and freeing (records, texts, lists) about 10%.
+
+So the typed engine is not yet the 2-3× of §7's estimate on the selfhost
+front end. The representation's gains are there where the work is records
+and lists (*descend*), but they are eaten by what TIR still does that the
+dynamic machine fused long ago (a field read, a constant, a count, a
+comparison and a branch are each an operation; the dynamic IR reads `a.b.c`
+as one operand), by the conversions at `dyn` joins (§2.7: 423 of them in
+the repository), and by allocation in records and texts. What would move it:
+fewer `dyn` joins (a sharper join of record types, §2.6), constant operands
+and fused operations in TIR, records reused when they die (T10), and the
+counts made not atomic (T8); and native code from TIR (T7), where an
+operation is a few machine instructions instead of a dispatch.
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged
@@ -1092,7 +1274,7 @@ output. Gains are estimates from §8 except where measured.
 | 2 | Types recorded by the checker; lowering uses them; structural record types (T1, done: §2.6) | none (lowering's types get better: more typed instructions hit) | 0-5%; measured (§2.6): the front end's phases in one process 183 → 176 ms (−4%); a whole command about 5 ms slower (the selfhost programs typed once per process) |
 | 3 | Layouts, `ToDyn`/`FromDyn`, fixed `Text` layout (T3, done: §3.10) | none | 0 |
 | 4 | TIR, lowering, verifier (T4, done: §2.7); ownership pass (T5, done: §4.6) | none (`PROM_TIR_DUMP` only) | 0 |
-| 5 | Typed VM, `PROM_ENGINE=typed` (T6) | none | estimated 2-3× over today's VM |
+| 5 | Typed VM, `PROM_ENGINE=typed` (T6, done: §6.6) | none | estimated 2-3× over today's VM; measured (§6.6): 204 → 243 ms (slower: the passes, conversions at `dyn` joins and an operation per TIR instruction), *descend* 1.5× faster |
 | 6 | Typed native code: JIT, cache, `prom build` (T7) | none (`PROM_ENGINE=typed-native`) | estimated 6-10× over today: 20-35 ms |
 | 7 | Counts not atomic, shared marking for `together` (T8) | none | 20-30% of what is left (§8, `typed/arc`) |
 | 8 | Typed engines become the default; dynamic VM behind `vm-dyn` for one release, then removed (T9) | yes | — |

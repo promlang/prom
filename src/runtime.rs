@@ -34,6 +34,7 @@ mod code;
 mod ir;
 mod native;
 pub mod tir;
+mod tvm;
 mod vm;
 use code::{About, AskCode, Branch, Call, Code, Ex, From, RunCode, Slot, St, TextFn};
 #[cfg(prom_native)]
@@ -41,6 +42,7 @@ pub use native::PROM_RT_ABI;
 pub use native::{
     NativeObject, NativeStats, native_object, native_stats, set_native_cache, use_native_code,
 };
+pub use tvm::count_blocks;
 pub use vm::Engine;
 
 /// Which question: module index, flow name, question name.
@@ -174,6 +176,8 @@ pub struct Shapes {
     ir: vm::IrCache,
     types: std::sync::OnceLock<HashMap<String, Vec<(usize, usize)>>>,
     checked: std::sync::OnceLock<crate::types::Types>,
+    /// The flows ready for the typed engine (`PROM_ENGINE=typed`).
+    typed: std::sync::OnceLock<Box<tvm::Program>>,
 }
 
 impl Shapes {
@@ -183,6 +187,7 @@ impl Shapes {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn clear_types(&mut self) {
         self.checked.take();
+        self.typed.take();
     }
 
     fn get(&self, at: usize) -> Option<Shape> {
@@ -267,6 +272,8 @@ pub struct Runtime<'p, 'a> {
     /// The flows the loop of the virtual machine is running others in
     /// (see `vm::Frame`).
     frames: Vec<vm::Frame>,
+    /// The frames of the typed engine.
+    tvm: tvm::Stack,
 }
 
 /// One `ask`, as both engines give it to [`Runtime::ask_with`].
@@ -297,6 +304,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
             irs: vec![],
             stack: vec![],
             frames: vec![],
+            tvm: tvm::Stack::default(),
         }
     }
 
@@ -704,6 +712,9 @@ impl<'p, 'a> Runtime<'p, 'a> {
         flow: &'p FlowDecl,
         inputs: Vec<Option<Value>>,
     ) -> Result<Value, Halt> {
+        if self.engine == Engine::Typed {
+            return self.typed_run(m, flow, inputs);
+        }
         if self.engine != Engine::Tree {
             return self.vm_run(m, flow, inputs);
         }
@@ -1134,6 +1145,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                             irs: vec![],
                             stack: vec![],
                             frames: vec![],
+                            tvm: tvm::Stack::default(),
                         };
                         let done = rt.branch(shared, b);
                         (done, rt.trace, rt.path)

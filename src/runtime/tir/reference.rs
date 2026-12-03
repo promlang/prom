@@ -472,7 +472,7 @@ impl<'t> Interp<'t> {
                         None => return fail("an integer out of range"),
                     }
                 }
-                Inst::ICmp { op, dst, a, b } => {
+                Inst::ICmp { op, dst, a, b, .. } => {
                     let (x, y) = (self.int(tir, frame, a), self.int(tir, frame, b));
                     let v = match op {
                         CmpOp::Eq => x == y,

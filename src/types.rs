@@ -138,6 +138,11 @@ pub struct Types {
     /// By the address of the flow's declaration.
     flows: HashMap<usize, FlowTypes, BuildAddr>,
     dyn_id: Option<TypeId>,
+    /// The flows (by the address of their declaration) where the checker
+    /// warned that a value that may be missing is used unchecked (W0280):
+    /// there the types it worked out may not hold when the flow runs
+    /// (spec/typed.md §2.7, §6.6).
+    unsound: std::collections::HashSet<usize, BuildAddr>,
 }
 
 fn addr<T>(x: &T) -> usize {
@@ -201,6 +206,18 @@ impl Types {
 
     pub fn set_ask(&mut self, a: &AskStmt, t: TypeId) {
         self.asks.insert(addr(a), t);
+    }
+
+    /// Notes that the checker warned in `f` of a value that may be missing
+    /// and is used unchecked (W0280).
+    pub fn set_unsound(&mut self, f: &FlowDecl) {
+        self.unsound.insert(addr(f));
+    }
+
+    /// Whether the checker warned in `f` of a value that may be missing and
+    /// is used unchecked (W0280): its types may not hold when it runs.
+    pub fn is_unsound(&self, f: &FlowDecl) -> bool {
+        self.unsound.contains(&addr(f))
     }
 
     pub fn flow(&self, f: &FlowDecl) -> Option<&FlowTypes> {

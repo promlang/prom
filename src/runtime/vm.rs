@@ -28,6 +28,10 @@ pub enum Engine {
     /// the native engine is not built in (WebAssembly, or without the
     /// `native` feature), the virtual machine runs every flow.
     Native,
+    /// The typed virtual machine (`PROM_ENGINE=typed`, spec/typed.md
+    /// §6.3): runs the typed IR of each flow; a flow it cannot run typed
+    /// runs on the virtual machine ([`super::tvm`]).
+    Typed,
 }
 
 static ENGINE: AtomicU8 = AtomicU8::new(0);
@@ -35,13 +39,14 @@ static ENGINE: AtomicU8 = AtomicU8::new(0);
 impl Engine {
     /// The engine new runtimes use: the one set by [`Engine::set_default`],
     /// else the one the environment variable `PROM_ENGINE` names (`vm`,
-    /// `native` or `tree`), else `tree` when `PROM_INTERP` is `tree`, else
+    /// `native`, `typed` or `tree`), else `tree` when `PROM_INTERP` is `tree`, else
     /// the virtual machine.
     pub fn default_engine() -> Engine {
         match ENGINE.load(Ordering::Relaxed) {
             1 => Engine::Vm,
             2 => Engine::Tree,
             3 => Engine::Native,
+            4 => Engine::Typed,
             _ => {
                 let e = std::env::var("PROM_ENGINE")
                     .ok()
@@ -56,12 +61,13 @@ impl Engine {
         }
     }
 
-    /// The engine called `name`: `vm`, `native` or `tree`.
+    /// The engine called `name`: `vm`, `native`, `typed` or `tree`.
     pub fn named(name: &str) -> Option<Engine> {
         match name {
             "vm" => Some(Engine::Vm),
             "tree" => Some(Engine::Tree),
             "native" => Some(Engine::Native),
+            "typed" => Some(Engine::Typed),
             _ => None,
         }
     }
@@ -72,6 +78,7 @@ impl Engine {
             Engine::Vm => 1,
             Engine::Tree => 2,
             Engine::Native => 3,
+            Engine::Typed => 4,
         };
         ENGINE.store(n, Ordering::Relaxed);
     }
@@ -502,7 +509,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
     /// The IR of flow `id` (declaration `decl` of module `m`), lent for
     /// as long as the project: the project's cache keeps it, and never lets
     /// it go.
-    fn ir_of(&mut self, id: u32, m: usize, decl: usize) -> &'p Ir {
+    pub(super) fn ir_of(&mut self, id: u32, m: usize, decl: usize) -> &'p Ir {
         if let Some(Some(ir)) = self.irs.get(id as usize) {
             return ir;
         }
@@ -564,7 +571,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
 
     /// Runtime entry point: makes a frame for `flow` (whose IR is `ir`),
     /// gives the inputs their declared shape, and runs it.
-    fn vm_enter(
+    pub(super) fn vm_enter(
         &mut self,
         ir: &Ir,
         flow: &FlowDecl,
@@ -1958,6 +1965,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                             irs: irs.clone(),
                             stack: frame.to_vec(),
                             frames: vec![],
+                            tvm: super::tvm::Stack::default(),
                         };
                         let done = rt.vm_branch(ir, 0, start);
                         (done, rt.trace, rt.path)

@@ -258,12 +258,12 @@ has used, by flow number, so a `run` finds its callee without a lock.
 
 `PROM_IR_DUMP=flow1,flow2` prints the instructions of the named flows to
 standard error when they are lowered. `PROM_TIR_DUMP=flow1,flow2` prints
-their typed IR ([`typed.md`](typed.md) §2.7), made only then: no engine
-runs it yet. `PROM_TYPES_DUMP=flow1,flow2` prints
+their typed IR ([`typed.md`](typed.md) §2.7), with ownership explicit;
+the typed virtual machine (`PROM_ENGINE=typed`, typed.md §6.6) runs it. `PROM_TYPES_DUMP=flow1,flow2` prints
 the checker's type of each input and variable of the named flows, and how
 many reads may find a variable without a value. `PROM_ENGINE` picks the engine:
-`vm` (the default), `native` (§9) or `tree` (the tree interpreter;
-`PROM_INTERP=tree` too).
+`vm` (the default), `native` (§9), `typed` (typed.md §6.6) or `tree`
+(the tree interpreter; `PROM_INTERP=tree` too).
 
 For example, this flow:
 

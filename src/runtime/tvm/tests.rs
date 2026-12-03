@@ -1,0 +1,629 @@
+//! The typed engine against the dynamic one (spec/typed.md §6.5): each
+//! typed instruction, run in a flow of its own on values made from the
+//! flow's input types (`typed::values::Gen`: integers at their extremes,
+//! numbers whole and not, short, long and non-ASCII texts, optional fields
+//! left out and `missing`, extra fields, ...), gives what the virtual
+//! machine gives, failures and their messages included; every run ends
+//! with no block left (in debug builds).
+
+use super::*;
+use crate::project::{Project, from_memory};
+use crate::runtime::{Ai, Answer, AskRequest};
+use crate::typed::same_value;
+use crate::typed::values::Gen;
+
+/// Answers every question with its first option, or a text.
+struct FirstOption;
+
+impl Ai for FirstOption {
+    fn ask(&self, req: &AskRequest) -> Result<Answer, Halt> {
+        let value = match req.schema {
+            Schema::Choice { options, .. } => Value::Choice(options[0].0.as_str().into()),
+            _ => Value::text("an answer"),
+        };
+        Ok(Answer {
+            value,
+            usage: None,
+            attempts: 1,
+        })
+    }
+}
+
+/// One flow for each typed instruction (and kernel function), on its
+/// input types.
+const SRC: &str = r#"
+point has:
+    x: integer
+    y: integer
+    label: text, optional
+
+wide has:
+    a: text
+    b: text
+    c: text
+    d: integer
+    e: integer
+    f: list of integer
+    g: text, optional
+
+shape is one of:
+    circle has:
+        line: integer
+        radius: integer
+    square has:
+        line: integer
+        side: integer
+    dot has:
+        line: integer
+
+color is one of:
+    red
+    green
+    blue
+
+flow int_add a as integer and b as integer, gives integer:
+    finish with a + b
+
+flow int_sub a as integer and b as integer, gives integer:
+    finish with a - b
+
+flow int_mul a as integer and b as integer, gives integer:
+    finish with a * b
+
+flow int_div a as integer and b as integer, gives integer:
+    finish with div(a, b)
+
+flow int_rem a as integer and b as integer, gives integer:
+    finish with rem(a, b)
+
+flow int_cmp a as integer and b as integer, gives list of yes/no:
+    finish with [a < b, a <= b, a > b, a >= b, a is b, a is not b]
+
+flow int_neg a as integer, gives integer:
+    finish with -a
+
+flow num_ops a as number and b as number, gives list of number:
+    finish with [a + b, a - b, a * b, -a]
+
+flow num_div a as number and b as number, gives number:
+    finish with a / b
+
+flow num_cmp a as number and b as number, gives list of yes/no:
+    finish with [a < b, a <= b, a > b, a >= b, a is b, a is not b]
+
+flow mixed a as integer and b as number, gives list of number:
+    finish with [a + b, b * a]
+
+flow text_eq a as text and b as text, gives list of yes/no:
+    finish with [a is b, a is not b, a is "", a is "name_1"]
+
+flow text_ops a as text and b as text, gives list of text:
+    finish with [a + b, trim(a), lower(a), upper(b), text_of(length(a)), normalize(a), decompose(b)]
+
+flow text_tests a as text and b as text, gives list of yes/no:
+    finish with [starts_with(a, b), ends_with(a, b), contains(a, b), is_letter(a), is_numeric(a), is_mark(a)]
+
+flow text_part t as text and i as integer and j as integer, gives text:
+    finish with part(t, i, j)
+
+flow text_lists t as text and sep as text, gives list of list of text:
+    finish with [characters(t), lines(t), split(t, sep)]
+
+flow text_numbers t as text, gives number, optional:
+    finish with number_of(t)
+
+flow text_integers t as text, gives integer, optional:
+    finish with integer_of(t)
+
+flow text_of_all n as integer and x as number and y as yes/no and c as color, gives list of text:
+    finish with [text_of(n), text_of(x), text_of(y), text_of(c)]
+
+flow character n as integer, gives text:
+    finish with character_of(n)
+
+flow joined items as list of text and sep as text, gives text:
+    finish with join(items, sep)
+
+flow list_item items as list of point and i as integer, gives point:
+    finish with items[i]
+
+flow list_ends items as list of text, gives list of text:
+    finish with [first(items), last(items)]
+
+flow list_join a as list of point and b as list of point, gives list of point:
+    finish with a + b
+
+flow list_part items as list of integer and i as integer and j as integer, gives list of integer:
+    finish with part(items, i, j)
+
+flow list_has items as list of text and t as text, gives yes/no:
+    finish with t is one of items
+
+flow list_count items as list of wide and t as text, gives list of integer:
+    finish with [count(items), length(t)]
+
+flow list_add items as list of point and p as point, gives list of point:
+    set out to items
+    add p to out
+    add p with x: 1 to out
+    finish with out
+
+flow list_sort items as list of integer and words as list of text, gives list of list of text:
+    set n to sort(items)
+    set texts to []
+    for each i in n:
+        add text_of(i) to texts
+    finish with [texts, sort(words)]
+
+flow list_sort_by items as list of point, gives list of point:
+    finish with sort(items, x)
+
+flow list_sum items as list of point, gives number:
+    finish with sum(items, x)
+
+flow loops items as list of integer and n as integer, gives integer:
+    set total to 0
+    for each i in items:
+        set total to total + i
+    for each i from n - 3 to n + rem(n, 5):
+        set total to total + i
+    finish with total
+
+flow table_ops t as table of integer and k as text and v as integer, gives list of integer:
+    set u to t
+    set u[k] to v
+    set before to value_or(u[k], -1)
+    remove "a" from u
+    set n to count(u)
+    finish with [before, value_or(u["a"], -2), n, value_or(u[k + k], -3)]
+
+flow table_has t as table of point and k as text, gives yes/no:
+    finish with t has k
+
+flow table_keys t as table of text, gives list of text:
+    finish with keys(t)
+
+flow record_with p as point and n as integer, gives point:
+    set q to p with x: n
+    set r to q with label: "near"
+    finish with r with y: q.x
+
+flow record_fields p as point, gives list of integer:
+    finish with [p.x, p.y]
+
+flow record_eq p as point and q as point, gives list of yes/no:
+    finish with [p is q, p is not q]
+
+flow wide_with w as wide and t as text, gives wide:
+    set v to w with b: t
+    finish with v with f: [v.d, v.e]
+
+flow wide_eq w as wide and v as wide, gives yes/no:
+    finish with w is v
+
+flow wide_made t as text and n as integer, gives wide:
+    finish with wide { a: t, b: t, c: t, d: n, e: n, f: [n] }
+
+flow optional_ops p as point, gives text:
+    if p.label is missing:
+        finish with "none"
+    finish with value_or(p.label, "x") + "!"
+
+flow optional_read p as point, gives integer, optional:
+    if p.label is not missing:
+        finish with length(p.label)
+    finish with missing
+
+flow structural t as text and n as integer, gives point:
+    set s to { x: n, y: n, kind: t }
+    finish with s
+
+flow structural_list t as text and n as integer, gives list of point:
+    finish with [{ x: n, y: 1 }, { x: 2, y: n, label: t }]
+
+flow shape_area s as shape, gives integer:
+    set where to s.line
+    when s is circle:
+        finish with s.radius * s.radius + where
+    when s is square:
+        finish with s.side + where
+    otherwise:
+        finish with where
+
+flow shape_is s as shape, gives list of yes/no:
+    finish with [s is circle, s is square, s is dot, s is "circle"]
+
+flow shape_made n as integer, gives list of shape:
+    finish with [shape.circle { line: n, radius: 2 }, shape.dot { line: n }]
+
+flow choice_ops c as color, gives text:
+    when c is red:
+        finish with "warm"
+    when c is green or blue:
+        finish with "cool " + text_of(c)
+
+flow texts_when t as text, gives integer:
+    when t is "a":
+        finish with 1
+    when t is "name_1" or "":
+        finish with 2
+    otherwise:
+        finish with 3
+
+flow repeats n as integer, gives integer:
+    set k to 0
+    repeat while k < n:
+        set k to k + 1
+    finish with k
+
+flow calls p as point and n as integer, gives point:
+    set q to run record_with with p: p, n: n
+    finish with run record_with with p: q, n: q.y
+
+flow deep n as integer, gives integer:
+    if n <= 0:
+        finish with 0
+    finish with 1 + (run deep with n: n - 1)
+
+flow stops t as text, gives text:
+    if t is "":
+        stop with "empty"
+    finish with t
+
+
+flow together_ask t as text, gives text:
+    together:
+        ask how about t, answer is one of calm, upset:
+            How does the writer feel?
+        set size to length(t)
+    when how is calm:
+        finish with "calm " + text_of(size)
+    when how is upset:
+        finish with "upset"
+"#;
+
+fn project() -> Project {
+    let (p, diags) = from_memory(&[("main.prom", SRC)]);
+    assert!(
+        diags.is_empty(),
+        "{:?}",
+        diags.iter().map(|d| &d.message).collect::<Vec<_>>()
+    );
+    let errors: Vec<String> = crate::check::check(&p)
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == crate::diag::Severity::Error)
+        .map(|d| {
+            let (line, _) = p.sources.get(d.span.file).line_col(d.span.start as usize);
+            format!("{} line {line}: {}", d.code, d.message)
+        })
+        .collect();
+    assert!(errors.is_empty(), "{errors:#?}");
+    p
+}
+
+/// Runs flow `name` of `p` on `inputs` with `engine` (`in_order` runs the
+/// branches of `together` one after another).
+fn run(
+    p: &Project,
+    engine: Engine,
+    name: &str,
+    inputs: &[(String, Value)],
+    in_order: bool,
+) -> Result<Value, Halt> {
+    let ai = FirstOption;
+    let mut rt = Runtime::new(p, &ai);
+    rt.engine = engine;
+    rt.in_order = in_order;
+    let f = rt.flow(0, name).expect("a flow");
+    rt.run(0, f, inputs.iter().cloned().collect())
+}
+
+/// Whether two results are the same: the same value (down to whole or
+/// not and the order of fields), or the same failure.
+fn same(a: &Result<Value, Halt>, b: &Result<Value, Halt>) -> bool {
+    match (a, b) {
+        (Ok(x), Ok(y)) => same_value(x, y),
+        (Err(x), Err(y)) => x == y,
+        _ => false,
+    }
+}
+
+#[test]
+fn every_instruction_gives_what_the_virtual_machine_gives() {
+    let p = project();
+    count_blocks(true);
+    let rt = Runtime::new(&p, &FirstOption);
+    let types = rt.checked_types();
+    let layouts = Layouts::new(types);
+    // Every flow runs typed.
+    let prog = rt.typed_program();
+    for f in &prog.flows {
+        assert_eq!(
+            f.mode,
+            if f.tir.name == "together_ask" {
+                Mode::Together
+            } else {
+                Mode::Typed
+            },
+            "{}",
+            f.tir.name
+        );
+    }
+    let mut runs = 0;
+    let mut failed = 0;
+    for flow in rt.flows(0) {
+        let ft = types.flow(flow).expect("typed");
+        for seed in 0..30u64 {
+            let mut g = Gen::new(&layouts, seed * 7919 + flow.inputs.len() as u64);
+            let inputs: Vec<(String, Value)> = ft
+                .inputs
+                .iter()
+                .map(|(n, t)| (n.clone(), g.value(&layouts, *t)))
+                .collect();
+            let in_order = seed % 2 == 0;
+            let want = run(&p, Engine::Vm, &flow.name.name, &inputs, in_order);
+            // `-a` of the least integer: the virtual machine's `-` panics in
+            // a debug build (and gives the least integer again in a release
+            // build, as the typed engine does in both).
+            if want == Err(Halt::Error("the run crashed".into())) && cfg!(debug_assertions) {
+                continue;
+            }
+            let got = run(&p, Engine::Typed, &flow.name.name, &inputs, in_order);
+            assert!(
+                same(&want, &got),
+                "flow `{}` on {inputs:?}:\n  vm:    {want:?}\n  typed: {got:?}",
+                flow.name.name
+            );
+            runs += 1;
+            failed += usize::from(want.is_err());
+        }
+    }
+    count_blocks(false);
+    // Both ways are taken: values that fail an instruction, and others.
+    assert!(
+        runs > 1500 && failed > 50 && failed < runs / 2,
+        "{runs} runs, {failed} failed"
+    );
+}
+
+/// Values made by hand, at the edges each instruction has.
+#[test]
+fn edges_give_what_the_virtual_machine_gives() {
+    let p = project();
+    count_blocks(true);
+    let int = |n: i64| Value::Int(n);
+    let text = |s: &str| Value::text(s);
+    let cases: Vec<(&str, Vec<(&str, Value)>)> = vec![
+        ("int_add", vec![("a", int(i64::MAX)), ("b", int(1))]),
+        ("int_sub", vec![("a", int(i64::MIN)), ("b", int(1))]),
+        ("int_mul", vec![("a", int(i64::MAX)), ("b", int(2))]),
+        ("int_div", vec![("a", int(-7)), ("b", int(2))]),
+        ("int_div", vec![("a", int(7)), ("b", int(0))]),
+        ("int_div", vec![("a", int(i64::MIN)), ("b", int(-1))]),
+        ("int_rem", vec![("a", int(7)), ("b", int(-2))]),
+        ("int_rem", vec![("a", int(-7)), ("b", int(2))]),
+        (
+            "int_cmp",
+            vec![("a", int(i64::MAX)), ("b", int(i64::MAX - 1))],
+        ),
+        ("num_div", vec![("a", Value::Num(1.5)), ("b", int(0))]),
+        ("num_ops", vec![("a", Value::Num(2.0)), ("b", int(2))]),
+        ("num_cmp", vec![("a", Value::Num(62.0)), ("b", int(62))]),
+        (
+            "text_part",
+            vec![
+                ("t", text("héllo wörld, a longer text")),
+                ("i", int(-3)),
+                ("j", int(4)),
+            ],
+        ),
+        (
+            "text_part",
+            vec![("t", text("abc")), ("i", int(3)), ("j", int(1))],
+        ),
+        (
+            "text_lists",
+            vec![("t", text("a,b\r\nc")), ("sep", text(""))],
+        ),
+        ("character", vec![("n", int(0x1F600))]),
+        ("character", vec![("n", int(-1))]),
+        (
+            "list_item",
+            vec![("items", Value::list(vec![])), ("i", int(1))],
+        ),
+        ("list_ends", vec![("items", Value::list(vec![]))]),
+        (
+            "list_part",
+            vec![
+                ("items", Value::list(vec![int(1), int(2), int(3)])),
+                ("i", int(0)),
+                ("j", int(9)),
+            ],
+        ),
+        (
+            "table_ops",
+            vec![
+                ("t", Value::table(Default::default())),
+                ("k", text("a")),
+                ("v", int(3)),
+            ],
+        ),
+        ("repeats", vec![("n", int(20_000))]),
+        ("deep", vec![("n", int(990))]),
+        ("deep", vec![("n", int(5000))]),
+        ("stops", vec![("t", text(""))]),
+        (
+            "structural",
+            vec![("t", text("kept as an extra field")), ("n", int(1))],
+        ),
+        ("together_ask", vec![("t", text("fine"))]),
+    ];
+    for (flow, inputs) in cases {
+        let inputs: Vec<(String, Value)> = inputs
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
+        for in_order in [false, true] {
+            let want = run(&p, Engine::Vm, flow, &inputs, in_order);
+            let got = run(&p, Engine::Typed, flow, &inputs, in_order);
+            assert!(
+                same(&want, &got),
+                "flow `{flow}` on {inputs:?}:\n  vm:    {want:?}\n  typed: {got:?}"
+            );
+        }
+    }
+    count_blocks(false);
+}
+
+/// A flow where the checker warned of a value that may be missing (W0280)
+/// runs whole on the dynamic engine, and so does a flow that runs it: the
+/// value goes on as it does today, instead of failing where the typed code
+/// would take it to be there (spec/typed.md §6.6).
+#[test]
+fn flows_that_ignore_w0280_run_on_the_dynamic_engine() {
+    let src = "
+assessment has:
+    amount: number, optional
+
+flow risky assessment, gives yes/no:
+    finish with assessment.amount > 5
+
+flow bump assessment, gives number:
+    finish with assessment.amount + 1
+
+flow calls_risky a as assessment, gives text:
+    set r to run risky with assessment: a
+    set b to run bump with assessment: a
+    if r:
+        finish with \"big \" + text_of(b)
+    finish with \"small \" + text_of(b)
+
+flow safe a as assessment, gives number:
+    if a.amount is not missing:
+        finish with a.amount + 1
+    finish with 0
+";
+    let (p, _) = from_memory(&[("main.prom", src)]);
+    let rt = Runtime::new(&p, &FirstOption);
+    let prog = rt.typed_program();
+    let mode = |name: &str| prog.flows.iter().find(|f| f.tir.name == name).unwrap().mode;
+    assert_eq!(mode("risky"), Mode::Dynamic(UNSOUND));
+    assert_eq!(mode("bump"), Mode::Dynamic(UNSOUND));
+    assert_eq!(mode("calls_risky"), Mode::Dynamic(RUNS_UNSOUND));
+    assert_eq!(mode("safe"), Mode::Typed);
+    for (flow, input) in [
+        ("risky", "assessment"),
+        ("bump", "assessment"),
+        ("calls_risky", "a"),
+        ("safe", "a"),
+    ] {
+        for v in [
+            Value::record(Default::default()),
+            Value::record([("amount".to_string(), Value::Int(7))].into()),
+        ] {
+            let inputs = vec![(input.to_string(), v)];
+            let want = run(&p, Engine::Vm, flow, &inputs, false);
+            let got = run(&p, Engine::Typed, flow, &inputs, false);
+            assert!(same(&want, &got), "{flow}: {want:?} / {got:?}");
+        }
+    }
+}
+
+#[test]
+fn operations_are_small() {
+    assert!(
+        std::mem::size_of::<Op>() <= 24,
+        "{}",
+        std::mem::size_of::<Op>()
+    );
+}
+
+/// A few flows of each kind on the typed engine, small enough for Miri
+/// (`cargo +nightly miri test --no-default-features --lib
+/// tvm::tests::miri`): records kept in place and boxed, `with` held once
+/// and shared, lists grown, tables, a widened structural record, a choice
+/// with fields, texts long and short, calls and a failure that unwinds.
+#[test]
+fn miri_flows_run_typed() {
+    let p = project();
+    let int = |n: i64| Value::Int(n);
+    let text = |s: &str| Value::text(s);
+    let rec = |f: Vec<(&str, Value)>| {
+        Value::record(f.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
+    };
+    let point = |x: i64, label: Option<&str>| {
+        let mut f = vec![("x", int(x)), ("y", int(2))];
+        if let Some(l) = label {
+            f.push(("label", text(l)));
+        }
+        rec(f)
+    };
+    let wide = rec(vec![
+        ("a", text("a")),
+        ("b", text("b")),
+        ("c", text("a text longer than fourteen")),
+        ("d", int(1)),
+        ("e", int(2)),
+        ("f", Value::list(vec![int(3)])),
+    ]);
+    let circle = rec(vec![
+        ("kind", Value::Choice("circle".into())),
+        ("line", int(1)),
+        ("radius", int(2)),
+    ]);
+    let table = Value::table([("a".to_string(), int(1))].into());
+    let cases: Vec<(&str, Vec<(&str, Value)>)> = vec![
+        (
+            "record_with",
+            vec![
+                ("p", point(1, Some("a label longer than fourteen"))),
+                ("n", int(5)),
+            ],
+        ),
+        ("calls", vec![("p", point(3, None)), ("n", int(4))]),
+        (
+            "list_add",
+            vec![
+                ("items", Value::list(vec![point(1, None)])),
+                ("p", point(2, Some("b"))),
+            ],
+        ),
+        (
+            "table_ops",
+            vec![
+                ("t", table),
+                ("k", text("a key longer than fourteen")),
+                ("v", int(3)),
+            ],
+        ),
+        (
+            "structural",
+            vec![("t", text("kept as an extra field")), ("n", int(1))],
+        ),
+        ("structural_list", vec![("t", text("x")), ("n", int(1))]),
+        ("wide_with", vec![("w", wide), ("t", text("t"))]),
+        ("shape_area", vec![("s", circle)]),
+        (
+            "text_part",
+            vec![
+                ("t", text("héllo wörld, a longer text")),
+                ("i", int(2)),
+                ("j", int(20)),
+            ],
+        ),
+        (
+            "list_item",
+            vec![("items", Value::list(vec![point(1, None)])), ("i", int(2))],
+        ),
+    ];
+    for (flow, inputs) in cases {
+        let inputs: Vec<(String, Value)> = inputs
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
+        let want = run(&p, Engine::Vm, flow, &inputs, true);
+        let got = run(&p, Engine::Typed, flow, &inputs, true);
+        assert!(same(&want, &got), "{flow}: {want:?} / {got:?}");
+    }
+}

@@ -98,6 +98,7 @@ impl Fixed {
         unsafe {
             let block = alloc_block(HEAD + size);
             (*(block as *const AtomicUsize)).store(IMMORTAL, Ordering::Relaxed);
+            track::immortal(block, true);
             (block.add(HEAD) as *mut u64).write(k as u64);
             Fixed {
                 block,
@@ -113,6 +114,7 @@ impl Fixed {
 
 impl Drop for Fixed {
     fn drop(&mut self) {
+        track::immortal(self.block, false);
         // SAFETY: made by `alloc_block(self.size)`; the values pointing at
         // it are gone (they must not outlive the layouts).
         unsafe { free_block_raw(self.block, self.size) }
@@ -133,13 +135,11 @@ unsafe fn alloc_block(size: usize) -> *mut u8 {
     }
     // SAFETY: the block is at least a word long, and aligned to 8.
     unsafe { (*(block as *const AtomicUsize)).store(1, Ordering::Relaxed) };
-    #[cfg(test)]
     track::made(block);
     block
 }
 
 unsafe fn free_block_raw(block: *mut u8, size: usize) {
-    #[cfg(test)]
     track::freed(block);
     // SAFETY: made by `alloc_block(size)`.
     unsafe { std::alloc::dealloc(block, raw_layout(size)) }
@@ -149,14 +149,12 @@ unsafe fn free_block_raw(block: *mut u8, size: usize) {
 /// fields), as a pointer.
 fn boxed<T>(b: Box<Boxed<T>>) -> *mut Boxed<T> {
     let b = Box::into_raw(b);
-    #[cfg(test)]
     track::made(b as *const u8);
     b
 }
 
 /// The `Box` of a block made by [`boxed`], to be freed.
 unsafe fn unboxed<T>(b: *mut u8) -> Box<Boxed<T>> {
-    #[cfg(test)]
     track::freed(b);
     // SAFETY: made by `boxed` with a `T`.
     unsafe { Box::from_raw(b as *mut Boxed<T>) }
@@ -165,7 +163,6 @@ unsafe fn unboxed<T>(b: *mut u8) -> Box<Boxed<T>> {
 /// One more holder of `block`.
 #[inline]
 unsafe fn retain(block: *mut u8) {
-    #[cfg(test)]
     track::used(block, "a count added to");
     // SAFETY: every block starts with its count.
     let count = unsafe { &*(block as *const AtomicUsize) };
@@ -178,7 +175,6 @@ unsafe fn retain(block: *mut u8) {
 /// freed).
 #[inline]
 unsafe fn release(block: *mut u8) -> bool {
-    #[cfg(test)]
     track::used(block, "a count taken from");
     // SAFETY: every block starts with its count.
     let count = unsafe { &*(block as *const AtomicUsize) };
@@ -190,6 +186,115 @@ unsafe fn release(block: *mut u8) -> bool {
         return true;
     }
     false
+}
+
+/// The values that crossed between typed memory and `Value`s during a run
+/// of the typed engine (`ToDyn`, `FromDyn`), so that a value that crosses
+/// again is not converted again: a list, table, boxed record or choice with
+/// fields made into a `Value` gives the same `Value` the next time (with
+/// what it remembers of its shape), and that `Value` made typed again gives
+/// the same block. Each entry holds one count of its block and a clone of
+/// its `Value`, so neither changes in place nor goes while it is kept; an
+/// entry is the same value both ways (`FromDyn(ToDyn(x)) = x`, spec/typed.md
+/// §3.10), for one type. [`Crossings::clear`] lets them go.
+#[derive(Default)]
+pub struct Crossings {
+    /// By the address of a block and its type: its `Value`.
+    values: HashMap<(usize, u32), (Value, *mut u8), AddrHash>,
+    /// By the address of a `Value`'s payload and a type: the block.
+    blocks: HashMap<(usize, u32), *mut u8, AddrHash>,
+}
+
+/// The most entries kept: past them, all are let go.
+const CROSSINGS_KEPT: usize = 1 << 17;
+
+type AddrHash = std::hash::BuildHasherDefault<AddrHasher>;
+
+/// A hasher for pairs of an address and a number.
+#[derive(Default)]
+struct AddrHasher(u64);
+
+impl std::hash::Hasher for AddrHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_u64(u64::from(b));
+        }
+    }
+
+    fn write_u64(&mut self, n: u64) {
+        self.0 = (self.0.rotate_left(26) ^ n).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+
+    fn write_u32(&mut self, n: u32) {
+        self.write_u64(u64::from(n));
+    }
+
+    fn write_usize(&mut self, n: usize) {
+        self.write_u64(n as u64);
+    }
+}
+
+impl Crossings {
+    /// Remembers that block `b`, of a value of type `t`, is `v`.
+    unsafe fn remember(&mut self, l: &Layouts, b: *mut u8, t: TypeId, v: &Value) {
+        let Some(a) = value_addr(v) else { return };
+        if self.values.len() >= CROSSINGS_KEPT {
+            self.clear(l);
+        }
+        if self.values.contains_key(&(b.addr(), t.0)) || self.blocks.contains_key(&(a, t.0)) {
+            return;
+        }
+        // SAFETY: a live block of a value of `t`: one more holder.
+        unsafe { retain(b) };
+        self.values.insert((b.addr(), t.0), (v.clone(), b));
+        self.blocks.insert((a, t.0), b);
+    }
+
+    /// Lets every entry go: one count less of each block, each `Value`
+    /// dropped.
+    pub fn clear(&mut self, l: &Layouts) {
+        for ((_, t), (_, b)) in self.values.drain() {
+            // SAFETY: the entry held one count of the block, of type `t`.
+            unsafe { l.release_block(TypeId(t), b) };
+        }
+        self.blocks.clear();
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
+}
+
+/// The address of the payload of a list, table or record `Value`, which
+/// values sharing it share.
+fn value_addr(v: &Value) -> Option<usize> {
+    match v {
+        Value::List(a) => Some(std::sync::Arc::as_ptr(a).addr()),
+        Value::Table(a) => Some(std::sync::Arc::as_ptr(a).addr()),
+        Value::Record(r) => Some(r.addr()),
+        _ => None,
+    }
+}
+
+/// The block of the value of a layout of kind `kind` at `p`, when it is one
+/// that crossings remember (a list that is not empty, a table, a boxed
+/// record, a choice with fields).
+unsafe fn crossing_block(kind: &Kind, p: *const u8) -> Option<*mut u8> {
+    let b = match kind {
+        Kind::List { .. }
+        | Kind::Table { .. }
+        | Kind::Record { boxed: true, .. }
+        | Kind::Variant(_) => {
+            // SAFETY: the word of a block.
+            unsafe { rd_ptr(p) }
+        }
+        _ => return None,
+    };
+    (!b.is_null() && b != empty_list()).then_some(b)
 }
 
 #[inline]
@@ -451,6 +556,42 @@ impl Layouts {
     /// `p` holds a value of `t` ([module docs](self)).
     pub unsafe fn to_dyn(&self, t: TypeId, p: *const u8) -> Value {
         // SAFETY: as the caller promises.
+        unsafe { self.to_dyn_in(t, p, None) }
+    }
+
+    /// [`Layouts::to_dyn`], the `Value` of a block that crossed before
+    /// taken from `cx` (and a block that crosses for the first time
+    /// remembered there).
+    ///
+    /// # Safety
+    ///
+    /// As [`Layouts::to_dyn`]; `cx` holds only crossings of these layouts.
+    pub(crate) unsafe fn to_dyn_in(
+        &self,
+        t: TypeId,
+        p: *const u8,
+        mut cx: Option<&mut Crossings>,
+    ) -> Value {
+        // A block that crossed before: its `Value` again.
+        if let Some(c) = cx.as_deref_mut()
+            && let Some(b) = unsafe { crossing_block(&self.get(t).kind, p) }
+            && let Some((v, _)) = c.values.get(&(b.addr(), t.0))
+        {
+            return v.clone();
+        }
+        // SAFETY: as the caller promises.
+        let v = unsafe { self.to_dyn_new(t, p, cx.as_deref_mut()) };
+        if let Some(c) = cx
+            && let Some(b) = unsafe { crossing_block(&self.get(t).kind, p) }
+        {
+            // SAFETY: a block of a value of `t`.
+            unsafe { c.remember(self, b, t, &v) };
+        }
+        v
+    }
+
+    unsafe fn to_dyn_new(&self, t: TypeId, p: *const u8, mut cx: Option<&mut Crossings>) -> Value {
+        // SAFETY: as the caller promises.
         unsafe {
             match &self.get(t).kind {
                 Kind::Integer => Value::Int((p as *const i64).read()),
@@ -472,7 +613,13 @@ impl Layouts {
                     let size = self.get(*item).size;
                     Value::list(
                         (0..len)
-                            .map(|i| self.to_dyn(*item, b.add(LIST_ITEMS + i * size)))
+                            .map(|i| {
+                                self.to_dyn_in(
+                                    *item,
+                                    b.add(LIST_ITEMS + i * size),
+                                    cx.as_deref_mut(),
+                                )
+                            })
                             .collect(),
                     )
                 }
@@ -485,7 +632,14 @@ impl Layouts {
                         .index
                         .iter()
                         .map(|(k, &i)| {
-                            (k.clone(), self.to_dyn(*item, items.add(i as usize * size)))
+                            (
+                                k.clone(),
+                                self.to_dyn_in(
+                                    *item,
+                                    items.add(i as usize * size),
+                                    cx.as_deref_mut(),
+                                ),
+                            )
                         })
                         .collect();
                     Value::table_of(entries)
@@ -498,7 +652,7 @@ impl Layouts {
                         Niche::Flag { at, .. } => *at,
                         _ => 0,
                     };
-                    self.to_dyn(*inner, p.add(at))
+                    self.to_dyn_in(*inner, p.add(at), cx)
                 }
                 Kind::Record { body, boxed } => {
                     let base = if *boxed {
@@ -507,7 +661,7 @@ impl Layouts {
                         p
                     };
                     let mut out = Vec::with_capacity(body.fields.len());
-                    self.body_to_dyn(body, base, &mut out);
+                    self.body_to_dyn(body, base, &mut out, cx);
                     sorted_record(out)
                 }
                 Kind::Variant(v) => {
@@ -521,7 +675,7 @@ impl Layouts {
                     } else {
                         let o = &v.options[option as usize];
                         out.push((name_kind(), Value::Choice(o.name.clone())));
-                        self.body_to_dyn(&o.body, base, &mut out);
+                        self.body_to_dyn(&o.body, base, &mut out, cx);
                     }
                     sorted_record(out)
                 }
@@ -547,6 +701,7 @@ impl Layouts {
         body: &super::layout::Body,
         base: *const u8,
         out: &mut Vec<(Name, Value)>,
+        mut cx: Option<&mut Crossings>,
     ) {
         // SAFETY: a body of `body`'s layout at `base`.
         unsafe {
@@ -555,7 +710,10 @@ impl Layouts {
                 if f.bit.is_some_and(|b| bit(base.add(body.absent), b)) {
                     continue;
                 }
-                out.push((f.name.clone(), self.to_dyn(f.ty, base.add(f.offset))));
+                out.push((
+                    f.name.clone(),
+                    self.to_dyn_in(f.ty, base.add(f.offset), cx.as_deref_mut()),
+                ));
             }
             extra_to_dyn(base.add(body.extra), out);
         }
@@ -573,6 +731,54 @@ impl Layouts {
     /// `dst` is room for a value of `t`, all zero. On `Err`, what is at
     /// `dst` must be dropped ([`Layouts::drop_value`]) or leaks.
     pub unsafe fn adopt_at(&self, t: TypeId, v: &Value, dst: *mut u8) -> Result<(), String> {
+        // SAFETY: as the caller promises.
+        unsafe { self.adopt_in(t, v, dst, None) }
+    }
+
+    /// [`Layouts::adopt_at`], the block of a `Value` that crossed before
+    /// taken from `cx` (one more count of it), and a block made for a
+    /// `Value` remembered there.
+    ///
+    /// # Safety
+    ///
+    /// As [`Layouts::adopt_at`]; `cx` holds only crossings of these
+    /// layouts.
+    pub(crate) unsafe fn adopt_in(
+        &self,
+        t: TypeId,
+        v: &Value,
+        dst: *mut u8,
+        mut cx: Option<&mut Crossings>,
+    ) -> Result<(), String> {
+        let key = value_addr(v).map(|a| (a, t.0));
+        if let (Some(c), Some(key)) = (cx.as_deref_mut(), key)
+            && let Some(&b) = c.blocks.get(&key)
+        {
+            // SAFETY: the cache holds a count of the block.
+            unsafe {
+                retain(b);
+                wr_ptr(dst, b);
+            }
+            return Ok(());
+        }
+        // SAFETY: as the caller promises.
+        unsafe { self.adopt_new(t, v, dst, cx.as_deref_mut()) }?;
+        if let (Some(c), Some(_)) = (cx, key)
+            && let Some(b) = unsafe { crossing_block(&self.get(t).kind, dst) }
+        {
+            // SAFETY: the block just made for `v`.
+            unsafe { c.remember(self, b, t, v) };
+        }
+        Ok(())
+    }
+
+    unsafe fn adopt_new(
+        &self,
+        t: TypeId,
+        v: &Value,
+        dst: *mut u8,
+        mut cx: Option<&mut Crossings>,
+    ) -> Result<(), String> {
         // SAFETY: as the caller promises.
         unsafe {
             match (&self.get(t).kind, v) {
@@ -610,7 +816,7 @@ impl Layouts {
                     (b.add(LIST_CAP) as *mut usize).write(items.len());
                     wr_ptr(dst, b);
                     for (i, x) in items.iter().enumerate() {
-                        self.adopt_at(*item, x, b.add(LIST_ITEMS + i * size))?;
+                        self.adopt_in(*item, x, b.add(LIST_ITEMS + i * size), cx.as_deref_mut())?;
                     }
                 }
                 (Kind::Table { item }, Value::Table(entries)) => {
@@ -630,7 +836,7 @@ impl Layouts {
                     let items = (*table).data.items.as_mut_ptr() as *mut u8;
                     for (i, (k, x)) in entries.iter().enumerate() {
                         (*table).data.index.insert(k.clone(), i as u32);
-                        self.adopt_at(*item, x, items.add(i * size))?;
+                        self.adopt_in(*item, x, items.add(i * size), cx.as_deref_mut())?;
                     }
                 }
                 (Kind::Optional { .. }, Value::Missing) => {
@@ -641,7 +847,7 @@ impl Layouts {
                         Niche::Flag { at, .. } => *at,
                         _ => 0,
                     };
-                    self.adopt_at(*inner, v, dst.add(at))?;
+                    self.adopt_in(*inner, v, dst.add(at), cx)?;
                 }
                 (Kind::Record { body, boxed }, Value::Record(r)) => {
                     let base = if *boxed {
@@ -651,7 +857,7 @@ impl Layouts {
                     } else {
                         dst
                     };
-                    self.adopt_body(body, r.iter(), base)?;
+                    self.adopt_body(body, r.iter(), base, cx)?;
                 }
                 (Kind::Variant(var), Value::Record(r)) => {
                     let kind = match r.kind() {
@@ -676,7 +882,7 @@ impl Layouts {
                             let b = alloc_block(HEAD + o.body.size);
                             wr_ptr(dst, b);
                             (b.add(HEAD) as *mut u64).write(k as u64);
-                            self.adopt_body(&o.body, rest, b.add(HEAD))?;
+                            self.adopt_body(&o.body, rest, b.add(HEAD), cx)?;
                         }
                         None => {
                             let b = alloc_block(HEAD + OUTSIDE_SIZE);
@@ -704,6 +910,7 @@ impl Layouts {
         body: &super::layout::Body,
         fields: impl Iterator<Item = (&'v Name, &'v Value)>,
         base: *mut u8,
+        mut cx: Option<&mut Crossings>,
     ) -> Result<(), String> {
         let mut seen = vec![false; body.fields.len()];
         let mut extra: Extra = vec![];
@@ -713,7 +920,7 @@ impl Layouts {
                     let f = &body.fields[i as usize];
                     seen[i as usize] = true;
                     // SAFETY: the field's room in the body.
-                    unsafe { self.adopt_at(f.ty, x, base.add(f.offset)) }
+                    unsafe { self.adopt_in(f.ty, x, base.add(f.offset), cx.as_deref_mut()) }
                         .map_err(|e| format!("{}: {e}", f.name))?;
                 }
                 None => extra.push((n.clone(), x.clone())),
@@ -986,53 +1193,116 @@ pub fn same_value(a: &Value, b: &Value) -> bool {
     }
 }
 
-#[cfg(test)]
 pub(crate) mod prims;
 
-/// Counts the blocks made and not yet freed on this thread, for tests: a
-/// block freed twice, or counted after it was freed, panics before its
-/// memory is touched; what is still made at the end of a test is a leak.
-#[cfg(test)]
-pub(crate) mod track {
+/// Counts the blocks made and not yet freed on a thread, in debug builds
+/// (tests, and `tests/engines.rs` with the typed engine): a block freed
+/// twice, or counted after it was freed, panics before its memory is
+/// touched; what is still made at the end of a run is a leak. Counting is
+/// off until [`track::start`]; in release builds every function here does
+/// nothing.
+pub mod track {
+    #[cfg(debug_assertions)]
     use std::cell::{Cell, RefCell};
+    #[cfg(debug_assertions)]
     use std::collections::HashSet;
 
+    #[cfg(debug_assertions)]
     thread_local! {
         static ON: Cell<bool> = const { Cell::new(false) };
         static LIVE: RefCell<HashSet<usize>> = RefCell::new(HashSet::new());
     }
 
+    /// The immortal blocks of options without fields, of every thread
+    /// (layouts are shared): live while their layouts are.
+    #[cfg(debug_assertions)]
+    static IMMORTAL: std::sync::Mutex<Option<HashSet<usize>>> = std::sync::Mutex::new(None);
+
+    /// Notes that immortal block `b` is made (`made`) or freed.
+    pub(super) fn immortal(b: *const u8, made: bool) {
+        #[cfg(debug_assertions)]
+        {
+            let mut set = IMMORTAL.lock().unwrap_or_else(|e| e.into_inner());
+            let set = set.get_or_insert_with(HashSet::new);
+            if made {
+                set.insert(b.addr());
+            } else {
+                set.remove(&b.addr());
+            }
+        }
+        #[cfg(not(debug_assertions))]
+        let _ = (b, made);
+    }
+
+    #[cfg(debug_assertions)]
     fn on() -> bool {
         ON.with(|o| o.get())
     }
 
-    /// Starts counting (the blocks made before are not known).
+    /// Whether blocks are counted on this thread.
+    pub fn counting() -> bool {
+        #[cfg(debug_assertions)]
+        return on();
+        #[cfg(not(debug_assertions))]
+        false
+    }
+
+    /// Starts counting on this thread (the blocks made before are not
+    /// known).
     pub fn start() {
-        LIVE.with(|l| l.borrow_mut().clear());
-        ON.with(|o| o.set(true));
+        #[cfg(debug_assertions)]
+        {
+            LIVE.with(|l| l.borrow_mut().clear());
+            ON.with(|o| o.set(true));
+        }
     }
 
     pub fn stop() {
-        ON.with(|o| o.set(false));
-        LIVE.with(|l| l.borrow_mut().clear());
+        #[cfg(debug_assertions)]
+        {
+            ON.with(|o| o.set(false));
+            LIVE.with(|l| l.borrow_mut().clear());
+        }
     }
 
     /// How many blocks are made and not freed.
     pub fn live() -> usize {
-        LIVE.with(|l| l.borrow().len())
+        #[cfg(debug_assertions)]
+        return LIVE.with(|l| l.borrow().len());
+        #[cfg(not(debug_assertions))]
+        0
     }
 
     pub fn is_live(b: *const u8) -> bool {
-        !on() || LIVE.with(|l| l.borrow().contains(&b.addr())) || b == super::empty_list()
-    }
-
-    pub(super) fn made(b: *const u8) {
-        if on() {
-            LIVE.with(|l| assert!(l.borrow_mut().insert(b.addr()), "a block made twice"));
+        #[cfg(debug_assertions)]
+        return !on()
+            || LIVE.with(|l| l.borrow().contains(&b.addr()))
+            || b == super::empty_list()
+            || IMMORTAL
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .is_some_and(|s| s.contains(&b.addr()));
+        #[cfg(not(debug_assertions))]
+        {
+            let _ = b;
+            true
         }
     }
 
+    #[inline(always)]
+    pub(super) fn made(b: *const u8) {
+        #[cfg(debug_assertions)]
+        if on() {
+            LIVE.with(|l| assert!(l.borrow_mut().insert(b.addr()), "a block made twice"));
+        }
+        #[cfg(not(debug_assertions))]
+        let _ = b;
+    }
+
+    #[inline(always)]
     pub(super) fn freed(b: *const u8) {
+        #[cfg(debug_assertions)]
         if on() {
             LIVE.with(|l| {
                 assert!(
@@ -1041,10 +1311,16 @@ pub(crate) mod track {
                 )
             });
         }
+        #[cfg(not(debug_assertions))]
+        let _ = b;
     }
 
     /// Panics unless `b` is live: `what` is done to it.
+    #[inline(always)]
     pub(super) fn used(b: *const u8, what: &str) {
+        #[cfg(debug_assertions)]
         assert!(is_live(b), "{what} a block already freed: {b:p}");
+        #[cfg(not(debug_assertions))]
+        let _ = (b, what);
     }
 }

@@ -30,7 +30,7 @@ tir flow ends (23 registers, 480 bytes; gives integer):
     r8 = const 1
     jmp b1
   b1:
-    r9 = icmp lt r7, r6
+    r9 = icmp exact lt r7, r6
     br r9, b2, b3
   b2:
     drop r2
@@ -103,7 +103,7 @@ tir flow tally (32 registers, 336 bytes; gives integer):
     r6 = const 1
     jmp b1
   b1:
-    r7 = icmp lt r5, r4
+    r7 = icmp exact lt r5, r4
     br r7, b2, b3
   b2:
     r3 = item_at r0, r5
@@ -130,7 +130,7 @@ tir flow tally (32 registers, 336 bytes; gives integer):
     table_set once r2[r3], r13
     jmp b1
   b7:
-    r19 = icmp lt r17, r16
+    r19 = icmp exact lt r17, r16
     br r19, b8, b9
   b8:
     r15 = item_at r14, r17
@@ -199,7 +199,7 @@ tir flow area (17 registers, 136 bytes; gives integer):
   b3:
     ret r2
   b4:
-    r8 = icmp le r4, r5
+    r8 = icmp exact le r4, r5
     br r8, b5, b8
   b5:
     r6 = copy r4
@@ -208,7 +208,7 @@ tir flow area (17 registers, 136 bytes; gives integer):
     r1 = iadd r1, r10
     jmp b6
   b6:
-    r11 = icmp eq r4, r5
+    r11 = icmp exact eq r4, r5
     br r11, b8, b7
   b7:
     r4 = iadd r4, r7

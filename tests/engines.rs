@@ -1,8 +1,10 @@
 //! The engines that run flows give the same results: the virtual machine
 //! (the default, `src/runtime/vm.rs`), the tree interpreter
-//! (`PROM_INTERP=tree`, `src/runtime/code.rs`) and, where it is built in,
-//! the experimental native engine (`PROM_ENGINE=native`,
-//! `src/runtime/native/`).
+//! (`PROM_INTERP=tree`, `src/runtime/code.rs`), the typed virtual machine
+//! (`PROM_ENGINE=typed`, `src/runtime/tvm.rs`, which counts the blocks of
+//! each run here: a run that leaves one, or frees one twice, panics) and,
+//! where it is built in, the experimental native engine
+//! (`PROM_ENGINE=native`, `src/runtime/native/`).
 //!
 //! For every project and `.prom` file under `examples/` and
 //! `tests/fixtures/offline/`, and for `selfhost/`, each engine runs:
@@ -16,9 +18,9 @@
 //!   (`prom test --selfhost`), which must give the same outcomes.
 //!
 //! All must agree exactly, byte for byte, and the checker written in prom
-//! must agree with the Rust one. The virtual machine and the native engine
-//! must also give the same document of the checker written in prom for
-//! every checker input: each `.prom` file under `examples/`,
+//! must agree with the Rust one. The virtual machine, the typed virtual
+//! machine and the native engine must also give the same document of the
+//! checker written in prom for every checker input: each `.prom` file under `examples/`,
 //! `tests/fixtures/` and `selfhost/`, and each folder that holds one. The engine is chosen for the whole process,
 //! so everything runs in one test. The native engine runs twice, with a
 //! cache of compiled code: compiling, then loading each flow from the
@@ -117,6 +119,10 @@ fn the_engines_agree() {
         all.iter().map(|t| results(t)).collect::<Vec<_>>()
     };
     let mut engines = vec![("tree", run_all(Engine::Tree))];
+    // The typed engine, its blocks counted (debug builds).
+    prom::runtime::count_blocks(true);
+    engines.push(("typed", run_all(Engine::Typed)));
+    prom::runtime::count_blocks(false);
     if Engine::native_available() {
         // Twice, with a cache of compiled code: compiled (and written to
         // the cache), then found in the cache.
@@ -144,9 +150,7 @@ fn the_engines_agree() {
     }
     let vm = run_all(Engine::Vm);
     Engine::set_default(Engine::Vm);
-    if Engine::native_available() {
-        selfhost::on_large_stack(every_checker_input_agrees);
-    }
+    selfhost::on_large_stack(every_checker_input_agrees);
 
     let mut differ = vec![];
     for (i, (target, (v, doc))) in all.iter().zip(&vm).enumerate() {
@@ -215,7 +219,8 @@ fn checker_inputs() -> Vec<PathBuf> {
 }
 
 /// The document of the checker written in prom for every checker input,
-/// under the virtual machine and the native engine: the same, byte for byte.
+/// under the virtual machine, the typed virtual machine and the native
+/// engine: the same, byte for byte.
 fn every_checker_input_agrees() {
     let inputs = checker_inputs();
     assert!(inputs.len() > 80, "found only {} inputs", inputs.len());
@@ -235,21 +240,29 @@ fn every_checker_input_agrees() {
             })
             .collect::<Vec<_>>()
     };
-    let native = documents(Engine::Native);
+    let mut others = vec![];
+    if Engine::native_available() {
+        others.push(("native", documents(Engine::Native)));
+    }
+    prom::runtime::count_blocks(true);
+    others.push(("typed", documents(Engine::Typed)));
+    prom::runtime::count_blocks(false);
     let vm = documents(Engine::Vm);
     Engine::set_default(Engine::Vm);
-    let differ: Vec<String> = inputs
-        .iter()
-        .zip(native.iter().zip(&vm))
-        .filter(|(_, (n, v))| n != v)
-        .map(|(t, (n, v))| format!("{}:\n--- native\n{n}\n--- vm\n{v}", t.display()))
-        .collect();
-    assert!(
-        differ.is_empty(),
-        "the native engine and the virtual machine disagree on {} checker input(s):\n{}",
-        differ.len(),
-        differ.join("\n")
-    );
+    for (name, docs) in &others {
+        let differ: Vec<String> = inputs
+            .iter()
+            .zip(docs.iter().zip(&vm))
+            .filter(|(_, (n, v))| n != v)
+            .map(|(t, (n, v))| format!("{}:\n--- {name}\n{n}\n--- vm\n{v}", t.display()))
+            .collect();
+        assert!(
+            differ.is_empty(),
+            "the {name} engine and the virtual machine disagree on {} checker input(s):\n{}",
+            differ.len(),
+            differ.join("\n")
+        );
+    }
 }
 
 // ----- `prom build` and the cache of native code -----
@@ -605,6 +618,84 @@ fn built_executables_agree_with_prom_run() {
     );
     assert_eq!((&got.code, &got.stdout), (&want.code, &want.stdout));
     assert_eq!(got_trace, want_trace);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `prom run` on the typed virtual machine does what it does on the
+/// virtual machine: for the flow of each test of each example and fixture,
+/// with the test's inputs and a provider answering what the test pretends,
+/// the same output, messages and exit code, byte for byte, and a trace with
+/// the same content (spec/typed.md §6.6).
+#[cfg(unix)]
+#[test]
+fn typed_runs_agree_with_the_virtual_machine() {
+    let dir = scratch("typed-runs");
+    let providers = dir.join("providers");
+    std::fs::create_dir_all(&providers).unwrap();
+    fake_providers(&providers);
+    let cases = cases();
+    assert!(cases.len() > 15, "found only {} cases", cases.len());
+    let run = |engine: &str, case: &Case, state: &Path, trace: bool| {
+        let project = case.file.parent().unwrap().to_path_buf();
+        let traces = project.join(".prom-traces");
+        let before = files_in(&traces);
+        let mut cmd = isolated(&prom_exe(), &providers);
+        cmd.current_dir(&project)
+            .arg("run")
+            .arg(&case.file)
+            .args(["--flow", &case.flow, "--input", &case.input])
+            .env("PROM_ENGINE", engine);
+        if !trace {
+            cmd.arg("--no-trace");
+        }
+        let r = run_case(cmd, case, state);
+        let new: Vec<PathBuf> = files_in(&traces)
+            .into_iter()
+            .filter(|f| !before.contains(f))
+            .collect();
+        let json = new.first().map(|f| {
+            let mut j: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(f).unwrap()).unwrap();
+            forget_times(&mut j);
+            j
+        });
+        for f in new {
+            let _ = std::fs::remove_file(f);
+        }
+        (
+            Ran {
+                stderr: without_trace_line(&r.stderr),
+                ..r
+            },
+            json,
+        )
+    };
+    let mut differ = vec![];
+    let mut finished = 0;
+    for (i, case) in cases.iter().enumerate() {
+        let state = dir.join(format!("state-{i}"));
+        // With traces for the first few, without for the others.
+        let trace = i < 12;
+        let want = run("vm", case, &state, trace);
+        let got = run("typed", case, &state, trace);
+        finished += usize::from(want.0.code == Some(0));
+        if got != want {
+            differ.push(format!(
+                "{} {:?} (flow {}):\n--- typed\n{got:?}\n--- vm\n{want:?}",
+                case.file.display(),
+                case.name,
+                case.flow
+            ));
+        }
+    }
+    eprintln!("{} run(s) compared ({finished} finished)", cases.len());
+    assert!(
+        differ.is_empty(),
+        "the typed engine and the virtual machine disagree on {} of {} run(s):\n{}",
+        differ.len(),
+        cases.len(),
+        differ.join("\n")
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 

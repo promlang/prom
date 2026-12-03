@@ -1,0 +1,249 @@
+//! The kernel functions of the typed engine (spec/typed.md §6.1): the
+//! built-ins at the types `kernel_result` gives them, with today's results
+//! and messages. Those on texts and lists that the selfhost programs use
+//! most work on typed values; the others make `Value`s of their values and
+//! call today's functions, then make typed what those give.
+
+use super::super::code::TextFn;
+use super::*;
+use crate::runtime::tir::KFn;
+
+impl<'p> Runtime<'p, '_> {
+    /// `dst = f(lists[args])`: the values are lent; what it gives is new.
+    pub(super) fn t_kernel(
+        &mut self,
+        prog: &'p Program,
+        fl: &'p Flow,
+        fr: *mut u8,
+        f: KFn,
+        dst: Reg,
+        args: u32,
+    ) -> Result<(), Halt> {
+        let l = &prog.layouts;
+        let a = &fl.tir.lists[args as usize];
+        let out = fl.at(fr, dst);
+        // SAFETY (all below): the TIR is verified: each value is of the type
+        // `kernel_result` takes, and `dst` is room for what it gives.
+        unsafe {
+            match f {
+                KFn::Concat => {
+                    let mut t = fl.text(fr, a[0]).clone();
+                    t.push_str(fl.text(fr, a[1]).as_str());
+                    std::ptr::write(out as *mut Text, t);
+                }
+                KFn::StartsWith | KFn::EndsWith | KFn::Contains => {
+                    let (x, y) = (fl.text(fr, a[0]), fl.text(fr, a[1]).as_str());
+                    let v = match f {
+                        KFn::StartsWith => x.starts_with(y),
+                        KFn::EndsWith => x.ends_with(y),
+                        _ => x.contains(y),
+                    };
+                    fl.set_bool(fr, dst, v);
+                }
+                KFn::IsLetter | KFn::IsNumeric | KFn::IsMark => {
+                    let t = match f {
+                        KFn::IsLetter => TextFn::IsLetter,
+                        KFn::IsNumeric => TextFn::IsNumeric,
+                        _ => TextFn::IsMark,
+                    };
+                    fl.set_bool(fr, dst, char_test(t, fl.text(fr, a[0])));
+                }
+                KFn::PartText => {
+                    let t = fl.text(fr, a[0]);
+                    let (skip, take) = part_range(fl.int(fr, a[1]), fl.int(fr, a[2]));
+                    let part = t.chars_range(skip, skip.saturating_add(take));
+                    std::ptr::write(out as *mut Text, part);
+                }
+                KFn::TextOf => {
+                    let x = a[0];
+                    let t = match l.get(fl.ty(x)).kind {
+                        Kind::Integer => Text::of_int(fl.int(fr, x)),
+                        Kind::Text => fl.text(fr, x).clone(),
+                        _ => {
+                            let v = l.to_dyn(fl.ty(x), fl.at(fr, x));
+                            match text_builtin("text_of", TextFn::TextOf, &[&v])? {
+                                Value::Text(t) => t,
+                                other => unreachable!("text_of gives text: {other:?}"),
+                            }
+                        }
+                    };
+                    std::ptr::write(out as *mut Text, t);
+                }
+                KFn::CharacterOf
+                | KFn::Trim
+                | KFn::Lower
+                | KFn::Upper
+                | KFn::Lines
+                | KFn::Split
+                | KFn::Join
+                | KFn::NumberOf
+                | KFn::IntegerOf
+                | KFn::Normalize
+                | KFn::Decompose => {
+                    let name = match f {
+                        KFn::CharacterOf => "character_of",
+                        KFn::Trim => "trim",
+                        KFn::Lower => "lower",
+                        KFn::Upper => "upper",
+                        KFn::Lines => "lines",
+                        KFn::Split => "split",
+                        KFn::Join => "join",
+                        KFn::NumberOf => "number_of",
+                        KFn::IntegerOf => "integer_of",
+                        KFn::Normalize => "normalize",
+                        _ => "decompose",
+                    };
+                    let values: Vec<Value> = a
+                        .iter()
+                        .map(|&r| l.to_dyn(fl.ty(r), fl.at(fr, r)))
+                        .collect();
+                    let refs: Vec<&Value> = values.iter().collect();
+                    let v = text_builtin(name, TextFn::of(name), &refs)?;
+                    self.t_adopt(prog, fl, fr, dst, &v)?;
+                }
+                KFn::ReadFile => {
+                    let s = read_project_file(self.p, fl.text(fr, a[0]).as_str())?;
+                    std::ptr::write(out as *mut Text, Text::from(s));
+                }
+                KFn::Characters => {
+                    let chars = fl.text(fr, a[0]).characters();
+                    let b = if chars.is_empty() {
+                        Layouts::empty_list_block()
+                    } else {
+                        let b = Layouts::new_block(24 + chars.len() * 24);
+                        Layouts::set_list_len_cap(b, chars.len(), chars.len());
+                        for (k, c) in chars.into_iter().enumerate() {
+                            let Value::Text(c) = c else {
+                                unreachable!("a character is a text")
+                            };
+                            std::ptr::write(b.add(24 + k * 24) as *mut Text, c);
+                        }
+                        b
+                    };
+                    (out as *mut *mut u8).write(b);
+                }
+                KFn::First | KFn::Last => {
+                    let Kind::List { item } = l.get(fl.ty(a[0])).kind else {
+                        unreachable!("a list")
+                    };
+                    let b = block_of(fl.at(fr, a[0]));
+                    let n = list_len(b);
+                    if n == 0 {
+                        let name = if f == KFn::First { "first" } else { "last" };
+                        return Err(Halt::Error(format!(
+                            "`{name}` of an empty list: the list has no items"
+                        )));
+                    }
+                    let k = if f == KFn::First { 0 } else { n - 1 };
+                    let size = l.get(item).size;
+                    l.copy(item, b.add(24 + k * size), out);
+                }
+                KFn::ListConcat => {
+                    let Kind::List { item } = l.get(fl.ty(dst)).kind else {
+                        unreachable!("a list")
+                    };
+                    let size = l.get(item).size;
+                    let x = block_of(fl.at(fr, a[0]));
+                    let y = block_of(fl.at(fr, a[1]));
+                    let (n, m) = (list_len(x), list_len(y));
+                    let b = if n + m == 0 {
+                        Layouts::empty_list_block()
+                    } else {
+                        let b = Layouts::new_block(24 + (n + m) * size);
+                        Layouts::set_list_len_cap(b, n + m, n + m);
+                        for k in 0..n {
+                            l.copy(item, x.add(24 + k * size), b.add(24 + k * size));
+                        }
+                        for k in 0..m {
+                            l.copy(item, y.add(24 + k * size), b.add(24 + (n + k) * size));
+                        }
+                        b
+                    };
+                    (out as *mut *mut u8).write(b);
+                }
+                KFn::PartList => {
+                    let Kind::List { item } = l.get(fl.ty(dst)).kind else {
+                        unreachable!("a list")
+                    };
+                    let size = l.get(item).size;
+                    let x = block_of(fl.at(fr, a[0]));
+                    let n = list_len(x);
+                    let (skip, take) = part_range(fl.int(fr, a[1]), fl.int(fr, a[2]));
+                    let from = skip.min(n);
+                    let to = from.saturating_add(take).min(n);
+                    let b = if to == from {
+                        Layouts::empty_list_block()
+                    } else {
+                        let b = Layouts::new_block(24 + (to - from) * size);
+                        Layouts::set_list_len_cap(b, to - from, to - from);
+                        for k in from..to {
+                            l.copy(item, x.add(24 + k * size), b.add(24 + (k - from) * size));
+                        }
+                        b
+                    };
+                    (out as *mut *mut u8).write(b);
+                }
+                KFn::Keys => {
+                    let mut keys = Layouts::table_key_texts(block_of(fl.at(fr, a[0])));
+                    keys.sort_by(|x, y| x.as_str().cmp(y.as_str()));
+                    let b = if keys.is_empty() {
+                        Layouts::empty_list_block()
+                    } else {
+                        let b = Layouts::new_block(24 + keys.len() * 24);
+                        Layouts::set_list_len_cap(b, keys.len(), keys.len());
+                        for (k, t) in keys.into_iter().enumerate() {
+                            std::ptr::write(b.add(24 + k * 24) as *mut Text, t);
+                        }
+                        b
+                    };
+                    (out as *mut *mut u8).write(b);
+                }
+                KFn::ListHas => {
+                    let Kind::List { item } = l.get(fl.ty(a[0])).kind else {
+                        unreachable!("a list")
+                    };
+                    let size = l.get(item).size;
+                    let b = block_of(fl.at(fr, a[0]));
+                    let v = fl.at(fr, a[1]);
+                    let found =
+                        (0..list_len(b)).any(|k| l.compare(item, b.add(24 + k * size), v, false));
+                    fl.set_bool(fr, dst, found);
+                }
+                KFn::Sum(field) => {
+                    let Kind::List { item } = l.get(fl.ty(a[0])).kind else {
+                        unreachable!("a list")
+                    };
+                    let (body, boxed) = record_of(l, item);
+                    let fd = &body.fields[field as usize];
+                    let size = l.get(item).size;
+                    let b = block_of(fl.at(fr, a[0]));
+                    let mut total = Value::Int(0);
+                    for k in 0..list_len(b) {
+                        let base = body_at(boxed, b.add(24 + k * size));
+                        let v = l.to_dyn(fd.ty, base.add(fd.offset));
+                        total = arith(BinOp::Add, &total, &v)?;
+                    }
+                    self.t_adopt(prog, fl, fr, dst, &total)?;
+                }
+                KFn::Sort | KFn::SortBy(_) => {
+                    let field = match f {
+                        KFn::SortBy(k) => {
+                            let Kind::List { item } = l.get(fl.ty(a[0])).kind else {
+                                unreachable!("a list")
+                            };
+                            let (body, _) = record_of(l, item);
+                            Some(body.fields[k as usize].name.as_str())
+                        }
+                        _ => None,
+                    };
+                    let Value::List(items) = l.to_dyn(fl.ty(a[0]), fl.at(fr, a[0])) else {
+                        unreachable!("a list")
+                    };
+                    let sorted = Value::list(sort(&items, field)?);
+                    self.t_adopt(prog, fl, fr, dst, &sorted)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}

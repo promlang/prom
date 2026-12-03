@@ -11,7 +11,7 @@
 use prom::check::{self, CheckResult};
 use prom::diag::{self, Diagnostic, Severity, Style};
 use prom::project::{self, Project};
-use prom::runtime::{Ai, Answer, AskRequest, Halt, Runtime};
+use prom::runtime::{Ai, Answer, AskRequest, Engine, Halt, Runtime};
 use prom::testing::{self, Outcome};
 use prom::value::{Schema, Value};
 use serde_json::{Value as Json, json};
@@ -77,6 +77,21 @@ pub fn start() {
 #[wasm_bindgen]
 pub fn last_panic() -> String {
     LAST_PANIC.lock().map(|s| s.clone()).unwrap_or_default()
+}
+
+/// Picks the engine that runs flows from now on (`run`, `test`): `vm` (the
+/// default), `typed` (the typed virtual machine, spec/typed.md §6.6) or
+/// `tree`. Gives whether the name is one of them. A run request may also
+/// name its engine (`"engine": "typed"`).
+#[wasm_bindgen]
+pub fn set_engine(name: &str) -> bool {
+    match Engine::named(name) {
+        Some(e) => {
+            Engine::set_default(e);
+            true
+        }
+        None => false,
+    }
 }
 
 /// The version of prom inside the playground.
@@ -560,6 +575,9 @@ pub fn run_json(file: &str, source: &str, docs: &Docs, request: &Json) -> Json {
     // Answers typed by the user are handed out in asking order, so `together`
     // branches must ask in written order here too.
     rt.in_order = true;
+    if let Some(e) = request["engine"].as_str().and_then(Engine::named) {
+        rt.engine = e;
+    }
     let flows = rt.flows(m);
     let flow = match (request["flow"].as_str(), flows.as_slice()) {
         (Some(n), _) => rt.flow(m, n),
@@ -794,6 +812,51 @@ mod tests {
         assert_eq!(r["status"], "finished");
         assert!(r["result"].is_null(), "{r}");
         assert_eq!(r["text"], "");
+    }
+
+    /// A run may name its engine: the typed virtual machine gives what the
+    /// virtual machine gives, question by question, `together` included.
+    #[test]
+    fn the_typed_engine_runs_the_same() {
+        let runs = [
+            (
+                "reply.prom",
+                REPLY,
+                json!({"message": "Hi"}),
+                json!(["complaint", "Sorry!"]),
+            ),
+            (
+                "reply.prom",
+                REPLY,
+                json!({"message": "Hi"}),
+                json!(["spam"]),
+            ),
+            (
+                "review.prom",
+                REVIEW,
+                json!({"message": "Late again."}),
+                json!(["Late.", "upset", "delivery"]),
+            ),
+            (
+                "review.prom",
+                REVIEW,
+                json!({"message": "Late again."}),
+                json!(["Late.", "fine"]),
+            ),
+        ];
+        for (file, src, inputs, answers) in runs {
+            let n = answers.as_array().unwrap().len();
+            for k in 0..=n {
+                let given: Vec<Json> = answers.as_array().unwrap()[..k].to_vec();
+                let mut req = json!({"inputs": inputs, "answers": given});
+                let vm = run_json(file, src, &[], &req);
+                req["engine"] = json!("typed");
+                let typed = run_json(file, src, &[], &req);
+                assert_eq!(typed, vm, "{file} with {k} answer(s)");
+            }
+        }
+        assert!(set_engine("vm"));
+        assert!(!set_engine("fast"));
     }
 
     /// A record type that holds itself shows, and runs, without going round
