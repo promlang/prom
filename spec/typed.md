@@ -1,10 +1,11 @@
 # Typed compilation (M9): design
 
-> **Design, not implemented.** This document is the plan for milestone M9
-> (PROM-51). Nothing in it is part of the language or of any promise in
-> [`stability.md`](stability.md): like the IR ([`ir.md`](ir.md)), the
-> typed IR, layouts and calling convention below are internal and may
-> change in any release. What a program does stays defined by
+> **Design, partly implemented.** This document is the plan for milestone
+> M9 (PROM-51). T1 (types from the checker, §2.6) and T2 (hashed tables,
+> PROM-53) are implemented; the rest is not yet. Nothing in it is part of
+> the language or of any promise in [`stability.md`](stability.md): like
+> the IR ([`ir.md`](ir.md)), the typed IR, layouts and calling convention
+> below are internal and may change in any release. What a program does stays defined by
 > [`core.md`](core.md); typed compilation changes how fast it runs, never
 > what it prints.
 
@@ -185,6 +186,96 @@ the type its instruction needs, every block ends, every path from a
 `Move` to a later read sets the register again, counts balance on every
 path (§4.4). A failure is a panic naming the flow. Release builds verify
 too: it is linear and runs once per flow.
+
+### 2.6. Types from the checker, as built (T1)
+
+T1 (PROM-52) builds §2.1 and the structural types of §2.3; lowering uses
+them in place of its own inference. What was decided on the way:
+
+- **Where they live.** `src/types.rs`: the type table (`Types`, `TypeId`,
+  `Type`), interned per project. The checker fills it as it walks the
+  flows (`check::types`) when the runtime first lowers a flow of the
+  project (`Runtime::checked_types`), and the project keeps it
+  (`Project::shapes`, next to the shapes of the runtime). `prom check`
+  does not record types, so it costs nothing there; `prom run` and
+  `prom test` walk the flows a second time (tests and summaries are left
+  out), about 5 ms on the 7,300 lines of `selfhost/`. The checker's own
+  types, and so its diagnostics, `prom check` and `--json`, are
+  unchanged: the table is a record of what it worked out, plus the
+  structural types it did not.
+- **Expressions are found by address**, not by an id the parser gives
+  (§2.1). The trees of a project never move or change while it lives; the
+  runtime already keeps the shapes of record types by the address of
+  their declarations. No parser, tree reader (`ast_read`) or cache format
+  changes. When `--selfhost` replaces a project's trees with the prom
+  parser's, the types kept are dropped with them.
+- **What each expression gets.** The type the checker gives it; for a
+  value written out and checked against a type (a record, a list, an
+  answer of a choice, a record given for a table), that type, its
+  contextual type; for a record written without a type and without a
+  contextual one, its structural type (`Type::Structural`, its fields
+  sorted by name).
+- **Variables.** For each flow, each variable made by `set`, `ask` or
+  `add` gets the join (§2.3) of every value it is given; besides the rules
+  of §2.3, an integer and a number give `number`, lists, tables and
+  optional values join what they hold, two structural records with the
+  same fields join field by field, and `[]` takes the item type of the
+  other lists. Definite assignment marks each read of a variable that may
+  find it without a value (a branch that does not set it, a loop that may
+  not run).
+- **Holes.** Where the checker says `unknown` (most often a value made
+  from a record written without a type), the types around fill the hole:
+  a variable read where it surely has a value has its join, a loop item
+  the item type of its list, a field of a structural record (or of a
+  declared one) its type, `x with ...` of a structural record that record
+  with the fields given, an item of a list its item type, `+`, `-`, `*` of
+  integers an integer. Variables refer to each other (`set cx to cx with
+  ...`), so this is a least fixed point: holes start as nothing known and
+  rise each round until no variable's join changes, then are written; a
+  flow whose types keep growing (`set x to [x]`) after 16 rounds keeps
+  its holes. Only `unknown` is ever replaced, by a type every value there
+  has.
+- **`--selfhost`.** The checker written in prom gives no types. When a
+  flow of a project it checked is first lowered, the Rust checker works
+  the types out on the prom parser's trees, its diagnostics left out
+  (`check::types`), once per project. The selfhost programs themselves
+  (`selfhost/*.prom`, run by `prom check --selfhost`) are typed the same
+  way, once per process: about 5 ms, which every `--selfhost` command
+  pays once (keeping these types with the prebuilt trees of the selfhost
+  programs would take it away; left for later). Making
+  `selfhost/checker.prom` produce types is left for later too; nothing in
+  T3-T10 needs it before the selfhost front end replaces the Rust one.
+- **What lowering takes from them** is what it took from its own
+  inference: whether both sides of `+`, `-`, `*` or a comparison are
+  integers, and the record type of `x with ...` (the shape kept, ir.md
+  §4). An optional value is taken as its type there (a typed instruction
+  checks and falls back, so `missing` only takes the slower way). The IR is
+  otherwise the same; over every program of the repository (36 programs,
+  2,565 flows) it has 3,063 `AddInt` instead of 2,633, 4,210 `BrCmpInt`
+  instead of 4,161, 636 `SubInt` instead of 627, 38 `MulInt` instead of
+  35, and the same 1,995 `UpdateField`s that keep a shape.
+- **Measured** (Apple M1 Max, release build; `tests/selfhost_bench.rs
+  phases`, best of 9, two runs): on `selfhost/`, lexer 58.2 → 58.8 ms,
+  parser 85.8 → 83.5 ms, checker 31.2 → 29.6 ms, the three in one process
+  183.1 → 176 ms (−4%). A whole `prom check --selfhost --no-cache
+  selfhost` takes 2.28 billion instructions before and 2.35 after (+2.7%;
+  202 → 209 ms, best of 15), and each of the 9 example projects about
+  5 ms more (123 → 167 ms for the 9 commands): typing the selfhost
+  programs once per process costs more than the typed instructions save
+  in one short run. `prom check` (Rust) is unchanged (169 → 167 million
+  instructions).
+- **Checked.** Debug builds (and `PROM_TYPES_CHECK=1`) still work out the
+  old inference beside the checker's types and panic, naming the flow and
+  the place, wherever the checker's type is weaker than the old one.
+  `tests/types.rs` lowers every flow of `examples/`, `tests/fixtures/`,
+  `selfhost/` and `bench/` that way, on the Rust parser's trees and on the
+  prom parser's, and keeps `PROM_TYPES_DUMP` and `PROM_IR_DUMP` of
+  `tests/fixtures/typed/lowering.prom`.
+- **Soundness.** The expression types are the checker's, with the gaps of
+  §2.4: a variable's type where it is read is the checker's type there,
+  which a later `set` of an `unknown` value can belie. T1 only uses them
+  as hints that typed instructions check; T4 must type registers with the
+  joins and definite assignment above and keep checked widenings (§2.4).
 
 ## 3. Layouts
 
@@ -542,7 +633,7 @@ output. Gains are estimates from §8 except where measured.
 |---|---|---|---|
 | 0 | This design, the prototype (§8) | none | — |
 | 1 | Hashed tables in the dynamic runtime (T2) | table internals | small (the checker's symbol tables); measured in T2 |
-| 2 | Types recorded by the checker; lowering uses them; structural record types (T1) | none (lowering's types get better: more typed instructions hit) | 0-5% |
+| 2 | Types recorded by the checker; lowering uses them; structural record types (T1, done: §2.6) | none (lowering's types get better: more typed instructions hit) | 0-5%; measured (§2.6): the front end's phases in one process 183 → 176 ms (−4%); a whole command about 5 ms slower (the selfhost programs typed once per process) |
 | 3 | Layouts, `ToDyn`/`FromDyn`, fixed `Text` layout (T3) | none | 0 |
 | 4 | TIR, lowering, verifier; ownership pass (T4, T5) | none (`PROM_TIR_DUMP` only) | 0 |
 | 5 | Typed VM, `PROM_ENGINE=typed` (T6) | none | estimated 2-3× over today's VM |

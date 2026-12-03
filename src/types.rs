@@ -1,0 +1,1088 @@
+//! The types the checker gives the rest of prom (spec/typed.md §2.1).
+//!
+//! The checker (`crate::check`) works out a type for every expression it
+//! looks at; [`Types`] keeps them, so that lowering (`crate::runtime`) does
+//! not infer types again:
+//!
+//! - a **type table**: every type met in the project, interned, so a
+//!   [`TypeId`] is compared as a number;
+//! - the type of each **expression**, by the address of its node (the trees
+//!   of a project never move or change while the project lives; the shapes
+//!   of the runtime are kept by address the same way);
+//! - for each **record literal**, the type it is made as: the record, choice
+//!   or table it is checked against (its *contextual* type), or, with none,
+//!   its *structural* type ([`Type::Structural`]: exactly its fields);
+//! - for each **flow**, the type of each variable (the join of every value
+//!   it is given, [`Types::join`]) and the reads of a variable that may
+//!   have no value there ([`FlowTypes::maybe_unset`]).
+//!
+//! Internal: nothing here is part of the language or of `stability.md`.
+
+use crate::ast::*;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::{BuildHasherDefault, Hasher};
+
+/// A type of the [`Types`] table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TypeId(pub u32);
+
+/// A type. Records and choices are named by where they are declared: the
+/// module and the number of the declaration in its file.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Type {
+    /// Not known statically: any value (the checker's `unknown`).
+    Dyn,
+    Integer,
+    Number,
+    YesNo,
+    Text,
+    /// The value `missing`.
+    Missing,
+    /// What a flow without `gives` returns.
+    Nothing,
+    List(TypeId),
+    Table(TypeId),
+    /// `T, optional`: a `T` or `missing`.
+    Optional(TypeId),
+    Record {
+        module: usize,
+        decl: usize,
+    },
+    /// A choice: declared (`decl`), or written inline (`one of a, b`).
+    Choice {
+        decl: Option<(usize, usize)>,
+        options: Box<[String]>,
+    },
+    /// A record written without a type and without a contextual one:
+    /// exactly its fields, sorted by name, each at the type of its value.
+    Structural(Box<[(String, TypeId)]>),
+}
+
+/// A field of a declared record type: its name, type and whether it is
+/// optional (its type is then `Optional`).
+pub type FieldType = (String, TypeId, bool);
+
+/// What is known of the variables of one flow.
+#[derive(Debug, Default)]
+pub struct FlowTypes {
+    /// For each variable made by `set` or `ask`: the join of the types of
+    /// every value it is given ([`Types::join`]). Inputs keep their declared
+    /// type ([`FlowTypes::inputs`]); loop items are typed where they are
+    /// read.
+    pub vars: BTreeMap<String, TypeId>,
+    /// The inputs, in order, at their declared types.
+    pub inputs: Vec<(String, TypeId)>,
+    /// The reads of a variable (`ExprKind::Var`, by address) where it may
+    /// have no value yet: there it reads as the answer spelled like its name
+    /// (spec/ir.md §1), not as a value of its type.
+    maybe_unset: HashSet<usize, BuildAddr>,
+}
+
+impl FlowTypes {
+    /// Whether the read `e` of a variable may find it without a value.
+    pub fn maybe_unset(&self, e: &Expr) -> bool {
+        self.maybe_unset.contains(&addr(e))
+    }
+
+    /// How many reads may find their variable without a value.
+    pub fn maybe_unset_count(&self) -> usize {
+        self.maybe_unset.len()
+    }
+}
+
+/// The types of a project (see the module documentation).
+#[derive(Debug, Default)]
+pub struct Types {
+    table: Vec<Type>,
+    at: HashMap<Type, TypeId>,
+    exprs: HashMap<usize, TypeId, BuildAddr>,
+    /// The fields of each declared record type met.
+    fields: HashMap<TypeId, Box<[FieldType]>>,
+    /// The answer type of each `ask`, by the address of the statement.
+    asks: HashMap<usize, TypeId, BuildAddr>,
+    /// By the address of the flow's declaration.
+    flows: HashMap<usize, FlowTypes, BuildAddr>,
+    dyn_id: Option<TypeId>,
+}
+
+fn addr<T>(x: &T) -> usize {
+    x as *const T as usize
+}
+
+impl Types {
+    pub fn intern(&mut self, t: Type) -> TypeId {
+        if let Some(&id) = self.at.get(&t) {
+            return id;
+        }
+        let id = TypeId(self.table.len() as u32);
+        self.table.push(t.clone());
+        self.at.insert(t, id);
+        id
+    }
+
+    /// The type `id` stands for.
+    pub fn get(&self, id: TypeId) -> &Type {
+        &self.table[id.0 as usize]
+    }
+
+    pub fn dyn_type(&mut self) -> TypeId {
+        if let Some(id) = self.dyn_id {
+            return id;
+        }
+        let id = self.intern(Type::Dyn);
+        self.dyn_id = Some(id);
+        id
+    }
+
+    /// The type of expression `e`, when the checker looked at it.
+    pub fn expr(&self, e: &Expr) -> Option<TypeId> {
+        self.exprs.get(&addr(e)).copied()
+    }
+
+    /// Room for about `exprs` expressions, so the table is not grown again
+    /// and again.
+    pub fn reserve(&mut self, exprs: usize) {
+        self.exprs.reserve(exprs);
+    }
+
+    pub fn set_expr(&mut self, e: &Expr, t: TypeId) {
+        self.exprs.insert(addr(e), t);
+    }
+
+    /// How many expressions have a type.
+    pub fn expr_count(&self) -> usize {
+        self.exprs.len()
+    }
+
+    /// The answer type of `ask`.
+    pub fn ask(&self, a: &AskStmt) -> Option<TypeId> {
+        self.asks.get(&addr(a)).copied()
+    }
+
+    pub fn set_ask(&mut self, a: &AskStmt, t: TypeId) {
+        self.asks.insert(addr(a), t);
+    }
+
+    pub fn flow(&self, f: &FlowDecl) -> Option<&FlowTypes> {
+        self.flows.get(&addr(f))
+    }
+
+    /// The fields of a declared record type, once known.
+    pub fn fields(&self, record: TypeId) -> Option<&[FieldType]> {
+        self.fields.get(&record).map(|f| &f[..])
+    }
+
+    pub fn has_fields(&self, record: TypeId) -> bool {
+        self.fields.contains_key(&record)
+    }
+
+    pub fn set_fields(&mut self, record: TypeId, fields: Vec<FieldType>) {
+        self.fields.insert(record, fields.into());
+    }
+
+    /// A type as prom writes it, for dumps and messages.
+    pub fn show(&self, id: TypeId, p: &crate::project::Project) -> String {
+        match self.get(id) {
+            Type::Dyn => "dyn".into(),
+            Type::Integer => "integer".into(),
+            Type::Number => "number".into(),
+            Type::YesNo => "yes/no".into(),
+            Type::Text => "text".into(),
+            Type::Missing => "missing".into(),
+            Type::Nothing => "nothing".into(),
+            Type::List(t) => format!("list of {}", self.show(*t, p)),
+            Type::Table(t) => format!("table of {}", self.show(*t, p)),
+            Type::Optional(t) => format!("{}, optional", self.show(*t, p)),
+            Type::Record { module, decl } => match &p.modules[*module].ast.decls[*decl] {
+                Decl::Record(r) => r.name.name.clone(),
+                _ => "?".into(),
+            },
+            Type::Choice {
+                decl: Some((m, d)), ..
+            } => match &p.modules[*m].ast.decls[*d] {
+                Decl::Choice(c) => c.name.name.clone(),
+                _ => "?".into(),
+            },
+            Type::Choice { options, .. } => format!("one of {}", options.join(", ")),
+            Type::Structural(fields) => {
+                let fields: Vec<String> = fields
+                    .iter()
+                    .map(|(n, t)| format!("{n}: {}", self.show(*t, p)))
+                    .collect();
+                format!("{{ {} }}", fields.join(", "))
+            }
+        }
+    }
+
+    /// Whether every value of type `a` is a value of type `b` (giving a
+    /// structural record where a declared one is expected is a widening,
+    /// spec/typed.md §3.5).
+    pub fn fits(&self, a: TypeId, b: TypeId) -> bool {
+        self.fits_in(a, b, &mut vec![])
+    }
+
+    fn fits_in(&self, a: TypeId, b: TypeId, seen: &mut Vec<(TypeId, TypeId)>) -> bool {
+        if a == b || seen.contains(&(a, b)) {
+            return true;
+        }
+        match (self.get(a), self.get(b)) {
+            (_, Type::Dyn) => true,
+            (Type::Integer, Type::Number) => true,
+            (Type::Missing, Type::Optional(_)) => true,
+            (Type::Optional(x), Type::Optional(y)) => self.fits_in(*x, *y, seen),
+            (_, Type::Optional(y)) => self.fits_in(a, *y, seen),
+            (Type::List(x), Type::List(y)) | (Type::Table(x), Type::Table(y)) => {
+                self.fits_in(*x, *y, seen)
+            }
+            (Type::Choice { options: x, .. }, Type::Choice { options: y, .. }) => x == y,
+            (Type::Structural(have), Type::Record { .. }) => {
+                let Some(want) = self.fields(b) else {
+                    return false;
+                };
+                seen.push((a, b));
+                let ok = have.iter().all(|(n, t)| {
+                    want.iter()
+                        .any(|(m, u, _)| m == n && self.fits_in(*t, *u, seen))
+                }) && want
+                    .iter()
+                    .all(|(n, _, opt)| *opt || have.iter().any(|(m, _)| m == n));
+                seen.pop();
+                ok
+            }
+            (Type::Structural(x), Type::Structural(y)) => {
+                x.len() == y.len()
+                    && x.iter()
+                        .zip(y.iter())
+                        .all(|((n, t), (m, u))| n == m && self.fits_in(*t, *u, seen))
+            }
+            _ => false,
+        }
+    }
+
+    /// The type of a variable given values of types `a` and `b`
+    /// (spec/typed.md §2.3): `T` and `missing` give `T, optional`; a type
+    /// and one it fits in give the wider one (an integer and a number give
+    /// `number`, a structural record and a declared type it fits give the
+    /// declared type); lists, tables and optional values join what they
+    /// hold; anything else gives `dyn`.
+    pub fn join(&mut self, a: TypeId, b: TypeId) -> TypeId {
+        if a == b {
+            return a;
+        }
+        match (self.get(a).clone(), self.get(b).clone()) {
+            (Type::Dyn, _) | (_, Type::Dyn) => self.dyn_type(),
+            (Type::Missing, Type::Optional(_)) => b,
+            (Type::Optional(_), Type::Missing) => a,
+            (Type::Missing, _) => self.intern(Type::Optional(b)),
+            (_, Type::Missing) => self.intern(Type::Optional(a)),
+            (Type::Optional(x), Type::Optional(y)) => {
+                let t = self.join(x, y);
+                self.optional(t)
+            }
+            (Type::Optional(x), _) => {
+                let t = self.join(x, b);
+                self.optional(t)
+            }
+            (_, Type::Optional(y)) => {
+                let t = self.join(a, y);
+                self.optional(t)
+            }
+            (Type::List(x), Type::List(y)) => {
+                let t = self.join(x, y);
+                self.intern(Type::List(t))
+            }
+            (Type::Table(x), Type::Table(y)) => {
+                let t = self.join(x, y);
+                self.intern(Type::Table(t))
+            }
+            _ if self.fits(a, b) => b,
+            _ if self.fits(b, a) => a,
+            // Two records written with the same fields: the join of each.
+            (Type::Structural(x), Type::Structural(y))
+                if x.len() == y.len() && x.iter().zip(y.iter()).all(|(f, g)| f.0 == g.0) =>
+            {
+                let fields: Vec<(String, TypeId)> = x
+                    .iter()
+                    .zip(y.iter())
+                    .map(|((n, t), (_, u))| (n.clone(), self.join(*t, *u)))
+                    .collect();
+                self.intern(Type::Structural(fields.into()))
+            }
+            _ => self.dyn_type(),
+        }
+    }
+
+    /// `T, optional`; `dyn` stays `dyn` (it may be `missing` already).
+    fn optional(&mut self, t: TypeId) -> TypeId {
+        match self.get(t) {
+            Type::Dyn | Type::Optional(_) => t,
+            Type::Missing => t,
+            _ => self.intern(Type::Optional(t)),
+        }
+    }
+
+    /// Works out the [`FlowTypes`] of `f` from the types of its
+    /// expressions and asks: where a variable may be read before it has a
+    /// value, and the join of what each variable is given. On the way, the
+    /// holes the checker leaves (`dyn`) are filled with what its types say
+    /// all the same ([`Refine`]). `inputs`: the declared type of each input.
+    pub fn finish_flow(&mut self, f: &FlowDecl, inputs: Vec<(String, TypeId)>) {
+        let mut made = Names::default();
+        made_names(&f.body, &mut made);
+        let mut walk = Assigned {
+            made: &made,
+            inputs: inputs.iter().map(|(n, _)| n.as_str()).collect(),
+            loops: vec![],
+            maybe_unset: HashSet::default(),
+        };
+        let mut set = Bits::new(made.list.len());
+        walk.block(&f.body, &mut set);
+        let maybe_unset = walk.maybe_unset;
+        let vars = Refine::flow(self, f, &made, &maybe_unset);
+        self.flows.insert(
+            addr(f),
+            FlowTypes {
+                vars,
+                inputs,
+                maybe_unset,
+            },
+        );
+    }
+}
+
+/// A type being worked out by [`Refine`]: nothing known yet (`None`), or a
+/// type.
+type Partial = Option<TypeId>;
+
+/// What one `set`, `ask` or `add` gives a variable.
+enum Given {
+    Type(Partial),
+    /// `[]`: no items, so it takes the item type of the other lists the
+    /// variable is given.
+    EmptyList,
+}
+
+/// Fills the holes of the checker's types (`dyn`) in a flow with what the
+/// types around them say (spec/typed.md §2.3: structural types are worked
+/// out on the typed tree): a variable read where it surely has a value has
+/// the join of what it is given, a loop item the item type of its list, a
+/// field of a record the field's type, `a with ...` of a structural record
+/// that record with the fields given, an item of a list the list's item
+/// type, `+`, `-`, `*` of integers an integer.
+///
+/// Variables refer to each other (`set cx to cx with ...`), so the types
+/// are found as a least fixed point: a hole starts as nothing known and
+/// rises with every round until no variable's join changes; only then are
+/// the types written. Only `dyn` changes, to a type every value there has.
+struct Refine<'t, 'v> {
+    types: &'t mut Types,
+    names: &'v Names<'v>,
+    /// By the number of the name in `names`.
+    vars: Vec<Partial>,
+    given: Vec<Vec<Given>>,
+    maybe_unset: &'v HashSet<usize, BuildAddr>,
+    /// The loop items around, innermost last, and the type of each.
+    loops: Vec<(&'v str, Partial)>,
+    /// The last round: the holes found are written.
+    write: bool,
+    /// Whether a round met a hole that may be filled: without one, the
+    /// first round's joins are the answer.
+    holes: bool,
+}
+
+/// Rounds before giving up on a flow whose types keep growing
+/// (`set x to [x]`): its holes stay `dyn`.
+const ROUNDS: usize = 16;
+
+impl<'t, 'v> Refine<'t, 'v> {
+    /// The join of what each variable of `f` is given, the holes filled.
+    fn flow(
+        types: &'t mut Types,
+        f: &'v FlowDecl,
+        names: &'v Names<'v>,
+        maybe_unset: &'v HashSet<usize, BuildAddr>,
+    ) -> BTreeMap<String, TypeId> {
+        let n = names.list.len();
+        let mut r = Refine {
+            types,
+            names,
+            // Nothing known yet of any variable.
+            vars: vec![None; n],
+            given: (0..n).map(|_| vec![]).collect(),
+            maybe_unset,
+            loops: vec![],
+            write: false,
+            holes: false,
+        };
+        let mut stable = false;
+        for _ in 0..ROUNDS {
+            r.clear();
+            r.block(&f.body);
+            let vars = r.joins();
+            if !r.holes {
+                r.vars = vars;
+                return r.result();
+            }
+            if vars == r.vars {
+                stable = true;
+                break;
+            }
+            r.vars = vars;
+        }
+        if stable {
+            r.write = true;
+            r.clear();
+            r.block(&f.body);
+        } else {
+            // Without holes filled: what the checker says, joined.
+            let dyn_type = r.types.dyn_type();
+            r.vars = vec![Some(dyn_type); n];
+            r.clear();
+            r.write = false;
+            r.block(&f.body);
+            r.vars = r.joins();
+        }
+        r.result()
+    }
+
+    fn clear(&mut self) {
+        for g in &mut self.given {
+            g.clear();
+        }
+    }
+
+    fn result(&mut self) -> BTreeMap<String, TypeId> {
+        let dyn_type = self.types.dyn_type();
+        self.names
+            .list
+            .iter()
+            .zip(&self.vars)
+            .map(|(k, t)| (k.to_string(), t.unwrap_or(dyn_type)))
+            .collect()
+    }
+
+    fn joins(&mut self) -> Vec<Partial> {
+        let mut vars = Vec::with_capacity(self.given.len());
+        for given in &self.given {
+            let mut t: Partial = None;
+            let mut empty_list = false;
+            let mut any = false;
+            for g in given {
+                match g {
+                    Given::Type(Some(u)) => {
+                        any = true;
+                        t = Some(match t {
+                            None => *u,
+                            Some(t) => self.types.join(t, *u),
+                        });
+                    }
+                    Given::Type(None) => any = true,
+                    Given::EmptyList => empty_list = true,
+                }
+            }
+            let t = match t {
+                Some(t) if !empty_list || matches!(self.types.get(t), Type::List(_)) => Some(t),
+                Some(_) => Some(self.types.dyn_type()),
+                None if any => None,
+                None => {
+                    let d = self.types.dyn_type();
+                    Some(self.types.intern(Type::List(d)))
+                }
+            };
+            vars.push(t);
+        }
+        vars
+    }
+
+    fn give(&mut self, name: &str, g: Given) {
+        if let Some(&i) = self.names.at.get(name) {
+            self.given[i].push(g);
+        }
+    }
+
+    fn block(&mut self, stmts: &'v [Stmt]) {
+        for s in stmts {
+            self.stmt(s);
+        }
+    }
+
+    fn stmt(&mut self, s: &'v Stmt) {
+        match s {
+            Stmt::Ask(a) => {
+                for e in a.about.iter().flatten() {
+                    self.expr(e);
+                }
+                let t = self.types.ask(a).unwrap_or_else(|| self.types.dyn_type());
+                self.give(&a.name.name, Given::Type(Some(t)));
+            }
+            Stmt::Set { name, value } => {
+                let t = self.expr(value);
+                let g = match &value.kind {
+                    ExprKind::List(items) if items.is_empty() => Given::EmptyList,
+                    _ => Given::Type(t),
+                };
+                self.give(&name.name, g);
+            }
+            // `add v to xs`: `xs` holds values of the type of `v`.
+            Stmt::Add { value, list, .. } => {
+                let t = self.expr(value).map(|t| self.types.intern(Type::List(t)));
+                self.give(&list.name, Given::Type(t));
+            }
+            Stmt::SetEntry { key, value, .. } => {
+                self.expr(key);
+                self.expr(value);
+            }
+            Stmt::Remove { key, .. } => {
+                self.expr(key);
+            }
+            Stmt::If {
+                cond,
+                then,
+                otherwise,
+                ..
+            } => {
+                self.expr(cond);
+                self.block(then);
+                self.block(otherwise.as_deref().unwrap_or_default());
+            }
+            Stmt::When(g) => {
+                self.expr(&g.subject);
+                for arm in &g.arms {
+                    for v in &arm.values {
+                        self.expr(v);
+                    }
+                    self.block(&arm.body);
+                }
+                self.block(g.otherwise.as_deref().unwrap_or_default());
+            }
+            Stmt::ForEach {
+                var, iter, body, ..
+            } => {
+                let item = match self.expr(iter) {
+                    None => None,
+                    Some(t) => match self.types.get(t) {
+                        Type::List(i) => Some(*i),
+                        _ => Some(self.types.dyn_type()),
+                    },
+                };
+                self.looped(&var.name, item, body);
+            }
+            Stmt::ForRange {
+                var,
+                from,
+                to,
+                body,
+                ..
+            } => {
+                self.expr(from);
+                self.expr(to);
+                let int = self.types.intern(Type::Integer);
+                self.looped(&var.name, Some(int), body);
+            }
+            Stmt::RepeatWhile { cond, body, .. } => {
+                self.expr(cond);
+                self.block(body);
+            }
+            Stmt::Finish { value, .. } => {
+                if let Some(v) = value {
+                    self.expr(v);
+                }
+            }
+            Stmt::Stop { message, .. } => {
+                self.expr(message);
+            }
+            Stmt::HandOver { run, .. } => {
+                for (_, v) in &run.args {
+                    self.expr(v);
+                }
+            }
+            Stmt::Together { branches, .. } => self.block(branches),
+            Stmt::Expr(e) => {
+                self.expr(e);
+            }
+        }
+    }
+
+    fn looped(&mut self, var: &'v str, item: Partial, body: &'v [Stmt]) {
+        self.loops.push((var, item));
+        self.block(body);
+        self.loops.pop();
+    }
+
+    /// The type of `e` in this round, its children worked out first.
+    fn expr(&mut self, e: &'v Expr) -> Partial {
+        // The types of the children a hole is worked out from (an update's
+        // fields are kept apart: few values have them).
+        let mut kids: [Partial; 2] = [None, None];
+        let mut fields: Vec<Partial> = vec![];
+        match &e.kind {
+            ExprKind::Field(b, _) | ExprKind::Unary(_, b) => kids[0] = self.expr(b),
+            ExprKind::Index(a, b) | ExprKind::Has(a, b) | ExprKind::Binary(_, a, b) => {
+                kids = [self.expr(a), self.expr(b)];
+            }
+            ExprKind::Call(_, args) => {
+                for a in args {
+                    self.expr(a);
+                }
+            }
+            ExprKind::Run(r) => {
+                for (_, v) in &r.args {
+                    self.expr(v);
+                }
+            }
+            ExprKind::OneOf { value, items, .. } => {
+                self.expr(value);
+                for i in items {
+                    self.expr(i);
+                }
+            }
+            ExprKind::List(items) => {
+                for i in items {
+                    self.expr(i);
+                }
+            }
+            ExprKind::Update(b, fs) => {
+                kids[0] = self.expr(b);
+                fields = fs.iter().map(|(_, v)| self.expr(v)).collect();
+            }
+            ExprKind::Record { fields: fs, .. } => {
+                for (_, v) in fs {
+                    self.expr(v);
+                }
+            }
+            _ => {}
+        }
+        // Not looked at by the checker: nothing is said of it.
+        let Some(id) = self.types.expr(e) else {
+            return Some(self.types.dyn_type());
+        };
+        if !matches!(self.types.get(id), Type::Dyn) {
+            return Some(id);
+        }
+        if matches!(
+            e.kind,
+            ExprKind::Var(_)
+                | ExprKind::Field(..)
+                | ExprKind::Index(..)
+                | ExprKind::Update(..)
+                | ExprKind::Binary(..)
+        ) {
+            self.holes = true;
+        }
+        let t = self.hole(e, &kids, &fields);
+        if self.write
+            && let Some(t) = t
+            && t != id
+        {
+            self.types.set_expr(e, t);
+        }
+        t
+    }
+
+    /// What the types around a `dyn` expression say of it (`None`: nothing
+    /// yet).
+    fn hole(&mut self, e: &Expr, kids: &[Partial; 2], fields_given: &[Partial]) -> Partial {
+        let dyn_type = self.types.dyn_type();
+        let first = kids[0];
+        let known = |t: Option<TypeId>| t.ok_or(());
+        match &e.kind {
+            ExprKind::Var(n) => match self.loops.iter().rev().find(|(l, _)| l == n) {
+                Some((_, item)) => *item,
+                None if !self.maybe_unset.contains(&addr(e)) => {
+                    match self.names.at.get(n.as_str()) {
+                        Some(&i) => self.vars[i],
+                        None => Some(dyn_type),
+                    }
+                }
+                None => Some(dyn_type),
+            },
+            ExprKind::Field(_, f) => {
+                let Ok(b) = known(first) else { return None };
+                Some(match self.types.get(b) {
+                    Type::Structural(fields) => fields
+                        .iter()
+                        .find(|(n, _)| *n == f.name)
+                        .map_or(dyn_type, |(_, t)| *t),
+                    Type::Record { .. } => self
+                        .types
+                        .fields(b)
+                        .and_then(|fs| fs.iter().find(|(n, _, _)| *n == f.name))
+                        .map_or(dyn_type, |(_, t, _)| *t),
+                    _ => dyn_type,
+                })
+            }
+            ExprKind::Index(..) => {
+                let Ok(b) = known(first) else { return None };
+                Some(match self.types.get(b) {
+                    Type::List(i) => *i,
+                    _ => dyn_type,
+                })
+            }
+            ExprKind::Update(_, fields) => {
+                let Ok(b) = known(first) else { return None };
+                let Type::Structural(have) = self.types.get(b) else {
+                    return Some(match self.types.get(b) {
+                        Type::Record { .. } => b,
+                        _ => dyn_type,
+                    });
+                };
+                let mut out: Vec<(String, TypeId)> = have.to_vec();
+                for ((k, _), v) in fields.iter().zip(fields_given) {
+                    let v = (*v)?;
+                    match out.iter_mut().find(|(n, _)| *n == k.name) {
+                        Some(slot) => slot.1 = v,
+                        None => out.push((k.name.clone(), v)),
+                    }
+                }
+                out.sort_by(|a, b| a.0.cmp(&b.0));
+                Some(self.types.intern(Type::Structural(out.into())))
+            }
+            ExprKind::Binary(op, ..) => {
+                let second = kids[1];
+                let (Ok(a), Ok(b)) = (known(first), known(second)) else {
+                    return None;
+                };
+                let (a, b) = (self.types.get(a).clone(), self.types.get(b).clone());
+                Some(match (op, a, b) {
+                    (BinOp::Add | BinOp::Sub | BinOp::Mul, Type::Integer, Type::Integer) => {
+                        self.types.intern(Type::Integer)
+                    }
+                    (BinOp::Add, Type::Text, Type::Text) => self.types.intern(Type::Text),
+                    _ => dyn_type,
+                })
+            }
+            _ => Some(dyn_type),
+        }
+    }
+}
+
+/// The variables of a flow, numbered.
+#[derive(Default)]
+struct Names<'f> {
+    list: Vec<&'f str>,
+    at: HashMap<&'f str, usize, BuildAddr>,
+}
+
+impl<'f> Names<'f> {
+    fn add(&mut self, n: &'f str) {
+        if !self.at.contains_key(n) {
+            self.at.insert(n, self.list.len());
+            self.list.push(n);
+        }
+    }
+}
+
+/// A set of variables, by their numbers in [`Names`].
+#[derive(Clone, PartialEq)]
+struct Bits(Vec<u64>);
+
+impl Bits {
+    fn new(n: usize) -> Bits {
+        Bits(vec![0; n.div_ceil(64)])
+    }
+    fn insert(&mut self, i: usize) {
+        self.0[i / 64] |= 1 << (i % 64);
+    }
+    fn contains(&self, i: usize) -> bool {
+        self.0[i / 64] & (1 << (i % 64)) != 0
+    }
+    fn meet(&mut self, other: &Bits) {
+        for (a, b) in self.0.iter_mut().zip(&other.0) {
+            *a &= b;
+        }
+    }
+    fn union(&mut self, other: &Bits) {
+        for (a, b) in self.0.iter_mut().zip(&other.0) {
+            *a |= b;
+        }
+    }
+}
+
+/// The names `set`, `ask` and `add` make in `stmts`.
+fn made_names<'f>(stmts: &'f [Stmt], out: &mut Names<'f>) {
+    for s in stmts {
+        match s {
+            Stmt::Ask(a) => out.add(&a.name.name),
+            Stmt::Set { name, .. } => out.add(&name.name),
+            Stmt::Add { list, .. } => out.add(&list.name),
+            Stmt::If {
+                then, otherwise, ..
+            } => {
+                made_names(then, out);
+                made_names(otherwise.as_deref().unwrap_or_default(), out);
+            }
+            Stmt::When(g) => {
+                for arm in &g.arms {
+                    made_names(&arm.body, out);
+                }
+                made_names(g.otherwise.as_deref().unwrap_or_default(), out);
+            }
+            Stmt::ForEach { body, .. }
+            | Stmt::ForRange { body, .. }
+            | Stmt::RepeatWhile { body, .. } => made_names(body, out),
+            Stmt::Together { branches, .. } => made_names(branches, out),
+            _ => {}
+        }
+    }
+}
+
+/// Definite assignment: which reads of a variable may find it without a
+/// value. `set` holds the variables surely set where the walk is.
+struct Assigned<'m, 'f> {
+    /// The variables: the names `set`, `ask` or `add` make.
+    made: &'m Names<'f>,
+    inputs: HashSet<&'f str>,
+    /// The loop items around, innermost last.
+    loops: Vec<&'f str>,
+    maybe_unset: HashSet<usize, BuildAddr>,
+}
+
+impl<'f> Assigned<'_, 'f> {
+    /// Walks `stmts`; returns whether they always end the flow (`finish`,
+    /// `stop`, `hand over to`). After a block that ends, every variable
+    /// counts as set (no path goes on).
+    fn block(&mut self, stmts: &'f [Stmt], set: &mut Bits) -> bool {
+        for s in stmts {
+            if self.stmt(s, set) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn stmt(&mut self, s: &'f Stmt, set: &mut Bits) -> bool {
+        match s {
+            Stmt::Ask(a) => {
+                for e in a.about.iter().flatten() {
+                    self.expr(e, set);
+                }
+                self.mark(set, &a.name.name);
+                false
+            }
+            Stmt::Set { name, value } => {
+                self.expr(value, set);
+                self.mark(set, &name.name);
+                false
+            }
+            Stmt::Add { value, .. } => {
+                self.expr(value, set);
+                false
+            }
+            Stmt::SetEntry { key, value, .. } => {
+                self.expr(key, set);
+                self.expr(value, set);
+                false
+            }
+            Stmt::Remove { key, .. } => {
+                self.expr(key, set);
+                false
+            }
+            Stmt::If {
+                cond,
+                then,
+                otherwise,
+                ..
+            } => {
+                self.expr(cond, set);
+                let mut a = set.clone();
+                let ta = self.block(then, &mut a);
+                let mut b = set.clone();
+                let tb = match otherwise {
+                    Some(o) => self.block(o, &mut b),
+                    None => false,
+                };
+                self.meet(set, &[(a, ta), (b, tb)])
+            }
+            Stmt::When(g) => {
+                self.expr(&g.subject, set);
+                let mut outs = vec![];
+                for arm in &g.arms {
+                    for v in &arm.values {
+                        self.expr(v, set);
+                    }
+                    let mut a = set.clone();
+                    let ends = self.block(&arm.body, &mut a);
+                    outs.push((a, ends));
+                }
+                match &g.otherwise {
+                    Some(o) => {
+                        let mut a = set.clone();
+                        let ends = self.block(o, &mut a);
+                        outs.push((a, ends));
+                    }
+                    // No answer matched: nothing ran.
+                    None => outs.push((set.clone(), false)),
+                }
+                self.meet(set, &outs)
+            }
+            Stmt::ForEach {
+                var, iter, body, ..
+            } => {
+                self.expr(iter, set);
+                self.looped(&var.name, body, set);
+                false
+            }
+            Stmt::ForRange {
+                var,
+                from,
+                to,
+                body,
+                ..
+            } => {
+                self.expr(from, set);
+                self.expr(to, set);
+                self.looped(&var.name, body, set);
+                false
+            }
+            Stmt::RepeatWhile { cond, body, .. } => {
+                // The condition is read first with what is set before the
+                // loop, then after each round with more.
+                self.expr(cond, set);
+                let mut inner = set.clone();
+                self.block(body, &mut inner);
+                false
+            }
+            Stmt::Finish { value, .. } => {
+                if let Some(v) = value {
+                    self.expr(v, set);
+                }
+                true
+            }
+            Stmt::Stop { message, .. } => {
+                self.expr(message, set);
+                true
+            }
+            Stmt::HandOver { run, .. } => {
+                for (_, v) in &run.args {
+                    self.expr(v, set);
+                }
+                true
+            }
+            // Every branch runs; none reads what another one makes.
+            Stmt::Together { branches, .. } => {
+                let before = set.clone();
+                for b in branches {
+                    let mut own = before.clone();
+                    self.stmt(b, &mut own);
+                    set.union(&own);
+                }
+                false
+            }
+            Stmt::Expr(e) => {
+                self.expr(e, set);
+                false
+            }
+        }
+    }
+
+    /// A loop body: it may run no round at all, so what it sets is not
+    /// surely set after it.
+    fn looped(&mut self, var: &'f str, body: &'f [Stmt], set: &Bits) {
+        self.loops.push(var);
+        let mut inner = set.clone();
+        self.block(body, &mut inner);
+        self.loops.pop();
+    }
+
+    /// After branches: set where every branch that goes on set it. Returns
+    /// whether every branch ends.
+    fn meet(&self, set: &mut Bits, outs: &[(Bits, bool)]) -> bool {
+        let mut going = outs.iter().filter(|(_, ends)| !ends).map(|(s, _)| s);
+        let Some(first) = going.next() else {
+            return true;
+        };
+        let mut both = first.clone();
+        for s in going {
+            both.meet(s);
+        }
+        *set = both;
+        false
+    }
+
+    fn mark(&self, set: &mut Bits, name: &str) {
+        if let Some(&i) = self.made.at.get(name) {
+            set.insert(i);
+        }
+    }
+
+    fn expr(&mut self, e: &'f Expr, set: &Bits) {
+        match &e.kind {
+            ExprKind::Var(n) => {
+                if let Some(&i) = self.made.at.get(n.as_str())
+                    && !set.contains(i)
+                    && !self.loops.contains(&n.as_str())
+                    && !self.inputs.contains(n.as_str())
+                {
+                    self.maybe_unset.insert(addr(e));
+                }
+            }
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Str(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Missing
+            | ExprKind::NewTable(_) => {}
+            ExprKind::Field(b, _) | ExprKind::Unary(_, b) => self.expr(b, set),
+            ExprKind::Index(a, b) | ExprKind::Has(a, b) | ExprKind::Binary(_, a, b) => {
+                self.expr(a, set);
+                self.expr(b, set);
+            }
+            ExprKind::Call(f, args) => {
+                // A built-in is called by its name, which is not a read.
+                if !matches!(f.kind, ExprKind::Var(_)) {
+                    self.expr(f, set);
+                }
+                for a in args {
+                    self.expr(a, set);
+                }
+            }
+            ExprKind::Run(r) => {
+                for (_, v) in &r.args {
+                    self.expr(v, set);
+                }
+            }
+            ExprKind::OneOf { value, items, .. } => {
+                self.expr(value, set);
+                for i in items {
+                    self.expr(i, set);
+                }
+            }
+            ExprKind::List(items) => {
+                for i in items {
+                    self.expr(i, set);
+                }
+            }
+            ExprKind::Update(b, fields) => {
+                self.expr(b, set);
+                for (_, v) in fields {
+                    self.expr(v, set);
+                }
+            }
+            ExprKind::Record { fields, .. } => {
+                for (_, v) in fields {
+                    self.expr(v, set);
+                }
+            }
+        }
+    }
+}
+
+/// Hashes addresses: they are distinct already, and 8-aligned.
+#[derive(Default)]
+pub struct AddrHasher(u64);
+
+impl Hasher for AddrHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.0 = (self.0 ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3);
+        }
+    }
+    fn write_usize(&mut self, n: usize) {
+        self.0 = ((n as u64) >> 3).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+}
+
+type BuildAddr = BuildHasherDefault<AddrHasher>;

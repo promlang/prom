@@ -9,6 +9,7 @@ use crate::ast::*;
 use crate::diag::Diagnostic;
 use crate::project::{Project, name_key};
 use crate::span::Span;
+use crate::types::{Type, TypeId, Types};
 use std::collections::{HashMap, HashSet};
 use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
@@ -144,6 +145,21 @@ pub struct CheckResult {
 }
 
 pub fn check(project: &Project) -> CheckResult {
+    check_and_type(project, false).0
+}
+
+/// The types of a project as the checker works them out, its diagnostics
+/// left out (spec/typed.md §2.6). The runtime asks for them when it first
+/// lowers a flow of the project (`crate::runtime::Runtime::checked_types`):
+/// `prom check` never pays for them, and with `--selfhost`, where
+/// `selfhost/checker.prom` does the checking, they come from the Rust
+/// checker all the same.
+pub fn types(project: &Project) -> Types {
+    check_and_type(project, true).1
+}
+
+/// Checks `project`; with `record`, keeps its types too.
+fn check_and_type(project: &Project, record: bool) -> (CheckResult, Types) {
     let n = project.modules.len();
     let mut c = Checker {
         p: project,
@@ -157,7 +173,21 @@ pub fn check(project: &Project) -> CheckResult {
         local_knowledge: vec![HashMap::new(); n],
         steps: HashMap::new(),
         calls: HashMap::new(),
+        types: Types::default(),
+        record,
+        record_ids: HashMap::new(),
+        choice_ids: HashMap::new(),
+        leaf_ids: [None; 7],
     };
+    if record {
+        // About one expression for every 8 bytes of source.
+        let bytes: usize = project
+            .modules
+            .iter()
+            .map(|m| project.sources.get(m.file).text.len())
+            .sum();
+        c.types.reserve(bytes / 8);
+    }
     c.collect();
     for m in 0..n {
         c.check_declarations(m);
@@ -168,6 +198,17 @@ pub fn check(project: &Project) -> CheckResult {
                 c.check_flow(m, f);
             }
         }
+    }
+    if record {
+        // Only the types are wanted: tests and summaries type nothing a
+        // flow runs.
+        let none = CheckResult {
+            diagnostics: vec![],
+            flows: vec![],
+            uses: vec![],
+            calls: HashMap::new(),
+        };
+        return (none, c.types);
     }
     let mut test_counts: HashMap<(usize, String), (usize, usize)> = HashMap::new();
     for (m, module) in project.modules.iter().enumerate() {
@@ -190,12 +231,13 @@ pub fn check(project: &Project) -> CheckResult {
     for ((m, _), callees) in &c.calls {
         uses[*m].extend(callees.iter().map(|(t, _)| *t));
     }
-    CheckResult {
+    let result = CheckResult {
         diagnostics: c.diags,
         flows,
         uses,
         calls: c.calls,
-    }
+    };
+    (result, c.types)
 }
 
 impl CheckResult {
@@ -232,6 +274,18 @@ struct Checker<'a> {
     local_knowledge: Vec<HashMap<String, &'a KnowledgeDecl>>,
     steps: HashMap<(usize, String), Vec<StepInfo>>,
     calls: HashMap<(usize, String), Vec<(usize, String)>>,
+    /// What lowering is given: the type of every expression looked at, of
+    /// every `ask` and of every variable (spec/typed.md §2.1).
+    types: Types,
+    /// Whether `types` is kept ([`types`]); not for `prom check`.
+    record: bool,
+    /// The [`TypeId`] of each record type (by its number in `records`).
+    record_ids: HashMap<usize, TypeId>,
+    /// The [`TypeId`] of each choice (by its number in `choices`).
+    choice_ids: HashMap<usize, TypeId>,
+    /// The [`TypeId`] of `text`, `number`, `integer`, `yes/no`, `missing`,
+    /// `nothing` and `unknown`, once met.
+    leaf_ids: [Option<TypeId>; 7],
 }
 
 // ---------------------------------------------------------------------------
@@ -1071,9 +1125,14 @@ impl<'a> Checker<'a> {
                 t
             }
         });
+        let mut inputs = vec![];
         for i in &f.inputs {
             self.warn_answer_name(&i.name);
             let ty = self.input_type(m, i, false);
+            if self.record {
+                let id = self.type_id(&ty);
+                inputs.push((i.name.name.clone(), id));
+            }
             if ctx
                 .vars
                 .insert(
@@ -1093,6 +1152,9 @@ impl<'a> Checker<'a> {
             }
         }
         let ends = self.check_block(&mut ctx, &f.body);
+        if self.record {
+            self.types.finish_flow(f, inputs);
+        }
         if ctx.gives.is_some() && !ends && !f.has_syntax_errors {
             self.err(
                 "E0270",
@@ -1826,6 +1888,10 @@ impl<'a> Checker<'a> {
                 .push("each question in a flow needs its own name so tests and traces can tell them apart".into());
         }
         self.warn_answer_name(&a.name);
+        if self.record {
+            let id = self.type_id(&ty);
+            self.types.set_ask(a, id);
+        }
         ctx.steps.push(StepInfo {
             name: a.name.name.clone(),
             ty: ty.clone(),
@@ -2148,11 +2214,13 @@ impl<'a> Checker<'a> {
         };
         match (&e.kind, &target) {
             (ExprKind::Record { ty: None, fields }, Ty::Record(idx)) => {
-                self.check_record_fields(ctx, e, fields, *idx, false)
+                self.check_record_fields(ctx, e, fields, *idx, false);
+                self.note(e, &target);
             }
             // `{ kind: ask, name: "x" }`: the option given as a field, as
             // in JSON.
             (ExprKind::Record { ty: None, fields }, Ty::Choice(c)) if self.is_variant(*c) => {
+                self.note(e, &target);
                 let name = self.choices[*c].name.clone();
                 let kind = fields.iter().find(|(k, _)| k.name == "kind");
                 let opt = match kind.map(|(_, v)| &v.kind) {
@@ -2192,12 +2260,15 @@ impl<'a> Checker<'a> {
                 for it in items {
                     self.check_expr(ctx, it, inner);
                 }
+                self.note(e, &target);
             }
             // Quoted text with the spelling of an answer is that answer.
             (ExprKind::Str(text), Ty::Choice(c)) if self.choices[*c].options.contains(text) => {
                 self.bare_option(ctx, e, *c, text);
+                self.note(e, &target);
             }
             (ExprKind::Var(name), Ty::Choice(c)) if ctx.lookup(name).is_none() => {
+                self.note(e, &target);
                 if self.choices[*c].options.contains(name) {
                     self.bare_option(ctx, e, *c, name);
                 } else {
@@ -2265,14 +2336,17 @@ impl<'a> Checker<'a> {
                 for (_, v) in fields {
                     self.check_given(ctx, v, inner);
                 }
+                self.note(e, &target);
             }
             (ExprKind::Record { ty: None, fields }, Ty::Record(idx)) => {
-                self.check_record_fields(ctx, e, fields, *idx, true)
+                self.check_record_fields(ctx, e, fields, *idx, true);
+                self.note(e, &target);
             }
             (ExprKind::List(items), Ty::List(inner)) => {
                 for it in items {
                     self.check_given(ctx, it, inner);
                 }
+                self.note(e, &target);
             }
             _ => self.check_expr(ctx, e, expected),
         }
@@ -2363,7 +2437,137 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// The type of `e`, kept for lowering ([`Types`]).
     fn type_of(&mut self, ctx: &mut FlowCtx, e: &'a Expr) -> Ty {
+        let t = self.type_of_here(ctx, e);
+        if !self.record {
+            return t;
+        }
+        let id = match (&e.kind, &t) {
+            (ExprKind::Record { ty: None, fields }, Ty::Unknown) => self.structural(fields),
+            _ => self.type_id(&t),
+        };
+        self.types.set_expr(e, id);
+        t
+    }
+
+    /// Keeps `t` as the type of `e`: the type it is checked against, for a
+    /// value written out (a record, a list, an answer).
+    fn note(&mut self, e: &Expr, t: &Ty) {
+        if !self.record {
+            return;
+        }
+        let id = self.type_id(t);
+        self.types.set_expr(e, id);
+    }
+
+    /// The structural type of a record written without a type and without
+    /// a type from context (spec/typed.md §2.3): its fields, each at the
+    /// type of its value.
+    fn structural(&mut self, fields: &[(Ident, Expr)]) -> TypeId {
+        let mut out: Vec<(String, TypeId)> = Vec::with_capacity(fields.len());
+        for (k, v) in fields {
+            let t = match self.types.expr(v) {
+                Some(t) => t,
+                None => self.types.dyn_type(),
+            };
+            out.push((k.name.clone(), t));
+        }
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        self.types.intern(Type::Structural(out.into()))
+    }
+
+    /// The [`TypeId`] of a checker's type.
+    fn type_id(&mut self, t: &Ty) -> TypeId {
+        // The most common types, without hashing them.
+        let leaf = match t {
+            Ty::Text => Some(0),
+            Ty::Num => Some(1),
+            Ty::Int => Some(2),
+            Ty::Bool => Some(3),
+            Ty::Null => Some(4),
+            Ty::Nothing => Some(5),
+            Ty::Unknown => Some(6),
+            _ => None,
+        };
+        if let Some(i) = leaf
+            && let Some(id) = self.leaf_ids[i]
+        {
+            return id;
+        }
+        if let Ty::Choice(c) = t
+            && let Some(&id) = self.choice_ids.get(c)
+        {
+            return id;
+        }
+        let id = self.type_id_new(t);
+        if let Some(i) = leaf {
+            self.leaf_ids[i] = Some(id);
+        }
+        if let Ty::Choice(c) = t {
+            self.choice_ids.insert(*c, id);
+        }
+        id
+    }
+
+    fn type_id_new(&mut self, t: &Ty) -> TypeId {
+        let t = match t {
+            Ty::Text => Type::Text,
+            Ty::Num => Type::Number,
+            Ty::Int => Type::Integer,
+            Ty::Bool => Type::YesNo,
+            Ty::Null => Type::Missing,
+            Ty::Nothing => Type::Nothing,
+            Ty::Unknown => Type::Dyn,
+            Ty::List(i) => Type::List(self.type_id(i)),
+            Ty::Table(i) => Type::Table(self.type_id(i)),
+            Ty::Opt(i) => Type::Optional(self.type_id(i)),
+            Ty::Record(idx) => return self.record_id(*idx),
+            Ty::Choice(c) => {
+                let ch = &self.choices[*c];
+                let decl = ch.decl.map(|(m, d)| {
+                    let at = self.p.modules[m]
+                        .ast
+                        .decls
+                        .iter()
+                        .position(|x| matches!(x, Decl::Choice(c) if std::ptr::eq(c, d)))
+                        .unwrap_or(usize::MAX);
+                    (m, at)
+                });
+                Type::Choice {
+                    decl,
+                    options: ch.options.clone().into(),
+                }
+            }
+        };
+        self.types.intern(t)
+    }
+
+    /// The [`TypeId`] of record type `idx`, with its fields.
+    fn record_id(&mut self, idx: usize) -> TypeId {
+        if let Some(&id) = self.record_ids.get(&idx) {
+            return id;
+        }
+        let RecordInfo { module, decl } = self.records[idx];
+        let at = self.p.modules[module]
+            .ast
+            .decls
+            .iter()
+            .position(|x| matches!(x, Decl::Record(r) if std::ptr::eq(r, decl)))
+            .unwrap_or(usize::MAX);
+        let id = self.types.intern(Type::Record { module, decl: at });
+        // Kept before its fields: a field may hold the record again.
+        self.record_ids.insert(idx, id);
+        let fields = self.record_fields(idx);
+        let fields = fields
+            .iter()
+            .map(|(n, t, opt)| (n.clone(), self.type_id(t), *opt))
+            .collect();
+        self.types.set_fields(id, fields);
+        id
+    }
+
+    fn type_of_here(&mut self, ctx: &mut FlowCtx, e: &'a Expr) -> Ty {
         match &e.kind {
             ExprKind::Int(_) => Ty::Int,
             ExprKind::Float(_) => Ty::Num,

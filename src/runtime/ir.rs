@@ -16,7 +16,10 @@
 //!   names of fields read from it, lent without copying).
 //! - **Typed operations** where the types are known in the flow (integers
 //!   counted, compared and added); each falls back to the general operation
-//!   on other values, so a wrong guess changes nothing but speed.
+//!   on other values, so a wrong guess changes nothing but speed. The types
+//!   are the checker's ([`crate::types::Types`], spec/typed.md §2.1); the
+//!   inference lowering used before them is kept only to check, in debug
+//!   builds, that they are never weaker ([`Lower::cross`]).
 //! - **Runtime services** (running another flow, asking, `together`,
 //!   built-ins, files) are single instructions that call the runtime
 //!   (`super::vm`), the future boundary between generated code and the
@@ -30,6 +33,7 @@
 use super::code::TextFn;
 use super::{Runtime, has_fallback};
 use crate::ast::*;
+use crate::types::{Type, TypeId, Types};
 use crate::value::{FieldSchema, Name, Schema, Text, Value, name};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
@@ -63,7 +67,10 @@ pub(super) enum Op {
     Path(u32),
 }
 
-/// What is known of a value's type in a flow.
+/// What lowering needs to know of a value's type: whether typed
+/// instructions apply ([`Ty::Int`]) and the shape of a record changed with
+/// `with` ([`Ty::Rec`]). Worked out from the checker's types
+/// ([`Lower::ty`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Ty {
     /// Nothing is known yet (a variable not set anywhere seen so far).
@@ -956,8 +963,20 @@ struct Lower<'r, 'p, 'a> {
     m: usize,
     flow: &'p FlowDecl,
     vars: HashMap<&'p str, Reg, BuildFnv>,
-    /// What is known of the type of each variable.
+    /// The checker's types (spec/typed.md §2.1).
+    types: &'p Types,
+    /// Whether every type lowering asks for is checked against the
+    /// inference lowering did before it had the checker's types
+    /// ([`Lower::legacy_ty`]): never weaker. Debug builds, or
+    /// `PROM_TYPES_CHECK=1`.
+    cross: bool,
+    /// Lowering with the types it inferred, not the checker's (tests only:
+    /// [`Runtime::lower_every_flow`]).
+    legacy: bool,
+    /// For [`Lower::cross`]: the type inferred of each variable.
     var_ty: HashMap<&'p str, Ty, BuildFnv>,
+    /// The loop items around, innermost last; with [`Lower::cross`], the
+    /// type inferred of each.
     loops: Vec<(&'p str, Reg, Ty)>,
     slots: u32,
     /// The next free temporary, and the most used.
@@ -994,11 +1013,21 @@ const UNPLACED: u32 = u32::MAX;
 impl<'p, 'a> Runtime<'p, 'a> {
     /// Lowers `flow` (declaration `decl` of module `m`) to IR.
     pub(super) fn lower(&self, m: usize, decl: usize, flow: &'p FlowDecl) -> Ir {
+        self.lower_with(m, decl, flow, false)
+    }
+
+    /// [`Runtime::lower`]; with `legacy`, with the types lowering inferred
+    /// before it had the checker's (to measure what they gain, in tests).
+    fn lower_with(&self, m: usize, decl: usize, flow: &'p FlowDecl, legacy: bool) -> Ir {
+        let types = self.checked_types();
         let mut l = Lower {
             rt: self,
             m,
             flow,
             vars: HashMap::default(),
+            types,
+            cross: legacy || cross_check(),
+            legacy,
             var_ty: HashMap::default(),
             loops: vec![],
             slots: 0,
@@ -1028,7 +1057,9 @@ impl<'p, 'a> Runtime<'p, 'a> {
         l.konst(Value::Missing);
         let inputs: Vec<Reg> = flow.inputs.iter().map(|i| l.var(&i.name.name)).collect();
         l.declare(&flow.body);
-        l.infer();
+        if l.cross {
+            l.infer();
+        }
         // Every loop gets its own slot as the body is lowered; temporaries
         // come after all of them, so they are counted first.
         let vars = l.slots;
@@ -1058,8 +1089,87 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 eprintln!("{i:5}  {c:?}");
             }
         }
+        // The same for the checker's types of the flow's names
+        // (spec/typed.md §2.1).
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Ok(names) = std::env::var("PROM_TYPES_DUMP")
+            && names.split(',').any(|n| n == flow.name.name)
+        {
+            eprint!("{}", self.types_dump(flow));
+        }
         ir
     }
+
+    /// Lowers every flow of the project and gives how many, with how many
+    /// instructions each kind of typed instruction got: in debug builds the
+    /// checker's types are checked against lowering's own inference on each
+    /// ([`Lower::cross`]). For tests (`tests/types.rs`).
+    #[doc(hidden)]
+    pub fn lower_every_flow(&self, legacy: bool) -> (usize, BTreeMap<&'static str, usize>) {
+        let mut flows = 0;
+        let mut typed = BTreeMap::new();
+        for (m, module) in self.p.modules.iter().enumerate() {
+            for (d, decl) in module.ast.decls.iter().enumerate() {
+                if let Decl::Flow(f) = decl {
+                    let ir = self.lower_with(m, d, f, legacy);
+                    flows += 1;
+                    for ins in ir.code.iter() {
+                        let kind = match ins {
+                            Ins::AddInt { .. } => "AddInt",
+                            Ins::SubInt { .. } => "SubInt",
+                            Ins::MulInt { .. } => "MulInt",
+                            Ins::BrCmpInt { .. } => "BrCmpInt",
+                            Ins::UpdateField { upd, .. }
+                                if ir.updates[*upd as usize].keep.is_some() =>
+                            {
+                                "UpdateField (shape kept)"
+                            }
+                            _ => continue,
+                        };
+                        *typed.entry(kind).or_default() += 1;
+                    }
+                }
+            }
+        }
+        (flows, typed)
+    }
+
+    /// What `PROM_TYPES_DUMP` prints for `flow`: the type of each input
+    /// and variable, and how many reads may find a variable without a value.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn types_dump(&self, flow: &FlowDecl) -> String {
+        let types = self.checked_types();
+        let mut out = format!("types of flow {}:\n", flow.name.name);
+        match types.flow(flow) {
+            Some(ft) => {
+                for (n, t) in &ft.inputs {
+                    out.push_str(&format!("  input {n}: {}\n", types.show(*t, self.p)));
+                }
+                for (n, t) in &ft.vars {
+                    out.push_str(&format!("  {n}: {}\n", types.show(*t, self.p)));
+                }
+                out.push_str(&format!(
+                    "  reads that may find no value: {}\n",
+                    ft.maybe_unset_count()
+                ));
+            }
+            None => out.push_str("  (not checked)\n"),
+        }
+        out
+    }
+}
+
+/// Whether lowering checks the checker's types against its own inference
+/// ([`Lower::cross`]).
+fn cross_check() -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        cfg!(debug_assertions)
+            || *ON.get_or_init(|| std::env::var("PROM_TYPES_CHECK").is_ok_and(|v| v == "1"))
+    }
+    #[cfg(target_arch = "wasm32")]
+    cfg!(debug_assertions)
 }
 
 /// How many loops `stmts` has, nested ones included.
@@ -1565,7 +1675,128 @@ impl<'p> Lower<'_, 'p, '_> {
         }
     }
 
+    /// What lowering knows of the type of `e`: the checker's type
+    /// ([`Lower::typed`]), checked against the old inference with
+    /// [`Lower::cross`].
     fn ty(&self, e: &Expr) -> Ty {
+        if self.legacy {
+            return self.legacy_ty(e);
+        }
+        let t = self.typed(e);
+        if self.cross {
+            let old = self.legacy_ty(e);
+            if !self.at_least(t, old, 4) {
+                let (line, col) = self
+                    .rt
+                    .p
+                    .sources
+                    .get(e.span.file)
+                    .line_col(e.span.start as usize);
+                panic!(
+                    "lowering flow `{}`: the checker's type of the value at line {line}, column {col} ({t:?}, from {:?}) is weaker than lowering's own ({old:?})",
+                    self.flow.name.name,
+                    self.types.expr(e).map(|id| self.types.get(id)),
+                );
+            }
+        }
+        t
+    }
+
+    /// The checker's type of `e` ([`Types::expr`]).
+    fn typed(&self, e: &Expr) -> Ty {
+        match self.types.expr(e) {
+            Some(id) => self.ty_of_type(id),
+            None => Ty::Any,
+        }
+    }
+
+    /// [`Ty`] of a checker's type.
+    fn ty_of_type(&self, id: TypeId) -> Ty {
+        match self.types.get(id) {
+            Type::Integer => Ty::Int,
+            Type::Number => Ty::Num,
+            Type::Text => Ty::Text,
+            Type::YesNo => Ty::Bool,
+            Type::Table(_) => Ty::Table,
+            Type::Structural(_) => Ty::Record,
+            Type::Record { .. } => match self.type_schema(id) {
+                Some(s) => self.rec_ty(&s),
+                None => Ty::Record,
+            },
+            Type::List(_) => match self.type_schema(id) {
+                Some(s) => self.shape_ty(&s),
+                None => Ty::List,
+            },
+            // Most often a `T`: typed instructions check their operands
+            // and fall back, so `missing` only takes the slower way.
+            Type::Optional(t) => self.ty_of_type(*t),
+            Type::Dyn | Type::Missing | Type::Nothing | Type::Choice { .. } => Ty::Any,
+        }
+    }
+
+    /// The runtime's shape of a checker's type; `None` for a type that has
+    /// none (`dyn`, optional values, structural records).
+    fn type_schema(&self, id: TypeId) -> Option<Schema> {
+        let p = self.rt.p;
+        Some(match self.types.get(id) {
+            Type::Integer => Schema::Integer,
+            Type::Number => Schema::Number,
+            Type::Text => Schema::Text,
+            Type::YesNo => Schema::Bool,
+            Type::List(t) => Schema::List(Box::new(self.type_schema(*t)?)),
+            Type::Table(t) => Schema::Table(Box::new(self.type_schema(*t)?)),
+            Type::Record { module, decl } => match p.modules.get(*module)?.ast.decls.get(*decl)? {
+                Decl::Record(r) => self.rt.record_schema(*module, r),
+                _ => return None,
+            },
+            Type::Choice {
+                decl: Some((m, d)), ..
+            } => match p.modules.get(*m)?.ast.decls.get(*d)? {
+                Decl::Choice(c) => {
+                    let t = TypeRef::Named(QualName {
+                        parts: vec![c.name.clone()],
+                        span: c.name.span,
+                    });
+                    self.rt.schema_in(*m, &t, &mut vec![], true)
+                }
+                _ => return None,
+            },
+            Type::Choice {
+                decl: None,
+                options,
+            } => Schema::Choice {
+                name: None,
+                options: options.iter().map(|o| (o.clone(), None)).collect(),
+            },
+            Type::Dyn | Type::Missing | Type::Nothing | Type::Optional(_) | Type::Structural(_) => {
+                return None;
+            }
+        })
+    }
+
+    /// Whether `new` says at least what `old` says ([`Lower::cross`]).
+    fn at_least(&self, new: Ty, old: Ty, depth: u32) -> bool {
+        match (new, old) {
+            (_, Ty::None | Ty::Any) => true,
+            (Ty::Rec(a), Ty::Rec(b)) => {
+                let recs = self.recs.borrow();
+                let id = |s: &Schema| match s {
+                    Schema::Record { id, .. } => Some(*id),
+                    _ => None,
+                };
+                id(&recs[a as usize]) == id(&recs[b as usize])
+            }
+            (Ty::Rec(_) | Ty::Record, Ty::Record) => true,
+            (Ty::List | Ty::ListOf(_), Ty::List | Ty::ListOf(_)) => {
+                depth == 0 || self.at_least(self.item_ty(new), self.item_ty(old), depth - 1)
+            }
+            (a, b) => a == b,
+        }
+    }
+
+    /// What lowering inferred of the type of `e` before it had the
+    /// checker's types ([`Lower::cross`]).
+    fn legacy_ty(&self, e: &Expr) -> Ty {
         let loops: Vec<(&str, Ty)> = self.loops.iter().map(|(n, _, t)| (*n, *t)).collect();
         self.ty_in(e, &loops)
     }
@@ -1666,8 +1897,7 @@ impl<'p> Lower<'_, 'p, '_> {
                     });
                     self.place(has);
                     let more = self.expr(r);
-                    let both_int = self.var_ty.get(name.name.as_str()) == Some(&Ty::Int)
-                        && self.ty(r) == Ty::Int;
+                    let both_int = self.ty(l) == Ty::Int && self.ty(r) == Ty::Int;
                     if both_int {
                         let label = self.label_of(&name.name);
                         self.emit(Ins::AddInt {
@@ -1758,7 +1988,13 @@ impl<'p> Lower<'_, 'p, '_> {
                     item,
                     exit,
                 });
-                let t = self.item_ty(self.ty(iter));
+                // The item's type is the checker's where it is read; the
+                // one inferred only serves [`Lower::cross`].
+                let t = if self.cross {
+                    self.item_ty(self.legacy_ty(iter))
+                } else {
+                    Ty::Any
+                };
                 self.loops.push((&var.name, item, t));
                 self.block(body, loop_slot);
                 self.loops.pop();

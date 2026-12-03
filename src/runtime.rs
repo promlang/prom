@@ -164,14 +164,26 @@ struct Frame<'c, 'p> {
 /// module that declares one, the first declaration of that name there
 /// ([`Runtime::type_decl`]), so finding a type does not look through every
 /// declaration of the project.
+///
+/// And the types the checker worked out ([`crate::types::Types`]), which
+/// lowering uses ([`Runtime::checked_types`]).
 #[derive(Default)]
 pub struct Shapes {
     shapes: Mutex<HashMap<usize, Shape>>,
     ir: vm::IrCache,
     types: std::sync::OnceLock<HashMap<String, Vec<(usize, usize)>>>,
+    checked: std::sync::OnceLock<crate::types::Types>,
 }
 
 impl Shapes {
+    /// Forgets the types kept, when the trees of the project are replaced
+    /// (`crate::selfhost::load_cached`): they are found by the addresses of
+    /// the old trees.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn clear_types(&mut self) {
+        self.checked.take();
+    }
+
     fn get(&self, at: usize) -> Option<Shape> {
         let shapes = self.shapes.lock().unwrap_or_else(|e| e.into_inner());
         shapes.get(&at).map(|s| match s {
@@ -365,6 +377,23 @@ impl<'p, 'a> Runtime<'p, 'a> {
         }
     }
 
+    /// The types of the project's expressions and variables, as the Rust
+    /// checker works them out (`check::types`, its diagnostics left out):
+    /// worked out when a flow of the project is first lowered, and kept
+    /// with it. With `--selfhost`, on the prom parser's trees. spec/typed.md
+    /// §2.6.
+    pub(crate) fn checked_types(&self) -> &'p crate::types::Types {
+        self.p
+            .shapes
+            .checked
+            .get_or_init(|| crate::check::types(self.p))
+    }
+
+    /// The shape of the record type declared by `r` in module `m`.
+    pub(crate) fn record_schema(&self, m: usize, r: &RecordDecl) -> Schema {
+        self.record_shape(m, r, &mut vec![], true)
+    }
+
     /// Where each record type and choice is declared ([`Shapes`]).
     fn types(&self) -> &'p HashMap<String, Vec<(usize, usize)>> {
         self.p.shapes.types.get_or_init(|| {
@@ -411,6 +440,58 @@ impl<'p, 'a> Runtime<'p, 'a> {
         }
     }
 
+    /// The shape of the record type `r`, declared in module `dm` (see
+    /// [`Runtime::schema_in`]).
+    fn record_shape(
+        &self,
+        dm: usize,
+        r: &RecordDecl,
+        above: &mut Vec<(usize, Above)>,
+        shared: bool,
+    ) -> Schema {
+        let at = r as *const RecordDecl as usize;
+        if let Some((_, Above::Record(fields, id))) = above.iter().find(|(a, _)| *a == at) {
+            return Schema::Again {
+                name: r.name.name.clone(),
+                fields: fields.clone(),
+                id: *id,
+            };
+        }
+        if shared && let Some(Shape::Record(fields, id)) = self.p.shapes.get(at) {
+            return Schema::Record {
+                name: r.name.name.clone(),
+                fields: fields.clone(),
+                id,
+            };
+        }
+        let id = Schema::new_id();
+        let fields = Arc::new_cyclic(|me| {
+            above.push((at, Above::Record(me.clone(), id)));
+            let fields = r
+                .fields
+                .iter()
+                .map(|f| {
+                    FieldSchema::new(
+                        f.name.name.clone(),
+                        self.schema_in(dm, &f.ty, above, shared),
+                        f.optional,
+                        f.desc.clone(),
+                    )
+                })
+                .collect();
+            above.pop();
+            fields
+        });
+        if shared {
+            self.p.shapes.insert(at, Shape::Record(fields.clone(), id));
+        }
+        Schema::Record {
+            name: r.name.name.clone(),
+            fields,
+            id,
+        }
+    }
+
     /// The shape of a written type. `above` are the records being built
     /// around it: a record met again inside itself points back to the one
     /// above ([`Schema::Again`]) instead of being built again, forever.
@@ -443,51 +524,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                     }
                 }
                 match self.type_decl(m, q) {
-                    Some((dm, Decl::Record(r))) => {
-                        let at = r as *const RecordDecl as usize;
-                        if let Some((_, Above::Record(fields, id))) =
-                            above.iter().find(|(a, _)| *a == at)
-                        {
-                            return Schema::Again {
-                                name: r.name.name.clone(),
-                                fields: fields.clone(),
-                                id: *id,
-                            };
-                        }
-                        if shared && let Some(Shape::Record(fields, id)) = self.p.shapes.get(at) {
-                            return Schema::Record {
-                                name: r.name.name.clone(),
-                                fields: fields.clone(),
-                                id,
-                            };
-                        }
-                        let id = Schema::new_id();
-                        let fields = Arc::new_cyclic(|me| {
-                            above.push((at, Above::Record(me.clone(), id)));
-                            let fields = r
-                                .fields
-                                .iter()
-                                .map(|f| {
-                                    FieldSchema::new(
-                                        f.name.name.clone(),
-                                        self.schema_in(dm, &f.ty, above, shared),
-                                        f.optional,
-                                        f.desc.clone(),
-                                    )
-                                })
-                                .collect();
-                            above.pop();
-                            fields
-                        });
-                        if shared {
-                            self.p.shapes.insert(at, Shape::Record(fields.clone(), id));
-                        }
-                        Schema::Record {
-                            name: r.name.name.clone(),
-                            fields,
-                            id,
-                        }
-                    }
+                    Some((dm, Decl::Record(r))) => self.record_shape(dm, r, above, shared),
                     Some((dm, Decl::Choice(c))) if c.has_fields() => {
                         let at = c as *const ChoiceDecl as usize;
                         if let Some((_, Above::Variant(options, id))) =

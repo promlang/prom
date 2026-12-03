@@ -140,19 +140,31 @@ labels.
 
 ### Types
 
-Lowering knows the type of a value where the flow says it: inputs declared
-`integer`, `text` or `yes/no`, numbers and texts written in the program,
-the items of `for each n from ... to ...`, what `count`, `length`, `div`
-and `rem` give, and variables whose every `set` gives one type. It also
-follows the declared types of records and lists: an input of a record
-type, the fields read from it (`t.line` of a `token` is an integer), what
-a `run` gives (the flow's `gives`), `x with ...`, an item of a list of a
-known type (`book.tokens[i]`, the item of `for each`). Where both sides
-of `+`, `-`, `*` or a comparison are integers it uses the typed
-instruction. A typed instruction checks its operands anyway and falls back
-to the general one, so a wrong guess costs speed, never correctness. A
-native backend may trust the types only where they are proven (an input
-of a declared type always has it; a variable may still have no value).
+Lowering takes the types of values from the checker (`src/check.rs`,
+`src/types.rs`; [`typed.md`](typed.md) §2.1): the type of every
+expression the checker looks at, the type each record written out is
+made as, and for each variable the join of every value it is given and
+the reads where it may have no value yet. Where the checker knows nothing
+(`unknown`), the types around fill the hole: a variable read where it
+surely has a value has its join, a loop item the item type of its list, a
+field of a record written without a type the type of that field, `+`,
+`-`, `*` of integers an integer. So it knows, for example, inputs
+declared `integer`, the fields of a record type (`t.line` of a `token`),
+what a `run` gives, what an `ask` answers, an item of a list or a value of
+a table of a known type, what built-ins give at their types
+(`first(list of integer)`), and an optional value checked with
+`is not missing`. Where both sides of `+`, `-`, `*` or a comparison are
+integers it uses the typed instruction. A typed instruction checks its
+operands anyway and falls back to the general one, so a wrong guess costs
+speed, never correctness (an optional integer is taken for an integer: it
+takes the slower way only when it is `missing`). A native backend may
+trust the types only where they are proven (an input of a declared type
+always has it; a variable may still have no value).
+
+Debug builds (and `PROM_TYPES_CHECK=1` in a release build) also work out
+the types lowering inferred on its own before it had the checker's, and
+fail if the checker's type is ever weaker where lowering asks for one
+(`tests/types.rs` lowers every flow of the repository that way).
 
 ### Shapes
 
@@ -245,7 +257,9 @@ or of the prom checker share it. A runtime keeps its own list of the IR it
 has used, by flow number, so a `run` finds its callee without a lock.
 
 `PROM_IR_DUMP=flow1,flow2` prints the instructions of the named flows to
-standard error when they are lowered. `PROM_ENGINE` picks the engine:
+standard error when they are lowered. `PROM_TYPES_DUMP=flow1,flow2` prints
+the checker's type of each input and variable of the named flows, and how
+many reads may find a variable without a value. `PROM_ENGINE` picks the engine:
 `vm` (the default), `native` (§9) or `tree` (the tree interpreter;
 `PROM_INTERP=tree` too).
 

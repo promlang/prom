@@ -1,0 +1,64 @@
+# Values whose types lowering takes from the checker (spec/typed.md §2.1,
+# PROM-52). tests/types.rs keeps what PROM_TYPES_DUMP and PROM_IR_DUMP print
+# for these flows in lowering.dump.
+
+line has:
+    name: text
+    qty: integer
+    price: number
+    note: text, optional
+
+# Items of a declared type, a field kept with `with`, a structural record.
+flow totals lines as list of line, gives integer:
+    set total to 0
+    set first_qty to first(lines).qty
+    for each l in lines:
+        set total to total + l.qty
+        set l2 to l with qty: l.qty * 2
+        if l2.qty > first_qty:
+            set total to total + 1
+    set summary to { count: count(lines), total: total }
+    finish with summary.total + summary.count
+
+# An optional value known to be there; a variable set in one branch only.
+flow narrowed n as integer, gives integer:
+    set best to missing
+    if n > 2:
+        set best to n
+    if best is not missing:
+        set seen to best + 1
+    set out to value_or(best, 0)
+    finish with out - n
+
+# The values of a table, and the keys of one.
+flow from_tables, gives integer:
+    set t to table of integer
+    set t["a"] to 1
+    set t["b"] to 2
+    set sum to 0
+    for each k in keys(t):
+        set v to t[k]
+        if v is not missing:
+            set sum to sum + v
+    finish with sum
+
+# The answer of a question has the type it is asked as.
+flow answers, gives integer:
+    ask size, answer is integer:
+        How big?
+    finish with size * 2
+
+test "totals" for totals:
+    lines: [{ name: "a", qty: 2, price: 1.5 }, { name: "b", qty: 3, price: 2 }]
+    expect result: 9
+
+test "narrowed" for narrowed:
+    n: 5
+    expect result: 0
+
+test "from tables" for from_tables:
+    expect result: 3
+
+test "answers" for answers:
+    pretend size is 21
+    expect result: 42

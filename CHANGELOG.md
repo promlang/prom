@@ -8,6 +8,26 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Changed
 
+- Lowering takes the types of values from the checker instead of inferring
+  them again (PROM-52, M9 T1; spec/typed.md §2.6, spec/ir.md §4). The
+  checker keeps the type of every expression, the type each record written
+  out is made as (or its structural type: its fields), and for each
+  variable the join of what it is given and where it may have no value
+  yet; where it knows nothing, the types around fill the hole. Over every
+  program of the repository lowering makes 3,063 typed integer additions
+  instead of 2,633 and 4,210 typed integer comparisons instead of 4,161.
+  The output is the same, byte for byte; `prom check` and its `--json`
+  are unchanged. With `--selfhost`, the Rust checker works the types out
+  on the prom parser's trees for lowering only. Per step on `selfhost/` in
+  one process (`tests/selfhost_bench.rs phases`): lexer 58 → 59 ms, parser
+  86 → 84 ms, checker 31 → 30 ms, the three 183 → 176 ms; but each
+  `--selfhost` command is about 5 ms slower (`prom check --selfhost
+  selfhost`: 2.28 → 2.35 billion instructions), as the types of the
+  selfhost programs are worked out once per process. `prom check` itself
+  is unchanged.
+  `PROM_TYPES_DUMP=flow` prints the types of a flow's names; debug builds
+  check that the checker's types are never weaker than the old inference
+  (`PROM_TYPES_CHECK=1` in a release build).
 - Tables are hash tables (PROM-53; spec/typed.md §3.6, T2): finding,
   setting and removing a key no longer walks a sorted tree. Every order a
   program or a person sees is unchanged: `keys`, JSON, printing, traces,

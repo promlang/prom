@@ -340,6 +340,10 @@ pub fn load_cached(
                 }
             }
         }
+        // The types of the new trees are worked out when a flow is first
+        // lowered, by the Rust checker, its diagnostics left out
+        // (spec/typed.md §2.1).
+        project.shapes.clear_types();
         Ok(doc)
     });
     (project, doc)
