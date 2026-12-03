@@ -33,9 +33,10 @@ pub enum Value {
     Record(Record),
     /// One answer of a choice, like `billing`.
     Choice(Text),
-    /// A lookup table (`table of T`): text keys, kept sorted by Unicode code
-    /// point (the byte order of UTF-8), so `keys(t)` and the JSON form are
-    /// always in the same order. Never holds `missing`.
+    /// A lookup table (`table of T`): text keys, hashed ([`Entries`]); its
+    /// keys are shown sorted by Unicode code point (the byte order of
+    /// UTF-8), so `keys(t)` and the JSON form are always in the same order.
+    /// Never holds `missing`.
     Table(Arc<Payload<Entries>>),
 }
 
@@ -205,9 +206,159 @@ impl fmt::Display for Name {
     }
 }
 
-/// The entries of a table. The keys are texts, so copying a table (to
-/// change a shared one) copies short keys in place and shares long ones.
-pub type Entries = BTreeMap<Text, Value>;
+/// The entries of a table: a hash table from texts to values. The keys are
+/// texts, so copying a table (to change a shared one) copies short keys in
+/// place and shares long ones.
+///
+/// The order of the hash table is never shown. Wherever the language shows
+/// an order (`keys`, JSON, printing, traces, the cache), [`Entries::iter`]
+/// and the other ways through the entries give them sorted by key (Unicode
+/// code point, the byte order of UTF-8), whatever the order they were added
+/// in and whatever the seed of the hasher. Two tables are equal when they
+/// hold the same entries.
+///
+/// Tables are read from untrusted JSON (`prom serve`), so the hasher is
+/// keyed with secrets drawn at random ([`TableHasher`]): keys made to fall
+/// in one bucket cannot be chosen without knowing them.
+#[derive(Clone, Default)]
+pub struct Entries {
+    map: HashMap<Text, Value, TableHasher>,
+}
+
+/// The hasher of tables (see [`Entries`]): std's SipHash-1-3, keyed with
+/// 128 random bits drawn from the system when the process (thread) first
+/// makes a table, then changed for every new table. SipHash is a keyed
+/// function made to resist hash flooding even from a client who sees how
+/// long its requests take; faster hashers (foldhash: 12% faster on the
+/// `names` kernel) disclaim that, and a server reading tables from requests
+/// needs it.
+pub type TableHasher = std::hash::RandomState;
+
+/// The entries of a table, sorted by key.
+pub type SortedEntries<'a> = std::vec::IntoIter<(&'a Text, &'a Value)>;
+
+impl Entries {
+    pub fn new() -> Entries {
+        Entries::default()
+    }
+
+    pub fn with_capacity(n: usize) -> Entries {
+        Entries {
+            map: HashMap::with_capacity_and_hasher(n, TableHasher::default()),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+
+    pub fn get(&self, key: &str) -> Option<&Value> {
+        self.map.get(key)
+    }
+
+    pub fn get_mut(&mut self, key: &str) -> Option<&mut Value> {
+        self.map.get_mut(key)
+    }
+
+    pub fn contains_key(&self, key: &str) -> bool {
+        self.map.contains_key(key)
+    }
+
+    /// Sets `key` to `value`, giving the value it had.
+    pub fn insert(&mut self, key: Text, value: Value) -> Option<Value> {
+        self.map.insert(key, value)
+    }
+
+    pub fn remove(&mut self, key: &str) -> Option<Value> {
+        self.map.remove(key)
+    }
+
+    /// The entries sorted by key.
+    pub fn iter(&self) -> SortedEntries<'_> {
+        let mut all: Vec<(&Text, &Value)> = self.map.iter().collect();
+        all.sort_unstable_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+        all.into_iter()
+    }
+
+    /// The keys, sorted.
+    pub fn keys(&self) -> impl Iterator<Item = &Text> {
+        let mut keys: Vec<&Text> = self.map.keys().collect();
+        keys.sort_unstable_by(|a, b| a.as_str().cmp(b.as_str()));
+        keys.into_iter()
+    }
+
+    /// The values, in the order of their keys.
+    pub fn values(&self) -> impl Iterator<Item = &Value> {
+        self.iter().map(|(_, v)| v)
+    }
+
+    /// The values in no particular order, for work whose result does not
+    /// depend on it (like checking that every value fits a type).
+    pub fn values_unordered(&self) -> impl Iterator<Item = &Value> {
+        self.map.values()
+    }
+
+    /// The entries sorted by key, taken out of the table.
+    pub fn into_sorted(self) -> Vec<(Text, Value)> {
+        let mut all: Vec<(Text, Value)> = self.map.into_iter().collect();
+        all.sort_unstable_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+        all
+    }
+}
+
+impl PartialEq for Entries {
+    fn eq(&self, other: &Entries) -> bool {
+        self.map == other.map
+    }
+}
+
+impl fmt::Debug for Entries {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.debug_map().entries(self.iter()).finish()
+    }
+}
+
+impl FromIterator<(Text, Value)> for Entries {
+    fn from_iter<I: IntoIterator<Item = (Text, Value)>>(iter: I) -> Entries {
+        let iter = iter.into_iter();
+        let mut e = Entries::with_capacity(iter.size_hint().0);
+        e.extend(iter);
+        e
+    }
+}
+
+impl Extend<(Text, Value)> for Entries {
+    fn extend<I: IntoIterator<Item = (Text, Value)>>(&mut self, iter: I) {
+        self.map.extend(iter);
+    }
+}
+
+impl<const N: usize> From<[(Text, Value); N]> for Entries {
+    fn from(entries: [(Text, Value); N]) -> Entries {
+        entries.into_iter().collect()
+    }
+}
+
+/// Taken out of the table, the entries come sorted by key.
+impl IntoIterator for Entries {
+    type Item = (Text, Value);
+    type IntoIter = std::vec::IntoIter<(Text, Value)>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.into_sorted().into_iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a Entries {
+    type Item = (&'a Text, &'a Value);
+    type IntoIter = SortedEntries<'a>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
 
 /// The names kept for the rest of the process, and how many of them were
 /// first read from data rather than written in a program.
@@ -1479,6 +1630,13 @@ impl Ord for Text {
     }
 }
 
+/// Hashed as its string is, so a table of texts is found by `str`.
+impl std::hash::Hash for Text {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        self.as_str().hash(h)
+    }
+}
+
 impl std::borrow::Borrow<str> for Text {
     fn borrow(&self) -> &str {
         self.as_str()
@@ -2190,7 +2348,7 @@ impl Schema {
             (Schema::Any, Value::Num(n)) => n.is_finite(),
             (Schema::Any, Value::List(items)) => items.iter().all(|i| self.fits(i)),
             (Schema::Any, Value::Record(r)) => r.values().all(|i| self.fits(i)),
-            (Schema::Any, Value::Table(t)) => t.values().all(|i| self.fits(i)),
+            (Schema::Any, Value::Table(t)) => t.values_unordered().all(|i| self.fits(i)),
             (Schema::Text, Value::Text(_)) => true,
             (Schema::Integer, Value::Int(_)) => true,
             (Schema::Number, Value::Int(_)) => true,
@@ -2202,7 +2360,7 @@ impl Schema {
             }
             (Schema::Table(inner), Value::Table(t)) => {
                 let key = inner.key();
-                t.values().all(|v| inner.fits_keyed(key, v))
+                t.values_unordered().all(|v| inner.fits_keyed(key, v))
             }
             (Schema::Choice { options, .. }, Value::Choice(s)) => {
                 options.iter().any(|(n, _)| *s == **n)
@@ -2275,11 +2433,11 @@ impl Schema {
                 .map(|(k, v)| {
                     inner
                         .read(v)
-                        .map(|v| (k.clone(), v))
+                        .map(|v| (Text::from(k.as_str()), v))
                         .map_err(|e| format!("`{k}`: {e}"))
                 })
                 .collect::<Result<_, _>>()
-                .map(Value::table),
+                .map(Value::table_of),
             (Schema::Choice { options, .. }, Json::String(s)) => {
                 if options.iter().any(|(n, _)| n == s) {
                     Ok(Value::Choice(s.as_str().into()))
@@ -2474,7 +2632,7 @@ impl std::hash::Hasher for AddressHasher {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -2918,5 +3076,170 @@ mod tests {
         // A part of a long string kept on its own.
         let part = t.chars_range(2, 30).compact();
         assert!(matches!(&part.0, Repr::Shared { data, .. } if data.s.len() == part.len()));
+    }
+
+    /// A small generator of numbers (xorshift), so the orders the tests of
+    /// tables try are the same on every run.
+    pub(crate) struct Orders(u64);
+
+    impl Orders {
+        pub(crate) fn new(seed: u64) -> Orders {
+            Orders(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
+        }
+
+        fn below(&mut self, n: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % n as u64) as usize
+        }
+
+        /// `items` in an order of its own.
+        pub(crate) fn shuffle<T>(&mut self, items: &mut [T]) {
+            for i in (1..items.len()).rev() {
+                items.swap(i, self.below(i + 1));
+            }
+        }
+    }
+
+    /// Keys of every kind: empty, short, long (kept apart from the table),
+    /// prefixes of each other, capitals before small letters, and
+    /// characters past ASCII (ordered by code point, as UTF-8 bytes are).
+    pub(crate) fn table_keys() -> Vec<String> {
+        let mut keys: Vec<String> = [
+            "", "a", "ab", "abc", "b", "B", "Z", "z", "é", "ê", "€", "😀", "a b", "a\"b", "key 10",
+            "key 2", "key 1",
+        ]
+        .map(String::from)
+        .to_vec();
+        keys.push("a long key, longer than a short text can hold in place".into());
+        keys.push("a long key, longer than a short text can hold in place!".into());
+        keys.extend((0..40).map(|i| format!("name_{i}")));
+        keys
+    }
+
+    /// The keys of [`table_keys`] added to a table in the given order, with
+    /// keys set twice, set to another value first, and removed and added
+    /// again on the way. Each key's value is its length.
+    pub(crate) fn table_made_in(order: &[String]) -> Entries {
+        let mut e = Entries::new();
+        for (i, k) in order.iter().enumerate() {
+            if i % 3 == 0 {
+                e.insert(Text::from(k.as_str()), Value::Bool(true));
+            }
+            if i % 5 == 0 {
+                e.insert(Text::from("gone"), Value::Int(0));
+                e.remove(k);
+            }
+            e.insert(Text::from(k.as_str()), Value::Int(k.len() as i64));
+            if i % 7 == 0 {
+                e.remove("gone");
+            }
+        }
+        e.remove("gone");
+        e
+    }
+
+    /// 200 orders of [`table_keys`]: as written, reversed, then shuffled.
+    pub(crate) fn table_orders() -> Vec<Vec<String>> {
+        let keys = table_keys();
+        let mut orders = Orders::new(7);
+        (0..200)
+            .map(|round| {
+                let mut order = keys.clone();
+                match round {
+                    0 => {}
+                    1 => order.reverse(),
+                    _ => orders.shuffle(&mut order),
+                }
+                order
+            })
+            .collect()
+    }
+
+    #[test]
+    fn tables_show_their_keys_sorted_whatever_the_order_they_were_made_in() {
+        let mut sorted = table_keys();
+        sorted.sort();
+        let sorted_keys: Vec<Value> = sorted.iter().map(|k| Value::text(k.as_str())).collect();
+        let sorted_values: Vec<Value> = sorted.iter().map(|k| Value::Int(k.len() as i64)).collect();
+        let mut first: Option<(Value, String, String, String, String)> = None;
+        for order in table_orders() {
+            let e = table_made_in(&order);
+            assert_eq!(e.len(), sorted.len());
+            let names =
+                |it: &mut dyn Iterator<Item = &str>| it.map(String::from).collect::<Vec<_>>();
+            assert_eq!(names(&mut e.keys().map(|k| k.as_str())), sorted);
+            assert_eq!(names(&mut e.iter().map(|(k, _)| k.as_str())), sorted);
+            assert_eq!(
+                names(&mut (&e).into_iter().map(|(k, _)| k.as_str())),
+                sorted
+            );
+            assert_eq!(e.values().cloned().collect::<Vec<_>>(), sorted_values);
+            let taken: Vec<String> = e.clone().into_iter().map(|(k, _)| k.to_string()).collect();
+            assert_eq!(taken, sorted);
+            let t = Value::table_of(e);
+            // `keys(t)` as both engines make it.
+            let Value::Table(entries) = &t else { panic!() };
+            let keys: Vec<Value> = entries.keys().map(|k| Value::Text(k.clone())).collect();
+            assert_eq!(keys, sorted_keys);
+            // JSON, printing, the form a test or trace writes, the debug form.
+            let json = serde_json::to_string(&t.to_json()).unwrap();
+            assert!(
+                json.starts_with(r#"{"":0,"B":1,"Z":1,"a":1,"a b":3,"#),
+                "{json}"
+            );
+            assert!(
+                json.ends_with(r#""z":1,"é":2,"ê":2,"€":3,"😀":4}"#),
+                "{json}"
+            );
+            let shown = (
+                t.clone(),
+                json,
+                t.to_string(),
+                crate::trace::literal(&t),
+                format!("{t:?}"),
+            );
+            match &first {
+                None => first = Some(shown),
+                Some(f) => {
+                    assert_eq!(f.0, shown.0, "equal whatever the order");
+                    assert_eq!(
+                        (&f.1, &f.2, &f.3, &f.4),
+                        (&shown.1, &shown.2, &shown.3, &shown.4)
+                    );
+                }
+            }
+        }
+        // A table with one entry more, or one value changed, is not equal.
+        let (t, ..) = first.unwrap();
+        let Value::Table(entries) = &t else { panic!() };
+        let mut more = (***entries).clone();
+        more.insert(Text::from("more"), Value::Int(1));
+        assert_ne!(t, Value::table_of(more));
+        let mut changed = (***entries).clone();
+        changed.insert(Text::from("a"), Value::Int(2));
+        assert_ne!(t, Value::table_of(changed));
+        // Read from JSON, whatever the order of the object.
+        let schema = Schema::Table(Box::new(Schema::Integer));
+        let j: Json = serde_json::from_str(r#"{"b": 1, "a": 2, "é": 3, "A": 4}"#).unwrap();
+        let read = schema.read(&j).unwrap();
+        let Value::Table(r) = &read else { panic!() };
+        assert!(r.keys().map(|k| k.as_str()).eq(["A", "a", "b", "é"]));
+    }
+
+    #[test]
+    fn a_changed_table_is_a_copy_when_shared() {
+        let mut a = Value::table_of(Entries::from([
+            (Text::from("y"), Value::Int(2)),
+            (Text::from("x"), Value::Int(1)),
+        ]));
+        let b = a.clone();
+        let Value::Table(t) = &mut a else { panic!() };
+        Arc::make_mut(t).insert(Text::from("z"), Value::Int(3));
+        Arc::make_mut(t).remove("x");
+        assert_eq!(b.to_string(), r#"{"x":1,"y":2}"#);
+        assert_eq!(a.to_string(), r#"{"y":2,"z":3}"#);
+        assert_eq!(crate::trace::literal(&a), "{ y: 2, z: 3 }");
     }
 }

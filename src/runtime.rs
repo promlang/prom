@@ -1398,8 +1398,8 @@ impl<'p, 'a> Runtime<'p, 'a> {
                     ))),
                 }
             }
-            // The keys in Unicode code point order (`BTreeMap` keeps them
-            // sorted by their UTF-8 bytes, which is the same order).
+            // The keys in Unicode code point order (`Entries::keys` sorts them
+            // by their UTF-8 bytes, which is the same order).
             Call::Keys(x) => {
                 let held;
                 match value!(self, fr, x, held) {

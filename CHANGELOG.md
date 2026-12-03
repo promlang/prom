@@ -8,6 +8,19 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Changed
 
+- Tables are hash tables (PROM-53; spec/typed.md §3.6, T2): finding,
+  setting and removing a key no longer walks a sorted tree. Every order a
+  program or a person sees is unchanged: `keys`, JSON, printing, traces,
+  the requests sent to the AI and the caches give the keys sorted by
+  Unicode code point, whatever the order they were added in, and two
+  tables are equal when they hold the same entries. The hasher is
+  SipHash-1-3 keyed at random, so tables read from untrusted JSON
+  (`prom serve`) cannot be flooded with keys chosen to collide. The
+  *names* kernel of `bench/typed/kernels.prom` (200,000 counts in a table,
+  200,000 lookups) runs in 65 ms instead of 103 on the virtual machine
+  and 62 ms instead of 100 on the native engine (Apple M1 Max, release
+  build, best of 7); the selfhost steps are unchanged. All three engines
+  give the same output, byte for byte.
 - The virtual machine does less work per instruction (PROM-50; spec/ir.md
   §1, §3, §5), with the same output, byte for byte, on all three engines.
   `prom check --selfhost --no-cache selfhost/` takes 2.28 billion

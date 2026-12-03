@@ -267,6 +267,58 @@ fn other_answers_in_the_trace_change_the_outcome() {
     );
 }
 
+/// A table made in another order is the same table: the request the AI
+/// gets, the trace and the result show its keys sorted, byte for byte the
+/// same whatever the order it was made in.
+#[test]
+fn traces_show_tables_sorted_whatever_the_order_they_were_made_in() {
+    let dir = project("table_order", "reply");
+    provider(&dir, &[("counts.mood", "\"calm\"", 0.0)]);
+    let words = "zeta beta alpha zeta épée Beta a_long_word_that_is_kept_apart_from_the_table";
+    let mut seen: Option<(String, String)> = None;
+    for (i, order) in ["n + 1 - j", "j", "rem(j * 3, n) + 1"].iter().enumerate() {
+        std::fs::write(
+            dir.join("counts.prom"),
+            format!(
+                "flow counts message as text, gives table of integer:\n    \
+                 set words to split(message, \" \")\n    \
+                 set n to count(words)\n    \
+                 set seen to table of integer\n    \
+                 for each j from 1 to n:\n        \
+                 set w to words[{order}]\n        \
+                 set seen[w] to value_or(seen[w], 0) + 1\n    \
+                 ask mood about seen, answer is text:\n        \
+                 How do these counts feel?\n    \
+                 finish with seen\n"
+            ),
+        )
+        .unwrap();
+        let (out, stdout, stderr) = prom(&dir, &["run", "counts.prom", words]);
+        assert!(out.status.success(), "{stdout}{stderr}");
+        let all = traces(&dir);
+        assert_eq!(all.len(), i + 1);
+        let t = json(&all[i]);
+        let input = t["steps"][0]["request"]["input"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let sorted = r#""Beta":1,"a_long_word_that_is_kept_apart_from_the_table":1,"alpha":1,"beta":1,"zeta":2,"épée":1"#;
+        // Written over lines or not, the keys come in the same order.
+        let flat = |s: &str| s.replace(['\n', ' '], "");
+        assert!(flat(&input).contains(sorted), "{input}");
+        assert!(flat(&stdout).contains(sorted), "{stdout}");
+        let value = serde_json::to_string(&t["steps"][0]["values"]).unwrap();
+        match &seen {
+            None => seen = Some((input, stdout)),
+            Some((first_input, first_out)) => {
+                assert_eq!(first_input, &input, "order {order}");
+                assert_eq!(first_out, &stdout, "order {order}");
+            }
+        }
+        assert!(value.contains(sorted), "{value}");
+    }
+}
+
 #[test]
 fn a_new_question_in_the_program_is_a_divergence() {
     let (dir, file) = recorded_reply("diverge");

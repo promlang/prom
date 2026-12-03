@@ -69,6 +69,33 @@ flow tables, gives list of text:
     remove "third key, also long enough" from t
     finish with keys(t) + keys(u) + [text_of(value_or(t["second"], -1)), text_of(value_or(u["second"], -1))]
 
+# Tables made in three orders, with keys removed and set again on the way:
+# the keys come sorted, the tables are equal, and each is given as JSON with
+# its keys in the same order.
+flow table_orders, gives list of text:
+    set words to split("pear;apple;Fig;é;banana;a long key, kept apart from the table;kiwi;", ";")
+    set n to count(words)
+    set forward to table of integer
+    set backward to table of integer
+    set scattered to table of integer
+    for each i from 1 to n:
+        set forward[words[i]] to length(words[i])
+        set w to words[n + 1 - i]
+        set backward[w] to 0
+        remove w from backward
+        set backward[w] to length(w)
+        set v to words[rem(i * 5, n) + 1]
+        set scattered["gone"] to 1
+        set scattered[v] to length(v)
+        remove "gone" from scattered
+    set same to "different"
+    if forward is backward and backward is scattered:
+        set same to "same"
+    finish with keys(forward) + keys(backward) + keys(scattered) + [same]
+
+test "tables show their keys sorted whatever the order they were made in" for table_orders:
+    expect result: ["", "Fig", "a long key, kept apart from the table", "apple", "banana", "kiwi", "pear", "é", "", "Fig", "a long key, kept apart from the table", "apple", "banana", "kiwi", "pear", "é", "", "Fig", "a long key, kept apart from the table", "apple", "banana", "kiwi", "pear", "é", "same"]
+
 # Flows that run each other until they are too deep.
 flow down n as integer, gives integer:
     if n is 0:

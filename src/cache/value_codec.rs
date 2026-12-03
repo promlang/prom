@@ -9,8 +9,8 @@
 //! data for the rest of the process.
 
 use super::bytes::{Reader, Writer};
-use crate::value::{Name, Value, data_name};
-use std::collections::{BTreeMap, HashMap};
+use crate::value::{Entries, Name, Text, Value, data_name};
+use std::collections::HashMap;
 
 pub fn encode(v: &Value) -> Vec<u8> {
     let mut e = Enc::default();
@@ -150,15 +150,15 @@ impl Dec<'_> {
             8 => Value::Choice(self.r.str()?.into()),
             9 => {
                 let n = self.r.len()?;
-                let mut entries = BTreeMap::new();
+                let mut entries = Entries::with_capacity(n);
                 for _ in 0..n {
-                    let k = self.r.string()?;
+                    let k = Text::from(self.r.str()?);
                     let v = self.value()?;
                     if entries.insert(k, v).is_some() {
                         return None;
                     }
                 }
-                Value::table(entries)
+                Value::table_of(entries)
             }
             _ => return None,
         })
@@ -177,6 +177,7 @@ impl Dec<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
 
     #[test]
     fn values_round_trip_exactly() {
@@ -200,6 +201,34 @@ mod tests {
             matches!(&back, Value::List(l) if matches!(&l[0], Value::Record(r)
             if matches!(r.get("kind"), Some(Value::Choice(_)))))
         );
+    }
+
+    /// A table is written with its keys sorted, so the same table gives the
+    /// same bytes whatever the order it was made in, and reads back equal.
+    #[test]
+    fn tables_are_written_in_the_order_of_their_keys() {
+        use crate::value::tests::{table_made_in, table_orders};
+        let mut first: Option<Vec<u8>> = None;
+        for order in table_orders() {
+            let t = Value::table_of(table_made_in(&order));
+            let bytes = encode(&t);
+            let back = decode(&bytes).unwrap();
+            assert_eq!(back, t);
+            assert_eq!(encode(&back), bytes);
+            match &first {
+                None => first = Some(bytes),
+                Some(f) => assert_eq!(f, &bytes),
+            }
+        }
+        // A key written twice is refused.
+        let mut w = Writer::default();
+        w.u8(9);
+        w.len(2);
+        for _ in 0..2 {
+            w.str("a");
+            w.u8(5);
+        }
+        assert!(decode(&w.buf).is_none());
     }
 
     #[test]

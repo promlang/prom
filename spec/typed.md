@@ -279,10 +279,14 @@ A record type, declared (`has`) or structural (§2.3), is a struct:
   allocation for `[]`).
 - `table of T`: a pointer to a counted **hash table** from texts to `T`.
   Its keys are sorted only where the language shows an order: `keys(t)`,
-  JSON, printing, the trace. Today a table is a sorted tree
+  JSON, printing, the trace. Before T2 a table was a sorted tree
   (`BTreeMap<Text, Value>`); the prototype measures the hash table 4.4
   times faster on a table of names (§8). This change does not need
-  types, so it is also made in the dynamic runtime first (§9, T2).
+  types, so it was made in the dynamic runtime first (§9, T2): there
+  `value::Entries` is a hash table, keyed SipHash-1-3 with random keys
+  (tables come from untrusted JSON under `prom serve`, so the hasher
+  resists hash flooding), and the virtual machine runs *names* in 65 ms
+  instead of 103.
 
 ### 3.7. Choices with fields
 
