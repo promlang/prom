@@ -2,7 +2,7 @@
 
 use prom::ast::Stmt;
 use prom::project;
-use prom::runtime::{Ai, Answer, AskRequest, Halt, Runtime};
+use prom::runtime::{Ai, Answer, AskRequest, Engine, Halt, Runtime};
 use prom::testing::{self, Outcome};
 use prom::value::Value;
 use std::collections::HashMap;
@@ -1406,7 +1406,8 @@ flow open b as box, gives box:
     finish with b
 ";
     let out = run_flow("open_records", flow, "f", &[]).unwrap();
-    let want = serde_json::json!({"kind": "name", "line": 3, "name": "x", "note": null});
+    // `note`, left out, stays left out (spec/typed.md §6.9).
+    let want = serde_json::json!({"kind": "name", "line": 3, "name": "x"});
     assert_eq!(out.to_json(), serde_json::json!([want, want, want]));
 }
 
@@ -2157,9 +2158,18 @@ fn together_reads_the_names_around_it() {
     let (p, mut diags) = project::load(&f);
     diags.extend(prom::check::check(&p).diagnostics);
     assert!(diags.is_empty(), "{diags:?}");
-    for in_order in [false, true] {
+    // On every engine: the typed ones read the loop item too.
+    let engines = [
+        Engine::Vm,
+        Engine::Native,
+        Engine::VmDyn,
+        Engine::NativeDyn,
+        Engine::Tree,
+    ];
+    for (engine, in_order) in engines.into_iter().flat_map(|e| [(e, false), (e, true)]) {
         let mut rt = Runtime::new(&p, &Echo);
         rt.in_order = in_order;
+        rt.engine = engine;
         let flow = rt.flow(0, "f").unwrap();
         let out = rt
             .run(0, flow, HashMap::from([("message".to_string(), text("m"))]))
@@ -2171,7 +2181,7 @@ fn together_reads_the_names_around_it() {
                 "yb second=y (message)",
                 "third=m (message)"
             ]),
-            "in order: {in_order}"
+            "{engine:?}, in order: {in_order}"
         );
     }
 }
@@ -2230,7 +2240,7 @@ flow same all as list of node, gives list of node:
     assert_eq!(
         out.to_json(),
         serde_json::json!([
-            {"kind": "a", "extra": 1, "note": null},
+            {"kind": "a", "extra": 1},
             {"kind": "b", "note": "n"},
         ])
     );

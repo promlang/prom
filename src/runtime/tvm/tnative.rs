@@ -1,5 +1,5 @@
 //! Typed native code (spec/typed.md §6.2, §6.2.1; M9 T7):
-//! `PROM_ENGINE=typed-native`.
+//! `PROM_ENGINE=native`.
 //!
 //! Each flow the typed engine runs typed is compiled from its TIR to
 //! machine code with Cranelift ([`codegen`]). The code runs on the typed
@@ -21,7 +21,7 @@
 //!   the constants that hold pointers and the empty list are all reached
 //!   through the context and the flow's `Env`, so the same bytes are kept
 //!   in `.prom-cache/native/` and written into executables by `prom build`
-//!   (`PROM_BUILD_TYPED=1`), with no relocation.
+//!   (the default), with no relocation.
 //! - **One program per project**: on the first run on the engine, every
 //!   flow is compiled, on threads, or found in the cache (by a fingerprint
 //!   of its TIR, under a key naming the build of prom, the target, the
@@ -743,7 +743,7 @@ impl<'p> Runtime<'p, '_> {
     }
 
     /// Runs flow `fl` (its frame `fr` made, its inputs set) on its machine
-    /// code when the engine is `typed-native` and the flow is compiled:
+    /// code when the engine is `native` and the flow is compiled:
     /// what it gives at `out`. `None` when the typed engine is to run it.
     pub(super) fn tn_run(
         &mut self,
@@ -752,7 +752,7 @@ impl<'p> Runtime<'p, '_> {
         fr: *mut u8,
         out: *mut u8,
     ) -> Option<Result<(), Halt>> {
-        if self.engine != Engine::TypedNative {
+        if self.engine != Engine::Native {
             return None;
         }
         let native = self.tn_native(prog);
@@ -1004,7 +1004,7 @@ fn cache_key(isa: &dyn TargetIsa, layouts: u128) -> String {
     )
 }
 
-/// The code of the flows of a program `prom build` made (`PROM_BUILD_TYPED`),
+/// The code of the flows of a program `prom build` made (typed),
 /// by fingerprint: when set, nothing is compiled in the process.
 static AHEAD: OnceLock<HashMap<u128, TFn>> = OnceLock::new();
 
@@ -1284,7 +1284,7 @@ fn make_native(prog: &Program) -> Native {
 /// (why, how many).
 pub(crate) type Ahead = (Vec<(u128, Machine)>, Vec<(String, usize)>);
 
-/// For `prom build` (`PROM_BUILD_TYPED=1`): the machine code of each flow of
+/// For `prom build` (typed, the default): the machine code of each flow of
 /// `rt`'s project that runs typed, with its fingerprint, compiled for
 /// `isa`; and the flows left to the engines that interpret, and why.
 pub(crate) fn ahead_of_time(rt: &Runtime, isa: &dyn TargetIsa) -> Ahead {

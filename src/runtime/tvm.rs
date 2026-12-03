@@ -1,5 +1,5 @@
 //! The typed virtual machine (spec/typed.md §6.3, §6.6; M9 T6):
-//! `PROM_ENGINE=typed`.
+//! `PROM_ENGINE=vm`.
 //!
 //! It runs TIR ([`super::tir`]) with ownership explicit (§4.6) directly:
 //!
@@ -49,7 +49,7 @@ mod widen;
 #[cfg(prom_native)]
 pub(crate) use tnative::{Native, TFn, ahead_of_time, host_isa, set_ahead_of_time};
 
-/// Whether the typed native engine (`PROM_ENGINE=typed-native`) compiles a
+/// Whether the typed native engine (`PROM_ENGINE=native`) compiles a
 /// project's flows on a thread of its own while the program starts on the
 /// typed virtual machine (the default; `PROM_NATIVE_BACKGROUND=0` turns it
 /// off), or before the first run: for tests, which must run the compiled
@@ -90,7 +90,11 @@ pub(crate) enum Mode {
 /// used unchecked (W0280), so its types may not hold where the flow runs
 /// (spec/typed.md §6.6).
 pub(crate) const UNSOUND: &str = "the checker warned of a value that may be missing (W0280)";
-/// [`Mode::Dynamic`]: the flow runs one that is [`UNSOUND`].
+/// [`Mode::Dynamic`]: the flow gives a place a value that is never of the
+/// checker's type for it (`Types::never_widens`), which the checker leaves
+/// to the runtime's checks (spec/typed.md §2.4, §6.9).
+pub(crate) const NEVER_FITS: &str = "a value that is never of the checker's type for its place";
+/// [`Mode::Dynamic`]: the flow runs one that is [`UNSOUND`] or [`NEVER_FITS`].
 pub(crate) const RUNS_UNSOUND: &str = "runs a flow whose types may not hold";
 /// [`Mode::Dynamic`]: two inputs of one name (the last one is kept).
 pub(crate) const SAME_NAMES: &str = "two inputs of one name";
@@ -164,7 +168,7 @@ pub(crate) struct Stack {
     layouts: Option<std::ptr::NonNull<Layouts>>,
     /// The flows the loop is running others in ([`Saved`]).
     saved: Vec<Saved>,
-    /// The frames of compiled flows (`PROM_ENGINE=typed-native`).
+    /// The frames of compiled flows (`PROM_ENGINE=native`).
     #[cfg(prom_native)]
     native: tnative::NStack,
 }
@@ -458,7 +462,7 @@ impl<'p> Runtime<'p, '_> {
     /// typed as soon), or when blocks are counted (the run starts with no
     /// crossings then).
     pub fn adopt_ahead(&self, m: usize, name: &str, values: &[Value]) {
-        if !matches!(self.engine, Engine::Typed | Engine::TypedNative)
+        if !self.engine.is_typed()
             || self.p.shapes.typed.get().is_some()
             || counting()
             || values.is_empty()
@@ -567,6 +571,27 @@ impl<'p> Runtime<'p, '_> {
         lap("layouts");
         let (tirs, _) = self.tir_owned_all(&layouts);
         lap("tir");
+        // Debugging aids (spec/ir.md §7): the typed IR and the checker's
+        // types of the flows named, as the dynamic engines print them when
+        // they lower a flow.
+        #[cfg(not(target_arch = "wasm32"))]
+        for (var, tir) in [("PROM_TYPES_DUMP", false), ("PROM_TIR_DUMP", true)] {
+            let Ok(names) = std::env::var(var) else {
+                continue;
+            };
+            for t in &tirs {
+                if names.split(',').any(|n| n == t.name) {
+                    match tir {
+                        true => eprint!("{}", t.dump(types, &layouts, self.p)),
+                        false => {
+                            if let Decl::Flow(f) = &self.p.modules[t.module].ast.decls[t.decl] {
+                                eprint!("{}", self.types_dump(f));
+                            }
+                        }
+                    }
+                }
+            }
+        }
         #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
         let mut prog = self.program_of(layouts, tirs);
         lap("code");
@@ -659,6 +684,8 @@ impl<'p> Runtime<'p, '_> {
                     .any(|b| b.code.iter().any(|i| matches!(i, Inst::Together { .. })));
                 let mode = if types.is_unsound(decl) {
                     Mode::Dynamic(UNSOUND)
+                } else if tir.reasons.contains_key(super::tir::R_NEVER) {
+                    Mode::Dynamic(NEVER_FITS)
                 } else if !distinct {
                     Mode::Dynamic(SAME_NAMES)
                 } else if together {
@@ -716,7 +743,7 @@ impl<'p> Runtime<'p, '_> {
                     continue;
                 }
                 let taints = flows[k].callees.iter().any(|&g| {
-                    matches!(flows[g as usize].mode, Mode::Dynamic(w) if w == UNSOUND || w == RUNS_UNSOUND)
+                    matches!(flows[g as usize].mode, Mode::Dynamic(w) if w == UNSOUND || w == NEVER_FITS || w == RUNS_UNSOUND)
                 });
                 if taints {
                     flows[k].mode = Mode::Dynamic(RUNS_UNSOUND);
@@ -857,7 +884,7 @@ impl<'p> Runtime<'p, '_> {
         self.tvm.cx.set_found_only(false);
         // What the run was given is the caller's; the run has its own.
         drop(inputs);
-        // On the flow's machine code (`typed-native`), what it gives at
+        // On the flow's machine code (`native`), what it gives at
         // `room`; else on this engine, in the register `Ret` names.
         let mut small = [0u64; 16];
         let mut big = vec![];
@@ -1289,11 +1316,11 @@ impl<'p> Runtime<'p, '_> {
                     Op::Call { call } => {
                         let plan = &code.plans[call as usize];
                         let callee = &prog.flows[plan.callee as usize];
-                        // `typed-native`: the callee may be compiled by now
+                        // `native`: the callee may be compiled by now
                         // (`t_call` runs its code).
                         if !callee.runs_typed()
                             || self.depth >= MAX_DEPTH
-                            || self.engine == Engine::TypedNative
+                            || self.engine == Engine::Native
                         {
                             match self.t_call(prog, fl, fr, call) {
                                 Ok(()) => continue,
@@ -2276,7 +2303,7 @@ impl<'p> Runtime<'p, '_> {
             // SAFETY: an input's register, of the type of the value given.
             unsafe { copy_bytes(nf.add(to as usize), fr.add(from as usize), size as usize) };
         }
-        // Its machine code, when it has some (`typed-native`).
+        // Its machine code, when it has some (`native`).
         if let Some(res) = self.tn_run(prog, callee, nf, out) {
             self.tvm.pop(mark);
             return res;

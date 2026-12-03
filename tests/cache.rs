@@ -352,7 +352,10 @@ fn bad_selfhost_entries_are_misses_on_every_engine() {
             .unwrap();
         (out.stdout, out.status.code())
     };
-    let want = run("vm", &["check", "--selfhost", "--json", "--no-cache", "."]);
+    let want = run(
+        "vm-dyn",
+        &["check", "--selfhost", "--json", "--no-cache", "."],
+    );
     let selfhost_entries = || {
         let mut e: Vec<PathBuf> = entries(&dir)
             .into_iter()
@@ -361,7 +364,7 @@ fn bad_selfhost_entries_are_misses_on_every_engine() {
         e.sort();
         e
     };
-    for engine in ["vm", "typed", "typed-native"] {
+    for engine in ["vm-dyn", "vm", "native"] {
         let _ = std::fs::remove_dir_all(dir.join(".prom-cache"));
         assert_eq!(run(engine, &args), want, "{engine}, cold");
         let good: Vec<(PathBuf, Vec<u8>)> = selfhost_entries()

@@ -3,10 +3,10 @@
 > **Design, partly implemented.** This document is the plan for milestone
 > M9 (PROM-51). T1 (types from the checker, §2.6), T2 (hashed tables,
 > PROM-53), T3 (layouts and conversions, §3.10), T4 (the typed IR,
-> §2.7), T5 (ownership, §4.6), T6 (the typed virtual machine,
-> `PROM_ENGINE=typed`, §6.6, not the default) and T7 (typed native code,
-> `PROM_ENGINE=typed-native`, §6.2.1, not the default) are implemented;
-> the rest is not yet. Nothing in it is part of
+> §2.7), T5 (ownership, §4.6), T6 (the typed virtual machine, §6.6), T7
+> (typed native code, §6.2.1), T8 (counts, §4.7) and T9 (the typed
+> engines by default, `PROM_ENGINE=vm` and `native`, §6.9) are
+> implemented; the rest is not yet. Nothing in it is part of
 > the language or of any promise in [`stability.md`](stability.md): like
 > the IR ([`ir.md`](ir.md)), the typed IR, layouts and calling convention
 > below are internal and may change in any release. What a program does stays defined by
@@ -1171,10 +1171,12 @@ The native engine compiles TIR instead of the IR:
 
 #### 6.2.1. Typed native code, as built (T7)
 
-T7 (PROM-58) builds §6.2 as a second engine, `PROM_ENGINE=typed-native`,
-not the default; `PROM_ENGINE=native` still means today's native engine
-(until T9). `prom build` compiles from TIR only when asked
-(`PROM_BUILD_TYPED=1`). The code is in `src/runtime/tvm/tnative.rs` (the
+T7 (PROM-58) builds §6.2 as a second engine, then called
+`PROM_ENGINE=typed-native`, not the default; `PROM_ENGINE=native` still
+meant the dynamic native engine, and `prom build` compiled from TIR only
+when asked (`PROM_BUILD_TYPED=1`). Since T9 (§6.9) it is
+`PROM_ENGINE=native`, the default, and `prom build` compiles from TIR
+unless `PROM_BUILD_DYN=1`. The code is in `src/runtime/tvm/tnative.rs` (the
 runtime side: context, frames, kernel functions, compiling, the cache,
 ahead of time) and `src/runtime/tvm/tnative/codegen.rs` (Cranelift from
 TIR). What was decided on the way:
@@ -1269,7 +1271,7 @@ TIR). What was decided on the way:
   selfhost programs it takes compiling from about 50 ms to about 5 ms;
   since PROM-64 their code is kept in the user's cache, `--no-cache` or
   not (§6.7).
-- **`prom build`** (`PROM_BUILD_TYPED=1`): the object holds each compiled
+- **`prom build`** (the default since T9; `PROM_BUILD_TYPED=1` before): the object holds each compiled
   flow's bytes as they are and the table of their fingerprints; the
   program is marked typed, so the executable runs on the typed native
   engine and finds each flow's code by the fingerprint of the TIR it makes
@@ -1280,7 +1282,7 @@ TIR). What was decided on the way:
   flow found there), blocks counted (debug builds: a run that leaves one or
   frees one twice panics); `prom run` of each test's flow gives the same
   output, messages, exit code and trace as on the VM; and each test's flow
-  built with `PROM_BUILD_TYPED=1` does what `prom run` does.
+  built from TIR does what `prom run` does.
   `runtime::tvm::tests` runs every case it runs on the typed VM on compiled
   code too and compares the two. `prom check --selfhost=compare` gives the
   same document on every example and on `selfhost/`. `tests/typed_proto.rs`
@@ -1362,9 +1364,9 @@ those are tested at the source:
 
 ### 6.6. The typed virtual machine, as built (T6)
 
-T6 (PROM-57) builds §6.3: `PROM_ENGINE=typed` runs flows on a virtual
-machine of TIR (`src/runtime/tvm.rs` and `tvm/`). The default engine is
-still `vm`. What was decided on the way:
+T6 (PROM-57) builds §6.3: `PROM_ENGINE=typed` (`vm` since T9, §6.9)
+runs flows on a virtual machine of TIR (`src/runtime/tvm.rs` and `tvm/`).
+It was not the default until T9. What was decided on the way:
 
 - **Made once per project.** The first run on the engine lowers every
   flow of the project to TIR, makes its ownership explicit and verifies
@@ -1874,6 +1876,104 @@ same report as `--no-cache` and is written again; a cut entry with a
 checksum made for what is left does not decode), and `--selfhost=compare`
 with `vm`, `typed` and `typed-native` on every example and `selfhost/`,
 with a cold and a warm cache.
+### 6.9. The typed engines by default, as built (T9)
+
+T9 (PROM-60) makes the typed engines the default. What was decided on
+the way:
+
+- **Names.** `PROM_ENGINE=vm` is the typed virtual machine (§6.6) and
+  `PROM_ENGINE=native` (and `--native`) typed native code (§6.2.1); their
+  names before, `typed` and `typed-native`, still work. The dynamic IR's
+  engines stay for one release as `vm-dyn` and `native-dyn` (`native-dyn`
+  costs nothing to keep: its code is the one the W0280 rule needs anyway,
+  plus its code generator), then go with the dynamic IR. `tree` is
+  unchanged. In the library they are `Engine::Vm`, `Native`, `VmDyn`,
+  `NativeDyn` and `Tree`; `Engine::standard()` is the default.
+- **The default, by measuring** (below): `native` where prom is built
+  with the `native` feature (from source, the default features), and `vm`
+  where it is not (the release binaries, built without the feature, and
+  the playground, WebAssembly). Typed native code is the fastest on
+  everything that runs many flows (the selfhost check: 2.4 times as fast
+  as the dynamic VM once its code is in the user's cache, 1.6 times with
+  an empty cache, a little faster cached; 28% less per keystroke in `prom
+  lsp --selfhost`); on the short commands of user programs (`prom run`,
+  `check`, `test` of the examples) every engine is within the noise, since
+  their flows are few and are compiled on a thread while the run starts
+  on the typed VM. The typed VM alone is faster than the dynamic one on
+  the selfhost check without caches and within a few milliseconds
+  elsewhere (a cached selfhost check 58 → 60 ms), so the release binaries
+  do not get meaningfully slower.
+- **What is slower.** Making the typed program of the selfhost programs
+  (types, TIR and ownership of 320 flows, the passes on threads) costs
+  about 14 ms more than the dynamic VM's lazy lowering, once per process:
+  `prom check --selfhost` of a small project takes about 32 ms instead of
+  18, and opening a file in `prom lsp --selfhost` about 30 ms instead of
+  19. Most of it is the ownership pass in rounds (about 10 ms); keeping
+  TIR in the user's cache, or making it lazily, would remove it.
+- **`prom build`** compiles from TIR (§6.2.1); `PROM_BUILD_DYN=1` compiles
+  the dynamic IR, for one release. An executable runs the engine it was
+  built for unless `PROM_ENGINE` names another.
+- **Falling back.** A flow the typed engines do not run typed (W0280, two
+  inputs of one name, §6.6) runs on the dynamic virtual machine, which
+  every build keeps. Making the typed engines the default ran the rest of
+  the test suite on them for the first time (`tests/run.rs` drives the
+  runtime directly), which found four places where they differed from the
+  dynamic engines on programs the checker accepts, now fixed and kept in
+  `tests/fixtures/offline/gaps.prom`, which `tests/engines.rs` runs on
+  every engine:
+  - an `ask` without `about` in a loop whose item hides an input of the
+    same name was asked about the input, not the item (lowering read the
+    input's register);
+  - a value that can never be of the type the checker gives its place (a
+    text given to an integer field with `with`; a record without a field
+    its type needs; `Types::never_widens`) failed where it was converted,
+    with the message of a broken assumption, where the dynamic engines
+    fail later, where the value is next checked: such a flow now runs on
+    the dynamic VM, as for W0280, and so does every flow that runs it
+    (`tvm::NEVER_FITS`). No flow of the repository's programs is one;
+  - a record written for an input of a flow, holding a value of no known
+    type (`run size with h: { items: items }`, `items` a `list of dyn`),
+    was made typed field by field, failing on a bad item with the message
+    of a broken assumption; it is now made as a `dyn` record and checked
+    as the input it is, with today's message (input `h`: items: ...);
+  - an optional field left out of a record stayed left out on the typed
+    engines when the record was given to a flow, where the dynamic
+    engines' check of the inputs added it as `missing`, so the record
+    printed with `"note": null` on one and without it on the other. The
+    dynamic engines now keep it left out too (`Schema::conform`): both
+    read it as `missing`, and a record shows the fields it was given
+    (core.md §4.4). That changes what `prom run` prints for such a
+    record, from any engine; it is in the changelog.
+- **CI** times `prom check --selfhost --no-cache selfhost` on the default
+  engine in a release build, best of 11 after a run that fills the user
+  cache (`scripts/bench-selfhost.py`), against a baseline per operating
+  system of the runner (`bench/selfhost-baseline.json`), and fails above
+  1.5 times it.
+
+**Measured** (Apple M1 Max, release build, on top of PROM-65, a machine
+shared with other work; best of 5 wall time; `vm-dyn` is the engine that
+was the default until now; the 9 example projects are those CI checks,
+timed one command each and summed; "cold" has an empty user cache and no
+`.prom-cache/` in the project, "warm" both filled by an earlier run; `prom
+run` answers through a provider script, about 25 ms of each run, so its
+row is noise; `prom lsp` measured before PROM-65, which it does not use).
+
+| | `vm-dyn` (the default until now) | `native` (default) | `vm` (typed; release binaries) |
+|---|---|---|---|
+| `prom check --selfhost --no-cache selfhost`, user cache empty | 213.9 ms | 135.5 | 160.0 |
+| the same, user cache filled | 211.5 | 89.2 | 160.6 |
+| `prom check --selfhost selfhost`, cached | 58.0 | 51.7 | 60.3 |
+| 9 examples, `prom run`, cold / warm | 281.4 / 271.6 | 289.3 / 274.3 | 281.2 / 275.4 |
+| 9 examples, `prom check`, cold / warm | 39.7 / 34.4 | 40.1 / 35.5 | 40.8 / 37.1 |
+| 9 examples, `prom test --offline`, cold / warm | 43.6 / 37.7 | 50.7 / 40.4 | 44.3 / 39.6 |
+| 9 examples, `prom check --selfhost`, cold / warm | 193.6 / 161.7 | 306.2 / 285.8 | 295.3 / 287.7 |
+| `prom lsp --selfhost`, `examples/support/support.prom`: open / per keystroke (median of 40) | 18.3 / 1.4 | 29.9 / 1.1 | 30.8 / 1.3 |
+| the same, `selfhost/checker.prom` | 220.2 / 74.7 | 141.0 / 54.2 | 193.4 / 76.2 |
+
+The playground (WebAssembly in Node, the typed VM against the dynamic
+one, best of 10): the tests of the 9 example files 1.6-2.3 ms against
+2.9 ms; the kernels of §8 (*scan* 20,000, *descend* 2,000, *names*
+20,000) 11.4 → 8.5, 13.6 → 11.3 and 15.3 → 14.0 ms.
 
 ## 7. Migration
 
@@ -1891,7 +1991,7 @@ output. Gains are estimates from §8 except where measured.
 | 5 | Typed VM, `PROM_ENGINE=typed` (T6, done: §6.6) | none | estimated 2-3× over today's VM; measured (§6.6): 204 → 243 ms (slower: the passes, conversions at `dyn` joins and an operation per TIR instruction), *descend* 1.5× faster |
 | 6 | Typed native code: JIT, cache, `prom build` (T7, done: §6.2.1) | none (`PROM_ENGINE=typed-native`, `PROM_BUILD_TYPED=1`) | estimated 6-10× over today: 20-35 ms; measured (§6.2.1): 201 → 183 ms (compiling included), the front end in one process 168 → 106 ms, *descend* 5.4× faster |
 | 7 | Counts not atomic, shared marking for `together` (T8) | none | 20-30% of what is left (§8, `typed/arc`) |
-| 8 | Typed engines become the default; dynamic VM behind `vm-dyn` for one release, then removed (T9) | yes | — |
+| 8 | Typed engines become the default; dynamic VM behind `vm-dyn` for one release, then removed (T9, done: §6.9) | yes | measured (§6.9): 212 → 89 ms (136 ms with an empty user cache; 161 ms on the typed VM) |
 | 9 | Reuse, closed records, TIR inlining, bounds checks hoisted (T10) | none | toward the 10 ms of the Rust front end |
 
 ### Risks

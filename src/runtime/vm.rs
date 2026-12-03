@@ -1,4 +1,6 @@
-//! The virtual machine: runs the IR of a flow ([`super::ir`]).
+//! The dynamic virtual machine (`PROM_ENGINE=vm-dyn`, kept for one release;
+//! the typed engines run on it the flows they cannot run typed): runs the
+//! dynamic IR of a flow ([`super::ir`]). The engines are picked by [`Engine`].
 //!
 //! The frames of all running flows are windows of one stack of registers.
 //! `run` lowers a flow the first time any run of the project needs it and
@@ -14,53 +16,58 @@ use super::ir::{AskAbout, Builtin, Fits, From, Ins, Ir, Op, Reg};
 use super::*;
 use std::sync::atomic::{AtomicU8, Ordering};
 
-/// Which engine runs flows.
+/// Which engine runs flows (spec/typed.md §6.9).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Engine {
-    /// The IR and the virtual machine (the default).
+    /// The typed virtual machine (`PROM_ENGINE=vm`, spec/typed.md §6.6):
+    /// runs the typed IR (TIR) of each flow; a flow it cannot run typed
+    /// runs on the dynamic virtual machine ([`super::tvm`]). The default
+    /// where the native engine is not built in (WebAssembly, or without
+    /// the `native` feature).
     Vm,
-    /// The tree interpreter ([`super::code`]), kept to compare with:
-    /// `PROM_INTERP=tree` or `PROM_ENGINE=tree`.
-    Tree,
-    /// Experimental: the IR compiled to native code with Cranelift, each
-    /// flow when it first runs ([`super::native`]); a flow that cannot be
-    /// compiled runs on the virtual machine. `PROM_ENGINE=native`. Where
-    /// the native engine is not built in (WebAssembly, or without the
-    /// `native` feature), the virtual machine runs every flow.
-    Native,
-    /// The typed virtual machine (`PROM_ENGINE=typed`, spec/typed.md
-    /// §6.3): runs the typed IR of each flow; a flow it cannot run typed
-    /// runs on the virtual machine ([`super::tvm`]).
-    Typed,
     /// The typed IR of each flow compiled to native code with Cranelift
-    /// (`PROM_ENGINE=typed-native`, spec/typed.md §6.2): a flow that is not
+    /// (`PROM_ENGINE=native`, spec/typed.md §6.2.1): a flow that is not
     /// compiled runs on the typed virtual machine (or, as there, on the
-    /// virtual machine). Where the native engine is not built in, the
-    /// typed virtual machine runs every flow.
-    TypedNative,
+    /// dynamic virtual machine). The default where it is built in; where
+    /// it is not, the typed virtual machine runs every flow.
+    Native,
+    /// The dynamic IR and its virtual machine (`PROM_ENGINE=vm-dyn`,
+    /// spec/ir.md), the default before the typed engines; kept for one
+    /// release. The typed engines still run on it the flows they cannot run
+    /// typed (W0280, spec/typed.md §6.6).
+    VmDyn,
+    /// The dynamic IR compiled to native code with Cranelift, each flow
+    /// when it first runs ([`super::native`]; `PROM_ENGINE=native-dyn`,
+    /// spec/ir.md §9); a flow that cannot be compiled runs on the dynamic
+    /// virtual machine, as does every flow where the native engine is not
+    /// built in. Kept for one release, with [`Engine::VmDyn`].
+    NativeDyn,
+    /// The tree interpreter ([`super::code`]), kept to compare with:
+    /// `PROM_ENGINE=tree` or `PROM_INTERP=tree`.
+    Tree,
 }
 
 static ENGINE: AtomicU8 = AtomicU8::new(0);
 
 impl Engine {
     /// The engine new runtimes use: the one set by [`Engine::set_default`],
-    /// else the one the environment variable `PROM_ENGINE` names (`vm`,
-    /// `native`, `typed`, `typed-native` or `tree`), else `tree` when `PROM_INTERP` is `tree`, else
-    /// the virtual machine.
+    /// else the one the environment variable `PROM_ENGINE` names (see
+    /// [`Engine::named`]), else `tree` when `PROM_INTERP` is `tree`, else
+    /// [`Engine::standard`].
     pub fn default_engine() -> Engine {
         match ENGINE.load(Ordering::Relaxed) {
             1 => Engine::Vm,
-            2 => Engine::Tree,
-            3 => Engine::Native,
-            4 => Engine::Typed,
-            5 => Engine::TypedNative,
+            2 => Engine::Native,
+            3 => Engine::VmDyn,
+            4 => Engine::NativeDyn,
+            5 => Engine::Tree,
             _ => {
                 let e = std::env::var("PROM_ENGINE")
                     .ok()
                     .and_then(|e| Engine::named(&e))
                     .unwrap_or(match std::env::var("PROM_INTERP").as_deref() {
                         Ok("tree") => Engine::Tree,
-                        _ => Engine::Vm,
+                        _ => Engine::standard(),
                     });
                 Engine::set_default(e);
                 e
@@ -68,27 +75,59 @@ impl Engine {
         }
     }
 
-    /// The engine called `name`: `vm`, `native`, `typed`, `typed-native` or
-    /// `tree`.
+    /// The engine used when none is named: typed native code where the
+    /// native engine is built in, else the typed virtual machine.
+    pub fn standard() -> Engine {
+        match Engine::native_available() {
+            true => Engine::Native,
+            false => Engine::Vm,
+        }
+    }
+
+    /// The engine called `name`: `vm`, `native`, `vm-dyn`, `native-dyn` or
+    /// `tree`. `typed` and `typed-native`, the names of the typed engines
+    /// before they became the default, still name `vm` and `native`.
     pub fn named(name: &str) -> Option<Engine> {
         match name {
-            "vm" => Some(Engine::Vm),
+            "vm" | "typed" => Some(Engine::Vm),
+            "native" | "typed-native" => Some(Engine::Native),
+            "vm-dyn" => Some(Engine::VmDyn),
+            "native-dyn" => Some(Engine::NativeDyn),
             "tree" => Some(Engine::Tree),
-            "native" => Some(Engine::Native),
-            "typed" => Some(Engine::Typed),
-            "typed-native" => Some(Engine::TypedNative),
             _ => None,
         }
+    }
+
+    /// The name [`Engine::named`] takes for this engine.
+    pub fn name(self) -> &'static str {
+        match self {
+            Engine::Vm => "vm",
+            Engine::Native => "native",
+            Engine::VmDyn => "vm-dyn",
+            Engine::NativeDyn => "native-dyn",
+            Engine::Tree => "tree",
+        }
+    }
+
+    /// Whether the engine runs the typed IR (`vm` and `native`).
+    pub fn is_typed(self) -> bool {
+        matches!(self, Engine::Vm | Engine::Native)
+    }
+
+    /// Whether the engine compiles to native code (`native` and
+    /// `native-dyn`).
+    pub fn is_native(self) -> bool {
+        matches!(self, Engine::Native | Engine::NativeDyn)
     }
 
     /// Sets the engine new runtimes of this process use.
     pub fn set_default(e: Engine) {
         let n = match e {
             Engine::Vm => 1,
-            Engine::Tree => 2,
-            Engine::Native => 3,
-            Engine::Typed => 4,
-            Engine::TypedNative => 5,
+            Engine::Native => 2,
+            Engine::VmDyn => 3,
+            Engine::NativeDyn => 4,
+            Engine::Tree => 5,
         };
         ENGINE.store(n, Ordering::Relaxed);
     }
@@ -731,11 +770,11 @@ impl<'p, 'a> Runtime<'p, 'a> {
     }
 
     /// Runs a whole flow on the frame at `base`: natively when the engine
-    /// is [`Engine::Native`] and the flow could be compiled, else on the
+    /// is [`Engine::NativeDyn`] and the flow could be compiled, else on the
     /// virtual machine.
     #[inline]
     fn run_ir(&mut self, ir: &Ir, base: usize) -> Result<Value, Halt> {
-        if self.engine == Engine::Native
+        if self.engine == Engine::NativeDyn
             && let Some(code) = native::code(&self.p.shapes.ir, ir, self.p.shapes.code_cache())
         {
             return native::run(self, ir, base, code);
@@ -1855,7 +1894,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
         let c = &ir.calls[call as usize];
         let callee = self.ir_of(c.id, c.module, c.decl);
         if !callee.distinct_inputs
-            || self.engine == Engine::Native
+            || self.engine == Engine::NativeDyn
                 && native::code(&self.p.shapes.ir, callee, self.p.shapes.code_cache()).is_some()
         {
             let v = self.vm_call(ir, base, call)?;

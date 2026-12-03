@@ -10,9 +10,10 @@
 //! time, where the platform gives it). The token count is checked against
 //! the Rust lexer, so a faster but wrong interpreter does not go unnoticed.
 //!
-//! `PROM_ENGINE=native` times the native engine instead of the virtual
-//! machine. A flow is compiled the first time it runs, so the best time
-//! leaves compiling out; each test then prints how long compiling took.
+//! They run on the default engine (typed native code where it is built in);
+//! `PROM_ENGINE` picks another (`vm`, `vm-dyn`, `native-dyn`, `tree`). On
+//! the native engines flows are compiled before the best time is taken, so
+//! it leaves compiling out; each test then prints how long compiling took.
 //! `PROM_BENCH_NATIVE_CACHE=<folder>` keeps the compiled code in the cache of
 //! native code under that folder, so a second run loads it instead.
 
@@ -536,7 +537,7 @@ fn native_cache() {
 /// How long the native engine took to compile (or to load from the cache),
 /// so far, when it runs.
 fn compiling() {
-    if prom::runtime::Engine::default_engine() == prom::runtime::Engine::Native {
+    if prom::runtime::Engine::default_engine().is_native() {
         let s = prom::runtime::native_stats();
         eprintln!(
             "{:>9.3} s  compiling {} flows to native code ({} from the cache; so far in this process)",

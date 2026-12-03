@@ -103,8 +103,9 @@ pub fn cmd_build(args: &[String]) -> ExitCode {
 
     let mut program = program(&project, m, &flow);
     // The flows compiled from their typed IR (spec/typed.md §6.2.1), run by
-    // the typed native engine: only when asked, for now.
-    program.typed = std::env::var("PROM_BUILD_TYPED").is_ok_and(|v| v == "1");
+    // the typed native engine; from the dynamic IR, run by the dynamic
+    // native engine, with `PROM_BUILD_DYN=1` (for one release).
+    program.typed = !std::env::var("PROM_BUILD_DYN").is_ok_and(|v| v == "1");
     let object = match crate::runtime::native_object(&project, &program.encode(), program.typed) {
         Ok(o) => o,
         Err(e) => {

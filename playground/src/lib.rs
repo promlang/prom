@@ -80,9 +80,9 @@ pub fn last_panic() -> String {
 }
 
 /// Picks the engine that runs flows from now on (`run`, `test`): `vm` (the
-/// default), `typed` (the typed virtual machine, spec/typed.md §6.6) or
-/// `tree`. Gives whether the name is one of them. A run request may also
-/// name its engine (`"engine": "typed"`).
+/// typed virtual machine, spec/typed.md §6.6, the default), `vm-dyn` (the
+/// dynamic one, kept for one release) or `tree`. Gives whether the name is
+/// one of them. A run request may also name its engine (`"engine": "vm-dyn"`).
 #[wasm_bindgen]
 pub fn set_engine(name: &str) -> bool {
     match Engine::named(name) {
@@ -815,7 +815,7 @@ mod tests {
     }
 
     /// A run may name its engine: the typed virtual machine gives what the
-    /// virtual machine gives, question by question, `together` included.
+    /// dynamic one gives, question by question, `together` included.
     #[test]
     fn the_typed_engine_runs_the_same() {
         let runs = [
@@ -848,9 +848,9 @@ mod tests {
             let n = answers.as_array().unwrap().len();
             for k in 0..=n {
                 let given: Vec<Json> = answers.as_array().unwrap()[..k].to_vec();
-                let mut req = json!({"inputs": inputs, "answers": given});
+                let mut req = json!({"inputs": inputs, "answers": given, "engine": "vm-dyn"});
                 let vm = run_json(file, src, &[], &req);
-                req["engine"] = json!("typed");
+                req["engine"] = json!("vm");
                 let typed = run_json(file, src, &[], &req);
                 assert_eq!(typed, vm, "{file} with {k} answer(s)");
             }

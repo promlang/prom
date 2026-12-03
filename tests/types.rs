@@ -144,7 +144,9 @@ fn types_and_ir_dumps_are_the_ones_kept() {
         .arg(&file)
         .env("PROM_TYPES_DUMP", flows)
         .env("PROM_IR_DUMP", flows)
-        .env_remove("PROM_ENGINE")
+        // The IR dumped is the dynamic one, which the typed engines lower
+        // only for the flows they leave to it.
+        .env("PROM_ENGINE", "vm-dyn")
         .env_remove("PROM_INTERP")
         .output()
         .expect("prom runs");

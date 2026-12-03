@@ -66,6 +66,18 @@ jobs:
           cargo run -q -- test examples/moderation --offline
           cargo run -q -- test examples/faq-bot/faq-bot.prom --offline
 
+  # `prom check --selfhost --no-cache selfhost` on the default engine (typed
+  # native code), release build: fails above 1.5 times the baseline recorded
+  # for the runner's OS in bench/selfhost-baseline.json.
+  bench:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release -p prom
+      - name: time the selfhost check against the baseline
+        run: python3 scripts/bench-selfhost.py --threshold 1.5
+
   playground:
     runs-on: ubuntu-latest
     steps:

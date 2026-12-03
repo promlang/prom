@@ -388,6 +388,44 @@ impl Types {
         }
     }
 
+    /// Whether no value of type `a` is a value of type `b`: a widening from
+    /// `a` to `b` would fail whatever the value. The checker leaves such
+    /// conversions to the runtime (spec/typed.md §2.4), which fails where
+    /// the value is next checked; the typed engines run a flow that has one
+    /// on the dynamic virtual machine (§6.9). Conservative: `false` where a
+    /// value might fit (an empty list, `missing`, a text for a choice).
+    pub fn never_widens(&self, a: TypeId, b: TypeId) -> bool {
+        let scalar = |t: &Type| {
+            matches!(
+                t,
+                Type::Integer | Type::Number | Type::YesNo | Type::Text | Type::Missing
+            )
+        };
+        if a == b || self.widens(a, b) {
+            return false;
+        }
+        match (self.get(a), self.get(b)) {
+            (Type::Dyn, _) | (_, Type::Dyn) => false,
+            (Type::Choice { .. }, _) | (_, Type::Choice { .. }) => false,
+            (Type::Optional(_) | Type::Missing, _) => false,
+            (_, Type::Optional(y)) => self.never_widens(a, *y),
+            (x, y) if scalar(x) && scalar(y) => true,
+            (x, Type::Record { .. } | Type::List(_) | Type::Table(_)) if scalar(x) => true,
+            (Type::Record { .. } | Type::List(_) | Type::Table(_), y) if scalar(y) => true,
+            (Type::Structural(have), Type::Record { .. }) => {
+                let Some(want) = self.fields(b) else {
+                    return false;
+                };
+                want.iter()
+                    .any(|(n, t, opt)| match have.iter().find(|(m, _)| m == n) {
+                        Some((_, u)) => self.never_widens(*u, *t),
+                        None => !*opt,
+                    })
+            }
+            _ => false,
+        }
+    }
+
     /// The type of a variable given values of types `a` and `b`
     /// (spec/typed.md §2.3): `T` and `missing` give `T, optional`; a type
     /// and one it fits in give the wider one (an integer and a number give

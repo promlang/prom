@@ -88,8 +88,11 @@ Usage:
                                         in prom (slower; for trying it out)
   prom --version                        Print the version
 
-`run`, `test`, `check --selfhost`, `replay` and `serve` take --native: run
-flows on the experimental native engine (Cranelift), as PROM_ENGINE=native does.
+Flows run on typed native code (Cranelift) where this build has it, else on
+the typed virtual machine. PROM_ENGINE picks another engine: vm, native,
+vm-dyn or native-dyn (the dynamic engines, kept for one release) or tree.
+`run`, `test`, `check --selfhost`, `replay` and `serve` take --native, as
+PROM_ENGINE=native does.
 
 `run`, `test`, `replay`, `serve` and `build` take --selfhost, like `check`:
 read and check the program with the lexer, parser and checker written in prom
@@ -104,8 +107,9 @@ The AI key is read from ANTHROPIC_API_KEY (or the variable named in prom.toml).
 /// The `prom` command, with the arguments of the process.
 pub fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
-    // `--native`, for any command that runs flows: the experimental native
-    // engine (spec/core.md §10), as `PROM_ENGINE=native` does.
+    // `--native`, for any command that runs flows: the native engine
+    // (spec/core.md §10), as `PROM_ENGINE=native` does. It is the default
+    // where it is built in; the flag says to warn where it is not.
     if matches!(
         args.first().map(String::as_str),
         Some("run" | "test" | "check" | "replay" | "serve")
@@ -114,7 +118,7 @@ pub fn main() -> ExitCode {
         args.remove(at);
         crate::runtime::Engine::set_default(crate::runtime::Engine::Native);
     }
-    if crate::runtime::Engine::default_engine() == crate::runtime::Engine::Native
+    if crate::runtime::Engine::default_engine().is_native()
         && !crate::runtime::Engine::native_available()
     {
         eprintln!(

@@ -9,8 +9,8 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 ### Added
 
 - Typed native code (PROM-58, M9 T7; spec/typed.md §6.2.1),
-  `PROM_ENGINE=typed-native`, not the default (`PROM_ENGINE=native` is
-  unchanged): each flow's typed IR compiled by Cranelift, on the typed
+  `PROM_ENGINE=native` (named `typed-native` before it became the
+  default; see Changed): each flow's typed IR compiled by Cranelift, on the typed
   virtual machine's frames, with integers, yes/no and addresses in machine
   registers, fields at fixed offsets, overflow and bounds checks branching
   to cold blocks with today's messages, short texts compared as two words,
@@ -19,8 +19,7 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   functions for the rest. A flow not compiled runs on the typed VM (or, by
   the W0280 rule, on the virtual machine). The code holds no address, so it
   is kept in `.prom-cache/native/` (keyed by the layouts of the project's
-  types too) and written into executables by `prom build` with
-  `PROM_BUILD_TYPED=1`. By default the flows are compiled on a thread of
+  types too) and written into executables by `prom build`. By default the flows are compiled on a thread of
   their own while the program starts on the typed VM
   (`PROM_NATIVE_BACKGROUND=0` compiles first); Cranelift's `none` level,
   chosen by measuring (`PROM_NATIVE_OPT=speed` picks the other).
@@ -34,7 +33,8 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   against the hand-written model.
 
 - The typed virtual machine (PROM-57, M9 T6; spec/typed.md §6.6),
-  `PROM_ENGINE=typed`, not the default: it runs each flow's typed IR, with
+  `PROM_ENGINE=vm` (named `typed` before it became the default; see
+  Changed): it runs each flow's typed IR, with
   ownership explicit, over frames of typed slots at fixed offsets (one
   flat list of operations per flow, layouts worked out once), calls in one
   loop with today's depth limit, failures returned and unwound flow by
@@ -46,8 +46,7 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   and traces stay the same. Values that cross between typed memory and
   `Value`s are kept, so one that crosses again is not converted again.
   The TIR of a project is made on threads (about 22 ms for the selfhost
-  programs). The playground can pick it (`set_engine`, or `"engine":
-  "typed"` in a run). Measured: `prom check --selfhost --no-cache
+  programs). The playground runs on it. Measured: `prom check --selfhost --no-cache
   selfhost` 204 ms on the virtual machine, 243 ms on the typed one; the
   *descend* kernel 659 → 433 ms. `tests/engines.rs` runs every example,
   fixture and checker input on it, with every block counted, and `prom
@@ -67,6 +66,38 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   selfhost` with a warm cache: `vm` 71.5 → 56.1 ms, `typed` 75.8 →
   60.6 ms, `typed-native` 65.4 → 50.1 ms; with a cold one 238 → 222,
   199 → 183 and 127 → 111 ms. `--no-cache` is unchanged.
+
+- The typed engines are the default (PROM-60, M9 T9; spec/typed.md §6.9).
+  `PROM_ENGINE=vm` now means the typed virtual machine and
+  `PROM_ENGINE=native` (and `--native`) typed native code; flows run on
+  typed native code where prom is built with the `native` feature, and on
+  the typed virtual machine elsewhere (the release binaries, the
+  playground). The dynamic virtual machine and native engine stay for one
+  release as `PROM_ENGINE=vm-dyn` and `PROM_ENGINE=native-dyn`, and the
+  typed engines still run on the dynamic virtual machine the flows they do
+  not run typed (W0280); `typed` and `typed-native` still name the typed
+  engines. `prom build` compiles the typed IR (`PROM_BUILD_DYN=1` compiles
+  the dynamic IR, for one release; `PROM_BUILD_TYPED` is gone).
+  `PROM_TIR_DUMP` and `PROM_TYPES_DUMP` print on the typed engines too.
+  Measured (Apple M1 Max, release build, best of 5): `prom check
+  --selfhost --no-cache selfhost` 212 ms before, 89 ms now (136 ms with an
+  empty user cache; 161 ms on the typed virtual machine of the release
+  binaries); cached 58 → 52 ms (60 ms on the typed virtual machine); `prom run`, `prom check` and `prom test`
+  of the examples the same within a few milliseconds; `prom lsp
+  --selfhost` 75 → 54 ms per keystroke on `selfhost/checker.prom`; the
+  playground's kernels 10-25% faster. Making the typed program of the
+  selfhost programs costs about 14 ms more once per process, so `prom
+  check --selfhost` of a small project (18 → 32 ms) and opening a file in
+  `prom lsp --selfhost` (19 → 30 ms) are slower. CI times `prom check
+  --selfhost --no-cache selfhost` on the default engine against a
+  baseline per runner OS (`bench/selfhost-baseline.json`) and fails above
+  1.5 times it.
+
+- An optional field left out of a record stays left out when the record
+  is given to a flow (core.md §4.4): it still reads as `missing`, but the
+  record now shows without it, where the check of a flow's inputs used to
+  add it (`"note": null` in `prom run`'s output). The typed engines kept
+  it left out; all engines now agree.
 
 - The front end written in prom runs as one typed run (PROM-64;
   spec/typed.md §6.7). The checker's types of the tree list every field of
@@ -241,6 +272,15 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   instructions). Building with one code unit made no difference.
 
 ### Fixed
+
+- Found by running the whole test suite on the typed engines (PROM-60):
+  an `ask` without `about` inside a loop whose item has the name of an
+  input was asked about the input instead of the item; a value that can
+  never be of the type the checker gives its place (`with` giving an
+  integer field a text), or a record holding values of no known type
+  written for a flow's input, failed with "a value of another type than
+  the checker's" instead of today's message where the value is checked.
+  `tests/fixtures/offline/gaps.prom` keeps them on every engine.
 
 - `-` of the least integer fails with `number too large` on every engine,
   as `+`, `-` and `*` past the integers do; the virtual machine's debug

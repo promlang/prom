@@ -5,13 +5,14 @@
 //! Three kernels shaped like the selfhost workload (`bench/typed/kernels.prom`)
 //! are timed these ways:
 //!
-//! - **vm**: the prom flows on the virtual machine (the default engine);
-//! - **native**: the same flows on the native engine (Cranelift), compiling
-//!   left out (the best of several runs);
-//! - **typed vm**: the same flows on the typed virtual machine
-//!   (`PROM_ENGINE=typed`, spec/typed.md §6.6);
-//! - **typed-native**: the same flows compiled from their typed IR
-//!   (`PROM_ENGINE=typed-native`, §6.2.1), compiling left out;
+//! - **vm-dyn**: the prom flows on the dynamic virtual machine
+//!   (`PROM_ENGINE=vm-dyn`, the default before the typed engines);
+//! - **native-dyn**: the same flows on the dynamic native engine
+//!   (Cranelift), compiling left out (the best of several runs);
+//! - **vm**: the same flows on the typed virtual machine
+//!   (`PROM_ENGINE=vm`, spec/typed.md §6.6);
+//! - **native**: the same flows compiled from their typed IR
+//!   (`PROM_ENGINE=native`, the default, §6.2.1), compiling left out;
 //! - **typed**: hand-written Rust in the shape typed native code would have
 //!   (spec/typed.md §2-§4): records as plain structs passed and returned by
 //!   value, unboxed integers, `value::Text` for texts, lists as shared
@@ -834,10 +835,24 @@ fn typed_prototype() {
     prom::runtime::compile_in_background(false);
     eprintln!(
         "{:<8} {:>7} {:>10} {:>10} {:>10} {:>12} {:>10} {:>10} {:>10}",
-        "kernel", "n", "vm", "native", "typed vm", "typed-native", "typed", "typed/arc", "rust"
+        "kernel", "n", "vm-dyn", "native-dyn", "vm", "native", "typed", "typed/arc", "rust"
     );
     for (kernel, n) in kernels {
         let ways: Vec<Way> = vec![
+            (
+                "vm-dyn",
+                Box::new(|n| {
+                    Engine::set_default(Engine::VmDyn);
+                    run_prom(&p, kernel, n)
+                }),
+            ),
+            (
+                "native-dyn",
+                Box::new(|n| {
+                    Engine::set_default(Engine::NativeDyn);
+                    run_prom(&p, kernel, n)
+                }),
+            ),
             (
                 "vm",
                 Box::new(|n| {
@@ -849,20 +864,6 @@ fn typed_prototype() {
                 "native",
                 Box::new(|n| {
                     Engine::set_default(Engine::Native);
-                    run_prom(&p, kernel, n)
-                }),
-            ),
-            (
-                "typed vm",
-                Box::new(|n| {
-                    Engine::set_default(Engine::Typed);
-                    run_prom(&p, kernel, n)
-                }),
-            ),
-            (
-                "typed-native",
-                Box::new(|n| {
-                    Engine::set_default(Engine::TypedNative);
                     run_prom(&p, kernel, n)
                 }),
             ),
@@ -907,7 +908,7 @@ fn typed_prototype() {
             }
             times.push(t);
         }
-        Engine::set_default(Engine::Vm);
+        Engine::set_default(Engine::VmDyn);
         let ms = |d: &Duration| format!("{:.2} ms", d.as_secs_f64() * 1e3);
         eprintln!(
             "{:<8} {:>7} {:>10} {:>10} {:>10} {:>12} {:>10} {:>10} {:>10}",

@@ -1,0 +1,61 @@
+# Programs the checker accepts whose values do not all have the checker's
+# types (spec/typed.md §2.4, §6.9): every engine must give the same
+# results and the same messages. `tests/engines.rs` runs these tests on each.
+
+node has:
+    kind: text
+    note: text, optional
+
+pair has:
+    left: integer
+    right: integer
+
+holder has:
+    items: list of node
+
+flow same n as node, gives node:
+    finish with n
+
+flow many all as list of node, gives list of node:
+    finish with all
+
+# An optional field left out stays left out when the record is given to a
+# flow, also inside a list: the record shows without it.
+flow left_out, gives list of node:
+    set n to { kind: "a" }
+    set one to run same with n: n
+    set all to run many with all: [node { kind: "b" }]
+    finish with [one, item(all, 1)]
+
+flow total p as pair, gives integer:
+    finish with p.left + p.right
+
+# `with` gives a field a value of another type: caught when the record is
+# given to a flow, with today's message.
+flow wrong_with, gives integer:
+    set p to { left: 1, right: 2 }
+    set q to p with right: "two"
+    finish with run total with p: q
+
+flow size h as holder, gives integer:
+    finish with count(h.items)
+
+# A record without a field its type needs, added to a list: caught when
+# the list is given to a flow inside a record, with today's message.
+flow wrong_item, gives integer:
+    set items to [{ kind: "a" }]
+    set total to run size with h: { items: items }
+    add { other: "b" } to items
+    finish with total + (run size with h: { items: items })
+
+# These tests are meant to fail: what they show (the result as it prints,
+# the message of the run's error) is what every engine must give alike. A
+# field left out compares as `missing`, so a passing test would not tell.
+test "an optional field left out stays left out (fails, showing it)" for left_out:
+    expect result: []
+
+test "with of a value of another type (fails, with today's message)" for wrong_with:
+    expect result: 3
+
+test "a list item without a field its type needs (fails, with today's message)" for wrong_item:
+    expect result: 2

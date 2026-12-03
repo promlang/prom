@@ -135,12 +135,15 @@ the wrong way. Human-readable output (the layout of
   `prom check`: go to definition, hover text, symbols and completion may
   change in any release.
 - `prom.toml` keys other than those documented in core.md §2.1.
-- The native engine (`--native`, `PROM_ENGINE`; core.md §10, ir.md §9):
-  experimental. Its flags, its environment variables, the `native` cargo
-  feature and `PROM_NATIVE_STATS` output may change or go in any release.
-  What a program does on it is covered: the same as on the virtual
-  machine.
-- `prom build` (core.md §10, ir.md §9): experimental. The command, its
+- The engines (`--native`, `PROM_ENGINE`; core.md §10, typed.md §6):
+  which engine runs flows, their names, their environment variables
+  (`PROM_NATIVE_STATS`, `PROM_TYPED_STATS`, `PROM_NATIVE_BACKGROUND`,
+  `PROM_BUILD_DYN`), the `native` cargo feature and the caches of machine
+  code may change or go in any release; the dynamic engines (`vm-dyn`,
+  `native-dyn`) go in the release after the one that made the typed
+  engines the default. What a program does is covered: the same on every
+  engine.
+- `prom build` (core.md §10, typed.md §6.2.1): experimental. The command, its
   options, what it needs to link (`libprom_rt.a`, `PROM_RT_LIB`, a C
   compiler), the `prom-rt` crate and what an executable holds may change
   or go in any release, and an executable is tied to the build of prom

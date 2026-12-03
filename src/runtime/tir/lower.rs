@@ -24,6 +24,9 @@ const R_ASK_ANSWER: &str = "`ask`: the answer";
 const R_DYN_PLACE: &str = "a typed value kept where the type is `dyn`";
 const R_DYN_VALUE: &str = "a `dyn` value kept where a type is known";
 const R_MISMATCH: &str = "types the checker does not reconcile (a checked widening)";
+/// A conversion that fails whatever the value: the flow is left to the
+/// dynamic virtual machine (`tvm::NEVER_FITS`).
+pub(crate) const R_NEVER: &str = "a value that is never of the type the checker gives its place";
 const R_FIELD: &str = "a field its record type does not declare";
 const R_VARIANT: &str = "a field of a choice with fields that several options have";
 const R_WITH: &str = "`with` making a record of another type";
@@ -483,6 +486,12 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
         }
         if widens(self.types, have, want) {
             return self.convert(r, want, Conv::Widen);
+        }
+        if self.types.never_widens(have, want) {
+            // A value that cannot be of the type the checker gives the
+            // place: the flow runs on the dynamic virtual machine, which
+            // fails where the value is next checked (spec/typed.md §6.9).
+            self.note(R_NEVER);
         }
         let d = self.as_dyn(r, R_MISMATCH);
         self.adopt_dyn(d, want, w, R_MISMATCH)
@@ -1053,7 +1062,10 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
             None => {
                 let mut about = vec![];
                 for i in &self.flow.inputs {
-                    let r = self.vars[i.name.name.as_str()];
+                    // A loop item hides the input of its name, as on the
+                    // dynamic engines (`ir.rs`).
+                    let name = i.name.name.as_str();
+                    let r = self.lookup(name).unwrap_or(self.vars[name]);
                     let r = self.as_dyn(r, R_ASK_ABOUT);
                     about.push((i.name.name.clone(), r));
                 }
@@ -2008,6 +2020,38 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
         {
             return r;
         }
+        self.dyn_record_of(fields, named_kind)
+    }
+
+    /// Whether a value of no known type (`dyn`) is written in record or
+    /// list literal `e`, at any depth.
+    fn holds_dyn(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Record { fields, .. } => fields.iter().any(|(_, v)| self.holds_dyn(v)),
+            ExprKind::List(items) => items.iter().any(|v| self.holds_dyn(v)),
+            ExprKind::Missing => false,
+            _ => self.types.expr(e).is_some_and(|t| self.holds_dyn_type(t)),
+        }
+    }
+
+    fn holds_dyn_type(&self, t: TypeId) -> bool {
+        match self.get(t) {
+            Type::Dyn => true,
+            Type::List(x) | Type::Table(x) | Type::Optional(x) => self.holds_dyn_type(*x),
+            Type::Structural(f) => f.iter().any(|(_, t)| self.holds_dyn_type(*t)),
+            _ => false,
+        }
+    }
+
+    /// Record literal `e` (written without a type) as a `dyn` record.
+    fn dyn_record(&mut self, e: &'p Expr) -> Reg {
+        let ExprKind::Record { fields, .. } = &e.kind else {
+            unreachable!("a record")
+        };
+        self.dyn_record_of(fields, None)
+    }
+
+    fn dyn_record_of(&mut self, fields: &'p [(Ident, Expr)], named_kind: Option<&str>) -> Reg {
         // Of no known type: a `dyn` record, the values in written order.
         let mut names = vec![];
         let mut values = vec![];
@@ -2413,6 +2457,16 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
                 .iter()
                 .position(|i| run.args.iter().rposition(|(a, _)| a.name == i.name.name) == Some(k));
             let r = match input {
+                // A record written with values of no known type: made as a
+                // `dyn` record and checked as the input it is, with
+                // today's message naming the input (`vm_start`).
+                Some(i)
+                    if matches!(&e.kind, ExprKind::Record { ty: None, .. })
+                        && self.get(inputs[i]) != &Type::Dyn
+                        && self.holds_dyn(e) =>
+                {
+                    self.dyn_record(e)
+                }
                 Some(i) if self.literal(e) => self.expr_as(e, inputs[i], Why::Value),
                 _ => self.expr(e),
             };

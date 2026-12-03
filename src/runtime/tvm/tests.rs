@@ -342,9 +342,9 @@ fn run(
     in_order: bool,
 ) -> Result<Value, Halt> {
     let got = run_on(p, engine, name, inputs, in_order);
-    if engine == Engine::Typed && Engine::native_available() {
+    if engine == Engine::Vm && Engine::native_available() {
         compile_in_background(false);
-        let native = run_on(p, Engine::TypedNative, name, inputs, in_order);
+        let native = run_on(p, Engine::Native, name, inputs, in_order);
         assert!(
             same(&got, &native),
             "flow `{name}` on {inputs:?}:\n  typed:        {got:?}\n  typed-native: {native:?}"
@@ -411,8 +411,8 @@ fn every_instruction_gives_what_the_virtual_machine_gives() {
                 .map(|(n, t)| (n.clone(), g.value(&layouts, *t)))
                 .collect();
             let in_order = seed % 2 == 0;
-            let want = run(&p, Engine::Vm, &flow.name.name, &inputs, in_order);
-            let got = run(&p, Engine::Typed, &flow.name.name, &inputs, in_order);
+            let want = run(&p, Engine::VmDyn, &flow.name.name, &inputs, in_order);
+            let got = run(&p, Engine::Vm, &flow.name.name, &inputs, in_order);
             assert!(
                 same(&want, &got),
                 "flow `{}` on {inputs:?}:\n  vm:    {want:?}\n  typed: {got:?}",
@@ -534,8 +534,8 @@ fn edges_give_what_the_virtual_machine_gives() {
             .map(|(k, v)| (k.to_string(), v))
             .collect();
         for in_order in [false, true] {
-            let want = run(&p, Engine::Vm, flow, &inputs, in_order);
-            let got = run(&p, Engine::Typed, flow, &inputs, in_order);
+            let want = run(&p, Engine::VmDyn, flow, &inputs, in_order);
+            let got = run(&p, Engine::Vm, flow, &inputs, in_order);
             assert!(
                 same(&want, &got),
                 "flow `{flow}` on {inputs:?}:\n  vm:    {want:?}\n  typed: {got:?}"
@@ -592,8 +592,8 @@ flow safe a as assessment, gives number:
             Value::record([("amount".to_string(), Value::Int(7))].into()),
         ] {
             let inputs = vec![(input.to_string(), v)];
-            let want = run(&p, Engine::Vm, flow, &inputs, false);
-            let got = run(&p, Engine::Typed, flow, &inputs, false);
+            let want = run(&p, Engine::VmDyn, flow, &inputs, false);
+            let got = run(&p, Engine::Vm, flow, &inputs, false);
             assert!(same(&want, &got), "{flow}: {want:?} / {got:?}");
         }
     }
@@ -706,8 +706,8 @@ fn miri_flows_run_typed() {
             .into_iter()
             .map(|(k, v)| (k.to_string(), v))
             .collect();
-        let want = run(&p, Engine::Vm, flow, &inputs, true);
-        let got = run(&p, Engine::Typed, flow, &inputs, true);
+        let want = run(&p, Engine::VmDyn, flow, &inputs, true);
+        let got = run(&p, Engine::Vm, flow, &inputs, true);
         assert!(same(&want, &got), "{flow}: {want:?} / {got:?}");
     }
 }
@@ -823,13 +823,13 @@ fn values_shared_by_branches_that_run_at_once() {
     // Under Miri, against the typed VM running the branches in turn (the
     // virtual machine's frames are not for Miri).
     let want = if cfg!(miri) {
-        run(&p, Engine::Typed, "stress", &inputs, true)
+        run(&p, Engine::Vm, "stress", &inputs, true)
     } else {
-        run(&p, Engine::Vm, "stress", &inputs, false)
+        run(&p, Engine::VmDyn, "stress", &inputs, false)
     };
     assert!(want.is_ok(), "{want:?}");
     for in_order in [false, true] {
-        let got = run(&p, Engine::Typed, "stress", &inputs, in_order);
+        let got = run(&p, Engine::Vm, "stress", &inputs, in_order);
         assert!(
             same(&want, &got),
             "in order: {in_order}\n  vm:    {want:?}\n  typed: {got:?}"

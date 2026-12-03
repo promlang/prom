@@ -25,7 +25,7 @@ pub struct Program {
     /// Each file, relative to the project root with `/`, and its text.
     pub files: Vec<(String, String)>,
     /// Whether its flows were compiled from their typed IR
-    /// (`PROM_BUILD_TYPED=1`, spec/typed.md §6.2.1): they run on the typed
+    /// (the default, spec/typed.md §6.2.1; `PROM_BUILD_DYN=1` not): they run on the typed
     /// native engine.
     pub typed: bool,
 }
@@ -169,8 +169,8 @@ fn main(args: &[String], program: &[u8], table: &[(u128, *const u8)]) -> ExitCod
     // `PROM_INTERP`) names another engine.
     if std::env::var_os("PROM_ENGINE").is_none() && std::env::var_os("PROM_INTERP").is_none() {
         crate::runtime::Engine::set_default(match program.typed {
-            true => crate::runtime::Engine::TypedNative,
-            false => crate::runtime::Engine::Native,
+            true => crate::runtime::Engine::Native,
+            false => crate::runtime::Engine::NativeDyn,
         });
     }
     // SAFETY: the table is the object's, made with the program by the same

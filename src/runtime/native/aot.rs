@@ -99,7 +99,7 @@ pub(crate) fn object(irs: &[&Ir], program: &[u8]) -> Result<NativeObject, String
     })
 }
 
-/// For `PROM_BUILD_TYPED=1`: the object file of a program whose flows are
+/// For `prom build` (typed, the default): the object file of a program whose flows are
 /// compiled from their typed IR (spec/typed.md §6.2.1). The code of each
 /// holds no relocation; the table finds it by its fingerprint
 /// (`tvm::tnative::fingerprint`).

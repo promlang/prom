@@ -1,10 +1,12 @@
-//! The engines that run flows give the same results: the virtual machine
-//! (the default, `src/runtime/vm.rs`), the tree interpreter
-//! (`PROM_INTERP=tree`, `src/runtime/code.rs`), the typed virtual machine
-//! (`PROM_ENGINE=typed`, `src/runtime/tvm.rs`, which counts the blocks of
-//! each run here: a run that leaves one, or frees one twice, panics) and,
-//! where it is built in, the experimental native engine
-//! (`PROM_ENGINE=native`, `src/runtime/native/`).
+//! The engines that run flows give the same results: the typed virtual
+//! machine (`PROM_ENGINE=vm`, `src/runtime/tvm.rs`, which counts the blocks
+//! of each run here: a run that leaves one, or frees one twice, panics),
+//! typed native code (`PROM_ENGINE=native`, the default where it is built
+//! in, `src/runtime/tvm/tnative.rs`, blocks counted too), the dynamic
+//! virtual machine (`PROM_ENGINE=vm-dyn`, `src/runtime/vm.rs`, kept for one
+//! release: the reference the others are compared with), the dynamic
+//! native engine (`PROM_ENGINE=native-dyn`, `src/runtime/native/`) and the
+//! tree interpreter (`PROM_ENGINE=tree`, `src/runtime/code.rs`).
 //!
 //! For every project and `.prom` file under `examples/` and
 //! `tests/fixtures/offline/`, and for `selfhost/`, each engine runs:
@@ -18,18 +20,20 @@
 //!   (`prom test --selfhost`), which must give the same outcomes.
 //!
 //! All must agree exactly, byte for byte, and the checker written in prom
-//! must agree with the Rust one. The virtual machine, the typed virtual
-//! machine and the native engine must also give the same document of the
-//! checker written in prom for every checker input: each `.prom` file under `examples/`,
-//! `tests/fixtures/` and `selfhost/`, and each folder that holds one. The engine is chosen for the whole process,
-//! so everything runs in one test. The native engine runs twice, with a
-//! cache of compiled code: compiling, then loading each flow from the
-//! cache.
+//! must agree with the Rust one. Every engine but the tree interpreter must
+//! also give the same document of the checker written in prom for every
+//! checker input: each `.prom` file under `examples/`, `tests/fixtures/`
+//! and `selfhost/`, and each folder that holds one. The engine is chosen
+//! for the whole process, so everything runs in one test. The native
+//! engines run twice, with a cache of compiled code: compiling, then
+//! loading each flow from the cache.
 //!
-//! In processes of their own: executables made by `prom build` do what
-//! `prom run` does on the virtual machine, for the flow of each test of each
-//! example and fixture; and the cache of native code (`.prom-cache/native/`)
-//! is used, repaired when damaged, and left alone with `--no-cache`.
+//! In processes of their own: executables made by `prom build` (typed, and
+//! with `PROM_BUILD_DYN=1`) do what `prom run` does on the dynamic virtual
+//! machine, for the flow of each test of each example and fixture; `prom
+//! run` does the same on each engine; and the caches of native code
+//! (`.prom-cache/native/`) are used, repaired when damaged, and left alone
+//! with `--no-cache`.
 
 use prom::check_json;
 use prom::project;
@@ -119,9 +123,9 @@ fn the_engines_agree() {
         all.iter().map(|t| results(t)).collect::<Vec<_>>()
     };
     let mut engines = vec![("tree", run_all(Engine::Tree))];
-    // The typed engine, its blocks counted (debug builds).
+    // The typed virtual machine, its blocks counted (debug builds).
     prom::runtime::count_blocks(true);
-    engines.push(("typed", run_all(Engine::Typed)));
+    engines.push(("vm", run_all(Engine::Vm)));
     if Engine::native_available() {
         prom::runtime::compile_in_background(false);
         // Its compiled code (spec/typed.md §6.2.1), blocks counted too; twice,
@@ -129,9 +133,9 @@ fn the_engines_agree() {
         let cache = scratch("engines-typed-cache");
         prom::runtime::set_native_cache(Some(&cache));
         let before = prom::runtime::native_stats();
-        engines.push(("typed-native", run_all(Engine::TypedNative)));
+        engines.push(("native", run_all(Engine::Native)));
         let cold = prom::runtime::native_stats();
-        engines.push(("typed-native, from the cache", run_all(Engine::TypedNative)));
+        engines.push(("native, from the cache", run_all(Engine::Native)));
         let warm = prom::runtime::native_stats();
         prom::runtime::set_native_cache(None);
         let _ = std::fs::remove_dir_all(&cache);
@@ -153,16 +157,16 @@ fn the_engines_agree() {
         let cache = scratch("engines-cache");
         prom::runtime::set_native_cache(Some(&cache));
         let before = prom::runtime::native_stats();
-        engines.push(("native", run_all(Engine::Native)));
+        engines.push(("native-dyn", run_all(Engine::NativeDyn)));
         let cold = prom::runtime::native_stats();
-        engines.push(("native, from the cache", run_all(Engine::Native)));
+        engines.push(("native-dyn, from the cache", run_all(Engine::NativeDyn)));
         let warm = prom::runtime::native_stats();
         prom::runtime::set_native_cache(None);
         let _ = std::fs::remove_dir_all(&cache);
-        // The native engine really ran: it compiled flows...
+        // The dynamic native engine really ran: it compiled flows...
         assert!(
             cold.native_flows > before.native_flows,
-            "the native engine compiled nothing"
+            "the dynamic native engine compiled nothing"
         );
         // ... and the second time found each in the cache.
         let flows = warm.native_flows - cold.native_flows;
@@ -172,8 +176,8 @@ fn the_engines_agree() {
             "{found} of {flows} flow(s) found in the cache"
         );
     }
-    let vm = run_all(Engine::Vm);
-    Engine::set_default(Engine::Vm);
+    let vm = run_all(Engine::VmDyn);
+    Engine::set_default(Engine::VmDyn);
     selfhost::on_large_stack(every_checker_input_agrees);
 
     let mut differ = vec![];
@@ -182,7 +186,7 @@ fn the_engines_agree() {
             let (other, _) = &results[i];
             if other != v {
                 differ.push(format!(
-                    "{}:\n--- {name}\n{other}\n--- vm\n{v}",
+                    "{}:\n--- {name}\n{other}\n--- vm-dyn\n{v}",
                     target.display()
                 ));
             }
@@ -243,8 +247,8 @@ fn checker_inputs() -> Vec<PathBuf> {
 }
 
 /// The document of the checker written in prom for every checker input,
-/// under the virtual machine, the typed virtual machine and the native
-/// engine: the same, byte for byte.
+/// under each engine but the tree interpreter (`vm`, `native`, `vm-dyn`,
+/// `native-dyn`): the same, byte for byte.
 fn every_checker_input_agrees() {
     let inputs = checker_inputs();
     assert!(inputs.len() > 80, "found only {} inputs", inputs.len());
@@ -266,27 +270,27 @@ fn every_checker_input_agrees() {
     };
     let mut others = vec![];
     if Engine::native_available() {
-        others.push(("native", documents(Engine::Native)));
+        others.push(("native-dyn", documents(Engine::NativeDyn)));
     }
     prom::runtime::count_blocks(true);
-    others.push(("typed", documents(Engine::Typed)));
+    others.push(("vm", documents(Engine::Vm)));
     if Engine::native_available() {
         prom::runtime::compile_in_background(false);
-        others.push(("typed-native", documents(Engine::TypedNative)));
+        others.push(("native", documents(Engine::Native)));
     }
     prom::runtime::count_blocks(false);
-    let vm = documents(Engine::Vm);
-    Engine::set_default(Engine::Vm);
+    let vm = documents(Engine::VmDyn);
+    Engine::set_default(Engine::VmDyn);
     for (name, docs) in &others {
         let differ: Vec<String> = inputs
             .iter()
             .zip(docs.iter().zip(&vm))
             .filter(|(_, (n, v))| n != v)
-            .map(|(t, (n, v))| format!("{}:\n--- {name}\n{n}\n--- vm\n{v}", t.display()))
+            .map(|(t, (n, v))| format!("{}:\n--- {name}\n{n}\n--- vm-dyn\n{v}", t.display()))
             .collect();
         assert!(
             differ.is_empty(),
-            "the {name} engine and the virtual machine disagree on {} checker input(s):\n{}",
+            "the {name} engine and the dynamic virtual machine disagree on {} checker input(s):\n{}",
             differ.len(),
             differ.join("\n")
         );
@@ -501,7 +505,7 @@ fn run_raw(mut cmd: std::process::Command, case: &Case, state: &Path) -> std::pr
 }
 
 /// `prom build` makes an executable that does what `prom run` does on the
-/// virtual machine: for each test of each example and fixture, its flow,
+/// dynamic virtual machine: for each test of each example and fixture, its flow,
 /// built and run with the test's inputs and a provider answering what the
 /// test pretends, gives the same output, messages and exit code, byte for
 /// byte; and its trace has the same content.
@@ -519,8 +523,9 @@ fn built_executables_agree_with_prom_run() {
     let cases = cases();
     assert!(cases.len() > 15, "found only {} cases", cases.len());
 
-    // One executable for each flow, built in parallel: from the IR, and
-    // from the typed IR (`PROM_BUILD_TYPED=1`, spec/typed.md §6.2.1).
+    // One executable for each flow, built in parallel: from the dynamic IR
+    // (`PROM_BUILD_DYN=1`), and from the typed IR (the default,
+    // spec/typed.md §6.2.1).
     let mut flows: Vec<(PathBuf, String)> = cases
         .iter()
         .map(|c| (c.file.clone(), c.flow.clone()))
@@ -544,7 +549,7 @@ fn built_executables_agree_with_prom_run() {
                         .arg(&out)
                         .env("NO_COLOR", "1")
                         .env("PROM_RT_LIB", rt)
-                        .env("PROM_BUILD_TYPED", if typed { "1" } else { "0" })
+                        .env("PROM_BUILD_DYN", if typed { "0" } else { "1" })
                         .output()
                         .unwrap();
                     assert!(
@@ -575,7 +580,7 @@ fn built_executables_agree_with_prom_run() {
         run.arg("run")
             .arg(&case.file)
             .args(["--flow", &case.flow, "--input", &case.input, "--no-trace"])
-            .env("PROM_ENGINE", "vm");
+            .env("PROM_ENGINE", "vm-dyn");
         let want = run_case(run, case, &state);
         finished += usize::from(want.code == Some(0));
         for typed in [false, true] {
@@ -646,9 +651,9 @@ fn built_executables_agree_with_prom_run() {
     run.arg("run")
         .arg(&case.file)
         .args(["--flow", &case.flow, "--input", &case.input])
-        .env("PROM_ENGINE", "vm");
+        .env("PROM_ENGINE", "vm-dyn");
     let (want, want_trace) = trace_of(run);
-    let mut exe = isolated(&exe_of(case, false), &providers);
+    let mut exe = isolated(&exe_of(case, true), &providers);
     exe.args(["--input", &case.input]);
     let (got, got_trace) = trace_of(exe);
     assert_eq!(
@@ -660,8 +665,8 @@ fn built_executables_agree_with_prom_run() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// `prom run` on the typed virtual machine does what it does on the
-/// virtual machine: for the flow of each test of each example and fixture,
+/// `prom run` on the typed engines (`vm`, and `native` where it is built in)
+/// does what it does on the dynamic virtual machine: for the flow of each test of each example and fixture,
 /// with the test's inputs and a provider answering what the test pretends,
 /// the same output, messages and exit code, byte for byte, and a trace with
 /// the same content (spec/typed.md §6.6).
@@ -716,17 +721,17 @@ fn typed_runs_agree_with_the_virtual_machine() {
         let state = dir.join(format!("state-{i}"));
         // With traces for the first few, without for the others.
         let trace = i < 12;
-        let want = run("vm", case, &state, trace);
+        let want = run("vm-dyn", case, &state, trace);
         finished += usize::from(want.0.code == Some(0));
-        let mut engines = vec!["typed"];
+        let mut engines = vec!["vm"];
         if Engine::native_available() {
-            engines.push("typed-native");
+            engines.push("native");
         }
         for engine in engines {
             let got = run(engine, case, &state, trace);
             if got != want {
                 differ.push(format!(
-                    "{} {:?} (flow {}):\n--- {engine}\n{got:?}\n--- vm\n{want:?}",
+                    "{} {:?} (flow {}):\n--- {engine}\n{got:?}\n--- vm-dyn\n{want:?}",
                     case.file.display(),
                     case.name,
                     case.flow
@@ -737,7 +742,7 @@ fn typed_runs_agree_with_the_virtual_machine() {
     eprintln!("{} run(s) compared ({finished} finished)", cases.len());
     assert!(
         differ.is_empty(),
-        "the typed engines and the virtual machine disagree on {} of {} run(s):\n{}",
+        "the typed engines and the dynamic virtual machine disagree on {} of {} run(s):\n{}",
         differ.len(),
         cases.len(),
         differ.join("\n")
@@ -790,13 +795,19 @@ fn compiled(stderr: &str) -> (usize, usize) {
 /// The cache of native code (`.prom-cache/native/`): a second run finds
 /// every flow compiled there and gives the same output; an entry that was
 /// damaged is compiled again and written again; `--no-cache` neither reads
-/// nor writes it.
+/// nor writes it. For both native engines: `native` (`--native`, typed) and
+/// `native-dyn`.
 #[test]
 fn compiled_code_is_cached() {
     if !Engine::native_available() {
         return;
     }
-    let dir = scratch("native-cache");
+    cached_on("native");
+    cached_on("native-dyn");
+}
+
+fn cached_on(engine: &str) {
+    let dir = scratch(&format!("native-cache-{engine}"));
     let src = std::fs::read_to_string(root().join("tests/fixtures/offline/values.prom")).unwrap();
     let file = dir.join("values.prom");
     std::fs::write(&file, src).unwrap();
@@ -807,9 +818,14 @@ fn compiled_code_is_cached() {
         let mut c = isolated(&prom_exe(), &providers);
         c.arg("run")
             .arg(&file)
-            .args(["--flow", "down", "--input", input, "--no-trace", "--native"])
+            .args(["--flow", "down", "--input", input, "--no-trace"])
             .args(more)
-            .env("PROM_NATIVE_STATS", "1");
+            .env("PROM_NATIVE_STATS", "1")
+            .env("PROM_NATIVE_BACKGROUND", "0");
+        match engine {
+            "native" => c.arg("--native"),
+            _ => c.env("PROM_ENGINE", engine),
+        };
         let out = c.output().unwrap();
         let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
         (ran(out), compiled(&stderr))
@@ -818,7 +834,7 @@ fn compiled_code_is_cached() {
     vm.arg("run")
         .arg(&file)
         .args(["--flow", "down", "--input", input, "--no-trace"])
-        .env("PROM_ENGINE", "vm");
+        .env("PROM_ENGINE", "vm-dyn");
     let want = ran(vm.output().unwrap());
     assert_eq!(want.code, Some(0), "{want:?}");
 

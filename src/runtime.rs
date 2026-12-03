@@ -178,18 +178,18 @@ pub struct Shapes {
     ir: vm::IrCache,
     types: std::sync::OnceLock<HashMap<String, Vec<(usize, usize)>>>,
     checked: std::sync::OnceLock<crate::types::Types>,
-    /// The machine code of the flows of `typed` (`PROM_ENGINE=typed-native`).
+    /// The machine code of the flows of `typed` (`PROM_ENGINE=native`).
     /// Before `typed`, so that it goes first: a thread compiling it reads
     /// `typed` until it is stopped.
     #[cfg(prom_native)]
     typed_native: std::sync::OnceLock<Box<tvm::Native>>,
-    /// The flows ready for the typed engine (`PROM_ENGINE=typed`).
+    /// The flows ready for the typed engine (`PROM_ENGINE=vm`).
     typed: std::sync::OnceLock<Box<tvm::Program>>,
     /// The layouts of the types of `checked`: the ones of `typed`, made
     /// first, so that values can be made typed before `typed` is ready
     /// ([`Runtime::adopt_ahead`]).
     layouts: std::sync::OnceLock<Arc<crate::typed::Layouts>>,
-    /// Where the native engines (`native`, `typed-native`) keep the code
+    /// Where the native engines (`native`, `native-dyn`) keep the code
     /// of this project's flows whatever [`set_native_cache`] says: the
     /// built-in selfhost programs keep theirs in the user's cache
     /// (`crate::selfhost`), the same for every project they check.
@@ -351,17 +351,17 @@ impl<'p, 'a> Runtime<'p, 'a> {
 
     /// Makes now what the engine makes when the first flow of the project
     /// runs on it: the checker's types (spec/typed.md §2.6), and for the
-    /// typed engines the typed program and, for `typed-native`, its machine
+    /// typed engines the typed program and, for `native`, its machine
     /// code. Everything is kept by the project, so a run started meanwhile,
     /// on another thread, waits for what is being made and makes nothing
     /// twice. `prom check --selfhost` makes the selfhost program this way
     /// while it loads the project (`crate::selfhost`).
     pub fn prepare(&self) {
         match self.engine {
-            Engine::Typed => {
+            Engine::Vm => {
                 self.typed_program();
             }
-            Engine::TypedNative => {
+            Engine::Native => {
                 let prog = self.typed_program();
                 #[cfg(prom_native)]
                 self.tn_native(prog);
@@ -788,7 +788,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
         flow: &'p FlowDecl,
         inputs: Vec<Option<Value>>,
     ) -> Result<Value, Halt> {
-        if matches!(self.engine, Engine::Typed | Engine::TypedNative) {
+        if matches!(self.engine, Engine::Vm | Engine::Native) {
             return self.typed_run(m, flow, inputs);
         }
         if self.engine != Engine::Tree {

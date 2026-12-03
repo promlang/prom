@@ -1,3 +1,54 @@
+tir flow tally (17 registers, 200 bytes; gives integer):
+  r0    @0     input   items        list of item (8) borrowed
+  r1    @8     var     seen         table of integer (8) owned
+  r2    @16    var     total        integer (8)
+  r3    @24    item    i            item (40) borrowed
+  r4    @64    temp                 integer (8)
+  r5    @72    temp                 integer (8)
+  r6    @80    temp                 integer (8)
+  r7    @88    temp                 yes/no (1)
+  r8    @96    temp                 text (24) borrowed
+  r9    @120   temp                 integer (8)
+  r10   @128   temp                 text (24) borrowed
+  r11   @152   temp                 list of text (8) borrowed
+  r12   @160   temp                 integer (8)
+  r13   @168   temp                 list of text (8) borrowed
+  r14   @176   temp                 integer (8)
+  r15   @184   temp                 integer (8)
+  r16   @192   temp                 integer (8)
+  b0:
+    r1 = const table
+    r2 = const 0
+    r4 = len r0
+    r5 = const 0
+    r6 = const 1
+    jmp b1
+  b1:
+    r7 = icmp exact lt r5, r4
+    br r7, b2, b3
+  b2:
+    r3 = item_at r0, r5
+    r5 = iadd r5, r6                         ; unwind r1
+    r8 = field r3.name@0
+    switch r8 { "skip": b4 } else b5
+  b3:
+    r15 = len r1
+    drop r1
+    r16 = iadd r2, r15
+    ret r16
+  b4:
+    r9 = const 0
+    r2 = iadd r2, r9                         ; unwind r1
+    jmp b1
+  b5:
+    r10 = field r3.name@0
+    r11 = field r3.tags@24
+    r12 = len r11
+    table_set once r1[r10], r12
+    r13 = field r3.tags@24
+    r14 = len r13
+    r2 = iadd r2, r14                        ; unwind r1
+    jmp b1
 tir flow ends (23 registers, 480 bytes; gives integer):
   r0    @0     input   tokens       list of token (8) borrowed
   r1    @8     var     last         token, optional (80) borrowed
@@ -216,20 +267,6 @@ tir flow area (17 registers, 136 bytes; gives integer):
   b8:
     r12 = iadd r1, r2
     ret r12
-tir flow kind_of (4 registers, 80 bytes; gives text):
-  r0    @0     input   c            text (24) borrowed
-  r1    @24    temp                 yes/no (1)
-  r2    @32    temp                 text (24) owned
-  r3    @56    temp                 text (24) owned
-  b0:
-    r1 = kernel is_letter(r0)
-    br r1, b1, b2
-  b1:
-    r2 = const "word "
-    ret r2
-  b2:
-    r3 = const "other "
-    ret r3
 tir flow classify (14 registers, 256 bytes; gives text):
   r0    @0     input   text         text (24) borrowed
   r1    @24    var     c            text (24) owned
@@ -288,6 +325,20 @@ tir flow classify (14 registers, 256 bytes; gives text):
   b8:
     drop r1
     jmp b5
+tir flow kind_of (4 registers, 80 bytes; gives text):
+  r0    @0     input   c            text (24) borrowed
+  r1    @24    temp                 yes/no (1)
+  r2    @32    temp                 text (24) owned
+  r3    @56    temp                 text (24) owned
+  b0:
+    r1 = kernel is_letter(r0)
+    br r1, b1, b2
+  b1:
+    r2 = const "word "
+    ret r2
+  b2:
+    r3 = const "other "
+    ret r3
 tir flow feel (11 registers, 216 bytes; gives text):
   r0    @0     input   note         text (24) borrowed
   r1    @24    var     how          one of calm, upset (8) owned

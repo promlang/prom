@@ -1,6 +1,6 @@
-//! The native engine (experimental): the IR of a flow compiled to machine
-//! code with Cranelift, inside the `prom` process, the first time the flow
-//! runs (`PROM_ENGINE=native`, `prom run --native`). See `spec/ir.md` §9.
+//! The dynamic native engine (kept for one release): the dynamic IR of a
+//! flow compiled to machine code with Cranelift, inside the `prom` process,
+//! the first time the flow runs (`PROM_ENGINE=native-dyn`). See `spec/ir.md` §9.
 //!
 //! A flow is either compiled whole or runs on the virtual machine whole;
 //! flows of both kinds run each other through the runtime entry points
@@ -58,8 +58,8 @@ pub fn set_native_cache(root: Option<&std::path::Path>) {
 /// Every flow of `project`, lowered and compiled to an object file;
 /// `program` is put in it as `prom_program` (see `src/runtime/native/aot.rs`).
 /// With `typed`, the flows' typed IR is compiled instead (spec/typed.md
-/// §6.2.1: `PROM_BUILD_TYPED=1`), and the executable runs them on the typed
-/// native engine.
+/// §6.2.1; the default of `prom build`), and the executable runs them on
+/// the typed native engine.
 pub fn native_object(
     project: &crate::project::Project,
     program: &[u8],
@@ -115,7 +115,7 @@ pub unsafe fn use_native_code(table: &[(u128, *const u8)]) {
 }
 
 /// The machine code of the flows of a program `prom build` made from their
-/// typed IR (`PROM_BUILD_TYPED=1`): its fingerprint and address. From then
+/// typed IR (the default): its fingerprint and address. From then
 /// on, the typed native engine runs a flow on that code when its
 /// fingerprint is in `table`, and on the typed virtual machine otherwise;
 /// no flow is compiled in the process.

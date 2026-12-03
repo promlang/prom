@@ -31,6 +31,7 @@
 mod balance;
 mod bridge;
 mod lower;
+pub(crate) use lower::R_NEVER;
 mod own;
 #[cfg(test)]
 mod own_tests;

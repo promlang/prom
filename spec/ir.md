@@ -1,30 +1,54 @@
-# The intermediate representation (IR)
+# The intermediate representations (IR)
 
 > **Internal, not stable.** Nothing in this document is part of the
-> language or of any promise in [`stability.md`](stability.md). The IR, its
-> instructions, their numbering and the runtime entry points may change in
-> any release, without notice. No file format, flag or API exposes it;
-> `PROM_IR_DUMP` (§7) prints it for debugging only.
+> language or of any promise in [`stability.md`](stability.md). The IRs,
+> their instructions, their numbering and the runtime entry points may
+> change in any release, without notice. No file format, flag or API
+> exposes them; `PROM_IR_DUMP` and `PROM_TIR_DUMP` (§7) print them for
+> debugging only.
 
-prom has one front end (lexer, parser, checker) and two ways to run a
-program:
+prom has one front end (lexer, parser, checker) and two IRs:
 
-- the **interpreter**, a virtual machine that runs the IR
-  (`src/runtime/vm.rs`), used by `prom run`, `prom test`, traces and
-  `prom replay`, `prom serve` and the browser playground;
-- the **native engine** (experimental, §9), which compiles the same IR to
-  machine code with Cranelift, inside the `prom` process, with the Rust
-  runtime as its kernel (`PROM_ENGINE=native`, `prom run --native`), and
-  also ahead of time into an executable (`prom build`).
+- the **typed IR** (TIR), which the default engines run. Each flow is
+  lowered to it from the parse tree and the checker's types; its values
+  have fixed layouts, ownership is explicit (moves, copies and drops), and
+  it is verified before it runs. It is described where it was designed,
+  in [`typed.md`](typed.md):
 
-So the IR is shaped for both: explicit control flow, registers, operations
-typed where the types are known, and every service the code needs from the
-runtime behind a small set of entry points (§5), which become the boundary
-between native code and the runtime kernel.
+  | What | Where |
+  |---|---|
+  | the checker's types, as lowering reads them | typed.md §2.6 |
+  | TIR: registers, instructions, blocks, crossings into `Value`s | typed.md §2.7 |
+  | layouts of values, `ToDyn`/`FromDyn` | typed.md §3.10 |
+  | ownership and counts | typed.md §4.6, §4.7 |
+  | calling convention | typed.md §5, §6.2.1 |
+  | the typed virtual machine (`PROM_ENGINE=vm`) | typed.md §6.6 |
+  | typed native code, its cache and `prom build` (`PROM_ENGINE=native`) | typed.md §6.2.1 |
+  | the engines, which is the default, and fallbacks | typed.md §6.9 |
 
-The tree interpreter that came before the VM (`src/runtime/code.rs`) is
-kept behind `PROM_INTERP=tree`, and `tests/engines.rs` checks that all
-engines give the same results.
+- the **dynamic IR**, the subject of the rest of this document, which ran
+  every program before the typed engines became the default (PROM-60).
+  It stays for one release, then goes:
+  - the **dynamic virtual machine** (`src/runtime/vm.rs`,
+    `PROM_ENGINE=vm-dyn`) runs it; the typed engines also run on it the
+    flows they do not run typed (a flow where the checker warned W0280, and
+    every flow that runs one: typed.md §6.6);
+  - the **dynamic native engine** (§9, `PROM_ENGINE=native-dyn`) compiles
+    it to machine code with Cranelift, inside the `prom` process, with the
+    Rust runtime as its kernel, and also ahead of time into an executable
+    (`prom build` with `PROM_BUILD_DYN=1`).
+
+The dynamic IR is shaped for both of those: explicit control flow,
+registers, operations typed where the types are known, and every service
+the code needs from the runtime behind a small set of entry points (§5),
+which are the boundary between native code and the runtime kernel. The
+typed IR keeps that boundary for what it does not do itself (kernel
+functions, typed.md §6.1).
+
+The tree interpreter that came before the virtual machines
+(`src/runtime/code.rs`) is kept behind `PROM_ENGINE=tree` (or
+`PROM_INTERP=tree`), and `tests/engines.rs` checks that all engines give
+the same results.
 
 ## 1. Flows and frames
 
@@ -259,11 +283,13 @@ has used, by flow number, so a `run` finds its callee without a lock.
 `PROM_IR_DUMP=flow1,flow2` prints the instructions of the named flows to
 standard error when they are lowered. `PROM_TIR_DUMP=flow1,flow2` prints
 their typed IR ([`typed.md`](typed.md) §2.7), with ownership explicit;
-the typed virtual machine (`PROM_ENGINE=typed`, typed.md §6.6) runs it. `PROM_TYPES_DUMP=flow1,flow2` prints
-the checker's type of each input and variable of the named flows, and how
-many reads may find a variable without a value. `PROM_ENGINE` picks the engine:
-`vm` (the default), `native` (§9), `typed` (typed.md §6.6) or `tree`
-(the tree interpreter; `PROM_INTERP=tree` too).
+the typed engines run it. `PROM_TYPES_DUMP=flow1,flow2` prints the
+checker's type of each input and variable of the named flows, and how
+many reads may find a variable without a value. `PROM_ENGINE` picks the
+engine: `native` (typed native code, the default where it is built in),
+`vm` (the typed virtual machine, the default elsewhere), `vm-dyn` (the
+virtual machine of this IR), `native-dyn` (§9) or `tree` (the tree
+interpreter; `PROM_INTERP=tree` too); typed.md §6.9.
 
 For example, this flow:
 
@@ -311,23 +337,24 @@ flow count_up (7 registers):
 ## 8. What is stable
 
 Nothing here. What a program does is defined by `spec/core.md`; every
-engine follows it, and the IR is one way of doing so. The instructions,
-their operands, the entry points and the inlining limit will change as
-the native backend is built. [`typed.md`](typed.md) is the plan (M9) to
-replace this IR with a typed one, run by both engines.
+engine follows it, and the IR is one way of doing so. The dynamic IR,
+its virtual machine and its native engine go one release after the typed
+engines became the default ([`typed.md`](typed.md) §6.9); until then,
+they change only as the typed engines need them to.
 
-## 9. The native engine (experimental)
+## 9. The dynamic native engine
 
-`PROM_ENGINE=native` (or `--native` on `prom run`, `test`,
-`check --selfhost`, `replay` and `serve`) compiles each flow to machine
-code with Cranelift the first time it runs, inside the `prom` process
-(`src/runtime/native/`). It gives exactly what the virtual machine gives:
-the same values, the same errors with the same messages, the same traces.
-`tests/engines.rs` checks it on every example, fixture and checker input.
+`PROM_ENGINE=native-dyn` (`native` until the typed engines became the
+default; `--native` now picks typed native code, typed.md §6.2.1)
+compiles each flow to machine code with Cranelift the first time it runs,
+inside the `prom` process (`src/runtime/native/`). It gives exactly what
+the virtual machine gives: the same values, the same errors with the same
+messages, the same traces. `tests/engines.rs` checks it on every example,
+fixture and checker input.
 
 It is built with the `native` cargo feature (on by default) on 64-bit
 hosts, and never for WebAssembly (the playground). Where it is not built,
-`PROM_ENGINE=native` runs every flow on the virtual machine.
+`PROM_ENGINE=native-dyn` runs every flow on the virtual machine.
 
 **Frames.** Registers stay where the virtual machine keeps them, on the
 runtime's register stack, so native code and the kernel share them, and a
@@ -417,8 +444,9 @@ whose flows run thousands of times, it saved at most 10% of a cold run
 and never beat the virtual machine, so it was left out; the cache is what
 makes short runs cheap.
 
-**Ahead of time: `prom build`.** `prom build` (core.md §10) lowers every
-flow of the project and compiles each with the same code generator, for
+**Ahead of time: `prom build`.** `PROM_BUILD_DYN=1 prom build` (core.md
+§10; without it, `prom build` compiles the typed IR, typed.md §6.2.1)
+lowers every flow of the project and compiles each with the same code generator, for
 the host, as position-independent code, into one object file written
 with `cranelift-object` (`src/runtime/native/aot.rs`). The object holds:
 
@@ -449,6 +477,6 @@ with `prom run` on the virtual machine.
 On Apple silicon, a release build makes a 5.0 MB executable for
 `examples/reply` (4.1 MB stripped) in 0.08 s, and the same for
 `examples/support` (3 flows compiled), linking included. A loop of 10
-million additions takes 83 ms as an executable, 84 ms with `prom run
---native` (cache warm), and 317 ms on the virtual machine; a run that does
+million additions takes 83 ms as an executable, 84 ms with `prom run`
+on this engine (cache warm), and 317 ms on the virtual machine; a run that does
 almost nothing takes the same time either way (about 10 ms).

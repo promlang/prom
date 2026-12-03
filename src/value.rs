@@ -1696,8 +1696,10 @@ impl Schema {
     /// Give a value of the program this shape, for an input of a flow
     /// (core.md §5.6). Like reading its JSON form with [`Schema::read`], but
     /// records are open: a record keeps the fields its type does not
-    /// declare, as they are, and only the declared ones are checked. A value
-    /// that already has the shape is kept as it is (shared, not copied).
+    /// declare, as they are, and only the declared ones are checked; an
+    /// optional field left out stays left out (it reads as `missing`). A
+    /// value that already has the shape is kept as it is (shared, not
+    /// copied).
     ///
     /// Answers of the AI are read with [`Schema::read`] instead, which keeps
     /// only the declared fields.
@@ -2063,9 +2065,9 @@ fn conform_fields(name: &str, fields: &[FieldSchema], r: Fields) -> Result<Field
     let mut out = r;
     for f in fields.iter() {
         match out.get(&f.name) {
-            None | Some(Value::Missing) if f.optional => {
-                out.insert_str(&f.name, Value::Missing);
-            }
+            // An optional field left out stays left out (it reads as
+            // `missing`), as the typed engines keep it (spec/typed.md §6.9).
+            None | Some(Value::Missing) if f.optional => {}
             None | Some(Value::Missing) => {
                 return Err(format!("{name} is missing `{}`", f.name));
             }
@@ -2084,9 +2086,8 @@ fn conform_fields(name: &str, fields: &[FieldSchema], r: Fields) -> Result<Field
 /// Whether every field of `fields` is in `r` and fits its shape.
 fn fields_fit(fields: &[FieldSchema], r: &FieldSlice) -> bool {
     fields.iter().all(|f| match r.get_at(&f.name, &f.at) {
-        Some(Value::Missing) => f.optional,
+        Some(Value::Missing) | None => f.optional,
         Some(v) => f.schema.fits(v),
-        None => false,
     })
 }
 
@@ -2244,12 +2245,14 @@ pub(crate) mod tests {
             (Schema::List(inner), Value::List(items)) => {
                 Value::list(items.iter().map(|i| declared_only(inner, i)).collect())
             }
+            // An optional field left out reads as `missing`, as reading
+            // the JSON form makes it.
             (Schema::Record { fields, .. }, Value::Record(r)) => Value::record(
                 fields
                     .iter()
-                    .filter_map(|f| {
-                        r.get(&f.name)
-                            .map(|v| (f.name.clone(), declared_only(&f.schema, v)))
+                    .filter_map(|f| match r.get(&f.name) {
+                        Some(v) => Some((f.name.clone(), declared_only(&f.schema, v))),
+                        None => f.optional.then(|| (f.name.clone(), Value::Missing)),
                     })
                     .collect(),
             ),
@@ -2259,7 +2262,8 @@ pub(crate) mod tests {
 
     /// `conform` gives what reading the JSON form gives, the same kinds all
     /// the way down, or the same error; except that records keep the fields
-    /// their type does not declare.
+    /// their type does not declare, and optional fields left out stay left
+    /// out.
     #[test]
     fn conform_is_reading_the_json_form() {
         let choice = Schema::Choice {
@@ -2349,8 +2353,9 @@ pub(crate) mod tests {
         let Value::Record(r) = record.conform(&v).unwrap() else {
             panic!()
         };
-        assert_eq!(r.len(), 3);
-        assert_eq!(r["note"], Value::Missing);
+        // `note`, optional and left out, stays left out.
+        assert_eq!(r.len(), 2);
+        assert!(r.get("note").is_none());
         assert!(matches!(&r["extra"], Value::List(l) if matches!(l[0], Value::Choice(_))));
         // A record that has every declared field is shared as it is.
         let full = Value::record(BTreeMap::from([
