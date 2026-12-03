@@ -158,6 +158,13 @@ impl Session {
         }
     }
 
+    /// Forget what was read of the sources `keep` does not keep, so an
+    /// editor's old versions of a file do not pile up (`prom lsp
+    /// --selfhost`).
+    pub fn retain(&mut self, keep: impl Fn(&str) -> bool) {
+        self.read.retain(|source, _| keep(source));
+    }
+
     /// The on-disk cache of this session, if it has one.
     pub fn cache(&self) -> Option<&SelfhostCache> {
         self.disk.as_ref()

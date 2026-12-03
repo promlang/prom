@@ -21,8 +21,15 @@ struct Client {
 
 impl Client {
     fn start() -> Client {
+        Client::start_with(&[], Value::Null)
+    }
+
+    /// `prom lsp` with `args`, initialized with `options` as the client's
+    /// `initializationOptions`.
+    fn start_with(args: &[&str], options: Value) -> Client {
         let mut child = Command::new(env!("CARGO_BIN_EXE_prom"))
             .arg("lsp")
+            .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -66,7 +73,7 @@ impl Client {
         };
         let init = c.request(
             "initialize",
-            json!({"processId": null, "rootUri": null, "capabilities": {}}),
+            json!({"processId": null, "rootUri": null, "capabilities": {}, "initializationOptions": options}),
         );
         assert_eq!(init["serverInfo"]["name"], "prom");
         c.notify("initialized", json!({}));
@@ -316,6 +323,49 @@ flow handle ticket, gives reply:
         Decide.
     finish with assess
 ";
+
+/// `prom lsp --selfhost`, and the setting `"selfhost": true`, read and
+/// check with the front end written in prom: what they publish and answer
+/// is what `prom lsp` does, edit after edit.
+#[test]
+fn the_front_end_written_in_prom_answers_the_same() {
+    let good = "flow greet name as text, gives text:\n    finish with \"Hi \" + name\n";
+    let edits = [
+        "flow greet name as text, gives text:\n    finish with \"Hi \" + nobody\n",
+        "flow greet name as text, gives text:\n    finish with \"Hi \" +\n",
+        "flow greet name as text, gives text:\n    finish with \"Hi \n",
+        good,
+    ];
+    let mut seen = vec![];
+    for (i, (args, options)) in [
+        (vec![], Value::Null),
+        (vec!["--selfhost"], Value::Null),
+        (vec![], json!({"selfhost": true})),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let dir = project(&format!("front-{i}"), &[("hello.prom", good)]);
+        let file = uri(&dir.join("hello.prom"));
+        let mut c = Client::start_with(&args, options);
+        let mut got = vec![];
+        c.open(&file, edits[0]);
+        got.push(json!(c.diagnostics(&file)));
+        for (v, text) in edits.iter().enumerate().skip(1) {
+            c.change(&file, v as i64 + 1, text);
+            got.push(json!(c.diagnostics(&file)));
+        }
+        let (l, col) = pos(good, "name\n");
+        got.push(c.at("textDocument/hover", &file, l, col + 1));
+        got.push(c.at("textDocument/documentSymbol", &file, 0, 0));
+        c.stop();
+        seen.push(got);
+    }
+    assert!(seen[0][0].as_array().is_some_and(|d| !d.is_empty()));
+    assert!(seen[0][4].is_object(), "{:?}", seen[0][4]);
+    assert_eq!(seen[0], seen[1], "prom lsp --selfhost");
+    assert_eq!(seen[0], seen[2], "initializationOptions");
+}
 
 /// The support project, in a folder of its own for each test that uses it,
 /// since tests run at the same time.

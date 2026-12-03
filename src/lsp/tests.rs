@@ -444,3 +444,292 @@ fn recheck_latency() {
         t.elapsed()
     );
 }
+
+/// A file of about `lines` lines: a record, and flows of 20 lines each
+/// that ask, branch, loop and run each other.
+fn long_file(lines: usize) -> String {
+    let mut s = String::from(
+        "order has:\n    id: text\n    total: number\n    items: list of text\n    urgent: yes/no\n\n",
+    );
+    let mut n = 0;
+    while s.lines().count() < lines {
+        let call = if n == 0 {
+            "    set before to o.total\n".to_string()
+        } else {
+            format!("    set before to run step_{} with o: o\n", n - 1)
+        };
+        s.push_str(&format!(
+            "flow step_{n} o as order, gives number:\n\
+             {call}\
+             \x20   set count to 0\n\
+             \x20   for each item in o.items:\n\
+             \x20       when item is \"gift\":\n\
+             \x20           set count to count + 2\n\
+             \x20       otherwise:\n\
+             \x20           set count to count + 1\n\
+             \x20   ask kind, answer is one of small, large, using fast:\n\
+             \x20       Is order {{o.id}} with {{count}} items small or large?\n\
+             \x20   when kind is large:\n\
+             \x20       if o.urgent:\n\
+             \x20           finish with before + o.total * 2\n\
+             \x20       finish with before + o.total\n\
+             \x20   otherwise:\n\
+             \x20       set half to o.total / 2\n\
+             \x20       finish with before + half\n\
+             \n\
+             # step {n}\n\
+             \n"
+        ));
+        n += 1;
+    }
+    s
+}
+
+/// Time to check a file again after a keystroke with the front end written
+/// in prom (`prom lsp --selfhost`), next to the Rust one: a lone file of
+/// 2,000 lines, and `selfhost/parser.prom` (2,061 lines) in the selfhost
+/// project (8 files, 7,200 lines). Each keystroke changes the file, so the
+/// prom parser reads it again; the other files are kept. Ignored by
+/// default; run it in a release build:
+///
+/// ```sh
+/// cargo test --release --lib lsp::tests::recheck_latency_selfhost -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore]
+fn recheck_latency_selfhost() {
+    let dir = scratch("latency", &[("orders.prom", &long_file(2000))]);
+    let lone = dir.join("orders.prom");
+    let cases = [
+        (lone.clone(), lone.clone()),
+        (
+            canonical(&repo().join("selfhost/parser.prom")),
+            canonical(&repo().join("selfhost")),
+        ),
+    ];
+    for (path, target) in cases {
+        let text = std::fs::read_to_string(&path).unwrap();
+        let typed = |k: usize| format!("{text}\n# typed {}\n", "x".repeat(k));
+        let none = |_: &Path| None;
+        let warm = analyze(&target, &none);
+        assert!(
+            warm.diags.iter().all(|d| d.severity == Severity::Warning),
+            "{:?}",
+            warm.diags
+        );
+        let cache = ParseCache::memory();
+        let mut session = Session::new();
+        let t = std::time::Instant::now();
+        analyze_selfhost(&target, &none, &mut session).unwrap();
+        let first = t.elapsed();
+        let (mut rust, mut prom) = (vec![], vec![]);
+        for k in 1..=5 {
+            let text = typed(k);
+            let overlay = |p: &Path| (p == path).then(|| text.clone());
+            let t = std::time::Instant::now();
+            let want = analyze_cached(&target, &overlay, &cache);
+            rust.push(t.elapsed());
+            let t = std::time::Instant::now();
+            let got = analyze_selfhost(&target, &overlay, &mut session).unwrap();
+            prom.push(t.elapsed());
+            assert_same(&want, &got, &path.display().to_string());
+        }
+        rust.sort();
+        prom.sort();
+        println!(
+            "{} ({} lines, {} in the project): per keystroke, Rust front end {:?} (median of 5), front end written in prom {:?} (median of 5; first check {first:?})",
+            path.file_name().unwrap().to_string_lossy(),
+            text.lines().count(),
+            plural_files(warm.project.modules.len()),
+            rust[2],
+            prom[2],
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn plural_files(n: usize) -> String {
+    if n == 1 {
+        "1 file".into()
+    } else {
+        format!("{n} files")
+    }
+}
+
+/// Whether two analyses of a project, by two front ends, report and show
+/// the same: each problem with its place, the modules in focus, and the
+/// tree of every module (span for span) of a file without syntax errors.
+fn assert_same(want: &Analysis, got: &Analysis, what: &str) {
+    let lines = |a: &Analysis| {
+        let mut out: Vec<String> = a
+            .diags
+            .iter()
+            .map(|d| {
+                format!(
+                    "{:?} {} {:?} {} {:?} {:?}",
+                    d.severity, d.code, d.span, d.message, d.label, d.notes
+                )
+            })
+            .collect();
+        out.sort();
+        out
+    };
+    assert_eq!(lines(want), lines(got), "problems of {what}");
+    assert_eq!(want.focus, got.focus, "focus of {what}");
+    let syntax: HashSet<FileId> = want
+        .diags
+        .iter()
+        .filter(|d| d.code < "E0100")
+        .map(|d| d.span.file)
+        .collect();
+    assert_eq!(want.project.modules.len(), got.project.modules.len());
+    for (a, b) in want.project.modules.iter().zip(&got.project.modules) {
+        assert_eq!(a.path, b.path, "{what}");
+        if !syntax.contains(&a.file) {
+            assert!(
+                crate::cache::same_tree(a.file, &a.ast, &b.ast),
+                "the trees of {} differ in {what}",
+                a.path.display()
+            );
+        }
+    }
+}
+
+/// A folder of its own under the system's temporary folder, with `files`.
+fn scratch(name: &str, files: &[(&str, &str)]) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("prom-lsp-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for (n, t) in files {
+        std::fs::write(dir.join(n), t).unwrap();
+    }
+    canonical(&dir)
+}
+
+/// `prom lsp --selfhost` sees what `prom lsp` sees: the same problems at
+/// the same places, the same modules in focus and the same trees, on every
+/// example, on a lone file, and on unsaved text with errors, half typed.
+#[test]
+fn the_front_end_written_in_prom_sees_the_same() {
+    let mut session = Session::new();
+    let none = |_: &Path| None;
+    let mut targets: Vec<PathBuf> = std::fs::read_dir(repo().join("examples"))
+        .unwrap()
+        .flatten()
+        .map(|e| canonical(&e.path()))
+        .filter(|p| p.is_dir())
+        .collect();
+    targets.sort();
+    for target in &targets {
+        let want = analyze(target, &none);
+        let got = analyze_selfhost(target, &none, &mut session).unwrap();
+        assert_same(&want, &got, &target.display().to_string());
+    }
+
+    let dir = scratch(
+        "selfhost",
+        &[
+            (
+                "main.prom",
+                "flow main message as text, gives text:\n    set r to run helper.shout\n    finish with r\n",
+            ),
+            (
+                "helper.prom",
+                "flow shout message as text, gives text:\n    finish with message + \"!\"\n",
+            ),
+            (
+                "broken.prom",
+                "flow broken message as text, gives text:\n    finish with nothing_here\n",
+            ),
+        ],
+    );
+    let main = dir.join("main.prom");
+    let text = std::fs::read_to_string(&main).unwrap();
+    // The lone-file rule: main.prom and what it uses, not broken.prom.
+    let want = analyze(&main, &none);
+    let got = analyze_selfhost(&main, &none, &mut session).unwrap();
+    assert_eq!(want.focus.as_ref().map(HashSet::len), Some(2));
+    assert_same(&want, &got, "main.prom");
+    // Unsaved text, cut at many places, as while it is being typed.
+    for cut in (0..=text.len()).step_by(7) {
+        let typed = format!("{}\n    set x to helper.\n", &text[..cut]);
+        let overlay = |p: &Path| (p == main).then(|| typed.clone());
+        let want = analyze(&main, &overlay);
+        let got = analyze_selfhost(&main, &overlay, &mut session).unwrap();
+        assert_same(&want, &got, &format!("main.prom cut at {cut}:\n{typed}"));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What a server publishes for the same edits, with and without
+/// `--selfhost`.
+fn published(selfhost: bool, dir: &Path, edits: &[(&str, &str)]) -> Vec<Value> {
+    let mut server = Server {
+        cache: ParseCache::memory(),
+        selfhost: selfhost.then(Session::new),
+        ..Server::default()
+    };
+    let mut out = vec![];
+    let uri = |name: &str| path_to_uri(&dir.join(name)).unwrap().as_str().to_string();
+    let mut opened = HashSet::new();
+    for (name, text) in edits {
+        let notes = if opened.insert(*name) {
+            let params = json!({"textDocument": {"uri": uri(name), "languageId": "prom", "version": 1, "text": text}});
+            server.notification(Notification::new(
+                DidOpenTextDocument::METHOD.into(),
+                params,
+            ))
+        } else {
+            let params = json!({"textDocument": {"uri": uri(name), "version": 2}, "contentChanges": [{"text": text}]});
+            let mut notes = server.notification(Notification::new(
+                DidChangeTextDocument::METHOD.into(),
+                params,
+            ));
+            notes.extend(server.recheck());
+            notes
+        };
+        let mut params: Vec<Value> = notes.into_iter().map(|n| n.params).collect();
+        params.sort_by_key(|p| p["uri"].to_string());
+        out.extend(params);
+    }
+    out
+}
+
+/// A server started with `--selfhost` publishes exactly what one without
+/// it publishes, edit after edit.
+#[test]
+fn a_server_with_the_front_end_written_in_prom_publishes_the_same() {
+    let main = "flow main message as text, gives text:\n    finish with message\n";
+    let other =
+        "flow other message as text, gives text:\n    set r to run main.main\n    finish with r\n";
+    let dir = scratch(
+        "server",
+        &[
+            ("prom.toml", ""),
+            ("main.prom", main),
+            ("other.prom", other),
+        ],
+    );
+    let edits = [
+        ("main.prom", main),
+        (
+            "main.prom",
+            "flow main message as text, gives text:\n    finish with mesage\n",
+        ),
+        (
+            "other.prom",
+            "flow other message as text, gives text:\n    set r to run main.main\n    finish with r +\n",
+        ),
+        ("main.prom", main),
+        ("other.prom", other),
+    ];
+    let want = published(false, &dir, &edits);
+    let got = published(true, &dir, &edits);
+    assert!(
+        want.iter()
+            .any(|p| p["diagnostics"].as_array().is_some_and(|d| !d.is_empty())),
+        "{want:?}"
+    );
+    assert_eq!(want, got);
+    let _ = std::fs::remove_dir_all(&dir);
+}

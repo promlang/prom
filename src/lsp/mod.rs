@@ -8,6 +8,11 @@
 //! Diagnostics come from `check`, unchanged. Go to definition, hover,
 //! document symbols and completion come from [`analysis`], which reads the
 //! syntax tree of the last check.
+//!
+//! With `prom lsp --selfhost` (or `"selfhost": true` in the client's
+//! `initializationOptions`), the front end written in prom does the
+//! reading and checking instead ([`analyze_selfhost`]): diagnostics come
+//! from the prom checker and trees from the prom parser.
 
 pub mod analysis;
 pub mod pos;
@@ -16,6 +21,7 @@ use crate::cache::ParseCache;
 use crate::check;
 use crate::diag::{self, Severity};
 use crate::project::{self, CONFIG_FILE, Project};
+use crate::selfhost::{self, Session};
 use crate::span::FileId;
 use analysis::{Index, Target};
 use lsp_server::{Connection, Message, Notification, Request, Response};
@@ -46,10 +52,11 @@ macro_rules! to_json {
 /// How long to wait after the last edit before checking again.
 const DEBOUNCE: Duration = Duration::from_millis(80);
 
-/// Run the server on stdin and stdout until the client says `exit`.
-pub fn run() -> Result<(), String> {
+/// Run the server on stdin and stdout until the client says `exit`. With
+/// `selfhost`, the front end written in prom reads and checks the files.
+pub fn run(selfhost: bool) -> Result<(), String> {
     let (connection, io_threads) = Connection::stdio();
-    serve(&connection).map_err(|e| e.to_string())?;
+    serve(&connection, selfhost).map_err(|e| e.to_string())?;
     drop(connection);
     io_threads.join().map_err(|e| e.to_string())
 }
@@ -66,16 +73,23 @@ fn capabilities() -> Value {
     })
 }
 
-fn serve(connection: &Connection) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+fn serve(
+    connection: &Connection,
+    selfhost: bool,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let init = json!({
         "capabilities": capabilities(),
         "serverInfo": {"name": "prom", "version": env!("CARGO_PKG_VERSION")},
     });
-    let (id, _params) = connection.initialize_start()?;
+    let (id, params) = connection.initialize_start()?;
     connection.initialize_finish(id, init)?;
 
+    // The setting `"selfhost": true` in `initializationOptions` does what
+    // `--selfhost` does.
+    let selfhost = selfhost || params["initializationOptions"]["selfhost"] == true;
     let mut server = Server {
         cache: ParseCache::memory(),
+        selfhost: selfhost.then(Session::new),
         ..Server::default()
     };
     loop {
@@ -183,6 +197,71 @@ pub fn analyze_cached(
     }
 }
 
+/// The modules a project's checker reported on, from the summary of its
+/// document; `None`: all of them (a project with `prom.toml`, or a folder).
+fn focus_of(project: &Project, doc: &Value) -> Option<HashSet<usize>> {
+    if project.has_config || project.entry.is_none() {
+        return None;
+    }
+    let names: HashSet<&str> = doc["modules"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m["name"].as_str())
+        .collect();
+    Some(
+        (0..project.modules.len())
+            .filter(|&i| names.contains(project.modules[i].rel.as_str()))
+            .collect(),
+    )
+}
+
+/// [`analyze`] with the front end written in prom (`prom lsp --selfhost`):
+/// the prom lexer and parser read every file, the prom checker checks the
+/// project, and the tree of every module is the prom parser's, read back
+/// into the Rust tree. `session` keeps what the prom parser gave for each
+/// text, so only the files that changed are read again; the checker runs
+/// on the whole project, as [`analyze_cached`] does. The problems are the
+/// ones `prom check --selfhost` prints.
+pub fn analyze_selfhost(
+    target: &Path,
+    overlay: &dyn Fn(&Path) -> Option<String>,
+    session: &mut Session,
+) -> Result<Analysis, String> {
+    // The files are loaded, not read: no Rust lexer or parser runs.
+    let (mut project, earlier) = project::load_cached(target, overlay, &ParseCache::unread());
+    let root = project.root.display().to_string();
+    let (doc, trees) = selfhost::on_large_stack(|| {
+        let doc = session.check(&project, &earlier, &root)?;
+        let trees: Vec<_> = project
+            .modules
+            .iter()
+            .map(|m| {
+                let file = project.sources.get(m.file);
+                session
+                    .read(&file.text)
+                    .and_then(|r| selfhost::tree_of(file, m.file, &r))
+            })
+            .collect();
+        Ok::<_, String>((doc, trees))
+    })?;
+    for (m, tree) in project.modules.iter_mut().zip(trees) {
+        // A tree that cannot be read back (the file has syntax errors) is
+        // left empty: its problems are reported, it has no names to show.
+        if let Ok(tree) = tree {
+            m.ast = std::sync::Arc::new(tree);
+        }
+    }
+    let mut diags = selfhost::diagnostics(&project, &doc);
+    diags.sort_by_key(|d| (d.span.file, d.span.start));
+    let focus = focus_of(&project, &doc);
+    Ok(Analysis {
+        project,
+        diags,
+        focus,
+    })
+}
+
 #[derive(Default)]
 struct Server {
     docs: HashMap<PathBuf, Doc>,
@@ -194,6 +273,9 @@ struct Server {
     dirty: bool,
     /// The trees of the files read by the last check, by their text.
     cache: ParseCache,
+    /// With `--selfhost`: the front end written in prom, and what its
+    /// parser gave for the files read by the last check.
+    selfhost: Option<Session>,
 }
 
 impl Server {
@@ -277,12 +359,23 @@ impl Server {
             let docs = &self.docs;
             let overlay = |p: &Path| docs.get(p).map(|d| d.text.clone());
             let cache = &self.cache;
-            match catch_unwind(AssertUnwindSafe(|| analyze_cached(target, &overlay, cache))) {
-                Ok(a) => {
+            let session = &mut self.selfhost;
+            let checked = catch_unwind(AssertUnwindSafe(|| match session {
+                Some(s) => analyze_selfhost(target, &overlay, s),
+                None => Ok(analyze_cached(target, &overlay, cache)),
+            }));
+            match checked {
+                Ok(Ok(a)) => {
                     analyses.insert(key.clone(), a);
                 }
-                Err(_) => {
-                    eprintln!("prom lsp: checking {} failed", target.display());
+                failed => {
+                    match failed {
+                        Ok(Err(e)) => eprintln!(
+                            "prom lsp: the front end written in prom failed on {}: {e}",
+                            target.display()
+                        ),
+                        _ => eprintln!("prom lsp: checking {} failed", target.display()),
+                    }
                     if let Some(old) = self.analyses.remove(key) {
                         analyses.insert(key.clone(), old);
                     }
@@ -292,6 +385,14 @@ impl Server {
         self.analyses = analyses;
         // Keep only the trees of the files as they are now.
         self.cache.sweep();
+        if let Some(session) = &mut self.selfhost {
+            let texts: HashSet<&str> = self
+                .analyses
+                .values()
+                .flat_map(|a| a.project.sources.files().map(|(_, f)| f.text.as_str()))
+                .collect();
+            session.retain(|source| texts.contains(source));
+        }
         self.publish()
     }
 

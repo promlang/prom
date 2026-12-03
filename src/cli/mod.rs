@@ -53,6 +53,7 @@ Usage:
   prom replay <trace.json>              Run again with the answers in the trace,
                                         without calling the AI, and compare
            [--to-test]                  Print a `test` that pins those answers
+           [--selfhost[=compare]]       As for `prom run` (below)
   prom serve <file-or-folder>           Serve the flows over HTTP (spec/serve.md):
                                         GET / lists them, POST /flows/<flow> runs one
            [--port 8080] [--host 127.0.0.1]
@@ -83,15 +84,19 @@ Usage:
                                         (format: spec/ast.md)
   prom lsp                              Start the language server on stdin/stdout
                                         (for editors; see editors/README.md)
+           [--selfhost]                 Read and check with the front end written
+                                        in prom (slower; for trying it out)
   prom --version                        Print the version
 
 `run`, `test`, `check --selfhost`, `replay` and `serve` take --native: run
 flows on the experimental native engine (Cranelift), as PROM_ENGINE=native does.
 
-`run`, `test` and `serve` take --selfhost, like `check`: read and check the
-program with the lexer, parser and checker written in prom (selfhost/) and run
-the prom parser's trees, with the same output; --selfhost=compare reads it with
-both front ends first and reports any difference on stderr.
+`run`, `test`, `replay`, `serve` and `build` take --selfhost, like `check`:
+read and check the program with the lexer, parser and checker written in prom
+(selfhost/) and run (or build) the prom parser's trees, with the same output;
+with --estimate, the flows each flow runs come from the prom checker too.
+--selfhost=compare reads it with both front ends first and reports any
+difference on stderr.
 
 The AI key is read from ANTHROPIC_API_KEY (or the variable named in prom.toml).
 ";
@@ -156,7 +161,7 @@ fn command(args: &[String]) -> ExitCode {
         Some("test") => cmd_test(&args[1..]),
         Some("tokens") => cmd_tokens(&args[1..]),
         Some("ast") => cmd_ast(&args[1..]),
-        Some("lsp") => cmd_lsp(),
+        Some("lsp") => cmd_lsp(&args[1..]),
         Some("trace") => trace_cli::cmd_trace(&args[1..]),
         Some("replay") => trace_cli::cmd_replay(&args[1..]),
         Some("cache") => cmd_cache(&args[1..]),
@@ -177,8 +182,11 @@ fn command(args: &[String]) -> ExitCode {
     }
 }
 
-fn cmd_lsp() -> ExitCode {
-    match crate::lsp::run() {
+/// `prom lsp [--selfhost]`. Other arguments are left alone: editors pass
+/// some of their own (`--stdio`).
+fn cmd_lsp(args: &[String]) -> ExitCode {
+    let selfhost = args.iter().any(|a| a == "--selfhost");
+    match crate::lsp::run(selfhost) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("prom lsp: {e}");
@@ -548,19 +556,35 @@ fn paint(color: bool, code: &str, s: &str) -> String {
     }
 }
 
+/// For each flow (module, name), the flows it runs or hands over to, in
+/// the order they are written: what `--estimate` follows from a flow.
+pub(crate) type Calls = HashMap<(usize, String), Vec<(usize, String)>>;
+
 /// Load and check a project with the front end `front`; print problems.
 /// `None` if it has errors (or, with `--selfhost=compare`, if the two front
 /// ends differ).
 pub(crate) fn load_checked(path: &Path, use_cache: bool, front: Front) -> Option<Project> {
+    load_checked_with(path, use_cache, front, false).map(|(p, _)| p)
+}
+
+/// [`load_checked`]; with `want_calls`, also the flows each flow runs, as
+/// the checker of `front` found them (`--estimate`). With
+/// `--selfhost=compare`, the two checkers' calls are compared too.
+fn load_checked_with(
+    path: &Path,
+    use_cache: bool,
+    front: Front,
+    want_calls: bool,
+) -> Option<(Project, Calls)> {
     let color = std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none();
     let cwd = std::env::current_dir().unwrap_or_default();
-    let (project, diagnostics) = match front {
+    let (project, diagnostics, calls) = match front {
         Front::Rust => {
             let report = check_json::run_cached(path, &parse_cache(use_cache));
-            (report.project, report.diagnostics)
+            (report.project, report.diagnostics, report.result.calls)
         }
-        Front::Prom => prom_front(path, use_cache, &cwd)?,
-        Front::Compare => compare_fronts(path, use_cache, &cwd)?,
+        Front::Prom => prom_front(path, use_cache, &cwd, want_calls)?,
+        Front::Compare => compare_fronts(path, use_cache, &cwd, want_calls)?,
     };
     let style = Style { color, root: cwd };
     let errors = diagnostics
@@ -578,19 +602,85 @@ pub(crate) fn load_checked(path: &Path, use_cache: bool, front: Front) -> Option
         return None;
     }
     crate::runtime::set_native_cache(use_cache.then_some(project.root.as_path()));
-    Some(project)
+    Some((project, calls))
 }
 
-/// `--selfhost` on `prom run`, `test` and `serve`: the project read by the
-/// lexer and parser written in prom, with their trees, and the problems the
-/// checker written in prom finds, in the order `prom check` shows them.
-fn prom_front(path: &Path, use_cache: bool, cwd: &Path) -> Option<(Project, Vec<Diagnostic>)> {
+/// The flows each flow of `project` runs or hands over to, as the checker
+/// written in prom finds them (`calls_of` in `selfhost/checker.prom`).
+fn prom_calls(project: &Project, use_cache: bool) -> Result<Calls, String> {
+    use crate::selfhost::{self, Session};
+    let root = project.root.display().to_string();
+    let out = selfhost::on_large_stack(|| {
+        let mut s = match use_cache {
+            true => Session::with_cache(crate::cache::SelfhostCache::new(
+                &project.root,
+                selfhost::sources_hash(),
+            )),
+            false => Session::new(),
+        };
+        let input = s.project_value(project, &[], &root)?;
+        s.run(
+            selfhost::selfhost().checker,
+            "calls_of",
+            vec![("project", input)],
+        )
+    })?;
+    let module = |rel: &str| project.modules.iter().position(|m| m.rel == rel);
+    let flow = |key: &str| -> Result<(usize, String), String> {
+        key.split_once(' ')
+            .and_then(|(rel, name)| Some((module(rel)?, name.to_string())))
+            .ok_or_else(|| format!("the prom checker named an unknown flow `{key}`"))
+    };
+    let mut calls = Calls::new();
+    let json = out.to_json();
+    for (key, callees) in json.as_object().into_iter().flatten() {
+        let callees = callees
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|c| flow(c.as_str().unwrap_or_default()))
+            .collect::<Result<Vec<_>, _>>()?;
+        calls.insert(flow(key)?, callees);
+    }
+    Ok(calls)
+}
+
+/// The calls of every flow, one line each, sorted: how `--selfhost=compare`
+/// shows them.
+fn calls_lines(project: &Project, calls: &Calls) -> Vec<String> {
+    let name = |(m, f): &(usize, String)| format!("{}.{f}", project.modules[*m].rel);
+    let mut lines: Vec<String> = calls
+        .iter()
+        .map(|(k, v)| {
+            let to: Vec<String> = v.iter().map(name).collect();
+            format!("{} -> [{}]", name(k), to.join(", "))
+        })
+        .collect();
+    lines.sort();
+    lines
+}
+
+/// `--selfhost` on `prom run`, `test`, `replay`, `serve` and `build`: the
+/// project read by the lexer and parser written in prom, with their trees,
+/// and the problems the checker written in prom finds, in the order
+/// `prom check` shows them; with `want_calls`, the flows each flow runs,
+/// from that checker too.
+fn prom_front(
+    path: &Path,
+    use_cache: bool,
+    cwd: &Path,
+    want_calls: bool,
+) -> Option<(Project, Vec<Diagnostic>, Calls)> {
     let (project, doc) = crate::selfhost::load_cached(path, |p| shown_root(p, cwd), use_cache);
-    match doc {
-        Ok(doc) => {
-            let diagnostics = crate::selfhost::diagnostics(&project, &doc);
-            Some((project, diagnostics))
-        }
+    let out = doc.and_then(|doc| {
+        let calls = match want_calls && doc["errors"] == 0 {
+            true => prom_calls(&project, use_cache)?,
+            false => Calls::new(),
+        };
+        Ok((crate::selfhost::diagnostics(&project, &doc), calls))
+    });
+    match out {
+        Ok((diagnostics, calls)) => Some((project, diagnostics, calls)),
         Err(e) => {
             eprintln!("prom: the front end written in prom failed: {e}");
             None
@@ -598,12 +688,18 @@ fn prom_front(path: &Path, use_cache: bool, cwd: &Path) -> Option<(Project, Vec<
     }
 }
 
-/// `--selfhost=compare` on `prom run`, `test` and `serve`: read and check
-/// the project with both front ends, and compare the documents of the two
-/// checkers and the tree of every module, span for span. Says on stderr
+/// `--selfhost=compare` on `prom run`, `test`, `replay`, `serve` and
+/// `build`: read and check the project with both front ends, and compare
+/// the documents of the two checkers and the tree of every module, span for
+/// span; with `want_calls`, the flows each flow runs too. Says on stderr
 /// whether they are the same; when they are, gives the project of the
 /// front end written in prom.
-fn compare_fronts(path: &Path, use_cache: bool, cwd: &Path) -> Option<(Project, Vec<Diagnostic>)> {
+fn compare_fronts(
+    path: &Path,
+    use_cache: bool,
+    cwd: &Path,
+    want_calls: bool,
+) -> Option<(Project, Vec<Diagnostic>, Calls)> {
     let started = std::time::Instant::now();
     let report = check_json::run_cached(path, &parse_cache(use_cache));
     let root = shown_root(&report.project, cwd);
@@ -614,7 +710,7 @@ fn compare_fronts(path: &Path, use_cache: bool, cwd: &Path) -> Option<(Project, 
 
     let started = std::time::Instant::now();
     let (project, prom_doc) = crate::selfhost::load_cached(path, |_| root.clone(), use_cache);
-    let prom_took = started.elapsed();
+    let mut prom_took = started.elapsed();
     let prom = match prom_doc {
         Ok(doc) => doc,
         Err(e) => {
@@ -648,6 +744,31 @@ fn compare_fronts(path: &Path, use_cache: bool, cwd: &Path) -> Option<(Project, 
             differences.push(format!("  the trees of {}:\n{d}", a.rel));
         }
     }
+    let mut calls = Calls::new();
+    if want_calls && report.errors() == 0 {
+        let started = std::time::Instant::now();
+        calls = match prom_calls(&project, use_cache) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("differ: the front end written in prom failed: {e}");
+                return None;
+            }
+        };
+        prom_took += started.elapsed();
+        let (want, got) = (
+            calls_lines(&report.project, &report.result.calls),
+            calls_lines(&project, &calls),
+        );
+        if want != got {
+            let missing = want.iter().filter(|w| !got.contains(w));
+            let extra = got.iter().filter(|g| !want.contains(g));
+            let lines: Vec<String> = missing
+                .map(|w| format!("    missing:  {w}"))
+                .chain(extra.map(|g| format!("    extra:    {g}")))
+                .collect();
+            differences.push(format!("  the flows each flow runs:\n{}", lines.join("\n")));
+        }
+    }
     let timings = format!(
         "Rust front end {:.3} s, prom front end {:.3} s",
         rust_took.as_secs_f64(),
@@ -662,14 +783,15 @@ fn compare_fronts(path: &Path, use_cache: bool, cwd: &Path) -> Option<(Project, 
         return None;
     }
     eprintln!(
-        "same: both front ends give the same trees and document for {} ({}, {}, {}; {timings})",
+        "same: both front ends give the same trees{} and document for {} ({}, {}, {}; {timings})",
+        if want_calls { ", calls" } else { "" },
         path.display(),
         plural(got.len(), "module"),
         plural(report.errors(), "error"),
         plural(report.warnings(), "warning"),
     );
     let diagnostics = crate::selfhost::diagnostics(&project, &prom);
-    Some((project, diagnostics))
+    Some((project, diagnostics, calls))
 }
 
 fn cmd_run(args: &[String]) -> ExitCode {
@@ -711,6 +833,10 @@ pub(crate) fn run_flow(cmd: &str, args: &[String], built: Option<(Project, Strin
     if let Err(code) = dev.check("run") {
         return code;
     }
+    // The flows each flow runs, for `--estimate`: from the checker that
+    // checked the program (an executable made by `prom build` has only the
+    // Rust one).
+    let mut calls = None;
     let (project, file) = match built {
         Some((project, flow)) => {
             flow_name = Some(flow);
@@ -721,9 +847,12 @@ pub(crate) fn run_flow(cmd: &str, args: &[String], built: Option<(Project, Strin
                 eprintln!("{cmd}: give a .prom file, e.g. `prom run reply.prom \"Hello\"`");
                 return ExitCode::from(2);
             };
-            let Some(project) = load_checked(Path::new(&file), use_cache, front) else {
+            let Some((project, found)) =
+                load_checked_with(Path::new(&file), use_cache, front, dev.estimate)
+            else {
                 return ExitCode::FAILURE;
             };
+            calls = Some(found);
             (project, file)
         }
     };
@@ -781,7 +910,7 @@ pub(crate) fn run_flow(cmd: &str, args: &[String], built: Option<(Project, Strin
     }
 
     if dev.estimate {
-        let calls = crate::check::check(&project).calls;
+        let calls = calls.unwrap_or_else(|| crate::check::check(&project).calls);
         let asks = estimate::asks(&project, &calls, m, flow, &inputs, &|_| false);
         let title = format!(
             "flow {} in {}",
@@ -998,7 +1127,9 @@ fn cmd_test(args: &[String]) -> ExitCode {
         return code;
     }
     let target = target.unwrap_or(".");
-    let Some(project) = load_checked(Path::new(target), use_cache, front) else {
+    let Some((project, calls)) =
+        load_checked_with(Path::new(target), use_cache, front, dev.estimate)
+    else {
         return ExitCode::FAILURE;
     };
     // `prom test reply.prom` with no prom.toml runs only that file's tests.
@@ -1008,7 +1139,7 @@ fn cmd_test(args: &[String]) -> ExitCode {
         project.entry
     };
     if dev.estimate {
-        return estimate_tests(&project, only, &dev.providers(&project, color));
+        return estimate_tests(&project, &calls, only, &dev.providers(&project, color));
     }
 
     let ai = dev.providers(&project, color);
@@ -1181,7 +1312,12 @@ fn cmd_cache(args: &[String]) -> ExitCode {
 
 /// `prom test --estimate`: the questions of each test that would call the
 /// AI (those without `pretend`).
-fn estimate_tests(project: &Project, only: Option<usize>, providers: &Providers) -> ExitCode {
+fn estimate_tests(
+    project: &Project,
+    calls: &Calls,
+    only: Option<usize>,
+    providers: &Providers,
+) -> ExitCode {
     /// Stands in for the AI in a dry run of the tests: never answers, so a
     /// test that reaches a question without `pretend` is skipped.
     struct Probe;
@@ -1196,7 +1332,6 @@ fn estimate_tests(project: &Project, only: Option<usize>, providers: &Providers)
     let mut needs_ai = testing::run_tests_in(project, Some(&Probe), in_scope)
         .into_iter()
         .map(|r| matches!(r.outcome, Outcome::Skipped(_)));
-    let calls = crate::check::check(project).calls;
     let mut groups = vec![];
     let mut offline = 0;
     let mut entry = 0;
@@ -1214,7 +1349,7 @@ fn estimate_tests(project: &Project, only: Option<usize>, providers: &Providers)
             };
             let pretended = |k: &crate::runtime::StepKey| plan.answers.contains_key(k);
             let asks = if asks_ai {
-                estimate::asks(project, &calls, m, plan.flow, &plan.inputs, &pretended)
+                estimate::asks(project, calls, m, plan.flow, &plan.inputs, &pretended)
             } else {
                 vec![]
             };

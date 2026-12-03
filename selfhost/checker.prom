@@ -341,51 +341,29 @@ argument has:
 
 # ----- the whole project -----
 
+# What walking every declaration and flow of a project gives: the problems
+# found so far, and what each flow asks and runs. A flow is known as
+# `<module> <flow>`; a flow declared twice is the first one of that name.
+walked has:
+    symbols: symbols
+    units: list of unit
+    diagnostics: list of diagnostic
+    steps: table of list of step                    "for each flow, its questions"
+    calls: table of list of text                    "for each flow, the flows it runs or hands over to, in the order they are written"
+    bodies: table of list of statements.statement   "for each flow, its statements"
+    uses: table of list of text                     "for each module, the modules it uses (`use`, `run`, `hand over to`)"
+
 # The report of a project: its problems, sorted as spec/diagnostics.md §4
 # says, and the summary of its modules.
 flow check project as project, gives report:
-    # The lines of each file are split once, for both passes.
-    set books to []
-    for each m in project.modules:
-        add { file: m.file, tokens: m.tokens, lines: lines(m.source) } to books
-    set collected to run collect with project: project, books: books
-    set syms to collected.symbols
-    set found to collected.diagnostics
-    set units to []
-    set nth to 0
-    for each m in project.modules:
-        set nth to nth + 1
-        set book to books[nth]
-        set here to { module: m.name, book: book, symbols: syms }
-        add unit { scene: here, declarations: m.tree.declarations } to units
-        set found to found + (run check_declarations with scene: here, tree: m.tree)
-
-    # The flows, and what each one asks and runs. A flow declared twice:
-    # the first one is the flow of that name.
-    set steps to table of list of step
-    set calls to table of list of text
-    set bodies to table of list of statements.statement
-    set uses to table of list of text
-    for each unit in units:
-        set here to unit.scene
-        set used to []
-        set aliases to value_or(syms.aliases[here.module], table of text)
-        for each a in keys(aliases):
-            set target to aliases[a]
-            if target is not missing:
-                add target to used
-        for each d in unit.declarations:
-            if d is "flow":
-                set w to run statements.check_flow with scene: here, f: d
-                set found to found + w.diagnostics
-                set key to here.module + " " + d.name
-                if not (steps has key):
-                    set steps[key] to w.steps
-                    set calls[key] to w.calls
-                    set bodies[key] to d.body
-                    for each c in w.calls:
-                        add first(split(c, " ")) to used
-        set uses[here.module] to used
+    set w to run walk with project: project
+    set syms to w.symbols
+    set units to w.units
+    set found to w.diagnostics
+    set steps to w.steps
+    set calls to w.calls
+    set bodies to w.bodies
+    set uses to w.uses
 
     # The tests.
     set world to offline.world:
@@ -454,6 +432,67 @@ flow check project as project, gives report:
         warnings: count(problems) - errors
         diagnostics: problems
         modules: summaries
+
+# For each flow of a project, the flows it runs or hands over to, in the
+# order they are written, as `<module> <flow>`: what `prom run --estimate`
+# follows from a flow (src/estimate.rs) with `--selfhost`.
+flow calls_of project as project, gives table of list of text:
+    set w to run walk with project: project
+    finish with w.calls
+
+# Every declaration of a project checked, and every flow walked.
+flow walk project as project, gives walked:
+    # The lines of each file are split once, for both passes.
+    set books to []
+    for each m in project.modules:
+        add { file: m.file, tokens: m.tokens, lines: lines(m.source) } to books
+    set collected to run collect with project: project, books: books
+    set syms to collected.symbols
+    set found to collected.diagnostics
+    set units to []
+    set nth to 0
+    for each m in project.modules:
+        set nth to nth + 1
+        set book to books[nth]
+        set here to { module: m.name, book: book, symbols: syms }
+        add unit { scene: here, declarations: m.tree.declarations } to units
+        set found to found + (run check_declarations with scene: here, tree: m.tree)
+
+    # The flows, and what each one asks and runs. A flow declared twice:
+    # the first one is the flow of that name.
+    set steps to table of list of step
+    set calls to table of list of text
+    set bodies to table of list of statements.statement
+    set uses to table of list of text
+    for each unit in units:
+        set here to unit.scene
+        set used to []
+        set aliases to value_or(syms.aliases[here.module], table of text)
+        for each a in keys(aliases):
+            set target to aliases[a]
+            if target is not missing:
+                add target to used
+        for each d in unit.declarations:
+            if d is "flow":
+                set w to run statements.check_flow with scene: here, f: d
+                set found to found + w.diagnostics
+                set key to here.module + " " + d.name
+                if not (steps has key):
+                    set steps[key] to w.steps
+                    set calls[key] to w.calls
+                    set bodies[key] to d.body
+                    for each c in w.calls:
+                        add first(split(c, " ")) to used
+        set uses[here.module] to used
+    finish with walked:
+        symbols: syms
+        units: units
+        diagnostics: found
+        steps: steps
+        calls: calls
+        bodies: bodies
+        uses: uses
+
 
 # The modules reported on. Without a prom.toml, `prom check file.prom`
 # reports on the file and the modules it uses, through `use`, `run` and

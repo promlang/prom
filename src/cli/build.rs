@@ -2,6 +2,13 @@
 //! executable that runs one flow the way `prom run` does (spec/core.md
 //! §10, spec/ir.md §9).
 //!
+//! With `--selfhost`, the project is read and checked by the front end
+//! written in prom, and the flows compiled are those of its parser's trees;
+//! `--selfhost=compare` reads it with both front ends first. The executable
+//! is the same either way: it carries the project's files, and loads them
+//! at start with the Rust front end (it has no other), whose trees are the
+//! same, so each flow finds its compiled code by the same fingerprint.
+//!
 //! The flows of the project are compiled ahead of time to an object file
 //! (`crate::runtime::native_object`), which also carries the project's files
 //! and a `main`; the system's C compiler (`cc`, or `CC`) links it against
@@ -23,9 +30,11 @@ pub fn cmd_build(args: &[String]) -> ExitCode {
     let color = std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none();
     let (mut target, mut out, mut flow_name) = (None, None, None);
     let mut use_cache = true;
+    let mut front = super::Front::Rust;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
+            _ if let Some(f) = super::Front::from_flag(a) => front = f,
             "-o" | "--output" => match it.next() {
                 Some(o) => out = Some(PathBuf::from(o)),
                 None => {
@@ -66,7 +75,7 @@ pub fn cmd_build(args: &[String]) -> ExitCode {
         );
         return ExitCode::FAILURE;
     }
-    let Some(project) = load_checked(Path::new(&target), use_cache, super::Front::Rust) else {
+    let Some(project) = load_checked(Path::new(&target), use_cache, front) else {
         return ExitCode::FAILURE;
     };
     let (m, flow) = match pick_flow(&project, flow_name.as_deref()) {
