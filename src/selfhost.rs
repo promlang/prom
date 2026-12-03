@@ -493,6 +493,11 @@ fn files_under(root: &Path, dir: &Path, out: &mut Vec<Value>) {
         return;
     };
     for entry in entries.flatten() {
+        // Hidden entries (`.prom-cache`, `.git`) are never project files:
+        // the Rust front end skips them too (`project::scan`).
+        if entry.file_name().to_string_lossy().starts_with('.') {
+            continue;
+        }
         let path = entry.path();
         // The type the listing of the folder gives, without asking the file
         // system again; a link is followed, as `Path::is_dir` does.
