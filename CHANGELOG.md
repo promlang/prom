@@ -17,7 +17,9 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   and their messages. Tested on every type of every program of the
   repository, and under Miri. `value::Text` has a fixed `repr(C)` layout
   (24 bytes; the address of a shared string at byte 16, null for a text
-  kept in place), so generated code can read texts; output is unchanged.
+  kept in place), so generated code can read texts; output is unchanged,
+  and so is speed (`prom check --selfhost --no-cache selfhost`: 197 → 190
+  ms, best of 7, within noise).
 - Lowering takes the types of values from the checker instead of inferring
   them again (PROM-52, M9 T1; spec/typed.md §2.6, spec/ir.md §4). The
   checker keeps the type of every expression, the type each record written
