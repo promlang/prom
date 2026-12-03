@@ -17,8 +17,8 @@ impl Drop for RuntimeLib {
 }
 
 /// Builds the runtime library for the `prom` at `prom` (`cargo build -p
-/// prom-rt`, with the same profile: `cargo test` does not build it) and
-/// gives a copy of the test's own.
+/// prom-rt`, with the same profile and target: `cargo test` does not build
+/// it) and gives a copy of the test's own.
 ///
 /// Cargo puts `libprom_rt.a` next to `prom` again on every build, even when
 /// nothing changed: it removes the file, then copies it back. A `prom
@@ -44,6 +44,16 @@ pub fn runtime_lib(prom: &Path) -> Result<RuntimeLib, String> {
         .args(["build", "-q", "-p", "prom-rt"]);
     if prom.components().any(|c| c.as_os_str() == "release") {
         c.arg("--release");
+    }
+    // `cargo test --target <triple>` puts prom in `target/<triple>/<profile>`:
+    // the library is built for the same target, next to it.
+    let triple = env!("PROM_TARGET");
+    if dir
+        .parent()
+        .and_then(|p| p.file_name())
+        .is_some_and(|n| n == triple)
+    {
+        c.args(["--target", triple]);
     }
     let out = c.output().map_err(|e| format!("cannot run cargo: {e}"))?;
     if !out.status.success() {

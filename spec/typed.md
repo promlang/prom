@@ -1889,9 +1889,9 @@ the way:
   unchanged. In the library they are `Engine::Vm`, `Native`, `VmDyn`,
   `NativeDyn` and `Tree`; `Engine::standard()` is the default.
 - **The default, by measuring** (below): `native` where prom is built
-  with the `native` feature (from source, the default features), and `vm`
-  where it is not (the release binaries, built without the feature, and
-  the playground, WebAssembly). Typed native code is the fastest on
+  with the `native` feature (the default features, and the release
+  binaries since PROM-67, below), and `vm` where it is not (a build with
+  `--no-default-features`, and the playground, WebAssembly). Typed native code is the fastest on
   everything that runs many flows (the selfhost check: 2.4 times as fast
   as the dynamic VM once its code is in the user's cache, 1.6 times with
   an empty cache, a little faster cached; 28% less per keystroke in `prom
@@ -1900,8 +1900,8 @@ the way:
   their flows are few and are compiled on a thread while the run starts
   on the typed VM. The typed VM alone is faster than the dynamic one on
   the selfhost check without caches and within a few milliseconds
-  elsewhere (a cached selfhost check 58 → 60 ms), so the release binaries
-  do not get meaningfully slower.
+  elsewhere (a cached selfhost check 58 → 60 ms), so builds without the
+  feature do not get meaningfully slower.
 - **What is slower.** Making the typed program of the selfhost programs
   (types, TIR and ownership of 320 flows, the passes on threads) costs
   about 14 ms more than the dynamic VM's lazy lowering, once per process:
@@ -1944,6 +1944,48 @@ the way:
     read it as `missing`, and a record shows the fields it was given
     (core.md §4.4). That changes what `prom run` prints for such a
     record, from any engine; it is in the changelog.
+- **The release binaries** (PROM-67) are built with the `native`
+  feature on every platform they are made for: Linux x86_64 and arm64
+  (musl, static), macOS arm64 and x86_64, Windows x86_64. Until then they
+  were built without it, and the native engine had run only on macOS
+  arm64 and Linux x86_64 (glibc). The `native` job of CI runs `cargo test
+  --workspace`, `scripts/native-smoke.sh` (the selfhost check with every
+  flow compiled, into an empty cache, then from it, then in the
+  platform's user cache) and `--selfhost=compare` of the examples and
+  `selfhost/` with `PROM_ENGINE=native` on macOS arm64, Linux arm64
+  (glibc), both musl targets and Windows; the release workflow runs the
+  smoke check on each binary it builds, and `scripts/release-macos.sh` on
+  both macOS binaries (x86_64 under Rosetta 2, where the whole suite was
+  also run once by hand). The code generator needed no change: it already
+  took the calling convention of the target (`isa.default_call_conv()`:
+  Windows fastcall on Windows, matching `extern "C"`), the code holds no
+  relocation, and Cranelift's JIT memory works on each. What did change:
+  - on musl, `libprom_rt.a` carries the toolchain's `libunwind.a`
+    (`rt/build.rs`) and `prom build` links with `musl-gcc -static` (the
+    system compiler's unwinder is for glibc); on macOS it passes `-arch`
+    for the machine prom was built for (an Intel prom under Rosetta 2
+    linked for arm64);
+  - project roots on Windows are canonical paths without the `\\?\`
+    prefix (`project::canonicalize`), so `prom check --json` shows the
+    root relative to the current folder and `prom lsp` finds the files
+    it is given;
+  - `Runtime::prepare` writes the typed program (§6.10) before the
+    machine code is made, not after.
+
+  The binaries grow by 2.9-6.2 MB (release build, not stripped, bytes of
+  `prom`; the native engine is larger on x86_64):
+
+  | target | without `native` | with |
+  |---|---|---|
+  | `aarch64-apple-darwin` | 5,866,640 | 8,741,952 |
+  | `x86_64-apple-darwin` | 6,210,032 | 12,043,992 |
+  | `aarch64-unknown-linux-musl` | 6,304,480 | 9,342,240 |
+  | `x86_64-unknown-linux-musl` | 6,681,480 | 12,869,968 |
+  | `x86_64-pc-windows-msvc` | 6,635,008 | 12,200,448 |
+
+  `prom build` is still not supported on Windows (it says so); the
+  release archives do not hold `libprom_rt.a`, so it needs prom built
+  from source on every platform.
 - **CI** times `prom check --selfhost --no-cache selfhost` on the default
   engine in a release build, best of 11 after a run that fills the user
   cache (`scripts/bench-selfhost.py`), against a baseline per operating
@@ -1958,7 +2000,7 @@ timed one command each and summed; "cold" has an empty user cache and no
 run` answers through a provider script, about 25 ms of each run, so its
 row is noise; `prom lsp` measured before PROM-65, which it does not use).
 
-| | `vm-dyn` (the default until now) | `native` (default) | `vm` (typed; release binaries) |
+| | `vm-dyn` (the default until now) | `native` (default) | `vm` (typed; the release binaries until PROM-67) |
 |---|---|---|---|
 | `prom check --selfhost --no-cache selfhost`, user cache empty | 213.9 ms | 135.5 | 160.0 |
 | the same, user cache filled | 211.5 | 89.2 | 160.6 |
@@ -2041,7 +2083,10 @@ their TIR, ownership and verification. The code is in
   for the same sources, whole.
 - **A miss** makes the program as before (the checker's types, lowering,
   ownership, verification) and writes it again: by `Runtime::prepare`
-  once the program is made (on its thread, while the run goes on), or,
+  once the program is made (on its thread, while the run goes on; for
+  `native`, before the machine code is made, so a run that ends first does
+  not leave the writing to a thread the process does not wait for, which
+  CI's slower runners showed: PROM-67), or,
   where nothing prepares it (`prom lsp --selfhost`), by the first run, on
   a thread of its own. When the table reads well but its flows do not
   (the one case where values were made typed ahead with a table not used

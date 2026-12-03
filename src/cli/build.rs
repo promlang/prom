@@ -280,13 +280,29 @@ fn runtime_library() -> Result<PathBuf, String> {
 
 /// Links `obj` against the runtime `rt` with the system's C compiler.
 fn link(obj: &Path, rt: &Path, out: &Path) -> Result<(), String> {
-    let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
+    // A prom built for musl (the release binaries for Linux) has a runtime
+    // library for musl, linked statically by musl's compiler driver.
+    let default_cc = if cfg!(target_env = "musl") {
+        "musl-gcc"
+    } else {
+        "cc"
+    };
+    let cc = std::env::var("CC").unwrap_or_else(|_| default_cc.into());
     let mut cmd = Command::new(&cc);
     cmd.arg(obj).arg(rt).arg("-o").arg(out);
     // What the Rust standard library needs from the system
     // (`rustc --print native-static-libs`), and dropping unused code.
     if cfg!(target_os = "macos") {
-        cmd.args(["-Wl,-dead_strip", "-liconv"]);
+        // The machine prom was built for, which is not the compiler's
+        // default when an Intel prom runs under Rosetta 2.
+        let arch = if cfg!(target_arch = "x86_64") {
+            "x86_64"
+        } else {
+            "arm64"
+        };
+        cmd.args(["-arch", arch, "-Wl,-dead_strip", "-liconv"]);
+    } else if cfg!(target_env = "musl") {
+        cmd.args(["-static", "-Wl,--gc-sections", "-lc"]);
     } else {
         cmd.args([
             "-Wl,--gc-sections",

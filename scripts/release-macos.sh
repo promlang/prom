@@ -10,9 +10,11 @@ version=$1
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 for target in aarch64-apple-darwin x86_64-apple-darwin; do
-    # Same as the release workflow: no experimental native engine in releases.
-    cargo build --release --locked -p prom --no-default-features --target "$target"
+    # Same as the release workflow: with the native engine (spec/typed.md §6.9).
+    cargo build --release --locked -p prom --target "$target"
     cargo build --release --locked -p prom-provider-anthropic -p prom-provider-claude-code --target "$target"
+    # The Intel build runs under Rosetta 2 on an Apple silicon Mac.
+    scripts/native-smoke.sh "target/$target/release/prom"
     scripts/package.sh "$version" "$target"
 done
 tmp=$(mktemp -d)

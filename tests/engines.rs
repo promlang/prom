@@ -535,18 +535,30 @@ fn built_executables_agree_with_prom_run() {
     let builds: Vec<(usize, bool)> = (0..flows.len())
         .flat_map(|i| [(i, false), (i, true)])
         .collect();
-    let exes: Vec<PathBuf> = std::thread::scope(|s| {
-        let handles: Vec<_> = builds
-            .iter()
-            .map(|&(i, typed)| {
-                let (file, flow) = &flows[i];
-                let out = dir.join(format!("program-{i}{}", if typed { "-typed" } else { "" }));
-                s.spawn(move || {
+    let out_of = |i: usize, typed: bool| {
+        dir.join(format!("program-{i}{}", if typed { "-typed" } else { "" }))
+    };
+    // As many at a time as there are processors: each link of the runtime
+    // library (a debug build) takes hundreds of MB, which a runner with many
+    // builds at once runs out of.
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let workers = std::thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .min(builds.len());
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            s.spawn(|| {
+                loop {
+                    let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(&(i, typed)) = builds.get(k) else {
+                        break;
+                    };
+                    let (file, flow) = &flows[i];
                     let r = std::process::Command::new(prom_exe())
                         .arg("build")
                         .arg(file)
                         .args(["--flow", flow, "-o"])
-                        .arg(&out)
+                        .arg(out_of(i, typed))
                         .env("NO_COLOR", "1")
                         .env("PROM_RT_LIB", rt)
                         .env("PROM_BUILD_DYN", if typed { "0" } else { "1" })
@@ -558,12 +570,11 @@ fn built_executables_agree_with_prom_run() {
                         file.display(),
                         String::from_utf8_lossy(&r.stderr)
                     );
-                    out
-                })
-            })
-            .collect();
-        handles.into_iter().map(|h| h.join().unwrap()).collect()
+                }
+            });
+        }
     });
+    let exes: Vec<PathBuf> = builds.iter().map(|&(i, typed)| out_of(i, typed)).collect();
     let exe_of = |case: &Case, typed: bool| {
         let at = flows
             .iter()
@@ -901,6 +912,12 @@ fn prom_build_explains_what_it_needs() {
         err.contains("give a .prom file or a project folder"),
         "{err}"
     );
+    if cfg!(windows) {
+        let (code, err) = build(&["examples/reply/reply.prom"]);
+        assert_eq!(code, Some(1), "{err}");
+        assert!(err.contains("not supported on Windows yet"), "{err}");
+        return;
+    }
     if !Engine::native_available() {
         let (code, err) = build(&["examples/reply/reply.prom"]);
         assert_eq!(code, Some(1), "{err}");

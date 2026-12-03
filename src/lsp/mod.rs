@@ -688,11 +688,11 @@ pub fn path_to_uri(path: &Path) -> Option<Uri> {
 /// The path the project loader will use for a file: symbolic links resolved,
 /// even when the file itself does not exist yet.
 fn canonical(path: &Path) -> PathBuf {
-    if let Ok(p) = std::fs::canonicalize(path) {
+    if let Ok(p) = crate::project::canonicalize(path) {
         return p;
     }
     match (path.parent(), path.file_name()) {
-        (Some(dir), Some(name)) => std::fs::canonicalize(dir)
+        (Some(dir), Some(name)) => crate::project::canonicalize(dir)
             .map(|d| d.join(name))
             .unwrap_or_else(|_| path.to_path_buf()),
         _ => path.to_path_buf(),

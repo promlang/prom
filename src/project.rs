@@ -137,6 +137,27 @@ pub fn load_cached(
     (project, diags)
 }
 
+/// `std::fs::canonicalize`, without the `\\?\` prefix Windows puts on
+/// such paths when the path means the same without it, so paths of a project
+/// compare equal to (and start with) the current folder and print as users
+/// write them.
+pub fn canonicalize(path: &Path) -> std::io::Result<PathBuf> {
+    let p = std::fs::canonicalize(path)?;
+    if cfg!(windows) {
+        let s = p.to_string_lossy();
+        if let Some(unc) = s.strip_prefix(r"\\?\UNC\") {
+            return Ok(PathBuf::from(format!(r"\\{unc}")));
+        }
+        if let Some(rest) = s.strip_prefix(r"\\?\")
+            && rest.as_bytes().get(1) == Some(&b':')
+            && rest.len() < 260
+        {
+            return Ok(PathBuf::from(rest));
+        }
+    }
+    Ok(p)
+}
+
 fn load_parts(
     target: &Path,
     overlay: &dyn Fn(&Path) -> Option<String>,
@@ -145,7 +166,7 @@ fn load_parts(
     let read = |p: &Path| overlay(p).or_else(|| std::fs::read_to_string(p).ok());
     let mut diags = vec![];
     let mut syntax = vec![];
-    let target = std::fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
+    let target = canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
     let start_dir = if target.is_dir() {
         target.clone()
     } else {

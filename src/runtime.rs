@@ -396,11 +396,14 @@ impl<'p, 'a> Runtime<'p, 'a> {
             }
             Engine::Native => {
                 let prog = self.typed_program();
+                // Before the machine code is made: a run that ends sooner
+                // would leave the writing to a thread of its own, which the
+                // process may not wait for.
+                self.keep_program();
                 #[cfg(prom_native)]
                 self.tn_native(prog);
                 #[cfg(not(prom_native))]
                 let _ = prog;
-                self.keep_program();
             }
             _ => {
                 self.checked_types();

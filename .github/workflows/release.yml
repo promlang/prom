@@ -72,11 +72,11 @@ jobs:
         if: contains(matrix.target, 'musl')
         run: sudo apt-get update && sudo apt-get install -y musl-tools
       - name: build
-        # Release binaries leave out the experimental native engine (the
-        # `native` feature, about 2.4 MB) until it pays off; build from source
-        # with default features to try it.
+        # With the native engine (the `native` feature, the default engine:
+        # spec/typed.md §6.9), verified on each of these targets by the
+        # `native` job of ci.yml.
         run: |
-          cargo build --release --locked -p prom --no-default-features --target ${{ matrix.target }}
+          cargo build --release --locked -p prom --target ${{ matrix.target }}
           cargo build --release --locked -p prom-provider-anthropic -p prom-provider-claude-code --target ${{ matrix.target }}
       - name: check prom --version matches the tag
         if: matrix.run
@@ -87,6 +87,9 @@ jobs:
             echo "::error::prom --version printed '$out'"
             exit 1
           fi
+      - name: check the native engine runs (the selfhost check as machine code)
+        if: matrix.run
+        run: scripts/native-smoke.sh ./target/${{ matrix.target }}/release/prom
       - name: check Linux binaries are statically linked
         if: contains(matrix.target, 'linux')
         run: |

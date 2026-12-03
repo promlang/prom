@@ -161,11 +161,16 @@ fn project(name: &str, files: &[(&str, &str)]) -> PathBuf {
     for (n, t) in files {
         std::fs::write(dir.join(n), t).unwrap();
     }
-    std::fs::canonicalize(dir).unwrap()
+    prom::project::canonicalize(&dir).unwrap()
 }
 
+/// A `file:` URI as editors write it: `file:///C:/x/y.prom` on Windows.
 fn uri(path: &Path) -> String {
-    format!("file://{}", path.display())
+    if cfg!(windows) {
+        format!("file:///{}", path.display().to_string().replace('\\', "/"))
+    } else {
+        format!("file://{}", path.display())
+    }
 }
 
 /// Line and UTF-16 column of the first `needle` in `text`.

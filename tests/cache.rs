@@ -213,7 +213,7 @@ fn corrupt_entries_are_ignored_and_written_again() {
 #[test]
 fn the_language_server_reads_again_only_the_file_edited() {
     // The server gives the loader canonical paths.
-    let dir = std::fs::canonicalize(support()).unwrap();
+    let dir = prom::project::canonicalize(&support()).unwrap();
     let billing = dir.join("billing.prom");
     let text = std::fs::read_to_string(&billing).unwrap();
     let cache = ParseCache::memory();

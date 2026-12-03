@@ -71,7 +71,7 @@ Phase 1. The first compiler and runtime are written in Rust, until prom can comp
 | M4 | Lexer and parser written in prom, checked against the Rust version on every fixture |
 | M5 | Checker written in prom; Rust stays as the runtime kernel ✓ (`selfhost/`: gives the same `prom check --json` document as the Rust checker on every fixture; `prom check` still runs the Rust one) |
 | M6 | `prom check --selfhost` ✓: the lexer, parser and checker written in prom are built into `prom` and check any project, syntax errors included, with the same output and exit code as `prom check`; `--selfhost=compare` runs both and prints any difference (CI runs it on every example and on `selfhost/`). The Rust checker stays the default: it is about 50 times faster |
-| M9 | Typed compilation ([spec/typed.md](spec/typed.md)): flows lowered to a typed IR with fixed layouts and moves, run as machine code (Cranelift) or on a typed virtual machine; the typed engines are the default ✓ (`prom check --selfhost --no-cache selfhost`: 0.21 s on the old virtual machine, now 0.09 s on native code and 0.16 s on the typed virtual machine of the release binaries); reuse and inlining next |
+| M9 | Typed compilation ([spec/typed.md](spec/typed.md)): flows lowered to a typed IR with fixed layouts and moves, run as machine code (Cranelift) or on a typed virtual machine; the typed engines are the default ✓ (`prom check --selfhost --no-cache selfhost`: 0.21 s on the old virtual machine, now 0.09 s on native code, which the release binaries use on every platform, and 0.16 s on the typed virtual machine); reuse and inlining next |
 
 Trace and replay ([spec/trace.md](spec/trace.md)) are in place: `prom run` saves a trace of each run, `prom replay` reproduces it without the AI.
 

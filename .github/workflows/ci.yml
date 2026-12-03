@@ -66,6 +66,66 @@ jobs:
           cargo run -q -- test examples/moderation --offline
           cargo run -q -- test examples/faq-bot/faq-bot.prom --offline
 
+  # The native engine (Cranelift, the default engine) on the platforms the
+  # release binaries are built for (spec/typed.md §6.9), and Linux arm64
+  # with glibc: the whole test suite, a check that every flow of the
+  # selfhost programs is compiled and loaded (scripts/native-smoke.sh), and
+  # the front end written in prom checked against the Rust one with the
+  # flows run as machine code. Linux x86_64 with glibc is the `test` job;
+  # macOS x86_64 has no runner here: scripts/release-macos.sh runs the
+  # smoke check on it (under Rosetta 2) before it is released.
+  native:
+    name: native ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            os: macos-latest
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-24.04
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-24.04-arm
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      PROM_ENGINE: native
+    steps:
+      # The sources as they are in the repository, with LF line ends.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: install musl tools
+        if: contains(matrix.target, 'musl')
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: cargo test --workspace --locked --no-fail-fast --target ${{ matrix.target }}
+      - if: ${{ !cancelled() }}
+        run: cargo build --locked -p prom --target ${{ matrix.target }}
+      - name: the flows run as machine code
+        if: ${{ !cancelled() }}
+        run: scripts/native-smoke.sh target/${{ matrix.target }}/debug/prom
+      - name: --selfhost=compare on the native engine
+        if: ${{ !cancelled() }}
+        run: |
+          prom=target/${{ matrix.target }}/debug/prom
+          for p in examples/support examples/invoice examples/reply/reply.prom \
+              examples/shop/shop.prom examples/review/review.prom \
+              examples/email-triage/email-triage.prom \
+              examples/invoice-check/invoice-check.prom examples/moderation \
+              examples/faq-bot/faq-bot.prom selfhost; do
+            echo "== $p"
+            $prom check --selfhost=compare "$p"
+            $prom test --selfhost=compare --offline "$p"
+          done
+
   # `prom check --selfhost --no-cache selfhost` on the default engine (typed
   # native code), release build: fails above 1.5 times the baseline recorded
   # for the runner's OS in bench/selfhost-baseline.json.

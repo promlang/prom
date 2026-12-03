@@ -55,6 +55,17 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Changed
 
+- The release binaries include the native engine (PROM-67; spec/typed.md
+  §6.9), so flows run as machine code by default on every platform prom
+  is released for: Linux x86_64 and arm64 (musl), macOS arm64 and x86_64,
+  Windows x86_64 (`prom check --selfhost --no-cache selfhost` 0.16 s on
+  the typed virtual machine, 0.09 s native, Apple M1 Max). CI now runs the
+  test suite, a check that every flow is compiled, and `--selfhost=compare`
+  on the native engine on each of them, and the release workflow checks
+  each binary it builds runs native code. `prom` grows by 2.9 MB (arm64)
+  to 6.2 MB (x86_64). `prom build` still needs prom built from source, and
+  is still not supported on Windows.
+
 - The selfhost programs' typed program (the type table and the verified
   typed IR of their 320 flows) is kept in the user's cache next to their
   machine code (PROM-66; spec/typed.md §6.10), so a process that finds it
@@ -284,6 +295,16 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   instructions). Building with one code unit made no difference.
 
 ### Fixed
+
+- Found by running the test suite on more platforms (PROM-67): on
+  Windows, `prom check --json` gave the project root as an absolute
+  `\\?\` path instead of relative to the current folder, and `prom lsp`
+  did not match the paths of open files to the project's; `prom build`
+  failed to link on musl (the unwinder; `libprom_rt.a` now carries the
+  toolchain's, and it links with `musl-gcc -static`) and with an Intel
+  prom under Rosetta 2 (it now passes `-arch`); a `prom check --selfhost`
+  on the native engine that finished before its machine code was made
+  could leave the typed program unwritten in the user's cache.
 
 - Found by running the whole test suite on the typed engines (PROM-60):
   an `ask` without `about` inside a loop whose item has the name of an
