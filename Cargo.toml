@@ -30,6 +30,10 @@ cranelift-native = { version = "0.138", optional = true }
 # `prom build`: native code written to an object file, linked by `cc`.
 cranelift-object = { version = "0.138", optional = true }
 
+# `build.rs` reads the selfhost programs with the lexer of `src/`.
+[build-dependencies]
+unicode-normalization = "0.1.26"
+
 [features]
 default = ["native"]
 # The experimental native engine (`PROM_ENGINE=native`, `prom run --native`).

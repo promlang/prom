@@ -537,7 +537,7 @@ pub(super) struct Ir {
     pub native: std::sync::OnceLock<Option<super::native::NativeFn>>,
 }
 
-/// FNV-1a: texts in a switch are short.
+/// FNV-1a: texts in a switch, and names, are short.
 #[derive(Default, Clone, Copy)]
 pub(super) struct BuildFnv;
 
@@ -623,9 +623,9 @@ struct Lower<'r, 'p, 'a> {
     rt: &'r Runtime<'p, 'a>,
     m: usize,
     flow: &'p FlowDecl,
-    vars: HashMap<&'p str, Reg>,
+    vars: HashMap<&'p str, Reg, BuildFnv>,
     /// What is known of the type of each variable.
-    var_ty: HashMap<&'p str, Ty>,
+    var_ty: HashMap<&'p str, Ty, BuildFnv>,
     loops: Vec<(&'p str, Reg, Ty)>,
     slots: u32,
     /// The next free temporary, and the most used.
@@ -638,7 +638,7 @@ struct Lower<'r, 'p, 'a> {
     last_place: u32,
     consts: Vec<Value>,
     texts: Vec<Box<str>>,
-    text_at: HashMap<String, u32>,
+    text_at: HashMap<String, u32, BuildFnv>,
     names: Vec<Name>,
     updates: Vec<UpdateInfo>,
     /// The shapes of the record types met ([`Ty::Rec`]).
@@ -654,7 +654,7 @@ struct Lower<'r, 'p, 'a> {
     togethers: Vec<Branches>,
     inlines: Vec<InlineInfo>,
     /// The constant of each answer written as a name.
-    label_at: HashMap<String, u32>,
+    label_at: HashMap<String, u32, BuildFnv>,
 }
 
 const UNPLACED: u32 = u32::MAX;
@@ -666,8 +666,8 @@ impl<'p, 'a> Runtime<'p, 'a> {
             rt: self,
             m,
             flow,
-            vars: HashMap::new(),
-            var_ty: HashMap::new(),
+            vars: HashMap::default(),
+            var_ty: HashMap::default(),
             loops: vec![],
             slots: 0,
             next: 0,
@@ -677,7 +677,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
             last_place: u32::MAX,
             consts: vec![],
             texts: vec![],
-            text_at: HashMap::new(),
+            text_at: HashMap::default(),
             names: vec![],
             updates: vec![],
             recs: RefCell::new(vec![]),
@@ -690,7 +690,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
             switches: vec![],
             togethers: vec![],
             inlines: vec![],
-            label_at: HashMap::new(),
+            label_at: HashMap::default(),
         };
         // Constant 0 is `missing`: the operand of unused places.
         l.konst(Value::Missing);

@@ -4,8 +4,49 @@
 //! build with any change to the lexer, the parser, the interpreter or the
 //! selfhost programs never reads what another build wrote, even when the
 //! version has not changed yet.
+//!
+//! It also reads the selfhost programs (`selfhost/*.prom`) with the Rust
+//! lexer and parser, the very files of `src/` included below, and writes
+//! their trees and syntax errors to `selfhost.ast` in `OUT_DIR`, in the
+//! format of the parse cache (`src/cache/ast_codec.rs`). The binary
+//! decodes them when it starts the front end written in prom
+//! (`src/selfhost.rs`) instead of lexing and parsing 7,000 lines on every
+//! `--selfhost` run. Each tree is kept with the text it was read from, and
+//! used only for that very text (see `ParseCache::prebuilt`).
 
 use std::path::{Path, PathBuf};
+
+// The lexer, the parser and the codec of the parse cache, as the crate has
+// them: each names the others by `crate::`, which is this build script.
+#[allow(dead_code)]
+#[path = "src/ast.rs"]
+mod ast;
+#[allow(dead_code)]
+#[path = "src/cache/ast_codec.rs"]
+mod ast_codec;
+#[allow(dead_code)]
+#[path = "src/cache/bytes.rs"]
+mod bytes;
+#[allow(dead_code)]
+#[path = "src/diag.rs"]
+mod diag;
+#[allow(dead_code)]
+#[path = "src/lexer.rs"]
+mod lexer;
+#[allow(dead_code)]
+#[path = "src/parser.rs"]
+mod parser;
+#[allow(dead_code)]
+#[path = "src/span.rs"]
+mod span;
+
+/// `ast::label_text` quotes with `crate::trace::quote`; nothing here calls
+/// it, and the real one needs the whole runtime.
+mod trace {
+    pub fn quote(_: &str) -> String {
+        unreachable!("the build script never shows a label")
+    }
+}
 
 fn main() {
     let root = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("set by cargo"));
@@ -44,6 +85,8 @@ fn main() {
         eat(&text);
     }
     println!("cargo:rustc-env=PROM_SOURCE_HASH={h:016x}");
+
+    prebuild_selfhost(&root, &files);
 
     // `PROM_NATIVE_BUILD`: what else machine code compiled by this build
     // depends on besides the sources: the locked versions of the crates
@@ -87,6 +130,42 @@ fn main() {
     {
         println!("cargo:rustc-cfg=prom_native");
     }
+}
+
+/// `selfhost.ast` in `OUT_DIR`: for each `.prom` file at the top of
+/// `selfhost/`, its text and the bytes of its tree and syntax errors
+/// (`ast_codec::encode`), as `cache::bytes` writes them: the number of
+/// files, then each text and each tree, as a length and the bytes.
+fn prebuild_selfhost(root: &Path, files: &[PathBuf]) {
+    let mut entries = vec![];
+    for f in files {
+        if f.parent() != Some(&root.join("selfhost"))
+            || f.extension().and_then(|e| e.to_str()) != Some("prom")
+        {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(f) else {
+            continue;
+        };
+        let file = span::FileId(0);
+        let (tokens, mut diags) = lexer::lex(file, &text);
+        let (tree, mut more) = parser::parse(tokens);
+        diags.append(&mut more);
+        // `None` (a span in another file) never happens; such a file is
+        // left out, and read at run time as before.
+        if let Some(bytes) = ast_codec::encode(file, &tree, &diags) {
+            entries.push((text, bytes));
+        }
+    }
+    let mut w = bytes::Writer::default();
+    w.len(entries.len());
+    for (text, tree) in &entries {
+        w.str(text);
+        w.len(tree.len());
+        w.buf.extend_from_slice(tree);
+    }
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("set by cargo"));
+    std::fs::write(out.join("selfhost.ast"), &w.buf).expect("cannot write selfhost.ast");
 }
 
 fn collect(dir: &Path, out: &mut Vec<PathBuf>) {

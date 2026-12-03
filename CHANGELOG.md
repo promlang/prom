@@ -82,6 +82,22 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Changed
 
+- The front end written in prom starts faster (PROM-49). `build.rs` now
+  reads the selfhost programs (`selfhost/*.prom`) with the Rust lexer and
+  parser of `src/` when prom is built, and the binary keeps their trees in
+  the parse cache's format (`ParseCache::prebuilt`): `--selfhost` decodes
+  them instead of lexing and parsing 7,000 lines, and no longer reads or
+  writes them in the project's `.prom-cache/ast/`. A tree is used only for
+  the exact text it was read from, so a changed source is read again as
+  before; cargo builds again whenever a selfhost file changes. Lowering to
+  IR is also cheaper, with the same IR: the liveness pass allocates nothing
+  as it goes round, the lowering's name tables use FNV, and record types
+  and choices are found by name in an index kept with the project instead
+  of a scan of every declaration. In cycles (release build, median of 9):
+  `prom check --selfhost --no-cache` on a one-line project 37.9 M to
+  23.1 M; `prom test --selfhost --offline` on the 9 examples 409 M to
+  303 M in all; `prom check --selfhost --no-cache` on them 532 M to 354 M.
+  The default front end is unchanged.
 - The front end written in prom is faster (PROM-45): `prom check
   --selfhost --no-cache selfhost/` takes about 0.26 s of processor time
   instead of 0.47 s (1.5 billion cycles down to 0.85 billion), with the

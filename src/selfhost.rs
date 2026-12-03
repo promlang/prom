@@ -1,8 +1,11 @@
 //! `prom check --selfhost`: check a project with the checker written in prom.
 //!
 //! The lexer, the parser and the checker written in prom (`selfhost/`) are
-//! built into the binary. They are loaded once per process, from memory,
-//! and run on the interpreter: `parser.read_of` reads each file of the
+//! built into the binary, with their syntax trees: `build.rs` reads them
+//! with the Rust lexer and parser when prom is built, so loading them
+//! (once per process, from memory) decodes those trees instead of reading
+//! 7,000 lines again ([`ParseCache::prebuilt`]). They run on the
+//! interpreter: `parser.read_of` reads each file of the
 //! project (tokens, tree and syntax errors), and `checker.check` gives the
 //! whole document of `prom check --json` (`spec/diagnostics.md`).
 //!
@@ -43,6 +46,10 @@ const SOURCES: &[(&str, &str)] = &[
     ("values.prom", include_str!("../selfhost/values.prom")),
 ];
 
+/// The trees and syntax errors of the `.prom` files of [`SOURCES`], read
+/// by `build.rs` when prom was built, each with the text it was read from.
+const PREBUILT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/selfhost.ast"));
+
 /// How much stack the prom lexer, parser and checker get: they recurse
 /// deeply, and so does the interpreter running them.
 pub const STACK_BYTES: usize = 512 * 1024 * 1024;
@@ -63,20 +70,15 @@ pub struct Selfhost {
 static LOADED: OnceLock<Selfhost> = OnceLock::new();
 
 /// The selfhost project, loaded on first use and kept for the rest of the
-/// process.
+/// process. Its trees are the ones built into prom ([`PREBUILT`]); a file
+/// whose text is not the one they were read from (never, in a binary built
+/// by cargo) is read again with the Rust lexer and parser.
 pub fn selfhost() -> &'static Selfhost {
-    LOADED.get_or_init(|| load_selfhost(&ParseCache::off(), Path::new("")))
+    LOADED.get_or_init(|| load_selfhost(&ParseCache::prebuilt(PREBUILT)))
 }
 
-/// [`selfhost`]; if it is not loaded yet, its files are read with the
-/// parse cache of the project at `root` (`.prom-cache/ast/`), which saves
-/// lexing and parsing 7,000 lines on every `prom check --selfhost`.
-pub fn selfhost_cached(root: &Path) -> &'static Selfhost {
-    LOADED.get_or_init(|| load_selfhost(&ParseCache::disk(), root))
-}
-
-fn load_selfhost(cache: &ParseCache, root: &Path) -> Selfhost {
-    let (project, problems) = project::from_memory_cached(SOURCES, cache, root);
+fn load_selfhost(cache: &ParseCache) -> Selfhost {
+    let (project, problems) = project::from_memory_cached(SOURCES, cache, Path::new(""));
     let at = |rel: &str| {
         project
             .modules
@@ -359,7 +361,6 @@ fn front_end(
     let (project, earlier, _) = project::load_apart_cached(target, &ParseCache::unread());
     let root = shown_root(&project);
     if use_cache {
-        selfhost_cached(&project.root);
         // The native engine keeps the code of the checker's flows there
         // too (`crate::runtime::set_native_cache`).
         crate::runtime::set_native_cache(Some(&project.root));
@@ -598,4 +599,39 @@ pub fn differences(want: &Json, got: &Json) -> Option<String> {
         }
     }
     Some(out.join("\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every `.prom` file of the selfhost project has its tree built into
+    /// prom, and it is the tree the Rust parser gives for it now.
+    #[test]
+    fn the_prebuilt_trees_are_the_parsers() {
+        let cache = ParseCache::prebuilt(PREBUILT);
+        let (project, problems) = project::from_memory_cached(SOURCES, &cache, Path::new(""));
+        assert!(problems.is_empty(), "{problems:?}");
+        let files = SOURCES.iter().filter(|(p, _)| p.ends_with(".prom")).count();
+        assert_eq!(cache.stats(), (files, 0), "a file was read again");
+        for m in &project.modules {
+            let (tree, diags) = cache::parse(m.file, &project.sources.get(m.file).text);
+            assert!(diags.is_empty());
+            assert!(cache::same_tree(m.file, &tree, &m.ast), "{}", m.rel);
+        }
+    }
+
+    /// A text the trees were not read from is read by the parser.
+    #[test]
+    fn another_text_is_parsed() {
+        let cache = ParseCache::prebuilt(PREBUILT);
+        let text = "flow main\n  finish 1\n";
+        let (tree, _) = cache.parse(Path::new(""), FileId(3), text);
+        assert_eq!(cache.stats(), (0, 1));
+        assert!(cache::same_tree(
+            FileId(3),
+            &tree,
+            &cache::parse(FileId(3), text).0
+        ));
+    }
 }

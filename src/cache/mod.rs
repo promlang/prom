@@ -7,6 +7,8 @@
 //!   `.prom-cache/ast/` under the project root, one file per source text.
 //!   `prom check --selfhost` also keeps there what the prom parser gives
 //!   for each file (`.prom-cache/selfhost/`, see [`SelfhostCache`]).
+//! - Built into the binary ([`ParseCache::prebuilt`]), for the selfhost
+//!   programs: `build.rs` reads them when prom is built.
 //!
 //! An entry on disk is found by a hash of its key and of the source text,
 //! and holds both in full: the key is the prom version and a fingerprint of
@@ -66,6 +68,7 @@ enum Mode {
     Memory,
     Disk,
     Unread,
+    Prebuilt(&'static [u8]),
 }
 
 /// Where the trees of files are kept between reads; see the module.
@@ -113,6 +116,13 @@ impl ParseCache {
         ParseCache::new(Mode::Unread)
     }
 
+    /// Trees read when prom was built (`selfhost.ast`, written by
+    /// `build.rs`): each tree is used for exactly the text it was read
+    /// from; any other text is read as with [`ParseCache::off`].
+    pub fn prebuilt(trees: &'static [u8]) -> Self {
+        ParseCache::new(Mode::Prebuilt(trees))
+    }
+
     /// Kept in this process (`prom lsp`).
     pub fn memory() -> Self {
         ParseCache::new(Mode::Memory)
@@ -155,6 +165,17 @@ impl ParseCache {
             Mode::Memory => self.in_memory(file, text),
             Mode::Disk => self.on_disk(root, file, text),
             Mode::Unread => (Arc::new(File::default()), vec![]),
+            Mode::Prebuilt(trees) => {
+                if let Some((ast, diags)) =
+                    prebuilt_tree(trees, text).and_then(|t| ast_codec::decode(file, t))
+                {
+                    self.hits.fetch_add(1, Ordering::Relaxed);
+                    return (Arc::new(ast), diags);
+                }
+                self.misses.fetch_add(1, Ordering::Relaxed);
+                let (ast, diags) = parse(file, text);
+                (Arc::new(ast), diags)
+            }
         }
     }
 
@@ -217,6 +238,22 @@ impl ParseCache {
         }
         (Arc::new(ast), diags)
     }
+}
+
+/// The bytes of the tree of `text` in `trees` (see `build.rs`: the number
+/// of files, then each text and its tree), if it has one.
+fn prebuilt_tree<'a>(trees: &'a [u8], text: &str) -> Option<&'a [u8]> {
+    let mut r = bytes::Reader::new(trees);
+    for _ in 0..r.len()? {
+        let n = r.len()?;
+        let same = r.bytes(n)? == text.as_bytes();
+        let n = r.len()?;
+        let tree = r.bytes(n)?;
+        if same {
+            return Some(tree);
+        }
+    }
+    None
 }
 
 /// Whether two trees of the file `file` are the same, span for span: their

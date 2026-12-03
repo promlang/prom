@@ -159,10 +159,16 @@ struct Frame<'c, 'p> {
 ///
 /// It also keeps the IR of the flows of the project, lowered the first time
 /// a run needs one ([`vm::IrCache`]).
+///
+/// And where the record types and choices are declared, by name: for each
+/// module that declares one, the first declaration of that name there
+/// ([`Runtime::type_decl`]), so finding a type does not look through every
+/// declaration of the project.
 #[derive(Default)]
 pub struct Shapes {
     shapes: Mutex<HashMap<usize, Shape>>,
     ir: vm::IrCache,
+    types: std::sync::OnceLock<HashMap<String, Vec<(usize, usize)>>>,
 }
 
 impl Shapes {
@@ -335,30 +341,16 @@ impl<'p, 'a> Runtime<'p, 'a> {
         };
         match q.parts.as_slice() {
             [n] => {
-                if let Some(d) = self.p.modules[m]
-                    .ast
-                    .decls
-                    .iter()
-                    .find(|d| is_type(d, &n.name))
-                {
-                    return Some((m, d));
-                }
-                let hits: Vec<(usize, &Decl)> = self
-                    .p
-                    .modules
-                    .iter()
-                    .enumerate()
-                    // The first declaration of each file, as `prom check`
-                    // reads a name declared twice in one file.
-                    .filter_map(|(i, x)| {
-                        x.ast
-                            .decls
-                            .iter()
-                            .find(|d| is_type(d, &n.name))
-                            .map(|d| (i, d))
-                    })
-                    .collect();
-                if hits.len() == 1 { Some(hits[0]) } else { None }
+                // The first declaration of each file, as `prom check` reads
+                // a name declared twice in one file: the one of module `m`,
+                // or else the only one in the project.
+                let hits = self.types().get(n.name.as_str())?;
+                let &(t, d) = match hits.iter().find(|(t, _)| *t == m) {
+                    Some(hit) => hit,
+                    None if hits.len() == 1 => &hits[0],
+                    None => return None,
+                };
+                Some((t, &self.p.modules[t].ast.decls[d]))
             }
             [module, n] => {
                 let t = self.module(m, &module.name)?;
@@ -371,6 +363,27 @@ impl<'p, 'a> Runtime<'p, 'a> {
             }
             _ => None,
         }
+    }
+
+    /// Where each record type and choice is declared ([`Shapes`]).
+    fn types(&self) -> &'p HashMap<String, Vec<(usize, usize)>> {
+        self.p.shapes.types.get_or_init(|| {
+            let mut types: HashMap<String, Vec<(usize, usize)>> = HashMap::new();
+            for (t, module) in self.p.modules.iter().enumerate() {
+                for (d, decl) in module.ast.decls.iter().enumerate() {
+                    let name = match decl {
+                        Decl::Record(r) => &r.name.name,
+                        Decl::Choice(c) => &c.name.name,
+                        _ => continue,
+                    };
+                    let at = types.entry(name.clone()).or_default();
+                    if at.last().is_none_or(|(last, _)| *last != t) {
+                        at.push((t, d));
+                    }
+                }
+            }
+            types
+        })
     }
 
     pub fn schema(&self, m: usize, t: &TypeRef) -> Schema {

@@ -17,41 +17,43 @@
 
 use super::*;
 
-/// A set of registers.
-#[derive(Clone, PartialEq)]
-struct Regs(Vec<u64>);
+/// A set of registers for each instruction, `words` words of 64 bits each,
+/// in one list: no list of its own per instruction, so the fixed point
+/// below allocates nothing as it goes round.
+struct Regs {
+    words: usize,
+    bits: Vec<u64>,
+}
 
 impl Regs {
-    fn new(n: usize) -> Regs {
-        Regs(vec![0; n.div_ceil(64)])
-    }
-
-    fn add(&mut self, r: Reg) {
-        if let Some(w) = self.0.get_mut(r as usize / 64) {
-            *w |= 1 << (r % 64);
+    fn new(sets: usize, regs: usize) -> Regs {
+        let words = regs.div_ceil(64);
+        Regs {
+            words,
+            bits: vec![0; sets * words],
         }
     }
 
-    fn remove(&mut self, r: Reg) {
-        if let Some(w) = self.0.get_mut(r as usize / 64) {
-            *w &= !(1 << (r % 64));
-        }
+    fn of(&self, i: usize) -> &[u64] {
+        &self.bits[i * self.words..(i + 1) * self.words]
     }
 
-    fn has(&self, r: Reg) -> bool {
-        self.0
-            .get(r as usize / 64)
-            .is_some_and(|w| w & (1 << (r % 64)) != 0)
+    fn has(&self, i: usize, r: Reg) -> bool {
+        (r as usize / 64) < self.words && self.of(i)[r as usize / 64] & (1 << (r % 64)) != 0
     }
+}
 
-    fn union(&mut self, other: &Regs) {
-        for (a, b) in self.0.iter_mut().zip(&other.0) {
-            *a |= b;
-        }
+/// Adds or removes register `r` in the set `set` (a register past the end
+/// is in no set).
+fn add(set: &mut [u64], r: Reg) {
+    if let Some(w) = set.get_mut(r as usize / 64) {
+        *w |= 1 << (r % 64);
     }
+}
 
-    fn all(&mut self) {
-        self.0.fill(!0);
+fn remove(set: &mut [u64], r: Reg) {
+    if let Some(w) = set.get_mut(r as usize / 64) {
+        *w &= !(1 << (r % 64));
     }
 }
 
@@ -78,32 +80,37 @@ impl Lower<'_, '_, '_> {
         let effects: Vec<Effect> = (0..n).map(|i| self.effect(i)).collect();
         let succs: Vec<Vec<usize>> = (0..n).map(|i| self.succs(i)).collect();
         // Live after each instruction, to a fixed point.
-        let mut live_out = vec![Regs::new(regs); n];
-        let mut live_in = vec![Regs::new(regs); n];
+        let mut live_out = Regs::new(n, regs);
+        let mut live_in = Regs::new(n, regs);
+        let words = live_out.words;
+        let (mut out, mut inn) = (vec![0u64; words], vec![0u64; words]);
         loop {
             let mut changed = false;
             for i in (0..n).rev() {
-                let mut out = Regs::new(regs);
+                out.fill(0);
                 for &s in &succs[i] {
                     if s < n {
-                        out.union(&live_in[s]);
+                        for (a, b) in out.iter_mut().zip(live_in.of(s)) {
+                            *a |= b;
+                        }
                     }
                 }
                 let e = &effects[i];
-                let mut inn = out.clone();
+                inn.copy_from_slice(&out);
                 if e.reads_all {
-                    inn.all();
+                    inn.fill(!0);
                 } else {
                     for &r in &e.sets {
-                        inn.remove(r);
+                        remove(&mut inn, r);
                     }
                     for &r in &e.reads {
-                        inn.add(r);
+                        add(&mut inn, r);
                     }
                 }
-                if out != live_out[i] || inn != live_in[i] {
-                    live_out[i] = out;
-                    live_in[i] = inn;
+                let at = i * words..(i + 1) * words;
+                if out[..] != live_out.bits[at.clone()] || inn[..] != live_in.bits[at.clone()] {
+                    live_out.bits[at.clone()].copy_from_slice(&out);
+                    live_in.bits[at].copy_from_slice(&inn);
                     changed = true;
                 }
             }
@@ -114,7 +121,7 @@ impl Lower<'_, '_, '_> {
         // A table entry (the values of a record, the values given to a
         // flow) belongs to one instruction; one used by more is left as it
         // is.
-        let mut users: HashMap<(u8, u32), usize> = HashMap::new();
+        let mut users: HashMap<(u8, u32), usize, BuildFnv> = HashMap::default();
         for ins in &self.code {
             if let Some(k) = table_of(ins) {
                 *users.entry(k).or_default() += 1;
@@ -128,7 +135,7 @@ impl Lower<'_, '_, '_> {
             let once = |r: Reg| e.reads.iter().filter(|&&x| x == r).count() == 1;
             // Read once, and not read again before it is set: after this
             // instruction, or by it (after it has read what it reads).
-            let dead = |r: Reg| once(r) && (!live_out[i].has(r) || e.sets.contains(&r));
+            let dead = |r: Reg| once(r) && (!live_out.has(i, r) || e.sets.contains(&r));
             let mv = |op: &mut Op| {
                 if let Op::Var(r, c) = *op
                     && dead(r)
