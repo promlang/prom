@@ -482,3 +482,31 @@ fn a_run_that_takes_too_long_is_504() {
         t.text
     );
 }
+
+/// `--selfhost` and `--selfhost=compare`: the flows, read by the front end
+/// written in prom, are listed and answer as they do by default.
+#[test]
+fn the_front_end_written_in_prom_serves_the_same() {
+    let dir = project("selfhost_list", "support", &[]);
+    let listing = |extra: &[&str]| {
+        let s = serve(&dir, ".", extra, None);
+        let r = get(&s.addr, "/");
+        assert_eq!(r.status, 200, "{}", r.text);
+        r.body
+    };
+    let want = listing(&[]);
+    assert_eq!(listing(&["--selfhost"]), want);
+    assert_eq!(listing(&["--selfhost=compare"]), want);
+
+    let dir = project("selfhost_run", "reply", REPLY);
+    for extra in [&[][..], &["--selfhost"], &["--selfhost=compare"]] {
+        let s = serve(&dir, "reply.prom", extra, None);
+        let r = post(
+            &s.addr,
+            "/flows/reply",
+            r#"{"message": "Is size M in stock?"}"#,
+        );
+        assert_eq!(r.status, 200, "{extra:?}: {}", r.text);
+        assert_eq!(r.body["result"], "Yes, size M is in stock.", "{extra:?}");
+    }
+}

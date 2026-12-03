@@ -643,3 +643,46 @@ what the printed tree contains:
 
 The diagnostics are printed to stderr in the format `prom check` uses:
 lexer errors first, then parser errors, each in the order found.
+
+## 7. Reading the tree back
+
+`prom run`, `prom test` and `prom serve` with `--selfhost` (`core.md`
+§10) run the tree of the parser written in prom. That tree, in this
+format, is read back into the tree the Rust parser builds (`src/ast.rs`,
+by `src/ast_read.rs`), and must be the same, place for place: the runtime
+uses those places in its errors and traces.
+
+The format holds where each node starts and ends, but the Rust tree keeps
+a few more places. They are found in the tokens of the same file
+(`prom tokens`, which the lexer written in prom gives too): a token starts
+at its `line` and `col`, and ends where the Rust lexer stops reading it in
+the source (a name typed decomposed, `1_000` and a text with escapes are
+longer than their `text`).
+
+- **Names** are the token where their node starts (a declaration's name,
+  a field, an option, an input, an argument, `name: value`), or a fixed
+  number of tokens after it (`set <name>`, `flow <name>`,
+  `for each <name>`, `knowledge <name>`, `test "..." for <name>`), or the
+  token where the node ends (the field of `a.b`, the list of `add x to
+  list`, the table of `remove`, the alias of `use`).
+- **Dotted names** (`run` targets, types, `pretend` targets, `expect
+  steps`, `with` documents) are read one part at a time from their first
+  token: each part is a name, with a `.` between parts. A `use` path is
+  read the same way, a `-` joining the parts of a segment.
+- **The last token of a node** (`end` in the Rust tree) is the token that
+  ends where the node ends.
+- **The prompt of an `ask`** is its `prompt` token; an `ask` with no
+  prompt has the place of its name instead.
+- **A record written as a block** runs on to its block's `dedent` token,
+  the first one after the node's last token (§2.2, the note on `record`).
+  `add <type> to <list>:` + a block is a record that starts at `to`, with
+  its type right after `add`.
+- The place of a statement that ends with a value (`if`, `when`, the
+  loops, `finish with`, `stop with`) ends where that value ends, as a
+  value's place does, a record block included.
+
+`tests/selfhost_tree.rs` checks that the two trees are the same, spans
+included, on every `.prom` file of the repository, on short inline cases,
+and (ignored by default) on randomly broken copies of those files, so the
+trees recovered after syntax errors are compared too. `--selfhost=compare`
+compares them on any project.

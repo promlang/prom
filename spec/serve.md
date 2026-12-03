@@ -32,6 +32,12 @@ The project is checked and loaded once, at start. A project with errors is
 not served (`prom check` shows them). Nothing is reloaded while the server
 runs: after editing a `.prom` file, a document or `prom.toml`, restart it.
 
+With `--selfhost`, the project is read and checked by the lexer, parser and
+checker written in prom, and the server runs the trees of that parser; it
+answers exactly as without the flag. `--selfhost=compare` reads it with both
+front ends first, says on stderr whether they agree, and does not start when
+they do not ([core.md](core.md) §10).
+
 ## Endpoints
 
 | Request | Reply |

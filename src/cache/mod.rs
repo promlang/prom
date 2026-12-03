@@ -65,6 +65,7 @@ enum Mode {
     Off,
     Memory,
     Disk,
+    Unread,
 }
 
 /// Where the trees of files are kept between reads; see the module.
@@ -104,6 +105,12 @@ impl ParseCache {
     /// No cache: every file is read again.
     pub fn off() -> Self {
         ParseCache::new(Mode::Off)
+    }
+
+    /// No file is read: every tree is empty, with no syntax errors. For
+    /// `--selfhost`, where the trees come from the parser written in prom.
+    pub fn unread() -> Self {
+        ParseCache::new(Mode::Unread)
     }
 
     /// Kept in this process (`prom lsp`).
@@ -147,6 +154,7 @@ impl ParseCache {
             }
             Mode::Memory => self.in_memory(file, text),
             Mode::Disk => self.on_disk(root, file, text),
+            Mode::Unread => (Arc::new(File::default()), vec![]),
         }
     }
 
@@ -208,6 +216,18 @@ impl ParseCache {
             write_entry(&path, &self.key, text, &payload);
         }
         (Arc::new(ast), diags)
+    }
+}
+
+/// Whether two trees of the file `file` are the same, span for span: their
+/// bytes in the parse cache are.
+pub fn same_tree(file: FileId, a: &File, b: &File) -> bool {
+    match (
+        ast_codec::encode(file, a, &[]),
+        ast_codec::encode(file, b, &[]),
+    ) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
     }
 }
 

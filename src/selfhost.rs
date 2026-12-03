@@ -20,7 +20,7 @@ use crate::check_json;
 use crate::diag::{Diagnostic, Severity};
 use crate::project::{self, Project};
 use crate::runtime::{Ai, Answer, AskRequest, Halt, Runtime};
-use crate::span::{FileId, Span};
+use crate::span::{FileId, SourceFile, Span};
 use crate::value::Value;
 use serde_json::Value as Json;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -290,23 +290,66 @@ pub fn check(
     check_cached(target, shown_root, false)
 }
 
-/// [`check`]; with `use_cache`, the trees of the Rust parser (used to load
-/// the project) and what the prom parser gives for each file are kept in
-/// `.prom-cache/` under the project root and taken from there when the
-/// file has not changed (`crate::cache`), and the native engine keeps the
-/// machine code of flows there (`.prom-cache/native/`). The document is the
-/// same either way.
+/// [`check`]; with `use_cache`, what the prom parser gives for each file is
+/// kept in `.prom-cache/` under the project root and taken from there when
+/// the file has not changed (`crate::cache`), and the native engine keeps
+/// the machine code of flows there (`.prom-cache/native/`). The document is
+/// the same either way.
 pub fn check_cached(
     target: &Path,
     shown_root: impl Fn(&Project) -> String,
     use_cache: bool,
 ) -> (Project, Result<Json, String>) {
-    let rust_cache = if use_cache {
-        ParseCache::disk()
-    } else {
-        ParseCache::off()
-    };
-    let (project, earlier, _syntax) = project::load_apart_cached(target, &rust_cache);
+    let (project, out) = front_end(target, shown_root, use_cache, false);
+    (project, out.map(|(doc, _)| doc))
+}
+
+/// Load the project of `target` with the front end written in prom, for
+/// `prom run`, `prom test` and `prom serve` with `--selfhost`: the prom
+/// lexer and parser read every file, the prom checker checks the project,
+/// and the tree of every module is the prom parser's, read back into the
+/// Rust tree ([`crate::ast_read`]), so the runtime runs it as it runs the
+/// Rust parser's. Gives the project and the document of
+/// `prom check --json`; the trees are there when the document has no
+/// errors. The Rust lexer and parser read no file of the project.
+pub fn load_cached(
+    target: &Path,
+    shown_root: impl Fn(&Project) -> String,
+    use_cache: bool,
+) -> (Project, Result<Json, String>) {
+    let (mut project, out) = front_end(target, shown_root, use_cache, true);
+    let doc = out.and_then(|(doc, trees)| {
+        let errors = doc["errors"].as_u64().unwrap_or(0);
+        for (m, tree) in project.modules.iter_mut().zip(trees) {
+            match tree {
+                Ok(tree) => m.ast = std::sync::Arc::new(tree),
+                // A file with syntax errors may have a tree the Rust parser
+                // would give otherwise; it is never run.
+                Err(_) if errors > 0 => {}
+                Err(e) => {
+                    return Err(format!("cannot read the tree of {}: {e}", m.path.display()));
+                }
+            }
+        }
+        Ok(doc)
+    });
+    (project, doc)
+}
+
+/// The tree of each module of a project, in order.
+type Trees = Vec<Result<crate::ast::File, String>>;
+
+/// Load the project of `target` without reading its files with the Rust
+/// lexer and parser, and check it with the prom lexer, parser and checker,
+/// on a thread with a large stack; with `trees`, also read the prom
+/// parser's tree of every module into the Rust tree.
+fn front_end(
+    target: &Path,
+    shown_root: impl Fn(&Project) -> String,
+    use_cache: bool,
+    trees: bool,
+) -> (Project, Result<(Json, Trees), String>) {
+    let (project, earlier, _) = project::load_apart_cached(target, &ParseCache::unread());
     let root = shown_root(&project);
     if use_cache {
         selfhost_cached(&project.root);
@@ -318,8 +361,53 @@ pub fn check_cached(
         true => Session::with_cache(SelfhostCache::new(&project.root, sources_hash())),
         false => Session::new(),
     };
-    let doc = on_large_stack(|| session().check(&project, &earlier, &root));
-    (project, doc)
+    let out = on_large_stack(|| {
+        let mut s = session();
+        let doc = s.check(&project, &earlier, &root)?;
+        let mut read = vec![];
+        if trees {
+            for m in &project.modules {
+                let file = project.sources.get(m.file);
+                read.push(s.read(&file.text).and_then(|r| tree_of(file, m.file, &r)));
+            }
+        }
+        Ok((doc, read))
+    });
+    (project, out)
+}
+
+/// The tree of a file from what `parser.read_of` gives for it, as the Rust
+/// tree, with its spans in the file `id`.
+pub fn tree_of(source: &SourceFile, id: FileId, read: &Value) -> Result<crate::ast::File, String> {
+    let read = read.to_json();
+    crate::ast_read::read(source, id, &read["tokens"], &read["tree"])
+}
+
+/// What differs between two trees of the file `id`, or `None` when they
+/// are the same, span for span: the first line where they differ, written
+/// with `{:#?}`, with the lines around it.
+pub fn tree_differences(
+    id: FileId,
+    want: &crate::ast::File,
+    got: &crate::ast::File,
+) -> Option<String> {
+    if cache::same_tree(id, want, got) {
+        return None;
+    }
+    let (w, g) = (format!("{want:#?}"), format!("{got:#?}"));
+    let (w, g): (Vec<&str>, Vec<&str>) = (w.lines().collect(), g.lines().collect());
+    let at = (0..w.len().max(g.len()))
+        .find(|&i| w.get(i) != g.get(i))
+        .unwrap_or(0);
+    let around = |lines: &[&str]| {
+        let from = at.saturating_sub(6).min(lines.len());
+        lines[from..(at + 3).min(lines.len())].join("\n")
+    };
+    Some(format!(
+        "      rust:\n{}\n      prom:\n{}",
+        around(&w),
+        around(&g)
+    ))
 }
 
 /// The diagnostics of a document, turned back into [`Diagnostic`]s with

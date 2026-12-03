@@ -21,7 +21,7 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 const USAGE: &str = "prom serve <file-or-folder> [--port 8080] [--host 127.0.0.1] [--workers N] \
-[--max-body 1MB] [--timeout 300] [--no-trace] [--unsafe-reuse-answers]";
+[--max-body 1MB] [--timeout 300] [--no-trace] [--unsafe-reuse-answers] [--selfhost[=compare]]";
 /// The most worker threads `--workers` takes, and the cap on the default
 /// (one per CPU).
 const MAX_WORKERS: usize = 256;
@@ -134,6 +134,7 @@ pub fn cmd_serve(args: &[String]) -> ExitCode {
     let (mut target, mut host, mut port) = (None, "127.0.0.1".to_string(), 8080u16);
     let (mut workers, mut max_body, mut timeout, mut tracing) = (None, 1024 * 1024, 300u64, true);
     let mut reuse = false;
+    let mut front = super::Front::Rust;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let flag = a.as_str();
@@ -143,6 +144,10 @@ pub fn cmd_serve(args: &[String]) -> ExitCode {
         }
         if flag == "--unsafe-reuse-answers" {
             reuse = true;
+            continue;
+        }
+        if let Some(f) = super::Front::from_flag(flag) {
+            front = f;
             continue;
         }
         if !flag.starts_with("--") {
@@ -185,7 +190,7 @@ pub fn cmd_serve(args: &[String]) -> ExitCode {
         eprintln!("prom serve: {target} does not exist");
         return ExitCode::from(2);
     }
-    let Some(project) = load_checked(path, true) else {
+    let Some(project) = load_checked(path, true, front) else {
         return ExitCode::FAILURE;
     };
     let folder = path.is_dir();

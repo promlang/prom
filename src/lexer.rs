@@ -654,7 +654,7 @@ impl<'a> Lexer<'a> {
 /// The `{XXXX}` part of a `\u{XXXX}` escape at the start of `rest`: 1 to 6
 /// hex digits naming a Unicode scalar value. Gives the character and how many
 /// bytes the braces and digits take, or `None` when it is not valid.
-fn unicode_escape(rest: &str) -> Option<(char, usize)> {
+pub(crate) fn unicode_escape(rest: &str) -> Option<(char, usize)> {
     let body = rest.strip_prefix('{')?;
     let close = body.find('}')?;
     let digits = &body[..close];

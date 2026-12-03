@@ -630,11 +630,106 @@ The Rust checker stays the default. `--selfhost` could replace it when:
 2. **Loading in prom**, if prom is to check itself with no Rust in the
    front end: E0200, E0205 and E0209 need file system access and a TOML
    parser with the same messages.
-3. **Everything else the Rust checker feeds.** `prom run`, `prom test`,
-   `prom serve` and `prom lsp` use the Rust tree and the Rust checker's
-   results (the flows, the uses, the focus), not only the document. The
-   runtime would need to run from the prom tree, or the prom checker give
-   what they need.
+3. **Everything else the Rust checker feeds.** Done for `prom run`,
+   `prom test` and `prom serve` (below): they run the prom tree. `prom lsp`
+   still uses the Rust tree and the Rust checker's results (definitions,
+   hover, completion), and so does `--estimate`.
 4. **Time at it.** `--selfhost=compare` on real projects for a release or
    two, with no difference reported, and the random comparisons run on
    every change to either checker.
+
+## `--selfhost` on `prom run`, `prom test` and `prom serve`
+
+The front end written in prom now drives the commands that run programs,
+not only `prom check`:
+
+```sh
+prom run --selfhost examples/reply/reply.prom "Is size M in stock?"
+prom test --selfhost --offline examples/support
+prom serve --selfhost examples/support
+prom test --selfhost=compare --offline examples/support   # both front ends first
+```
+
+With `--selfhost`, the project is loaded as for `prom check --selfhost`
+(finding its files and reading `prom.toml` stay in Rust), and no file of
+it is read by the Rust lexer or parser: `parser.read_of` reads each one and
+`checker.check` checks the project. When the prom checker finds errors,
+they are printed as `prom check` prints them, followed by the usual
+`cannot run:` line, and nothing runs. Otherwise the tree of each module is
+the prom parser's, read back into the Rust tree (`src/ast_read.rs`), and
+from there everything is as without the flag: lowering, the virtual
+machine, the tree interpreter or the native engine, the tests, the traces
+and the server. The output and the exit code are the same, byte for byte.
+`prom check --selfhost` no longer reads the project with the Rust parser
+either; it never used its trees.
+
+`--selfhost=compare` reads and checks the project with both front ends and
+compares the two checkers' documents (as `prom check --selfhost=compare`
+does) and the tree of every module, span for span. It prints `same:` or
+`differ:` with each difference on stderr, so the output of the run on
+stdout stays the same; on a difference it exits with 1 without running.
+CI runs `prom test --selfhost=compare --offline` on every example and on
+`selfhost/`.
+
+### Reading the tree back
+
+The `prom ast` format has where every node starts and ends, but the Rust
+tree keeps more places: the span of every name, of each part of a dotted
+name, of a node's last token, of an `ask`'s prompt, and, for a record
+written as a block, the end of its block. The runtime shows them in its
+errors and traces, so they must be right. They come from the tokens the
+prom lexer gives (`read_of` returns them with the tree): each token starts
+at its line and column, and ends where the Rust lexer would stop reading
+it, measured in the source. `spec/ast.md` §7 lists where each place is
+found. Nothing in the format had to change.
+
+`tests/selfhost_tree.rs` reads the prom tree of every `.prom` file under
+`examples/`, `tests/fixtures/` and `selfhost/` (error fixtures and broken
+lexer samples included, 115 files) and 8 inline cases (records written as
+blocks, nested and at the end of a file with no final newline, `add`
+blocks, test blocks, decomposed names, escapes, `ask` lines with every
+part, `\r\n` and a byte order mark, syntax errors inside blocks), and
+compares it with the Rust parser's tree as the parse cache writes it,
+spans included. All are the same. Its ignored second test breaks copies
+of those files at random, as `tests/selfhost_parser.rs` does, and compares
+the trees the two parsers recover: 12,000 inputs (seeds 7, 99, 12345 and
+2026, 3,000 each), all the same.
+
+```sh
+cargo test --test selfhost_tree -- --nocapture
+PROM_CASES=3000 PROM_SEED=7 cargo test --release --test selfhost_tree -- --ignored --nocapture
+```
+
+`tests/cli.rs` checks that `prom run` and `prom test` print the same with
+`--selfhost` and `--selfhost=compare` (results, stops, checker errors,
+syntax errors), `tests/serve.rs` that `prom serve` lists and runs flows
+the same, and `tests/engines.rs` that, on every engine, the tests of every
+example and of `selfhost/` give the same outcomes on the prom trees.
+
+### Speed
+
+`prom test --offline`, release build, whole command, best of five (the
+`--no-cache` column, best of three, reads every file with the prom parser
+again; otherwise what it gives is kept in `.prom-cache/selfhost/`):
+
+| Target | `prom test` | `--selfhost` | `--selfhost --no-cache` |
+|---|---|---|---|
+| `examples/reply/reply.prom` | 4 ms | 16 ms | 24 ms |
+| `examples/shop/shop.prom` | 5 ms | 17 ms | 24 ms |
+| `examples/support` | 5 ms | 17 ms | 28 ms |
+| `examples/invoice` | 5 ms | 17 ms | 27 ms |
+| `examples/review/review.prom` | 4 ms | 15 ms | 23 ms |
+| `examples/email-triage/email-triage.prom` | 5 ms | 17 ms | 24 ms |
+| `examples/invoice-check/invoice-check.prom` | 4 ms | 16 ms | 25 ms |
+| `examples/moderation` | 5 ms | 16 ms | 26 ms |
+| `examples/faq-bot/faq-bot.prom` | 4 ms | 15 ms | 23 ms |
+| `selfhost` | 14 ms | 180 ms | 565 ms |
+
+On the examples, about 10 ms of the difference is loading the selfhost
+programs themselves (the Rust parser on their 7,000 lines, from the parse
+cache when it can); the prom checker and reading the trees back take the
+rest. Reading a tree back is a small part of it on the examples (well
+under a millisecond each); on `selfhost/` it is about 15 ms per 2,000
+lines (about 70 ms of the 180 ms), half of it turning the prom values of
+the tokens and the tree into JSON first. Reading the values directly would
+save that half.

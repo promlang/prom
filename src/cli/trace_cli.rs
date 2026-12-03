@@ -354,7 +354,7 @@ pub fn cmd_replay(args: &[String]) -> ExitCode {
         );
         return ExitCode::FAILURE;
     }
-    let Some(project) = load_checked(&program, true) else {
+    let Some(project) = load_checked(&program, true, super::Front::Rust) else {
         return ExitCode::FAILURE;
     };
     let Some(m) = project.entry else {

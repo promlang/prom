@@ -11,7 +11,9 @@
 //!   messages included;
 //! - the checker written in prom (`prom check --selfhost`): the whole
 //!   document of `prom check --json`, which the prom lexer, parser and
-//!   checker build by running thousands of flows.
+//!   checker build by running thousands of flows;
+//! - the tests again, on the trees of the parser written in prom
+//!   (`prom test --selfhost`), which must give the same outcomes.
 //!
 //! All must agree exactly, byte for byte, and the checker written in prom
 //! must agree with the Rust one. The virtual machine and the native engine
@@ -57,12 +59,10 @@ fn targets(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// What one engine gives for `target`, as text: the outcome of each test,
-/// then the document of `prom check --selfhost --json`; and that document.
-fn results(target: &Path) -> (String, Option<serde_json::Value>) {
+/// The outcome of each test of a project, offline, as text.
+fn test_outcomes(p: &project::Project) -> String {
     let mut out = String::new();
-    let (p, _) = project::load(target);
-    for r in testing::run_tests(&p, None) {
+    for r in testing::run_tests(p, None) {
         let outcome = match r.outcome {
             Outcome::Pass => "pass".to_string(),
             Outcome::Fail(why) => format!("fail: {why}"),
@@ -70,7 +70,25 @@ fn results(target: &Path) -> (String, Option<serde_json::Value>) {
         };
         out.push_str(&format!("test {} {:?}: {outcome}\n", r.module, r.name));
     }
-    let (_, doc) = selfhost::check(target, |_| ".".to_string());
+    out
+}
+
+/// What one engine gives for `target`, as text: the outcome of each test,
+/// then the document of `prom check --selfhost --json`; and that document.
+/// The tests give the same outcomes when the project is read by the front
+/// end written in prom (`prom test --selfhost`), on the prom parser's trees.
+fn results(target: &Path) -> (String, Option<serde_json::Value>) {
+    let (p, _) = project::load(target);
+    let mut out = test_outcomes(&p);
+    let (from_prom, doc) = selfhost::load_cached(target, |_| ".".to_string(), false);
+    if doc.is_ok() {
+        assert_eq!(
+            test_outcomes(&from_prom),
+            out,
+            "{}: the tests on the trees of the parser written in prom",
+            target.display()
+        );
+    }
     match doc {
         Ok(doc) => {
             out.push_str(&check_json::write_document(&doc));

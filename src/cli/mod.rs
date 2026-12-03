@@ -88,6 +88,11 @@ Usage:
 `run`, `test`, `check --selfhost`, `replay` and `serve` take --native: run
 flows on the experimental native engine (Cranelift), as PROM_ENGINE=native does.
 
+`run`, `test` and `serve` take --selfhost, like `check`: read and check the
+program with the lexer, parser and checker written in prom (selfhost/) and run
+the prom parser's trees, with the same output; --selfhost=compare reads it with
+both front ends first and reports any difference on stderr.
+
 The AI key is read from ANTHROPIC_API_KEY (or the variable named in prom.toml).
 ";
 
@@ -182,28 +187,41 @@ fn cmd_lsp() -> ExitCode {
     }
 }
 
-/// Which checker `prom check` runs.
+/// Which front end reads and checks the program: on `prom check`, which
+/// checker runs; on `prom run`, `test` and `serve`, also which parser's
+/// trees are run.
 #[derive(Clone, Copy, PartialEq)]
-enum Checker {
-    /// The Rust checker (`src/check.rs`), the default.
+pub(crate) enum Front {
+    /// The Rust lexer, parser and checker (`src/check.rs`), the default.
     Rust,
-    /// The checker written in prom (`selfhost/`), `--selfhost`.
+    /// The lexer, parser and checker written in prom (`selfhost/`),
+    /// `--selfhost`.
     Prom,
     /// Both, compared, `--selfhost=compare`.
     Compare,
 }
 
+impl Front {
+    /// The front end a flag asks for: `--selfhost` or `--selfhost=compare`.
+    pub(crate) fn from_flag(flag: &str) -> Option<Front> {
+        match flag {
+            "--selfhost" => Some(Front::Prom),
+            "--selfhost=compare" => Some(Front::Compare),
+            _ => None,
+        }
+    }
+}
+
 fn cmd_check(args: &[String]) -> ExitCode {
     let mut json = false;
-    let mut checker = Checker::Rust;
+    let mut checker = Front::Rust;
     let mut target = None;
     let mut use_cache = true;
     for a in args {
         match a.as_str() {
             "--json" => json = true,
             "--no-cache" => use_cache = false,
-            "--selfhost" => checker = Checker::Prom,
-            "--selfhost=compare" => checker = Checker::Compare,
+            _ if let Some(f) = Front::from_flag(a) => checker = f,
             "--help" | "-h" => {
                 print!("{USAGE}");
                 return ExitCode::SUCCESS;
@@ -228,11 +246,11 @@ fn cmd_check(args: &[String]) -> ExitCode {
     let color = std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none();
     let cwd = std::env::current_dir().unwrap_or_default();
     match checker {
-        Checker::Rust => {}
+        Front::Rust => {}
         #[cfg(not(target_arch = "wasm32"))]
-        Checker::Prom => return check_selfhost(path, json, color, &cwd, use_cache),
+        Front::Prom => return check_selfhost(path, json, color, &cwd, use_cache),
         #[cfg(not(target_arch = "wasm32"))]
-        Checker::Compare => return compare_checkers(path, &cwd, use_cache),
+        Front::Compare => return compare_checkers(path, &cwd, use_cache),
         #[cfg(target_arch = "wasm32")]
         _ => {
             eprintln!("prom check: --selfhost is not available here");
@@ -530,16 +548,27 @@ fn paint(color: bool, code: &str, s: &str) -> String {
     }
 }
 
-/// Load and check a project; print problems. `None` if it has errors.
-fn load_checked(path: &Path, use_cache: bool) -> Option<Project> {
+/// Load and check a project with the front end `front`; print problems.
+/// `None` if it has errors (or, with `--selfhost=compare`, if the two front
+/// ends differ).
+pub(crate) fn load_checked(path: &Path, use_cache: bool, front: Front) -> Option<Project> {
     let color = std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none();
     let cwd = std::env::current_dir().unwrap_or_default();
+    let (project, diagnostics) = match front {
+        Front::Rust => {
+            let report = check_json::run_cached(path, &parse_cache(use_cache));
+            (report.project, report.diagnostics)
+        }
+        Front::Prom => prom_front(path, use_cache, &cwd)?,
+        Front::Compare => compare_fronts(path, use_cache, &cwd)?,
+    };
     let style = Style { color, root: cwd };
-    let report = check_json::run_cached(path, &parse_cache(use_cache));
-    let errors = report.errors();
-    let project = report.project;
+    let errors = diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .count();
     if errors > 0 {
-        for d in &report.diagnostics {
+        for d in &diagnostics {
             eprintln!("{}", render(d, &project.sources, &style));
         }
         eprintln!(
@@ -550,6 +579,97 @@ fn load_checked(path: &Path, use_cache: bool) -> Option<Project> {
     }
     crate::runtime::set_native_cache(use_cache.then_some(project.root.as_path()));
     Some(project)
+}
+
+/// `--selfhost` on `prom run`, `test` and `serve`: the project read by the
+/// lexer and parser written in prom, with their trees, and the problems the
+/// checker written in prom finds, in the order `prom check` shows them.
+fn prom_front(path: &Path, use_cache: bool, cwd: &Path) -> Option<(Project, Vec<Diagnostic>)> {
+    let (project, doc) = crate::selfhost::load_cached(path, |p| shown_root(p, cwd), use_cache);
+    match doc {
+        Ok(doc) => {
+            let diagnostics = crate::selfhost::diagnostics(&project, &doc);
+            Some((project, diagnostics))
+        }
+        Err(e) => {
+            eprintln!("prom: the front end written in prom failed: {e}");
+            None
+        }
+    }
+}
+
+/// `--selfhost=compare` on `prom run`, `test` and `serve`: read and check
+/// the project with both front ends, and compare the documents of the two
+/// checkers and the tree of every module, span for span. Says on stderr
+/// whether they are the same; when they are, gives the project of the
+/// front end written in prom.
+fn compare_fronts(path: &Path, use_cache: bool, cwd: &Path) -> Option<(Project, Vec<Diagnostic>)> {
+    let started = std::time::Instant::now();
+    let report = check_json::run_cached(path, &parse_cache(use_cache));
+    let root = shown_root(&report.project, cwd);
+    let rust_doc = check_json::json(&report, &root);
+    let rust_took = started.elapsed();
+    let rust: serde_json::Value =
+        serde_json::from_str(&rust_doc).expect("prom check --json gives JSON");
+
+    let started = std::time::Instant::now();
+    let (project, prom_doc) = crate::selfhost::load_cached(path, |_| root.clone(), use_cache);
+    let prom_took = started.elapsed();
+    let prom = match prom_doc {
+        Ok(doc) => doc,
+        Err(e) => {
+            eprintln!("differ: the front end written in prom failed: {e}");
+            return None;
+        }
+    };
+    let mut differences = vec![];
+    let document = crate::selfhost::differences(&rust, &prom).or_else(|| {
+        (check_json::write_document(&prom) != rust_doc)
+            .then(|| "    the two documents are written differently".to_string())
+    });
+    if let Some(d) = document {
+        differences.push(format!("  the checkers' documents:\n{d}"));
+    }
+    let (want, got) = (&report.project.modules, &project.modules);
+    if want.len() != got.len() {
+        differences.push(format!(
+            "  the projects: {} modules from Rust, {} from prom",
+            want.len(),
+            got.len()
+        ));
+    }
+    for (a, b) in want.iter().zip(got) {
+        let d = if a.rel != b.rel || a.file != b.file {
+            Some(format!("    {} from Rust, {} from prom", a.rel, b.rel))
+        } else {
+            crate::selfhost::tree_differences(a.file, &a.ast, &b.ast)
+        };
+        if let Some(d) = d {
+            differences.push(format!("  the trees of {}:\n{d}", a.rel));
+        }
+    }
+    let timings = format!(
+        "Rust front end {:.3} s, prom front end {:.3} s",
+        rust_took.as_secs_f64(),
+        prom_took.as_secs_f64()
+    );
+    if !differences.is_empty() {
+        eprintln!(
+            "differ: the Rust front end and the front end written in prom disagree on {}\n{}\n({timings})",
+            path.display(),
+            differences.join("\n")
+        );
+        return None;
+    }
+    eprintln!(
+        "same: both front ends give the same trees and document for {} ({}, {}, {}; {timings})",
+        path.display(),
+        plural(got.len(), "module"),
+        plural(report.errors(), "error"),
+        plural(report.warnings(), "warning"),
+    );
+    let diagnostics = crate::selfhost::diagnostics(&project, &prom);
+    Some((project, diagnostics))
 }
 
 fn cmd_run(args: &[String]) -> ExitCode {
@@ -565,6 +685,7 @@ pub(crate) fn run_flow(cmd: &str, args: &[String], built: Option<(Project, Strin
     let is_built = built.is_some();
     let mut no_trace = false;
     let mut use_cache = true;
+    let mut front = Front::Rust;
     let mut dev = DevOptions::default();
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -576,6 +697,7 @@ pub(crate) fn run_flow(cmd: &str, args: &[String], built: Option<(Project, Strin
         match a.as_str() {
             "--no-trace" => no_trace = true,
             "--no-cache" => use_cache = false,
+            _ if !is_built && let Some(f) = Front::from_flag(a) => front = f,
             "--flow" if !is_built => flow_name = it.next().cloned(),
             "--input" => input_json = it.next().cloned(),
             _ if file.is_none() && !is_built => file = Some(a.clone()),
@@ -599,7 +721,7 @@ pub(crate) fn run_flow(cmd: &str, args: &[String], built: Option<(Project, Strin
                 eprintln!("{cmd}: give a .prom file, e.g. `prom run reply.prom \"Hello\"`");
                 return ExitCode::from(2);
             };
-            let Some(project) = load_checked(Path::new(&file), use_cache) else {
+            let Some(project) = load_checked(Path::new(&file), use_cache, front) else {
                 return ExitCode::FAILURE;
             };
             (project, file)
@@ -848,6 +970,7 @@ fn cmd_ast(args: &[String]) -> ExitCode {
 fn cmd_test(args: &[String]) -> ExitCode {
     let color = std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none();
     let (mut offline, mut use_cache, mut target) = (false, true, None);
+    let mut front = Front::Rust;
     let mut dev = DevOptions::default();
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -859,6 +982,7 @@ fn cmd_test(args: &[String]) -> ExitCode {
         match a.as_str() {
             "--offline" => offline = true,
             "--no-cache" => use_cache = false,
+            _ if let Some(f) = Front::from_flag(a) => front = f,
             _ if a.starts_with("--") => {
                 eprintln!("prom test: unknown option `{a}`");
                 return ExitCode::from(2);
@@ -874,7 +998,7 @@ fn cmd_test(args: &[String]) -> ExitCode {
         return code;
     }
     let target = target.unwrap_or(".");
-    let Some(project) = load_checked(Path::new(target), use_cache) else {
+    let Some(project) = load_checked(Path::new(target), use_cache, front) else {
         return ExitCode::FAILURE;
     };
     // `prom test reply.prom` with no prom.toml runs only that file's tests.

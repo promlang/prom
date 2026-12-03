@@ -66,7 +66,7 @@ pub fn cmd_build(args: &[String]) -> ExitCode {
         );
         return ExitCode::FAILURE;
     }
-    let Some(project) = load_checked(Path::new(&target), use_cache) else {
+    let Some(project) = load_checked(Path::new(&target), use_cache, super::Front::Rust) else {
         return ExitCode::FAILURE;
     };
     let (m, flow) = match pick_flow(&project, flow_name.as_deref()) {

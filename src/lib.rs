@@ -2,6 +2,7 @@
 
 pub mod ast;
 pub mod ast_dump;
+pub mod ast_read;
 pub mod cache;
 pub mod check;
 pub mod check_json;

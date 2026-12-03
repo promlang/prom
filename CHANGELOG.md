@@ -8,6 +8,26 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Added
 
+- `--selfhost` and `--selfhost=compare` on `prom run`, `prom test` and
+  `prom serve` (PROM-44; spec/core.md §10, spec/ast.md §7,
+  selfhost/README.md): the program is read and checked by the lexer,
+  parser and checker written in prom, and the trees of that parser are
+  run. Each is read back into the Rust tree, span for span, from the
+  `prom ast` format and the tokens of the prom lexer (`src/ast_read.rs`);
+  then lowering and every engine run as before. The output and exit code
+  are those of the default path, byte for byte; when the prom checker
+  finds errors, its report is shown and nothing runs. The Rust lexer and
+  parser read no file of the project (nor, now, on `prom check
+  --selfhost`, which never used their trees). `--selfhost=compare` reads
+  the project with both front ends, compares the checkers' documents and
+  every module's tree, and says `same:` or `differ:` on stderr; on a
+  difference nothing runs. `tests/selfhost_tree.rs` compares the trees on
+  every `.prom` file of the repository and on inline cases (and, ignored
+  by default, on 12,000 randomly broken files: all the same); CI runs
+  `prom test --selfhost=compare --offline` on every example and on
+  `selfhost/`. On an example, `prom test --selfhost` takes about 16 ms
+  instead of 5 ms (release build).
+
 - `prom build <file-or-folder> [-o out] [--flow name]` (PROM-43,
   milestone M7 part 3; experimental; spec/core.md §10, spec/ir.md §9):
   a standalone executable that runs one flow the way `prom run` does, with
