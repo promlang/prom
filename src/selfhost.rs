@@ -494,7 +494,13 @@ fn files_under(root: &Path, dir: &Path, out: &mut Vec<Value>) {
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_dir() {
+        // The type the listing of the folder gives, without asking the file
+        // system again; a link is followed, as `Path::is_dir` does.
+        let is_dir = match entry.file_type() {
+            Ok(t) if !t.is_symlink() => t.is_dir(),
+            _ => path.is_dir(),
+        };
+        if is_dir {
             files_under(root, &path, out);
         } else {
             out.push(Value::text(relative(root, &path)));
