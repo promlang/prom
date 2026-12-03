@@ -58,57 +58,78 @@ branches has:
 
 # ----- the statements of the tree -----
 
-# A line of a flow (spec/ast.md §4.4), with the fields the checker reads.
+# A line of a flow (spec/ast.md §4.4), with every field the parser gives
+# it (checker.prom, `tree`).
 statement is one of:
     "ask" has:
         line: integer
         col: integer
+        end_line: integer
+        end_col: integer
         name: text
         about: list of values.expr, optional
         answer: checker.type_node
         using: text, optional
+        with: list of text
+        prompt: text
     "set" has:
         line: integer
         col: integer
+        end_line: integer
+        end_col: integer
         name: text
         value: values.expr
     "add" has:
         line: integer
         col: integer
+        end_line: integer
+        end_col: integer
         list: text
         value: values.expr
     set_entry has:
         line: integer
         col: integer
+        end_line: integer
+        end_col: integer
         table: text
         key: values.expr
         value: values.expr
     remove has:
         line: integer
         col: integer
+        end_line: integer
+        end_col: integer
         table: text
         key: values.expr
     "if" has:
         line: integer
         col: integer
+        end_line: integer
+        end_col: integer
         condition: values.expr
         body: list of statement
         else_body: list of statement, optional
     "when" has:
         line: integer
         col: integer
+        end_line: integer
+        end_col: integer
         subject: values.expr
         arms: list of when_arm
         otherwise_body: list of statement, optional
     for_each has:
         line: integer
         col: integer
+        end_line: integer
+        end_col: integer
         variable: text
         in: values.expr
         body: list of statement
     for_range has:
         line: integer
         col: integer
+        end_line: integer
+        end_col: integer
         variable: text
         from: values.expr
         to: values.expr
@@ -116,15 +137,21 @@ statement is one of:
     repeat_while has:
         line: integer
         col: integer
+        end_line: integer
+        end_col: integer
         condition: values.expr
         body: list of statement
     "finish" has:
         line: integer
         col: integer
+        end_line: integer
+        end_col: integer
         value: values.expr, optional
     "stop" has:
         line: integer
         col: integer
+        end_line: integer
+        end_col: integer
         message: values.expr
     hand_over has:
         line: integer
@@ -136,13 +163,22 @@ statement is one of:
     "together" has:
         line: integer
         col: integer
+        end_line: integer
+        end_col: integer
         branches: list of statement
     expression has:
         line: integer
         col: integer
+        end_line: integer
+        end_col: integer
         value: values.expr
 
 when_arm has:
+    kind: text           "when_arm"
+    line: integer
+    col: integer
+    end_line: integer
+    end_col: integer
     values: list of values.expr
     body: list of statement
 

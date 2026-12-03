@@ -159,7 +159,11 @@ mod off {
     #[derive(Clone, Copy)]
     pub(crate) enum NativeFn {}
 
-    pub(in crate::runtime) fn code(_: &IrCache, _: &Ir) -> Option<NativeFn> {
+    pub(in crate::runtime) fn code(
+        _: &IrCache,
+        _: &Ir,
+        _: Option<&std::path::Path>,
+    ) -> Option<NativeFn> {
         None
     }
 

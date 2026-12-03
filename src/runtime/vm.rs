@@ -736,7 +736,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
     #[inline]
     fn run_ir(&mut self, ir: &Ir, base: usize) -> Result<Value, Halt> {
         if self.engine == Engine::Native
-            && let Some(code) = native::code(&self.p.shapes.ir, ir)
+            && let Some(code) = native::code(&self.p.shapes.ir, ir, self.p.shapes.code_cache())
         {
             return native::run(self, ir, base, code);
         }
@@ -1855,7 +1855,8 @@ impl<'p, 'a> Runtime<'p, 'a> {
         let c = &ir.calls[call as usize];
         let callee = self.ir_of(c.id, c.module, c.decl);
         if !callee.distinct_inputs
-            || self.engine == Engine::Native && native::code(&self.p.shapes.ir, callee).is_some()
+            || self.engine == Engine::Native
+                && native::code(&self.p.shapes.ir, callee, self.p.shapes.code_cache()).is_some()
         {
             let v = self.vm_call(ir, base, call)?;
             put(&mut self.stack[base + dst as usize], v);
@@ -1974,6 +1975,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                             in_order: false,
                             record,
                             engine,
+                            trusted: false,
                             irs: irs.clone(),
                             stack: frame.to_vec(),
                             frames: vec![],

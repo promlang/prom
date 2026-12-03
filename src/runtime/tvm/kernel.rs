@@ -69,6 +69,11 @@ impl<'p> Runtime<'p, '_> {
                     };
                     std::ptr::write(out as *mut Text, t);
                 }
+                // Most texts are ASCII, which normalizing leaves as they are
+                // (as today's `normalize` gives a text already in NFC).
+                KFn::Normalize if fl.text(fr, a[0]).as_str().is_ascii() => {
+                    std::ptr::write(out as *mut Text, fl.text(fr, a[0]).clone());
+                }
                 KFn::CharacterOf
                 | KFn::Trim
                 | KFn::Lower
@@ -99,7 +104,13 @@ impl<'p> Runtime<'p, '_> {
                         .collect();
                     let refs: Vec<&Value> = values.iter().collect();
                     let v = text_builtin(name, TextFn::of(name), &refs)?;
-                    self.t_adopt(prog, fl, fr, dst, &v)?;
+                    match (f, &v) {
+                        // A list of texts made here: its block, at once.
+                        (KFn::Lines | KFn::Split, Value::List(items)) => {
+                            (out as *mut *mut u8).write(text_list(items));
+                        }
+                        _ => self.t_adopt_made(prog, fl, fr, dst, &v)?,
+                    }
                 }
                 KFn::ReadFile => {
                     let s = read_project_file(self.p, fl.text(fr, a[0]).as_str())?;
@@ -107,20 +118,7 @@ impl<'p> Runtime<'p, '_> {
                 }
                 KFn::Characters => {
                     let chars = fl.text(fr, a[0]).characters();
-                    let b = if chars.is_empty() {
-                        Layouts::empty_list_block()
-                    } else {
-                        let b = Layouts::new_block(24 + chars.len() * 24);
-                        Layouts::set_list_len_cap(b, chars.len(), chars.len());
-                        for (k, c) in chars.into_iter().enumerate() {
-                            let Value::Text(c) = c else {
-                                unreachable!("a character is a text")
-                            };
-                            std::ptr::write(b.add(24 + k * 24) as *mut Text, c);
-                        }
-                        b
-                    };
-                    (out as *mut *mut u8).write(b);
+                    (out as *mut *mut u8).write(text_list(&chars));
                 }
                 KFn::First | KFn::Last => {
                     let Kind::List { item } = l.get(fl.ty(a[0])).kind else {
@@ -223,7 +221,7 @@ impl<'p> Runtime<'p, '_> {
                         let v = l.to_dyn(fd.ty, base.add(fd.offset));
                         total = arith(BinOp::Add, &total, &v)?;
                     }
-                    self.t_adopt(prog, fl, fr, dst, &total)?;
+                    self.t_adopt_made(prog, fl, fr, dst, &total)?;
                 }
                 KFn::Sort | KFn::SortBy(_) => {
                     let field = match f {
@@ -240,10 +238,31 @@ impl<'p> Runtime<'p, '_> {
                         unreachable!("a list")
                     };
                     let sorted = Value::list(sort(&items, field)?);
-                    self.t_adopt(prog, fl, fr, dst, &sorted)?;
+                    self.t_adopt_made(prog, fl, fr, dst, &sorted)?;
                 }
             }
         }
         Ok(())
+    }
+}
+
+/// A new list of texts holding `items` (each a `Value::Text`), as its
+/// block: what `characters`, `lines` and `split` give.
+fn text_list(items: &[Value]) -> *mut u8 {
+    if items.is_empty() {
+        return Layouts::empty_list_block();
+    }
+    // SAFETY: a new list block with room for `items.len()` texts, each
+    // written once.
+    unsafe {
+        let b = Layouts::new_block(24 + items.len() * 24);
+        Layouts::set_list_len_cap(b, items.len(), items.len());
+        for (k, c) in items.iter().enumerate() {
+            let Value::Text(c) = c else {
+                unreachable!("a list of texts")
+            };
+            std::ptr::write(b.add(24 + k * 24) as *mut Text, c.clone());
+        }
+        b
     }
 }

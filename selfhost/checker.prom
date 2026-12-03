@@ -36,6 +36,21 @@ source_module has:
     tokens: list of lexer.token "its tokens, from `parser.read_of`"
     problems: list of lexer.problem "its syntax errors, from `parser.read_of`: the lexer's and the parser's"
 
+# A file of the project as `check_sources` takes it: its text, and what the
+# lexer and the parser gave for it when that is known already (kept by an
+# earlier check: `.prom-cache/selfhost/`).
+source_file has:
+    name: text
+    short: text
+    file: text
+    source: text
+    read: parser.file_read, optional "missing: the file is read by `check_sources`"
+
+# What `check_sources` gives: the report, and what it read.
+checked has:
+    report: report
+    reads: list of parser.file_read "for each file given without its `read`, in order, what the lexer and the parser gave, when asked for; empty otherwise"
+
 # A document a question can be given with `with`: a `.md` or `.txt` file.
 document has:
     key: text    "the file's name without its extension, with `-` written `_`: `refund_policy`"
@@ -203,41 +218,60 @@ table_found has:
 
 # ----- the tree -----
 #
-# The tree of a file, from `parser.tree_of` (spec/ast.md §4). A node is a
+# The tree of a file, from `parser.read_of` (spec/ast.md §4). A node is a
 # record whose `kind` says what it is, so the nodes of one place are the
 # options of a choice with fields: `when s is "set":` reads the fields of a
-# `set` line, and the checker checks those reads. Each option lists the
-# fields the checker reads; a node keeps its other fields. Every node has
-# `line` and `col`, so they can be read whatever the option. Values
-# (spec/ast.md §4.5) are `values.expr`, a choice with fields too.
+# `set` line, and the checker checks those reads. Each option lists every
+# field the parser gives that kind of node, so the parser makes these very
+# values and the checker reads them as they are, with no conversion between
+# the two. Every node has where it starts and ends (`line`, `col`,
+# `end_line`, `end_col`), so those can be read whatever the option. Values
+# (spec/ast.md §4.5) are `values.expr`, a choice with fields too. A node that
+# is one kind of thing only (a field of a record type, an option) is a
+# record, with its `kind` as a field.
 
 tree has:
+    kind: text           "file"
+    line: integer
+    col: integer
+    end_line: integer
+    end_col: integer
     declarations: list of declaration
 
 declaration is one of:
     "use" has:
         line: integer
         col: integer
+        end_line: integer
+        end_col: integer
         path: text
         alias: text, optional
     record_type has:
         line: integer
         col: integer
+        end_line: integer
+        end_col: integer
         name: text
         fields: list of field_decl
     choice_type has:
         line: integer
         col: integer
+        end_line: integer
+        end_col: integer
         name: text
         options: list of option
     "knowledge" has:
         line: integer
         col: integer
+        end_line: integer
+        end_col: integer
         name: text
         path: text
     "flow" has:
         line: integer
         col: integer
+        end_line: integer
+        end_col: integer
         name: text
         inputs: list of input
         gives: type_node, optional
@@ -247,6 +281,8 @@ declaration is one of:
     "test" has:
         line: integer
         col: integer
+        end_line: integer
+        end_col: integer
         name: text
         flow_name: text, optional
         inputs: list of test_input
@@ -255,33 +291,50 @@ declaration is one of:
         result: expect_result, optional
 
 field_decl has:
+    kind: text           "field_decl"
     line: integer
     col: integer
+    end_line: integer
+    end_col: integer
     name: text
     type: type_node
     optional: yes/no
+    description: text, optional
 
 option has:
+    kind: text           "option"
     line: integer
     col: integer
+    end_line: integer
+    end_col: integer
     name: text
+    description: text, optional
     fields: list of field_decl, optional
 
 input has:
+    kind: text           "input"
     line: integer
     col: integer
+    end_line: integer
+    end_col: integer
     name: text
     type: type_node, optional
 
 test_input has:
+    kind: text           "test_input"
     line: integer
     col: integer
+    end_line: integer
+    end_col: integer
     name: text
     value: values.expr
 
 pretend_line has:
+    kind: text           "pretend"
     line: integer
     col: integer
+    end_line: integer
+    end_col: integer
     target: text
     values: list of values.expr
 
@@ -289,15 +342,22 @@ expectation is one of:
     expect_steps has:
         line: integer
         col: integer
+        end_line: integer
+        end_col: integer
         steps: list of text
     expect_stop has:
         line: integer
         col: integer
+        end_line: integer
+        end_col: integer
         message: values.expr
 
 expect_result has:
+    kind: text           "expect_result"
     line: integer
     col: integer
+    end_line: integer
+    end_col: integer
     value: values.expr
 
 type_node is one of:
@@ -333,8 +393,11 @@ type_node is one of:
 
 # `name: value` after `run f with` or `hand over to f with`.
 argument has:
+    kind: text           "argument"
     line: integer
     col: integer
+    end_line: integer
+    end_col: integer
     name: text
     value: values.expr
 
@@ -432,6 +495,38 @@ flow check project as project, gives report:
         warnings: count(problems) - errors
         diagnostics: problems
         modules: summaries
+
+# The report of a project whose files are given as text (`sources`), each
+# with what the lexer and the parser gave for it when that is known: the
+# others are read here (`parser.read_of`), so their tokens and trees go to
+# the checker as the parser made them. This is what `prom check --selfhost`
+# runs (src/selfhost.rs); `project.modules` is not looked at. With
+# `give_reads`, what was read here is given back too, for the caller to
+# keep.
+flow check_sources project as project and sources as list of source_file and give_reads as yes/no, gives checked:
+    set modules to []
+    set reads to []
+    for each f in sources:
+        if f.read is not missing:
+            add (run source_module_of with f: f, read: f.read) to modules
+        else:
+            set read to run parser.read_of with source: f.source
+            if give_reads:
+                add read to reads
+            add (run source_module_of with f: f, read: read) to modules
+    finish with checked:
+        report: run check with project: (project with modules: modules)
+        reads: reads
+
+flow source_module_of f as source_file and read as parser.file_read, gives source_module:
+    finish with source_module:
+        name: f.name
+        short: f.short
+        file: f.file
+        source: f.source
+        tree: read.tree
+        tokens: read.tokens
+        problems: read.problems
 
 # For each flow of a project, the flows it runs or hands over to, in the
 # order they are written, as `<module> <flow>`: what `prom run --estimate`

@@ -232,16 +232,12 @@ pub fn analyze_selfhost(
     let (mut project, earlier) = project::load_cached(target, overlay, &ParseCache::unread());
     let root = project.root.display().to_string();
     let (doc, trees) = selfhost::on_large_stack(|| {
-        let doc = session.check(&project, &earlier, &root)?;
+        let (doc, reads) = session.check_reading(&project, &earlier, &root, true)?;
         let trees: Vec<_> = project
             .modules
             .iter()
-            .map(|m| {
-                let file = project.sources.get(m.file);
-                session
-                    .read(&file.text)
-                    .and_then(|r| selfhost::tree_of(file, m.file, &r))
-            })
+            .zip(&reads)
+            .map(|(m, r)| selfhost::tree_of(project.sources.get(m.file), m.file, r))
             .collect();
         Ok::<_, String>((doc, trees))
     })?;

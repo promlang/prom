@@ -45,6 +45,7 @@ use std::ffi::c_void;
 use std::hash::{Hash, Hasher};
 use std::mem::offset_of;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
@@ -729,11 +730,16 @@ impl<'p> Runtime<'p, '_> {
     }
 
     /// The compiled flows of the project, compiled the first time.
-    fn tn_native(&self, prog: &'p Program) -> &'p Native {
-        self.p
-            .shapes
-            .typed_native
-            .get_or_init(|| compile_program(prog, background()))
+    pub(in crate::runtime) fn tn_native(&self, prog: &'p Program) -> &'p Native {
+        self.p.shapes.typed_native.get_or_init(|| {
+            // The code is kept apart for a project that says so (the
+            // selfhost programs), else where the process says.
+            let root = match self.p.shapes.code_cache() {
+                Some(root) => Some(root.to_path_buf()),
+                None => super::super::native::cache_root(),
+            };
+            compile_program(prog, background(), root)
+        })
     }
 
     /// Runs flow `fl` (its frame `fr` made, its inputs set) on its machine
@@ -1033,7 +1039,7 @@ fn background() -> bool {
 /// found in the cache, or in the table of the executable `prom build` made)
 /// and put in place: on a thread of its own when `background`, the program
 /// starting meanwhile on the typed engine; else before this returns.
-fn compile_program(prog: &Program, background: bool) -> Box<Native> {
+fn compile_program(prog: &Program, background: bool, root: Option<PathBuf>) -> Box<Native> {
     let native = Box::new(make_native(prog));
     if let Some(ahead) = AHEAD.get() {
         let mut why = vec![];
@@ -1064,6 +1070,7 @@ fn compile_program(prog: &Program, background: bool) -> Box<Native> {
         return native;
     }
     if background {
+        let fallback = root.clone();
         let (p, n) = (
             prog as *const Program as usize,
             &*native as *const Native as usize,
@@ -1075,28 +1082,27 @@ fn compile_program(prog: &Program, background: bool) -> Box<Native> {
                 // thread: `Native::drop` stops it and waits for it, and the
                 // project drops the program after the compiled program.
                 let (prog, native) = unsafe { (&*(p as *const Program), &*(n as *const Native)) };
-                compile_all(prog, native);
+                compile_all(prog, native, root);
             });
         match worker {
             Ok(w) => *native.worker.lock().unwrap_or_else(|e| e.into_inner()) = Some(w),
-            Err(_) => compile_all(prog, &native),
+            Err(_) => compile_all(prog, &native, fallback),
         }
     } else {
-        compile_all(prog, &native);
+        compile_all(prog, &native, root);
     }
     native
 }
 
 /// Compiles every flow of `prog` that runs typed (or finds its code in the
 /// cache), loads the code, and puts it in place in `native`.
-fn compile_all(prog: &Program, native: &Native) {
+fn compile_all(prog: &Program, native: &Native, root: Option<PathBuf>) {
     let started = Instant::now();
     let n = prog.flows.len();
     let (mut compiled, mut cached, mut inline, mut kernel) = (0, 0, 0, 0);
     let mut why: Vec<String> = vec![];
     match host_isa(false) {
         Ok(isa) => {
-            let root = super::super::native::cache_root();
             let key = root
                 .as_ref()
                 .map(|_| cache_key(&*isa, layouts_fingerprint(&prog.layouts)));

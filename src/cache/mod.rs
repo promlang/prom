@@ -334,6 +334,35 @@ pub fn hash128(parts: &[&[u8]]) -> u128 {
     (u128::from(a) << 64) | u128::from(b)
 }
 
+/// The user's own cache of prom, for what is the same whatever project is
+/// worked on: `PROM_CACHE_DIR` when set (empty: none), else the platform's
+/// cache folder (`~/Library/Caches/prom` on macOS, `%LOCALAPPDATA%\prom` on
+/// Windows, `$XDG_CACHE_HOME/prom` or `~/.cache/prom` elsewhere). Entries
+/// go in `.prom-cache/` there, as under a project root. `None` when there
+/// is no such folder (no home, WebAssembly).
+pub fn user_dir() -> Option<PathBuf> {
+    if cfg!(target_arch = "wasm32") {
+        return None;
+    }
+    let var = |k: &str| {
+        std::env::var_os(k)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
+    if let Some(v) = std::env::var_os("PROM_CACHE_DIR") {
+        return (!v.is_empty()).then(|| PathBuf::from(v));
+    }
+    if cfg!(target_os = "macos") {
+        return var("HOME").map(|h| h.join("Library").join("Caches").join("prom"));
+    }
+    if cfg!(windows) {
+        return var("LOCALAPPDATA").map(|d| d.join("prom"));
+    }
+    var("XDG_CACHE_HOME")
+        .or_else(|| var("HOME").map(|h| h.join(".cache")))
+        .map(|d| d.join("prom"))
+}
+
 /// The file of an entry: `.prom-cache/<kind>/<hash>`. The first two digits
 /// of the hash are a folder, so no folder gets too many files.
 pub(crate) fn entry_path(root: &Path, kind: &str, key: &str, text: &str) -> PathBuf {

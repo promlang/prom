@@ -149,8 +149,11 @@ expr is one of:
 
 # `name: value` in a record written out, or after `with` in a copy.
 field_value has:
+    kind: text           "field_value"
     line: integer
     col: integer
+    end_line: integer
+    end_col: integer
     name: text
     value: expr
 

@@ -4,10 +4,12 @@
 //! built into the binary, with their syntax trees: `build.rs` reads them
 //! with the Rust lexer and parser when prom is built, so loading them
 //! (once per process, from memory) decodes those trees instead of reading
-//! 7,000 lines again ([`ParseCache::prebuilt`]). They run on the
-//! interpreter: `parser.read_of` reads each file of the
-//! project (tokens, tree and syntax errors), and `checker.check` gives the
-//! whole document of `prom check --json` (`spec/diagnostics.md`).
+//! 7,000 lines again ([`ParseCache::prebuilt`]). They run on the engine
+//! `PROM_ENGINE` picks, in one run of `checker.check_sources`:
+//! `parser.read_of` reads each file of the project (tokens, tree and syntax
+//! errors) and `checker.check` gives the whole document of `prom check
+//! --json` (`spec/diagnostics.md`), the trees going from one to the other
+//! as they are (spec/typed.md §6.7).
 //!
 //! Loading the project (finding its root, reading `prom.toml`, listing its
 //! files) stays in Rust: the problems found there (E0200, E0205, E0209) are
@@ -87,6 +89,13 @@ fn load_selfhost(cache: &ParseCache) -> Selfhost {
             .unwrap_or_else(|| panic!("the selfhost project has no module {rel}"))
     };
     let (lexer, parser, checker) = (at("/lexer"), at("/parser"), at("/checker"));
+    // The native code of the selfhost programs is the same for every
+    // project they check, so it is kept in the user's cache, `--no-cache`
+    // or not: an entry is found only by the build of prom, the layouts of
+    // the types and the flow's typed IR, so it cannot be another's.
+    if let Some(dir) = cache::user_dir() {
+        project.shapes.keep_code_in(dir);
+    }
     Selfhost {
         project,
         lexer,
@@ -141,15 +150,42 @@ pub fn sources_hash() -> u64 {
 /// each distinct source, so a file met again is read once. With a
 /// [`SelfhostCache`], what it gives is also kept on disk, and a file read
 /// by an earlier `prom check --selfhost` is not read again.
-#[derive(Default)]
+///
+/// [`Session::check`] runs the lexer, the parser and the checker in one run
+/// of `checker.check_sources`, so the tokens and trees go from the parser to
+/// the checker as typed values, never made `Value`s in between; only what
+/// the session keeps is given back to Rust. A session made by
+/// [`Session::once`] keeps nothing, so nothing is given back at all.
 pub struct Session {
     read: HashMap<String, Value>,
     disk: Option<SelfhostCache>,
+    /// Whether what is read is kept in memory (`read`).
+    keep: bool,
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Session {
+            read: HashMap::new(),
+            disk: None,
+            keep: true,
+        }
+    }
 }
 
 impl Session {
+    /// A session that keeps what the prom parser gives in memory.
     pub fn new() -> Self {
         Session::default()
+    }
+
+    /// A session for one check, which keeps nothing: `prom check
+    /// --selfhost --no-cache`.
+    pub fn once() -> Self {
+        Session {
+            keep: false,
+            ..Session::default()
+        }
     }
 
     /// A session that keeps what the prom parser gives in `disk`.
@@ -157,6 +193,7 @@ impl Session {
         Session {
             read: HashMap::new(),
             disk: Some(disk),
+            keep: false,
         }
     }
 
@@ -173,9 +210,14 @@ impl Session {
     }
 
     /// Run the flow `flow` of the selfhost module `m` (see [`Selfhost`]).
+    /// The values given are this module's own (texts, records it builds,
+    /// and what the selfhost programs gave before, kept in memory or on
+    /// disk), so the typed engines take them without checking them first
+    /// ([`Runtime::trusted`]).
     pub fn run(&self, m: usize, flow: &str, inputs: Vec<(&str, Value)>) -> Result<Value, String> {
         let sh = selfhost();
         let mut rt = Runtime::new(&sh.project, &NoAi);
+        rt.trusted = true;
         let f = rt
             .flow(m, flow)
             .ok_or_else(|| format!("the selfhost project has no flow {flow}"))?;
@@ -210,6 +252,19 @@ impl Session {
         Ok(out)
     }
 
+    /// What is known of the file `source` without reading it: kept in
+    /// memory, or on disk.
+    fn known(&mut self, source: &str) -> Option<Value> {
+        if let Some(v) = self.read.get(source) {
+            return Some(v.clone());
+        }
+        let v = self.disk.as_ref().and_then(|d| d.get(source))?;
+        if self.keep {
+            self.read.insert(source.to_string(), v.clone());
+        }
+        Some(v)
+    }
+
     /// The project as the prom checker takes it (`project` in
     /// `selfhost/checker.prom`). `earlier` are the problems found while
     /// loading it; `shown_root` is how the report shows its folder.
@@ -237,41 +292,7 @@ impl Session {
                 ("problems", field("problems")),
             ]));
         }
-        let documents = p
-            .knowledge
-            .iter()
-            .map(|k| {
-                record(vec![
-                    ("key", Value::text(k.key.as_str())),
-                    ("file", Value::text(k.rel.as_str())),
-                ])
-            })
-            .collect();
-        let entry = match p.entry {
-            Some(i) => Value::text(p.modules[i].rel.as_str()),
-            None => Value::Missing,
-        };
-        let models = p
-            .config
-            .models
-            .keys()
-            .map(|k| Value::text(k.as_str()))
-            .collect();
-        let earlier = earlier
-            .iter()
-            .map(|d| Value::from_json(&check_json::diagnostic_json(p, d)))
-            .collect();
-        Ok(record(vec![
-            ("shown_root", Value::text(shown_root)),
-            ("earlier", Value::list(earlier)),
-            ("root", Value::text(p.root.display().to_string())),
-            ("has_config", Value::Bool(p.has_config)),
-            ("entry", entry),
-            ("modules", Value::list(modules)),
-            ("documents", Value::list(documents)),
-            ("files", Value::list(all_files(p))),
-            ("models", Value::list(models)),
-        ]))
+        Ok(project_record(p, earlier, shown_root, modules))
     }
 
     /// The document of `prom check --json` for a loaded project, from the
@@ -282,10 +303,134 @@ impl Session {
         earlier: &[Diagnostic],
         shown_root: &str,
     ) -> Result<Json, String> {
-        let input = self.project_value(p, earlier, shown_root)?;
-        let out = self.run(selfhost().checker, "check", vec![("project", input)])?;
-        Ok(out.to_json())
+        self.check_reading(p, earlier, shown_root, false)
+            .map(|(doc, _)| doc)
     }
+
+    /// [`Session::check`], and with `reads`, what `parser.read_of` gives
+    /// for each module of `p`, in order.
+    ///
+    /// One run of `checker.check_sources` reads the files and checks the
+    /// project: each file is given as its text, with what is known of it
+    /// already (in memory or on disk), and what the run reads is given back
+    /// only when it is to be kept or `reads` asks for it.
+    pub fn check_reading(
+        &mut self,
+        p: &Project,
+        earlier: &[Diagnostic],
+        shown_root: &str,
+        reads: bool,
+    ) -> Result<(Json, Vec<Value>), String> {
+        let mut known = vec![];
+        let mut sources = vec![];
+        for m in &p.modules {
+            let src = &p.sources.get(m.file).text;
+            let read = self.known(src);
+            let mut fields = vec![
+                ("name", Value::text(m.rel.as_str())),
+                ("short", Value::text(m.short.as_str())),
+                ("file", Value::text(relative(&p.root, &m.path))),
+                ("source", Value::text(src.as_str())),
+            ];
+            if let Some(r) = &read {
+                fields.push(("read", r.clone()));
+            }
+            sources.push(record(fields));
+            known.push(read);
+        }
+        let unread = known.iter().filter(|r| r.is_none()).count();
+        let give = unread > 0 && (reads || self.keep || self.disk.is_some());
+        let input = project_record(p, earlier, shown_root, vec![]);
+        let out = self.run(
+            selfhost().checker,
+            "check_sources",
+            vec![
+                ("project", input),
+                ("sources", Value::list(sources)),
+                ("give_reads", Value::Bool(give)),
+            ],
+        )?;
+        let Value::Record(out) = out else {
+            return Err("check_sources gives a record".into());
+        };
+        let mut given = match out.get("reads") {
+            Some(Value::List(l)) => l.iter().cloned().collect(),
+            _ => vec![],
+        }
+        .into_iter();
+        let mut all = vec![];
+        if give {
+            for (m, read) in p.modules.iter().zip(known) {
+                let read = match read {
+                    Some(r) => r,
+                    None => {
+                        let src = &p.sources.get(m.file).text;
+                        let r = given
+                            .next()
+                            .ok_or("check_sources gave fewer reads than files read")?;
+                        if let Some(d) = &self.disk {
+                            d.put(src, &r);
+                        }
+                        if self.keep {
+                            self.read.insert(src.to_string(), r.clone());
+                        }
+                        r
+                    }
+                };
+                if reads {
+                    all.push(read);
+                }
+            }
+        } else if reads {
+            all = known.into_iter().flatten().collect();
+        }
+        let report = out.get("report").cloned().unwrap_or(Value::Missing);
+        Ok((report.to_json(), all))
+    }
+}
+
+/// The project as the prom checker takes it, with `modules`.
+fn project_record(
+    p: &Project,
+    earlier: &[Diagnostic],
+    shown_root: &str,
+    modules: Vec<Value>,
+) -> Value {
+    let documents = p
+        .knowledge
+        .iter()
+        .map(|k| {
+            record(vec![
+                ("key", Value::text(k.key.as_str())),
+                ("file", Value::text(k.rel.as_str())),
+            ])
+        })
+        .collect();
+    let entry = match p.entry {
+        Some(i) => Value::text(p.modules[i].rel.as_str()),
+        None => Value::Missing,
+    };
+    let models = p
+        .config
+        .models
+        .keys()
+        .map(|k| Value::text(k.as_str()))
+        .collect();
+    let earlier = earlier
+        .iter()
+        .map(|d| Value::from_json(&check_json::diagnostic_json(p, d)))
+        .collect();
+    record(vec![
+        ("shown_root", Value::text(shown_root)),
+        ("earlier", Value::list(earlier)),
+        ("root", Value::text(p.root.display().to_string())),
+        ("has_config", Value::Bool(p.has_config)),
+        ("entry", entry),
+        ("modules", Value::list(modules)),
+        ("documents", Value::list(documents)),
+        ("files", Value::list(all_files(p))),
+        ("models", Value::list(models)),
+    ])
 }
 
 /// Load the project of `target` as `prom check` does, and check it with the
@@ -301,9 +446,9 @@ pub fn check(
 
 /// [`check`]; with `use_cache`, what the prom parser gives for each file is
 /// kept in `.prom-cache/` under the project root and taken from there when
-/// the file has not changed (`crate::cache`), and the native engine keeps
-/// the machine code of flows there (`.prom-cache/native/`). The document is
-/// the same either way.
+/// the file has not changed (`crate::cache`). The native engines keep the
+/// machine code of the selfhost programs in the user's cache either way
+/// ([`cache::user_dir`]). The document is the same either way.
 pub fn check_cached(
     target: &Path,
     shown_root: impl Fn(&Project) -> String,
@@ -362,29 +507,35 @@ fn front_end(
     use_cache: bool,
     trees: bool,
 ) -> (Project, Result<(Json, Trees), String>) {
+    // The selfhost program is made ready for the engine (`Runtime::prepare`)
+    // while the project is loaded and what the cache kept of its files is
+    // read: the run waits for what is not ready yet.
+    let prepared = std::thread::Builder::new()
+        .name("prom-prepare".into())
+        .stack_size(64 << 20)
+        .spawn(|| Runtime::new(&selfhost().project, &NoAi).prepare());
     let (project, earlier, _) = project::load_apart_cached(target, &ParseCache::unread());
     let root = shown_root(&project);
-    if use_cache {
-        // The native engine keeps the code of the checker's flows there
-        // too (`crate::runtime::set_native_cache`).
-        crate::runtime::set_native_cache(Some(&project.root));
-    }
+    // The native code of the checker's flows is kept in the user's cache
+    // (`load_selfhost`), not the project's.
     let session = || match use_cache {
         true => Session::with_cache(SelfhostCache::new(&project.root, sources_hash())),
-        false => Session::new(),
+        false => Session::once(),
     };
     let out = on_large_stack(|| {
         let mut s = session();
-        let doc = s.check(&project, &earlier, &root)?;
-        let mut read = vec![];
-        if trees {
-            for m in &project.modules {
-                let file = project.sources.get(m.file);
-                read.push(s.read(&file.text).and_then(|r| tree_of(file, m.file, &r)));
-            }
-        }
+        let (doc, reads) = s.check_reading(&project, &earlier, &root, trees)?;
+        let read = project
+            .modules
+            .iter()
+            .zip(&reads)
+            .map(|(m, r)| tree_of(project.sources.get(m.file), m.file, r))
+            .collect();
         Ok((doc, read))
     });
+    if let Ok(p) = prepared {
+        let _ = p.join();
+    }
     (project, out)
 }
 

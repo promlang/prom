@@ -56,6 +56,28 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Changed
 
+- The front end written in prom runs as one typed run (PROM-64;
+  spec/typed.md §6.7). The checker's types of the tree list every field of
+  every kind of node, and `selfhost/parser.prom` makes its nodes as values
+  of them, so the tree goes to the checker as it is; `prom check
+  --selfhost` runs `checker.check_sources`, which reads each file with the
+  prom lexer and parser and checks the project in one run, so the typed
+  engines no longer convert tokens and trees into `Value`s and back
+  between phases (Rust gives texts in and takes the report out; what was
+  read comes back only where it is kept). The tree each file gives, the
+  diagnostics and every output are unchanged. The machine code of the
+  selfhost programs is kept in the user's cache (`PROM_CACHE_DIR`, else
+  the platform's cache folder), with or without `--no-cache`, for
+  `typed-native` and `native`; the program an engine needs is made on a
+  thread while the project loads (`Runtime::prepare`); the typed engines
+  take what the front end gives them without checking it first; `split`,
+  `lines` and `normalize` work on typed values. `prom check --selfhost
+  --no-cache selfhost`: `typed-native` 161 → 90 ms (123 ms with no code
+  cached), 111 → 45 MB; `typed` 198 → 161 ms, 84 → 41 MB; the virtual
+  machine 201 → 212 ms (the parser makes a little more per node). With the
+  cache: `typed-native` 97 → 65 ms, `typed` 104 → 76 ms, the virtual
+  machine 80 → 71 ms.
+
 - Counts that are not atomic (PROM-59, M9 T8; spec/typed.md §4.7). The
   blocks of typed memory and the strings of long texts carry a signed
   count (`value::count`): above zero a block is one thread's and is

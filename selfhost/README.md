@@ -119,7 +119,9 @@ How it is built, since prom values cannot be changed in place:
 
 - **State is passed along.** Each flow takes a `spot` (the next token, and
   the syntax errors reported so far) and gives back a `parsed` result:
-  `ok`, the `next` spot, and the `node`, `nodes` or `text` it read. `ok: no`
+  `ok`, the `next` spot, the nodes it read in the list of their sort
+  (`exprs`, `statements`, `declarations`, `types`, ...), where the node read
+  starts and ends (`node`), and the `text` it read. `ok: no`
   is the Rust parser's "an error was reported, unwind to the line". A part
   read ahead and given up (a `when` line on another subject) leaves its
   errors behind with its spot, as the Rust parser drops them. How many
@@ -220,7 +222,7 @@ now, and the parser was simplified where it worked around them:
 
 | Gap | Fix | In `parser.prom` |
 |---|---|---|
-| A value given to a flow took the shape of the input's type: a record lost the fields its type does not declare, so a node of the tree (whose fields depend on its kind) could not be given to a helper flow | Records are open: a record keeps every field when it is given to a flow (`spec/core.md` §4.4, §5.6) | results are made by `read_node` and `read_nodes`, instead of being written out where they are made |
+| A value given to a flow took the shape of the input's type: a record lost the fields its type does not declare, so a node of the tree (whose fields depend on its kind) could not be given to a helper flow | Records are open: a record keeps every field when it is given to a flow (`spec/core.md` §4.4, §5.6) | results were made by `read_node` and `read_nodes`; since PROM-64 the nodes are values of the checker's types, which list every field (below), and are made by `read_expr`, `read_statement`, ... |
 | A variable that starts as `missing` and gets a value later could not be written directly | It takes the type of the first value it gets, as an optional value (§5.2) | `set alias to missing`, instead of an optional field of a `maybe` record |
 | There was no way to read the digits of a text as an integer; `number_of` gives a number | `integer_of(t)` (§5.10) | `text_at`, `place_of` and `integer_value` |
 | Giving a long list to a flow checked it item by item at every `run` | A value that already has the input's type is checked once (§5.6) | not used yet: the tokens are still packed into texts (`cursor`) |
@@ -302,14 +304,16 @@ declaration (`"use"`, `record_type`, `choice_type`, `"knowledge"`,
 of the tree are `type_node`, another choice with fields; the parts of
 declarations are records (`field_decl`, `option`, `input`, ...). In
 `statements.prom`, `statement` has an option for each kind of line, and in
-`values.prom`, `expr` one for each of the 18 kinds of value. A flow reads
+`values.prom`, `expr` one for each of the 18 kinds of value. These types
+list every field of every kind of node, and the parser makes its nodes as
+values of them, so the checker reads the parser's tree as it is: on the
+typed engines nothing converts it between the two (spec/typed.md §6.7).
+A flow reads
 the fields of a node in a `when` branch on its kind (`when s is "set":`
 and then `s.name`, `when value is "binary":` and then `value.left`), or
 after `if value is "record" and value.type is missing`, and `prom check`
 checks every such read. Every option has where the node starts and ends,
-so those are read without a `when`. Nodes keep all their fields when they
-are given to a flow, as records do, so the parser's records are used as
-they are; giving one to a flow checks the fields its option declares.
+so those are read without a `when`.
 
 What the project is made of is given to `check` as a `project` record:
 the modules (path, short name, file, source, and what `parser.read_of`
@@ -320,6 +324,11 @@ shows it, whether there is a `prom.toml`, the file checked, the names of
 the models (for `using`), and the problems found while loading the
 project (`earlier`, below). Loading the project (finding the root, reading
 `prom.toml`, listing the files) is not part of the checker.
+`prom check --selfhost` runs `check_sources`: it is given the project and
+the text of each file, reads each file with `parser.read_of` (or takes what
+an earlier check kept of it, `.prom-cache/selfhost/`) and checks the
+project, all in one run, so the tokens and trees go from the parser to the
+checker without leaving prom.
 
 ### Codes
 

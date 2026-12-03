@@ -185,6 +185,11 @@ pub struct Shapes {
     typed_native: std::sync::OnceLock<Box<tvm::Native>>,
     /// The flows ready for the typed engine (`PROM_ENGINE=typed`).
     typed: std::sync::OnceLock<Box<tvm::Program>>,
+    /// Where the native engines (`native`, `typed-native`) keep the code
+    /// of this project's flows whatever [`set_native_cache`] says: the
+    /// built-in selfhost programs keep theirs in the user's cache
+    /// (`crate::selfhost`), the same for every project they check.
+    code_cache: std::sync::OnceLock<std::path::PathBuf>,
 }
 
 impl Shapes {
@@ -197,6 +202,20 @@ impl Shapes {
         #[cfg(prom_native)]
         self.typed_native.take();
         self.typed.take();
+    }
+
+    /// Keep the native code of this project's flows under `root` (in
+    /// `.prom-cache/native/` there), whatever [`set_native_cache`] says.
+    /// Set before the first run; a later call changes nothing.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) fn keep_code_in(&self, root: std::path::PathBuf) {
+        let _ = self.code_cache.set(root);
+    }
+
+    /// Where the code of this project's flows is kept, if it is kept apart
+    /// ([`Shapes::keep_code_in`]).
+    pub(crate) fn code_cache(&self) -> Option<&std::path::Path> {
+        self.code_cache.get().map(std::path::PathBuf::as_path)
     }
 
     fn get(&self, at: usize) -> Option<Shape> {
@@ -273,6 +292,13 @@ pub struct Runtime<'p, 'a> {
     /// Which engine runs the flows: the virtual machine, or the tree
     /// interpreter (see [`Engine::default_engine`]).
     pub engine: Engine,
+    /// The values given to [`Runtime::run`] are known to have the types of
+    /// the flow's inputs (prom made them: `crate::selfhost` gives the
+    /// selfhost programs what they gave before). The typed engines then
+    /// make them typed without today's check of outside values first; a
+    /// value of another type still fails the run, with another message,
+    /// never undefined behaviour. The dynamic engines check as always.
+    pub trusted: bool,
     /// The IR of the flows run so far, by their number in the project's
     /// cache (see [`vm::IrCache`]).
     irs: Vec<Option<&'p ir::Ir>>,
@@ -310,10 +336,36 @@ impl<'p, 'a> Runtime<'p, 'a> {
             in_order: false,
             record: false,
             engine: Engine::default_engine(),
+            trusted: false,
             irs: vec![],
             stack: vec![],
             frames: vec![],
             tvm: tvm::Stack::default(),
+        }
+    }
+
+    /// Makes now what the engine makes when the first flow of the project
+    /// runs on it: the checker's types (spec/typed.md §2.6), and for the
+    /// typed engines the typed program and, for `typed-native`, its machine
+    /// code. Everything is kept by the project, so a run started meanwhile,
+    /// on another thread, waits for what is being made and makes nothing
+    /// twice. `prom check --selfhost` makes the selfhost program this way
+    /// while it loads the project (`crate::selfhost`).
+    pub fn prepare(&self) {
+        match self.engine {
+            Engine::Typed => {
+                self.typed_program();
+            }
+            Engine::TypedNative => {
+                let prog = self.typed_program();
+                #[cfg(prom_native)]
+                self.tn_native(prog);
+                #[cfg(not(prom_native))]
+                let _ = prog;
+            }
+            _ => {
+                self.checked_types();
+            }
         }
     }
 
@@ -1161,6 +1213,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                             in_order: false,
                             record,
                             engine: Engine::Tree,
+                            trusted: false,
                             irs: vec![],
                             stack: vec![],
                             frames: vec![],

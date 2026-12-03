@@ -1266,7 +1266,9 @@ TIR). What was decided on the way:
   registers to zero), under a key naming the build of prom, the target,
   the code generator's settings, the kernel table and a hash of the layouts
   of every type of the project (any change of a layout is a miss). For the
-  selfhost programs it takes compiling from about 50 ms to about 5 ms.
+  selfhost programs it takes compiling from about 50 ms to about 5 ms;
+  since PROM-64 their code is kept in the user's cache, `--no-cache` or
+  not (§6.7).
 - **`prom build`** (`PROM_BUILD_TYPED=1`): the object holds each compiled
   flow's bytes as they are and the table of their fingerprints; the
   program is marked typed, so the executable runs on the typed native
@@ -1658,6 +1660,146 @@ left needs more than this engine: native code (T7, now faster too:
 188 → 170 ms) where an operation is not a dispatch, a checker whose input
 is the parser's typed trees (no conversion between runs), and records
 reused when they die (T10).
+
+### 6.7. One typed run for the front end, as built (PROM-64)
+
+PROM-64 keeps values typed across the phases of the front end written in
+prom, so the typed engines no longer convert the lexer's tokens and the
+parser's trees into `Value`s and back between phases. Each step was
+measured on its own and kept where it paid. Numbers: Apple M1 Max, release
+build, a machine shared with other work (±3 ms), best of 11 wall time of
+`prom check --selfhost selfhost`; before is `origin/main` with PROM-63.
+Measured again on top of PROM-59 (T8), the same within the noise:
+before 203.5 / 200.5 / 158.2 ms (`vm` / `typed` / `typed-native`,
+`--no-cache`), after 219.6 / 161.9 / 90.5 ms; cached, before 80.8 /
+104.7 / 95.9 ms, after 71.0 / 75.7 / 64.2 ms.
+
+- **The parser makes the checker's tree.** The checker's types of the tree
+  (`checker.tree`, `declaration`, `type_node`, `expectation`, the records
+  `field_decl`, `option`, `input`, `test_input`, `pretend_line`,
+  `expect_result`, `argument`; `statements.statement`, `when_arm`;
+  `values.expr`, `field_value`) now list every field of every kind of node
+  the parser gives (`end_line` and `end_col` everywhere, `with` and
+  `prompt` of `ask`, `description` of fields and options, and a `kind`
+  field in the records), and `selfhost/parser.prom` makes its nodes as
+  values of those types: a record written out where one of them is wanted
+  (`run read_statement with n: { kind: "if", ... }`) is made of it at once
+  (§2.6). Its results (`parsed`) keep what they read in a list of its sort
+  (`exprs` and `statements` always there, the rarer sorts optional), and
+  where it starts and ends in a small closed record (`node`), so no node is
+  widened to a declared type with its other fields made `Value`s in
+  `extra` (§3.5). The tree's `Value` (`ToDyn`, what `tree_of`, `ast_read`,
+  `--selfhost=compare` and `tests/selfhost_parser.rs` read) is the same as
+  before, field for field. The selfhost programs' TIR: 88 widenings before
+  (most of them to the parser's `node`), 12 after, none in the parser; 7
+  instructions at the boundary and 1 on `dyn` (13 and 4 before). The
+  number token's value is read with `value_or(number_of(...), 0.0)`: a
+  number token always reads as a number, and the checker's type is not
+  optional.
+- **One run.** `checker.check_sources` takes the project and the text of
+  each file, reads each file with `parser.read_of` and checks the project
+  in one run (`crate::selfhost::Session::check`), so the tokens and trees
+  go from the parser to the checker as typed values. Rust gives texts in
+  and reads the report out; what was read is given back (`give_reads`, made
+  `Value`s) only when it is kept: by a session that keeps reads in memory
+  (`Session::new`, `prom lsp --selfhost`), for the files the cache of
+  `.prom-cache/selfhost/` did not have, or when the trees are wanted
+  (`--selfhost` on `run`, `test`, `serve`, `build`, and the LSP).
+  `prom check --selfhost --no-cache` uses `Session::once`, which keeps
+  nothing. A file the cache has is given with what it holds (`read`), so
+  the checker takes it without reading the file again.
+- **Native code of the selfhost programs in the user's cache.** The machine
+  code of the selfhost programs' flows is kept in the user's cache
+  (`cache::user_dir`: `PROM_CACHE_DIR`, else `~/Library/Caches/prom`,
+  `%LOCALAPPDATA%\prom`, `$XDG_CACHE_HOME/prom` or `~/.cache/prom`; in
+  `.prom-cache/native/` there), with or without `--no-cache`, for
+  `typed-native` and `native` alike (`Shapes::keep_code_in`): an entry is
+  found by the build of prom, the target, the code generator's settings,
+  the layouts of every type and a fingerprint of the flow's TIR (§6.2.1),
+  so it is the same for every project the selfhost programs check and can
+  never be another program's; `--no-cache` is about the project's own
+  cache. It was not built at build time instead: `build.rs` only includes
+  the lexer, the parser and the codec of the parse cache (it cannot run
+  the crate it builds), so making TIR and Cranelift code there would need a
+  second build of prom inside the build. `PROM_CACHE_DIR=` (empty) turns it
+  off: that is the cold number below.
+- **Made while the project loads.** `Runtime::prepare` makes what the
+  engine needs before the first flow runs (the checker's types; for the
+  typed engines the program; for `typed-native` its code), and the front
+  end calls it on a thread of its own as soon as it starts, while it loads
+  the project and reads what `.prom-cache/selfhost/` kept (about 25 ms for
+  the selfhost files); the run waits for what is not ready (the project
+  keeps all of it in `OnceLock`s). With `--no-cache` there is little to
+  overlap (the project loads in about 1 ms); with the cache it hides the
+  typed program (about 26 ms) behind the reading.
+- **Values given by the front end are not checked first.** What
+  `crate::selfhost` gives a run is its own (texts, records it builds, and
+  what the selfhost programs gave before), so the typed engines adopt it
+  without today's check of outside values (`Runtime::trusted`); a value of
+  another type still fails the run, never undefined behaviour. With the
+  cache this was about 5 of the 17 ms of making the cached tokens and trees
+  typed. The dynamic engines check as always.
+- **Kernel functions.** A value a built-in just made (`split`, `lines`,
+  `sort`, numbers, the values of `widen` done through `Value`s) is made
+  typed without the crossings (§6.6), which looked it up and kept it for
+  nothing (`t_adopt_made`); `lines` and `split` write their list of texts
+  directly; `normalize` of an ASCII text is the text.
+
+| `prom check --selfhost selfhost` | before | after |
+|---|---|---|
+| `vm`, `--no-cache` | 201.1 ms, 2.404 G instructions, 58 MB | 212.3 ms, 2.590 G, 58 MB |
+| `typed`, `--no-cache` | 198.3 ms, 2.733 G, 84 MB | 160.8 ms, 2.280 G, 41 MB |
+| `typed-native`, `--no-cache` (`PROM_NATIVE_BACKGROUND=0`) | 160.9 ms (173.1 ms), 5.10 G, 111 MB | 90.2 ms (91.9 ms), 1.67 G, 45 MB |
+| `typed-native`, `--no-cache`, no code cached (`PROM_CACHE_DIR=`) | 158.9 ms (173.0 ms) | 123.2 ms (133.8 ms) |
+| `vm`, cached | 79.7 ms | 71.2 ms |
+| `typed`, cached | 103.9 ms | 75.6 ms |
+| `typed-native`, cached | 96.6 ms | 65.0 ms |
+
+Step by step (`--no-cache`; `typed-native` with its code cached from the
+step that keeps it in the user's cache on):
+
+| Step | `vm` | `typed` | `typed-native` | cached: `vm` / `typed-native` |
+|---|---|---|---|---|
+| before | 198.3 ms | 194.3 ms | 154.6 ms | 78.0 / 94.2 ms |
+| the selfhost programs' code in the user's cache | 197.3 | 196.3 | 129.5 | 77.2 / 93.5 |
+| the parser makes the checker's types, one run | 221.3 | 168.4 | 97.4 | 81.2 / 97.6 |
+| `Runtime::prepare` on a thread | 221.0 | 168.5 | 96.3 | 72.7 / 71.8 |
+| the rare sorts of `parsed` optional | 216.7 | 167.3 | 95.5 | 72.6 / 73.0 |
+| built-ins' values not kept as crossings | — | 163.8 | 92.6 | — |
+| `split`, `lines`, `normalize` | — | 161.3 | 89.5 | 70.1 / 69.7 |
+| values from the front end not checked first | 214.5 | 162.0 | 90.3 | 70.6 / 65.4 |
+
+In one process (`selfhost_bench phases`, compiling left out; lexer,
+parser, checker, then the three in one session as the command runs them):
+`typed-native` 28.2 + 37.1 + 28.7, 94.4 ms in one session before; 25.9 +
+30.7 + 20.8, 53.4 ms after. `typed` 166.1 → 127.4 ms. `vm` 170.6 →
+186.6 ms.
+
+What did not pay, or costs:
+
+- **The virtual machine is slower on `--no-cache`** (201 → 212 ms, +8%
+  instructions): it gains nothing from typed trees (its values are shared
+  `Value`s either way), and the parser now makes, for each node, the node,
+  a small record of where it is and a list of one, and checks each node
+  against its option when it is given to `read_expr` and the like. With
+  the cache it is faster (80 → 71 ms), from `Runtime::prepare`. Making
+  `parsed` carry every sort as a list that is always there was worse
+  still (221 ms): most of them are now optional.
+- **Without the code cache** compiling the selfhost programs is still
+  about 40 ms of work on threads (the run starting on the typed VM
+  meanwhile): 123 ms against 90 ms.
+- Reading what `.prom-cache/selfhost/` keeps (about 25 ms for the selfhost
+  files, `value_codec` on one thread) and making it typed (about 12 ms)
+  are now most of the cached run besides the checker (about 16 ms); a
+  file whose tree is cached is still made typed from `Value`s. Decoding on
+  several threads would make both engines faster there; it was not done.
+
+Tested as before (`tests/engines.rs` on every engine with blocks counted;
+`tests/selfhost_parser.rs`, `tests/selfhost_tree.rs`,
+`tests/selfhost_checker.rs`; `--selfhost=compare` with `vm`, `typed`,
+`typed-native` and `native` on every example and `selfhost/`, with and
+without the cache), and the typed engine's tests and
+`tests/selfhost_checker.rs` on `typed-native` under AddressSanitizer.
 
 ## 7. Migration
 

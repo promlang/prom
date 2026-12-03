@@ -442,9 +442,8 @@ impl<'p> Runtime<'p, '_> {
             .get_or_init(|| Box::new(self.make_program()))
     }
 
-    /// Makes the [`Program`] of the project: from the cache on disk when it
-    /// has the TIR of these very sources ([`cache`]), else lowering every
-    /// flow, making its ownership explicit and verifying it.
+    /// Makes the [`Program`] of the project: lowering every flow, making its
+    /// ownership explicit and verifying it.
     fn make_program(&self) -> Program {
         #[cfg(not(target_arch = "wasm32"))]
         let started = std::time::Instant::now();
@@ -717,7 +716,7 @@ impl<'p> Runtime<'p, '_> {
         for (k, ((name, ty, schema), v)) in bridge.inputs.iter().zip(&inputs).enumerate() {
             let v = v.as_ref().expect("checked above");
             let made = match schema {
-                Some(schema) => schema.conform(v).map(|v| {
+                Some(schema) if !self.trusted => schema.conform(v).map(|v| {
                     // SAFETY: the input's register, zeroed.
                     let dst = fl.at(fr, fl.tir.inputs[k]);
                     unsafe {
@@ -726,7 +725,7 @@ impl<'p> Runtime<'p, '_> {
                             .unwrap_or_else(|e| panic!("a value that has the type ({e}): {v:?}"))
                     }
                 }),
-                None => {
+                _ => {
                     // SAFETY: as above.
                     let dst = fl.at(fr, fl.tir.inputs[k]);
                     unsafe {
@@ -1518,7 +1517,7 @@ impl<'p> Runtime<'p, '_> {
                         let (sty, s) = (fl.ty(src), fl.at(fr, src));
                         let v = l.to_dyn(sty, s);
                         l.drop_value(sty, s);
-                        self.t_adopt(prog, fl, fr, dst, &v)?;
+                        self.t_adopt_made(prog, fl, fr, dst, &v)?;
                     }
                 },
                 Inst::Narrow { dst, src, why, .. } => {
@@ -1565,7 +1564,7 @@ impl<'p> Runtime<'p, '_> {
                         super::tir::NumOp::Div => BinOp::Div,
                     };
                     let v = arith(op, &x, &y)?;
-                    self.t_adopt(prog, fl, fr, dst, &v)?;
+                    self.t_adopt_made(prog, fl, fr, dst, &v)?;
                 }
                 Inst::Neg { dst, a } => match l.get(fl.ty(a)).kind {
                     Kind::Integer => {
@@ -1580,7 +1579,7 @@ impl<'p> Runtime<'p, '_> {
                             Value::Num(n) => Value::Num(-n),
                             other => unreachable!("a number: {other:?}"),
                         };
-                        self.t_adopt(prog, fl, fr, dst, &v)?;
+                        self.t_adopt_made(prog, fl, fr, dst, &v)?;
                     }
                 },
                 Inst::NCmp { op, dst, a, b } => {
@@ -1844,12 +1843,39 @@ impl<'p> Runtime<'p, '_> {
         dst: Reg,
         v: &Value,
     ) -> Result<(), Halt> {
+        self.t_adopt_in(prog, fl, fr, dst, v, true)
+    }
+
+    /// [`Runtime::t_adopt`] of a value just made here (by a built-in, or
+    /// from typed values): it never crossed before and is dropped right
+    /// after, so the crossings neither look it up nor keep it.
+    pub(super) fn t_adopt_made(
+        &mut self,
+        prog: &Program,
+        fl: &Flow,
+        fr: *mut u8,
+        dst: Reg,
+        v: &Value,
+    ) -> Result<(), Halt> {
+        self.t_adopt_in(prog, fl, fr, dst, v, false)
+    }
+
+    fn t_adopt_in(
+        &mut self,
+        prog: &Program,
+        fl: &Flow,
+        fr: *mut u8,
+        dst: Reg,
+        v: &Value,
+        crossings: bool,
+    ) -> Result<(), Halt> {
         let l = &prog.layouts;
         let (ty, p) = (fl.ty(dst), fl.at(fr, dst));
+        let cx = crossings.then_some(&mut self.tvm.cx);
         // SAFETY: room for a value of `ty`, zeroed first.
         unsafe {
             std::ptr::write_bytes(p, 0, fl.slot(dst).size as usize);
-            if let Err(e) = l.adopt_in(ty, v, p, Some(&mut self.tvm.cx)) {
+            if let Err(e) = l.adopt_in(ty, v, p, cx) {
                 l.drop_value(ty, p);
                 return Err(Halt::Error(format!(
                     "a value of another type than the checker's: {e}"
@@ -2287,6 +2313,7 @@ impl<'p> Runtime<'p, '_> {
                             in_order: false,
                             record,
                             engine,
+                            trusted: false,
                             irs: irs.clone(),
                             stack: vec![],
                             frames: vec![],

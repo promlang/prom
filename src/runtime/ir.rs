@@ -1789,12 +1789,23 @@ impl<'p> Lower<'_, 'p, '_> {
         match (new, old) {
             (_, Ty::None | Ty::Any) => true,
             (Ty::Rec(a), Ty::Rec(b)) => {
+                // The same shape, or the same record type made into a shape
+                // twice: two runtimes lowering flows of one project at the
+                // same time can each make it before one is kept, with ids
+                // of their own.
                 let recs = self.recs.borrow();
-                let id = |s: &Schema| match s {
-                    Schema::Record { id, .. } => Some(*id),
+                let key = |s: &Schema| match s {
+                    Schema::Record { id, name, fields } => Some((
+                        *id,
+                        name.clone(),
+                        fields.iter().map(|f| f.name.clone()).collect::<Vec<_>>(),
+                    )),
                     _ => None,
                 };
-                id(&recs[a as usize]) == id(&recs[b as usize])
+                match (key(&recs[a as usize]), key(&recs[b as usize])) {
+                    (Some((x, nx, fx)), Some((y, ny, fy))) => x == y || (nx == ny && fx == fy),
+                    (x, y) => x == y,
+                }
             }
             (Ty::Rec(_) | Ty::Record, Ty::Record) => true,
             (Ty::List | Ty::ListOf(_), Ty::List | Ty::ListOf(_)) => {

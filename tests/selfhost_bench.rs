@@ -504,7 +504,7 @@ fn phase_times(target: &std::path::Path, runs: usize) -> [Duration; 5] {
     });
     let whole = best(&mut || {
         let started = Clock::now();
-        Session::new().check(&p, &earlier, ".").expect("check");
+        Session::once().check(&p, &earlier, ".").expect("check");
         started.elapsed()
     });
     let command = best(&mut || {

@@ -50,7 +50,7 @@ use std::any::Any;
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -781,8 +781,9 @@ impl State {
 
 /// The compiled code of flow `ir`, compiled the first time (or found in
 /// the cache, or in the program `prom build` made); `None` when it runs on
-/// the virtual machine.
-pub(in crate::runtime) fn code(cache: &IrCache, ir: &Ir) -> Option<NativeFn> {
+/// the virtual machine. `root` is where the project keeps the code of its
+/// flows whatever [`set_cache`] says (`Shapes::keep_code_in`).
+pub(in crate::runtime) fn code(cache: &IrCache, ir: &Ir, root: Option<&Path>) -> Option<NativeFn> {
     if let Some(f) = ir.native.get() {
         return *f;
     }
@@ -809,7 +810,7 @@ pub(in crate::runtime) fn code(cache: &IrCache, ir: &Ir) -> Option<NativeFn> {
     }
     *ir.native.get_or_init(|| {
         let started = Instant::now();
-        let f = cache.1.compile(ir);
+        let f = cache.1.compile(ir, root);
         COMPILE_NS.fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
         match f {
             Ok(f) => {
@@ -825,7 +826,7 @@ pub(in crate::runtime) fn code(cache: &IrCache, ir: &Ir) -> Option<NativeFn> {
 }
 
 impl Jit {
-    fn compile(&self, ir: &Ir) -> Result<NativeFn, String> {
+    fn compile(&self, ir: &Ir, root: Option<&Path>) -> Result<NativeFn, String> {
         if let Some(why) = not_compiled(ir) {
             return Err(why.into());
         }
@@ -836,7 +837,8 @@ impl Jit {
         let st = guard.as_mut().expect("made above");
         // The cache: an entry is found by the key and the fingerprint, and
         // used only when both match and its checksum is right.
-        let entry = cache_root().map(|root| {
+        let root = root.map(Path::to_path_buf).or_else(cache_root);
+        let entry = root.map(|root| {
             let fp = format!("{:032x}", fingerprint(ir));
             (entry_path(&root, "native", &st.key, &fp), fp)
         });
