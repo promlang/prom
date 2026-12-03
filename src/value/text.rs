@@ -212,6 +212,12 @@ impl Text {
         }
     }
 
+    /// Whether the text is a view of a shared, counted string (one longer
+    /// than [`INLINE`] bytes), not kept in the value itself.
+    pub fn is_shared(&self) -> bool {
+        !self.data.is_null()
+    }
+
     #[inline]
     pub fn as_str(&self) -> &str {
         match self.view() {

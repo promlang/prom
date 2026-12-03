@@ -133,17 +133,40 @@ unsafe fn alloc_block(size: usize) -> *mut u8 {
     }
     // SAFETY: the block is at least a word long, and aligned to 8.
     unsafe { (*(block as *const AtomicUsize)).store(1, Ordering::Relaxed) };
+    #[cfg(test)]
+    track::made(block);
     block
 }
 
 unsafe fn free_block_raw(block: *mut u8, size: usize) {
+    #[cfg(test)]
+    track::freed(block);
     // SAFETY: made by `alloc_block(size)`.
     unsafe { std::alloc::dealloc(block, raw_layout(size)) }
+}
+
+/// A block made with `Box` (a table, an answer outside the list, extra
+/// fields), as a pointer.
+fn boxed<T>(b: Box<Boxed<T>>) -> *mut Boxed<T> {
+    let b = Box::into_raw(b);
+    #[cfg(test)]
+    track::made(b as *const u8);
+    b
+}
+
+/// The `Box` of a block made by [`boxed`], to be freed.
+unsafe fn unboxed<T>(b: *mut u8) -> Box<Boxed<T>> {
+    #[cfg(test)]
+    track::freed(b);
+    // SAFETY: made by `boxed` with a `T`.
+    unsafe { Box::from_raw(b as *mut Boxed<T>) }
 }
 
 /// One more holder of `block`.
 #[inline]
 unsafe fn retain(block: *mut u8) {
+    #[cfg(test)]
+    track::used(block, "a count added to");
     // SAFETY: every block starts with its count.
     let count = unsafe { &*(block as *const AtomicUsize) };
     if count.load(Ordering::Relaxed) < IMMORTAL {
@@ -155,6 +178,8 @@ unsafe fn retain(block: *mut u8) {
 /// freed).
 #[inline]
 unsafe fn release(block: *mut u8) -> bool {
+    #[cfg(test)]
+    track::used(block, "a count taken from");
     // SAFETY: every block starts with its count.
     let count = unsafe { &*(block as *const AtomicUsize) };
     if count.load(Ordering::Relaxed) >= IMMORTAL {
@@ -292,13 +317,13 @@ impl Layouts {
                     Ptr::Choice(at) => {
                         let b = rd_ptr(p.add(at));
                         if !b.is_null() && b.addr() & 1 == 0 && release(b) {
-                            drop(Box::from_raw(b as *mut Boxed<Text>));
+                            drop(unboxed::<Text>(b));
                         }
                     }
                     Ptr::Extra(at) => {
                         let b = rd_ptr(p.add(at));
                         if !b.is_null() && release(b) {
-                            drop(Box::from_raw(b as *mut Boxed<Extra>));
+                            drop(unboxed::<Extra>(b));
                         }
                     }
                     Ptr::Guarded { flag, at, inner } => {
@@ -329,7 +354,7 @@ impl Layouts {
                     free_block_raw(b, LIST_ITEMS + cap * il.size);
                 }
                 Kind::Table { item } => {
-                    let mut table = Box::from_raw(b as *mut Boxed<TableData>);
+                    let mut table = unboxed::<TableData>(b);
                     let il = self.get(*item);
                     let items = table.data.items.as_mut_ptr() as *mut u8;
                     for &i in table.data.index.values() {
@@ -567,7 +592,7 @@ impl Layouts {
                 (Kind::Choice { options }, Value::Choice(s)) => {
                     let w = match options.iter().position(|o| o == s) {
                         Some(n) => option_word(n),
-                        None => Box::into_raw(Box::new(Boxed {
+                        None => boxed(Box::new(Boxed {
                             count: AtomicUsize::new(1),
                             data: s.clone(),
                         })) as *mut u8,
@@ -591,7 +616,7 @@ impl Layouts {
                 (Kind::Table { item }, Value::Table(entries)) => {
                     let size = self.get(*item).size;
                     let words = (entries.len() * size).div_ceil(8);
-                    let table = Box::into_raw(Box::new(Boxed {
+                    let table = boxed(Box::new(Boxed {
                         count: AtomicUsize::new(1),
                         data: TableData {
                             index: HashMap::with_capacity_and_hasher(
@@ -914,7 +939,7 @@ unsafe fn write_extra(p: *mut u8, fields: Extra) {
     if fields.is_empty() {
         return;
     }
-    let b = Box::into_raw(Box::new(Boxed {
+    let b = boxed(Box::new(Boxed {
         count: AtomicUsize::new(1),
         data: fields,
     }));
@@ -958,5 +983,68 @@ pub fn same_value(a: &Value, b: &Value) -> bool {
                     .all(|(k, a)| y.get(k.as_str()).is_some_and(|b| same_value(a, b)))
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod prims;
+
+/// Counts the blocks made and not yet freed on this thread, for tests: a
+/// block freed twice, or counted after it was freed, panics before its
+/// memory is touched; what is still made at the end of a test is a leak.
+#[cfg(test)]
+pub(crate) mod track {
+    use std::cell::{Cell, RefCell};
+    use std::collections::HashSet;
+
+    thread_local! {
+        static ON: Cell<bool> = const { Cell::new(false) };
+        static LIVE: RefCell<HashSet<usize>> = RefCell::new(HashSet::new());
+    }
+
+    fn on() -> bool {
+        ON.with(|o| o.get())
+    }
+
+    /// Starts counting (the blocks made before are not known).
+    pub fn start() {
+        LIVE.with(|l| l.borrow_mut().clear());
+        ON.with(|o| o.set(true));
+    }
+
+    pub fn stop() {
+        ON.with(|o| o.set(false));
+        LIVE.with(|l| l.borrow_mut().clear());
+    }
+
+    /// How many blocks are made and not freed.
+    pub fn live() -> usize {
+        LIVE.with(|l| l.borrow().len())
+    }
+
+    pub fn is_live(b: *const u8) -> bool {
+        !on() || LIVE.with(|l| l.borrow().contains(&b.addr())) || b == super::empty_list()
+    }
+
+    pub(super) fn made(b: *const u8) {
+        if on() {
+            LIVE.with(|l| assert!(l.borrow_mut().insert(b.addr()), "a block made twice"));
+        }
+    }
+
+    pub(super) fn freed(b: *const u8) {
+        if on() {
+            LIVE.with(|l| {
+                assert!(
+                    l.borrow_mut().remove(&b.addr()),
+                    "a block freed that is not live (freed twice?): {b:p}"
+                )
+            });
+        }
+    }
+
+    /// Panics unless `b` is live: `what` is done to it.
+    pub(super) fn used(b: *const u8, what: &str) {
+        assert!(is_live(b), "{what} a block already freed: {b:p}");
     }
 }

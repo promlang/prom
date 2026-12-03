@@ -1,16 +1,16 @@
 tir flow ends (23 registers, 480 bytes; gives integer):
-  r0    @0     input   tokens       list of token (8)
-  r1    @8     var     last         token, optional (80)
-  r2    @88    var     moved        token (72)
-  r3    @160   var     summary      { count: integer, total: integer } (24)
+  r0    @0     input   tokens       list of token (8) borrowed
+  r1    @8     var     last         token, optional (80) borrowed
+  r2    @88    var     moved        token (72) owned
+  r3    @160   var     summary      { count: integer, total: integer } (24) owned
   r4    @184   var     total        integer (8)
-  r5    @192   item    t            token (72)
+  r5    @192   item    t            token (72) owned
   r6    @264   temp                 integer (8)
   r7    @272   temp                 integer (8)
   r8    @280   temp                 integer (8)
   r9    @288   temp                 yes/no (1)
   r10   @296   temp                 integer (8)
-  r11   @304   temp                 text (24)
+  r11   @304   temp                 text (24) borrowed
   r12   @328   temp                 integer (8)
   r13   @336   temp                 integer (8)
   r14   @344   temp                 integer (8)
@@ -18,7 +18,7 @@ tir flow ends (23 registers, 480 bytes; gives integer):
   r16   @360   temp                 yes/no (1)
   r17   @368   temp                 yes/no (1)
   r18   @376   temp                 integer (8)
-  r19   @384   temp                 token (72)
+  r19   @384   temp                 token (72) borrowed
   r20   @456   temp                 integer (8)
   r21   @464   temp                 integer (8)
   r22   @472   temp                 integer (8)
@@ -33,15 +33,17 @@ tir flow ends (23 registers, 480 bytes; gives integer):
     r9 = icmp lt r7, r6
     br r9, b2, b3
   b2:
+    drop r2
     r5 = item_at r0, r7
-    r7 = iadd r7, r8
+    dup r5
+    r7 = iadd r7, r8                         ; unwind r5
     r10 = field r5.col@56
     r11 = field r5.text@24
     r12 = len r11
-    r13 = iadd r10, r12
-    r2 = r5 with col@56: r13
+    r13 = iadd r10, r12                      ; unwind r5
+    r2 = r5 with once col@56: r13
     r14 = field r2.col@56
-    r4 = iadd r4, r14
+    r4 = iadd r4, r14                        ; unwind r2
     r1 = some r2
     jmp b1
   b3:
@@ -52,18 +54,20 @@ tir flow ends (23 registers, 480 bytes; gives integer):
     br r17, b4, b5
   b4:
     r18 = field r3.total@8
-    r19 = narrow r1
+    r19 = narrow r1                          ; unwind r2
     r20 = field r19.line@48
+    drop r2
     r21 = iadd r18, r20
     ret r21
   b5:
+    drop r2
     r22 = field r3.total@8
     ret r22
 tir flow tally (32 registers, 336 bytes; gives integer):
-  r0    @0     input   words        list of text (8)
+  r0    @0     input   words        list of text (8) borrowed
   r1    @8     var     n            integer (8)
-  r2    @16    var     seen         table of integer (8)
-  r3    @24    item    w            text (24)
+  r2    @16    var     seen         table of integer (8) owned
+  r3    @24    item    w            text (24) borrowed
   r4    @48    temp                 integer (8)
   r5    @56    temp                 integer (8)
   r6    @64    temp                 integer (8)
@@ -74,16 +78,16 @@ tir flow tally (32 registers, 336 bytes; gives integer):
   r11   @112   temp                 integer (8)
   r12   @120   temp                 integer (8)
   r13   @128   temp                 integer (8)
-  r14   @136   temp                 list of text (8)
-  r15   @144   item    k            text (24)
+  r14   @136   temp                 list of text (8) owned
+  r15   @144   item    k            text (24) borrowed
   r16   @168   temp                 integer (8)
   r17   @176   temp                 integer (8)
   r18   @184   temp                 integer (8)
   r19   @192   temp                 yes/no (1)
   r20   @200   temp                 yes/no (1)
   r21   @208   temp                 yes/no (1)
-  r22   @216   temp                 text (24)
-  r23   @240   temp                 text (24)
+  r22   @216   temp                 text (24) borrowed
+  r23   @240   temp                 text (24) borrowed
   r24   @264   temp                 integer, optional (16)
   r25   @280   temp                 integer (8)
   r26   @288   temp                 yes/no (1)
@@ -103,38 +107,38 @@ tir flow tally (32 registers, 336 bytes; gives integer):
     br r7, b2, b3
   b2:
     r3 = item_at r0, r5
-    r5 = iadd r5, r6
+    r5 = iadd r5, r6                         ; unwind r2
     r8 = table_get r2[r3]
     r10 = is_missing r8
     br r10, b5, b4
   b3:
-    r14 = kernel keys(r2)
+    r14 = kernel keys(r2)                    ; unwind r2
     r16 = len r14
     r17 = const 0
     r18 = const 1
     jmp b7
   b4:
-    r9 = narrow r8
+    r9 = narrow r8                           ; unwind r2
     jmp b6
   b5:
-    r11 = const 0
-    r9 = copy r11
+    r9 = const 0
     jmp b6
   b6:
     r1 = copy r9
     r12 = const 1
-    r13 = iadd r1, r12
-    table_set r2[r3], r13
+    r13 = iadd r1, r12                       ; unwind r2
+    table_set once r2[r3], r13
     jmp b1
   b7:
     r19 = icmp lt r17, r16
     br r19, b8, b9
   b8:
     r15 = item_at r14, r17
-    r17 = iadd r17, r18
+    r17 = iadd r17, r18                      ; unwind r2, r14
     r20 = table_has r2, r15
     br r20, b11, b7
   b9:
+    drop r14
     r23 = const "a"
     r24 = table_get r2[r23]
     r26 = is_missing r24
@@ -147,20 +151,20 @@ tir flow tally (32 registers, 336 bytes; gives integer):
     r21 = eq r15, r22
     br r21, b10, b7
   b12:
-    r25 = narrow r24
+    r25 = narrow r24                         ; unwind r2
     jmp b14
   b13:
-    r27 = const 0
-    r25 = copy r27
+    r25 = const 0
     jmp b14
   b14:
     r28 = const 10
-    r29 = imul r25, r28
+    r29 = imul r25, r28                      ; unwind r2
     r30 = len r2
+    drop r2
     r31 = iadd r29, r30
     ret r31
 tir flow area (17 registers, 136 bytes; gives integer):
-  r0    @0     input   s            shape (8)
+  r0    @0     input   s            shape (8) borrowed
   r1    @8     var     sum          integer (8)
   r2    @16    var     where        integer (8)
   r3    @24    temp                 integer (8)
@@ -182,8 +186,7 @@ tir flow area (17 registers, 136 bytes; gives integer):
     switch r0 { circle: b1, square: b2 } else b3
   b1:
     r1 = const 0
-    r3 = const 1
-    r4 = copy r3
+    r4 = const 1
     r5 = option_field r0.circle.radius@16
     r7 = const 1
     jmp b4
@@ -214,10 +217,10 @@ tir flow area (17 registers, 136 bytes; gives integer):
     r12 = iadd r1, r2
     ret r12
 tir flow kind_of (4 registers, 80 bytes; gives text):
-  r0    @0     input   c            text (24)
+  r0    @0     input   c            text (24) borrowed
   r1    @24    temp                 yes/no (1)
-  r2    @32    temp                 text (24)
-  r3    @56    temp                 text (24)
+  r2    @32    temp                 text (24) owned
+  r3    @56    temp                 text (24) owned
   b0:
     r1 = kernel is_letter(r0)
     br r1, b1, b2
@@ -227,18 +230,21 @@ tir flow kind_of (4 registers, 80 bytes; gives text):
   b2:
     r3 = const "other "
     ret r3
-tir flow classify (11 registers, 184 bytes; gives text):
-  r0    @0     input   text         text (24)
-  r1    @24    var     c            text (24)
+tir flow classify (14 registers, 256 bytes; gives text):
+  r0    @0     input   text         text (24) borrowed
+  r1    @24    var     c            text (24) owned
   r2    @48    var     n            integer (8)
-  r3    @56    var     out          text (24)
+  r3    @56    var     out          text (24) owned
   r4    @80    temp                 integer (8)
   r5    @88    temp                 integer (8)
   r6    @96    temp                 yes/no (1)
   r7    @104   temp                 integer (8)
-  r8    @112   temp                 text (24)
-  r9    @136   temp                 text (24)
-  r10   @160   temp                 text (24)
+  r8    @112   temp                 text (24) borrowed
+  r9    @136   temp                 text (24) borrowed
+  r10   @160   temp                 text (24) owned
+  r11   @184   temp                 text (24) owned
+  r12   @208   temp                 text (24) owned
+  r13   @232   temp                 text (24) owned
   b0:
     r2 = const 0
     r3 = const ""
@@ -249,54 +255,73 @@ tir flow classify (11 registers, 184 bytes; gives text):
     r6 = icmp lt r2, r5
     br r6, b2, b3
   b2:
-    tick r4
+    tick r4                                  ; unwind r3
     r7 = const 1
-    r2 = iadd r2, r7
-    r1 = kernel part_text(r0, r2, r2)
-    switch r1 { "(": b4, "[": b4, ")": b5, "]": b5 } else b6
+    r2 = iadd r2, r7                         ; unwind r3
+    r1 = kernel part_text(r0, r2, r2)        ; unwind r3
+    switch r1 { "(": b7, "[": b7, ")": b8, "]": b8 } else b6
   b3:
     ret r3
   b4:
     r8 = const "open "
-    r3 = kernel concat(r3, r8)
+    r11 = kernel concat(r3, r8)              ; unwind r3
+    drop r3
+    r3 = move r11
     jmp b1
   b5:
     r9 = const "close "
-    r3 = kernel concat(r3, r9)
+    r12 = kernel concat(r3, r9)              ; unwind r3
+    drop r3
+    r3 = move r12
     jmp b1
   b6:
-    r10 = call kind_of(r1)
-    r3 = kernel concat(r3, r10)
+    r10 = call kind_of(r1)                   ; unwind r1, r3
+    drop r1
+    r13 = kernel concat(r3, r10)             ; unwind r3, r10
+    drop r3
+    drop r10
+    r3 = move r13
     jmp b1
+  b7:
+    drop r1
+    jmp b4
+  b8:
+    drop r1
+    jmp b5
 tir flow feel (11 registers, 216 bytes; gives text):
-  r0    @0     input   note         text (24)
-  r1    @24    var     how          one of calm, upset (8)
+  r0    @0     input   note         text (24) borrowed
+  r1    @24    var     how          one of calm, upset (8) owned
   r2    @32    var     size         integer (8)
-  r3    @40    temp                 dyn (32)
-  r4    @72    temp                 dyn (32)
-  r5    @104   temp                 one of calm, upset (8)
+  r3    @40    temp                 dyn (32) owned
+  r4    @72    temp                 dyn (32) owned
+  r5    @104   temp                 one of calm, upset (8) owned
   r6    @112   temp                 integer (8)
-  r7    @120   temp                 text (24)
-  r8    @144   temp                 text (24)
-  r9    @168   temp                 text (24)
-  r10   @192   temp                 text (24)
+  r7    @120   temp                 text (24) borrowed
+  r8    @144   temp                 text (24) owned
+  r9    @168   temp                 text (24) owned
+  r10   @192   temp                 text (24) owned
   b0:
     together r1 <- b1, r2 <- b2
     switch r1 { calm: b3, upset: b4 } else b5
   b1:
     r3 = to_dyn r0
-    r4 = ask how about { note: r3 }
-    r5 = from_dyn r4 (answer)
+    r4 = ask how about { note: r3 }          ; unwind r3
+    drop r3
+    r5 = from_dyn r4 (answer)                ; unwind r4
+    drop r4
     yield r5
   b2:
     r6 = len r0
     yield r6
   b3:
+    drop r1
     r7 = const "calm "
     r8 = kernel text_of(r2)
-    r9 = kernel concat(r7, r8)
+    r9 = kernel concat(r7, r8)               ; unwind r8
+    drop r8
     ret r9
   b4:
+    drop r1
     r10 = const "upset"
     ret r10
   b5:

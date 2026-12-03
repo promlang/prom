@@ -1096,7 +1096,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
             && names.split(',').any(|n| n == flow.name.name)
         {
             let layouts = crate::typed::Layouts::new(self.checked_types());
-            let tir = self.tir(m, decl, &layouts);
+            let tir = self.tir_owned(m, decl, &layouts);
             eprint!("{}", tir.dump(self.checked_types(), &layouts, self.p));
         }
         // The same for the checker's types of the flow's names

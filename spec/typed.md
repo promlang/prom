@@ -2,9 +2,9 @@
 
 > **Design, partly implemented.** This document is the plan for milestone
 > M9 (PROM-51). T1 (types from the checker, §2.6), T2 (hashed tables,
-> PROM-53), T3 (layouts and conversions, §3.10) and T4 (the typed IR,
-> §2.7) are implemented, T3 and T4 used by no engine yet; the rest is
-> not yet. Nothing in it is part of
+> PROM-53), T3 (layouts and conversions, §3.10), T4 (the typed IR,
+> §2.7) and T5 (ownership, §4.6) are implemented, T3 to T5 used by no
+> engine yet; the rest is not yet. Nothing in it is part of
 > the language or of any promise in [`stability.md`](stability.md): like
 > the IR ([`ir.md`](ir.md)), the typed IR, layouts and calling convention
 > below are internal and may change in any release. What a program does stays defined by
@@ -421,8 +421,8 @@ its instruction needs (including constants, fields at their types, the
 values of records, calls and kernel functions, a switch's cases), every
 block ends and every jump goes to a block, each branch of `together`
 yields a value of its register's type. A failure panics, naming the flow,
-with its dump. The count balance of §4.4 is a hook (`counts_balance`) for
-T5.
+with its dump. The count balance of §4.4 is checked there too once
+ownership is explicit (T5, §4.6).
 
 **Gaps left to the engines.** Two checks have no counterpart today. A
 `Narrow` where the checker says the value is there fails if it is not:
@@ -837,6 +837,132 @@ runtime and thread of a project, ir.md §7) are **immortal**: a count that
 is never changed. The prototype measures atomic counts at 27% to 38% more
 time on record and list work (§8, `typed/arc`).
 
+### 4.6. Ownership, as built (T5)
+
+T5 (PROM-56) builds §4.1-§4.4 as a pass over the TIR of every flow of a
+project (`src/runtime/tir/own.rs`) and the count balance of §2.5
+(`src/runtime/tir/balance.rs`). No engine runs TIR yet: `PROM_TIR_DUMP`
+and tests make it with ownership explicit. What was decided on the way:
+
+- **Explicit in TIR**, so that T6's interpreter and T7's Cranelift follow
+  it without an analysis of their own. Five instructions: `Dup r` (one
+  more count of each pointer of `r`'s value, by its layout's pointer map,
+  §3.10), `Drop r`, `DropField r.f` (one field of a record kept in place,
+  or its `extra` word), `Move dst, src` and `Take dst, src.f` (a value, or
+  a field of a record kept in place, handed over). `Narrow` and
+  `Convert` to `T, optional` say `move` when they hand their value over.
+  Every other instruction has a fixed convention for each operand: it is
+  **given** the value (one count, now the instruction's: the values of a
+  record or list, both operands of `with`, the list and value of `add`,
+  the table and value of `set t[k]`, the table of `remove`, the inputs a
+  callee takes, the value of `finish`, `yield`, `stop` and of a `when`
+  that matches nothing) or **lent** it for its length (all the rest).
+  `Copy`, `Field`, `ItemAt`, `Index`, `TableGet`, `OptionField`, `Narrow`
+  and `Convert` to optional make **views**: the bytes, no count. So a
+  view and a move are the same bytes to an engine; only `Dup`, `Drop` and
+  `DropField` change counts. Each register has its `Own` (bytes, owned,
+  borrowed); each call records which inputs the callee takes (§5.1).
+- **Unwinds.** Each instruction that may fail has an unwind: the parts
+  the flow holds there, less what it gives the instruction (an
+  instruction that fails drops what it was given; a `together` that fails
+  drops what its branches that ended gave). Failures are returned, never
+  unwound (§5.1): the engine drops the unwind's parts and returns.
+- **Parts.** Liveness follows each register with pointers as a whole, and
+  a record kept in place by each field with pointers and its `extra` word
+  (§3.5): a field is moved out (`Take`) while the others are still read,
+  and what is left is dropped field by field (`Drop` of the whole when
+  every part dies at once). A field of a boxed record, an item and a
+  table's value are views inside a block: copied (`Dup`) when kept.
+- **Borrowed registers.** A register is borrowed when every value it is
+  given is a view (a constant, a field, an item, a copy, an input the flow
+  borrows) and it is never given away: it is never counted. A view's
+  **roots** are the owned parts it is a view of; a use of a borrowed
+  register is a use of its roots, so they live as long (and are dropped
+  after it). Where a root is set again, or changed in place, while a view
+  of it is still live, the view is made owned instead (a `Dup` where it is
+  made). So loop items, the fields of a borrowed input, the `last` of a
+  loop that keeps the last value made, and `cur` walking a list are never
+  counted.
+- **Inputs** are borrowed unless the flow gives them away (stores them,
+  gives them as its result, gives them to an input another flow takes) or
+  the rule above makes them owned (prom inputs are never changed in
+  place: E0243). Worked out per flow from the inputs of the flows it runs;
+  each flow is looked at again when one of those changes, and since inputs
+  only ever go from borrowed to owned, this ends.
+- **Moves, copies and drops**, from a backward liveness of parts (a
+  branch of `together` reads, at `together`, what it uses of the flow). A
+  value given where it is dead after is moved, else copied (a `Dup`
+  before); a value given twice to one instruction is copied once, and one
+  both lent and given to one call is copied (the callee may change what it
+  takes in place). A view into an owned register is a move (`Move`,
+  `Take`, `move`) when its source dies there, else a `Dup` after. A part
+  is dropped right after its last use; on an edge to a block where it is
+  not live, at the start of that block when the edge is its only way in,
+  else in a block added on the edge; before a block that ends the flow. A
+  register an instruction both reads and writes (`set s to trim(s)`) is
+  written to a temporary first, so that its old value can be dropped
+  between; where nothing comes between, the temporary is folded back.
+- **Nothing to count.** A part is **empty** where it holds nothing a drop
+  would free: a constant without pointers or immortal (numbers, `[]`,
+  texts of at most 14 bytes, `missing`, options), the `extra` word of a
+  record the flow made, a view of an empty part. A must-analysis finds the
+  parts empty on every path; they are never copied, dropped or unwound.
+  So a record of integers the flow makes is never counted, and constants
+  are never counted (§4.5). A longer text constant is a view of the flow's
+  constants (a `Dup` where it is given, until T8 makes such texts
+  immortal); `table of ...` makes a table, so it is owned.
+- **In place** (§4.4). `with`, `add`, `set t[k]` and `remove` change the
+  value they are given in place when its block is held once, and copy it
+  first otherwise. They say `once` when that is known: the value was made
+  by the flow (a boxed record, a list of items, a table, or one of these
+  changes) and since only moved, never copied, lent to a call, a kernel
+  function or `together`; a record kept in place always is. The others
+  test the count.
+- **`together`.** Each branch borrows what the flow holds (a `Dup` where
+  it gives it on), drops what it makes, and gives its value to the flow.
+- **Verification** (§2.5): an abstract run of each flow over the state of
+  each part (empty, moved or dropped, held *n* times, or a view of given
+  parts) refuses a part read after it was moved or dropped, one given or
+  dropped twice, a borrowed value dropped or given without a `Dup`, a part
+  set while it holds a value, a value still held where the flow ends, two
+  paths that reach a block in different states, a view read after one of
+  its roots was dropped, given or set, and an unwind that is not exactly
+  what the flow holds; each call's modes are checked against the callee's.
+- **Counts** (instructions in the code, not instructions run). The
+  selfhost project (308 flows): 870 `Dup` (2.8 a flow), 2,867 `Drop` and
+  296 `DropField`, 283 moves; a naive scheme (a copy at every read of a
+  register with pointers, a drop of every such value made) has 14,261
+  copies (46.3 a flow) and 9,277 drops: 94% fewer copies, 66% fewer
+  drops. 540 inputs are borrowed, 151 owned; of the registers with
+  pointers, 3,414 are borrowed, 4,828 owned; 81 changes in place are known
+  held once, 304 test the count; 263 blocks were added on edges. Every
+  program of the repository (2,932 flows): 7,935 copies against 130,213.
+- **Cost.** Made only by `PROM_TIR_DUMP` and tests; nothing else pays
+  for it. For the selfhost project (Apple M1 Max, release build): about
+  12 ms for the inputs' modes, 14 ms for the pass and 9 ms to verify,
+  after the 24 ms of lowering. T6, which will make it for every run, may
+  keep the modes of the last round instead of working them out again.
+- **Tested.** `tests/tir.rs` makes ownership explicit on every flow of
+  every program of the repository (on the Rust parser's trees and the
+  prom parser's) and verifies its balance, and prints the counts above.
+  `runtime::tir::own_tests` keeps the TIR of the hand-written cases of
+  `tests/fixtures/typed/own.prom` (moves, copies, partial moves of
+  fields, values live across loops and `when`, early `finish`, `stop` and
+  failures, `together`, `with` held once and shared, a recursive flow, a
+  view kept while its variable is set again) in `own.dump`; makes the
+  verifier refuse hand-made TIR whose counts do not balance (a leak, a
+  double drop, a borrowed value dropped or given, a read after a move, a
+  view of a dropped value, paths that disagree, a wrong unwind); and runs
+  flows on a reference interpreter of TIR over typed memory
+  (`runtime::tir::reference`, tests only), with every block counted
+  (`typed::track`): a block freed twice or counted after it was freed
+  panics before its memory is touched, and a run must end with no block
+  left. The hand-written cases run with their results checked, and so do
+  1,228 flows of the repository (those whose instructions it runs: no
+  `ask`, `dyn` or numbers), three times each on values made from their
+  input types (3,684 runs): no leak, no double free, and every input a
+  flow borrows is as it was.
+
 ## 5. Calls
 
 ### 5.1. Calling convention
@@ -965,7 +1091,7 @@ output. Gains are estimates from §8 except where measured.
 | 1 | Hashed tables in the dynamic runtime (T2) | table internals | small (the checker's symbol tables); measured in T2 |
 | 2 | Types recorded by the checker; lowering uses them; structural record types (T1, done: §2.6) | none (lowering's types get better: more typed instructions hit) | 0-5%; measured (§2.6): the front end's phases in one process 183 → 176 ms (−4%); a whole command about 5 ms slower (the selfhost programs typed once per process) |
 | 3 | Layouts, `ToDyn`/`FromDyn`, fixed `Text` layout (T3, done: §3.10) | none | 0 |
-| 4 | TIR, lowering, verifier (T4, done: §2.7); ownership pass (T5) | none (`PROM_TIR_DUMP` only) | 0 |
+| 4 | TIR, lowering, verifier (T4, done: §2.7); ownership pass (T5, done: §4.6) | none (`PROM_TIR_DUMP` only) | 0 |
 | 5 | Typed VM, `PROM_ENGINE=typed` (T6) | none | estimated 2-3× over today's VM |
 | 6 | Typed native code: JIT, cache, `prom build` (T7) | none (`PROM_ENGINE=typed-native`) | estimated 6-10× over today: 20-35 ms |
 | 7 | Counts not atomic, shared marking for `together` (T8) | none | 20-30% of what is left (§8, `typed/arc`) |

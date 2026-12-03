@@ -28,8 +28,16 @@
 //! TIR is made only when asked (`PROM_TIR_DUMP`, tests); no engine runs it
 //! yet. Internal: nothing here is part of the language.
 
+mod balance;
 mod bridge;
 mod lower;
+mod own;
+#[cfg(test)]
+mod own_tests;
+#[cfg(test)]
+mod reference;
+
+pub use own::{OwnCounts, Signatures};
 
 pub use bridge::Bridge;
 
@@ -68,7 +76,41 @@ pub struct RegInfo {
     pub role: Role,
     /// The variable, input or loop item it holds.
     pub name: Option<Box<str>>,
+    /// Whether the flow owns what the register holds (spec/typed.md §4.2),
+    /// once the ownership pass has run.
+    pub own: Own,
 }
+
+/// What a register's value is to the flow (spec/typed.md §4.2), decided by
+/// the ownership pass ([`Tir::owned`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Own {
+    /// A value without pointers (or the pass has not run): copied as bytes,
+    /// never counted.
+    Bytes,
+    /// The flow holds one count of the value while the register is live:
+    /// it moves it, gives it or drops it.
+    Owned,
+    /// Someone else keeps the value alive while the register is read (the
+    /// caller, the constants, a list or record the flow holds): never
+    /// dropped, copied with a [`Inst::Dup`] where it must become owned.
+    Borrowed,
+}
+
+/// A part of a register that ownership follows on its own: the whole
+/// value ([`WHOLE`]), or, in a record kept in place, one field with
+/// pointers (its number) or the `extra` word ([`EXTRA`]) (spec/typed.md
+/// §4.3, field paths).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Part {
+    pub reg: Reg,
+    pub field: u32,
+}
+
+/// [`Part::field`]: the whole register.
+pub const WHOLE: u32 = u32::MAX;
+/// [`Part::field`]: the `extra` word of a record kept in place.
+pub const EXTRA: u32 = u32::MAX - 1;
 
 /// A constant ([`Inst::Const`]); its type is the register it is put in.
 #[derive(Clone, Debug)]
@@ -268,23 +310,37 @@ pub enum Inst {
         dst: Reg,
         k: u32,
     },
-    /// `dst = src`, of one type.
+    /// `dst = src`, of one type: the bytes copied, no count changed (a
+    /// view of `src`'s value, or, with a [`Inst::Dup`] of `dst` after it,
+    /// a copy).
     Copy {
         dst: Reg,
         src: Reg,
     },
+    /// `dst = src`, the value handed over: `src` holds nothing after it
+    /// (spec/typed.md §4.3). The same bytes as [`Inst::Copy`]; only the
+    /// count balance (§4.4) tells the two apart.
+    Move {
+        dst: Reg,
+        src: Reg,
+    },
+    /// With `mv`, `src`'s value is handed over (as [`Inst::Move`]); else
+    /// `dst` is a view of it.
     Convert {
         dst: Reg,
         src: Reg,
         how: Conv,
+        mv: bool,
     },
     /// `src`, of type `T, optional`, as a `T`; fails when it is `missing`
     /// with the message `why` (a text), or, with `why` 0, as a value the
-    /// checker said is there that is not (spec/typed.md §2.7).
+    /// checker said is there that is not (spec/typed.md §2.7). With `mv`,
+    /// `src`'s value is handed over; else `dst` is a view of it.
     Narrow {
         dst: Reg,
         src: Reg,
         why: u32,
+        mv: bool,
     },
     /// `dst` (`dyn`) = `src` as today's runtime has it (`ToDyn`, §3.9).
     ToDyn {
@@ -369,8 +425,16 @@ pub enum Inst {
         dst: Reg,
         rec: u32,
     },
-    /// Field `field` (its number in the record's body) of a record.
+    /// Field `field` (its number in the record's body) of a record: a view
+    /// of it (a copy with a [`Inst::Dup`] of `dst` after it).
     Field {
+        dst: Reg,
+        src: Reg,
+        field: u32,
+    },
+    /// Field `field` of a record kept in place, handed over: the record
+    /// holds nothing there after it (a partial move, spec/typed.md §4.3).
+    Take {
         dst: Reg,
         src: Reg,
         field: u32,
@@ -386,11 +450,16 @@ pub enum Inst {
         check: bool,
     },
     /// `dst = src with field: val` (a record; `val` of the field's type).
+    /// `src` and `val` are given to it: a boxed record held once is changed
+    /// in place, else copied first (spec/typed.md §4.4); with `once`, it is
+    /// known to be held once (a record kept in place always is), so no test
+    /// is needed.
     With {
         dst: Reg,
         src: Reg,
         field: u32,
         val: Reg,
+        once: bool,
     },
     /// A list of the registers of `lists[items]`.
     List {
@@ -410,10 +479,12 @@ pub enum Inst {
         list: Reg,
         at: Reg,
     },
-    /// `add val to list`: `list` changed in place.
+    /// `add val to list`: `list` changed in place when held once (with
+    /// `once`, known to be), else copied first; `val` is given to it.
     Push {
         list: Reg,
         val: Reg,
+        once: bool,
     },
     /// `table[key]`: `T, optional`.
     TableGet {
@@ -433,10 +504,12 @@ pub enum Inst {
         key: Reg,
         val: Reg,
         name: u32,
+        once: bool,
     },
     TableRemove {
         table: Reg,
         key: Reg,
+        once: bool,
     },
     /// Runs another flow ([`CallInfo`]), with the calling convention of
     /// §5.1, or through its bridge when it runs on the dynamic engine.
@@ -464,6 +537,23 @@ pub enum Inst {
         op: DynOp,
         dst: Reg,
         args: u32,
+    },
+    /// One more count of each pointer of `src`'s value (spec/typed.md
+    /// §4.3): the register keeps its value, and one more holder may be given
+    /// it.
+    Dup {
+        src: Reg,
+    },
+    /// Drops `src`'s value: one count less of each pointer, each block
+    /// freed with its last count.
+    Drop {
+        src: Reg,
+    },
+    /// Drops field `field` of a record kept in place, or its `extra` word
+    /// ([`EXTRA`]): the rest is moved out or dropped elsewhere.
+    DropField {
+        src: Reg,
+        field: u32,
     },
 }
 
@@ -508,6 +598,11 @@ pub enum Term {
 pub struct Block {
     pub code: Vec<Inst>,
     pub end: Term,
+    /// Once ownership is explicit ([`Tir::owned`]): for each instruction,
+    /// what the flow holds that must be dropped if it fails, as an index
+    /// into [`Tir::unwinds`] (0: nothing). Its operands given to it are not
+    /// in it: an instruction that fails drops what it was given.
+    pub unwind: Vec<u32>,
 }
 
 /// [`Inst::Record`]: the value of each field of the type's body, in the
@@ -527,6 +622,10 @@ pub struct CallInfo {
     pub flow: String,
     /// The value of each input, in the callee's order, at its type.
     pub args: Box<[Reg]>,
+    /// Once ownership is explicit: whether the callee takes each input
+    /// (owned, given away by the caller) or borrows it (spec/typed.md §4.2,
+    /// §5.1). Empty before.
+    pub owned: Box<[bool]>,
     /// The callee's input types and what it gives (its [`Bridge`]).
     pub inputs: Box<[TypeId]>,
     pub gives: TypeId,
@@ -597,6 +696,19 @@ pub struct Tir {
     pub reasons: BTreeMap<&'static str, usize>,
     /// The type `dyn`.
     pub dyn_ty: TypeId,
+    /// Whether ownership is explicit (spec/typed.md §4): the registers'
+    /// [`Own`], the moves, copies ([`Inst::Dup`]), drops and unwinds are
+    /// made, and the verifier checks that counts balance.
+    pub owned: bool,
+    /// What to drop when an instruction fails ([`Block::unwind`]); the
+    /// first is empty.
+    pub unwinds: Vec<Box<[Part]>>,
+    /// For counts ([`OwnCounts`]): the copies and drops of a naive scheme
+    /// on the flow as lowered, and the blocks the pass added.
+    pub naive: (usize, usize),
+    pub edge_blocks: usize,
+    /// The first register the ownership pass added (its temporaries).
+    pub renamed_from: u32,
 }
 
 /// How a value of a type is given to a flow and given back (spec/typed.md
@@ -821,6 +933,7 @@ fn kind_of(i: &Inst) -> String {
     match i {
         Inst::Const { .. } => "Const".into(),
         Inst::Copy { .. } => "Copy".into(),
+        Inst::Move { .. } => "Move".into(),
         Inst::Convert { how, .. } => format!("Convert {how:?}"),
         Inst::Narrow { .. } => "Narrow".into(),
         Inst::ToDyn { .. } => "ToDyn".into(),
@@ -841,6 +954,7 @@ fn kind_of(i: &Inst) -> String {
         }
         Inst::Record { .. } => "Record".into(),
         Inst::Field { .. } => "Field".into(),
+        Inst::Take { .. } => "Take".into(),
         Inst::OptionField { .. } => "OptionField".into(),
         Inst::With { .. } => "With".into(),
         Inst::List { .. } => "List".into(),
@@ -859,6 +973,9 @@ fn kind_of(i: &Inst) -> String {
             let op = format!("{op:?}");
             format!("Dyn {}", op.split('(').next().unwrap_or(""))
         }
+        Inst::Dup { .. } => "Dup".into(),
+        Inst::Drop { .. } => "Drop".into(),
+        Inst::DropField { .. } => "DropField".into(),
     }
 }
 
@@ -911,6 +1028,11 @@ impl Tir {
             note(&mut c, kind.into(), class);
         }
         c
+    }
+
+    /// How many copies, drops and moves ownership made ([`OwnCounts`]).
+    pub fn own_counts(&self) -> OwnCounts {
+        own::own_counts(self)
     }
 
     fn dyn_reg(&self, r: Reg) -> bool {
@@ -985,11 +1107,11 @@ impl Verifier<'_> {
         self.counts_balance()
     }
 
-    /// That on every path each owned register is moved, given or dropped
-    /// exactly once (§4.4): the ownership pass (T5) makes moves and drops
-    /// explicit and checks them here. Until then there is nothing to check.
+    /// That on every path each owned value is moved, given or dropped
+    /// exactly once (§4.4), once the ownership pass has made moves, copies
+    /// and drops explicit ([`Tir::owned`]; `balance`).
     fn counts_balance(&self) -> Result<(), String> {
-        Ok(())
+        balance::check(self.tir, self.layouts)
     }
 
     fn reg(&self, r: Reg) -> Result<TypeId, String> {
@@ -1100,8 +1222,16 @@ impl Verifier<'_> {
                 };
                 self.need(ok, &format!("constant {c:?} in a register of {ty:?}"))
             }
-            Inst::Copy { dst, src } => self.is(src, self.reg(dst)?),
-            Inst::Convert { dst, src, how } => {
+            Inst::Copy { dst, src } | Inst::Move { dst, src } => self.is(src, self.reg(dst)?),
+            Inst::Dup { src } | Inst::Drop { src } => self.reg(src).map(|_| ()),
+            Inst::DropField { src, field } => {
+                let body = self.body(self.reg(src)?)?;
+                self.need(
+                    field == EXTRA || (field as usize) < body.fields.len(),
+                    "no such field",
+                )
+            }
+            Inst::Convert { dst, src, how, .. } => {
                 let (a, b) = (self.reg(src)?, self.reg(dst)?);
                 let ok = match how {
                     Conv::IntToNum => {
@@ -1116,7 +1246,7 @@ impl Verifier<'_> {
                     &format!("{how:?} of {} to {}", self.show(a), self.show(b)),
                 )
             }
-            Inst::Narrow { dst, src, why } => {
+            Inst::Narrow { dst, src, why, .. } => {
                 if why != 0 {
                     self.text(why)?;
                 }
@@ -1239,7 +1369,7 @@ impl Verifier<'_> {
                 }
                 Ok(())
             }
-            Inst::Field { dst, src, field } => {
+            Inst::Field { dst, src, field } | Inst::Take { dst, src, field } => {
                 let body = self.body(self.reg(src)?)?;
                 match body.fields.get(field as usize) {
                     Some(f) => self.is(dst, f.ty),
@@ -1282,6 +1412,7 @@ impl Verifier<'_> {
                 src,
                 field,
                 val,
+                ..
             } => {
                 let ty = self.reg(src)?;
                 self.is(dst, ty)?;
@@ -1308,7 +1439,7 @@ impl Verifier<'_> {
                     other => Err(format!("an item of {other:?}")),
                 }
             }
-            Inst::Push { list, val } => match self.get(list)? {
+            Inst::Push { list, val, .. } => match self.get(list)? {
                 Type::List(item) => self.is(val, *item),
                 other => Err(format!("`add` to {other:?}")),
             },
@@ -1335,6 +1466,7 @@ impl Verifier<'_> {
                 key,
                 val,
                 name,
+                ..
             } => {
                 self.text(name)?;
                 self.is(key, self.scalar(Type::Text)?)?;
@@ -1346,7 +1478,7 @@ impl Verifier<'_> {
                 let ok = v == item || matches!(self.types.get(v), Type::Optional(x) if *x == item);
                 self.need(ok, "a value of another type than the table's")
             }
-            Inst::TableRemove { table, key } => {
+            Inst::TableRemove { table, key, .. } => {
                 self.is(key, self.scalar(Type::Text)?)?;
                 self.need(
                     matches!(self.get(table)?, Type::Table(_)),
@@ -1484,21 +1616,48 @@ impl Tir {
             };
             let name = r.name.as_deref().unwrap_or("");
             let size = layouts.get(r.ty).size;
+            let own = match (self.owned, r.own) {
+                (true, Own::Owned) => " owned",
+                (true, Own::Borrowed) => " borrowed",
+                _ => "",
+            };
             let _ = writeln!(
                 out,
-                "  r{k:<4} @{:<5} {role:<7} {name:<12} {} ({size})",
+                "  r{k:<4} @{:<5} {role:<7} {name:<12} {} ({size}){own}",
                 r.at,
                 show(r.ty)
             );
         }
         for (b, block) in self.blocks.iter().enumerate() {
             let _ = writeln!(out, "  b{b}:");
-            for i in &block.code {
-                let _ = writeln!(out, "    {}", self.show_inst(i, types, layouts, p));
+            for (at, i) in block.code.iter().enumerate() {
+                let inst = self.show_inst(i, types, layouts, p);
+                match block.unwind.get(at) {
+                    Some(&u) if u != 0 => {
+                        let parts = self.show_parts(&self.unwinds[u as usize], layouts);
+                        let _ = writeln!(out, "    {inst:<40} ; unwind {parts}");
+                    }
+                    _ => {
+                        let _ = writeln!(out, "    {inst}");
+                    }
+                }
             }
             let _ = writeln!(out, "    {}", self.show_term(&block.end, types));
         }
         out
+    }
+
+    /// Parts of registers, as the dump shows them (`r3`, `r4.name@0`).
+    pub fn show_parts(&self, parts: &[Part], layouts: &Layouts) -> String {
+        parts
+            .iter()
+            .map(|p| match p.field {
+                WHOLE => format!("r{}", p.reg),
+                EXTRA => format!("r{}.extra", p.reg),
+                f => format!("r{}.{}", p.reg, self.field_name(layouts, p.reg, None, f)),
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 
     fn regs_of(&self, k: u32) -> String {
@@ -1559,18 +1718,22 @@ impl Tir {
                 format!("r{dst} = const {c}")
             }
             Inst::Copy { dst, src } => format!("r{dst} = copy r{src}"),
-            Inst::Convert { dst, src, how } => {
+            Inst::Move { dst, src } => format!("r{dst} = move r{src}"),
+            Inst::Convert { dst, src, how, mv } => {
                 let how = match how {
                     Conv::IntToNum => "int_to_num",
                     Conv::Some => "some",
                     Conv::Widen => "widen",
                 };
-                format!("r{dst} = {how} r{src}")
+                format!("r{dst} = {how}{} r{src}", if mv { " move" } else { "" })
             }
-            Inst::Narrow { dst, src, why } => match why {
-                0 => format!("r{dst} = narrow r{src}"),
-                k => format!("r{dst} = narrow r{src} else {}", self.quoted(k)),
-            },
+            Inst::Narrow { dst, src, why, mv } => {
+                let mv = if mv { " move" } else { "" };
+                match why {
+                    0 => format!("r{dst} = narrow{mv} r{src}"),
+                    k => format!("r{dst} = narrow{mv} r{src} else {}", self.quoted(k)),
+                }
+            }
             Inst::ToDyn { dst, src } => format!("r{dst} = to_dyn r{src}"),
             Inst::FromDyn { dst, src, why: w } => {
                 format!("r{dst} = from_dyn r{src} ({})", why(w))
@@ -1666,6 +1829,10 @@ impl Tir {
                 "r{dst} = field r{src}.{}",
                 self.field_name(layouts, src, None, field)
             ),
+            Inst::Take { dst, src, field } => format!(
+                "r{dst} = take r{src}.{}",
+                self.field_name(layouts, src, None, field)
+            ),
             Inst::OptionField {
                 dst,
                 src,
@@ -1687,20 +1854,34 @@ impl Tir {
                 src,
                 field,
                 val,
+                once,
             } => format!(
-                "r{dst} = r{src} with {}: r{val}",
+                "r{dst} = r{src} with{} {}: r{val}",
+                if once { " once" } else { "" },
                 self.field_name(layouts, src, None, field)
             ),
             Inst::List { dst, items } => format!("r{dst} = list [{}]", self.regs_of(items)),
             Inst::Index { dst, list, at } => format!("r{dst} = index r{list}[r{at}]"),
             Inst::ItemAt { dst, list, at } => format!("r{dst} = item_at r{list}, r{at}"),
-            Inst::Push { list, val } => format!("push r{list}, r{val}"),
+            Inst::Push { list, val, once } => {
+                format!("push{} r{list}, r{val}", if once { " once" } else { "" })
+            }
             Inst::TableGet { dst, table, key } => format!("r{dst} = table_get r{table}[r{key}]"),
             Inst::TableHas { dst, table, key } => format!("r{dst} = table_has r{table}, r{key}"),
             Inst::TableSet {
-                table, key, val, ..
-            } => format!("table_set r{table}[r{key}], r{val}"),
-            Inst::TableRemove { table, key } => format!("table_remove r{table}, r{key}"),
+                table,
+                key,
+                val,
+                once,
+                ..
+            } => format!(
+                "table_set{} r{table}[r{key}], r{val}",
+                if once { " once" } else { "" }
+            ),
+            Inst::TableRemove { table, key, once } => format!(
+                "table_remove{} r{table}, r{key}",
+                if once { " once" } else { "" }
+            ),
             Inst::Call { dst, call } => {
                 let c = &self.calls[call as usize];
                 let args: Vec<String> = c.args.iter().map(|r| format!("r{r}")).collect();
@@ -1742,6 +1923,12 @@ impl Tir {
                 };
                 format!("r{dst} = dyn {op}({})", self.regs_of(args))
             }
+            Inst::Dup { src } => format!("dup r{src}"),
+            Inst::Drop { src } => format!("drop r{src}"),
+            Inst::DropField { src, field } => match field {
+                EXTRA => format!("drop r{src}.extra"),
+                f => format!("drop r{src}.{}", self.field_name(layouts, src, None, f)),
+            },
         }
     }
 
@@ -1800,8 +1987,62 @@ impl<'p> Runtime<'p, '_> {
         tir
     }
 
-    /// Makes and verifies the TIR of every flow of the project, and gives
-    /// how many instructions are typed and how many are not. For tests
+    /// The TIR of every flow of the project, in the order they are
+    /// declared, with ownership explicit (spec/typed.md §4): whether each
+    /// flow takes or borrows its inputs is worked out over all of them.
+    /// Each is verified, its count balance too (a failure panics, naming
+    /// the flow).
+    pub(crate) fn tir_owned_all(&self, layouts: &Layouts) -> (Vec<Tir>, Signatures) {
+        let types = self.checked_types();
+        let mut tirs = vec![];
+        for (m, module) in self.p.modules.iter().enumerate() {
+            for (d, decl) in module.ast.decls.iter().enumerate() {
+                if let Decl::Flow(_) = decl {
+                    tirs.push(self.tir(m, d, layouts));
+                }
+            }
+        }
+        let sigs = own::own_all(&mut tirs, layouts);
+        for tir in &tirs {
+            let v = Verifier {
+                tir,
+                types,
+                layouts,
+            };
+            let calls =
+                tir.calls
+                    .iter()
+                    .try_for_each(|c| match sigs.owned.get(&(c.module, c.decl)) {
+                        Some(o) if **o != *c.owned => Err(format!(
+                            "the call of `{}` gives its inputs as {:?}, which it takes as {o:?}",
+                            c.flow, c.owned
+                        )),
+                        _ => Ok(()),
+                    });
+            if let Err(e) = v.verify().and(calls) {
+                panic!(
+                    "the TIR of flow `{}`, ownership made explicit, is not sound: {e}\n{}",
+                    tir.name,
+                    tir.dump(types, layouts, self.p)
+                );
+            }
+        }
+        (tirs, sigs)
+    }
+
+    /// The TIR of flow `decl` of module `m` with ownership explicit
+    /// ([`Runtime::tir_owned_all`]), for `PROM_TIR_DUMP`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn tir_owned(&self, m: usize, decl: usize, layouts: &Layouts) -> Tir {
+        let (tirs, _) = self.tir_owned_all(layouts);
+        tirs.into_iter()
+            .find(|t| t.module == m && t.decl == decl)
+            .expect("a flow of the project")
+    }
+
+    /// Makes and verifies the TIR of every flow of the project, ownership
+    /// made explicit and its count balance verified too, and gives how many
+    /// instructions (as lowered) are typed and how many are not. For tests
     /// (`tests/tir.rs`).
     #[doc(hidden)]
     pub fn tir_every_flow(&self) -> Counts {
@@ -1814,22 +2055,31 @@ impl<'p> Runtime<'p, '_> {
                 }
             }
         }
+        self.tir_owned_all(&layouts);
         c
     }
 
+    /// The copies, drops and moves of each flow's TIR once ownership is
+    /// explicit, by flow name (tests, `tests/tir.rs`).
+    #[doc(hidden)]
+    pub fn tir_ownership(&self) -> Vec<(String, OwnCounts)> {
+        let layouts = Layouts::new(self.checked_types());
+        let (tirs, _) = self.tir_owned_all(&layouts);
+        tirs.iter()
+            .map(|t| (t.name.clone(), t.own_counts()))
+            .collect()
+    }
+
     /// The TIR dump of each flow of the project named in `names`, in the
-    /// order they are declared (`PROM_TIR_DUMP`).
+    /// order they are declared (`PROM_TIR_DUMP`), with ownership explicit.
     pub fn tir_dump(&self, names: &[&str]) -> String {
         let types = self.checked_types();
         let layouts = Layouts::new(types);
+        let (tirs, _) = self.tir_owned_all(&layouts);
         let mut out = String::new();
-        for (m, module) in self.p.modules.iter().enumerate() {
-            for (d, decl) in module.ast.decls.iter().enumerate() {
-                if let Decl::Flow(f) = decl
-                    && names.contains(&f.name.name.as_str())
-                {
-                    out.push_str(&self.tir(m, d, &layouts).dump(types, &layouts, self.p));
-                }
+        for t in &tirs {
+            if names.contains(&t.name.as_str()) {
+                out.push_str(&t.dump(types, &layouts, self.p));
             }
         }
         out

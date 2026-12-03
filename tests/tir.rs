@@ -1,14 +1,17 @@
-//! The typed IR (spec/typed.md §2.7, PROM-55).
+//! The typed IR (spec/typed.md §2.7, PROM-55) and its ownership (§4.6,
+//! PROM-56).
 //!
 //! - Every flow of every program of the repository (`examples/`,
 //!   `tests/fixtures/`, `selfhost/`, `bench/`) is lowered to TIR and
 //!   verified (a flow that does not verify panics, naming it), on the Rust
-//!   parser's trees and on the prom parser's (`--selfhost`). How many
-//!   instructions are typed, how many cross into `dyn` and how many work on
-//!   `dyn` values is printed, with why; the selfhost programs are nearly
-//!   all typed.
-//! - `PROM_TIR_DUMP` of the flows of `tests/fixtures/typed/tir.prom` is
-//!   compared with `tests/fixtures/typed/tir.dump`
+//!   parser's trees and on the prom parser's (`--selfhost`), then made
+//!   with ownership explicit and verified again, its count balance too.
+//!   How many instructions are typed, how many cross into `dyn` and how
+//!   many work on `dyn` values is printed, with why; the selfhost programs
+//!   are nearly all typed. So are the copies, drops and moves ownership
+//!   makes, against a copy on every read.
+//! - `PROM_TIR_DUMP` of the flows of `tests/fixtures/typed/tir.prom` (with
+//!   ownership explicit) is compared with `tests/fixtures/typed/tir.dump`
 //!   (`PROM_UPDATE_SNAPSHOTS=1` writes it again).
 //! - Each flow's bridge (§5.3) takes the values a dynamic caller gives as
 //!   the runtime does: right ones made typed and given back the same,
@@ -17,7 +20,7 @@
 use prom::check;
 use prom::diag::Severity;
 use prom::project::{self, Project};
-use prom::runtime::tir::Counts;
+use prom::runtime::tir::{Counts, OwnCounts};
 use prom::runtime::{Ai, Answer, AskRequest, Halt, Runtime};
 use prom::selfhost;
 use prom::typed::values::Gen;
@@ -110,6 +113,71 @@ fn report(what: &str, c: &Counts) {
     for (k, n) in &c.reasons {
         eprintln!("    {n:7}  {k}");
     }
+}
+
+fn report_ownership(what: &str, c: &OwnCounts) {
+    let per = |n: usize| n as f64 / c.flows.max(1) as f64;
+    eprintln!(
+        "{what}: {} flows: {} dups ({:.1} a flow), {} drops ({:.1}) and {} drops of fields ({:.1}), {} moves; \
+         a naive scheme: {} dups ({:.1}), {} drops ({:.1}); \
+         {} changes in place known held once, {} tested; {} edge blocks; \
+         inputs: {} borrowed, {} owned; registers with pointers: {} borrowed, {} owned",
+        c.flows,
+        c.dups,
+        per(c.dups),
+        c.drops,
+        per(c.drops),
+        c.drop_fields,
+        per(c.drop_fields),
+        c.moves,
+        c.naive_dups,
+        per(c.naive_dups),
+        c.naive_drops,
+        per(c.naive_drops),
+        c.once,
+        c.tested,
+        c.edge_blocks,
+        c.borrowed_inputs,
+        c.owned_inputs,
+        c.borrowed_regs,
+        c.owned_regs,
+    );
+}
+
+/// Ownership made explicit (spec/typed.md §4, PROM-56) on every flow of
+/// the repository, its count balance verified; how many copies and drops
+/// it makes, against a naive scheme (a copy on every read, a drop of every
+/// value made).
+#[test]
+fn every_flow_of_the_repository_has_balanced_counts() {
+    let mut all = OwnCounts::default();
+    let mut selfhost = OwnCounts::default();
+    let mut flows = vec![];
+    for (target, p) in programs() {
+        let rt = Runtime::new(&p, &NoAi);
+        let per_flow = rt.tir_ownership();
+        let mut c = OwnCounts::default();
+        for (_, f) in &per_flow {
+            c.add(f);
+        }
+        if target == root().join("selfhost") {
+            selfhost = c.clone();
+            flows = per_flow;
+        }
+        all.add(&c);
+    }
+    report_ownership("every program", &all);
+    report_ownership("the selfhost project", &selfhost);
+    flows.sort_by_key(|(_, c)| std::cmp::Reverse(c.naive_dups));
+    for (name, c) in flows.iter().take(8) {
+        eprintln!(
+            "    {name}: {} dups, {} drops (+{} of fields), {} moves; naive {} dups, {} drops",
+            c.dups, c.drops, c.drop_fields, c.moves, c.naive_dups, c.naive_drops
+        );
+    }
+    assert!(selfhost.flows > 200, "{selfhost:?}");
+    // Far fewer count changes than a copy on every read.
+    assert!(selfhost.dups * 5 < selfhost.naive_dups, "{selfhost:?}");
 }
 
 #[test]

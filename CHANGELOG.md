@@ -8,6 +8,19 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Changed
 
+- Ownership in the typed IR (PROM-56, M9 T5; spec/typed.md §4.6), made
+  only when asked and run by no engine yet: every flow's TIR says where a
+  value is handed over, copied (`Dup`) or dropped, field by field for
+  records kept in place, what to drop when an instruction fails, which
+  inputs each flow takes and which it borrows (worked out over the flows
+  it runs), and which `with`, `add`, `set t[k]` and `remove` change a value
+  known to be held once. The verifier checks that counts balance on every
+  path. The selfhost project's TIR has 870 copies where a copy at every
+  read would make 14,261, and 3,163 drops against 9,277. `PROM_TIR_DUMP`
+  prints the TIR with ownership explicit. Tested with a reference
+  interpreter of TIR over typed memory that counts every block: the
+  hand-written cases and 1,228 flows of the repository run on it with no
+  block left and none freed twice. Output and speed are unchanged.
 - The typed IR (PROM-55, M9 T4; spec/typed.md §2.7), made only when asked
   and run by no engine yet: every flow can be lowered to blocks of typed
   instructions over registers with fixed layouts and frame offsets, with

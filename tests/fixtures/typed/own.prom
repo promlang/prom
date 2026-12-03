@@ -1,0 +1,138 @@
+# Ownership (spec/typed.md §4, PROM-56): moves on last use, copies while a
+# value is still needed, partial moves of the fields of a record kept in
+# place, values live across loops and `when`, early `finish`, `stop` and
+# failures, `together`, and `with` on a value held once or shared. The
+# unit tests of `runtime::tir` keep the TIR of these flows, ownership
+# explicit, in own.dump, and run them on the reference interpreter with
+# every block counted.
+
+item has:
+    name: text
+    tags: list of text
+
+# Boxed: its fields take more than 64 bytes.
+big has:
+    a: text
+    b: text
+    c: text
+    d: list of text
+
+# Stores its inputs: takes both.
+flow make_item name as text and tags as list of text, gives item:
+    finish with { name: name, tags: tags }
+
+# `tags` copied while still needed, then moved; `name` borrowed, so
+# copied where it is stored.
+flow pair name as text, gives list of item:
+    set tags to [name, "y"]
+    set a to run make_item with name: name, tags: tags
+    set b to run make_item with name: "second", tags: tags
+    finish with [a, b]
+
+# Fields of a record kept in place moved out one at a time.
+flow partial name as text, gives list of text:
+    set i to run make_item with name: name + "!", tags: ["a"]
+    set t to i.tags
+    add i.name to t
+    finish with t
+
+# A loop item and its fields borrowed from the list; a table changed in
+# place, known to be held once; values live across the loop and `when`.
+flow tally items as list of item, gives integer:
+    set seen to table of integer
+    set total to 0
+    for each i in items:
+        when i.name is "skip":
+            set total to total + 0
+        otherwise:
+            set seen[i.name] to count(i.tags)
+            set total to total + count(i.tags)
+    finish with total + count(seen)
+
+# A list grown in a loop, left early by `stop`, `finish`, or a failure
+# (an index out of the list).
+flow early items as list of item and n as integer, gives text:
+    set names to []
+    for each i in items:
+        add i.name to names
+        if count(names) > 3:
+            stop with "too many"
+    if count(names) is 0:
+        finish with "none"
+    set first to names[n]
+    finish with first
+
+# Branches of `together` read what the flow holds; one gives it on.
+flow both a as list of text, gives integer:
+    set extra to ["z"]
+    together:
+        set x to a + extra
+        set y to extra
+    finish with count(x) + count(y)
+
+# `with` on a boxed record made by the flow and moved: held once.
+flow with_once s as text, gives big:
+    set x to big { a: s, b: s, c: s, d: [] }
+    set y to x with a: "new"
+    finish with y
+
+# `with` on a boxed record still needed: copied, so tested.
+flow with_shared s as text, gives list of big:
+    set x to big { a: s, b: s, c: s, d: [s] }
+    set y to x with a: "new"
+    finish with [x, y]
+
+# A recursive flow that gives its list on: takes it.
+flow grow l as list of text and n as integer, gives list of text:
+    if n is 0:
+        finish with l
+    set m to l
+    add "x" to m
+    finish with run grow with l: m, n: n - 1
+
+# A view of a variable kept while the variable is set again: copied.
+flow keep items as list of text, gives list of text:
+    set cur to items
+    set out to []
+    for each x in cur:
+        set cur to [x]
+        add x to out
+    finish with out
+
+test "pair" for pair:
+    name: "a long name, kept in a shared string"
+    expect result: [{ name: "a long name, kept in a shared string", tags: ["a long name, kept in a shared string", "y"] }, { name: "second", tags: ["a long name, kept in a shared string", "y"] }]
+
+test "partial" for partial:
+    name: "b"
+    expect result: ["a", "b!"]
+
+test "tally" for tally:
+    items: [{ name: "a", tags: ["x"] }, { name: "skip", tags: [] }, { name: "b", tags: ["x", "y"] }]
+    expect result: 5
+
+test "early" for early:
+    items: [{ name: "a", tags: [] }, { name: "b", tags: [] }]
+    n: 2
+    expect result: "b"
+
+test "both" for both:
+    a: ["p", "q"]
+    expect result: 4
+
+test "with once" for with_once:
+    s: "s"
+    expect result: { a: "new", b: "s", c: "s", d: [] }
+
+test "with shared" for with_shared:
+    s: "s"
+    expect result: [{ a: "s", b: "s", c: "s", d: ["s"] }, { a: "new", b: "s", c: "s", d: ["s"] }]
+
+test "grow" for grow:
+    l: ["a"]
+    n: 2
+    expect result: ["a", "x", "x"]
+
+test "keep" for keep:
+    items: ["a", "b"]
+    expect result: ["a", "b"]

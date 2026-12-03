@@ -288,6 +288,7 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
             at: 0,
             role,
             name: name.map(Into::into),
+            own: Own::Bytes,
         });
         self.defs.push(0);
         (self.regs.len() - 1) as Reg
@@ -430,7 +431,12 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
 
     fn convert(&mut self, r: Reg, ty: TypeId, how: Conv) -> Reg {
         let dst = self.temp(ty);
-        self.emit(Inst::Convert { dst, src: r, how });
+        self.emit(Inst::Convert {
+            dst,
+            src: r,
+            how,
+            mv: false,
+        });
         dst
     }
 
@@ -439,7 +445,12 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
             return r;
         };
         let dst = self.temp(*x);
-        self.emit(Inst::Narrow { dst, src: r, why });
+        self.emit(Inst::Narrow {
+            dst,
+            src: r,
+            why,
+            mv: false,
+        });
         dst
     }
 
@@ -612,7 +623,11 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
                     Type::List(item) => {
                         let v = self.expr_as(value, *item, Why::Value);
                         self.need_set(&list.name, &msg);
-                        self.emit(Inst::Push { list: slot, val: v });
+                        self.emit(Inst::Push {
+                            list: slot,
+                            val: v,
+                            once: false,
+                        });
                     }
                     _ => {
                         let v = self.expr(value);
@@ -652,6 +667,7 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
                             key: k,
                             val: v,
                             name,
+                            once: false,
                         });
                     }
                     other => {
@@ -680,6 +696,7 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
                         self.emit(Inst::TableRemove {
                             table: slot,
                             key: k,
+                            once: false,
                         });
                     }
                     other => {
@@ -2006,6 +2023,7 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
                         key,
                         val,
                         name,
+                        once: false,
                     });
                 }
                 Some(dst)
@@ -2113,6 +2131,7 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
                     src: cur,
                     field,
                     val,
+                    once: false,
                 });
                 cur = dst;
             }
@@ -2314,6 +2333,7 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
                 dst,
                 src: a,
                 why: 0,
+                mv: false,
             });
         }
         self.place(end);
@@ -2408,6 +2428,7 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
             decl,
             flow: callee.name.name.clone(),
             args: args.into(),
+            owned: Box::new([]),
             inputs: inputs.into(),
             gives,
         });
@@ -2508,7 +2529,11 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
                 }
                 _ => {}
             }
-            blocks.push(Block { code, end });
+            blocks.push(Block {
+                code,
+                end,
+                unwind: vec![],
+            });
         }
         for s in &mut self.switches {
             for (_, b) in s.cases.iter_mut() {
@@ -2620,6 +2645,11 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
             bridge: Bridge::new(self.rt, self.flow),
             reasons: self.reasons,
             dyn_ty,
+            owned: false,
+            unwinds: vec![Box::new([])],
+            naive: (0, 0),
+            edge_blocks: 0,
+            renamed_from: u32::MAX,
         }
     }
 }
@@ -2672,6 +2702,8 @@ fn dst_mut(i: &mut Inst) -> Option<&mut Reg> {
     match i {
         Inst::Const { dst, .. }
         | Inst::Copy { dst, .. }
+        | Inst::Move { dst, .. }
+        | Inst::Take { dst, .. }
         | Inst::Convert { dst, .. }
         | Inst::Narrow { dst, .. }
         | Inst::ToDyn { dst, .. }
@@ -2703,7 +2735,10 @@ fn dst_mut(i: &mut Inst) -> Option<&mut Reg> {
         | Inst::TableSet { .. }
         | Inst::TableRemove { .. }
         | Inst::Together { .. }
-        | Inst::Tick { .. } => None,
+        | Inst::Tick { .. }
+        | Inst::Dup { .. }
+        | Inst::Drop { .. }
+        | Inst::DropField { .. } => None,
     }
 }
 
@@ -2718,6 +2753,8 @@ pub(super) fn inst_regs(i: &mut Inst, f: &mut impl FnMut(&mut Reg)) {
         | Inst::Ask { dst, .. }
         | Inst::Dyn { dst, .. } => f(dst),
         Inst::Copy { dst, src }
+        | Inst::Move { dst, src }
+        | Inst::Take { dst, src, .. }
         | Inst::Convert { dst, src, .. }
         | Inst::Narrow { dst, src, .. }
         | Inst::ToDyn { dst, src }
@@ -2753,10 +2790,11 @@ pub(super) fn inst_regs(i: &mut Inst, f: &mut impl FnMut(&mut Reg)) {
             f(list);
             f(at);
         }
-        Inst::Push { list, val } => {
+        Inst::Push { list, val, .. } => {
             f(list);
             f(val);
         }
+        Inst::Dup { src } | Inst::Drop { src } | Inst::DropField { src, .. } => f(src),
         Inst::TableGet { dst, table, key } | Inst::TableHas { dst, table, key } => {
             f(dst);
             f(table);
@@ -2769,7 +2807,7 @@ pub(super) fn inst_regs(i: &mut Inst, f: &mut impl FnMut(&mut Reg)) {
             f(key);
             f(val);
         }
-        Inst::TableRemove { table, key } => {
+        Inst::TableRemove { table, key, .. } => {
             f(table);
             f(key);
         }
@@ -2783,7 +2821,7 @@ fn term_regs(t: &Term, f: &mut impl FnMut(Reg)) {
     term_regs_mut(&mut t, &mut |r| f(*r));
 }
 
-fn term_regs_mut(t: &mut Term, f: &mut impl FnMut(&mut Reg)) {
+pub(super) fn term_regs_mut(t: &mut Term, f: &mut impl FnMut(&mut Reg)) {
     match t {
         Term::Br { cond, .. } => f(cond),
         Term::Switch { src, .. }
