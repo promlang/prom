@@ -379,8 +379,11 @@ fn front_end(
 /// The tree of a file from what `parser.read_of` gives for it, as the Rust
 /// tree, with its spans in the file `id`.
 pub fn tree_of(source: &SourceFile, id: FileId, read: &Value) -> Result<crate::ast::File, String> {
-    let read = read.to_json();
-    crate::ast_read::read(source, id, &read["tokens"], &read["tree"])
+    let field = |name: &str| match read {
+        Value::Record(r) => r.get(name).cloned().unwrap_or(Value::Missing),
+        _ => Value::Missing,
+    };
+    crate::ast_read::read(source, id, &field("tokens"), &field("tree"))
 }
 
 /// What differs between two trees of the file `id`, or `None` when they

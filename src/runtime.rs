@@ -1897,11 +1897,25 @@ fn text_builtin(name: &str, f: TextFn, args: &[&Value]) -> Result<Value, Halt> {
             _ => Value::Missing,
         },
         // The same Unicode tests the lexer uses for names (spec §5.10).
-        TextFn::IsLetter => every_char(text(0)?, char::is_alphabetic),
-        TextFn::IsNumeric => every_char(text(0)?, char::is_numeric),
-        TextFn::IsMark => every_char(text(0)?, is_combining_mark),
-        TextFn::Normalize => Value::text(text(0)?.nfc().collect::<String>()),
-        TextFn::Decompose => Value::text(text(0)?.nfd().collect::<String>()),
+        TextFn::IsLetter | TextFn::IsNumeric | TextFn::IsMark => {
+            Value::Bool(char_test(f, text(0)?))
+        }
+        // A text already in the form asked for (all ASCII, say) is kept
+        // as it is.
+        TextFn::Normalize => {
+            let t = text(0)?;
+            match unicode_normalization::is_nfc_quick(t.chars()) {
+                unicode_normalization::IsNormalized::Yes => Value::Text(t.clone()),
+                _ => Value::text(t.nfc().collect::<String>()),
+            }
+        }
+        TextFn::Decompose => {
+            let t = text(0)?;
+            match unicode_normalization::is_nfd_quick(t.chars()) {
+                unicode_normalization::IsNormalized::Yes => Value::Text(t.clone()),
+                _ => Value::text(t.nfd().collect::<String>()),
+            }
+        }
         TextFn::CharacterOf => {
             let code = int_ref(name, arg(0))?;
             let ch = u32::try_from(code).ok().and_then(char::from_u32);
@@ -1919,8 +1933,26 @@ fn text_builtin(name: &str, f: TextFn, args: &[&Value]) -> Result<Value, Halt> {
 }
 
 /// `yes` when `t` is not empty and every character passes `test`.
-fn every_char(t: &str, test: impl Fn(char) -> bool) -> Value {
-    Value::Bool(!t.is_empty() && t.chars().all(test))
+fn every_char(t: &str, test: impl Fn(char) -> bool) -> bool {
+    !t.is_empty() && t.chars().all(test)
+}
+
+/// `is_letter`, `is_numeric` or `is_mark` (`f`) of `t`: one ASCII
+/// character, the common case, is told at once.
+#[inline]
+fn char_test(f: TextFn, t: &str) -> bool {
+    if let [b] = t.as_bytes() {
+        return match f {
+            TextFn::IsLetter => b.is_ascii_alphabetic(),
+            TextFn::IsNumeric => b.is_ascii_digit(),
+            _ => false,
+        };
+    }
+    match f {
+        TextFn::IsLetter => every_char(t, char::is_alphabetic),
+        TextFn::IsNumeric => every_char(t, char::is_numeric),
+        _ => every_char(t, is_combining_mark),
+    }
 }
 
 /// Reads a UTF-8 file inside the project. The path is relative to the

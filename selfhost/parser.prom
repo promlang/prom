@@ -130,59 +130,65 @@ flow chunks_of tokens as list of lexer.token, gives list of list of lexer.token:
     set back to "start"        # the mode to go back to after a block
     set depth to 0             # how deep inside a block
     for each t in tokens:
-        set placed to t.kind is "eof"
-        repeat while not placed:
-            set placed to yes
-            set ends_chunk to no
-            if mode is "start":
-                add t to current
-                if t.kind is "newline" or t.kind is "dedent":
-                    set ends_chunk to yes
-                else if t.kind is "indent":
-                    set mode to "block"
-                    set back to "start"
-                    set depth to 1
-                else:
-                    set mode to "line"
-            else if mode is "line":
-                if t.kind is "dedent":
-                    set ends_chunk to yes
-                    set placed to no
-                else:
+        # Most tokens are inside a line or a block, and only go with it.
+        if mode is "block" and t.kind is not one of "indent", "dedent", "eof":
+            add t to current
+        else if mode is "line" and t.kind is not one of "dedent", "newline", "eof":
+            add t to current
+        else:
+            set placed to t.kind is "eof"
+            repeat while not placed:
+                set placed to yes
+                set ends_chunk to no
+                if mode is "start":
                     add t to current
+                    if t.kind is "newline" or t.kind is "dedent":
+                        set ends_chunk to yes
+                    else if t.kind is "indent":
+                        set mode to "block"
+                        set back to "start"
+                        set depth to 1
+                    else:
+                        set mode to "line"
+                else if mode is "line":
+                    if t.kind is "dedent":
+                        set ends_chunk to yes
+                        set placed to no
+                    else:
+                        add t to current
+                        if t.kind is "newline":
+                            set mode to "after"
+                else if mode is "after":
+                    if t.kind is "indent":
+                        add t to current
+                        set mode to "block"
+                        set back to "after"
+                        set depth to 1
+                    else if t.kind is "prompt":
+                        add t to current
+                        set mode to "prompt"
+                    else:
+                        set ends_chunk to yes
+                        set placed to no
+                else if mode is "prompt":
+                    set mode to "after"
                     if t.kind is "newline":
-                        set mode to "after"
-            else if mode is "after":
-                if t.kind is "indent":
-                    add t to current
-                    set mode to "block"
-                    set back to "after"
-                    set depth to 1
-                else if t.kind is "prompt":
-                    add t to current
-                    set mode to "prompt"
+                        add t to current
+                    else:
+                        set placed to no
                 else:
-                    set ends_chunk to yes
-                    set placed to no
-            else if mode is "prompt":
-                set mode to "after"
-                if t.kind is "newline":
                     add t to current
-                else:
-                    set placed to no
-            else:
-                add t to current
-                if t.kind is "indent":
-                    set depth to depth + 1
-                else if t.kind is "dedent":
-                    set depth to depth - 1
-                    if depth is 0:
-                        set mode to back
-                        set ends_chunk to back is "start"
-            if ends_chunk:
-                add current to chunks
-                set current to []
-                set mode to "start"
+                    if t.kind is "indent":
+                        set depth to depth + 1
+                    else if t.kind is "dedent":
+                        set depth to depth - 1
+                        if depth is 0:
+                            set mode to back
+                            set ends_chunk to back is "start"
+                if ends_chunk:
+                    add current to chunks
+                    set current to []
+                    set mode to "start"
     if count(current) > 0:
         add current to chunks
     finish with chunks

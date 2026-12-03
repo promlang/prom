@@ -14,7 +14,7 @@
 
 use crate::ast::*;
 use crate::span::{FileId, SourceFile, Span};
-use serde_json::Value as Json;
+use crate::value::Value as Json;
 use unicode_normalization::char::is_combining_mark;
 
 type R<T> = Result<T, String>;
@@ -271,7 +271,7 @@ impl<'a> Reader<'a> {
                 let mut options = vec![];
                 for o in list(n, "options")? {
                     let fields = match field(o, "fields")? {
-                        Json::Null => None,
+                        Json::Missing => None,
                         f => Some(self.field_decls(as_list(f)?)?),
                     };
                     options.push(ChoiceOption {
@@ -553,7 +553,7 @@ impl<'a> Reader<'a> {
                 }
             }
             "finish" => match field(n, "value")? {
-                Json::Null => Stmt::Finish {
+                Json::Missing => Stmt::Finish {
                     value: None,
                     span: self.tok_span(first)?,
                 },
@@ -590,7 +590,7 @@ impl<'a> Reader<'a> {
     fn ask(&self, n: &Json, s: usize, e: usize) -> R<AskStmt> {
         let name = self.ident_at(str_field(n, "name")?, self.at(s)? + 1)?;
         let about = match field(n, "about")? {
-            Json::Null => None,
+            Json::Missing => None,
             v => Some(self.exprs(v)?),
         };
         let answer_node = field(n, "answer")?;
@@ -616,7 +616,7 @@ impl<'a> Reader<'a> {
                     loop {
                         let w = with_names
                             .get(with.len())
-                            .and_then(Json::as_str)
+                            .and_then(Node::as_str)
                             .ok_or("more documents after `with` than in the tree")?;
                         let (q, next) = self.qual(w, i)?;
                         with.push(q);
@@ -870,11 +870,58 @@ fn text_end(text: &str, start: usize) -> usize {
     }
 }
 
+/// What the reader takes from the values the prom parser gives: they are
+/// read as they are, not turned into JSON first.
+trait Node {
+    fn get(&self, name: &str) -> Option<&Json>;
+    fn as_str(&self) -> Option<&str>;
+    fn as_i64(&self) -> Option<i64>;
+    fn as_bool(&self) -> Option<bool>;
+    fn as_array(&self) -> Option<&Vec<Json>>;
+    fn is_null(&self) -> bool;
+}
+
+impl Node for Json {
+    fn get(&self, name: &str) -> Option<&Json> {
+        match self {
+            Json::Record(r) => r.get(name),
+            _ => None,
+        }
+    }
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            Json::Text(t) | Json::Choice(t) => Some(t.as_str()),
+            _ => None,
+        }
+    }
+    fn as_i64(&self) -> Option<i64> {
+        match self {
+            Json::Int(n) => Some(*n),
+            _ => None,
+        }
+    }
+    fn as_bool(&self) -> Option<bool> {
+        match self {
+            Json::Bool(b) => Some(*b),
+            _ => None,
+        }
+    }
+    fn as_array(&self) -> Option<&Vec<Json>> {
+        match self {
+            Json::List(items) => Some(&**items),
+            _ => None,
+        }
+    }
+    fn is_null(&self) -> bool {
+        matches!(self, Json::Missing)
+    }
+}
+
 fn field<'j>(n: &'j Json, name: &str) -> R<&'j Json> {
     n.get(name).ok_or_else(|| {
         format!(
             "a `{}` node has no `{name}`",
-            n.get("kind").and_then(Json::as_str).unwrap_or("?")
+            n.get("kind").and_then(Node::as_str).unwrap_or("?")
         )
     })
 }
@@ -887,7 +934,7 @@ fn str_field<'j>(n: &'j Json, name: &str) -> R<&'j str> {
 
 fn opt_str<'j>(n: &'j Json, name: &str) -> R<Option<&'j str>> {
     match field(n, name)? {
-        Json::Null => Ok(None),
+        Json::Missing => Ok(None),
         v => v
             .as_str()
             .map(Some)

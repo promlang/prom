@@ -907,6 +907,22 @@ impl<'p, 'a> Runtime<'p, 'a> {
                     let v = Value::Text(t.chars_range(skip, skip.saturating_add(take)));
                     set!(dst, v);
                 }
+                // `is_letter(c)`, `is_numeric(c)`, `is_mark(c)` of a text lent.
+                Ins::Call {
+                    f:
+                        Builtin::Text(
+                            t @ (TextFn::IsLetter | TextFn::IsNumeric | TextFn::IsMark),
+                            _,
+                        ),
+                    dst,
+                    args: [a @ (Op::Var(..) | Op::Move(..) | Op::Path(_) | Op::Reg(_)), _, _],
+                } if matches!(rd!(a), Value::Text(_)) => {
+                    let yes = match rd!(a) {
+                        Value::Text(x) => char_test(t, x),
+                        _ => false,
+                    };
+                    set!(dst, Value::Bool(yes));
+                }
                 Ins::Call { f, dst, args } => {
                     let v = self.vm_builtin(ir, base, f, args)?;
                     set!(dst, v);
