@@ -1,0 +1,182 @@
+# EXPERIMENTAL. The kernels of the typed-compilation prototype (PROM-51,
+# spec/typed.md §8). Not part of any test of the language: the ignored
+# benchmark tests/typed_proto.rs runs them on the virtual machine and on the
+# native engine, and compares them with hand-written Rust in the shape that
+# typed native code would have, and with plain Rust.
+#
+# Each kernel looks like a piece of the selfhost workload (selfhost/*.prom):
+# records read field by field and built, a state record threaded through a
+# recursive descent, a table of names.
+
+token has:
+    kind: text
+    text: text
+    line: integer
+    col: integer
+
+place has:
+    line: integer
+    col: integer
+
+# ----- kernel 1: build and scan a list of tokens -----
+
+# A list of `n` tokens, as the lexer makes them.
+flow make_tokens n as integer, gives list of token:
+    set out to []
+    set line to 1
+    set col to 1
+    for each i from 1 to n:
+        set r to rem(i, 7)
+        when r is 0:
+            add { kind: "newline", text: "", line: line, col: col } to out
+            set line to line + 1
+            set col to 1
+        when r is 1:
+            add { kind: "keyword", text: "set", line: line, col: col } to out
+            set col to col + 4
+        when r is 2:
+            add { kind: "symbol", text: "+", line: line, col: col } to out
+            set col to col + 2
+        otherwise:
+            add { kind: "name", text: "value_name", line: line, col: col } to out
+            set col to col + 11
+    finish with out
+
+# Where a token ends (as `end_of` in selfhost/parser.prom).
+flow end_of t as token, gives place:
+    if t.kind is "keyword" or t.kind is "symbol":
+        finish with { line: t.line, col: t.col + length(t.text) }
+    if t.kind is "newline":
+        finish with { line: t.line, col: t.col }
+    finish with { line: t.line, col: t.col + length(t.text) }
+
+# Kernel 1: make `n` tokens, then where each ends, and sum those places.
+flow scan n as integer, gives integer:
+    set tokens to run make_tokens
+    set total to 0
+    for each t in tokens:
+        set p to run end_of with t: t
+        set total to total + p.line + p.col
+    finish with total
+
+# ----- kernel 2: a recursive descent threading a state record -----
+
+cursor has:
+    codes: list of text
+    values: list of integer
+    size: integer
+
+spot has:
+    at: integer
+    errors: list of text
+
+expr has:
+    kind: text
+    at: integer
+    value: integer
+
+parsed has:
+    ok: yes/no
+    next: spot
+    node: expr
+
+# The tokens of `1 + 1 * (3 + 4) + 2 + 2 * (3 + 4) + ... + 1`: `n` groups.
+flow make_cursor n as integer, gives cursor:
+    set codes to []
+    set values to []
+    for each i from 1 to n:
+        add "int" to codes
+        add i to values
+        add "+" to codes
+        add 0 to values
+        add "int" to codes
+        add rem(i, 10) to values
+        add "*" to codes
+        add 0 to values
+        add "(" to codes
+        add 0 to values
+        add "int" to codes
+        add 3 to values
+        add "+" to codes
+        add 0 to values
+        add "int" to codes
+        add 4 to values
+        add ")" to codes
+        add 0 to values
+        add "+" to codes
+        add 0 to values
+    add "int" to codes
+    add 1 to values
+    finish with { codes: codes, values: values, size: count(codes) }
+
+flow peek cur as cursor and at as integer, gives text:
+    if at > cur.size:
+        finish with "eof"
+    finish with cur.codes[at]
+
+flow primary cur as cursor and s as spot, gives parsed:
+    set c to run peek with at: s.at
+    if c is "int":
+        finish with { ok: yes, next: { at: s.at + 1, errors: s.errors }, node: { kind: "int", at: s.at, value: cur.values[s.at] } }
+    if c is "(":
+        set inner to run sum with s: { at: s.at + 1, errors: s.errors }
+        if not inner.ok:
+            finish with inner
+        if (run peek with at: inner.next.at) is not ")":
+            finish with { ok: no, next: { at: inner.next.at, errors: inner.next.errors + ["expected )"] }, node: inner.node }
+        finish with { ok: yes, next: { at: inner.next.at + 1, errors: inner.next.errors }, node: inner.node }
+    finish with { ok: no, next: { at: s.at, errors: s.errors + ["expected a value"] }, node: { kind: "none", at: s.at, value: 0 } }
+
+flow product cur as cursor and s as spot, gives parsed:
+    set left to run primary
+    if not left.ok:
+        finish with left
+    set going to yes
+    repeat while going:
+        if (run peek with at: left.next.at) is "*":
+            set right to run primary with s: { at: left.next.at + 1, errors: left.next.errors }
+            if not right.ok:
+                finish with right
+            set left to { ok: yes, next: right.next, node: { kind: "mul", at: left.node.at, value: rem(left.node.value * right.node.value, 1000003) } }
+        else:
+            set going to no
+    finish with left
+
+flow sum cur as cursor and s as spot, gives parsed:
+    set left to run product
+    if not left.ok:
+        finish with left
+    set going to yes
+    repeat while going:
+        if (run peek with at: left.next.at) is "+":
+            set right to run product with s: { at: left.next.at + 1, errors: left.next.errors }
+            if not right.ok:
+                finish with right
+            set left to { ok: yes, next: right.next, node: { kind: "add", at: left.node.at, value: rem(left.node.value + right.node.value, 1000003) } }
+        else:
+            set going to no
+    finish with left
+
+# Kernel 2: parse `n` groups and give the value of the expression.
+flow descend n as integer, gives integer:
+    set cur to run make_cursor
+    set p to run sum with s: { at: 1, errors: [] }
+    if not p.ok:
+        finish with -1
+    finish with p.node.value
+
+# ----- kernel 3: a table of names -----
+
+# Kernel 3: count `n` names (500 different ones) in a table, as the checker
+# keeps its symbols, then look `n` names up and sum what was counted.
+flow names n as integer, gives integer:
+    set seen to table of integer
+    for each i from 1 to n:
+        set k to "name_" + text_of(rem(i * 7919, 500))
+        set seen[k] to value_or(seen[k], 0) + 1
+    set total to 0
+    for each i from 1 to n:
+        set k to "name_" + text_of(rem(i, 600))
+        if seen has k:
+            set total to total + value_or(seen[k], 0)
+    finish with total

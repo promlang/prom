@@ -297,7 +297,8 @@ flow count_up (7 registers):
 Nothing here. What a program does is defined by `spec/core.md`; every
 engine follows it, and the IR is one way of doing so. The instructions,
 their operands, the entry points and the inlining limit will change as
-the native backend is built.
+the native backend is built. [`typed.md`](typed.md) is the plan (M9) to
+replace this IR with a typed one, run by both engines.
 
 ## 9. The native engine (experimental)
 

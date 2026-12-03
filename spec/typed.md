@@ -1,0 +1,680 @@
+# Typed compilation (M9): design
+
+> **Design, not implemented.** This document is the plan for milestone M9
+> (PROM-51). Nothing in it is part of the language or of any promise in
+> [`stability.md`](stability.md): like the IR ([`ir.md`](ir.md)), the
+> typed IR, layouts and calling convention below are internal and may
+> change in any release. What a program does stays defined by
+> [`core.md`](core.md); typed compilation changes how fast it runs, never
+> what it prints.
+
+## 0. Why
+
+prom's goal is to run at least as fast as Rust. Today it does not come
+close on the work it does most: walking records and lists. The prom front
+end (`selfhost/*.prom`, about 7,300 lines) reads and checks its own source
+in about 0.19 s (`prom check --selfhost --no-cache selfhost`, release
+build, Apple M1 Max); the Rust front end does the same work in about
+0.01 s.
+
+Three rounds of tuning the virtual machine (PROM-42, PROM-45, PROM-50;
+see [`ir.md`](ir.md) and the changelog) took the easy costs out. No single
+hot spot is left. What is left is the cost of the **representation**:
+
+- Every value is a 32-byte `Value` (`src/value.rs`), a tag and a payload,
+  so every operation first looks at the tag.
+- Lists, records, tables and long texts are shared through counts of
+  holders, and the counts are atomic (`Arc`): every copy and every drop is
+  an atomic read-modify-write.
+- A record finds a field by its name. Shape hints (`Payload` shapes, the
+  position each `Path` remembers) make this cheap, but never free.
+- Every `run` checks the values given against the callee's declared
+  types (`vm_start`), even when the checker has already proved they fit.
+- The native engine (`PROM_ENGINE=native`, `prom build`,
+  `src/runtime/native/`) compiles the same IR, calls the same runtime
+  functions on the same `Value`s, and so gives no gain on the checker.
+
+prom is statically typed: records are declared with `has`, flows declare
+their inputs and what they give, choices are closed, lists and tables have
+one item type, `optional` is explicit. And prom values never change in
+place (copy semantics; `with` makes a changed copy). These two facts let
+the compiler do what Rust does, without the programmer writing any of it:
+**fixed layouts** (a field is a load at an offset known when compiling)
+and **moves** (a value read for the last time is handed over, not copied
+and counted).
+
+The prototype in §8 shows what is at stake: on three kernels shaped like
+the selfhost workload, code with typed layouts and moves runs 18 to 28
+times faster than today's virtual machine and native engine on record and
+list work, within 2 to 5 times of idiomatic Rust (and faster than it on a
+table of names, once the table is hashed).
+
+## 1. Overview
+
+```text
+source ─► lexer ─► parser ─► checker ─► typed tree ─► TIR ─► ownership ─┬─► typed VM
+                                          (§2)        (§2)     (§4)     └─► Cranelift: JIT, prom build
+                                                                                     (§6)
+         tree interpreter ◄─ the same tree, dynamic values (the reference, §6.4)
+```
+
+- The checker already knows the type of almost every expression. It
+  records it (§2.1), so lowering no longer guesses types on its own
+  (`Ty` in `src/runtime/ir.rs`).
+- Lowering makes a **typed IR** (TIR, §2.2): every register has a static
+  type, every instruction is specialized for its operands' types. Values
+  whose type is not known are of type `dyn`: today's `Value`.
+- Each type has a fixed **layout** (§3): `integer` is a machine word,
+  a record is a struct, a list holds its items in place.
+- An **ownership** pass (§4) decides, from liveness, which reads move and
+  which copy, inserts the few count operations that remain, and makes
+  `with` and `add` change a value in place when nothing else holds it.
+- Flows call each other with a **typed calling convention** (§5): no
+  checks of the values given when the checker proved them.
+- Both engines run the same TIR (§6): the virtual machine interprets it,
+  Cranelift compiles it (inside `prom`, and ahead of time for
+  `prom build`). Values cross into the dynamic world (traces, JSON, `ask`,
+  providers, `serve`, the tree interpreter) through one pair of
+  conversions per type, so everything observable is made by the same code
+  as today and stays byte for byte the same.
+- The migration (§7) goes in phases, each shippable with every test
+  green; the tickets are listed in §9.
+
+## 2. Typed IR
+
+### 2.1. What the checker gives lowering
+
+The checker (`src/check.rs`) computes a `Ty` for each expression: `Text`,
+`Num`, `Int`, `Bool`, `Null`, `List`, `Table`, `Opt`, `Record(i)`,
+`Choice(i)`, and `Unknown`. Today it keeps none of them: lowering infers
+types again with a weaker lattice of its own (`ir::Ty`: `Int`, `Text`,
+`Rec`, `ListOf`, ..., `Any`) and uses them as hints that typed
+instructions check anyway (ir.md §4, *Types*).
+
+M9 makes the checker the single source of types:
+
+- A **type table** (`TypeId`, interned, per project): `integer`,
+  `number`, `yes/no`, `text`, `nothing`, each declared record, choice and
+  choice with fields, `list of T`, `table of T`, `T, optional`, the
+  *structural* record types of §2.3, and `dyn`.
+- A **typed tree**: a side table from each expression (by an id the
+  parser gives every `ast::Expr`; spans are not unique enough) to its
+  `TypeId`, plus, for each
+  record literal, the type it is made as (its *contextual* type: the
+  input, field, `gives` or list it goes into). The checker already
+  computes this when it checks a literal against an expected type
+  (`check.rs`, the `(ExprKind::Record { ty: None, .. }, Ty::Record(_))`
+  arms); it only has to write it down.
+- For each variable of a flow: one type for all its `set`s (the join of
+  them, §2.3), and whether it is **definitely set** where it is read.
+  A variable read where it may have no value reads as the answer spelled
+  like its name (ir.md §1); such a variable gets a presence flag and the
+  fallback is lowered explicitly.
+
+The checker runs before every run already (a program with errors never
+runs), so this costs one map per module and no extra pass.
+
+### 2.2. TIR
+
+TIR keeps the shape of today's IR (ir.md §1-§4): flows lowered one at a
+time, blocks and branches, registers of a frame, no trees. What changes:
+
+- **Every register has a type.** A register holds a value of that type's
+  layout (§3), not a `Value`. A frame is a block of bytes with each
+  register at an offset (8-byte aligned); the typed VM addresses
+  registers by offset, Cranelift keeps scalars in machine registers
+  (SSA variables) and aggregates in stack slots.
+- **Instructions are typed.** `IAdd`, `ISub`, `IMul` on `integer`
+  (checked for overflow), `NAdd`... on `number`; `TextEq` (two words for
+  short texts, ir.md §3); `Load dst rec field` (an offset); `RecNew dst
+  type [regs]`; `RecWith dst src field reg`; `ListGet dst list index`
+  (counted from 1, checked); `ListPush`; `TableGet`, `TableSet`,
+  `TableHas`; `ChoiceIs`; `OptIs`, `OptGet`; `Call flow [args] dst`
+  (§5); the built-ins, each at the types of its arguments.
+- **No fallbacks.** Today a typed instruction checks its operands and
+  falls back to the general one; a TIR instruction trusts its types,
+  which the checker and the TIR verifier (§2.5) prove.
+- **Ownership is explicit** after §4: `Move`, `Copy` (with the count
+  operations it implies), `Drop`, `Unique` (is this boxed value held
+  once?).
+- **Conversions are explicit**: `ToDyn T dst reg` and `FromDyn T dst reg`
+  (§3.9) are the only places where a typed value meets a `Value`.
+
+`dyn` is a type like the others, whose layout is today's `Value` and
+whose operations are today's runtime functions (`vm_add`,
+`vm_builtin`, ...). So TIR can lower *every* program from day one: what
+is not typed yet stays `dyn` and runs as it runs today, and each phase of
+§7 turns more of it into typed code.
+
+### 2.3. Where types are not fully known
+
+| Where | What the type is | Boundary |
+|---|---|---|
+| A record literal without a type and without a contextual type (`set n to { kind: "if", line: ..., body: ... }`, `selfhost/parser.prom`) | its **structural record type**: exactly its fields, each at the type of its value. The checker gives `Unknown` today; lowering of the typed tree computes it | none: it is a type like any record (§3.5). Giving it where a declared record is expected is a *widening* (§3.5) |
+| A variable set to values of different types | their join: `T` and `missing` give `T, optional`; two record types with the same fields give that type; a structural type and a declared type it fits give the declared type; anything else gives `dyn` | `ToDyn` at each `set`; reads are `dyn` operations |
+| `ask` answers | the answer type: known statically (the schema of the question) | the answer is checked against the schema as today (`vm_ask`), then `FromDyn` |
+| Inputs of the flow a run starts with (`--input`, `prom serve`, tests, `prom replay`, the library's `Runtime::run`) | the declared input types | `FromDyn` at the start, which makes exactly today's checks of outside values (`vm_start`), with the same messages |
+| `Schema::Any` (a type name that does not resolve) | never in a program that passed the checker; `dyn` if met | — |
+| Tables | fully typed: keys are texts, values `T` | none |
+| Generic built-ins (`first`, `last`, `item`, `part` of a list, `sort`, `value_or`, `count`, `keys`, `length`, `text_of`) | the type at the call: `first(list of token)` is a `token` | none: each is instantiated at its types (§6.1) |
+| Fields of a record that its type does not declare (records are open, core.md §4.4) | carried, never read (the program can only read declared fields) | kept as `dyn` in the record's extra fields (§3.5) |
+| `together` branches | typed like the rest of the flow | values are marked shared between threads (§4.5) |
+
+So the boundary between typed and dynamic values is small and fixed:
+the start and end of a run, `ask`, the values the trace records, the
+error messages that show values, the few variables whose sets disagree,
+and flows a phase has not typed yet.
+
+### 2.4. Soundness gaps the checker leaves today
+
+The checker does not check everything the runtime checks: a variable
+holding an untyped literal (`Unknown`) can be given to an input of a
+record type, and the runtime checks it when the flow is run (ir.md §5,
+`vm_start`). With structural types (§2.3) most of these become static
+widenings. Where the widening cannot be proved (a field missing, or of
+another type), TIR keeps a **checked widening**: the same check, at the
+same point, with the same message, as today. So no program that runs
+today changes behaviour, and the checker can be made stricter later, on
+its own schedule (E-codes are a language change, not part of M9).
+
+### 2.5. Verification
+
+As `Ir::verify` does today (ir.md §1), each flow's TIR is verified once,
+when it is made: every register named is in the frame, every operand has
+the type its instruction needs, every block ends, every path from a
+`Move` to a later read sets the register again, counts balance on every
+path (§4.4). A failure is a panic naming the flow. Release builds verify
+too: it is linear and runs once per flow.
+
+## 3. Layouts
+
+### 3.1. Principles
+
+- A value of a type has one **layout**: a size, an alignment, the offset
+  of each part, and where its counted pointers are (its *pointer map*).
+  Layouts are computed once per project from the type table.
+- **Immutable values may be stored in place.** Since no prom value is
+  ever changed while another name can see it, whether a record lives in
+  place (in a register, a list item, a field) or behind a pointer is
+  invisible to the program. The compiler picks.
+- **Small values have no count.** Integers, numbers, yes/no, choices,
+  short texts and small records of those are copied as bytes.
+- **Layouts are fixed per build**, written into the native code's cache
+  key (ir.md §9) like the layout of `Value` today.
+
+### 3.2. Scalars
+
+| Type | Layout | Size |
+|---|---|---|
+| `integer` | `i64`, checked for overflow as today | 8 |
+| `number` | a tag (whole or not) and 8 bytes (`i64` or `f64`): a `number` keeps whether it is whole, which shows (`2` and `2.0` print differently) | 16 |
+| `yes/no` | one byte, 0 or 1 | 1 (8 in a register) |
+| a choice without fields (declared, or `one of` on an `ask` line) | one word: the number of the option, or, for an answer outside the list that went to `otherwise` (core.md §5.4), a pointer to its text (the low bit tells them apart) | 8 |
+
+A choice compares with a written answer by its number, so `when` on a
+choice is a jump table; it compares with a text (`is` between an answer
+and a text, core.md §8) through the option's name.
+
+### 3.3. Texts
+
+A text keeps today's representation (`value::Text`, 24 bytes): a text of
+at most 14 bytes is kept in place (no allocation, no count, compared as
+two words), a longer one is a view of a shared string. Two changes:
+
+- The layout is made fixed (`#[repr(C)]`, the tag in a known byte), so
+  generated code reads a text's length and characters and compares short
+  texts inline instead of calling the kernel (`prom_rt_is_text`).
+- The shared string's count moves to the scheme of §4.5 (not atomic
+  unless shared between threads).
+
+### 3.4. Optional values
+
+`T, optional` uses a **niche** of `T` where it has one, so it is no
+larger than `T`:
+
+| `T` | `missing` is |
+|---|---|
+| a pointer (list, table, boxed record, choice with fields) | the null pointer |
+| `text` | a tag `Text` never uses |
+| `yes/no` | 2 |
+| a choice | a reserved option number |
+| `number` | a third tag |
+| `integer` | no niche: a word for the flag, then the `i64` (16 bytes) |
+| a record in place | a flag byte after the fields |
+
+### 3.5. Records
+
+A record type, declared (`has`) or structural (§2.3), is a struct:
+
+- **Fields at fixed offsets**, ordered by alignment then by declaration
+  (not by name: the order of names is what the dynamic world shows, and
+  `ToDyn` restores it, §3.9). `t.line` is one load.
+- **In place or boxed.** A record is kept **in place** (in its register,
+  in the list item, in the field of the record holding it) when its type
+  does not hold itself (directly or through other records in place) and
+  it is at most 8 words. Otherwise it is **boxed**: a pointer to a
+  counted block (a count, then the fields). The limit is tuned by
+  measuring in phase 4; the prototype (§8) keeps `token` (2 texts and 2
+  integers, 64 bytes) and the parser's `parsed` result in place.
+- **Extra fields.** Records are open: a record given as a `node` keeps
+  the fields `node` does not declare and passes them on (core.md §4.4).
+  A record type that can receive such a record has one more word,
+  `extra`: null, or a pointer to the extra fields as `(name, Value)`
+  pairs sorted by name. Giving a record of a wider type (a structural
+  type with more fields, or a declared type with more fields) where `T`
+  is expected is a **widening**: `T`'s fields are moved into place, the
+  others into `extra`. A whole-program pass marks the types that never
+  receive a wider record and are never read from outside (§2.3) as
+  **closed**; they have no `extra` word.
+- **Equality** (`is`) is generated per type: field by field, then the
+  extra fields as values, with today's rules (a field left out is
+  `missing`; `62` and `62.0` are equal).
+
+### 3.6. Lists and tables
+
+- `list of T`: a pointer to a counted block: the count, the length, the
+  capacity, then the items **in place**, each with `T`'s layout. A list
+  of tokens is one array of 64-byte structs; a list of integers an array
+  of `i64`. The empty list is one static block, never freed (no
+  allocation for `[]`).
+- `table of T`: a pointer to a counted **hash table** from texts to `T`.
+  Its keys are sorted only where the language shows an order: `keys(t)`,
+  JSON, printing, the trace. Today a table is a sorted tree
+  (`BTreeMap<Text, Value>`); the prototype measures the hash table 4.4
+  times faster on a table of names (§8). This change does not need
+  types, so it is also made in the dynamic runtime first (§9, T2).
+
+### 3.7. Choices with fields
+
+A choice with fields (core.md §5.13) is boxed: a pointer to a counted
+block holding the option's number, then that option's fields at fixed
+offsets. A field every option has, with the same type (`s.line`), is
+placed at the **same offset in every option**, so reading it needs no
+branch. An option without fields, or whose fields are all missing, is a
+static block (no allocation). Options that are small and not recursive
+may later be kept in place like records; it is not needed for M9.
+
+### 3.8. `dyn`
+
+`dyn` is today's `Value`, 32 bytes, with today's operations. It is the
+type of whatever §2.3 cannot type, and the type of the extra fields of
+open records.
+
+### 3.9. Crossing into the dynamic world
+
+Each type has two conversions, generated from its layout:
+
+- `ToDyn T`: a typed value to a `Value`. Records get their fields in the
+  order of their names, extra fields merged in; optional fields that are
+  missing are left out or `missing` exactly as today; choices become
+  their answer; numbers keep whole or not.
+- `FromDyn T`: a `Value` to a typed value, with exactly today's checks of
+  outside values (`vm_start`, `vm_inputs`, the checks of `ask` answers)
+  and their messages.
+
+Everything observable already goes through `Value` and stays there:
+
+| Where | What happens |
+|---|---|
+| The result of a run, `prom run` output, `expect result` | `ToDyn` of the result, then today's printing and comparison |
+| Traces, `prom replay` | the trace records the run's inputs, its outcome and each `ask`'s values and answer: `ToDyn` at those points only; flows running each other record nothing |
+| `ask` and providers | the values a question sees: `ToDyn`; its answer: checked as today, then `FromDyn` |
+| `prom serve` | request JSON: `FromDyn` of the inputs; response: `ToDyn` |
+| Error messages that show a value (no `when` matched, the checks of inputs) | made on the failure path, from `ToDyn` of the value, by today's code |
+| The tree interpreter (`PROM_ENGINE=tree`) | runs only on `Value`s, as today (§6.4) |
+| A flow that a phase does not type yet, or that runs on the old virtual machine | a **bridge** per flow signature: `ToDyn` of the values given, `vm_call`, `FromDyn` of the result |
+
+`ToDyn` and `FromDyn` are the only code that knows both worlds, so their
+tests (§9, T3) are where "byte for byte the same" is proved.
+
+## 4. Ownership
+
+The model is the one of Lean 4 ("Counting Immutable Beans", Ullrich and
+de Moura, 2019) and Koka's Perceus (Reinking et al., 2021): reference
+counting made precise by the compiler, with values changed in place when
+they are held once. prom's existing pieces fit it: values are immutable,
+`src/runtime/ir/live.rs` already finds last reads, and copy on write
+already exists.
+
+### 4.1. What needs a count at all
+
+Only values with a pointer: lists, tables, boxed records and choices with
+fields, long texts, `dyn`, and records in place that hold one of those.
+Integers, numbers, yes/no, choices, short texts and records of only those
+have an empty pointer map: copying is copying bytes, dropping is nothing.
+On the selfhost workload most fields read (`line`, `col`, `at`, `kind`,
+`ok`) are of this kind, and so is the `place` a flow like `end_of` gives.
+
+### 4.2. Owned and borrowed
+
+Each register of a flow is **owned** (the flow must drop or give away its
+value) or **borrowed** (someone else keeps it alive for as long as the
+flow can read it).
+
+- **Inputs are borrowed** unless the flow *consumes* them: stores them in
+  a record, list or table it makes, gives them as its result, gives them
+  to an owned input of another flow, or changes them (`with`, `add`,
+  `set t[k]`). Inferred per flow, to a fixed point over each group of
+  flows that run each other (Lean's borrow inference). `cur` in the
+  selfhost parser is only read: borrowed, never counted. `after` (the
+  `spot`) is consumed: owned, and moved along.
+- **A field read from a borrowed record is borrowed** for as long as the
+  record is (a `Path` today lends without copying; this generalizes it).
+- **Loop items** (`for each t in tokens`) are borrowed from the list.
+
+### 4.3. Moves, copies and drops from liveness
+
+After lowering, a backward liveness analysis (today's `live.rs`,
+generalized to typed registers):
+
+- A read of an owned register that is its **last use** is a **move**:
+  the value is handed over, no count changes, the register is dead.
+- For records in place, liveness tracks **field paths** (`left.next.errors`,
+  `inner.node`): a field can be moved out while the record's other fields
+  are still read, as Rust allows partial moves.
+- Any other read that must produce an owned value (it is stored, given,
+  or changed) is a **copy**: for a value with pointers, one count up per
+  pointer in its map (one for a boxed value).
+- An owned register whose value is not moved on some path is **dropped**
+  where it dies on that path (Perceus-style precise drops), not when the
+  frame ends.
+
+A move is never visible: no prom value changes in place while another
+name can see it, so whether a read moved or copied cannot be observed.
+
+### 4.4. In place when held once
+
+- `x with f: v`: if `x` is moved in and is a record in place, the field is
+  written in place (it is a local copy). If it is boxed and its count is
+  1, the field is written in place; otherwise the block is copied first.
+- `add v to l`, `l + [v]`, `set t[k] to v`, `remove`: the same test on the
+  list's or table's block (today's `Append`, `Rc::make_mut`).
+- **Reuse** (a later optimization, §9 T10): when a boxed value dies just
+  before a value of the same size is made (`set left to { ok: yes, next:
+  right.next, ... }`), its block is reused instead of freed and allocated.
+
+The verifier (§2.5) checks that counts balance: on every path, each owned
+register is moved, given or dropped exactly once.
+
+### 4.5. What still needs counting, and atomicity
+
+Counting remains where sharing is real: a value stored in two places (a
+list item read and kept while the list is kept; a record given to two
+records), a borrowed value that must become owned (stored or returned),
+values held by both branches of `together`, and `dyn` values.
+
+Counts are **not atomic** by default. A count is a signed word; a
+negative count means the value is shared between threads and is changed
+atomically (Lean's scheme). Before `together` hands the frame to its
+threads, the values the branches can read are marked shared (a walk that
+stops at values already marked). The constants of the IR (shared by every
+runtime and thread of a project, ir.md §7) are **immortal**: a count that
+is never changed. The prototype measures atomic counts at 27% to 38% more
+time on record and list work (§8, `typed/arc`).
+
+## 5. Calls
+
+### 5.1. Calling convention
+
+Each flow compiles to one function:
+
+```text
+status flow_f(ctx, in_1, ..., in_n, out)
+```
+
+- `ctx`: the running flow's context (the runtime, the depth, the failure
+  slot, the constants), as today.
+- **Inputs by type**: a scalar (`integer`, `yes/no`, a choice, a pointer
+  to a boxed value) in a machine register; a value of more than one word
+  (a `number`, a text, a record in place) by the address of the caller's
+  slot. A borrowed input's slot stays the caller's; an owned input's slot
+  is given away (the caller does not drop it).
+- **Result**: in a machine register when it is a scalar, else written
+  through `out`, the address of the caller's slot for it.
+- **Status**: 0 when the flow finished; otherwise it stopped, failed or
+  is waiting (a `Halt`, kept in `ctx`), and the caller returns it at once
+  after dropping what it owns. Failures are returned, never unwound.
+- The depth of flows running each other is counted in `ctx` (1,000
+  levels, 250 in a browser, with today's message).
+
+### 5.2. No checks of statically checked calls
+
+A `run` whose values the checker proved to have the input types (with
+§2.4's widenings) makes **no check** of them: `vm_start`'s checks of
+outside values, the shapes given to inputs and the input-checking part
+of `Inputs` all go. They stay only where values come from outside
+(`FromDyn`, §3.9) and on checked widenings (§2.4).
+
+Inputs given by name (`run peek with at: i`, the others taken from
+variables of the same name, core.md §5.6) are resolved when lowering, as
+today. A flow run in place (ir.md §6) stays a lowering-time inlining of
+TIR; it gives the code generator straight-line code to optimize across.
+
+### 5.3. Flows on other engines
+
+During migration, a typed flow can run a flow that is not typed yet (or
+the other way around): the call goes through the callee's bridge (§3.9),
+which converts the values given and the result. A flow with `together`
+compiles like any other (its branches are functions given to the
+runtime's `together`).
+
+## 6. Code generation and engines
+
+### 6.1. Built-ins and the kernel
+
+The built-ins and the operations too large to inline (texts: `part`,
+`+`, `characters`, `split`, `lower`...; lists: growing, `sort`; tables;
+conversions; failures with their messages) are functions of the runtime
+kernel, as today. They take typed values and, for the generic ones, the
+**layout** of the items (size, alignment, pointer map, and the generated
+copy, drop and compare functions): generic over layout, not over type, so
+one `sort` serves every list. Generated code calls them directly with
+their typed arguments; there is no `vm_step` for typed code.
+
+### 6.2. Cranelift (JIT and `prom build`)
+
+The native engine compiles TIR instead of the IR:
+
+- Field reads are loads at fixed offsets; integers stay in machine
+  registers; overflow is `sadd_overflow` and a branch to a cold failure
+  block; a short text compared with a written one is two word compares;
+  `when` on a choice is a jump table; a list item is a bounds check and a
+  load.
+- A `run` is a direct call of the callee's function (§5.1).
+- Flows are still compiled on first use and kept in `.prom-cache/native/`;
+  the cache key gains the layouts of the project's types (any change of
+  a layout is a miss). `prom build` compiles every flow ahead of time, as
+  today; its code still holds no address of the compiling process.
+- Code is compiled with Cranelift's `speed` level where it pays. Today
+  the engine uses `none`; on the prototype's typed loop both give the
+  same code (§8), so the level is a measured choice, not a requirement.
+
+### 6.3. The virtual machine gets typed instructions
+
+The virtual machine interprets TIR directly: frames of typed slots,
+typed instructions (`IAdd` reads two `i64` at two offsets), the same
+kernel functions as native code. So:
+
+- the browser playground (WebAssembly, no Cranelift) gets the gains of
+  layouts, moves and unchecked calls, if not those of machine code;
+- **both engines run one IR**, made and verified once: they can only
+  differ in how an instruction is carried out, which is small and
+  tested instruction by instruction;
+- a flow the native engine cannot compile runs on the typed VM with the
+  same frames, as today's native engine falls back to the VM.
+
+The dynamic IR and its VM stay, behind `PROM_ENGINE=vm-dyn`, for one
+release after the typed engines become the default, then go.
+
+### 6.4. The tree interpreter
+
+The tree interpreter (`src/runtime/code.rs`, `PROM_ENGINE=tree`) stays
+dynamic: it is the reference, small and obviously right, and it is the
+most independent check on the typed engines. It never sees a typed value.
+
+### 6.5. Staying byte for byte the same
+
+`tests/engines.rs` already runs every example, fixture and checker input
+on every engine and compares output, messages, exit codes and traces. It
+gains the typed engines. Because every observable value goes through
+`ToDyn` and today's printers (§3.9), a difference can only come from a
+typed operation computing a different value or failing differently;
+those are tested at the source:
+
+- each typed instruction against the dynamic operation it replaces, on
+  generated values (property tests);
+- `FromDyn`/`ToDyn` round trips on every type of every program in the
+  repository, with values generated from the types;
+- the selfhost programs (`--selfhost=compare`), which exercise records,
+  lists, tables and choices with fields at scale.
+
+## 7. Migration
+
+Each phase is shippable: all tests green, default behaviour unchanged
+until the phase that switches it, and every engine giving the same
+output. Gains are estimates from §8 except where measured.
+
+| Phase | What | Default changes | Expected gain on `prom check --selfhost --no-cache` (0.19 s today) |
+|---|---|---|---|
+| 0 | This design, the prototype (§8) | none | — |
+| 1 | Hashed tables in the dynamic runtime (T2) | table internals | small (the checker's symbol tables); measured in T2 |
+| 2 | Types recorded by the checker; lowering uses them; structural record types (T1) | none (lowering's types get better: more typed instructions hit) | 0-5% |
+| 3 | Layouts, `ToDyn`/`FromDyn`, fixed `Text` layout (T3) | none | 0 |
+| 4 | TIR, lowering, verifier; ownership pass (T4, T5) | none (`PROM_TIR_DUMP` only) | 0 |
+| 5 | Typed VM, `PROM_ENGINE=typed` (T6) | none | estimated 2-3× over today's VM |
+| 6 | Typed native code: JIT, cache, `prom build` (T7) | none (`PROM_ENGINE=typed-native`) | estimated 6-10× over today: 20-35 ms |
+| 7 | Counts not atomic, shared marking for `together` (T8) | none | 20-30% of what is left (§8, `typed/arc`) |
+| 8 | Typed engines become the default; dynamic VM behind `vm-dyn` for one release, then removed (T9) | yes | — |
+| 9 | Reuse, closed records, TIR inlining, bounds checks hoisted (T10) | none | toward the 10 ms of the Rust front end |
+
+### Risks
+
+- **A different value or message.** The typed engines must agree with
+  the dynamic ones everywhere, including `number`'s whole-or-not, field
+  order in output, integer overflow, and every error message. Mitigation:
+  every observable value goes through `ToDyn` and today's code (§3.9); the
+  dynamic VM and the tree interpreter remain as oracles in
+  `tests/engines.rs`; property tests per instruction and per type.
+- **Memory safety.** Layouts, moves and in-place updates are `unsafe` in
+  the kernel and in generated code. Mitigation: the TIR verifier (types,
+  count balance) on every flow; layout code tested under Miri; a debug
+  build that counts live blocks and fails a test that leaks or frees
+  twice; the selfhost programs as a large stress test.
+- **Open records.** The `extra` word and widenings add cost and code to
+  every record type that receives wider records (the selfhost parser's
+  `node`). Mitigation: the closed-type analysis; widening is one
+  allocation where today a whole record is allocated anyway.
+- **Compile time.** Typed code is more code per flow than calls of
+  `vm_step`. Mitigation: the native cache (ir.md §9); the typed VM for
+  short runs; `opt_level` chosen by measuring.
+- **Cranelift is not LLVM.** On the prototype's loop, Cranelift's code
+  takes 1.8 times as long as rustc's (§8). Typed native code will not
+  match Rust on tight loops by codegen alone; it will on code dominated
+  by allocation, counting and calls, which is where prom loses today.
+- **Two IRs during migration.** The dynamic IR and TIR live side by side
+  for several releases. Mitigation: bridges per flow (§5.3) so either
+  can call the other; the dynamic VM is removed one release after the
+  switch.
+- **The language's shape.** The selfhost parser threads an immutable
+  `spot` through every flow and builds a `parsed` record per call, where
+  the Rust parser mutates one position. Moves and in-place records make
+  this cheap, not free: the prototype's recursive descent is 4.7 times
+  slower than the Rust one written with mutation (§8). Closing that last
+  gap is T10's work (reuse, inlining), not a reason to change the
+  language.
+
+## 8. Prototype
+
+`bench/typed/kernels.prom` holds three kernels shaped like the selfhost
+workload; `tests/typed_proto.rs` (ignored, experimental, used by nothing
+else) times each:
+
+- **vm** and **native**: the prom flows on today's virtual machine and
+  native engine (compiling left out);
+- **typed**: hand-written Rust in the shape TIR code would have: records
+  as structs, in place, passed by address and given back by value;
+  integers unboxed and checked for overflow; `value::Text` for texts;
+  lists of items in place, copied on write, with counts that are not
+  atomic; every flow a function of its own (`#[inline(never)]`) except
+  those the IR already runs in place; inputs borrowed or owned as §4.2
+  infers them; partial moves as §4.3 makes them; list positions checked;
+  `repeat while` counted; failures returned, not unwound;
+- **typed/arc**: the same, counts atomic;
+- **rust**: the same algorithm as a Rust programmer writes it (an enum
+  for a token's kind, the parser's position mutated in place, a
+  `HashMap<String, i64>`).
+
+Every way must give the same result. The kernels:
+
+1. **scan**: make 200,000 tokens (`token`: kind, text, line, column),
+   then for each the place where it ends (`end_of` of
+   `selfhost/parser.prom`), summed.
+2. **descend**: a recursive descent over 220,000 tokens of `1 + 1 * (3 +
+   4) + ...`, threading a `spot` (position and errors) through `sum`,
+   `product`, `primary`, each giving a `parsed` (ok, next spot, node).
+3. **names**: count 200,000 names (500 different) in a `table of
+   integer`, then look 200,000 up.
+
+Apple M1 Max, release build, best of 7, wall time:
+
+| Kernel | vm | native | typed | typed/arc | rust | vm ÷ typed | typed ÷ rust |
+|---|---|---|---|---|---|---|---|
+| scan | 50.6 ms | 52.8 ms | 2.82 ms | 3.59 ms | 1.22 ms | 18× | 2.3× |
+| descend | 69.9 ms | 70.9 ms | 2.50 ms | 3.45 ms | 0.53 ms | 28× | 4.7× |
+| names | 102 ms | 98.4 ms | 60.3 ms | 60.2 ms | 17.0 ms | 1.7× | 3.5× |
+| names, table hashed (§3.6) | | | 13.6 ms | | 17.0 ms | 7.5× | 0.8× |
+
+The typed model is compiled by rustc, which optimizes better than
+Cranelift. To see how much, the second test (`typed_codegen`) compiles
+the inner loop of *scan* both ways, over 2,000,000 tokens laid out with
+fixed offsets (a compact stand-in: 16-byte short texts compared as two
+words, 48-byte tokens):
+
+| Compiled by | Time |
+|---|---|
+| rustc (LLVM) | 2.86 ms |
+| Cranelift, `opt_level=none` (what `prom` uses today) | 5.15 ms |
+| Cranelift, `opt_level=speed` | 5.12 ms |
+
+What it shows:
+
+- **The representation is the cost.** Today's native engine is no faster
+  than the virtual machine on these kernels (as on the checker): machine
+  code that calls the same runtime functions on the same values saves
+  only the dispatch. Typed layouts, moves and unchecked calls take 94%
+  to 96% of the time away on record, list and call work.
+- **Codegen is second order.** Cranelift costs at most about 1.8× over
+  LLVM on a tight loop, so typed native code should land about 10 to 15
+  times faster than today on such code, against 18 to 28 times for the
+  rustc-compiled model.
+- **Atomic counts cost 27% to 38%** of the typed time where lists and
+  texts are copied (§4.5).
+- **Tables are a separate problem.** A sorted tree of `Text` keys costs
+  as much typed as dynamic; a hash table with keys sorted only when shown
+  is 4.4 times faster and beats Rust's default `HashMap` (SipHash and a
+  `String` per key). It needs no types, so it comes first (T2).
+- **The remaining gap to Rust** is the program's shape (a state record
+  threaded and rebuilt per call instead of a position mutated), which
+  ownership (§4.4) and T10 address.
+
+Run it with:
+
+```sh
+cargo test --release --test typed_proto -- --ignored --nocapture --test-threads=1
+```
+
+## 9. Implementation tickets
+
+| # | Title | Scope | Depends on | Tests | Expected gain |
+|---|---|---|---|---|---|
+| T1 | Types from the checker | The checker records a `TypeId` for every expression and the contextual type of every record literal, the join type and definite assignment of each variable; structural record types for literals without a type; lowering uses these types instead of its own `ir::Ty` (same IR otherwise). | — | Every program of the repository: the new types are never weaker than `ir::Ty` (a debug cross-check); `tests/engines.rs` unchanged; `PROM_IR_DUMP` snapshots | 0-5% (more typed instructions) |
+| T2 | Hashed tables | `value::Entries` becomes a hash table of texts; keys sorted where an order shows (`keys`, JSON, printing, traces, equality independent of order). Dynamic runtime only. | — | All tests; new tests that `keys`, JSON and traces keep their order on tables built in many orders; `tests/engines.rs` | Table work 2-4× (kernel 3); a few % on the checker |
+| T3 | Layouts and conversions | `src/typed/`: layout of every type (size, alignment, offsets, pointer map, niches, in place or boxed, `extra`); generated copy, drop and compare; `ToDyn`/`FromDyn` with today's checks and messages; `Text` with a fixed `repr(C)` layout. Not used by any engine yet. | T1 | Round trips `FromDyn(ToDyn(x)) = x` and `ToDyn(FromDyn(v)) = v` on every type of every program in the repository, values generated from the types; failing `FromDyn` gives today's message; Miri on the layout tests | 0 |
+| T4 | Typed IR | TIR: typed registers and frames, typed instructions, `dyn` for the rest, lowering from the typed tree, bridges, the verifier; `PROM_TIR_DUMP`. | T1, T3 | TIR made and verified for every flow of the repository (examples, fixtures, selfhost); dump snapshots | 0 |
+| T5 | Ownership | Borrow inference, liveness with field paths, moves, copies, precise drops, in-place `with`/`add`/`set t[k]`, the count-balance check in the verifier. | T4 | Verifier on every flow; a debug runtime that counts live blocks: every test ends with none; hand-written cases of moves and partial moves | 0 (enables T6, T7) |
+| T6 | Typed virtual machine | `PROM_ENGINE=typed`: the VM runs TIR; kernel functions on typed values; bridges to the dynamic VM for anything not lowered yet; the playground can use it. | T5 | `tests/engines.rs` gains the engine (output, messages, exit codes, traces equal); property tests per instruction against the dynamic operation; `--selfhost=compare` on every example | Estimated 2-3× over today's VM on the selfhost front end |
+| T7 | Typed native code | Cranelift from TIR: fixed offsets, inline integer and short-text work, direct calls with the convention of §5, cold failure blocks; the JIT cache keyed by layouts; `prom build` from TIR. | T6 | `tests/engines.rs` for the JIT and `prom build`; `tests/typed_proto.rs` turned into a benchmark of the real engines against the hand-written model | Estimated 6-10× over today: selfhost check 0.19 s → 20-35 ms |
+| T8 | Counts not atomic | Signed counts: not atomic until marked shared; marking before `together`; immortal constants; long texts on the same scheme. | T6 | `together` examples and fixtures under a thread sanitizer build; stress test sharing values across branches | 20-30% of the remaining time on record and list work |
+| T9 | Typed engines by default | `vm` and `native` mean the typed engines; the dynamic VM stays as `vm-dyn` for one release, then is removed with the dynamic IR; spec/ir.md rewritten for TIR. | T7, T8 | Full suite on all engines; CI benchmark of `prom check --selfhost --no-cache selfhost` with a regression threshold | The gains of T6-T8 for everyone |
+| T10 | Toward Rust | Reuse of dying blocks, closed record types (no `extra`), inlining of small flows in TIR, bounds checks hoisted out of loops, Cranelift `opt_level` per flow. | T7 | Benchmarks against the Rust front end; `tests/engines.rs` | Selfhost check toward 10-15 ms |
+| T11 | Benchmark harness | The kernels of `bench/typed/` and the selfhost phases timed on every engine against Rust, in CI (no thresholds at first, recorded per release). | T6 | — | Keeps the gains |
