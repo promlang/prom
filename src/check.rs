@@ -187,6 +187,23 @@ fn check_and_type(project: &Project, record: bool) -> (CheckResult, Types) {
             .map(|m| project.sources.get(m.file).text.len())
             .sum();
         c.types.reserve(bytes / 8);
+        // The types typed code needs whatever the program says
+        // (spec/typed.md §2.7): scalars, `dyn`, and what built-ins give.
+        for t in [
+            Ty::Int,
+            Ty::Num,
+            Ty::Bool,
+            Ty::Text,
+            Ty::Null,
+            Ty::Nothing,
+            Ty::Unknown,
+            Ty::List(Box::new(Ty::Unknown)),
+            Ty::List(Box::new(Ty::Text)),
+            Ty::Opt(Box::new(Ty::Int)),
+            Ty::Opt(Box::new(Ty::Num)),
+        ] {
+            c.type_id(&t);
+        }
     }
     c.collect();
     for m in 0..n {
@@ -1153,7 +1170,11 @@ impl<'a> Checker<'a> {
         }
         let ends = self.check_block(&mut ctx, &f.body);
         if self.record {
-            self.types.finish_flow(f, inputs);
+            let gives = match &ctx.gives {
+                Some(t) => self.type_id(&t.clone()),
+                None => self.type_id(&Ty::Nothing),
+            };
+            self.types.finish_flow(f, inputs, Some(gives));
         }
         if ctx.gives.is_some() && !ends && !f.has_syntax_errors {
             self.err(

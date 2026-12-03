@@ -1089,6 +1089,16 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 eprintln!("{i:5}  {c:?}");
             }
         }
+        // The typed IR of the flow (spec/typed.md §2.7): made only here,
+        // when asked; no engine runs it yet.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Ok(names) = std::env::var("PROM_TIR_DUMP")
+            && names.split(',').any(|n| n == flow.name.name)
+        {
+            let layouts = crate::typed::Layouts::new(self.checked_types());
+            let tir = self.tir(m, decl, &layouts);
+            eprint!("{}", tir.dump(self.checked_types(), &layouts, self.p));
+        }
         // The same for the checker's types of the flow's names
         // (spec/typed.md §2.1).
         #[cfg(not(target_arch = "wasm32"))]

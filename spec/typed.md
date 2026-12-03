@@ -2,8 +2,9 @@
 
 > **Design, partly implemented.** This document is the plan for milestone
 > M9 (PROM-51). T1 (types from the checker, §2.6), T2 (hashed tables,
-> PROM-53) and T3 (layouts and conversions, §3.10; used by no engine yet)
-> are implemented; the rest is not yet. Nothing in it is part of
+> PROM-53), T3 (layouts and conversions, §3.10) and T4 (the typed IR,
+> §2.7) are implemented, T3 and T4 used by no engine yet; the rest is
+> not yet. Nothing in it is part of
 > the language or of any promise in [`stability.md`](stability.md): like
 > the IR ([`ir.md`](ir.md)), the typed IR, layouts and calling convention
 > below are internal and may change in any release. What a program does stays defined by
@@ -277,6 +278,212 @@ them in place of its own inference. What was decided on the way:
   which a later `set` of an `unknown` value can belie. T1 only uses them
   as hints that typed instructions check; T4 must type registers with the
   joins and definite assignment above and keep checked widenings (§2.4).
+
+### 2.7. TIR, as built (T4)
+
+T4 (PROM-55) builds §2.2-§2.5: every flow can be lowered to TIR and
+verified. No engine runs it yet, so it is made only when asked:
+`PROM_TIR_DUMP=flow1,flow2` prints the TIR of the named flows when they
+are first lowered (next to `PROM_IR_DUMP`), and tests make it for every
+flow. Nothing a program does changes.
+
+**Where.** `src/runtime/tir.rs` (the instructions, the verifier, the
+dump, the counts), `src/runtime/tir/lower.rs` (lowering) and
+`src/runtime/tir/bridge.rs` (bridges). It sits in the runtime, next to the
+IR, because lowering resolves names (flows, modules, options of choices)
+as the runtime does, and both engines that will run it (T6, T7) are
+there.
+
+**How instructions are represented.** One shape for both engines:
+
+- A flow is a list of **blocks**; block 0 is where it starts. A block is a
+  list of instructions (`Inst`), which may fail but never jump, then one
+  **terminator** (`Term`): `Jmp`, `Br` on a yes/no, `Switch` (to the
+  block of a text or an option, a table of cases, the first written
+  winning), `Ret`, `Yield` (the end of a branch of `together`), `Stop`,
+  `Fail` (a message known when lowering), `NoMatch`. Blocks no jump
+  reaches are left out, and jumps to blocks that only jump go on to
+  where those jump. Cranelift makes one block of machine code per block,
+  with a cold failure block for each instruction that may fail; the
+  interpreter runs a block's instructions, then its terminator.
+- **Operands are registers, nothing else.** Constants are loaded by
+  `Const`, fields read by `Field`, so every operand has the type of its
+  register, and the verifier checks each against its instruction.
+  Instructions are flat and `Copy` (at most 24 bytes): registers, small
+  numbers, and indices into the flow's tables (constants, texts, lists of
+  registers, records, calls, questions, switches, the branches of
+  `together`). Variable-length operands (the values of a call, a record,
+  a list, a kernel function) are a list of registers in a table.
+- **Registers are typed slots, not SSA values.** Each register has a
+  `TypeId` and so a layout; the frame is a block of bytes, each register
+  at an offset (8-aligned) worked out when lowering (`RegInfo::at`,
+  `Tir::frame`). A register may be written more than once (a variable, a
+  loop counter, a value worked out by two branches); the interpreter
+  addresses it by its offset, Cranelift declares it a `Variable` (scalars,
+  made SSA by `cranelift-frontend`) or a stack slot (aggregates). Inputs
+  come first, then the variables, then the presence flags; loop items and
+  temporaries follow in the order lowering makes them. Each temporary has
+  a register of its own; packing them by liveness is left to later
+  passes.
+- **An instruction reads all its operands before it writes its
+  destination**, which may be one of them (`set w to w with depth: 1`
+  is `With w, w, depth, r`; `set total to total + i` is `Int Add total,
+  total, i`).
+- **Field reads carry the field's number** in the type's body; its offset
+  is in the layout (`Body::fields`), and the dump shows both
+  (`field r5.col@56`). A record kept in place is read at its register's
+  offset plus the field's; a boxed one through its block.
+
+**The instructions.** Typed: `Const`, `Copy`, `Convert` (never fails:
+`integer` to `number`, `T` to `T, optional`, and widenings, below),
+`Narrow` (`T, optional` to `T`, checked), `Int` (`+ - *` checked for
+overflow, `div`, `rem`), `Num` (`+ - * /`), `Neg`, `ICmp`, `NCmp`, `Eq`
+(today's `is` on two values of one type, by layout), `Not`, `IsMissing`,
+`IsOption`, `Len` (`count`, `length`), `Kernel` (built-ins and text
+operations, each at fixed types: `kernel_result` is both lowering's and
+the verifier's table), `Record` (a record or an option of a choice with
+fields, its fields in the body's order, a field left out marked so),
+`Field`, `OptionField` (a field of a choice with fields: checked against
+the option, or not when every option has it at one offset), `With` (one
+field; `x with a: 1, b: 2` is two), `List`, `Index` (from 1, checked),
+`ItemAt` (from 0, unchecked: only loops use it, after comparing with the
+length), `Push`, `TableGet` (gives `T, optional`), `TableHas`,
+`TableSet`, `TableRemove`, `Call`, `Together`, `Tick` (a round of `repeat
+while`). Boundary: `ToDyn`, `FromDyn` (checked; `Why` says which of
+today's messages a failure gives: a condition, a value a built-in checks
+first, an input of a flow, an answer, ...), `Ask` (its values and answer
+are `dyn`: `vm_ask` checks the answer, then `FromDyn` adopts it). On
+`dyn`: `Dyn` (today's operations: a field, `[]`, `has`, `+`, the other
+operators and comparisons, a built-in, a record, a list, `with`, `add`,
+`set t[k]`, `remove`), and `Switch` on a `dyn` value.
+
+**Lowering.** From the tree and the checker's types (§2.6):
+
+- **Registers take the checker's types**: an input its declared type, a
+  variable the join of what it is given, a loop item the item type of
+  its list, a temporary the type its instruction gives. Where the type
+  an operation gives and the type its place holds differ, the conversion
+  is explicit: `Convert` where it cannot fail, `Narrow` and `FromDyn`
+  where it can (a checked widening, §2.4), `ToDyn` into a `dyn` place,
+  and through `dyn` (`ToDyn` then `FromDyn`) where the types do not
+  reconcile.
+- **Widening** (§3.5) is wider than `Types::fits`: a record, declared or
+  structural, widens to a declared record type when it has each of that
+  type's fields (an optional one may be left out), each widening to the
+  field's type; the fields the type does not declare go to its `extra`
+  word. Lists, tables and optional values of such widen too (`widens`).
+  This is how the selfhost parser's records written without a type
+  (`{ kind: "if", line: ..., body: ... }`) become `node`s without a
+  check.
+- **Presence flags.** A variable that some read may find without a value
+  (§2.1), the list or table of an `add`, `set t[k]` or `remove` that may
+  have none, or a variable given by name to a flow where it may have none
+  gets a yes/no register set at each `set`. A read that may find none is
+  lowered as both cases: the value (as `dyn`), or the answer spelled like
+  the name. The checker now records, for each `run`, which variables are
+  surely set there, and for each `add`, `set t[k]` and `remove`, whether
+  its target is.
+- **Narrowing.** Where the checker says a value of `T, optional` is a `T`
+  (after `is not missing`), lowering reads it with `Narrow`; reading a
+  field of an optional record narrows with today's message (``cannot read
+  `.f` of a missing value``). Inside `when s is circle:` and after `if s
+  is circle` (and in the rest of an `and`), the option of a choice with
+  fields is known, so its fields are read at that option's offsets;
+  `set s` and loops whose body sets `s` forget it, as the checker does
+  (core.md §5.13).
+- **Calls** (§5): the values after `with` are worked out in written order;
+  then, as `vm_start` checks them, every input must have a value (inputs
+  given by name come from variables of that name, with their presence
+  flag checked), then each is converted to its input's type in order
+  (statically, or with `FromDyn` and today's ``input `x`: `` message).
+  The callee's input types and result type are recorded with the call:
+  the convention of §5.1 is a function of the layout (`passing`: a word,
+  nothing, or the address of a slot). A flow run in place stays a `Call`
+  (§5.2's inlining is T10's).
+- `when` and `is one of` on written texts or answers become one `Switch`
+  (options by number for a choice, texts for a text); other values, a
+  chain of typed comparisons. `for each` is a counted loop over a copy of
+  the list's register (`Len`, `ICmp`, `ItemAt`); `for each ... from ...
+  to` stops at the last number before adding one, so it never overflows;
+  `together` is one instruction and a block per branch, each ending with
+  `Yield`.
+- **Bridges** (§5.3): each flow has a `Bridge`, its signature with the
+  shape today's runtime checks each input against. A dynamic caller
+  enters a typed flow through `Bridge::enter` (missing inputs and
+  `FromDyn` with today's checks and messages, in today's order) and gets
+  its result back with `leave` (`ToDyn`); a typed caller runs a flow on
+  the dynamic engine with `call_out` (`ToDyn`) and adopts what it gives
+  with `back`.
+
+**Verification** (§2.5), on every flow when it is made (release builds
+too): every register named is in the frame, every operand has the type
+its instruction needs (including constants, fields at their types, the
+values of records, calls and kernel functions, a switch's cases), every
+block ends and every jump goes to a block, each branch of `together`
+yields a value of its register's type. A failure panics, naming the flow,
+with its dump. The count balance of §4.4 is a hook (`counts_balance`) for
+T5.
+
+**Gaps left to the engines.** Two checks have no counterpart today. A
+`Narrow` where the checker says the value is there fails if it is not:
+today such a value (a program that ignored warning W0280) is read as
+`missing` by the next operation, which may give it on or fail with
+another message. And a `FromDyn` of a value whose operation was not typed
+fails when the value is not of the checker's type, where today the value
+goes on. T6 decides, with `tests/engines.rs`, whether they fail with
+today's message of the next operation or fall back.
+
+**Types, refined.** T4 made the checker's types sharper in two places:
+the structural type of a record written without a type now has the types
+its values were found to have, where the checker left a hole (`{ at:
+s.at + 1, errors: s.errors }` was `{ at: dyn, errors: dyn }`); and the
+scalar types and `list of text`, `list of dyn` and `integer, optional`,
+`number, optional`, which built-ins give, are always in the table. The
+IR's typed instructions over the repository (37 programs, with the new
+fixture): 3,165 `AddInt`, 4,214 `BrCmpInt`, 640 `SubInt`, 51 `MulInt`.
+
+**What is typed.** Over every flow of the repository (38 programs counting
+`selfhost/` as one, 2,892 flows, 153,886 instructions and terminators):
+99.2% are typed, 0.8% cross the boundary, 0.1% work on `dyn`. Of the
+selfhost project alone (308 flows, 16,803): 16,685 typed (99.3%), 103 at
+the boundary, 15 on `dyn`. What is not typed, and why (all programs):
+
+| How many | Why |
+|---|---|
+| 79, 77 | `ask`: the values it is asked about and its answer are `dyn` by design |
+| 423, 405 | variables whose values join to `dyn` (T1's join: two records of different types, `{ at: 1, errors: [] }` joined with a `spot`, whose `[]` is a list of `dyn`): `FromDyn` where such a value goes into a typed place, `ToDyn` where a typed value goes into one |
+| 162 | operations on those `dyn` values (a field, `+`, a comparison) |
+| 36 | types the checker does not reconcile, converted through `dyn` (a checked widening) |
+| 27 | `with` that makes a record of another type (a structural record given a field it lacks) |
+| 9 | a variable read where it may have no value (the answer spelled like it) |
+
+So the selfhost programs are all but entirely typed; what remains comes
+from joins of variables, which a later refinement of §2.6 can take on.
+
+**Cost.** TIR is made only by `PROM_TIR_DUMP` and tests, so `prom run`,
+`prom test` and `--selfhost` pay nothing for it: they could not use it
+yet. Making and verifying the TIR of every flow of the selfhost project
+takes about 12 ms (308 flows, the layouts of its types included; 19 ms
+with the checker's types worked out first; Apple M1 Max, release build).
+What every command does pay is the checker's extra records (the
+variables surely set at each `run`, the refined structural types, a few
+more types): `prom check --selfhost --no-cache selfhost` takes 2.328
+billion instructions before and 2.330 after (+0.1%), 195 ms both (best
+of 15); `prom check` itself records no types and is unchanged.
+
+**Tested.** `tests/tir.rs` makes and verifies the TIR of every flow of
+every program of `examples/`, `tests/fixtures/`, `selfhost/` and `bench/`,
+on the Rust parser's trees and on the prom parser's, prints the counts
+above, and holds the selfhost project to at least 98% typed and at most 1%
+on `dyn`; keeps `PROM_TIR_DUMP` of `tests/fixtures/typed/tir.prom`
+(records, lists, tables, a choice with fields, optional values, `with`,
+loops, `when`, `run`, `ask`, `together`) in `tir.dump`; and gives every
+flow's bridge values made from its types (right ones come back the same
+as today's check gives them; a missing input and a wrong one are refused
+with the runtime's message). Unit tests (`runtime::tir::tests`) check
+that the verifier refuses a register out of the frame, an operand of
+another type, a field of another type, a jump out of the flow and a
+result of another type.
 
 ## 3. Layouts
 
@@ -758,7 +965,7 @@ output. Gains are estimates from §8 except where measured.
 | 1 | Hashed tables in the dynamic runtime (T2) | table internals | small (the checker's symbol tables); measured in T2 |
 | 2 | Types recorded by the checker; lowering uses them; structural record types (T1, done: §2.6) | none (lowering's types get better: more typed instructions hit) | 0-5%; measured (§2.6): the front end's phases in one process 183 → 176 ms (−4%); a whole command about 5 ms slower (the selfhost programs typed once per process) |
 | 3 | Layouts, `ToDyn`/`FromDyn`, fixed `Text` layout (T3, done: §3.10) | none | 0 |
-| 4 | TIR, lowering, verifier; ownership pass (T4, T5) | none (`PROM_TIR_DUMP` only) | 0 |
+| 4 | TIR, lowering, verifier (T4, done: §2.7); ownership pass (T5) | none (`PROM_TIR_DUMP` only) | 0 |
 | 5 | Typed VM, `PROM_ENGINE=typed` (T6) | none | estimated 2-3× over today's VM |
 | 6 | Typed native code: JIT, cache, `prom build` (T7) | none (`PROM_ENGINE=typed-native`) | estimated 6-10× over today: 20-35 ms |
 | 7 | Counts not atomic, shared marking for `together` (T8) | none | 20-30% of what is left (§8, `typed/arc`) |

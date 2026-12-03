@@ -33,6 +33,7 @@ macro_rules! value {
 mod code;
 mod ir;
 mod native;
+pub mod tir;
 mod vm;
 use code::{About, AskCode, Branch, Call, Code, Ex, From, RunCode, Slot, St, TextFn};
 #[cfg(prom_native)]

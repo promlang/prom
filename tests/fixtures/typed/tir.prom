@@ -1,0 +1,115 @@
+# The typed IR (spec/typed.md §2.7, PROM-55): records, lists, tables,
+# choices with fields, optional values, `with`, loops, `when`, `run`,
+# `ask` and `together`. tests/tir.rs keeps what PROM_TIR_DUMP prints for
+# these flows in tir.dump.
+
+token has:
+    kind: text
+    text: text
+    line: integer
+    col: integer
+
+shape is one of:
+    circle has:
+        line: integer
+        radius: integer
+    square has:
+        line: integer
+        side: integer
+    dot has:
+        line: integer
+
+# Records and lists: a loop over tokens, a field read at its offset, a
+# copy made with `with`, a structural record.
+flow ends tokens as list of token, gives integer:
+    set total to 0
+    set last to missing
+    for each t in tokens:
+        set moved to t with col: t.col + length(t.text)
+        set total to total + moved.col
+        set last to moved
+    set summary to { count: count(tokens), total: total }
+    if last is not missing:
+        finish with summary.total + last.line
+    finish with summary.total
+
+# A table counted into, a loop over its keys, an optional value read.
+flow tally words as list of text, gives integer:
+    set seen to table of integer
+    for each w in words:
+        set n to value_or(seen[w], 0)
+        set seen[w] to n + 1
+    for each k in keys(seen):
+        if seen has k and k is "skip":
+            remove k from seen
+    finish with value_or(seen["a"], 0) * 10 + count(seen)
+
+# A choice with fields: `when` on its options, a field every option has,
+# fields of the option known, a counting loop.
+flow area s as shape, gives integer:
+    set where to s.line
+    when s is circle:
+        set sum to 0
+        for each i from 1 to s.radius:
+            set sum to sum + 3 * i
+        finish with sum + where
+    when s is square:
+        finish with s.side * s.side + where
+    otherwise:
+        finish with where
+
+# `run` with inputs by name and given, `when` on a text, `repeat while`.
+flow classify text as text, gives text:
+    set n to 0
+    set out to ""
+    repeat while n < length(text):
+        set n to n + 1
+        set c to part(text, n, n)
+        when c is "(" or "[":
+            set out to out + "open "
+        when c is ")" or "]":
+            set out to out + "close "
+        otherwise:
+            set out to out + (run kind_of with c: c)
+    finish with out
+
+flow kind_of c as text, gives text:
+    if is_letter(c):
+        finish with "word "
+    finish with "other "
+
+# `ask`, `together`, a `when` on its answer.
+flow feel note as text, gives text:
+    together:
+        ask how about note, answer is one of calm, upset:
+            How does the writer feel?
+        set size to length(note)
+    when how is calm:
+        finish with "calm " + text_of(size)
+    when how is upset:
+        finish with "upset"
+
+test "ends" for ends:
+    tokens: [{ kind: "name", text: "ab", line: 1, col: 1 }, { kind: "name", text: "c", line: 2, col: 4 }]
+    expect result: 10
+
+test "tally" for tally:
+    words: ["a", "b", "a", "skip"]
+    expect result: 22
+
+test "area" for area:
+    s: { kind: circle, line: 2, radius: 3 }
+    expect result: 20
+
+test "area of a square" for area:
+    s: { kind: square, line: 1, side: 4 }
+    expect result: 17
+
+test "classify" for classify:
+    text: "(a)"
+    expect result: "open word close "
+
+test "feel" for feel:
+    note: "fine"
+    pretend how is calm
+    expect result: "calm 4"

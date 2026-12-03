@@ -1,0 +1,303 @@
+tir flow ends (23 registers, 480 bytes; gives integer):
+  r0    @0     input   tokens       list of token (8)
+  r1    @8     var     last         token, optional (80)
+  r2    @88    var     moved        token (72)
+  r3    @160   var     summary      { count: integer, total: integer } (24)
+  r4    @184   var     total        integer (8)
+  r5    @192   item    t            token (72)
+  r6    @264   temp                 integer (8)
+  r7    @272   temp                 integer (8)
+  r8    @280   temp                 integer (8)
+  r9    @288   temp                 yes/no (1)
+  r10   @296   temp                 integer (8)
+  r11   @304   temp                 text (24)
+  r12   @328   temp                 integer (8)
+  r13   @336   temp                 integer (8)
+  r14   @344   temp                 integer (8)
+  r15   @352   temp                 integer (8)
+  r16   @360   temp                 yes/no (1)
+  r17   @368   temp                 yes/no (1)
+  r18   @376   temp                 integer (8)
+  r19   @384   temp                 token (72)
+  r20   @456   temp                 integer (8)
+  r21   @464   temp                 integer (8)
+  r22   @472   temp                 integer (8)
+  b0:
+    r4 = const 0
+    r1 = const missing
+    r6 = len r0
+    r7 = const 0
+    r8 = const 1
+    jmp b1
+  b1:
+    r9 = icmp lt r7, r6
+    br r9, b2, b3
+  b2:
+    r5 = item_at r0, r7
+    r7 = iadd r7, r8
+    r10 = field r5.col@56
+    r11 = field r5.text@24
+    r12 = len r11
+    r13 = iadd r10, r12
+    r2 = r5 with col@56: r13
+    r14 = field r2.col@56
+    r4 = iadd r4, r14
+    r1 = some r2
+    jmp b1
+  b3:
+    r15 = len r0
+    r3 = record { count: r15, total: r4 }
+    r16 = is_missing r1
+    r17 = not r16
+    br r17, b4, b5
+  b4:
+    r18 = field r3.total@8
+    r19 = narrow r1
+    r20 = field r19.line@48
+    r21 = iadd r18, r20
+    ret r21
+  b5:
+    r22 = field r3.total@8
+    ret r22
+tir flow tally (32 registers, 336 bytes; gives integer):
+  r0    @0     input   words        list of text (8)
+  r1    @8     var     n            integer (8)
+  r2    @16    var     seen         table of integer (8)
+  r3    @24    item    w            text (24)
+  r4    @48    temp                 integer (8)
+  r5    @56    temp                 integer (8)
+  r6    @64    temp                 integer (8)
+  r7    @72    temp                 yes/no (1)
+  r8    @80    temp                 integer, optional (16)
+  r9    @96    temp                 integer (8)
+  r10   @104   temp                 yes/no (1)
+  r11   @112   temp                 integer (8)
+  r12   @120   temp                 integer (8)
+  r13   @128   temp                 integer (8)
+  r14   @136   temp                 list of text (8)
+  r15   @144   item    k            text (24)
+  r16   @168   temp                 integer (8)
+  r17   @176   temp                 integer (8)
+  r18   @184   temp                 integer (8)
+  r19   @192   temp                 yes/no (1)
+  r20   @200   temp                 yes/no (1)
+  r21   @208   temp                 yes/no (1)
+  r22   @216   temp                 text (24)
+  r23   @240   temp                 text (24)
+  r24   @264   temp                 integer, optional (16)
+  r25   @280   temp                 integer (8)
+  r26   @288   temp                 yes/no (1)
+  r27   @296   temp                 integer (8)
+  r28   @304   temp                 integer (8)
+  r29   @312   temp                 integer (8)
+  r30   @320   temp                 integer (8)
+  r31   @328   temp                 integer (8)
+  b0:
+    r2 = const table
+    r4 = len r0
+    r5 = const 0
+    r6 = const 1
+    jmp b1
+  b1:
+    r7 = icmp lt r5, r4
+    br r7, b2, b3
+  b2:
+    r3 = item_at r0, r5
+    r5 = iadd r5, r6
+    r8 = table_get r2[r3]
+    r10 = is_missing r8
+    br r10, b5, b4
+  b3:
+    r14 = kernel keys(r2)
+    r16 = len r14
+    r17 = const 0
+    r18 = const 1
+    jmp b7
+  b4:
+    r9 = narrow r8
+    jmp b6
+  b5:
+    r11 = const 0
+    r9 = copy r11
+    jmp b6
+  b6:
+    r1 = copy r9
+    r12 = const 1
+    r13 = iadd r1, r12
+    table_set r2[r3], r13
+    jmp b1
+  b7:
+    r19 = icmp lt r17, r16
+    br r19, b8, b9
+  b8:
+    r15 = item_at r14, r17
+    r17 = iadd r17, r18
+    r20 = table_has r2, r15
+    br r20, b11, b7
+  b9:
+    r23 = const "a"
+    r24 = table_get r2[r23]
+    r26 = is_missing r24
+    br r26, b13, b12
+  b10:
+    table_remove r2, r15
+    jmp b7
+  b11:
+    r22 = const "skip"
+    r21 = eq r15, r22
+    br r21, b10, b7
+  b12:
+    r25 = narrow r24
+    jmp b14
+  b13:
+    r27 = const 0
+    r25 = copy r27
+    jmp b14
+  b14:
+    r28 = const 10
+    r29 = imul r25, r28
+    r30 = len r2
+    r31 = iadd r29, r30
+    ret r31
+tir flow area (17 registers, 136 bytes; gives integer):
+  r0    @0     input   s            shape (8)
+  r1    @8     var     sum          integer (8)
+  r2    @16    var     where        integer (8)
+  r3    @24    temp                 integer (8)
+  r4    @32    temp                 integer (8)
+  r5    @40    temp                 integer (8)
+  r6    @48    item    i            integer (8)
+  r7    @56    temp                 integer (8)
+  r8    @64    temp                 yes/no (1)
+  r9    @72    temp                 integer (8)
+  r10   @80    temp                 integer (8)
+  r11   @88    temp                 yes/no (1)
+  r12   @96    temp                 integer (8)
+  r13   @104   temp                 integer (8)
+  r14   @112   temp                 integer (8)
+  r15   @120   temp                 integer (8)
+  r16   @128   temp                 integer (8)
+  b0:
+    r2 = shared_field r0.circle.line@8
+    switch r0 { circle: b1, square: b2 } else b3
+  b1:
+    r1 = const 0
+    r3 = const 1
+    r4 = copy r3
+    r5 = option_field r0.circle.radius@16
+    r7 = const 1
+    jmp b4
+  b2:
+    r13 = option_field r0.square.side@16
+    r14 = option_field r0.square.side@16
+    r15 = imul r13, r14
+    r16 = iadd r15, r2
+    ret r16
+  b3:
+    ret r2
+  b4:
+    r8 = icmp le r4, r5
+    br r8, b5, b8
+  b5:
+    r6 = copy r4
+    r9 = const 3
+    r10 = imul r9, r6
+    r1 = iadd r1, r10
+    jmp b6
+  b6:
+    r11 = icmp eq r4, r5
+    br r11, b8, b7
+  b7:
+    r4 = iadd r4, r7
+    jmp b4
+  b8:
+    r12 = iadd r1, r2
+    ret r12
+tir flow kind_of (4 registers, 80 bytes; gives text):
+  r0    @0     input   c            text (24)
+  r1    @24    temp                 yes/no (1)
+  r2    @32    temp                 text (24)
+  r3    @56    temp                 text (24)
+  b0:
+    r1 = kernel is_letter(r0)
+    br r1, b1, b2
+  b1:
+    r2 = const "word "
+    ret r2
+  b2:
+    r3 = const "other "
+    ret r3
+tir flow classify (11 registers, 184 bytes; gives text):
+  r0    @0     input   text         text (24)
+  r1    @24    var     c            text (24)
+  r2    @48    var     n            integer (8)
+  r3    @56    var     out          text (24)
+  r4    @80    temp                 integer (8)
+  r5    @88    temp                 integer (8)
+  r6    @96    temp                 yes/no (1)
+  r7    @104   temp                 integer (8)
+  r8    @112   temp                 text (24)
+  r9    @136   temp                 text (24)
+  r10   @160   temp                 text (24)
+  b0:
+    r2 = const 0
+    r3 = const ""
+    r4 = const 0
+    jmp b1
+  b1:
+    r5 = len r0
+    r6 = icmp lt r2, r5
+    br r6, b2, b3
+  b2:
+    tick r4
+    r7 = const 1
+    r2 = iadd r2, r7
+    r1 = kernel part_text(r0, r2, r2)
+    switch r1 { "(": b4, "[": b4, ")": b5, "]": b5 } else b6
+  b3:
+    ret r3
+  b4:
+    r8 = const "open "
+    r3 = kernel concat(r3, r8)
+    jmp b1
+  b5:
+    r9 = const "close "
+    r3 = kernel concat(r3, r9)
+    jmp b1
+  b6:
+    r10 = call kind_of(r1)
+    r3 = kernel concat(r3, r10)
+    jmp b1
+tir flow feel (11 registers, 216 bytes; gives text):
+  r0    @0     input   note         text (24)
+  r1    @24    var     how          one of calm, upset (8)
+  r2    @32    var     size         integer (8)
+  r3    @40    temp                 dyn (32)
+  r4    @72    temp                 dyn (32)
+  r5    @104   temp                 one of calm, upset (8)
+  r6    @112   temp                 integer (8)
+  r7    @120   temp                 text (24)
+  r8    @144   temp                 text (24)
+  r9    @168   temp                 text (24)
+  r10   @192   temp                 text (24)
+  b0:
+    together r1 <- b1, r2 <- b2
+    switch r1 { calm: b3, upset: b4 } else b5
+  b1:
+    r3 = to_dyn r0
+    r4 = ask how about { note: r3 }
+    r5 = from_dyn r4 (answer)
+    yield r5
+  b2:
+    r6 = len r0
+    yield r6
+  b3:
+    r7 = const "calm "
+    r8 = kernel text_of(r2)
+    r9 = kernel concat(r7, r8)
+    ret r9
+  b4:
+    r10 = const "upset"
+    ret r10
+  b5:
+    no_match r1

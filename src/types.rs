@@ -75,6 +75,18 @@ pub struct FlowTypes {
     pub vars: BTreeMap<String, TypeId>,
     /// The inputs, in order, at their declared types.
     pub inputs: Vec<(String, TypeId)>,
+    /// What the flow gives: its declared type (`T, optional` for `gives T,
+    /// optional`), or `nothing` for a flow without `gives`.
+    pub gives: Option<TypeId>,
+    /// The variables (`vars`) by number, for [`FlowTypes::surely_set_at`].
+    made: HashMap<String, usize>,
+    /// For each `run` (by address), the variables surely set where it
+    /// runs: an input of the flow run that is given by name reads one
+    /// (spec/typed.md §5.2).
+    runs: HashMap<usize, Bits, BuildAddr>,
+    /// The `add`, `set t[k] to` and `remove` lines (by address) whose list
+    /// or table may have no value yet where they run.
+    unset_targets: HashSet<usize, BuildAddr>,
     /// The reads of a variable (`ExprKind::Var`, by address) where it may
     /// have no value yet: there it reads as the answer spelled like its name
     /// (spec/ir.md §1), not as a value of its type.
@@ -90,6 +102,23 @@ impl FlowTypes {
     /// How many reads may find their variable without a value.
     pub fn maybe_unset_count(&self) -> usize {
         self.maybe_unset.len()
+    }
+
+    /// Whether variable `name` surely has a value where `run` runs (an
+    /// input or a name no line makes counts as set: it is not a variable
+    /// that may be without a value).
+    pub fn surely_set_at(&self, run: &Run, name: &str) -> bool {
+        match (self.made.get(name), self.runs.get(&addr(run))) {
+            (Some(&i), Some(set)) => set.contains(i),
+            (Some(_), None) => false,
+            (None, _) => true,
+        }
+    }
+
+    /// Whether the list or table of `s` (`add`, `set t[k] to`, `remove`)
+    /// may have no value where `s` runs.
+    pub fn target_maybe_unset(&self, s: &Stmt) -> bool {
+        self.unset_targets.contains(&addr(s))
     }
 }
 
@@ -124,6 +153,11 @@ impl Types {
         self.table.push(t.clone());
         self.at.insert(t, id);
         id
+    }
+
+    /// The id of `t`, when the table has it.
+    pub fn find(&self, t: &Type) -> Option<TypeId> {
+        self.at.get(t).copied()
     }
 
     /// The type `id` stands for.
@@ -355,7 +389,13 @@ impl Types {
     /// value, and the join of what each variable is given. On the way, the
     /// holes the checker leaves (`dyn`) are filled with what its types say
     /// all the same ([`Refine`]). `inputs`: the declared type of each input.
-    pub fn finish_flow(&mut self, f: &FlowDecl, inputs: Vec<(String, TypeId)>) {
+    /// `gives`: what the flow gives ([`FlowTypes::gives`]).
+    pub fn finish_flow(
+        &mut self,
+        f: &FlowDecl,
+        inputs: Vec<(String, TypeId)>,
+        gives: Option<TypeId>,
+    ) {
         let mut made = Names::default();
         made_names(&f.body, &mut made);
         let mut walk = Assigned {
@@ -363,16 +403,33 @@ impl Types {
             inputs: inputs.iter().map(|(n, _)| n.as_str()).collect(),
             loops: vec![],
             maybe_unset: HashSet::default(),
+            runs: HashMap::default(),
+            unset_targets: HashSet::default(),
         };
         let mut set = Bits::new(made.list.len());
         walk.block(&f.body, &mut set);
-        let maybe_unset = walk.maybe_unset;
+        let Assigned {
+            maybe_unset,
+            runs,
+            unset_targets,
+            ..
+        } = walk;
         let vars = Refine::flow(self, f, &made, &maybe_unset);
+        let made = made
+            .list
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (n.to_string(), i))
+            .collect();
         self.flows.insert(
             addr(f),
             FlowTypes {
                 vars,
                 inputs,
+                gives,
+                made,
+                runs,
+                unset_targets,
                 maybe_unset,
             },
         );
@@ -675,9 +732,7 @@ impl<'t, 'v> Refine<'t, 'v> {
                 fields = fs.iter().map(|(_, v)| self.expr(v)).collect();
             }
             ExprKind::Record { fields: fs, .. } => {
-                for (_, v) in fs {
-                    self.expr(v);
-                }
+                fields = fs.iter().map(|(_, v)| self.expr(v)).collect();
             }
             _ => {}
         }
@@ -685,6 +740,16 @@ impl<'t, 'v> Refine<'t, 'v> {
         let Some(id) = self.types.expr(e) else {
             return Some(self.types.dyn_type());
         };
+        // A record written without a type whose fields hold holes: its
+        // structural type with the types of its values (`{ at: s.at + 1 }`).
+        if let ExprKind::Record {
+            ty: None,
+            fields: fs,
+        } = &e.kind
+            && let Type::Structural(have) = self.types.get(id)
+        {
+            return self.structural(e, id, have.to_vec(), fs, &fields);
+        }
         if !matches!(self.types.get(id), Type::Dyn) {
             return Some(id);
         }
@@ -706,6 +771,40 @@ impl<'t, 'v> Refine<'t, 'v> {
             self.types.set_expr(e, t);
         }
         t
+    }
+
+    /// The structural type `have` of the record `e` written out, its
+    /// fields of type `dyn` given the types of their values (`given`, in
+    /// written order) where they are known.
+    fn structural(
+        &mut self,
+        e: &Expr,
+        id: TypeId,
+        have: Vec<(String, TypeId)>,
+        written: &[(Ident, Expr)],
+        given: &[Partial],
+    ) -> Partial {
+        let dyn_type = self.types.dyn_type();
+        let holes = have.iter().any(|(_, t)| *t == dyn_type);
+        // A name written twice: left as the checker has it.
+        let twice = (1..have.len()).any(|i| have[i].0 == have[i - 1].0);
+        if !holes || twice {
+            return Some(id);
+        }
+        self.holes = true;
+        let mut out = have;
+        for ((k, _), v) in written.iter().zip(given) {
+            if let Some(slot) = out.iter_mut().find(|(n, _)| *n == k.name)
+                && slot.1 == dyn_type
+            {
+                slot.1 = (*v)?;
+            }
+        }
+        let t = self.types.intern(Type::Structural(out.into()));
+        if self.write && t != id {
+            self.types.set_expr(e, t);
+        }
+        Some(t)
     }
 
     /// What the types around a `dyn` expression say of it (`None`: nothing
@@ -802,7 +901,7 @@ impl<'f> Names<'f> {
 }
 
 /// A set of variables, by their numbers in [`Names`].
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Debug, Default)]
 struct Bits(Vec<u64>);
 
 impl Bits {
@@ -864,6 +963,10 @@ struct Assigned<'m, 'f> {
     /// The loop items around, innermost last.
     loops: Vec<&'f str>,
     maybe_unset: HashSet<usize, BuildAddr>,
+    /// [`FlowTypes::runs`].
+    runs: HashMap<usize, Bits, BuildAddr>,
+    /// [`FlowTypes::unset_targets`].
+    unset_targets: HashSet<usize, BuildAddr>,
 }
 
 impl<'f> Assigned<'_, 'f> {
@@ -893,17 +996,22 @@ impl<'f> Assigned<'_, 'f> {
                 self.mark(set, &name.name);
                 false
             }
-            Stmt::Add { value, .. } => {
+            Stmt::Add { value, list, .. } => {
                 self.expr(value, set);
+                self.target(s, &list.name, set);
                 false
             }
-            Stmt::SetEntry { key, value, .. } => {
+            Stmt::SetEntry {
+                key, value, table, ..
+            } => {
                 self.expr(key, set);
                 self.expr(value, set);
+                self.target(s, &table.name, set);
                 false
             }
-            Stmt::Remove { key, .. } => {
+            Stmt::Remove { key, table, .. } => {
                 self.expr(key, set);
+                self.target(s, &table.name, set);
                 false
             }
             Stmt::If {
@@ -985,6 +1093,7 @@ impl<'f> Assigned<'_, 'f> {
                 for (_, v) in &run.args {
                     self.expr(v, set);
                 }
+                self.runs.insert(addr(run), set.clone());
                 true
             }
             // Every branch runs; none reads what another one makes.
@@ -1028,6 +1137,16 @@ impl<'f> Assigned<'_, 'f> {
         false
     }
 
+    /// Notes `s` when its list or table `name` may have no value.
+    fn target(&mut self, s: &Stmt, name: &str, set: &Bits) {
+        if let Some(&i) = self.made.at.get(name)
+            && !set.contains(i)
+            && !self.loops.contains(&name)
+        {
+            self.unset_targets.insert(addr(s));
+        }
+    }
+
     fn mark(&self, set: &mut Bits, name: &str) {
         if let Some(&i) = self.made.at.get(name) {
             set.insert(i);
@@ -1069,6 +1188,7 @@ impl<'f> Assigned<'_, 'f> {
                 for (_, v) in &r.args {
                     self.expr(v, set);
                 }
+                self.runs.insert(addr(r), set.clone());
             }
             ExprKind::OneOf { value, items, .. } => {
                 self.expr(value, set);

@@ -1,0 +1,1997 @@
+//! The typed IR (TIR) of a flow (spec/typed.md §2.2, §2.7; M9 T4).
+//!
+//! A flow becomes a list of **blocks** over typed **registers**:
+//!
+//! - **Registers.** Each register has a type of the project's type table
+//!   ([`Types`]) and so a layout ([`Layouts`]): a frame is a block of bytes
+//!   with each register at a fixed offset ([`RegInfo::at`], 8-aligned).
+//!   Inputs come first, then variables, the presence flags of variables
+//!   that may be read before they are set; loop items and temporaries
+//!   follow in the order lowering makes them.
+//!   A temporary is written by one instruction (or, for a value worked out
+//!   by branches, one per branch) and has a register of its own: lowering
+//!   never reuses registers, a later pass may.
+//! - **Blocks.** A block is a list of instructions ([`Inst`]) that may
+//!   fail but never jump, then one terminator ([`Term`]) that jumps,
+//!   returns or fails. Block 0 is where the flow starts; the branches of
+//!   `together` are blocks entered by [`Inst::Together`].
+//! - **Instructions** are flat and `Copy`: registers, small numbers, and
+//!   indices into the flow's tables (constants, texts, lists of
+//!   registers, records, calls, questions, switches). Each is specialized
+//!   for the types of its operands; the verifier ([`Tir::verify`]) checks
+//!   that every operand has the type its instruction needs.
+//! - **`dyn`.** A register of type `dyn` holds today's `Value`; what is
+//!   not typed is done on such registers by [`Inst::Dyn`] (today's runtime
+//!   operations), and [`Inst::ToDyn`] and [`Inst::FromDyn`] are the only
+//!   places where a typed value meets a `Value` (§3.9).
+//!
+//! TIR is made only when asked (`PROM_TIR_DUMP`, tests); no engine runs it
+//! yet. Internal: nothing here is part of the language.
+
+mod bridge;
+mod lower;
+
+pub use bridge::Bridge;
+
+use super::Runtime;
+use crate::ast::{BinOp, Decl, TypeRef};
+use crate::project::Project;
+use crate::typed::{Kind, Layouts};
+use crate::types::{Type, TypeId, Types};
+use crate::value::{Text, Value};
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+
+/// A register of a frame.
+pub type Reg = u32;
+/// A block of a flow.
+pub type BlockId = u32;
+
+/// What a register holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    Input,
+    Var,
+    /// Whether a variable has a value yet (yes/no): only for variables some
+    /// read may find without one (spec/typed.md §2.1).
+    Present,
+    /// The item of a loop.
+    Item,
+    Temp,
+}
+
+#[derive(Clone, Debug)]
+pub struct RegInfo {
+    pub ty: TypeId,
+    /// The offset of the register in the frame, in bytes (8-aligned).
+    pub at: u32,
+    pub role: Role,
+    /// The variable, input or loop item it holds.
+    pub name: Option<Box<str>>,
+}
+
+/// A constant ([`Inst::Const`]); its type is the register it is put in.
+#[derive(Clone, Debug)]
+pub enum Konst {
+    /// An `integer`, or a whole `number`.
+    Int(i64),
+    /// A `number` with a fraction, as written (`2.0` stays one).
+    Num(f64),
+    Bool(bool),
+    Text(Text),
+    /// `missing`, as a value of `missing` or of `T, optional`.
+    Missing,
+    /// What a flow without `gives` gives.
+    Nothing,
+    /// An option of a choice without fields, by its number.
+    Option(u32),
+    /// `[]` of the register's list type.
+    EmptyList,
+    /// `table of ...`, empty.
+    EmptyTable,
+    /// A `dyn` constant.
+    Dyn(Value),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IntOp {
+    /// Checked for overflow, as today.
+    Add,
+    Sub,
+    Mul,
+    /// `div` and `rem`: rounded down; dividing by zero fails.
+    Div,
+    Rem,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NumOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CmpOp {
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+}
+
+impl CmpOp {
+    pub fn of(op: BinOp) -> Option<CmpOp> {
+        Some(match op {
+            BinOp::Eq => CmpOp::Eq,
+            BinOp::Ne => CmpOp::Ne,
+            BinOp::Lt => CmpOp::Lt,
+            BinOp::Le => CmpOp::Le,
+            BinOp::Gt => CmpOp::Gt,
+            BinOp::Ge => CmpOp::Ge,
+            _ => return None,
+        })
+    }
+}
+
+/// [`Inst::Convert`]: a value of one type given where a wider one is
+/// expected (`Types::fits`). Never fails.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Conv {
+    /// `integer` to `number` (whole).
+    IntToNum,
+    /// `T` to `T, optional`.
+    Some,
+    /// Anything else that fits: a structural record to a declared one
+    /// (fields moved into place, the others into `extra`, §3.5), a list
+    /// or table of those, a choice to one with the same options.
+    Widen,
+}
+
+/// Why a `dyn` value is checked to have a type ([`Inst::FromDyn`]): what
+/// a failure says (today's message for the same check, made by the
+/// engine from the value).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    /// The checker's type of a value whose operation was not typed (a
+    /// checked widening, §2.4). A value of another type fails, naming both.
+    Value,
+    /// The answer of an `ask`, already checked by `vm_ask`: adopted.
+    Answer,
+    /// A condition: "a condition must be yes/no, got ...".
+    Condition,
+    /// A value a built-in or a statement checks first (`NeedInt`,
+    /// `NeedText` today); the text names what checks it (`part`,
+    /// `for each ... from`, `set ...[...] to`), or `for each` (a list).
+    Need(u32),
+    /// A value given to input named by the text: today's check of the
+    /// values given to a flow (`vm_start`), with its message.
+    Input(u32),
+    /// What a flow on the dynamic engine gave (a bridge, §5.3).
+    Result,
+}
+
+/// The built-ins and operations too large to inline, as functions of the
+/// runtime kernel (spec/typed.md §6.1), each at fixed types
+/// ([`kernel_result`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KFn {
+    /// `text + text`.
+    Concat,
+    /// `list + list`.
+    ListConcat,
+    Keys,
+    /// `sum(list, field)`: the number of the field in the item's body.
+    Sum(u32),
+    ReadFile,
+    First,
+    Last,
+    PartText,
+    PartList,
+    Sort,
+    /// `sort(list, field)`.
+    SortBy(u32),
+    Characters,
+    Trim,
+    Lower,
+    Upper,
+    Lines,
+    StartsWith,
+    EndsWith,
+    Contains,
+    Split,
+    Join,
+    TextOf,
+    NumberOf,
+    IntegerOf,
+    IsLetter,
+    IsNumeric,
+    IsMark,
+    Normalize,
+    Decompose,
+    CharacterOf,
+    /// `a is one of list`: whether an item of the list is `a`.
+    ListHas,
+}
+
+/// The operations on `dyn` values: today's runtime operations, with their
+/// messages. Their values are `dyn`, except the comparisons, which give
+/// yes/no.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DynOp {
+    /// `a.name` (the text).
+    Field(u32),
+    /// `a[b]`.
+    Index,
+    /// `a has b`: yes/no.
+    Has,
+    /// `+`.
+    Add,
+    /// `-`, `*`, `/`.
+    Arith(BinOp),
+    /// `-a`.
+    Neg,
+    /// A comparison (`is`, `<`, ...): yes/no.
+    Cmp(BinOp),
+    /// `a is one of b`, `b` one value: yes/no.
+    In,
+    /// `a is "text"`: yes/no.
+    IsText(u32),
+    /// `a is missing`: yes/no.
+    IsMissing,
+    /// A built-in by its name (the text), on any values.
+    Builtin(u32),
+    /// A record written out: the names of its fields (a list of texts in
+    /// [`Tir::lists`], as texts), the values in written order.
+    Record(u32),
+    /// A list of the values.
+    List,
+    /// `a with name: b`.
+    With(u32),
+    /// `add b to a` (`a` is the destination, changed in place); the text
+    /// names the list.
+    Push(u32),
+    /// `set a[b] to c` (`a` the destination).
+    SetEntry(u32),
+    /// `remove b from a` (`a` the destination).
+    Remove(u32),
+}
+
+/// An instruction: does one thing, may fail (a failure ends the flow with
+/// it), never jumps.
+#[derive(Clone, Copy, Debug)]
+pub enum Inst {
+    /// `dst = consts[k]`.
+    Const {
+        dst: Reg,
+        k: u32,
+    },
+    /// `dst = src`, of one type.
+    Copy {
+        dst: Reg,
+        src: Reg,
+    },
+    Convert {
+        dst: Reg,
+        src: Reg,
+        how: Conv,
+    },
+    /// `src`, of type `T, optional`, as a `T`; fails when it is `missing`
+    /// with the message `why` (a text), or, with `why` 0, as a value the
+    /// checker said is there that is not (spec/typed.md §2.7).
+    Narrow {
+        dst: Reg,
+        src: Reg,
+        why: u32,
+    },
+    /// `dst` (`dyn`) = `src` as today's runtime has it (`ToDyn`, §3.9).
+    ToDyn {
+        dst: Reg,
+        src: Reg,
+    },
+    /// `dst` = `src` (`dyn`) as a value of `dst`'s type (`FromDyn`), checked.
+    FromDyn {
+        dst: Reg,
+        src: Reg,
+        why: Why,
+    },
+    /// On integers.
+    Int {
+        op: IntOp,
+        dst: Reg,
+        a: Reg,
+        b: Reg,
+    },
+    /// On numbers.
+    Num {
+        op: NumOp,
+        dst: Reg,
+        a: Reg,
+        b: Reg,
+    },
+    /// `-a`: an integer (checked) or a number.
+    Neg {
+        dst: Reg,
+        a: Reg,
+    },
+    /// Integers compared (as the language compares them: as numbers).
+    ICmp {
+        op: CmpOp,
+        dst: Reg,
+        a: Reg,
+        b: Reg,
+    },
+    NCmp {
+        op: CmpOp,
+        dst: Reg,
+        a: Reg,
+        b: Reg,
+    },
+    /// `a is b` (`ne`: `is not`) on two values of one type: today's `==`
+    /// for that type (texts as two words when kept in place, records field
+    /// by field, ...).
+    Eq {
+        dst: Reg,
+        a: Reg,
+        b: Reg,
+        ne: bool,
+    },
+    Not {
+        dst: Reg,
+        a: Reg,
+    },
+    /// Whether `src` (`T, optional`) is `missing`.
+    IsMissing {
+        dst: Reg,
+        src: Reg,
+    },
+    /// Whether `src` (a choice, with fields or not) is option `option`.
+    IsOption {
+        dst: Reg,
+        src: Reg,
+        option: u32,
+    },
+    /// How many items a list or table has, or characters a text.
+    Len {
+        dst: Reg,
+        src: Reg,
+    },
+    /// A kernel function on the registers of `lists[args]`.
+    Kernel {
+        f: KFn,
+        dst: Reg,
+        args: u32,
+    },
+    /// A record, or an option of a choice with fields ([`RecordInfo`]).
+    Record {
+        dst: Reg,
+        rec: u32,
+    },
+    /// Field `field` (its number in the record's body) of a record.
+    Field {
+        dst: Reg,
+        src: Reg,
+        field: u32,
+    },
+    /// Field `field` of option `option` of a choice with fields; with
+    /// `check`, fails unless `src` is that option (a field the options
+    /// share is at one offset in each, and read without).
+    OptionField {
+        dst: Reg,
+        src: Reg,
+        option: u32,
+        field: u32,
+        check: bool,
+    },
+    /// `dst = src with field: val` (a record; `val` of the field's type).
+    With {
+        dst: Reg,
+        src: Reg,
+        field: u32,
+        val: Reg,
+    },
+    /// A list of the registers of `lists[items]`.
+    List {
+        dst: Reg,
+        items: u32,
+    },
+    /// `list[at]`, counted from 1; a number outside the list fails.
+    Index {
+        dst: Reg,
+        list: Reg,
+        at: Reg,
+    },
+    /// Item `at` of `list`, counted from 0, which lowering keeps inside
+    /// the list (loops): not checked.
+    ItemAt {
+        dst: Reg,
+        list: Reg,
+        at: Reg,
+    },
+    /// `add val to list`: `list` changed in place.
+    Push {
+        list: Reg,
+        val: Reg,
+    },
+    /// `table[key]`: `T, optional`.
+    TableGet {
+        dst: Reg,
+        table: Reg,
+        key: Reg,
+    },
+    TableHas {
+        dst: Reg,
+        table: Reg,
+        key: Reg,
+    },
+    /// `set table[key] to val` (`val` of `T`, or of `T, optional`: then
+    /// `missing` fails with today's message); `name` names the table.
+    TableSet {
+        table: Reg,
+        key: Reg,
+        val: Reg,
+        name: u32,
+    },
+    TableRemove {
+        table: Reg,
+        key: Reg,
+    },
+    /// Runs another flow ([`CallInfo`]), with the calling convention of
+    /// §5.1, or through its bridge when it runs on the dynamic engine.
+    Call {
+        dst: Reg,
+        call: u32,
+    },
+    /// Asks ([`AskInfo`]): the answer, checked by `vm_ask`, as `dyn`.
+    Ask {
+        dst: Reg,
+        ask: u32,
+    },
+    /// Runs the branches of `together` ([`Tir::togethers`]).
+    Together {
+        t: u32,
+    },
+    /// One more round of `repeat while`: fails with the text `msg` past
+    /// [`Tir::max_repeat`].
+    Tick {
+        counter: Reg,
+        msg: u32,
+    },
+    /// An operation on `dyn` values, on the registers of `lists[args]`.
+    Dyn {
+        op: DynOp,
+        dst: Reg,
+        args: u32,
+    },
+}
+
+/// How a block ends.
+#[derive(Clone, Copy, Debug)]
+pub enum Term {
+    Jmp(BlockId),
+    /// On `cond` (yes/no).
+    Br {
+        cond: Reg,
+        t: BlockId,
+        f: BlockId,
+    },
+    /// To the block of the case `src` is ([`SwitchInfo`]).
+    Switch {
+        src: Reg,
+        table: u32,
+    },
+    /// `finish`: `src` has the flow's `gives` type.
+    Ret {
+        src: Reg,
+    },
+    /// The end of a branch of `together`: its value.
+    Yield {
+        src: Reg,
+    },
+    /// `stop with` (`src` a text or `dyn`).
+    Stop {
+        src: Reg,
+    },
+    /// Fails with the text `msg`.
+    Fail {
+        msg: u32,
+    },
+    /// No `when` matched `src`.
+    NoMatch {
+        src: Reg,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub struct Block {
+    pub code: Vec<Inst>,
+    pub end: Term,
+}
+
+/// [`Inst::Record`]: the value of each field of the type's body, in the
+/// body's order (`None`: left out, an optional field), and for a choice
+/// with fields, the option.
+#[derive(Clone, Debug)]
+pub struct RecordInfo {
+    pub option: Option<u32>,
+    pub values: Box<[Option<Reg>]>,
+}
+
+/// [`Inst::Call`].
+#[derive(Clone, Debug)]
+pub struct CallInfo {
+    pub module: usize,
+    pub decl: usize,
+    pub flow: String,
+    /// The value of each input, in the callee's order, at its type.
+    pub args: Box<[Reg]>,
+    /// The callee's input types and what it gives (its [`Bridge`]).
+    pub inputs: Box<[TypeId]>,
+    pub gives: TypeId,
+}
+
+/// [`Inst::Ask`]: what the tree says of the question, and the values it
+/// is asked about (`dyn`).
+#[derive(Clone, Debug)]
+pub struct AskInfo {
+    pub name: String,
+    pub prompt: String,
+    pub answer: TypeRef,
+    pub using: Option<String>,
+    pub fallback: bool,
+    /// The values asked about, by name: given (`about ...`), or the
+    /// flow's inputs.
+    pub about: Box<[(String, Reg)]>,
+    pub given: bool,
+}
+
+/// A case of a [`Term::Switch`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum Case {
+    /// An option of the choice switched on.
+    Option(u32),
+    /// A text: of a text switched on, the text of an answer outside the
+    /// list of a choice, or (on `dyn`) what today's `Switch` matches.
+    Text(Text),
+}
+
+#[derive(Clone, Debug)]
+pub struct SwitchInfo {
+    /// The first case written wins.
+    pub cases: Box<[(Case, BlockId)]>,
+    pub default: BlockId,
+}
+
+/// A flow lowered to TIR.
+#[derive(Debug)]
+pub struct Tir {
+    pub module: usize,
+    pub decl: usize,
+    pub name: String,
+    pub regs: Vec<RegInfo>,
+    /// The size of a frame, in bytes.
+    pub frame: u32,
+    pub inputs: Vec<Reg>,
+    /// What `Ret` gives.
+    pub gives: TypeId,
+    pub blocks: Vec<Block>,
+    pub consts: Vec<Konst>,
+    pub texts: Vec<Text>,
+    /// Lists of registers (values of kernel calls, items, `dyn` values).
+    pub lists: Vec<Box<[Reg]>>,
+    pub records: Vec<RecordInfo>,
+    pub calls: Vec<CallInfo>,
+    pub asks: Vec<AskInfo>,
+    pub switches: Vec<SwitchInfo>,
+    /// Each branch of each `together`: the register its value goes to,
+    /// and its block.
+    pub togethers: Vec<Box<[(Reg, BlockId)]>>,
+    /// The most rounds a `repeat while` runs ([`Inst::Tick`]).
+    pub max_repeat: u64,
+    /// How the flow is called from the dynamic engine and calls it.
+    pub bridge: Bridge,
+    /// Why each instruction on `dyn` values, `ToDyn` and `FromDyn` was
+    /// made: how many times each reason.
+    pub reasons: BTreeMap<&'static str, usize>,
+    /// The type `dyn`.
+    pub dyn_ty: TypeId,
+}
+
+/// How a value of a type is given to a flow and given back (spec/typed.md
+/// §5.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pass {
+    /// In a machine register: `integer`, `yes/no`, a choice, the address
+    /// of a block (lists, tables, boxed records, choices with fields).
+    Word,
+    /// Nothing (`missing`, `nothing`).
+    Unit,
+    /// By the address of the caller's slot: `number`, a text, `dyn`, a
+    /// record in place, an optional value of more than a word.
+    Addr,
+}
+
+/// [`Pass`] for a value of type `t`.
+pub fn passing(layouts: &Layouts, t: TypeId) -> Pass {
+    match layouts.get(t).size {
+        0 => Pass::Unit,
+        1..=8 => Pass::Word,
+        _ => Pass::Addr,
+    }
+}
+
+/// The type a kernel function gives on values of types `args`, or `None`
+/// when it takes no such values.
+pub fn kernel_result(types: &Types, layouts: &Layouts, f: KFn, args: &[TypeId]) -> Option<TypeId> {
+    let ty = |t: TypeId| types.get(t);
+    let find = |t: Type| types.find(&t);
+    let text = find(Type::Text)?;
+    let is = |i: usize, t: TypeId| args.get(i) == Some(&t);
+    let list = |i: usize| match args.get(i).map(|&t| ty(t)) {
+        Some(Type::List(item)) => Some(*item),
+        _ => None,
+    };
+    let int = find(Type::Integer)?;
+    let field_of = |item: TypeId, field: u32| match &layouts.get(item).kind {
+        Kind::Record { body, .. } => body.fields.get(field as usize).map(|f| f.ty),
+        _ => None,
+    };
+    let sortable = |t: TypeId| matches!(ty(t), Type::Text | Type::Integer | Type::Number);
+    let n = args.len();
+    match f {
+        KFn::Concat => (n == 2 && is(0, text) && is(1, text)).then_some(text),
+        KFn::ListConcat => (n == 2 && list(0).is_some() && args[0] == args[1]).then_some(args[0]),
+        KFn::Keys => match args {
+            [t] if matches!(ty(*t), Type::Table(_)) => find(Type::List(text)),
+            _ => None,
+        },
+        KFn::Sum(field) => {
+            let item = list(0).filter(|_| n == 1)?;
+            let t = field_of(item, field)?;
+            matches!(ty(t), Type::Integer | Type::Number).then_some(t)
+        }
+        KFn::ReadFile | KFn::Trim | KFn::Lower | KFn::Upper | KFn::Normalize | KFn::Decompose => {
+            (n == 1 && is(0, text)).then_some(text)
+        }
+        KFn::First | KFn::Last => list(0).filter(|_| n == 1),
+        KFn::PartText => (n == 3 && is(0, text) && is(1, int) && is(2, int)).then_some(text),
+        KFn::PartList => {
+            (n == 3 && list(0).is_some() && is(1, int) && is(2, int)).then_some(args[0])
+        }
+        KFn::Sort => (n == 1 && list(0).is_some_and(sortable)).then_some(args[0]),
+        KFn::SortBy(field) => {
+            let item = list(0).filter(|_| n == 1)?;
+            sortable(field_of(item, field)?).then_some(args[0])
+        }
+        KFn::Characters | KFn::Lines => {
+            if n == 1 && is(0, text) {
+                find(Type::List(text))
+            } else {
+                None
+            }
+        }
+        KFn::Split => {
+            if n == 2 && is(0, text) && is(1, text) {
+                find(Type::List(text))
+            } else {
+                None
+            }
+        }
+        KFn::StartsWith | KFn::EndsWith | KFn::Contains => {
+            if n == 2 && is(0, text) && is(1, text) {
+                find(Type::YesNo)
+            } else {
+                None
+            }
+        }
+        KFn::Join => (n == 2 && list(0) == Some(text) && is(1, text)).then_some(text),
+        KFn::TextOf => match args {
+            [t] => match ty(*t) {
+                Type::Text | Type::Integer | Type::Number | Type::YesNo => Some(text),
+                Type::Choice { .. } if types.variant(*t).is_none() => Some(text),
+                _ => None,
+            },
+            _ => None,
+        },
+        KFn::NumberOf => {
+            if n == 1 && is(0, text) {
+                let num = find(Type::Number)?;
+                find(Type::Optional(num))
+            } else {
+                None
+            }
+        }
+        KFn::IntegerOf => {
+            if n == 1 && is(0, text) {
+                find(Type::Optional(int))
+            } else {
+                None
+            }
+        }
+        KFn::IsLetter | KFn::IsNumeric | KFn::IsMark => {
+            if n == 1 && is(0, text) {
+                find(Type::YesNo)
+            } else {
+                None
+            }
+        }
+        KFn::CharacterOf => (n == 1 && is(0, int)).then_some(text),
+        KFn::ListHas => {
+            if n == 2 && list(0) == Some(args[1]) {
+                find(Type::YesNo)
+            } else {
+                None
+            }
+        }
+    }
+}
+
+/// Whether a value of type `a` can be given where `b` is expected without
+/// a check ([`Conv::Widen`]): it fits (`Types::fits`), or it is a record
+/// (declared or structural) with every field of the record type `b` (one
+/// left out only when optional), each widening to the field's type, and
+/// fields `b` does not declare (kept in `extra`, spec/typed.md §3.5); or
+/// a list, table or optional value of such.
+pub fn widens(types: &Types, a: TypeId, b: TypeId) -> bool {
+    widens_in(types, a, b, &mut vec![])
+}
+
+fn widens_in(types: &Types, a: TypeId, b: TypeId, seen: &mut Vec<(TypeId, TypeId)>) -> bool {
+    if a == b || seen.contains(&(a, b)) || types.fits(a, b) {
+        return true;
+    }
+    match (types.get(a), types.get(b)) {
+        (Type::List(x), Type::List(y)) | (Type::Table(x), Type::Table(y)) => {
+            widens_in(types, *x, *y, seen)
+        }
+        (Type::Optional(x), Type::Optional(y)) => widens_in(types, *x, *y, seen),
+        (Type::Missing, Type::Optional(_)) => true,
+        (_, Type::Optional(y)) => widens_in(types, a, *y, seen),
+        (Type::Structural(_) | Type::Record { .. }, Type::Record { .. }) => {
+            let Some(want) = types.fields(b) else {
+                return false;
+            };
+            let have: Vec<(String, TypeId)> = match types.get(a) {
+                Type::Structural(f) => f.to_vec(),
+                _ => match types.fields(a) {
+                    Some(f) => f.iter().map(|(n, t, _)| (n.clone(), *t)).collect(),
+                    None => return false,
+                },
+            };
+            seen.push((a, b));
+            let ok = want
+                .iter()
+                .all(|(n, t, opt)| match have.iter().find(|(m, _)| m == n) {
+                    Some((_, u)) => widens_in(types, *u, *t, seen),
+                    None => *opt,
+                });
+            seen.pop();
+            ok
+        }
+        _ => false,
+    }
+}
+
+/// `T, optional` of `t` as the language makes it: `dyn` and optional
+/// types are their own (`Types::join`).
+pub fn optional_of(types: &Types, t: TypeId) -> Option<TypeId> {
+    match types.get(t) {
+        Type::Dyn | Type::Optional(_) | Type::Missing => Some(t),
+        _ => types.find(&Type::Optional(t)),
+    }
+}
+
+/// How many instructions of each kind, over flows ([`Tir::count`]).
+#[derive(Clone, Debug, Default)]
+pub struct Counts {
+    pub flows: usize,
+    /// Instructions and terminators.
+    pub total: usize,
+    /// On typed values.
+    pub typed: usize,
+    /// `ToDyn`, `FromDyn` and `Ask`: where typed values meet `Value`s.
+    pub boundary: usize,
+    /// On `dyn` values (today's operations).
+    pub dyn_ops: usize,
+    pub by_kind: BTreeMap<String, usize>,
+    /// Why each `dyn` operation and conversion was made.
+    pub reasons: BTreeMap<&'static str, usize>,
+}
+
+impl Counts {
+    pub fn add(&mut self, other: &Counts) {
+        self.flows += other.flows;
+        self.total += other.total;
+        self.typed += other.typed;
+        self.boundary += other.boundary;
+        self.dyn_ops += other.dyn_ops;
+        for (k, n) in &other.by_kind {
+            *self.by_kind.entry(k.clone()).or_default() += n;
+        }
+        for (k, n) in &other.reasons {
+            *self.reasons.entry(k).or_default() += n;
+        }
+    }
+}
+
+/// The name of an instruction's kind, for counts.
+fn kind_of(i: &Inst) -> String {
+    match i {
+        Inst::Const { .. } => "Const".into(),
+        Inst::Copy { .. } => "Copy".into(),
+        Inst::Convert { how, .. } => format!("Convert {how:?}"),
+        Inst::Narrow { .. } => "Narrow".into(),
+        Inst::ToDyn { .. } => "ToDyn".into(),
+        Inst::FromDyn { .. } => "FromDyn".into(),
+        Inst::Int { op, .. } => format!("Int {op:?}"),
+        Inst::Num { op, .. } => format!("Num {op:?}"),
+        Inst::Neg { .. } => "Neg".into(),
+        Inst::ICmp { .. } => "ICmp".into(),
+        Inst::NCmp { .. } => "NCmp".into(),
+        Inst::Eq { .. } => "Eq".into(),
+        Inst::Not { .. } => "Not".into(),
+        Inst::IsMissing { .. } => "IsMissing".into(),
+        Inst::IsOption { .. } => "IsOption".into(),
+        Inst::Len { .. } => "Len".into(),
+        Inst::Kernel { f, .. } => {
+            let f = format!("{f:?}");
+            format!("Kernel {}", f.split('(').next().unwrap_or(""))
+        }
+        Inst::Record { .. } => "Record".into(),
+        Inst::Field { .. } => "Field".into(),
+        Inst::OptionField { .. } => "OptionField".into(),
+        Inst::With { .. } => "With".into(),
+        Inst::List { .. } => "List".into(),
+        Inst::Index { .. } => "Index".into(),
+        Inst::ItemAt { .. } => "ItemAt".into(),
+        Inst::Push { .. } => "Push".into(),
+        Inst::TableGet { .. } => "TableGet".into(),
+        Inst::TableHas { .. } => "TableHas".into(),
+        Inst::TableSet { .. } => "TableSet".into(),
+        Inst::TableRemove { .. } => "TableRemove".into(),
+        Inst::Call { .. } => "Call".into(),
+        Inst::Ask { .. } => "Ask".into(),
+        Inst::Together { .. } => "Together".into(),
+        Inst::Tick { .. } => "Tick".into(),
+        Inst::Dyn { op, .. } => {
+            let op = format!("{op:?}");
+            format!("Dyn {}", op.split('(').next().unwrap_or(""))
+        }
+    }
+}
+
+impl Tir {
+    pub fn ty(&self, r: Reg) -> TypeId {
+        self.regs[r as usize].ty
+    }
+
+    /// How many instructions of each kind the flow has, typed or not.
+    pub fn count(&self) -> Counts {
+        let mut c = Counts {
+            flows: 1,
+            reasons: self.reasons.clone(),
+            ..Counts::default()
+        };
+        let note = |c: &mut Counts, kind: String, class: u8| {
+            c.total += 1;
+            match class {
+                0 => c.typed += 1,
+                1 => c.boundary += 1,
+                _ => c.dyn_ops += 1,
+            }
+            *c.by_kind.entry(kind).or_default() += 1;
+        };
+        for b in &self.blocks {
+            for i in &b.code {
+                let class = match i {
+                    Inst::Dyn { .. } => 2,
+                    Inst::ToDyn { .. } | Inst::FromDyn { .. } | Inst::Ask { .. } => 1,
+                    _ => 0,
+                };
+                note(&mut c, kind_of(i), class);
+            }
+            let (kind, class) = match b.end {
+                Term::Jmp(_) => ("Jmp", 0),
+                Term::Br { .. } => ("Br", 0),
+                Term::Switch { src, .. } => {
+                    if self.dyn_reg(src) {
+                        ("Switch (dyn)", 2)
+                    } else {
+                        ("Switch", 0)
+                    }
+                }
+                Term::Ret { .. } => ("Ret", 0),
+                Term::Yield { .. } => ("Yield", 0),
+                Term::Stop { .. } => ("Stop", 0),
+                Term::Fail { .. } => ("Fail", 0),
+                Term::NoMatch { .. } => ("NoMatch", 0),
+            };
+            note(&mut c, kind.into(), class);
+        }
+        c
+    }
+
+    fn dyn_reg(&self, r: Reg) -> bool {
+        self.regs
+            .get(r as usize)
+            .is_some_and(|i| i.ty == self.dyn_ty)
+    }
+}
+
+// ----- verification (spec/typed.md §2.5) -----
+
+/// Checks the TIR of a flow, as `Ir::verify` does the IR: every register
+/// named is in the frame, every operand has the type its instruction
+/// needs, every jump goes to a block. A failure names the first thing out
+/// of place.
+pub struct Verifier<'v> {
+    pub tir: &'v Tir,
+    pub types: &'v Types,
+    pub layouts: &'v Layouts,
+}
+
+impl Verifier<'_> {
+    pub fn verify(&self) -> Result<(), String> {
+        let t = self.tir;
+        for (k, r) in t.regs.iter().enumerate() {
+            if r.ty.0 as usize >= self.types.len() {
+                return Err(format!(
+                    "register {k} has type {:?}, not in the table",
+                    r.ty
+                ));
+            }
+            let size = self.layouts.get(r.ty).size as u32;
+            if r.at % 8 != 0 || r.at + size > t.frame {
+                return Err(format!(
+                    "register {k} is at {} of a frame of {}",
+                    r.at, t.frame
+                ));
+            }
+        }
+        for (k, &r) in t.inputs.iter().enumerate() {
+            self.reg(r)?;
+            if t.regs[r as usize].role != Role::Input {
+                return Err(format!("input {k} is register {r}, not an input's"));
+            }
+        }
+        if t.blocks.is_empty() {
+            return Err("no block".into());
+        }
+        for (b, block) in t.blocks.iter().enumerate() {
+            for (at, i) in block.code.iter().enumerate() {
+                self.inst(i)
+                    .map_err(|e| format!("block {b}, instruction {at} ({i:?}): {e}"))?;
+            }
+            self.term(&block.end)
+                .map_err(|e| format!("block {b}, its end ({:?}): {e}", block.end))?;
+        }
+        for (k, s) in t.togethers.iter().enumerate() {
+            for &(r, b) in s.iter() {
+                self.reg(r)?;
+                self.block(b).map_err(|e| format!("together {k}: {e}"))?;
+                if !matches!(t.blocks[b as usize].end, Term::Yield { .. }) {
+                    // A branch may end otherwise only by failing.
+                    if !matches!(
+                        t.blocks[b as usize].end,
+                        Term::Fail { .. } | Term::Stop { .. }
+                    ) {
+                        return Err(format!("together {k}: branch block {b} does not yield"));
+                    }
+                }
+            }
+        }
+        self.counts_balance()
+    }
+
+    /// That on every path each owned register is moved, given or dropped
+    /// exactly once (§4.4): the ownership pass (T5) makes moves and drops
+    /// explicit and checks them here. Until then there is nothing to check.
+    fn counts_balance(&self) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn reg(&self, r: Reg) -> Result<TypeId, String> {
+        match self.tir.regs.get(r as usize) {
+            Some(info) => Ok(info.ty),
+            None => Err(format!("register {r}, of {}", self.tir.regs.len())),
+        }
+    }
+
+    fn block(&self, b: BlockId) -> Result<(), String> {
+        match (b as usize) < self.tir.blocks.len() {
+            true => Ok(()),
+            false => Err(format!("block {b}, of {}", self.tir.blocks.len())),
+        }
+    }
+
+    fn get(&self, r: Reg) -> Result<&Type, String> {
+        Ok(self.types.get(self.reg(r)?))
+    }
+
+    fn show(&self, t: TypeId) -> String {
+        format!("{:?}", self.types.get(t))
+    }
+
+    /// That register `r` has type `want`.
+    fn is(&self, r: Reg, want: TypeId) -> Result<(), String> {
+        let have = self.reg(r)?;
+        match have == want {
+            true => Ok(()),
+            false => Err(format!(
+                "register {r} is {}, not {}",
+                self.show(have),
+                self.show(want)
+            )),
+        }
+    }
+
+    fn scalar(&self, t: Type) -> Result<TypeId, String> {
+        self.types
+            .find(&t)
+            .ok_or_else(|| format!("{t:?} is not in the table"))
+    }
+
+    fn yes_no(&self, r: Reg) -> Result<(), String> {
+        self.is(r, self.scalar(Type::YesNo)?)
+    }
+
+    fn is_dyn(&self, r: Reg) -> Result<(), String> {
+        self.is(r, self.scalar(Type::Dyn)?)
+    }
+
+    fn list(&self, k: u32) -> Result<&[Reg], String> {
+        match self.tir.lists.get(k as usize) {
+            Some(l) => Ok(l),
+            None => Err(format!("list {k}, of {}", self.tir.lists.len())),
+        }
+    }
+
+    fn text(&self, k: u32) -> Result<(), String> {
+        match (k as usize) < self.tir.texts.len() {
+            true => Ok(()),
+            false => Err(format!("text {k}, of {}", self.tir.texts.len())),
+        }
+    }
+
+    fn fail<T>(&self, what: &str) -> Result<T, String> {
+        Err(what.to_string())
+    }
+
+    fn need(&self, ok: bool, what: &str) -> Result<(), String> {
+        match ok {
+            true => Ok(()),
+            false => self.fail(what),
+        }
+    }
+
+    /// The body of record type `t`.
+    fn body(&self, t: TypeId) -> Result<&crate::typed::layout::Body, String> {
+        match &self.layouts.get(t).kind {
+            Kind::Record { body, .. } => Ok(body),
+            _ => Err(format!("{} is not a record", self.show(t))),
+        }
+    }
+
+    fn inst(&self, i: &Inst) -> Result<(), String> {
+        let t = self.tir;
+        match *i {
+            Inst::Const { dst, k } => {
+                let ty = self.get(dst)?;
+                let Some(c) = t.consts.get(k as usize) else {
+                    return self.fail("a constant out of the table");
+                };
+                let ok = match (c, ty) {
+                    (Konst::Int(_), Type::Integer | Type::Number) => true,
+                    (Konst::Num(_), Type::Number) => true,
+                    (Konst::Bool(_), Type::YesNo) => true,
+                    (Konst::Text(_), Type::Text) => true,
+                    (Konst::Missing, Type::Missing | Type::Optional(_)) => true,
+                    (Konst::Nothing, Type::Nothing) => true,
+                    (Konst::Option(o), Type::Choice { options, .. }) => {
+                        (*o as usize) < options.len()
+                            && self.types.variant(self.reg(dst)?).is_none()
+                    }
+                    (Konst::EmptyList, Type::List(_)) => true,
+                    (Konst::EmptyTable, Type::Table(_)) => true,
+                    (Konst::Dyn(_), Type::Dyn) => true,
+                    _ => false,
+                };
+                self.need(ok, &format!("constant {c:?} in a register of {ty:?}"))
+            }
+            Inst::Copy { dst, src } => self.is(src, self.reg(dst)?),
+            Inst::Convert { dst, src, how } => {
+                let (a, b) = (self.reg(src)?, self.reg(dst)?);
+                let ok = match how {
+                    Conv::IntToNum => {
+                        matches!(self.types.get(a), Type::Integer)
+                            && matches!(self.types.get(b), Type::Number)
+                    }
+                    Conv::Some => matches!(self.types.get(b), Type::Optional(x) if *x == a),
+                    Conv::Widen => a != b && widens(self.types, a, b),
+                };
+                self.need(
+                    ok,
+                    &format!("{how:?} of {} to {}", self.show(a), self.show(b)),
+                )
+            }
+            Inst::Narrow { dst, src, why } => {
+                if why != 0 {
+                    self.text(why)?;
+                }
+                match self.get(src)? {
+                    Type::Optional(x) => self.is(dst, *x),
+                    other => Err(format!("narrowing {other:?}")),
+                }
+            }
+            Inst::ToDyn { dst, src } => {
+                self.reg(src)?;
+                self.is_dyn(dst)
+            }
+            Inst::FromDyn { dst, src, why } => {
+                self.reg(dst)?;
+                if let Why::Need(k) | Why::Input(k) = why {
+                    self.text(k)?;
+                }
+                self.is_dyn(src)
+            }
+            Inst::Int { dst, a, b, .. } => {
+                let int = self.scalar(Type::Integer)?;
+                self.is(dst, int)?;
+                self.is(a, int)?;
+                self.is(b, int)
+            }
+            Inst::Num { dst, a, b, .. } => {
+                let num = self.scalar(Type::Number)?;
+                self.is(dst, num)?;
+                self.is(a, num)?;
+                self.is(b, num)
+            }
+            Inst::Neg { dst, a } => {
+                self.need(
+                    matches!(self.get(a)?, Type::Integer | Type::Number),
+                    "`-` of a value that is not a number",
+                )?;
+                self.is(dst, self.reg(a)?)
+            }
+            Inst::ICmp { dst, a, b, .. } => {
+                let int = self.scalar(Type::Integer)?;
+                self.yes_no(dst)?;
+                self.is(a, int)?;
+                self.is(b, int)
+            }
+            Inst::NCmp { dst, a, b, .. } => {
+                let num = self.scalar(Type::Number)?;
+                self.yes_no(dst)?;
+                self.is(a, num)?;
+                self.is(b, num)
+            }
+            Inst::Eq { dst, a, b, .. } => {
+                self.yes_no(dst)?;
+                self.is(b, self.reg(a)?)
+            }
+            Inst::Not { dst, a } => {
+                self.yes_no(dst)?;
+                self.yes_no(a)
+            }
+            Inst::IsMissing { dst, src } => {
+                self.yes_no(dst)?;
+                self.need(
+                    matches!(self.get(src)?, Type::Optional(_)),
+                    "`is missing` of a value that is not optional",
+                )
+            }
+            Inst::IsOption { dst, src, option } => {
+                self.yes_no(dst)?;
+                match self.get(src)? {
+                    Type::Choice { options, .. } => {
+                        self.need((option as usize) < options.len(), "no such option")
+                    }
+                    other => Err(format!("an option of {other:?}")),
+                }
+            }
+            Inst::Len { dst, src } => {
+                self.is(dst, self.scalar(Type::Integer)?)?;
+                self.need(
+                    matches!(self.get(src)?, Type::List(_) | Type::Table(_) | Type::Text),
+                    "the length of a value that is not a list, table or text",
+                )
+            }
+            Inst::Kernel { f, dst, args } => {
+                let args: Vec<TypeId> = self
+                    .list(args)?
+                    .iter()
+                    .map(|&r| self.reg(r))
+                    .collect::<Result<_, _>>()?;
+                match kernel_result(self.types, self.layouts, f, &args) {
+                    Some(want) => self.is(dst, want),
+                    None => Err(format!(
+                        "{f:?} of {:?}",
+                        args.iter().map(|a| self.show(*a)).collect::<Vec<_>>()
+                    )),
+                }
+            }
+            Inst::Record { dst, rec } => {
+                let Some(info) = t.records.get(rec as usize) else {
+                    return self.fail("a record out of the table");
+                };
+                let ty = self.reg(dst)?;
+                let body = match (&self.layouts.get(ty).kind, info.option) {
+                    (Kind::Record { body, .. }, None) => body,
+                    (Kind::Variant(v), Some(o)) => match v.options.get(o as usize) {
+                        Some(o) => &o.body,
+                        None => return self.fail("no such option"),
+                    },
+                    _ => return Err(format!("a record in a register of {}", self.show(ty))),
+                };
+                self.need(
+                    body.fields.len() == info.values.len(),
+                    "a value for each field",
+                )?;
+                for (f, v) in body.fields.iter().zip(info.values.iter()) {
+                    match v {
+                        Some(v) => self.is(*v, f.ty)?,
+                        None => {
+                            self.need(f.bit.is_some(), "a field left out that is not optional")?
+                        }
+                    }
+                }
+                Ok(())
+            }
+            Inst::Field { dst, src, field } => {
+                let body = self.body(self.reg(src)?)?;
+                match body.fields.get(field as usize) {
+                    Some(f) => self.is(dst, f.ty),
+                    None => self.fail("no such field"),
+                }
+            }
+            Inst::OptionField {
+                dst,
+                src,
+                option,
+                field,
+                check,
+            } => {
+                let ty = self.reg(src)?;
+                let Kind::Variant(v) = &self.layouts.get(ty).kind else {
+                    return Err(format!("an option's field of {}", self.show(ty)));
+                };
+                let Some(o) = v.options.get(option as usize) else {
+                    return self.fail("no such option");
+                };
+                let Some(f) = o.body.fields.get(field as usize) else {
+                    return self.fail("no such field");
+                };
+                if !check {
+                    // Shared: at that offset, of that type, in every option.
+                    let shared = v.options.iter().all(|p| {
+                        p.body
+                            .field(f.name.as_str())
+                            .is_some_and(|g| g.offset == f.offset && g.ty == f.ty)
+                    });
+                    self.need(
+                        shared,
+                        "a field read unchecked that the options do not share",
+                    )?;
+                }
+                self.is(dst, f.ty)
+            }
+            Inst::With {
+                dst,
+                src,
+                field,
+                val,
+            } => {
+                let ty = self.reg(src)?;
+                self.is(dst, ty)?;
+                let body = self.body(ty)?;
+                match body.fields.get(field as usize) {
+                    Some(f) => self.is(val, f.ty),
+                    None => self.fail("no such field"),
+                }
+            }
+            Inst::List { dst, items } => {
+                let Type::List(item) = self.get(dst)? else {
+                    return self.fail("a list in a register that is not a list");
+                };
+                let item = *item;
+                for &r in self.list(items)? {
+                    self.is(r, item)?;
+                }
+                Ok(())
+            }
+            Inst::Index { dst, list, at } | Inst::ItemAt { dst, list, at } => {
+                self.is(at, self.scalar(Type::Integer)?)?;
+                match self.get(list)? {
+                    Type::List(item) => self.is(dst, *item),
+                    other => Err(format!("an item of {other:?}")),
+                }
+            }
+            Inst::Push { list, val } => match self.get(list)? {
+                Type::List(item) => self.is(val, *item),
+                other => Err(format!("`add` to {other:?}")),
+            },
+            Inst::TableGet { dst, table, key } => {
+                self.is(key, self.scalar(Type::Text)?)?;
+                let Type::Table(item) = self.get(table)? else {
+                    return self.fail("a key of a value that is not a table");
+                };
+                match optional_of(self.types, *item) {
+                    Some(want) => self.is(dst, want),
+                    None => self.fail("`T, optional` is not in the table"),
+                }
+            }
+            Inst::TableHas { dst, table, key } => {
+                self.yes_no(dst)?;
+                self.is(key, self.scalar(Type::Text)?)?;
+                self.need(
+                    matches!(self.get(table)?, Type::Table(_)),
+                    "`has` of a value that is not a table",
+                )
+            }
+            Inst::TableSet {
+                table,
+                key,
+                val,
+                name,
+            } => {
+                self.text(name)?;
+                self.is(key, self.scalar(Type::Text)?)?;
+                let Type::Table(item) = self.get(table)? else {
+                    return self.fail("`set t[k]` of a value that is not a table");
+                };
+                let item = *item;
+                let v = self.reg(val)?;
+                let ok = v == item || matches!(self.types.get(v), Type::Optional(x) if *x == item);
+                self.need(ok, "a value of another type than the table's")
+            }
+            Inst::TableRemove { table, key } => {
+                self.is(key, self.scalar(Type::Text)?)?;
+                self.need(
+                    matches!(self.get(table)?, Type::Table(_)),
+                    "`remove` from a value that is not a table",
+                )
+            }
+            Inst::Call { dst, call } => {
+                let Some(c) = t.calls.get(call as usize) else {
+                    return self.fail("a call out of the table");
+                };
+                self.need(c.args.len() == c.inputs.len(), "a value for each input")?;
+                for (&r, &want) in c.args.iter().zip(c.inputs.iter()) {
+                    self.is(r, want)?;
+                }
+                self.is(dst, c.gives)
+            }
+            Inst::Ask { dst, ask } => {
+                let Some(a) = t.asks.get(ask as usize) else {
+                    return self.fail("a question out of the table");
+                };
+                for (_, r) in a.about.iter() {
+                    self.is_dyn(*r)?;
+                }
+                self.is_dyn(dst)
+            }
+            Inst::Together { t: k } => self.need(
+                (k as usize) < t.togethers.len(),
+                "a `together` out of the table",
+            ),
+            Inst::Tick { counter, msg } => {
+                self.text(msg)?;
+                self.is(counter, self.scalar(Type::Integer)?)
+            }
+            Inst::Dyn { op, dst, args } => {
+                for &r in self.list(args)? {
+                    self.is_dyn(r)?;
+                }
+                match op {
+                    DynOp::Field(k)
+                    | DynOp::IsText(k)
+                    | DynOp::Builtin(k)
+                    | DynOp::With(k)
+                    | DynOp::Push(k)
+                    | DynOp::SetEntry(k)
+                    | DynOp::Remove(k) => self.text(k)?,
+                    DynOp::Record(k) => {
+                        for &n in self.list(k)? {
+                            self.text(n)?;
+                        }
+                    }
+                    _ => {}
+                }
+                match op {
+                    DynOp::Has
+                    | DynOp::Cmp(_)
+                    | DynOp::In
+                    | DynOp::IsText(_)
+                    | DynOp::IsMissing => self.yes_no(dst),
+                    _ => self.is_dyn(dst),
+                }
+            }
+        }
+    }
+
+    fn term(&self, end: &Term) -> Result<(), String> {
+        let t = self.tir;
+        match *end {
+            Term::Jmp(b) => self.block(b),
+            Term::Br { cond, t: a, f } => {
+                self.yes_no(cond)?;
+                self.block(a)?;
+                self.block(f)
+            }
+            Term::Switch { src, table } => {
+                let Some(s) = t.switches.get(table as usize) else {
+                    return self.fail("a switch out of the table");
+                };
+                self.block(s.default)?;
+                let ty = self.get(src)?;
+                for (c, b) in s.cases.iter() {
+                    self.block(*b)?;
+                    let ok = match (c, ty) {
+                        (Case::Option(o), Type::Choice { options, .. }) => {
+                            (*o as usize) < options.len()
+                        }
+                        (Case::Text(_), Type::Text | Type::Choice { .. } | Type::Dyn) => true,
+                        _ => false,
+                    };
+                    self.need(ok, &format!("case {c:?} on {ty:?}"))?;
+                }
+                Ok(())
+            }
+            Term::Ret { src } => self.is(src, t.gives),
+            Term::Yield { src } => {
+                // Its type is checked against its branch's register.
+                let ty = self.reg(src)?;
+                let ok = t.togethers.iter().flatten().any(|&(r, b)| {
+                    matches!(t.blocks[b as usize].end, Term::Yield { src: s } if s == src)
+                        && t.regs[r as usize].ty == ty
+                });
+                self.need(ok, "a value of another type than its branch's")
+            }
+            Term::Stop { src } => self.need(
+                matches!(self.get(src)?, Type::Text | Type::Dyn),
+                "`stop with` a value that is not a text",
+            ),
+            Term::Fail { msg } => self.text(msg),
+            Term::NoMatch { src } => self.reg(src).map(|_| ()),
+        }
+    }
+}
+
+// ----- dumps -----
+
+impl Tir {
+    /// The flow's TIR as `PROM_TIR_DUMP` prints it.
+    pub fn dump(&self, types: &Types, layouts: &Layouts, p: &Project) -> String {
+        let mut out = String::new();
+        let show = |t: TypeId| types.show(t, p);
+        let _ = writeln!(
+            out,
+            "tir flow {} ({} registers, {} bytes; gives {}):",
+            self.name,
+            self.regs.len(),
+            self.frame,
+            show(self.gives)
+        );
+        for (k, r) in self.regs.iter().enumerate() {
+            let role = match r.role {
+                Role::Input => "input",
+                Role::Var => "var",
+                Role::Present => "present",
+                Role::Item => "item",
+                Role::Temp => "temp",
+            };
+            let name = r.name.as_deref().unwrap_or("");
+            let size = layouts.get(r.ty).size;
+            let _ = writeln!(
+                out,
+                "  r{k:<4} @{:<5} {role:<7} {name:<12} {} ({size})",
+                r.at,
+                show(r.ty)
+            );
+        }
+        for (b, block) in self.blocks.iter().enumerate() {
+            let _ = writeln!(out, "  b{b}:");
+            for i in &block.code {
+                let _ = writeln!(out, "    {}", self.show_inst(i, types, layouts, p));
+            }
+            let _ = writeln!(out, "    {}", self.show_term(&block.end, types));
+        }
+        out
+    }
+
+    fn regs_of(&self, k: u32) -> String {
+        self.lists[k as usize]
+            .iter()
+            .map(|r| format!("r{r}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    fn quoted(&self, k: u32) -> String {
+        format!("{:?}", self.texts[k as usize].as_str())
+    }
+
+    fn field_name(&self, layouts: &Layouts, src: Reg, option: Option<u32>, field: u32) -> String {
+        let body = match (&layouts.get(self.ty(src)).kind, option) {
+            (Kind::Record { body, .. }, _) => body,
+            (Kind::Variant(v), Some(o)) => &v.options[o as usize].body,
+            _ => return format!("#{field}"),
+        };
+        let f = &body.fields[field as usize];
+        format!("{}@{}", f.name.as_str(), f.offset)
+    }
+
+    fn option_name(&self, types: &Types, r: Reg, o: u32) -> String {
+        match types.get(self.ty(r)) {
+            Type::Choice { options, .. } => options
+                .get(o as usize)
+                .cloned()
+                .unwrap_or_else(|| format!("#{o}")),
+            _ => format!("#{o}"),
+        }
+    }
+
+    fn show_inst(&self, i: &Inst, types: &Types, layouts: &Layouts, _p: &Project) -> String {
+        let why = |w: Why| match w {
+            Why::Value => "value".to_string(),
+            Why::Answer => "answer".into(),
+            Why::Condition => "condition".into(),
+            Why::Need(k) => format!("need {}", self.quoted(k)),
+            Why::Input(k) => format!("input {}", self.quoted(k)),
+            Why::Result => "result".into(),
+        };
+        match *i {
+            Inst::Const { dst, k } => {
+                let c = match &self.consts[k as usize] {
+                    Konst::Int(n) => n.to_string(),
+                    Konst::Num(f) => format!("{f:?}"),
+                    Konst::Bool(b) => if *b { "yes" } else { "no" }.into(),
+                    Konst::Text(t) => format!("{:?}", t.as_str()),
+                    Konst::Missing => "missing".into(),
+                    Konst::Nothing => "nothing".into(),
+                    Konst::Option(o) => format!("option {}", self.option_name(types, dst, *o)),
+                    Konst::EmptyList => "[]".into(),
+                    Konst::EmptyTable => "table".into(),
+                    Konst::Dyn(v) => format!("dyn {v:?}"),
+                };
+                format!("r{dst} = const {c}")
+            }
+            Inst::Copy { dst, src } => format!("r{dst} = copy r{src}"),
+            Inst::Convert { dst, src, how } => {
+                let how = match how {
+                    Conv::IntToNum => "int_to_num",
+                    Conv::Some => "some",
+                    Conv::Widen => "widen",
+                };
+                format!("r{dst} = {how} r{src}")
+            }
+            Inst::Narrow { dst, src, why } => match why {
+                0 => format!("r{dst} = narrow r{src}"),
+                k => format!("r{dst} = narrow r{src} else {}", self.quoted(k)),
+            },
+            Inst::ToDyn { dst, src } => format!("r{dst} = to_dyn r{src}"),
+            Inst::FromDyn { dst, src, why: w } => {
+                format!("r{dst} = from_dyn r{src} ({})", why(w))
+            }
+            Inst::Int { op, dst, a, b } => {
+                format!("r{dst} = i{} r{a}, r{b}", format!("{op:?}").to_lowercase())
+            }
+            Inst::Num { op, dst, a, b } => {
+                format!("r{dst} = n{} r{a}, r{b}", format!("{op:?}").to_lowercase())
+            }
+            Inst::Neg { dst, a } => format!("r{dst} = neg r{a}"),
+            Inst::ICmp { op, dst, a, b } => {
+                format!(
+                    "r{dst} = icmp {} r{a}, r{b}",
+                    format!("{op:?}").to_lowercase()
+                )
+            }
+            Inst::NCmp { op, dst, a, b } => {
+                format!(
+                    "r{dst} = ncmp {} r{a}, r{b}",
+                    format!("{op:?}").to_lowercase()
+                )
+            }
+            Inst::Eq { dst, a, b, ne } => {
+                format!("r{dst} = {} r{a}, r{b}", if ne { "ne" } else { "eq" })
+            }
+            Inst::Not { dst, a } => format!("r{dst} = not r{a}"),
+            Inst::IsMissing { dst, src } => format!("r{dst} = is_missing r{src}"),
+            Inst::IsOption { dst, src, option } => format!(
+                "r{dst} = is_option r{src}, {}",
+                self.option_name(types, src, option)
+            ),
+            Inst::Len { dst, src } => format!("r{dst} = len r{src}"),
+            Inst::Kernel { f, dst, args } => {
+                let f = match f {
+                    KFn::Sum(k) | KFn::SortBy(k) => {
+                        let list = self.lists[args as usize][0];
+                        let item = match types.get(self.ty(list)) {
+                            Type::List(i) => *i,
+                            _ => self.ty(list),
+                        };
+                        let name = match &layouts.get(item).kind {
+                            Kind::Record { body, .. } => body.fields[k as usize].name.to_string(),
+                            _ => format!("#{k}"),
+                        };
+                        let what = if matches!(f, KFn::Sum(_)) {
+                            "sum"
+                        } else {
+                            "sort_by"
+                        };
+                        format!("{what}.{name}")
+                    }
+                    f => {
+                        let s = format!("{f:?}");
+                        let mut out = String::new();
+                        for (n, c) in s.chars().enumerate() {
+                            if c.is_uppercase() && n > 0 {
+                                out.push('_');
+                            }
+                            out.push(c.to_ascii_lowercase());
+                        }
+                        out
+                    }
+                };
+                format!("r{dst} = kernel {f}({})", self.regs_of(args))
+            }
+            Inst::Record { dst, rec } => {
+                let info = &self.records[rec as usize];
+                let body = match (&layouts.get(self.ty(dst)).kind, info.option) {
+                    (Kind::Record { body, .. }, _) => Some(body),
+                    (Kind::Variant(v), Some(o)) => Some(&v.options[o as usize].body),
+                    _ => None,
+                };
+                let fields: Vec<String> = info
+                    .values
+                    .iter()
+                    .enumerate()
+                    .map(|(k, v)| {
+                        let name = body.map_or(format!("#{k}"), |b| b.fields[k].name.to_string());
+                        match v {
+                            Some(r) => format!("{name}: r{r}"),
+                            None => format!("{name}: -"),
+                        }
+                    })
+                    .collect();
+                let option = match info.option {
+                    Some(o) => format!(" {}", self.option_name(types, dst, o)),
+                    None => String::new(),
+                };
+                format!("r{dst} = record{option} {{ {} }}", fields.join(", "))
+            }
+            Inst::Field { dst, src, field } => format!(
+                "r{dst} = field r{src}.{}",
+                self.field_name(layouts, src, None, field)
+            ),
+            Inst::OptionField {
+                dst,
+                src,
+                option,
+                field,
+                check,
+            } => format!(
+                "r{dst} = {} r{src}.{}.{}",
+                if check {
+                    "option_field"
+                } else {
+                    "shared_field"
+                },
+                self.option_name(types, src, option),
+                self.field_name(layouts, src, Some(option), field)
+            ),
+            Inst::With {
+                dst,
+                src,
+                field,
+                val,
+            } => format!(
+                "r{dst} = r{src} with {}: r{val}",
+                self.field_name(layouts, src, None, field)
+            ),
+            Inst::List { dst, items } => format!("r{dst} = list [{}]", self.regs_of(items)),
+            Inst::Index { dst, list, at } => format!("r{dst} = index r{list}[r{at}]"),
+            Inst::ItemAt { dst, list, at } => format!("r{dst} = item_at r{list}, r{at}"),
+            Inst::Push { list, val } => format!("push r{list}, r{val}"),
+            Inst::TableGet { dst, table, key } => format!("r{dst} = table_get r{table}[r{key}]"),
+            Inst::TableHas { dst, table, key } => format!("r{dst} = table_has r{table}, r{key}"),
+            Inst::TableSet {
+                table, key, val, ..
+            } => format!("table_set r{table}[r{key}], r{val}"),
+            Inst::TableRemove { table, key } => format!("table_remove r{table}, r{key}"),
+            Inst::Call { dst, call } => {
+                let c = &self.calls[call as usize];
+                let args: Vec<String> = c.args.iter().map(|r| format!("r{r}")).collect();
+                format!("r{dst} = call {}({})", c.flow, args.join(", "))
+            }
+            Inst::Ask { dst, ask } => {
+                let a = &self.asks[ask as usize];
+                let about: Vec<String> =
+                    a.about.iter().map(|(n, r)| format!("{n}: r{r}")).collect();
+                format!("r{dst} = ask {} about {{ {} }}", a.name, about.join(", "))
+            }
+            Inst::Together { t } => {
+                let b: Vec<String> = self.togethers[t as usize]
+                    .iter()
+                    .map(|(r, b)| format!("r{r} <- b{b}"))
+                    .collect();
+                format!("together {}", b.join(", "))
+            }
+            Inst::Tick { counter, .. } => format!("tick r{counter}"),
+            Inst::Dyn { op, dst, args } => {
+                let op = match op {
+                    DynOp::Field(k) => format!("field .{}", self.texts[k as usize].as_str()),
+                    DynOp::IsText(k) => format!("is_text {}", self.quoted(k)),
+                    DynOp::Builtin(k) => format!("builtin {}", self.texts[k as usize].as_str()),
+                    DynOp::With(k) => format!("with {}", self.texts[k as usize].as_str()),
+                    DynOp::Push(k) => format!("push {}", self.texts[k as usize].as_str()),
+                    DynOp::SetEntry(k) => format!("set_entry {}", self.texts[k as usize].as_str()),
+                    DynOp::Remove(k) => format!("remove {}", self.texts[k as usize].as_str()),
+                    DynOp::Record(k) => {
+                        let names: Vec<&str> = self.lists[k as usize]
+                            .iter()
+                            .map(|&n| self.texts[n as usize].as_str())
+                            .collect();
+                        format!("record {{{}}}", names.join(", "))
+                    }
+                    DynOp::Arith(b) => format!("arith {b:?}").to_lowercase(),
+                    DynOp::Cmp(b) => format!("cmp {b:?}").to_lowercase(),
+                    other => format!("{other:?}").to_lowercase(),
+                };
+                format!("r{dst} = dyn {op}({})", self.regs_of(args))
+            }
+        }
+    }
+
+    fn show_term(&self, t: &Term, types: &Types) -> String {
+        match *t {
+            Term::Jmp(b) => format!("jmp b{b}"),
+            Term::Br { cond, t, f } => format!("br r{cond}, b{t}, b{f}"),
+            Term::Switch { src, table } => {
+                let s = &self.switches[table as usize];
+                let cases: Vec<String> = s
+                    .cases
+                    .iter()
+                    .map(|(c, b)| match c {
+                        Case::Option(o) => format!("{}: b{b}", self.option_name(types, src, *o)),
+                        Case::Text(t) => format!("{:?}: b{b}", t.as_str()),
+                    })
+                    .collect();
+                format!(
+                    "switch r{src} {{ {} }} else b{}",
+                    cases.join(", "),
+                    s.default
+                )
+            }
+            Term::Ret { src } => format!("ret r{src}"),
+            Term::Yield { src } => format!("yield r{src}"),
+            Term::Stop { src } => format!("stop r{src}"),
+            Term::Fail { msg } => format!("fail {}", self.quoted(msg)),
+            Term::NoMatch { src } => format!("no_match r{src}"),
+        }
+    }
+}
+
+// ----- making TIR -----
+
+impl<'p> Runtime<'p, '_> {
+    /// The TIR of flow `decl` of module `m`, verified (a failure panics,
+    /// naming the flow). `layouts` are those of the project's types
+    /// (`Runtime::checked_types`).
+    pub(crate) fn tir(&self, m: usize, decl: usize, layouts: &Layouts) -> Tir {
+        let Decl::Flow(flow) = &self.p.modules[m].ast.decls[decl] else {
+            panic!("declaration {decl} of module {m} is not a flow");
+        };
+        let tir = lower::lower(self, m, decl, flow, layouts);
+        let v = Verifier {
+            tir: &tir,
+            types: self.checked_types(),
+            layouts,
+        };
+        if let Err(e) = v.verify() {
+            panic!(
+                "the TIR of flow `{}` is not sound: {e}\n{}",
+                flow.name.name,
+                tir.dump(self.checked_types(), layouts, self.p)
+            );
+        }
+        tir
+    }
+
+    /// Makes and verifies the TIR of every flow of the project, and gives
+    /// how many instructions are typed and how many are not. For tests
+    /// (`tests/tir.rs`).
+    #[doc(hidden)]
+    pub fn tir_every_flow(&self) -> Counts {
+        let layouts = Layouts::new(self.checked_types());
+        let mut c = Counts::default();
+        for (m, module) in self.p.modules.iter().enumerate() {
+            for (d, decl) in module.ast.decls.iter().enumerate() {
+                if let Decl::Flow(_) = decl {
+                    c.add(&self.tir(m, d, &layouts).count());
+                }
+            }
+        }
+        c
+    }
+
+    /// The TIR dump of each flow of the project named in `names`, in the
+    /// order they are declared (`PROM_TIR_DUMP`).
+    pub fn tir_dump(&self, names: &[&str]) -> String {
+        let types = self.checked_types();
+        let layouts = Layouts::new(types);
+        let mut out = String::new();
+        for (m, module) in self.p.modules.iter().enumerate() {
+            for (d, decl) in module.ast.decls.iter().enumerate() {
+                if let Decl::Flow(f) = decl
+                    && names.contains(&f.name.name.as_str())
+                {
+                    out.push_str(&self.tir(m, d, &layouts).dump(types, &layouts, self.p));
+                }
+            }
+        }
+        out
+    }
+
+    /// The [`Bridge`] of each flow of the project, by module and
+    /// declaration (tests).
+    #[doc(hidden)]
+    pub fn bridges(&self) -> Vec<(usize, usize, Bridge)> {
+        let mut out = vec![];
+        for (m, module) in self.p.modules.iter().enumerate() {
+            for (d, decl) in module.ast.decls.iter().enumerate() {
+                if let Decl::Flow(f) = decl {
+                    out.push((m, d, Bridge::new(self, f)));
+                }
+            }
+        }
+        out
+    }
+}
+
+impl<'p> Runtime<'p, '_> {
+    /// The types of the project as lowering takes them
+    /// ([`Runtime::checked_types`]), for tests of TIR and its bridges.
+    #[doc(hidden)]
+    pub fn types_for_tests(&self) -> &'p Types {
+        self.checked_types()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::{Ai, Answer, AskRequest, Halt};
+
+    struct NoAi;
+
+    impl Ai for NoAi {
+        fn ask(&self, _: &AskRequest) -> Result<Answer, Halt> {
+            unreachable!("nothing is asked")
+        }
+    }
+
+    const SRC: &str = "\
+point has:
+    x: integer
+    label: text
+
+flow shift p as point and n as integer, gives point:
+    set q to p with x: p.x + n
+    if q.label is \"far\":
+        finish with q
+    finish with q with label: \"near\"
+";
+
+    /// The TIR of `shift`, and whether the verifier accepts it once `f`
+    /// has changed it.
+    fn verified(f: impl Fn(&mut Tir)) -> Result<(), String> {
+        let (p, _) = crate::project::from_memory(&[("main.prom", SRC)]);
+        let rt = Runtime::new(&p, &NoAi);
+        let layouts = Layouts::new(rt.checked_types());
+        let decl = p.modules[0]
+            .ast
+            .decls
+            .iter()
+            .position(|d| matches!(d, Decl::Flow(_)))
+            .unwrap();
+        let mut tir = rt.tir(0, decl, &layouts);
+        f(&mut tir);
+        Verifier {
+            tir: &tir,
+            types: rt.checked_types(),
+            layouts: &layouts,
+        }
+        .verify()
+    }
+
+    /// The first instruction of `tir` that `pick` matches.
+    fn first(tir: &mut Tir, pick: impl Fn(&Inst) -> bool) -> &mut Inst {
+        tir.blocks
+            .iter_mut()
+            .flat_map(|b| b.code.iter_mut())
+            .find(|i| pick(i))
+            .expect("an instruction of that kind")
+    }
+
+    /// The register of input `k`.
+    fn input(tir: &Tir, k: usize) -> Reg {
+        tir.inputs[k]
+    }
+
+    #[test]
+    fn instructions_are_small() {
+        assert!(
+            std::mem::size_of::<Inst>() <= 24,
+            "{}",
+            std::mem::size_of::<Inst>()
+        );
+        assert!(
+            std::mem::size_of::<Term>() <= 16,
+            "{}",
+            std::mem::size_of::<Term>()
+        );
+    }
+
+    #[test]
+    fn a_lowered_flow_verifies() {
+        verified(|_| {}).unwrap();
+    }
+
+    #[test]
+    fn the_verifier_rejects_a_register_out_of_the_frame() {
+        let e = verified(|t| {
+            if let Inst::Int { a, .. } = first(t, |i| matches!(i, Inst::Int { .. })) {
+                *a = 999;
+            }
+        })
+        .unwrap_err();
+        assert!(e.contains("register 999"), "{e}");
+    }
+
+    #[test]
+    fn the_verifier_rejects_an_operand_of_another_type() {
+        let e = verified(|t| {
+            // The record added as an integer.
+            let p = input(t, 0);
+            if let Inst::Int { b, .. } = first(t, |i| matches!(i, Inst::Int { .. })) {
+                *b = p;
+            }
+        })
+        .unwrap_err();
+        assert!(e.contains("not Integer"), "{e}");
+    }
+
+    #[test]
+    fn the_verifier_rejects_a_jump_out_of_the_flow() {
+        let e = verified(|t| t.blocks[0].end = Term::Jmp(77)).unwrap_err();
+        assert!(e.contains("block 77"), "{e}");
+    }
+
+    #[test]
+    fn the_verifier_rejects_a_result_of_another_type() {
+        let e = verified(|t| {
+            let n = input(t, 1);
+            t.blocks[0].end = Term::Ret { src: n };
+        })
+        .unwrap_err();
+        assert!(e.contains("not Record"), "{e}");
+    }
+
+    #[test]
+    fn the_verifier_rejects_a_field_of_another_type() {
+        let e = verified(|t| {
+            if let Inst::Field { field, .. } = first(t, |i| matches!(i, Inst::Field { .. })) {
+                // `label` (a text) for `x`.
+                *field = 1 - *field;
+            }
+        })
+        .unwrap_err();
+        assert!(
+            e.contains("is Text, not Integer") || e.contains("is Integer, not Text"),
+            "{e}"
+        );
+    }
+}

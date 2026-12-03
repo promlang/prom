@@ -8,6 +8,20 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Changed
 
+- The typed IR (PROM-55, M9 T4; spec/typed.md §2.7), made only when asked
+  and run by no engine yet: every flow can be lowered to blocks of typed
+  instructions over registers with fixed layouts and frame offsets, with
+  `dyn` registers and today's operations for what is not typed, explicit
+  conversions where typed values meet `Value`s, a bridge per flow for
+  calls between typed and dynamic code, and a verifier (registers in the
+  frame, operand types, blocks that end). `PROM_TIR_DUMP=flow` prints it.
+  Over every flow of the repository, 99.2% of the instructions are typed
+  (the selfhost project: 99.3%; 15 of 16,803 work on `dyn`). The checker's
+  types are a little sharper on the way (a record written without a type
+  has its values' types where the checker left holes), which gives the
+  virtual machine a few more typed instructions; output is unchanged, and
+  so is speed (`prom check --selfhost --no-cache selfhost`: 2.328 → 2.330
+  billion instructions, 195 ms both).
 - Typed layouts and conversions (PROM-54, M9 T3; spec/typed.md §3.10),
   used by no engine yet: every type of a project gets a fixed layout
   (size, alignment, offsets, where its counted pointers are, how
