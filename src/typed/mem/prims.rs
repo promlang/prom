@@ -46,11 +46,24 @@ impl Layouts {
         unsafe { retain(b) }
     }
 
-    /// The count of block `b`.
-    pub(crate) unsafe fn count_of(b: *const u8) -> usize {
+    #[cfg_attr(not(test), allow(dead_code))]
+    /// The count of block `b`: above zero, held that many times by this
+    /// thread; below zero, shared between threads; zero, immortal.
+    pub(crate) unsafe fn count_of(b: *const u8) -> isize {
         track::used(b, "the count read of");
         // SAFETY: every block starts with its count.
-        unsafe { (*(b as *const AtomicUsize)).load(Ordering::Relaxed) }
+        count::get(unsafe { &*(b as *const AtomicIsize) })
+    }
+
+    /// Whether block `b` is held once (by the caller), and so may be
+    /// changed in place. Only a block of one thread is: a shared block held
+    /// once is not changed in place, so that what a shared block holds is
+    /// always shared too (marking stops at shared blocks).
+    #[inline]
+    pub(crate) unsafe fn held_once(b: *const u8) -> bool {
+        track::used(b, "the count read of");
+        // SAFETY: every block starts with its count.
+        count::get(unsafe { &*(b as *const AtomicIsize) }) == 1
     }
 
     /// A new zeroed block of `size` bytes, the count included, counted once.
@@ -147,7 +160,7 @@ impl Layouts {
 
     pub(crate) fn table_new() -> *mut u8 {
         boxed(Box::new(Boxed {
-            count: AtomicUsize::new(1),
+            count: AtomicIsize::new(1),
             data: TableData {
                 index: HashMap::with_hasher(TableHasher::default()),
                 items: vec![],
@@ -238,7 +251,7 @@ impl Layouts {
         // SAFETY: a table's block.
         let t = unsafe { Self::table(b) };
         let copy = boxed(Box::new(Boxed {
-            count: AtomicUsize::new(1),
+            count: AtomicIsize::new(1),
             data: TableData {
                 index: t.index.clone(),
                 items: t.items.clone(),

@@ -56,6 +56,24 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Changed
 
+- Counts that are not atomic (PROM-59, M9 T8; spec/typed.md §4.7). The
+  blocks of typed memory and the strings of long texts carry a signed
+  count (`value::count`): above zero a block is one thread's and is
+  counted with a plain load, add and store (inline in typed native code
+  and the typed VM, with a sign test); below zero it is shared between
+  threads and counted atomically; zero is immortal. Long text constants of
+  typed IR are immortal (made once per process), so ownership no longer
+  copies them (selfhost: 873 → 793 `Dup`s). A flow with `together` now
+  runs on the typed engines with its branches on threads of their own,
+  the values they read marked shared first, instead of falling back to
+  the virtual machine. Texts are still always shared (they go into
+  `Value`s freely). Tested with a stress flow sharing lists, records,
+  tables, choices and texts across branches, under ThreadSanitizer and
+  Miri. Measured: no change on `prom check --selfhost` (typed 201.5 →
+  200.2 ms), up to 5% on the kernels of `bench/typed/`; the 20-30% the
+  design estimated is not there, as atomics cost little on the machines
+  measured and the typed engines' time goes elsewhere.
+
 - The typed engines are faster and smaller (PROM-63; spec/typed.md §6.6,
   *Made faster*). The types lowering reads join more sharply (records of
   different fields join to the declared type both widen to, `[]` written

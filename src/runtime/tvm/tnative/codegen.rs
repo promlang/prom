@@ -25,7 +25,7 @@ use crate::runtime::tir::{
     BlockId, Case, CmpOp, Conv, EXTRA, Inst, IntOp, KFn, Konst, Reg, Term, WHOLE,
 };
 use crate::typed::layout::{Body, NUMBER_FRACTION, NUMBER_WHOLE};
-use crate::typed::{HEAD, IMMORTAL, LIST_ITEMS, LIST_LEN, VARIANT_FIELDS};
+use crate::typed::{HEAD, LIST_ITEMS, LIST_LEN, VARIANT_FIELDS};
 use crate::typed::{Kind, Layouts, Niche, Ptr};
 use crate::types::TypeId;
 use crate::value::{TEXT_DATA_AT, Text, Value};
@@ -474,50 +474,81 @@ impl<'g, 'b> Gen<'g, 'b> {
     // ----- counts -----
 
     /// One more count of the block whose address is `p` (maybe null).
+    /// Counts are signed (spec/typed.md §4.5): above zero, a plain load,
+    /// add and store; below zero (shared between threads), atomic; zero
+    /// (immortal), nothing.
     fn retain(&mut self, p: V) {
-        let nonnull = self.b.create_block();
-        let count = self.b.create_block();
+        self.when(p, |g| g.retain_at(p));
+    }
+
+    /// [`Gen::retain`] of a block that is there: its count is at `p`.
+    fn retain_at(&mut self, p: V) {
+        let local = self.b.create_block();
+        let other = self.b.create_block();
+        let shared = self.b.create_block();
         let done = self.b.create_block();
-        self.b.ins().brif(p, nonnull, &[], done, &[]);
-        self.b.switch_to_block(nonnull);
         let c = self.b.ins().load(I64, mem(), p, 0);
-        let mortal = self
-            .b
-            .ins()
-            .icmp_imm_s(IntCC::UnsignedLessThan, c, IMMORTAL as i64);
-        self.b.ins().brif(mortal, count, &[], done, &[]);
-        self.b.switch_to_block(count);
-        let one = self.iconst(1);
+        let pos = self.b.ins().icmp_imm_s(IntCC::SignedGreaterThan, c, 0);
+        self.b.ins().brif(pos, local, &[], other, &[]);
+        self.b.switch_to_block(local);
+        let c1 = self.b.ins().iadd_imm_s(c, 1);
+        self.b.ins().store(mem(), c1, p, 0);
+        self.b.ins().jump(done, &[]);
+        self.b.switch_to_block(other);
+        self.b.set_cold_block(other);
+        let neg = self.b.ins().icmp_imm_s(IntCC::SignedLessThan, c, 0);
+        self.b.ins().brif(neg, shared, &[], done, &[]);
+        self.b.switch_to_block(shared);
+        self.b.set_cold_block(shared);
+        let minus = self.iconst(-1);
         self.b
             .ins()
-            .atomic_rmw(I64, mem(), AtomicRmwOp::Add, p, one);
+            .atomic_rmw(I64, mem(), AtomicRmwOp::Add, p, minus);
         self.b.ins().jump(done, &[]);
         self.b.switch_to_block(done);
     }
 
     /// One count less of the block whose address is `p` (maybe null), of a
-    /// value of type `t`: freed with its last.
+    /// value of type `t`: freed with its last ([`Gen::retain`]).
     fn release(&mut self, p: V, t: TypeId) {
         let nonnull = self.b.create_block();
-        let count = self.b.create_block();
+        let local = self.b.create_block();
+        let other = self.b.create_block();
+        let not_once = self.b.create_block();
+        let shared = self.b.create_block();
+        let last_shared = self.b.create_block();
         let free = self.b.create_block();
         let done = self.b.create_block();
         self.b.ins().brif(p, nonnull, &[], done, &[]);
         self.b.switch_to_block(nonnull);
         let c = self.b.ins().load(I64, mem(), p, 0);
-        let mortal = self
-            .b
-            .ins()
-            .icmp_imm_s(IntCC::UnsignedLessThan, c, IMMORTAL as i64);
-        self.b.ins().brif(mortal, count, &[], done, &[]);
-        self.b.switch_to_block(count);
+        let more = self.b.ins().icmp_imm_s(IntCC::SignedGreaterThan, c, 1);
+        self.b.ins().brif(more, local, &[], other, &[]);
+        self.b.switch_to_block(local);
+        let c1 = self.b.ins().iadd_imm_s(c, -1);
+        self.b.ins().store(mem(), c1, p, 0);
+        self.b.ins().jump(done, &[]);
+        // Held once: freed.
+        self.b.switch_to_block(other);
+        let once = self.b.ins().icmp_imm_s(IntCC::Equal, c, 1);
+        self.b.ins().brif(once, free, &[], not_once, &[]);
+        self.b.switch_to_block(not_once);
+        self.b.set_cold_block(not_once);
+        let neg = self.b.ins().icmp_imm_s(IntCC::SignedLessThan, c, 0);
+        self.b.ins().brif(neg, shared, &[], done, &[]);
+        self.b.switch_to_block(shared);
+        self.b.set_cold_block(shared);
         let one = self.iconst(1);
         let old = self
             .b
             .ins()
-            .atomic_rmw(I64, mem(), AtomicRmwOp::Sub, p, one);
-        let last = self.b.ins().icmp_imm_s(IntCC::Equal, old, 1);
-        self.b.ins().brif(last, free, &[], done, &[]);
+            .atomic_rmw(I64, mem(), AtomicRmwOp::Add, p, one);
+        let last = self.b.ins().icmp_imm_s(IntCC::Equal, old, -1);
+        self.b.ins().brif(last, last_shared, &[], done, &[]);
+        self.b.switch_to_block(last_shared);
+        self.b.set_cold_block(last_shared);
+        self.b.ins().fence();
+        self.b.ins().jump(free, &[]);
         self.b.switch_to_block(free);
         self.b.set_cold_block(free);
         let t = self.iconst(i64::from(t.0));
@@ -568,10 +599,20 @@ impl<'g, 'b> Gen<'g, 'b> {
                     let o = o + off as i32;
                     let data = self.b.ins().load(I64, mem(), a, o + TEXT_DATA_AT as i32);
                     let shared = self.b.ins().icmp_imm_s(IntCC::UnsignedGreaterThan, data, 1);
+                    // Its string's count is the first word there
+                    // (`value::count`): a copy is counted inline; a drop
+                    // of an immortal string (a constant) is nothing, of
+                    // another one through the kernel (which may free it).
                     let at = self.b.ins().iadd_imm_s(a, i64::from(o));
-                    let k = if dup { K::TextDup } else { K::TextDrop };
                     self.when(shared, |g| {
-                        g.call_kernel(k, &[at]);
+                        if dup {
+                            g.retain_at(data);
+                        } else {
+                            let c = g.b.ins().load(I64, mem(), data, 0);
+                            g.when(c, |g| {
+                                g.call_kernel(K::TextDrop, &[at]);
+                            });
+                        }
                     });
                 }
                 Ptr::Extra(off) => {

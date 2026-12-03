@@ -229,7 +229,6 @@ pub(super) enum K {
     Switch,
     Grow,
     Free,
-    TextDup,
     TextDrop,
     TextEq,
     TextLen,
@@ -242,7 +241,7 @@ pub(super) enum K {
     Widen,
 }
 
-const NK: usize = 19;
+const NK: usize = 18;
 
 /// For each [`K`]: how many words it takes, and whether it gives one.
 pub(super) const KERNEL_SIGS: [(usize, bool); NK] = [
@@ -254,7 +253,6 @@ pub(super) const KERNEL_SIGS: [(usize, bool); NK] = [
     (5, true),  // Switch (ctx, env, fr, src, table)
     (2, true),  // Grow (stack, words)
     (3, false), // Free (ctx, type, block)
-    (1, false), // TextDup (text)
     (1, false), // TextDrop (text)
     (2, true),  // TextEq (a, b)
     (1, true),  // TextLen (text)
@@ -277,7 +275,6 @@ fn kernel_table() -> [*const u8; NK] {
         k_switch as *const u8,
         k_grow as *const u8,
         k_free as *const u8,
-        k_text_dup as *const u8,
         k_text_drop as *const u8,
         k_text_eq as *const u8,
         k_text_len as *const u8,
@@ -517,11 +514,6 @@ unsafe extern "C" fn k_free(ctx: *mut Ctx, t: u64, b: *mut u8) {
     });
 }
 
-unsafe extern "C" fn k_text_dup(p: *const Text) {
-    // SAFETY: a text of a frame or a block, shared.
-    std::mem::forget(unsafe { (*p).clone() });
-}
-
 unsafe extern "C" fn k_text_drop(p: *mut Text) {
     // SAFETY: a text given back.
     unsafe { std::ptr::drop_in_place(p) };
@@ -686,7 +678,7 @@ impl<'p> Runtime<'p, '_> {
     ) -> Result<(), Halt> {
         let l = &prog.layouts;
         let tir = &fl.tir;
-        if !fl.runs_typed(self.in_order) {
+        if !fl.runs_typed() {
             // On the dynamic engine: the values given as `Value`s.
             let mut values = Vec::with_capacity(tir.inputs.len());
             for &r in &tir.inputs {

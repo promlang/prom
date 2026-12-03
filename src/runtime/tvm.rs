@@ -78,9 +78,9 @@ struct Slot {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Mode {
     Typed,
-    /// Typed when the branches of `together` run one after another
-    /// ([`Runtime::in_order`]: the playground, WebAssembly); otherwise on
-    /// the dynamic virtual machine, which runs them at the same time.
+    /// Typed, with `together`: its branches run on threads of their own
+    /// (unless [`Runtime::in_order`]), the values they read marked shared
+    /// first (spec/typed.md §4.5). Not compiled to native code.
     Together,
     /// On the dynamic virtual machine, whole, for the reason given.
     Dynamic(&'static str),
@@ -111,12 +111,8 @@ pub(crate) struct Flow {
 }
 
 impl Flow {
-    fn runs_typed(&self, in_order: bool) -> bool {
-        match self.mode {
-            Mode::Typed => true,
-            Mode::Together => in_order,
-            Mode::Dynamic(_) => false,
-        }
+    fn runs_typed(&self) -> bool {
+        !matches!(self.mode, Mode::Dynamic(_))
     }
 }
 
@@ -252,8 +248,10 @@ impl Stack {
     }
 }
 
-// SAFETY: the stack's frames hold typed values whose counts are atomic
-// (until T8), and the layouts it points to are shared and never changed.
+// SAFETY: the stack's frames (and crossings) hold typed values whose blocks
+// are this stack's, or shared (counted atomically, spec/typed.md §4.7): a
+// stack moves whole, with every count of one thread it holds; the layouts it
+// points to are shared and never changed.
 unsafe impl Send for Stack {}
 
 impl Drop for Stack {
@@ -471,11 +469,7 @@ impl<'p> Runtime<'p, '_> {
             prog.made_us = started.elapsed().as_micros();
         }
         if std::env::var_os("PROM_TYPED_STATS").is_some() {
-            let typed = prog
-                .flows
-                .iter()
-                .filter(|f| f.runs_typed(self.in_order))
-                .count();
+            let typed = prog.flows.iter().filter(|f| f.runs_typed()).count();
             eprintln!(
                 "typed: {} of {} flows typed; made in {} us",
                 typed,
@@ -655,7 +649,7 @@ impl<'p> Runtime<'p, '_> {
             .position(|d| matches!(d, Decl::Flow(f) if std::ptr::eq(f, flow)))
             .expect("the flow is declared in its module");
         let fl = &prog.flows[prog.by_decl[&(m, decl)] as usize];
-        if !fl.runs_typed(self.in_order) {
+        if !fl.runs_typed() {
             return self.vm_run(m, flow, inputs);
         }
         self.tvm.layouts = Some(std::ptr::NonNull::from(&prog.layouts));
@@ -1191,7 +1185,7 @@ impl<'p> Runtime<'p, '_> {
                         let callee = &prog.flows[plan.callee as usize];
                         // `typed-native`: the callee may be compiled by now
                         // (`t_call` runs its code).
-                        if !callee.runs_typed(self.in_order)
+                        if !callee.runs_typed()
                             || self.depth >= MAX_DEPTH
                             || self.engine == Engine::TypedNative
                         {
@@ -1951,7 +1945,7 @@ impl<'p> Runtime<'p, '_> {
             // `once` is not trusted: a block that crossed into a `Value`
             // is held by the crossings too (and so is copied first).
             let _ = once;
-            if Layouts::count_of(b) == 1 {
+            if Layouts::held_once(b) {
                 return b;
             }
             let copy = l.table_copy(item, b);
@@ -2031,7 +2025,7 @@ impl<'p> Runtime<'p, '_> {
             let base = if boxed {
                 let b = block_of(fl.at(fr, src));
                 let _ = once;
-                let b = if Layouts::count_of(b) == 1 {
+                let b = if Layouts::held_once(b) {
                     b
                 } else {
                     let copy = Layouts::new_block(8 + body.size);
@@ -2089,7 +2083,7 @@ impl<'p> Runtime<'p, '_> {
             let b = lp.read();
             let empty = b == Layouts::empty_list_block();
             let _ = once;
-            let held_once = !empty && Layouts::count_of(b) == 1;
+            let held_once = !empty && Layouts::held_once(b);
             let (len, cap) = Layouts::list_len_cap(b);
             let b = if held_once && len < cap {
                 b
@@ -2128,7 +2122,7 @@ impl<'p> Runtime<'p, '_> {
         let plan = &fl.code.plans[call as usize];
         let callee = &prog.flows[plan.callee as usize];
         let out = fl.at(fr, plan.dst);
-        if !callee.runs_typed(self.in_order) {
+        if !callee.runs_typed() {
             return self.t_call_dyn(prog, fl, fr, call, out);
         }
         if self.depth >= MAX_DEPTH {
@@ -2210,10 +2204,175 @@ impl<'p> Runtime<'p, '_> {
         Ok(())
     }
 
-    /// `Together`, its branches one after another, in written order (only
-    /// when [`Runtime::in_order`]; otherwise the flow runs on the dynamic
-    /// engine, which runs them at the same time).
+    /// `Together`: its branches at the same time, each on a thread of its
+    /// own with a copy of the frame, unless [`Runtime::in_order`] (then one
+    /// after another, in written order). The rules are those of the dynamic
+    /// engine (`vm_together`).
+    ///
+    /// The values the branches read are marked shared between threads first
+    /// (spec/typed.md §4.5): their counts are changed atomically from then
+    /// on, by the branches and by the flow. A branch borrows them (its copy
+    /// of the frame holds views), makes and drops its own values on its
+    /// thread, and gives its value to the flow.
     fn t_together(
+        &mut self,
+        prog: &'p Program,
+        fl: &'p Flow,
+        fr: *mut u8,
+        t: u32,
+    ) -> Result<(), Halt> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if !self.in_order {
+            return self.t_together_threads(prog, fl, fr, t);
+        }
+        self.t_together_in_order(prog, fl, fr, t)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn t_together_threads(
+        &mut self,
+        prog: &'p Program,
+        fl: &'p Flow,
+        fr: *mut u8,
+        t: u32,
+    ) -> Result<(), Halt> {
+        /// A frame lent to the branches, which only read it (each copies it).
+        #[derive(Clone, Copy)]
+        struct Lent(*const u8);
+        // SAFETY: what the frame holds is marked shared before it is lent,
+        // and the branches only read it, while the flow waits for them.
+        unsafe impl Send for Lent {}
+        /// A branch's value: its bytes.
+        struct Given(Vec<u64>);
+        // SAFETY: the value's blocks of one thread were made on the
+        // branch's thread, which has ended (and let go of every other count
+        // of them) when the flow takes them; the rest is shared.
+        unsafe impl Send for Given {}
+        type Done = (Result<Given, Halt>, Vec<TraceEntry>, Vec<StepKey>);
+
+        let l = &prog.layouts;
+        let branches = &fl.tir.togethers[t as usize];
+        for &r in fl.tir.together_reads[t as usize].iter() {
+            // SAFETY: live where `together` is (its branches read it).
+            unsafe { l.share_value(fl.ty(r), fl.at(fr, r)) };
+        }
+        let fi =
+            ((fl as *const Flow).addr() - prog.flows.as_ptr().addr()) / std::mem::size_of::<Flow>();
+        let (p, ai, depth, record, engine) =
+            (self.p, self.ai, self.depth, self.record, self.engine);
+        let irs = &self.irs;
+        let codes = &self.codes;
+        let lent = Lent(fr);
+        let tracked = track::snapshot();
+        let tracked = &tracked;
+        let results: Vec<(Done, Option<track::Live>)> = std::thread::scope(|scope| {
+            let handles: Vec<_> = branches
+                .iter()
+                .map(|&(res, entry)| {
+                    let builder = std::thread::Builder::new().stack_size(STACK_BYTES);
+                    builder.spawn_scoped(scope, move || {
+                        let lent = lent;
+                        if let Some(live) = tracked {
+                            track::start_with(live.clone());
+                        }
+                        let fl = &prog.flows[fi];
+                        let mut rt = Runtime {
+                            p,
+                            ai,
+                            path: vec![],
+                            trace: vec![],
+                            depth,
+                            codes: codes.clone(),
+                            spare: vec![],
+                            in_order: false,
+                            record,
+                            engine,
+                            irs: irs.clone(),
+                            stack: vec![],
+                            frames: vec![],
+                            tvm: Stack::default(),
+                        };
+                        rt.tvm.layouts = Some(std::ptr::NonNull::from(&prog.layouts));
+                        let mine = rt.tvm.push(fl.words, &[]);
+                        // SAFETY: frames of `fl.words` words; the copy holds
+                        // views of the flow's values.
+                        unsafe { std::ptr::copy_nonoverlapping(lent.0, mine, fl.words * 8) };
+                        let done = rt.t_exec(prog, fl, mine, entry).map(|src| {
+                            let size = fl.slot(res).size as usize;
+                            let mut v = vec![0u64; size.div_ceil(8)];
+                            // SAFETY: the branch gave its value at `src`.
+                            unsafe {
+                                std::ptr::copy_nonoverlapping(
+                                    fl.at(mine, src),
+                                    v.as_mut_ptr() as *mut u8,
+                                    size,
+                                )
+                            };
+                            Given(v)
+                        });
+                        let trace = std::mem::take(&mut rt.trace);
+                        let path = std::mem::take(&mut rt.path);
+                        // The branch's crossings let go of their counts
+                        // here, on its thread.
+                        drop(rt);
+                        let live = tracked.as_ref().map(|_| track::take());
+                        ((done, trace, path), live)
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| {
+                    let failed = |why: String| ((Err(Halt::Error(why)), vec![], vec![]), None);
+                    match h {
+                        Ok(h) => h
+                            .join()
+                            .unwrap_or_else(|_| failed("a branch of `together` crashed".into())),
+                        Err(e) => failed(format!("cannot start a branch: {e}")),
+                    }
+                })
+                .collect()
+        });
+        if let Some(before) = tracked {
+            for (_, live) in &results {
+                if let Some(after) = live {
+                    track::merge(before, after);
+                }
+            }
+        }
+        let results: Vec<Done> = results.into_iter().map(|(d, _)| d).collect();
+        if let Some(halt) = results.iter().find_map(|(r, ..)| r.as_ref().err().cloned()) {
+            for ((r, trace, _), &(res, _)) in results.into_iter().zip(branches.iter()) {
+                if let Ok(Given(mut v)) = r {
+                    // SAFETY: the value of a branch that ended: it goes with
+                    // the failure.
+                    unsafe { l.drop_value(fl.ty(res), v.as_mut_ptr() as *mut u8) };
+                }
+                if self.record {
+                    self.trace.extend(trace.into_iter().map(|mut t| {
+                        t.failed_block = true;
+                        t
+                    }));
+                }
+            }
+            return Err(halt);
+        }
+        for ((r, trace, path), &(res, _)) in results.into_iter().zip(branches.iter()) {
+            if let Ok(Given(v)) = r {
+                let size = fl.slot(res).size as usize;
+                // SAFETY: the branch's value, given to the flow's register.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(v.as_ptr() as *const u8, fl.at(fr, res), size)
+                };
+            }
+            self.trace.extend(trace);
+            self.path.extend(path);
+        }
+        Ok(())
+    }
+
+    /// `Together`, its branches one after another, in written order.
+    fn t_together_in_order(
         &mut self,
         prog: &'p Program,
         fl: &'p Flow,

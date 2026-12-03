@@ -17,10 +17,11 @@
 
 use super::layout::{Kind, Layouts, Niche, Ptr};
 use crate::types::TypeId;
+use crate::value::count;
 use crate::value::{Entries, Name, TEXT_DATA_AT, TableHasher, Text, Value, name_kind};
 use std::collections::HashMap;
 use std::ptr;
-use std::sync::atomic::{AtomicUsize, Ordering, fence};
+use std::sync::atomic::AtomicIsize;
 
 /// The count of a block: a word at its start.
 pub const HEAD: usize = 8;
@@ -37,14 +38,16 @@ pub const OUTSIDE: u64 = u64::MAX;
 pub const OUTSIDE_TEXT: usize = 8;
 pub const OUTSIDE_EXTRA: usize = 32;
 pub const OUTSIDE_SIZE: usize = 40;
-/// A count at or above this is never changed: the block lives as long as
-/// whatever made it (the empty list, [`Fixed`] blocks).
-pub const IMMORTAL: usize = 1 << (usize::BITS - 2);
+/// The count of a block that is never changed: the block lives as long as
+/// whatever made it (the empty list, [`Fixed`] blocks). Counts are signed
+/// ([`count`]): above zero, the block is one thread's; below, it is shared
+/// between threads (spec/typed.md §4.5).
+pub const IMMORTAL: isize = count::IMMORTAL;
 
 /// A block made by Rust code: the count, then `data`.
 #[repr(C)]
 struct Boxed<T> {
-    count: AtomicUsize,
+    count: AtomicIsize,
     data: T,
 }
 
@@ -62,13 +65,13 @@ type Extra = Vec<(Name, Value)>;
 /// The block of the empty list: never freed, never changed.
 #[repr(C)]
 struct EmptyList {
-    count: AtomicUsize,
+    count: AtomicIsize,
     len: usize,
     cap: usize,
 }
 
 static EMPTY_LIST: EmptyList = EmptyList {
-    count: AtomicUsize::new(IMMORTAL),
+    count: AtomicIsize::new(IMMORTAL),
     len: 0,
     cap: 0,
 };
@@ -97,7 +100,7 @@ impl Fixed {
         // SAFETY: a new block of the size asked; the option word is in it.
         unsafe {
             let block = alloc_block(HEAD + size);
-            (*(block as *const AtomicUsize)).store(IMMORTAL, Ordering::Relaxed);
+            (block as *mut isize).write(IMMORTAL);
             track::immortal(block, true);
             (block.add(HEAD) as *mut u64).write(k as u64);
             Fixed {
@@ -134,7 +137,7 @@ unsafe fn alloc_block(size: usize) -> *mut u8 {
         std::alloc::handle_alloc_error(layout);
     }
     // SAFETY: the block is at least a word long, and aligned to 8.
-    unsafe { (*(block as *const AtomicUsize)).store(1, Ordering::Relaxed) };
+    unsafe { (block as *mut isize).write(1) };
     track::made(block);
     block
 }
@@ -165,10 +168,7 @@ unsafe fn unboxed<T>(b: *mut u8) -> Box<Boxed<T>> {
 unsafe fn retain(block: *mut u8) {
     track::used(block, "a count added to");
     // SAFETY: every block starts with its count.
-    let count = unsafe { &*(block as *const AtomicUsize) };
-    if count.load(Ordering::Relaxed) < IMMORTAL {
-        count.fetch_add(1, Ordering::Relaxed);
-    }
+    unsafe { count::retain(&*(block as *const AtomicIsize)) }
 }
 
 /// One less holder of `block`: whether it was the last (the block must be
@@ -177,15 +177,16 @@ unsafe fn retain(block: *mut u8) {
 unsafe fn release(block: *mut u8) -> bool {
     track::used(block, "a count taken from");
     // SAFETY: every block starts with its count.
-    let count = unsafe { &*(block as *const AtomicUsize) };
-    if count.load(Ordering::Relaxed) >= IMMORTAL {
-        return false;
-    }
-    if count.fetch_sub(1, Ordering::Release) == 1 {
-        fence(Ordering::Acquire);
-        return true;
-    }
-    false
+    unsafe { count::release(&*(block as *const AtomicIsize)) }
+}
+
+/// Marks `block` shared between threads: whether it was not before (what it
+/// holds must be marked too).
+#[inline]
+unsafe fn share(block: *mut u8) -> bool {
+    track::used(block, "marked shared");
+    // SAFETY: every block starts with its count.
+    unsafe { count::share(&*(block as *const AtomicIsize)) }
 }
 
 /// The values that crossed between typed memory and `Value`s during a run
@@ -503,6 +504,110 @@ impl Layouts {
                         let o = &v.options[option as usize];
                         self.drop_ptrs(&o.body.pointers, p);
                         free_block_raw(b, HEAD + o.body.size);
+                    }
+                }
+                _ => unreachable!("a block of a list, table, record or choice with fields"),
+            }
+        }
+    }
+
+    // ----- shared between threads -----
+
+    /// Marks every block the value of type `t` at `p` holds shared between
+    /// threads (spec/typed.md §4.5): its count made negative, so that it is
+    /// changed atomically from now on. A walk that stops at blocks already
+    /// shared or immortal. Before other threads can see the value
+    /// (`together`).
+    ///
+    /// # Safety
+    ///
+    /// `p` holds a value of `t` ([module docs](self)) that no other thread
+    /// sees yet, but through blocks already shared.
+    pub unsafe fn share_value(&self, t: TypeId, p: *const u8) {
+        // SAFETY: as the caller promises.
+        unsafe { self.share_ptrs(&self.get(t).pointers, p) }
+    }
+
+    unsafe fn share_ptrs(&self, ptrs: &[Ptr], p: *const u8) {
+        for q in ptrs {
+            // SAFETY: `ptrs` are those of the value at `p`.
+            unsafe {
+                match *q {
+                    Ptr::Text(at) => {
+                        if text_shared(p.add(at)) {
+                            (*(p.add(at) as *const Text)).share();
+                        }
+                    }
+                    // A `Value`'s counts are always atomic.
+                    Ptr::Dyn(_) => {}
+                    Ptr::Block(at, t) => {
+                        let b = rd_ptr(p.add(at));
+                        if !b.is_null() && share(b) {
+                            self.share_block(t, b);
+                        }
+                    }
+                    Ptr::Choice(at) => {
+                        let b = rd_ptr(p.add(at));
+                        if !b.is_null() && b.addr() & 1 == 0 && share(b) {
+                            (*(b as *const Boxed<Text>)).data.share();
+                        }
+                    }
+                    // Extra fields are `Value`s.
+                    Ptr::Extra(at) => {
+                        let b = rd_ptr(p.add(at));
+                        if !b.is_null() {
+                            share(b);
+                        }
+                    }
+                    Ptr::Guarded { flag, at, inner } => {
+                        if *p.add(flag) == 0 {
+                            self.share_ptrs(&self.get(inner).pointers, p.add(at));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Marks what block `b` of a value of type `t`, just marked shared,
+    /// holds.
+    unsafe fn share_block(&self, t: TypeId, b: *mut u8) {
+        // SAFETY: `b` is a live block of a value of `t`.
+        unsafe {
+            match &self.get(t).kind {
+                Kind::Record { body, .. } => self.share_ptrs(&body.pointers, b.add(HEAD)),
+                Kind::List { item } => {
+                    let (len, _) = list_len_cap(b);
+                    let il = self.get(*item);
+                    if il.pointers.is_empty() {
+                        return;
+                    }
+                    for i in 0..len {
+                        self.share_ptrs(&il.pointers, b.add(LIST_ITEMS + i * il.size));
+                    }
+                }
+                Kind::Table { item } => {
+                    let table = &(*(b as *const Boxed<TableData>)).data;
+                    for k in table.index.keys() {
+                        k.share();
+                    }
+                    let il = self.get(*item);
+                    if il.pointers.is_empty() {
+                        return;
+                    }
+                    let items = table.items.as_ptr() as *const u8;
+                    for &i in table.index.values() {
+                        self.share_ptrs(&il.pointers, items.add(i as usize * il.size));
+                    }
+                }
+                Kind::Variant(v) => {
+                    let p = b.add(HEAD) as *const u8;
+                    let option = (p as *const u64).read();
+                    if option == OUTSIDE {
+                        (*(p.add(OUTSIDE_TEXT) as *const Text)).share();
+                        self.share_ptrs(&[Ptr::Extra(OUTSIDE_EXTRA)], p);
+                    } else {
+                        self.share_ptrs(&v.options[option as usize].body.pointers, p);
                     }
                 }
                 _ => unreachable!("a block of a list, table, record or choice with fields"),
@@ -840,7 +945,7 @@ impl Layouts {
                     let w = match options.iter().position(|o| o == s) {
                         Some(n) => option_word(n),
                         None => boxed(Box::new(Boxed {
-                            count: AtomicUsize::new(1),
+                            count: AtomicIsize::new(1),
                             data: s.clone(),
                         })) as *mut u8,
                     };
@@ -864,7 +969,7 @@ impl Layouts {
                     let size = self.get(*item).size;
                     let words = (entries.len() * size).div_ceil(8);
                     let table = boxed(Box::new(Boxed {
-                        count: AtomicUsize::new(1),
+                        count: AtomicIsize::new(1),
                         data: TableData {
                             index: HashMap::with_capacity_and_hasher(
                                 entries.len(),
@@ -1188,7 +1293,7 @@ unsafe fn write_extra(p: *mut u8, fields: Extra) {
         return;
     }
     let b = boxed(Box::new(Boxed {
-        count: AtomicUsize::new(1),
+        count: AtomicIsize::new(1),
         data: fields,
     }));
     // SAFETY: an `extra` word.
@@ -1304,6 +1409,63 @@ pub mod track {
             ON.with(|o| o.set(false));
             LIVE.with(|l| l.borrow_mut().clear());
         }
+    }
+
+    /// The blocks a thread counts as made and not freed.
+    #[cfg(debug_assertions)]
+    pub type Live = HashSet<usize>;
+    #[cfg(not(debug_assertions))]
+    pub type Live = ();
+
+    /// What this thread counts, when it counts: for the threads of the
+    /// branches of `together`, which count from there
+    /// ([`track::start_with`]) and give back what they made and freed
+    /// ([`track::take`], [`track::merge`]).
+    pub fn snapshot() -> Option<Live> {
+        #[cfg(debug_assertions)]
+        return on().then(|| LIVE.with(|l| l.borrow().clone()));
+        #[cfg(not(debug_assertions))]
+        None
+    }
+
+    /// Starts counting on this thread with the blocks `live` (another
+    /// thread's [`track::snapshot`]).
+    pub fn start_with(live: Live) {
+        #[cfg(debug_assertions)]
+        {
+            LIVE.with(|l| *l.borrow_mut() = live);
+            ON.with(|o| o.set(true));
+        }
+        #[cfg(not(debug_assertions))]
+        let _ = live;
+    }
+
+    /// Stops counting on this thread: the blocks it counts.
+    pub fn take() -> Live {
+        #[cfg(debug_assertions)]
+        {
+            ON.with(|o| o.set(false));
+            LIVE.with(|l| std::mem::take(&mut *l.borrow_mut()))
+        }
+        #[cfg(not(debug_assertions))]
+        ()
+    }
+
+    /// Counts on this thread what another made and freed, which started
+    /// with `before` and ended with `after`.
+    pub fn merge(before: &Live, after: &Live) {
+        #[cfg(debug_assertions)]
+        LIVE.with(|l| {
+            let mut l = l.borrow_mut();
+            for b in before.difference(after) {
+                assert!(l.remove(b), "a block freed twice: {b:#x}");
+            }
+            for &b in after.difference(before) {
+                assert!(l.insert(b), "a block made twice: {b:#x}");
+            }
+        });
+        #[cfg(not(debug_assertions))]
+        let _ = (before, after);
     }
 
     /// How many blocks are made and not freed.

@@ -1327,7 +1327,7 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
         let dst = self.temp(self.b.bool_);
         match self.tyof(a) {
             Type::Text => {
-                let c = self.konst(Konst::Text(Text::from(s)), self.b.text);
+                let c = self.konst(Konst::Text(Text::constant(s)), self.b.text);
                 self.emit(Inst::Eq {
                     dst,
                     a,
@@ -1546,7 +1546,7 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
         match &e.kind {
             ExprKind::Int(n) => self.konst(Konst::Int(*n), self.b.int),
             ExprKind::Float(f) => self.konst(Konst::Num(*f), self.b.num),
-            ExprKind::Str(s) => self.konst(Konst::Text(Text::from(s.as_str())), self.b.text),
+            ExprKind::Str(s) => self.konst(Konst::Text(Text::constant(s.as_str())), self.b.text),
             ExprKind::Bool(b) => self.konst(Konst::Bool(*b), self.b.bool_),
             ExprKind::Missing => self.konst(Konst::Missing, self.b.missing),
             ExprKind::NewTable(_) => match self.checked(e) {
@@ -2042,7 +2042,7 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
                 let dst = self.konst(Konst::EmptyTable, t);
                 let name = self.text("");
                 for (k, v) in fields {
-                    let key = self.konst(Konst::Text(Text::from(k.name.as_str())), self.b.text);
+                    let key = self.konst(Konst::Text(Text::constant(k.name.as_str())), self.b.text);
                     let val = self.expr_as(v, item, Why::Value);
                     self.emit(Inst::TableSet {
                         table: dst,
@@ -2667,6 +2667,7 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
             asks: self.asks,
             switches: self.switches,
             togethers: self.togethers,
+            together_reads: vec![],
             max_repeat: self.rt.p.config.max_repeat,
             bridge: Bridge::new(self.rt, self.flow),
             reasons: self.reasons,

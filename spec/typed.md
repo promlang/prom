@@ -660,7 +660,8 @@ was decided on the way, where the sections above left it open:
   four `u32`). Two texts kept in place are equal when their first two
   words are. A text never has `1` there, which `text, optional` uses for
   `missing`. All zero bytes are the empty text. Generated code may rely on
-  this layout; the counts of shared strings stay `Arc`'s until T8.
+  this layout; the shared string starts with its count, the signed count
+  of §4.5 (as built: §4.7).
 - **Optional values** (§3.4). As the table of §3.4, with: a choice's
   `missing` is the null word (option numbers are odd, `(n << 1) | 1`, and
   an answer outside the list is the address of a counted block holding
@@ -706,8 +707,8 @@ was decided on the way, where the sections above left it open:
   for every value of it without extra fields (no allocation); an option
   whose optional fields are all left out is allocated as any other (left
   for T10).
-- **Counts** are atomic (`AtomicUsize`, as `Arc`'s) until T8; immortal
-  blocks are the only exception.
+- **Counts** were atomic (`AtomicUsize`, as `Arc`'s) until T8; they are
+  signed since (§4.7), immortal blocks at zero.
 - **`ToDyn`** makes exactly today's `Value`: fields sorted by name with
   the extra fields merged in, a field left out left out, `missing` kept,
   whole or not kept, answers as `Value::Choice`, a choice with fields as a
@@ -841,7 +842,7 @@ threads, the values the branches can read are marked shared (a walk that
 stops at values already marked). The constants of the IR (shared by every
 runtime and thread of a project, ir.md §7) are **immortal**: a count that
 is never changed. The prototype measures atomic counts at 27% to 38% more
-time on record and list work (§8, `typed/arc`).
+time on record and list work (§8, `typed/arc`). As built: §4.7.
 
 ### 4.6. Ownership, as built (T5)
 
@@ -916,7 +917,8 @@ and tests make it with ownership explicit. What was decided on the way:
   So a record of integers the flow makes is never counted, and constants
   are never counted (§4.5). A longer text constant is a view of the flow's
   constants (a `Dup` where it is given, until T8 makes such texts
-  immortal); `table of ...` makes a table, so it is owned.
+  immortal: since then they are empty parts too, §4.7); `table of ...`
+  makes a table, so it is owned.
 - **In place** (§4.4). `with`, `add`, `set t[k]` and `remove` change the
   value they are given in place when its block is held once, and copy it
   first otherwise. They say `once` when that is known: the value was made
@@ -968,6 +970,127 @@ and tests make it with ownership explicit. What was decided on the way:
   `ask`, `dyn` or numbers), three times each on values made from their
   input types (3,684 runs): no leak, no double free, and every input a
   flow borrows is as it was.
+
+### 4.7. Counts, as built (T8)
+
+T8 (PROM-59) builds §4.5. What was decided on the way:
+
+- **One scheme, one place.** `value::count` holds it, for the blocks of
+  typed memory (`typed::mem`: records, lists, tables, choices with
+  fields, answers outside the list, `extra` words) and for the strings of
+  long texts (`value::Text`, whose string now starts with its count, as a
+  block does, instead of being an `Arc`). The count is a signed word:
+  above zero, the block is one thread's and the count is changed with a
+  plain load, add and store; below zero, the block is shared between
+  threads, `-n` is `n` holders, and the count is changed atomically (an
+  acquire fence before a block is freed); zero, the block is immortal and
+  never changed or freed by a count. So a copy is a load, a sign test and
+  a store; a drop the same, a test for 1 freeing. The plain store is a
+  non-atomic write: two threads changing the count of a block that is not
+  shared is a data race that ThreadSanitizer and Miri report, rather than
+  a count silently wrong.
+- **Generated code** (§6.2.1) does the same inline: a copy is a load, a
+  signed compare and a store, the shared and immortal cases in cold
+  blocks; a drop tests for more than 1 (load, subtract, store), then 1
+  (freed through the kernel), then the cold cases. A long text's string
+  is counted inline the same way (the kernel function that copied texts
+  is gone); a drop of an immortal string is nothing, of another one
+  through the kernel, which may free it. The typed VM's operations
+  (`DupBlock`, `DropBlock`, `DupText`, `DropText`, `Dup`, `Drop`) call the
+  same Rust, inlined.
+- **In place.** A block is changed in place only when its count is
+  exactly 1: a shared block held once is copied first, so that what a
+  shared block holds is always shared and marking can stop at shared
+  blocks. A text's string (which holds no other counted block) is
+  appended to in place when held once either way.
+- **Marking.** `Layouts::share_value` walks a value by its pointer map:
+  each block counted above zero is made negative and what it holds marked
+  in turn (record fields, list items, a table's items and keys, a choice
+  with fields' option, an answer's text); it stops at blocks already
+  shared or immortal. `dyn` values and the extra fields are `Value`s,
+  whose counts were always atomic.
+- **Texts are always shared.** Every string a `Text` is made with starts
+  shared (`-1`), never one thread's: a text goes into `Value`s freely,
+  and the dynamic world hands `Value`s to other threads without marking
+  them (its `together` gives each branch a copy of a frame of `Value`s,
+  and values are kept between runs and runtimes). Only
+  the typed engine could make texts of one thread, and each way such a
+  text leaves typed memory (`ToDyn`, table keys, the kernel's calls of
+  built-ins, traces) would have to mark it: not done, as the gain is
+  small (a typed run of the selfhost check changes about 237,000 text
+  counts against 1.1 million block counts, most of them where values are
+  converted, which would mark them anyway).
+- **Immortal constants.** The empty list and the blocks of options without
+  fields were immortal already (a count of zero now). Long text constants
+  of TIR are made immortal by lowering (`Text::constant`): made once per
+  process in a table of them (a `Value` made from one may outlive the
+  program, so they are never freed, and making a program again takes no
+  more memory), never counted. Ownership (§4.6) now takes them as empty
+  parts, so `Dup`s of them are gone from TIR: on the selfhost project 873
+  → 793 `Dup`s; on every program of the repository 7,969 → 7,237. `dyn`
+  constants are `Value`s and still counted (atomically, as today).
+- **`together` runs typed.** A flow with `together` used to run on the
+  dynamic VM unless its branches ran in turn; it now runs on the typed VM
+  either way (it is still not compiled: the flows it runs are). Ownership
+  records, for each `together`, the registers its branches read
+  (`Tir::together_reads`, from its liveness). Before the branches start,
+  the values in those registers are marked shared; then each branch runs
+  on a thread of its own, as the dynamic VM's do, with a runtime of its
+  own and a copy of the frame (views of the flow's values, which it
+  borrows and only reads), its own values counted without atomics. A
+  branch's value (its bytes) is given to the flow when the branch has
+  ended and its runtime let go of its counts; on a failure, the values of
+  the branches that ended are dropped and the traces kept as the dynamic
+  VM keeps them. Debug builds count the blocks of the branches' threads
+  too (`track::snapshot`, `start_with`, `take`, `merge`): blocks made on
+  a branch's thread and freed on the flow's are not leaks.
+- **Threads elsewhere** need nothing: typed blocks were and are seen by
+  one thread only (each branch of the dynamic VM's `together` has a typed
+  stack of its own; the crossings a program keeps between runs go from
+  one runtime to the next under a lock, whole).
+- **Tested.** `value::count` alone; `typed::tests` copies values of every
+  type, marked shared, on several threads at once and drops the copies on
+  other threads (under Miri too, with `-Zmiri-strict-provenance`);
+  `runtime::tvm::tests::values_shared_by_branches_that_run_at_once` runs
+  a flow whose `together` gives five branches lists, records, tables,
+  choices with fields and long texts of the flow that they read, copy into
+  values of their own and drop, thirty times over, on the typed VM (both
+  ways: at once and in turn) and on compiled code, against the VM, blocks
+  counted. Under ThreadSanitizer (nightly `-Zsanitizer=thread -Zbuild-std`
+  on macOS arm64) it and the typed VM's, layouts' and values' tests run
+  clean, and so does `tests/engines.rs` (`the_engines_agree`: every
+  example and fixture, `together` ones included, on every engine);
+  without the marking the same test reports data races on the counts (and
+  then fails). The code Cranelift generates is not instrumented: it is
+  covered by the counts of blocks and by the same tests.
+- **Measured** (Apple M1 Max, release build, best of 11, before and after
+  on the same machine one after the other). The estimate of §9 (20-30% of
+  what is left of record and list work) is not met: nothing measurable
+  on the selfhost check, up to 5% on the kernels. Uncontended atomics on
+  this processor cost a few cycles more than a plain add, and what the
+  typed engines spend their time on is elsewhere (§6.2.1, §6.6: the loop
+  of the VM, conversions, widening, allocation): a typed run of the
+  selfhost check changes about 1.1 million block counts and 0.24 million
+  text counts in all. On compiled code the counts' code is larger (the
+  shared and immortal cases are blocks of their own), so compiling
+  executes about 5% more instructions; compiling takes as long (42-50 ms).
+
+  | `prom check --selfhost --no-cache selfhost` | before | after |
+  |---|---|---|
+  | `vm` | 203.5 ms, 2.348 G instructions | 204.6 ms, 2.265 G |
+  | `typed` | 201.5 ms, 2.678 G | 200.2 ms, 2.657 G |
+  | `typed-native` (`PROM_NATIVE_BACKGROUND=0`) | 174.8 ms, 5.060 G | 176.5 ms, 5.317 G |
+
+  | `tests/typed_proto.rs` (two runs each) | `typed` before | after | `typed-native` before | after |
+  |---|---|---|---|---|
+  | *scan* (n = 200,000) | 31.2, 30.5 ms | 30.5, 30.5 ms | 6.87, 6.76 ms | 6.49, 6.50 ms |
+  | *descend* (n = 20,000) | 40.5, 40.8 ms | 40.4, 39.8 ms | 12.09, 12.08 ms | 11.86, 11.84 ms |
+  | *names* (n = 200,000) | 46.1, 45.4 ms | 46.0, 45.7 ms | 29.6, 29.3 ms | 29.5, 29.3 ms |
+
+  The `vm` (whose texts now count their strings this way too, shared)
+  executes 3.5% fewer instructions, in the same time. What T8 gives is
+  mostly what it enables: `together` on the typed engines, and counts
+  that T9 and T10 can rely on being cheap.
 
 ## 5. Calls
 
@@ -1103,8 +1226,11 @@ TIR). What was decided on the way:
   typed VM copies it), `add` (in place when the list's block is held once
   and has room), `[i]` (a bounds check and a load), loop items, `Tick`,
   `Dup`, `Drop` and `DropField` (each pointer of the layout counted inline:
-  a block's count tested for immortal then changed atomically, the block
-  freed by the kernel on its last count; a text only when shared; the
+  a block's count, signed (§4.7), changed by a plain load, add and store
+  when above zero, atomically when below, not at all at zero, the block
+  freed by the kernel on its last count; a text only when shared, its
+  string's count copied the same way inline, dropped through the kernel
+  unless immortal; the
   `extra` word, a choice's answer outside the list and a `dyn` value
   through the kernel), `when` on a choice (on the option word, a jump table
   by `cranelift_frontend::Switch`) or a choice with fields (on its option),
@@ -1118,8 +1244,9 @@ TIR). What was decided on the way:
   selfhost programs: 16,657 TIR instructions inline, 1,085 through the
   kernel.
 - **Which flows are compiled**: every flow the typed VM runs typed
-  (`Mode::Typed`); a flow with `together` runs on the typed VM when its
-  branches run in turn, else, as there, on the dynamic VM.
+  (`Mode::Typed`); a flow with `together` runs on the typed VM (since T8
+  with its branches on threads of their own, §4.7), the flows it runs
+  compiled.
 - **Compiling.** On the first run on the engine, every such flow of the
   project is compiled on threads (as TIR is made, §6.6) and loaded into one
   `JITModule`; by default on a thread of its own, the program starting
@@ -1285,12 +1412,13 @@ still `vm`. What was decided on the way:
 - **Which flows run typed.** All, except: a flow where the checker warned
   of a value that may be missing and is used unchecked (W0280, below), a
   flow that runs one of those (transitively), a flow with two inputs of
-  one name (the last one is kept: left to the dynamic machine), and a
-  flow with `together` unless its branches run one after another
-  (`Runtime::in_order`: the playground, WebAssembly); with threads, the
-  dynamic machine runs the branches at the same time, and the trace of a
-  block that fails holds the questions of every branch, so running them
-  in turn would differ. `PROM_TYPED_STATS=1` prints which flows run where
+  one name (the last one is kept: left to the dynamic machine). Until T8,
+  a flow with `together` ran here only when its branches run one after
+  another (`Runtime::in_order`: the playground, WebAssembly), else on the
+  dynamic machine, which runs them at the same time (the trace of a block
+  that fails holds the questions of every branch, so running them in turn
+  would differ); since T8 its branches run here at the same time too
+  (§4.7). `PROM_TYPED_STATS=1` prints which flows run where
   and why, and the time the program took to make.
 - **The gaps of §2.7 (W0280).** A `Narrow` where the checker says the
   value is there, and a `FromDyn` of a value whose operation was not

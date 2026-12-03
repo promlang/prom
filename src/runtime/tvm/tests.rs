@@ -711,3 +711,129 @@ fn miri_flows_run_typed() {
         assert!(same(&want, &got), "{flow}: {want:?} / {got:?}");
     }
 }
+
+/// Values shared by the branches of `together` that run at the same time
+/// (spec/typed.md §4.5): lists, records, tables, choices with fields and
+/// long texts that every branch reads, copies into values of its own, and
+/// drops, many times over, while the others do the same. Their counts are
+/// changed atomically once they are marked shared; each branch's own values
+/// are counted without atomics. Same results as the virtual machine, no
+/// block left; run under ThreadSanitizer too (spec/typed.md §4.6).
+const SHARED: &str = r#"
+entry has:
+    name: text
+    tags: list of text
+    n: integer
+
+holder has:
+    all: list of entry
+    by_name: table of entry
+    first: entry
+    note: text
+
+event is one of:
+    seen has:
+        what: entry
+    lost has:
+        why: text
+
+flow build n as integer, gives holder:
+    set out to []
+    set by_name to table of entry
+    for each i from 1 to n:
+        set e to { name: "an entry with a long name, number " + text_of(i), tags: ["a tag long enough to be counted", text_of(i)], n: i }
+        add e to out
+        set by_name[e.name] to e
+    finish with { all: out, by_name: by_name, first: out[1], note: "a note long enough to be counted" }
+
+flow keep h as holder and round as integer, gives integer:
+    set kept to []
+    set events to []
+    for each e in h.all:
+        add e to kept
+        add e with n: e.n + round to kept
+        add event.seen { what: e } to events
+        add event.lost { why: h.note } to events
+        add { name: e.name, tags: e.tags + [h.note], n: round } to kept
+    set total to 0
+    for each e in kept:
+        set total to total + e.n + count(e.tags)
+    for each v in events:
+        when v is seen:
+            set total to total + v.what.n
+        when v is lost:
+            set total to total + length(v.why)
+    finish with total
+
+flow look h as holder, gives integer:
+    set total to 0
+    for each e in h.all:
+        set found to h.by_name[e.name]
+        if found is not missing:
+            set total to total + found.n
+    finish with total + h.first.n
+
+flow stress n as integer and rounds as integer, gives integer:
+    set h to run build with n: n
+    set total to 0
+    for each round from 1 to rounds:
+        set fresh to run build with n: round
+        together:
+            set a to run keep with h: h, round: round
+            set b to run keep with h: fresh, round: round
+            set c to run look with h: h
+            set d to run keep with h: h, round: round + 1
+            set e to { all: h.all + fresh.all, by_name: h.by_name, first: fresh.first, note: h.note }
+        set total to total + a + b + c + d + count(e.all)
+    finish with total
+"#;
+
+#[test]
+fn values_shared_by_branches_that_run_at_once() {
+    let (p, diags) = from_memory(&[("main.prom", SHARED)]);
+    assert!(
+        diags.is_empty(),
+        "{:?}",
+        diags.iter().map(|d| &d.message).collect::<Vec<_>>()
+    );
+    let errors: Vec<String> = crate::check::check(&p)
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == crate::diag::Severity::Error)
+        .map(|d| d.message.clone())
+        .collect();
+    assert!(errors.is_empty(), "{errors:#?}");
+    count_blocks(true);
+    {
+        let rt = Runtime::new(&p, &FirstOption);
+        let prog = rt.typed_program();
+        let f = prog
+            .flows
+            .iter()
+            .find(|f| f.tir.name == "stress")
+            .expect("stress");
+        assert_eq!(f.mode, Mode::Together);
+        assert!(!f.tir.together_reads[0].is_empty());
+    }
+    let (n, rounds) = if cfg!(miri) { (3, 2) } else { (200, 30) };
+    let inputs: Vec<(String, Value)> = vec![
+        ("n".into(), Value::Int(n)),
+        ("rounds".into(), Value::Int(rounds)),
+    ];
+    // Under Miri, against the typed VM running the branches in turn (the
+    // virtual machine's frames are not for Miri).
+    let want = if cfg!(miri) {
+        run(&p, Engine::Typed, "stress", &inputs, true)
+    } else {
+        run(&p, Engine::Vm, "stress", &inputs, false)
+    };
+    assert!(want.is_ok(), "{want:?}");
+    for in_order in [false, true] {
+        let got = run(&p, Engine::Typed, "stress", &inputs, in_order);
+        assert!(
+            same(&want, &got),
+            "in order: {in_order}\n  vm:    {want:?}\n  typed: {got:?}"
+        );
+    }
+    count_blocks(false);
+}

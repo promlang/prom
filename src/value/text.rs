@@ -1,10 +1,12 @@
 //! [`Text`], with the fixed layout generated code reads (spec/typed.md
 //! §3.3).
 
+use super::count;
 use super::{Value, same_bytes};
 use std::fmt;
 use std::ops::Deref;
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
+use std::sync::atomic::AtomicIsize;
 
 /// A piece of text.
 ///
@@ -42,7 +44,8 @@ use std::sync::{Arc, OnceLock};
 #[repr(C)]
 pub struct Text {
     head: [u8; 16],
-    /// Null, or a pointer given up by `Arc::<TextData>::into_raw`.
+    /// Null, or a counted string made by [`Text::view_of_new`] (`Box::into_raw`),
+    /// of which this text holds one count.
     data: *const TextData,
 }
 
@@ -56,9 +59,12 @@ pub const TEXT_DATA_AT: usize = 16;
 const _: () = assert!(std::mem::size_of::<Text>() == 24);
 const _: () = assert!(std::mem::offset_of!(Text, data) == TEXT_DATA_AT);
 
-// The shared string is behind an `Arc`, whose count is atomic, and is
-// never changed while it is shared (`push_str` changes it only when this
-// view is the only one).
+// The shared string has a signed count (`value::count`, spec/typed.md
+// §4.5): every string a text is made with is marked shared between threads
+// (its count changed atomically) or immortal (a constant of typed IR, never
+// counted), never one thread's only, so texts can go to any thread. It is
+// never changed while another view sees it (`push_str` changes it only when
+// this view is the only one).
 unsafe impl Send for Text {}
 unsafe impl Sync for Text {}
 
@@ -87,7 +93,10 @@ fn offset(n: usize) -> u32 {
     u32::try_from(n).expect("a text of 4 GiB or more")
 }
 
+/// A counted string: its count first ([`count`]), as for typed blocks.
+#[repr(C)]
 pub(super) struct TextData {
+    count: AtomicIsize,
     pub(super) s: String,
     ascii: bool,
     /// For a string that is not all ASCII: the byte offset of each character,
@@ -137,7 +146,8 @@ impl Text {
         let ascii = s.is_ascii();
         let (end, char_end) = (s.len(), if ascii { s.len() } else { char_count(&s) });
         Text::view_of(
-            Arc::new(TextData {
+            Text::view_of_new(TextData {
+                count: AtomicIsize::new(-1),
                 s,
                 ascii,
                 index: OnceLock::new(),
@@ -149,15 +159,12 @@ impl Text {
     /// A view of `data`: bytes `range[0]..range[1]`, characters
     /// `range[2]..range[3]`.
     #[inline]
-    fn view_of(data: Arc<TextData>, range: [u32; 4]) -> Text {
+    fn view_of(data: *const TextData, range: [u32; 4]) -> Text {
         let mut head = [0u8; 16];
         for (i, r) in range.iter().enumerate() {
             head[4 * i..4 * i + 4].copy_from_slice(&r.to_ne_bytes());
         }
-        Text {
-            head,
-            data: Arc::into_raw(data),
-        }
+        Text { head, data }
     }
 
     /// The parts of a view of a shared string; `None` for a text kept in
@@ -171,7 +178,7 @@ impl Text {
             u32::from_ne_bytes(self.head[4 * i..4 * i + 4].try_into().expect("four bytes"))
         };
         Some(View {
-            // SAFETY: a non-null `data` comes from `Arc::into_raw`, and this
+            // SAFETY: a non-null `data` comes from `view_of_new`, and this
             // text holds one count of it.
             data: unsafe { &*self.data },
             start: at(0),
@@ -181,14 +188,61 @@ impl Text {
         })
     }
 
+    /// A new counted string, its count as `data` has it, held once.
+    fn view_of_new(data: TextData) -> *const TextData {
+        Box::into_raw(Box::new(data))
+    }
+
     /// Another count of the shared string of a view.
     #[inline]
-    fn data_arc(&self) -> Arc<TextData> {
+    fn data_counted(&self) -> *const TextData {
         debug_assert!(!self.data.is_null());
-        // SAFETY: as in `view`; the count taken is given to the new `Arc`.
-        unsafe {
-            Arc::increment_strong_count(self.data);
-            Arc::from_raw(self.data)
+        // SAFETY: as in `view`; the count taken is the caller's.
+        unsafe { count::retain(&(*self.data).count) };
+        self.data
+    }
+
+    /// A text that is never counted: `s` kept in the value, or a string
+    /// that is immortal (its count zero, spec/typed.md §4.5). For the
+    /// constants of typed IR, which every thread and runtime of a project
+    /// share. Such a string is never freed (a value made from it may
+    /// outlive the program that made it): each is made once per process,
+    /// and kept in a table of them, so that making a program again (or
+    /// another one with the same texts) takes no more memory.
+    pub fn constant(s: &str) -> Text {
+        if let Some(t) = Text::short(s) {
+            return t;
+        }
+        static CONSTANTS: OnceLock<std::sync::Mutex<std::collections::HashMap<Box<str>, Text>>> =
+            OnceLock::new();
+        let mut kept = CONSTANTS
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(t) = kept.get(s) {
+            return t.clone();
+        }
+        let t = Text::from(s);
+        // SAFETY: a new string, held once (by `t`), seen by no other thread.
+        unsafe { (*t.data).count.as_ptr().write(count::IMMORTAL) };
+        kept.insert(s.into(), t.clone());
+        t
+    }
+
+    /// Whether the text is never counted: kept in the value, or a view of
+    /// an immortal string ([`Text::constant`]).
+    pub fn is_uncounted(&self) -> bool {
+        // SAFETY: as in `view`.
+        self.data.is_null() || count::get(unsafe { &(*self.data).count }) == count::IMMORTAL
+    }
+
+    /// Marks the string of the text shared between threads (spec/typed.md
+    /// §4.5). Every string is so when it is made, so this changes nothing
+    /// today; it is where a string of one thread would be marked.
+    pub(crate) fn share(&self) {
+        if !self.data.is_null() {
+            // SAFETY: as in `view`.
+            unsafe { count::share(&(*self.data).count) };
         }
     }
 
@@ -333,7 +387,7 @@ impl Text {
             return Text::inline(&v.data.s[b..e], ce - cs);
         }
         Text::view_of(
-            self.data_arc(),
+            self.data_counted(),
             [offset(b), offset(e), offset(cs), offset(ce)],
         )
     }
@@ -368,7 +422,7 @@ impl Text {
             byte = end;
             match self.view() {
                 Some(v) if p.len() > INLINE => Text::view_of(
-                    self.data_arc(),
+                    self.data_counted(),
                     [
                         v.start + offset(start),
                         v.start + offset(end),
@@ -449,9 +503,9 @@ impl Text {
             Some(v) if v.start == 0 && v.end as usize == v.data.s.len() => {
                 let char_end = v.char_end as usize;
                 // SAFETY: `data` holds one count of the string (see `view`);
-                // it is given back below without being dropped.
-                let mut arc = std::mem::ManuallyDrop::new(unsafe { Arc::from_raw(self.data) });
-                if let Some(data) = Arc::get_mut(&mut arc) {
+                // held once, no other view sees it, and it may be changed.
+                if count::held_once(unsafe { &(*self.data).count }) {
+                    let data = unsafe { &mut *(self.data as *mut TextData) };
                     data.s.push_str(more);
                     data.ascii &= more.is_ascii();
                     data.index = OnceLock::new();
@@ -493,7 +547,7 @@ impl Clone for Text {
     fn clone(&self) -> Text {
         if !self.data.is_null() {
             // SAFETY: as in `Text::view`; the new text holds the new count.
-            unsafe { Arc::increment_strong_count(self.data) };
+            unsafe { count::retain(&(*self.data).count) };
         }
         Text {
             head: self.head,
@@ -506,8 +560,13 @@ impl Drop for Text {
     #[inline(always)]
     fn drop(&mut self) {
         if !self.data.is_null() {
-            // SAFETY: as in `Text::view`; this text's count is given back.
-            drop(unsafe { Arc::from_raw(self.data) });
+            // SAFETY: as in `Text::view`; this text's count is given back,
+            // and with the last the string is freed.
+            unsafe {
+                if count::release(&(*self.data).count) {
+                    drop(Box::from_raw(self.data as *mut TextData));
+                }
+            }
         }
     }
 }

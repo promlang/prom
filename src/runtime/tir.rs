@@ -692,6 +692,10 @@ pub struct Tir {
     /// Each branch of each `together`: the register its value goes to,
     /// and its block.
     pub togethers: Vec<Box<[(Reg, BlockId)]>>,
+    /// For each `together`, the registers of the flow its branches read
+    /// (made with ownership): what is marked shared between threads before
+    /// the branches run at the same time (spec/typed.md §4.5).
+    pub together_reads: Vec<Box<[Reg]>>,
     /// The most rounds a `repeat while` runs ([`Inst::Tick`]).
     pub max_repeat: u64,
     /// How the flow is called from the dynamic engine and calls it.

@@ -29,7 +29,7 @@ pub use mem::track;
 pub use mem::{Crossings, same_value};
 /// Offsets in blocks, for generated code (`runtime::tvm::tnative`).
 #[cfg(prom_native)]
-pub(crate) use mem::{HEAD, IMMORTAL, LIST_ITEMS, LIST_LEN, VARIANT_FIELDS};
+pub(crate) use mem::{HEAD, LIST_ITEMS, LIST_LEN, VARIANT_FIELDS};
 
 use crate::ast::{Decl, Ident, QualName, TypeRef};
 use crate::project::Project;

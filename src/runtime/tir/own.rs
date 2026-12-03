@@ -359,7 +359,7 @@ pub(super) fn konst_kind(k: &Konst) -> Option<bool> {
         | Konst::Nothing
         | Konst::Option(_)
         | Konst::EmptyList => Some(true),
-        Konst::Text(t) => Some(!t.is_shared()),
+        Konst::Text(t) => Some(t.is_uncounted()),
         Konst::Dyn(v) => Some(pointer_free(v)),
         Konst::EmptyTable => None,
     }
@@ -1512,8 +1512,10 @@ fn own_flow(tir: &mut Tir, layouts: &Layouts, inputs: &[bool], made: Option<(Slo
     let zin = an.zeros();
     let plan = Plan::new(&an, &zin);
     let owned = an.owned.clone();
+    let together_reads = an.tog_reads.iter().map(|r| r.clone().into()).collect();
     drop(an);
     plan.apply(tir);
+    tir.together_reads = together_reads;
     for (r, info) in tir.regs.iter_mut().enumerate() {
         info.own = if !slots.counted(r as Reg) {
             Own::Bytes

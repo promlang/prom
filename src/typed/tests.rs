@@ -590,3 +590,90 @@ fn texts_have_a_fixed_layout() {
     let v: Value = unsafe { std::mem::zeroed() };
     assert!(matches!(&v, Value::Text(t) if t.is_empty()));
 }
+
+/// Values marked shared between threads (spec/typed.md §4.5): copied and
+/// dropped on several threads at once, their counts changed atomically,
+/// each block freed with its last copy, on whichever thread that is.
+/// Constant texts are never counted.
+#[test]
+fn shared_values_are_counted_on_any_thread() {
+    /// What the threads are lent: the layouts (never changed) and a value
+    /// marked shared.
+    struct Lent<'a>(&'a Layouts, TypeId, *const u8);
+    // SAFETY: the layouts are not changed while lent, and the value is
+    // marked shared before it is.
+    unsafe impl Send for Lent<'_> {}
+    unsafe impl Sync for Lent<'_> {}
+    /// Copies made on one thread, dropped on another.
+    struct Copies<'a>(Vec<Typed<'a>>);
+    // SAFETY: copies of a shared value: their blocks are shared.
+    unsafe impl Send for Copies<'_> {}
+    let t = table();
+    let l = Layouts::new(&t.types);
+    let mut g = Gen::new(&l, 11);
+    if cfg!(miri) {
+        g.depth = 2;
+    }
+    let threads = if cfg!(miri) { 2 } else { 4 };
+    for (n, id) in &t.ids {
+        for _ in 0..rounds().min(20) {
+            let v = g.value(&l, *id);
+            let x = l
+                .adopt(*id, &v)
+                .unwrap_or_else(|e| panic!("{n}: {e}: {v:?}"));
+            // SAFETY: a value of `id` no other thread sees yet; marked twice
+            // is marked once.
+            unsafe {
+                l.share_value(*id, x.as_ptr());
+                l.share_value(*id, x.as_ptr());
+            }
+            let lent = Lent(&l, *id, x.as_ptr());
+            let copies: Vec<Copies> = std::thread::scope(|s| {
+                let hs: Vec<_> = (0..threads)
+                    .map(|_| {
+                        let lent = &lent;
+                        s.spawn(move || {
+                            let (l, id, at) = (lent.0, lent.1, lent.2);
+                            Copies(
+                                (0..3)
+                                    .map(|_| {
+                                        let mut c = Typed::zeroed(l, id);
+                                        // SAFETY: a copy of the shared value.
+                                        unsafe { l.copy(id, at, c.mem.as_mut_ptr() as *mut u8) };
+                                        c
+                                    })
+                                    .collect(),
+                            )
+                        })
+                    })
+                    .collect();
+                hs.into_iter().map(|h| h.join().unwrap()).collect()
+            });
+            drop(x);
+            // Dropped on threads other than the ones that made them: the
+            // last copy frees.
+            std::thread::scope(|s| {
+                for c in copies {
+                    let v = &v;
+                    s.spawn(move || {
+                        for c in &c.0 {
+                            assert!(same_value(&c.to_dyn(), v), "{n}: {v:?}");
+                        }
+                        drop(c);
+                    });
+                }
+            });
+        }
+    }
+    // A constant text is never counted, and stays.
+    let k = Text::constant("a constant text long enough not to be kept in place");
+    assert!(k.is_uncounted() && k.is_shared());
+    let copies: Vec<Text> = (0..4).map(|_| k.clone()).collect();
+    drop(copies);
+    assert_eq!(
+        k.as_str(),
+        "a constant text long enough not to be kept in place"
+    );
+    assert!(Text::from("short").is_uncounted());
+    assert!(!Text::from("a text long enough not to be kept in place").is_uncounted());
+}

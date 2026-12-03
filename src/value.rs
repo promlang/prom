@@ -7,6 +7,7 @@ use std::ops::Deref;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 
+pub(crate) mod count;
 mod text;
 pub use text::{INLINE, TEXT_DATA_AT, Text};
 

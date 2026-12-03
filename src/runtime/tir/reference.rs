@@ -1009,7 +1009,7 @@ impl<'t> Interp<'t> {
             let b = lp.read();
             let empty = b == Layouts::empty_list_block();
             let n = if empty {
-                usize::MAX
+                isize::MAX
             } else {
                 Layouts::count_of(b)
             };
