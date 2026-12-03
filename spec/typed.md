@@ -1,8 +1,9 @@
 # Typed compilation (M9): design
 
 > **Design, partly implemented.** This document is the plan for milestone
-> M9 (PROM-51). T1 (types from the checker, §2.6) and T2 (hashed tables,
-> PROM-53) are implemented; the rest is not yet. Nothing in it is part of
+> M9 (PROM-51). T1 (types from the checker, §2.6), T2 (hashed tables,
+> PROM-53) and T3 (layouts and conversions, §3.10; used by no engine yet)
+> are implemented; the rest is not yet. Nothing in it is part of
 > the language or of any promise in [`stability.md`](stability.md): like
 > the IR ([`ir.md`](ir.md)), the typed IR, layouts and calling convention
 > below are internal and may change in any release. What a program does stays defined by
@@ -422,6 +423,128 @@ Everything observable already goes through `Value` and stays there:
 `ToDyn` and `FromDyn` are the only code that knows both worlds, so their
 tests (§9, T3) are where "byte for byte the same" is proved.
 
+### 3.10. Layouts, as built (T3)
+
+T3 (PROM-54) builds §3.1-§3.9 in `src/typed/`, used by no engine yet. What
+was decided on the way, where the sections above left it open:
+
+- **Where.** `typed::Layouts::new(&Types)` gives every `TypeId` of the
+  table (§2.6) a `Layout`: size, alignment (1 or 8), a `Kind` with the
+  offsets of its parts, and its **pointer map** (`Ptr`: a text, a `dyn`, a
+  block of a type, a choice's word, an `extra` word, or the pointers of a
+  record in place inside `T, optional`, behind its flag). Records in place
+  inside other records have their pointers flattened into their holder's
+  map. Copy, drop and compare are driven by these tables, one routine for
+  every type (`src/typed/mem.rs`): generated code will do the same work
+  at the same offsets, and these routines are its reference. The checker
+  now also keeps the fields of each option of a choice with fields
+  (`Types::variant`), which layouts need and the type table did not have.
+- **Texts** (§3.3). `value::Text` is `#[repr(C)]`, 24 bytes: 16 bytes of
+  head, then the address of the shared string at `TEXT_DATA_AT` (16). The
+  tag is that word, not a byte: null for a text kept in place (head: the
+  length in bytes, the length in characters, the bytes, then zeros), else
+  the shared string (head: the view's byte range and character range,
+  four `u32`). Two texts kept in place are equal when their first two
+  words are. A text never has `1` there, which `text, optional` uses for
+  `missing`. All zero bytes are the empty text. Generated code may rely on
+  this layout; the counts of shared strings stay `Arc`'s until T8.
+- **Optional values** (§3.4). As the table of §3.4, with: a choice's
+  `missing` is the null word (option numbers are odd, `(n << 1) | 1`, and
+  an answer outside the list is the address of a counted block holding
+  its text, so neither is null), not a reserved option number; `integer,
+  optional` is a flag byte at 0 and the `i64` at 8; a record in place has
+  its flag byte after its fields, and only then are the pointers inside it
+  looked at (`Ptr::Guarded`).
+- **A field left out is not a field that is `missing`.** Today a record
+  made without an optional field (`ticket { title: "x" }`) and one made
+  with it `missing` print differently (`"due": null` or nothing) and are
+  not equal (`is`). So a record keeps one bit per optional field, after
+  its `extra` word, set when the field is left out; `ToDyn` leaves such a
+  field out, and `FromDyn` sets the bit for an optional field the value
+  does not have.
+- **Records** (§3.5). Every record type, declared or structural, has the
+  `extra` word in T3: which types never receive a wider record is the
+  closed-type analysis of T10. Fields are placed by alignment (8 before
+  1), then as declared; the `extra` word and the bits come after them; a
+  record's alignment is 8. A record is **in place** when it does not hold
+  itself through records in place (directly, or through `optional` fields
+  of records in place: lists, tables, choices with fields and boxed
+  records are pointers and break the chain) and its fields take at most
+  8 words (64 bytes), the `extra` word and the bits on top: `token` (two
+  texts, two integers) is 72 bytes in place. Over the 36 programs of the
+  repository, 646 record types are in place and 483 boxed. A boxed record
+  is a block: the count, then the same body.
+- **Lists** (§3.6): a block of the count, the length, the room, then the
+  items in place, each the size of its layout (which is a multiple of its
+  alignment). The empty list is one static block whose count is
+  **immortal** (at or above `IMMORTAL`, never changed); `[]` allocates
+  nothing.
+- **Tables** (§3.6): a counted block holding a hash table (SipHash keyed
+  at random, as `value::Entries`) from each key to the number of its
+  item, and the items in place, in the order they were added. Keys are
+  sorted only by `ToDyn`, through `Entries`, which shows them sorted.
+- **Choices with fields** (§3.7): a block of the count, the option number
+  (a word), then that option's fields, its `extra` word and its bits. A
+  field every option has, with the same type and both optional or not,
+  is at the same offset in every option. An answer outside the list (an
+  `ask` whose `when` has `otherwise`, core.md §5.13) is the option number
+  `u64::MAX`, then its text, then the `extra` word. Each option without
+  fields has one block made with the layouts, its count immortal, given
+  for every value of it without extra fields (no allocation); an option
+  whose optional fields are all left out is allocated as any other (left
+  for T10).
+- **Counts** are atomic (`AtomicUsize`, as `Arc`'s) until T8; immortal
+  blocks are the only exception.
+- **`ToDyn`** makes exactly today's `Value`: fields sorted by name with
+  the extra fields merged in, a field left out left out, `missing` kept,
+  whole or not kept, answers as `Value::Choice`, a choice with fields as a
+  record with its `kind`.
+- **`FromDyn`** comes in two forms. `Layouts::from_dyn` (outside values:
+  inputs of a run, `prom serve`, tests) runs today's check itself,
+  `Schema::conform` with the shape of the type (`typed::schema_of`, the
+  shape `Runtime::schema` makes for the type as written), so the values
+  it accepts, the value it gives (an absent optional field becomes
+  `missing`, a text given for a choice becomes the answer, ...) and its
+  messages are today's by construction; `from_dyn_input` adds today's
+  ``input `name`: `` before them. Then the value is made typed.
+  `Layouts::adopt` makes typed a value known to have the type (made by a
+  typed flow, or an `ask`'s answer once `vm_ask` has checked it, which
+  may be an answer outside the list: an input never takes one, as
+  today). A value of another shape is an error, never undefined
+  behaviour. Types today never checks (`dyn`, structural records,
+  optional values) are adopted as they are. One pass that checks and
+  makes the typed value at once can replace `conform` later, if the
+  boundary ever shows in a profile.
+- **Compare** (`is`) is today's `==` per type, including its corners:
+  integers compare as numbers (as `f64`), `62` is `62.0`, a field left
+  out is not a field that is `missing`, extra fields compare in order of
+  their names. A stricter `same` (whole or not, the bits of numbers, how
+  each field is there) is what the round trips are checked with.
+- **Safety.** All zero bytes are, for every layout, a value that dropping
+  frees nothing for (a null block, an empty text, the `Value`
+  `Text("")`), so `FromDyn` fills zeroed memory, links each block in as
+  soon as it is made, and on a failure drops what was made. A typed value
+  must not outlive its `Layouts` (the blocks of options without fields
+  are theirs).
+- **Tested.** `src/typed/tests.rs` builds a table of types by hand (every
+  niche, records in place and boxed, recursive records and choices with
+  fields, a structural record, lists and tables of each) and checks the
+  layouts, the round trips, `is` against `==`, copies and drops, and
+  `from_dyn` against `conform`, on values made from the types
+  (`typed::values::Gen`: integers at their extremes, `2.0` kept a
+  number with a fraction, empty, 14- and 15-byte, non-ASCII and long
+  texts and views of longer ones, optional fields left out and `missing`,
+  extra fields, answers outside the list, recursion to a depth, and
+  values made wrong in one place). These run under Miri (`cargo +nightly
+  miri test --no-default-features --lib typed::`, also with
+  `-Zmiri-strict-provenance`): no undefined behaviour, no leak.
+  `tests/typed_layouts.rs` runs the same properties on every type of
+  every program of the repository (36 programs, 2,049 types, about
+  82,000 values; `from_dyn` against `conform` on 32,000 values, 20,000 of
+  them refused), and, for every input of every flow, gives the runtime
+  values `from_dyn` refuses: the runtime refuses each (18,571) when it
+  starts the flow, with the same message.
+
 ## 4. Ownership
 
 The model is the one of Lean 4 ("Counting Immutable Beans", Ullrich and
@@ -634,7 +757,7 @@ output. Gains are estimates from §8 except where measured.
 | 0 | This design, the prototype (§8) | none | — |
 | 1 | Hashed tables in the dynamic runtime (T2) | table internals | small (the checker's symbol tables); measured in T2 |
 | 2 | Types recorded by the checker; lowering uses them; structural record types (T1, done: §2.6) | none (lowering's types get better: more typed instructions hit) | 0-5%; measured (§2.6): the front end's phases in one process 183 → 176 ms (−4%); a whole command about 5 ms slower (the selfhost programs typed once per process) |
-| 3 | Layouts, `ToDyn`/`FromDyn`, fixed `Text` layout (T3) | none | 0 |
+| 3 | Layouts, `ToDyn`/`FromDyn`, fixed `Text` layout (T3, done: §3.10) | none | 0 |
 | 4 | TIR, lowering, verifier; ownership pass (T4, T5) | none (`PROM_TIR_DUMP` only) | 0 |
 | 5 | Typed VM, `PROM_ENGINE=typed` (T6) | none | estimated 2-3× over today's VM |
 | 6 | Typed native code: JIT, cache, `prom build` (T7) | none (`PROM_ENGINE=typed-native`) | estimated 6-10× over today: 20-35 ms |

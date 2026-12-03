@@ -1,0 +1,962 @@
+//! The unsafe core of typed values: counted blocks, and copy, drop,
+//! compare, `ToDyn` and `FromDyn` driven by the layouts' tables
+//! (spec/typed.md §3, §4.1). Generated code will do the same with the same
+//! offsets; until then this is the reference, tested under Miri.
+//!
+//! Every function here takes the address of a value of a [`TypeId`]
+//! (`p`, `src`, `dst`): memory at least `Layout::size` bytes long, aligned
+//! to 8, holding a value of that type made by these functions. A value
+//! must not outlive the [`Layouts`] it was made with (an option without
+//! fields points at a block the layouts keep, [`Fixed`]).
+//!
+//! **Zero is safe to drop.** Memory of all zero bytes is, for every
+//! layout, something [`Layouts::drop_value`] frees nothing for (a null
+//! block, an empty text kept in place, the `Value` `Text("")`), so
+//! `FromDyn` fills zeroed memory, links each block in as soon as it is
+//! made, and on a failure the caller drops what is there.
+
+use super::layout::{Kind, Layouts, Niche, Ptr};
+use crate::types::TypeId;
+use crate::value::{Entries, Name, TEXT_DATA_AT, TableHasher, Text, Value, name_kind};
+use std::collections::HashMap;
+use std::ptr;
+use std::sync::atomic::{AtomicUsize, Ordering, fence};
+
+/// The count of a block: a word at its start.
+pub const HEAD: usize = 8;
+/// A list's block: the count, the length, the room, then the items.
+pub const LIST_LEN: usize = 8;
+pub const LIST_CAP: usize = 16;
+pub const LIST_ITEMS: usize = 24;
+/// In a choice with fields' block, after the count: the option (a word),
+/// then the option's fields ([`super::layout::VariantOption::body`]).
+pub const VARIANT_FIELDS: usize = 8;
+/// The option word of an answer outside the list of a choice with fields;
+/// the answer's text follows, then the `extra` word.
+pub const OUTSIDE: u64 = u64::MAX;
+pub const OUTSIDE_TEXT: usize = 8;
+pub const OUTSIDE_EXTRA: usize = 32;
+pub const OUTSIDE_SIZE: usize = 40;
+/// A count at or above this is never changed: the block lives as long as
+/// whatever made it (the empty list, [`Fixed`] blocks).
+pub const IMMORTAL: usize = 1 << (usize::BITS - 2);
+
+/// A block made by Rust code: the count, then `data`.
+#[repr(C)]
+struct Boxed<T> {
+    count: AtomicUsize,
+    data: T,
+}
+
+/// A table's block: where each key's item is, and the items in place,
+/// `stride` bytes each (in words, so that they are aligned to 8).
+struct TableData {
+    index: HashMap<Text, u32, TableHasher>,
+    items: Vec<u64>,
+}
+
+/// The extra fields of an open record (spec/typed.md §3.5), sorted by
+/// name.
+type Extra = Vec<(Name, Value)>;
+
+/// The block of the empty list: never freed, never changed.
+#[repr(C)]
+struct EmptyList {
+    count: AtomicUsize,
+    len: usize,
+    cap: usize,
+}
+
+static EMPTY_LIST: EmptyList = EmptyList {
+    count: AtomicUsize::new(IMMORTAL),
+    len: 0,
+    cap: 0,
+};
+
+fn empty_list() -> *mut u8 {
+    // Only ever read (its count is immortal), never written.
+    ptr::addr_of!(EMPTY_LIST) as *mut u8
+}
+
+/// A block made once per option without fields of a choice with fields,
+/// freed with the layouts: its count is immortal.
+pub struct Fixed {
+    block: *mut u8,
+    size: usize,
+}
+
+impl std::fmt::Debug for Fixed {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("Fixed")
+    }
+}
+
+impl Fixed {
+    /// The block of option `k`, whose body is `size` bytes.
+    pub(super) fn option(k: usize, size: usize) -> Fixed {
+        // SAFETY: a new block of the size asked; the option word is in it.
+        unsafe {
+            let block = alloc_block(HEAD + size);
+            (*(block as *const AtomicUsize)).store(IMMORTAL, Ordering::Relaxed);
+            (block.add(HEAD) as *mut u64).write(k as u64);
+            Fixed {
+                block,
+                size: HEAD + size,
+            }
+        }
+    }
+
+    pub(super) fn block(&self) -> *mut u8 {
+        self.block
+    }
+}
+
+impl Drop for Fixed {
+    fn drop(&mut self) {
+        // SAFETY: made by `alloc_block(self.size)`; the values pointing at
+        // it are gone (they must not outlive the layouts).
+        unsafe { free_block_raw(self.block, self.size) }
+    }
+}
+
+fn raw_layout(size: usize) -> std::alloc::Layout {
+    std::alloc::Layout::from_size_align(size.max(HEAD), 8).expect("a block of a sane size")
+}
+
+/// A new block of `size` bytes (the count included), zeroed, counted once.
+unsafe fn alloc_block(size: usize) -> *mut u8 {
+    let layout = raw_layout(size);
+    // SAFETY: the layout is never of size zero.
+    let block = unsafe { std::alloc::alloc_zeroed(layout) };
+    if block.is_null() {
+        std::alloc::handle_alloc_error(layout);
+    }
+    // SAFETY: the block is at least a word long, and aligned to 8.
+    unsafe { (*(block as *const AtomicUsize)).store(1, Ordering::Relaxed) };
+    block
+}
+
+unsafe fn free_block_raw(block: *mut u8, size: usize) {
+    // SAFETY: made by `alloc_block(size)`.
+    unsafe { std::alloc::dealloc(block, raw_layout(size)) }
+}
+
+/// One more holder of `block`.
+#[inline]
+unsafe fn retain(block: *mut u8) {
+    // SAFETY: every block starts with its count.
+    let count = unsafe { &*(block as *const AtomicUsize) };
+    if count.load(Ordering::Relaxed) < IMMORTAL {
+        count.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// One less holder of `block`: whether it was the last (the block must be
+/// freed).
+#[inline]
+unsafe fn release(block: *mut u8) -> bool {
+    // SAFETY: every block starts with its count.
+    let count = unsafe { &*(block as *const AtomicUsize) };
+    if count.load(Ordering::Relaxed) >= IMMORTAL {
+        return false;
+    }
+    if count.fetch_sub(1, Ordering::Release) == 1 {
+        fence(Ordering::Acquire);
+        return true;
+    }
+    false
+}
+
+#[inline]
+unsafe fn rd_ptr(p: *const u8) -> *mut u8 {
+    // SAFETY: the caller gives the address of a pointer word.
+    unsafe { (p as *const *mut u8).read() }
+}
+
+#[inline]
+unsafe fn wr_ptr(p: *mut u8, v: *mut u8) {
+    // SAFETY: the caller gives the address of a pointer word.
+    unsafe { (p as *mut *mut u8).write(v) }
+}
+
+/// Whether the text at `p` holds a shared string (the word at
+/// [`TEXT_DATA_AT`] is neither null, for a text kept in place, nor 1, for
+/// `missing`).
+#[inline]
+unsafe fn text_shared(p: *const u8) -> bool {
+    // SAFETY: a text at `p`.
+    unsafe { rd_ptr(p.add(TEXT_DATA_AT)).addr() > 1 }
+}
+
+/// The word of option `n` of a choice.
+fn option_word(n: usize) -> *mut u8 {
+    ptr::without_provenance_mut((n << 1) | 1)
+}
+
+/// The record a value of a choice with fields is, as today: its `kind`
+/// and fields, in the order of their names.
+fn sorted_record(mut fields: Vec<(Name, Value)>) -> Value {
+    fields.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+    Value::sorted_record(fields)
+}
+
+impl Layouts {
+    // ----- copy and drop -----
+
+    /// Copies the value of type `t` at `src` to `dst` (uninitialized), one
+    /// more count for each pointer in it.
+    ///
+    /// # Safety
+    ///
+    /// `src` holds a value of `t` ([module docs](self)); `dst` is room for
+    /// one, not overlapping it.
+    pub unsafe fn copy(&self, t: TypeId, src: *const u8, dst: *mut u8) {
+        let l = self.get(t);
+        // SAFETY: as the caller promises.
+        unsafe {
+            ptr::copy_nonoverlapping(src, dst, l.size);
+            self.retain_ptrs(&l.pointers, src, dst);
+        }
+    }
+
+    /// After the bytes of a value are copied from `src` to `dst`: one more
+    /// count for each of `ptrs`.
+    unsafe fn retain_ptrs(&self, ptrs: &[Ptr], src: *const u8, dst: *mut u8) {
+        for p in ptrs {
+            // SAFETY: `ptrs` are those of the value at `src` and `dst`.
+            unsafe {
+                match *p {
+                    Ptr::Text(at) => {
+                        if text_shared(src.add(at)) {
+                            let t = (*(src.add(at) as *const Text)).clone();
+                            ptr::write(dst.add(at) as *mut Text, t);
+                        }
+                    }
+                    Ptr::Dyn(at) => {
+                        let v = (*(src.add(at) as *const Value)).clone();
+                        ptr::write(dst.add(at) as *mut Value, v);
+                    }
+                    Ptr::Block(at, _) | Ptr::Extra(at) => {
+                        let b = rd_ptr(src.add(at));
+                        if !b.is_null() {
+                            retain(b);
+                        }
+                    }
+                    Ptr::Choice(at) => {
+                        let b = rd_ptr(src.add(at));
+                        if !b.is_null() && b.addr() & 1 == 0 {
+                            retain(b);
+                        }
+                    }
+                    Ptr::Guarded { flag, at, inner } => {
+                        if *src.add(flag) == 0 {
+                            let ptrs = &self.get(inner).pointers;
+                            self.retain_ptrs(ptrs, src.add(at), dst.add(at));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Drops the value of type `t` at `p`: one count less for each pointer
+    /// in it, each block freed with its last count. The memory is left as
+    /// it is, to be forgotten.
+    ///
+    /// # Safety
+    ///
+    /// `p` holds a value of `t` ([module docs](self)), or zeroes, or a value
+    /// `FromDyn` left half made.
+    pub unsafe fn drop_value(&self, t: TypeId, p: *mut u8) {
+        // SAFETY: as the caller promises.
+        unsafe { self.drop_ptrs(&self.get(t).pointers, p) }
+    }
+
+    unsafe fn drop_ptrs(&self, ptrs: &[Ptr], p: *mut u8) {
+        for q in ptrs {
+            // SAFETY: `ptrs` are those of the value at `p`.
+            unsafe {
+                match *q {
+                    Ptr::Text(at) => {
+                        if text_shared(p.add(at)) {
+                            ptr::drop_in_place(p.add(at) as *mut Text);
+                        }
+                    }
+                    Ptr::Dyn(at) => ptr::drop_in_place(p.add(at) as *mut Value),
+                    Ptr::Block(at, t) => {
+                        let b = rd_ptr(p.add(at));
+                        if !b.is_null() && release(b) {
+                            self.free_block(t, b);
+                        }
+                    }
+                    Ptr::Choice(at) => {
+                        let b = rd_ptr(p.add(at));
+                        if !b.is_null() && b.addr() & 1 == 0 && release(b) {
+                            drop(Box::from_raw(b as *mut Boxed<Text>));
+                        }
+                    }
+                    Ptr::Extra(at) => {
+                        let b = rd_ptr(p.add(at));
+                        if !b.is_null() && release(b) {
+                            drop(Box::from_raw(b as *mut Boxed<Extra>));
+                        }
+                    }
+                    Ptr::Guarded { flag, at, inner } => {
+                        if *p.add(flag) == 0 {
+                            self.drop_ptrs(&self.get(inner).pointers, p.add(at));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Frees block `b` of a value of type `t`, its last count gone.
+    unsafe fn free_block(&self, t: TypeId, b: *mut u8) {
+        // SAFETY: `b` is a block of a value of `t` that nothing holds.
+        unsafe {
+            match &self.get(t).kind {
+                Kind::Record { body, .. } => {
+                    self.drop_ptrs(&body.pointers, b.add(HEAD));
+                    free_block_raw(b, HEAD + body.size);
+                }
+                Kind::List { item } => {
+                    let (len, cap) = list_len_cap(b);
+                    let il = self.get(*item);
+                    for i in 0..len {
+                        self.drop_ptrs(&il.pointers, b.add(LIST_ITEMS + i * il.size));
+                    }
+                    free_block_raw(b, LIST_ITEMS + cap * il.size);
+                }
+                Kind::Table { item } => {
+                    let mut table = Box::from_raw(b as *mut Boxed<TableData>);
+                    let il = self.get(*item);
+                    let items = table.data.items.as_mut_ptr() as *mut u8;
+                    for &i in table.data.index.values() {
+                        self.drop_ptrs(&il.pointers, items.add(i as usize * il.size));
+                    }
+                    drop(table);
+                }
+                Kind::Variant(v) => {
+                    let p = b.add(HEAD);
+                    let option = (p as *const u64).read();
+                    if option == OUTSIDE {
+                        ptr::drop_in_place(p.add(OUTSIDE_TEXT) as *mut Text);
+                        self.drop_ptrs(&[Ptr::Extra(OUTSIDE_EXTRA)], p);
+                        free_block_raw(b, HEAD + OUTSIDE_SIZE);
+                    } else {
+                        let o = &v.options[option as usize];
+                        self.drop_ptrs(&o.body.pointers, p);
+                        free_block_raw(b, HEAD + o.body.size);
+                    }
+                }
+                _ => unreachable!("a block of a list, table, record or choice with fields"),
+            }
+        }
+    }
+
+    // ----- missing -----
+
+    /// Writes `missing` at `p`, a value of type `t`: an optional value,
+    /// `missing`, `nothing` or `dyn`. What was there is overwritten, not
+    /// dropped.
+    unsafe fn write_missing(&self, t: TypeId, p: *mut u8) -> bool {
+        // SAFETY: room for a value of `t` at `p`.
+        unsafe {
+            match &self.get(t).kind {
+                Kind::Unit => true,
+                Kind::Dyn => {
+                    ptr::write(p as *mut Value, Value::Missing);
+                    true
+                }
+                Kind::Optional { inner, niche } => match *niche {
+                    Niche::Same => self.write_missing(*inner, p),
+                    Niche::Null => {
+                        wr_ptr(p, ptr::null_mut());
+                        true
+                    }
+                    Niche::Text => {
+                        ptr::write_bytes(p, 0, TEXT_DATA_AT);
+                        wr_ptr(p.add(TEXT_DATA_AT), ptr::without_provenance_mut(1));
+                        true
+                    }
+                    Niche::Byte(b) => {
+                        *p = b;
+                        true
+                    }
+                    Niche::Flag { flag, .. } => {
+                        *p.add(flag) = 1;
+                        true
+                    }
+                },
+                _ => false,
+            }
+        }
+    }
+
+    /// Whether the value of type `t` at `p` is `missing`.
+    unsafe fn is_missing(&self, t: TypeId, p: *const u8) -> bool {
+        // SAFETY: a value of `t` at `p`.
+        unsafe {
+            match &self.get(t).kind {
+                Kind::Unit => true,
+                Kind::Dyn => matches!(*(p as *const Value), Value::Missing),
+                Kind::Optional { inner, niche } => match *niche {
+                    Niche::Same => self.is_missing(*inner, p),
+                    Niche::Null => rd_ptr(p).is_null(),
+                    Niche::Text => rd_ptr(p.add(TEXT_DATA_AT)).addr() == 1,
+                    Niche::Byte(b) => *p == b,
+                    Niche::Flag { flag, .. } => *p.add(flag) == 1,
+                },
+                _ => false,
+            }
+        }
+    }
+
+    // ----- ToDyn -----
+
+    /// The `Value` of the value of type `t` at `p`, as today's runtime has
+    /// it (spec/typed.md §3.9): records with their fields in the order of
+    /// their names, the extra fields merged in, optional fields left out
+    /// or `missing` as they were; choices as their answer; numbers whole
+    /// or not as they were.
+    ///
+    /// # Safety
+    ///
+    /// `p` holds a value of `t` ([module docs](self)).
+    pub unsafe fn to_dyn(&self, t: TypeId, p: *const u8) -> Value {
+        // SAFETY: as the caller promises.
+        unsafe {
+            match &self.get(t).kind {
+                Kind::Integer => Value::Int((p as *const i64).read()),
+                Kind::Number => match *p {
+                    super::layout::NUMBER_WHOLE => Value::Int((p.add(8) as *const i64).read()),
+                    _ => Value::Num((p.add(8) as *const f64).read()),
+                },
+                Kind::YesNo => Value::Bool(*p != 0),
+                Kind::Text => Value::Text((*(p as *const Text)).clone()),
+                Kind::Unit => Value::Missing,
+                Kind::Dyn => (*(p as *const Value)).clone(),
+                Kind::Choice { options } => match self.choice_text(options, rd_ptr(p)) {
+                    Some(t) => Value::Choice(t.clone()),
+                    None => Value::Missing,
+                },
+                Kind::List { item } => {
+                    let b = rd_ptr(p);
+                    let (len, _) = list_len_cap(b);
+                    let size = self.get(*item).size;
+                    Value::list(
+                        (0..len)
+                            .map(|i| self.to_dyn(*item, b.add(LIST_ITEMS + i * size)))
+                            .collect(),
+                    )
+                }
+                Kind::Table { item } => {
+                    let table = &*(rd_ptr(p) as *const Boxed<TableData>);
+                    let size = self.get(*item).size;
+                    let items = table.data.items.as_ptr() as *const u8;
+                    let entries: Entries = table
+                        .data
+                        .index
+                        .iter()
+                        .map(|(k, &i)| {
+                            (k.clone(), self.to_dyn(*item, items.add(i as usize * size)))
+                        })
+                        .collect();
+                    Value::table_of(entries)
+                }
+                Kind::Optional { inner, niche } => {
+                    if self.is_missing(t, p) {
+                        return Value::Missing;
+                    }
+                    let at = match niche {
+                        Niche::Flag { at, .. } => *at,
+                        _ => 0,
+                    };
+                    self.to_dyn(*inner, p.add(at))
+                }
+                Kind::Record { body, boxed } => {
+                    let base = if *boxed {
+                        rd_ptr(p).add(HEAD) as *const u8
+                    } else {
+                        p
+                    };
+                    let mut out = Vec::with_capacity(body.fields.len());
+                    self.body_to_dyn(body, base, &mut out);
+                    sorted_record(out)
+                }
+                Kind::Variant(v) => {
+                    let base = rd_ptr(p).add(HEAD) as *const u8;
+                    let option = (base as *const u64).read();
+                    let mut out = vec![];
+                    if option == OUTSIDE {
+                        let text = (*(base.add(OUTSIDE_TEXT) as *const Text)).clone();
+                        out.push((name_kind(), Value::Choice(text)));
+                        extra_to_dyn(base.add(OUTSIDE_EXTRA), &mut out);
+                    } else {
+                        let o = &v.options[option as usize];
+                        out.push((name_kind(), Value::Choice(o.name.clone())));
+                        self.body_to_dyn(&o.body, base, &mut out);
+                    }
+                    sorted_record(out)
+                }
+            }
+        }
+    }
+
+    /// The answer a choice's word stands for; `None` for `missing`.
+    fn choice_text<'a>(&self, options: &'a [Text], w: *mut u8) -> Option<&'a Text> {
+        if w.is_null() {
+            return None;
+        }
+        if w.addr() & 1 == 1 {
+            return Some(&options[w.addr() >> 1]);
+        }
+        // SAFETY: an even word that is not null is the block of an answer
+        // outside the list, which lives while the choice does.
+        Some(unsafe { &(*(w as *const Boxed<Text>)).data })
+    }
+
+    unsafe fn body_to_dyn(
+        &self,
+        body: &super::layout::Body,
+        base: *const u8,
+        out: &mut Vec<(Name, Value)>,
+    ) {
+        // SAFETY: a body of `body`'s layout at `base`.
+        unsafe {
+            for &i in body.by_name.iter() {
+                let f = &body.fields[i as usize];
+                if f.bit.is_some_and(|b| bit(base.add(body.absent), b)) {
+                    continue;
+                }
+                out.push((f.name.clone(), self.to_dyn(f.ty, base.add(f.offset))));
+            }
+            extra_to_dyn(base.add(body.extra), out);
+        }
+    }
+
+    // ----- FromDyn -----
+
+    /// Makes at `dst` the value of type `t` that `v` is, trusting that `v`
+    /// has the type (no check of outside values: see
+    /// [`Layouts::from_dyn`]); a value of another shape is an error, never
+    /// undefined behaviour.
+    ///
+    /// # Safety
+    ///
+    /// `dst` is room for a value of `t`, all zero. On `Err`, what is at
+    /// `dst` must be dropped ([`Layouts::drop_value`]) or leaks.
+    pub unsafe fn adopt_at(&self, t: TypeId, v: &Value, dst: *mut u8) -> Result<(), String> {
+        // SAFETY: as the caller promises.
+        unsafe {
+            match (&self.get(t).kind, v) {
+                (Kind::Integer, Value::Int(n)) => (dst as *mut i64).write(*n),
+                (Kind::Number, Value::Int(n)) => {
+                    *dst = super::layout::NUMBER_WHOLE;
+                    (dst.add(8) as *mut i64).write(*n);
+                }
+                (Kind::Number, Value::Num(n)) => {
+                    *dst = super::layout::NUMBER_FRACTION;
+                    (dst.add(8) as *mut f64).write(*n);
+                }
+                (Kind::YesNo, Value::Bool(b)) => *dst = u8::from(*b),
+                (Kind::Text, Value::Text(s)) => ptr::write(dst as *mut Text, s.clone()),
+                (Kind::Unit, Value::Missing) => {}
+                (Kind::Dyn, v) => ptr::write(dst as *mut Value, v.clone()),
+                (Kind::Choice { options }, Value::Choice(s)) => {
+                    let w = match options.iter().position(|o| o == s) {
+                        Some(n) => option_word(n),
+                        None => Box::into_raw(Box::new(Boxed {
+                            count: AtomicUsize::new(1),
+                            data: s.clone(),
+                        })) as *mut u8,
+                    };
+                    wr_ptr(dst, w);
+                }
+                (Kind::List { item }, Value::List(items)) => {
+                    if items.is_empty() {
+                        wr_ptr(dst, empty_list());
+                        return Ok(());
+                    }
+                    let size = self.get(*item).size;
+                    let b = alloc_block(LIST_ITEMS + items.len() * size);
+                    (b.add(LIST_LEN) as *mut usize).write(items.len());
+                    (b.add(LIST_CAP) as *mut usize).write(items.len());
+                    wr_ptr(dst, b);
+                    for (i, x) in items.iter().enumerate() {
+                        self.adopt_at(*item, x, b.add(LIST_ITEMS + i * size))?;
+                    }
+                }
+                (Kind::Table { item }, Value::Table(entries)) => {
+                    let size = self.get(*item).size;
+                    let words = (entries.len() * size).div_ceil(8);
+                    let table = Box::into_raw(Box::new(Boxed {
+                        count: AtomicUsize::new(1),
+                        data: TableData {
+                            index: HashMap::with_capacity_and_hasher(
+                                entries.len(),
+                                TableHasher::default(),
+                            ),
+                            items: vec![0u64; words],
+                        },
+                    }));
+                    wr_ptr(dst, table as *mut u8);
+                    let items = (*table).data.items.as_mut_ptr() as *mut u8;
+                    for (i, (k, x)) in entries.iter().enumerate() {
+                        (*table).data.index.insert(k.clone(), i as u32);
+                        self.adopt_at(*item, x, items.add(i * size))?;
+                    }
+                }
+                (Kind::Optional { .. }, Value::Missing) => {
+                    self.write_missing(t, dst);
+                }
+                (Kind::Optional { inner, niche }, v) => {
+                    let at = match niche {
+                        Niche::Flag { at, .. } => *at,
+                        _ => 0,
+                    };
+                    self.adopt_at(*inner, v, dst.add(at))?;
+                }
+                (Kind::Record { body, boxed }, Value::Record(r)) => {
+                    let base = if *boxed {
+                        let b = alloc_block(HEAD + body.size);
+                        wr_ptr(dst, b);
+                        b.add(HEAD)
+                    } else {
+                        dst
+                    };
+                    self.adopt_body(body, r.iter(), base)?;
+                }
+                (Kind::Variant(var), Value::Record(r)) => {
+                    let kind = match r.kind() {
+                        Some(Value::Choice(k) | Value::Text(k)) => k,
+                        _ => {
+                            return Err(format!(
+                                "expected a value of a choice with fields, got {}",
+                                v.kind()
+                            ));
+                        }
+                    };
+                    let rest = r.iter().filter(|(n, _)| n.as_str() != "kind");
+                    match var.options.iter().position(|o| o.name == *kind) {
+                        Some(k) => {
+                            let o = &var.options[k];
+                            if let Some(fixed) = &o.fixed
+                                && r.len() == 1
+                            {
+                                wr_ptr(dst, fixed.block());
+                                return Ok(());
+                            }
+                            let b = alloc_block(HEAD + o.body.size);
+                            wr_ptr(dst, b);
+                            (b.add(HEAD) as *mut u64).write(k as u64);
+                            self.adopt_body(&o.body, rest, b.add(HEAD))?;
+                        }
+                        None => {
+                            let b = alloc_block(HEAD + OUTSIDE_SIZE);
+                            wr_ptr(dst, b);
+                            let base = b.add(HEAD);
+                            (base as *mut u64).write(OUTSIDE);
+                            ptr::write(base.add(OUTSIDE_TEXT) as *mut Text, kind.clone());
+                            let extra: Extra = rest.map(|(n, x)| (n.clone(), x.clone())).collect();
+                            write_extra(base.add(OUTSIDE_EXTRA), extra);
+                        }
+                    }
+                }
+                (_, v) => return Err(format!("expected {}, got {}", self.expected(t), v.kind())),
+            }
+        }
+        Ok(())
+    }
+
+    /// The fields `fields` (in the order of their names) as the body
+    /// `body` at `base` (zeroed): the declared ones in place, `missing` for
+    /// an optional field left out (with its bit set), the others as extra
+    /// fields.
+    unsafe fn adopt_body<'v>(
+        &self,
+        body: &super::layout::Body,
+        fields: impl Iterator<Item = (&'v Name, &'v Value)>,
+        base: *mut u8,
+    ) -> Result<(), String> {
+        let mut seen = vec![false; body.fields.len()];
+        let mut extra: Extra = vec![];
+        for (n, x) in fields {
+            match body.index.get(n.as_str()) {
+                Some(&i) => {
+                    let f = &body.fields[i as usize];
+                    seen[i as usize] = true;
+                    // SAFETY: the field's room in the body.
+                    unsafe { self.adopt_at(f.ty, x, base.add(f.offset)) }
+                        .map_err(|e| format!("{}: {e}", f.name))?;
+                }
+                None => extra.push((n.clone(), x.clone())),
+            }
+        }
+        for (f, seen) in body.fields.iter().zip(seen) {
+            if seen {
+                continue;
+            }
+            match f.bit {
+                // SAFETY: the field's room, and the body's bits.
+                Some(b) => unsafe {
+                    self.write_missing(f.ty, base.add(f.offset));
+                    set_bit(base.add(body.absent), b);
+                },
+                None => return Err(format!("missing `{}`", f.name)),
+            }
+        }
+        // SAFETY: the body's `extra` word.
+        unsafe { write_extra(base.add(body.extra), extra) };
+        Ok(())
+    }
+
+    /// What a value of type `t` is, for the errors of `adopt`.
+    fn expected(&self, t: TypeId) -> &'static str {
+        match &self.get(t).kind {
+            Kind::Integer => "an integer",
+            Kind::Number => "a number",
+            Kind::YesNo => "yes/no",
+            Kind::Text => "text",
+            Kind::Unit => "missing",
+            Kind::Dyn => "a value",
+            Kind::Choice { .. } => "an answer",
+            Kind::List { .. } => "a list",
+            Kind::Table { .. } => "a table",
+            Kind::Optional { inner, .. } => self.expected(*inner),
+            Kind::Record { .. } => "a record",
+            Kind::Variant(_) => "a value of a choice with fields",
+        }
+    }
+
+    // ----- compare -----
+
+    /// Whether the values of type `t` at `a` and `b` are equal: as `is`
+    /// compares them today (`Value`'s `==`: numbers by value, `62` and
+    /// `62.0` equal; a field left out differs from one that is `missing`)
+    /// or, with `strict`, whether they are the same value down to whole or
+    /// not, the bits of numbers and how each field is there.
+    ///
+    /// # Safety
+    ///
+    /// `a` and `b` hold values of `t` ([module docs](self)).
+    pub unsafe fn compare(&self, t: TypeId, a: *const u8, b: *const u8, strict: bool) -> bool {
+        // SAFETY: as the caller promises.
+        unsafe {
+            match &self.get(t).kind {
+                Kind::Integer => {
+                    let (x, y) = ((a as *const i64).read(), (b as *const i64).read());
+                    if strict { x == y } else { x as f64 == y as f64 }
+                }
+                Kind::Number => {
+                    if strict {
+                        *a == *b
+                            && (a.add(8) as *const u64).read() == (b.add(8) as *const u64).read()
+                    } else {
+                        number(a) == number(b)
+                    }
+                }
+                Kind::YesNo => *a == *b,
+                Kind::Text => (*(a as *const Text)).as_str() == (*(b as *const Text)).as_str(),
+                Kind::Unit => true,
+                Kind::Dyn => {
+                    let (x, y) = (&*(a as *const Value), &*(b as *const Value));
+                    if strict { same_value(x, y) } else { x == y }
+                }
+                Kind::Choice { options } => {
+                    self.choice_text(options, rd_ptr(a)).map(Text::as_str)
+                        == self.choice_text(options, rd_ptr(b)).map(Text::as_str)
+                }
+                Kind::List { item } => {
+                    let (x, y) = (rd_ptr(a), rd_ptr(b));
+                    let ((n, _), (m, _)) = (list_len_cap(x), list_len_cap(y));
+                    let size = self.get(*item).size;
+                    n == m
+                        && (0..n).all(|i| {
+                            let at = LIST_ITEMS + i * size;
+                            self.compare(*item, x.add(at), y.add(at), strict)
+                        })
+                }
+                Kind::Table { item } => {
+                    let x = &(*(rd_ptr(a) as *const Boxed<TableData>)).data;
+                    let y = &(*(rd_ptr(b) as *const Boxed<TableData>)).data;
+                    let size = self.get(*item).size;
+                    let (xi, yi) = (x.items.as_ptr() as *const u8, y.items.as_ptr() as *const u8);
+                    x.index.len() == y.index.len()
+                        && x.index.iter().all(|(k, &i)| match y.index.get(k) {
+                            Some(&j) => self.compare(
+                                *item,
+                                xi.add(i as usize * size),
+                                yi.add(j as usize * size),
+                                strict,
+                            ),
+                            None => false,
+                        })
+                }
+                Kind::Optional { inner, niche } => {
+                    let (ma, mb) = (self.is_missing(t, a), self.is_missing(t, b));
+                    if ma || mb {
+                        return ma == mb;
+                    }
+                    let at = match niche {
+                        Niche::Flag { at, .. } => *at,
+                        _ => 0,
+                    };
+                    self.compare(*inner, a.add(at), b.add(at), strict)
+                }
+                Kind::Record { body, boxed } => {
+                    let (x, y) = if *boxed {
+                        let (x, y) = (rd_ptr(a), rd_ptr(b));
+                        if strict && x == y {
+                            return true;
+                        }
+                        (x.add(HEAD) as *const u8, y.add(HEAD) as *const u8)
+                    } else {
+                        (a, b)
+                    };
+                    self.compare_body(body, x, y, strict)
+                }
+                Kind::Variant(v) => {
+                    let (x, y) = (rd_ptr(a), rd_ptr(b));
+                    if strict && x == y {
+                        return true;
+                    }
+                    let (x, y) = (x.add(HEAD) as *const u8, y.add(HEAD) as *const u8);
+                    let (o, p) = ((x as *const u64).read(), (y as *const u64).read());
+                    if o != p {
+                        return false;
+                    }
+                    if o == OUTSIDE {
+                        (*(x.add(OUTSIDE_TEXT) as *const Text)).as_str()
+                            == (*(y.add(OUTSIDE_TEXT) as *const Text)).as_str()
+                            && compare_extra(x.add(OUTSIDE_EXTRA), y.add(OUTSIDE_EXTRA), strict)
+                    } else {
+                        self.compare_body(&v.options[o as usize].body, x, y, strict)
+                    }
+                }
+            }
+        }
+    }
+
+    unsafe fn compare_body(
+        &self,
+        body: &super::layout::Body,
+        x: *const u8,
+        y: *const u8,
+        strict: bool,
+    ) -> bool {
+        // SAFETY: bodies of `body`'s layout at `x` and `y`.
+        unsafe {
+            body.fields.iter().all(|f| {
+                if let Some(b) = f.bit {
+                    let (ax, ay) = (bit(x.add(body.absent), b), bit(y.add(body.absent), b));
+                    if ax || ay {
+                        return ax == ay;
+                    }
+                }
+                self.compare(f.ty, x.add(f.offset), y.add(f.offset), strict)
+            }) && compare_extra(x.add(body.extra), y.add(body.extra), strict)
+        }
+    }
+}
+
+/// The value of a number, as today's `==` compares numbers.
+unsafe fn number(p: *const u8) -> f64 {
+    // SAFETY: a number at `p`.
+    unsafe {
+        match *p {
+            super::layout::NUMBER_WHOLE => (p.add(8) as *const i64).read() as f64,
+            _ => (p.add(8) as *const f64).read(),
+        }
+    }
+}
+
+unsafe fn list_len_cap(b: *const u8) -> (usize, usize) {
+    // SAFETY: a list's block.
+    unsafe {
+        (
+            (b.add(LIST_LEN) as *const usize).read(),
+            (b.add(LIST_CAP) as *const usize).read(),
+        )
+    }
+}
+
+unsafe fn bit(bits: *const u8, b: u32) -> bool {
+    // SAFETY: the bits of a body.
+    unsafe { *bits.add(b as usize / 8) & (1 << (b % 8)) != 0 }
+}
+
+unsafe fn set_bit(bits: *mut u8, b: u32) {
+    // SAFETY: the bits of a body.
+    unsafe { *bits.add(b as usize / 8) |= 1 << (b % 8) }
+}
+
+/// The extra fields at the `extra` word `p`.
+unsafe fn extra<'a>(p: *const u8) -> &'a [(Name, Value)] {
+    // SAFETY: an `extra` word: null, or a block of extra fields.
+    unsafe {
+        let b = rd_ptr(p);
+        if b.is_null() {
+            return &[];
+        }
+        &(*(b as *const Boxed<Extra>)).data
+    }
+}
+
+unsafe fn extra_to_dyn(p: *const u8, out: &mut Vec<(Name, Value)>) {
+    // SAFETY: an `extra` word.
+    out.extend(unsafe { extra(p) }.iter().cloned());
+}
+
+/// Writes the extra fields `fields` at the `extra` word `p`.
+unsafe fn write_extra(p: *mut u8, fields: Extra) {
+    if fields.is_empty() {
+        return;
+    }
+    let b = Box::into_raw(Box::new(Boxed {
+        count: AtomicUsize::new(1),
+        data: fields,
+    }));
+    // SAFETY: an `extra` word.
+    unsafe { wr_ptr(p, b as *mut u8) }
+}
+
+unsafe fn compare_extra(x: *const u8, y: *const u8, strict: bool) -> bool {
+    // SAFETY: `extra` words.
+    let (x, y) = unsafe { (extra(x), extra(y)) };
+    x.len() == y.len()
+        && x.iter().zip(y).all(|((n, a), (m, b))| {
+            n.as_str() == m.as_str() && if strict { same_value(a, b) } else { a == b }
+        })
+}
+
+/// Whether `a` and `b` are the same value, not only equal: the same kinds
+/// everywhere (`2` is not `2.0`, a text is not an answer), the same bits
+/// of numbers, the same fields in the same order.
+pub fn same_value(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Text(x), Value::Text(y)) | (Value::Choice(x), Value::Choice(y)) => {
+            x.as_str() == y.as_str()
+        }
+        (Value::Int(x), Value::Int(y)) => x == y,
+        (Value::Num(x), Value::Num(y)) => x.to_bits() == y.to_bits(),
+        (Value::Bool(x), Value::Bool(y)) => x == y,
+        (Value::Missing, Value::Missing) => true,
+        (Value::List(x), Value::List(y)) => {
+            x.len() == y.len() && x.iter().zip(y.iter()).all(|(a, b)| same_value(a, b))
+        }
+        (Value::Record(x), Value::Record(y)) => {
+            x.len() == y.len()
+                && x.iter()
+                    .zip(y.iter())
+                    .all(|((n, a), (m, b))| n.as_str() == m.as_str() && same_value(a, b))
+        }
+        (Value::Table(x), Value::Table(y)) => {
+            x.len() == y.len()
+                && x.iter()
+                    .all(|(k, a)| y.get(k.as_str()).is_some_and(|b| same_value(a, b)))
+        }
+        _ => false,
+    }
+}

@@ -8,6 +8,16 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Changed
 
+- Typed layouts and conversions (PROM-54, M9 T3; spec/typed.md §3.10),
+  used by no engine yet: every type of a project gets a fixed layout
+  (size, alignment, offsets, where its counted pointers are, how
+  `missing` is told apart in `T, optional`, records in place or boxed),
+  with copy, drop and compare driven by it, and `ToDyn`/`FromDyn` between
+  typed memory and today's values, with today's checks of outside values
+  and their messages. Tested on every type of every program of the
+  repository, and under Miri. `value::Text` has a fixed `repr(C)` layout
+  (24 bytes; the address of a shared string at byte 16, null for a text
+  kept in place), so generated code can read texts; output is unchanged.
 - Lowering takes the types of values from the checker instead of inferring
   them again (PROM-52, M9 T1; spec/typed.md §2.6, spec/ir.md §4). The
   checker keeps the type of every expression, the type each record written

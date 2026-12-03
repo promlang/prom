@@ -62,6 +62,9 @@ pub enum Type {
 /// optional (its type is then `Optional`).
 pub type FieldType = (String, TypeId, bool);
 
+/// An option of a choice with fields: its name and its fields.
+pub type VariantOption = (String, Box<[FieldType]>);
+
 /// What is known of the variables of one flow.
 #[derive(Debug, Default)]
 pub struct FlowTypes {
@@ -98,6 +101,9 @@ pub struct Types {
     exprs: HashMap<usize, TypeId, BuildAddr>,
     /// The fields of each declared record type met.
     fields: HashMap<TypeId, Box<[FieldType]>>,
+    /// The options of each choice with fields met: the name of each, and
+    /// its fields (none for an option without).
+    variants: HashMap<TypeId, Box<[VariantOption]>>,
     /// The answer type of each `ask`, by the address of the statement.
     asks: HashMap<usize, TypeId, BuildAddr>,
     /// By the address of the flow's declaration.
@@ -178,6 +184,29 @@ impl Types {
 
     pub fn set_fields(&mut self, record: TypeId, fields: Vec<FieldType>) {
         self.fields.insert(record, fields.into());
+    }
+
+    /// The options of a choice with fields, once known; `None` for a
+    /// choice without fields.
+    pub fn variant(&self, choice: TypeId) -> Option<&[VariantOption]> {
+        self.variants.get(&choice).map(|o| &o[..])
+    }
+
+    pub fn has_variant(&self, choice: TypeId) -> bool {
+        self.variants.contains_key(&choice)
+    }
+
+    pub fn set_variant(&mut self, choice: TypeId, options: Vec<VariantOption>) {
+        self.variants.insert(choice, options.into());
+    }
+
+    /// How many types the table holds: their ids are `0..len`.
+    pub fn len(&self) -> usize {
+        self.table.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.table.is_empty()
     }
 
     /// A type as prom writes it, for dumps and messages.

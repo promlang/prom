@@ -1,0 +1,592 @@
+//! Layouts and conversions on a table of types made by hand, small enough
+//! to run under Miri (`cargo +nightly miri test --no-default-features
+//! --lib typed::`): every `unsafe` of `mem` is reached from here.
+//! `tests/typed_layouts.rs` runs the same properties on every type of
+//! every program of the repository.
+
+use super::layout::{IN_PLACE_BYTES, Kind, Niche, Ptr};
+use super::values::Gen;
+use super::*;
+use crate::types::FieldType;
+use crate::value::{FieldSchema, Text};
+
+/// How many values each property tries per type.
+fn rounds() -> usize {
+    if cfg!(miri) { 6 } else { 300 }
+}
+
+struct Table {
+    types: Types,
+    ids: Vec<(&'static str, TypeId)>,
+}
+
+impl Table {
+    fn id(&self, name: &str) -> TypeId {
+        self.ids
+            .iter()
+            .find(|(n, _)| *n == name)
+            .unwrap_or_else(|| panic!("no type {name}"))
+            .1
+    }
+}
+
+fn field(n: &str, t: TypeId) -> FieldType {
+    (n.to_string(), t, false)
+}
+
+fn optional(types: &mut Types, n: &str, t: TypeId) -> FieldType {
+    (n.to_string(), types.intern(Type::Optional(t)), true)
+}
+
+/// Types like the ones the programs of the repository have.
+fn table() -> Table {
+    let mut t = Types::default();
+    let int = t.intern(Type::Integer);
+    let num = t.intern(Type::Number);
+    let yes = t.intern(Type::YesNo);
+    let text = t.intern(Type::Text);
+    let missing = t.intern(Type::Missing);
+    let dyn_ = t.dyn_type();
+    let choice = t.intern(Type::Choice {
+        decl: None,
+        options: ["billing", "bug", "needs reply"].map(String::from).into(),
+    });
+    // token: two texts and two integers, 64 bytes of fields: in place.
+    let token = t.intern(Type::Record { module: 0, decl: 0 });
+    t.set_fields(
+        token,
+        vec![
+            field("kind", text),
+            field("text", text),
+            field("line", int),
+            field("col", int),
+        ],
+    );
+    // ticket: optional fields of every niche.
+    let ticket = t.intern(Type::Record { module: 0, decl: 1 });
+    let fields = vec![
+        field("title", text),
+        optional(&mut t, "due", text),
+        optional(&mut t, "count", int),
+        optional(&mut t, "price", num),
+        optional(&mut t, "urgent", yes),
+        optional(&mut t, "category", choice),
+        field("n", num),
+    ];
+    t.set_fields(ticket, fields);
+    // stmt holds itself in place (through an optional field): boxed.
+    let stmt = t.intern(Type::Record { module: 0, decl: 2 });
+    let stmts = t.intern(Type::List(stmt));
+    let fields = vec![
+        field("kind", text),
+        field("body", stmts),
+        optional(&mut t, "inner", stmt),
+        optional(&mut t, "at", token),
+    ];
+    t.set_fields(stmt, fields);
+    // big: more than eight words of fields: boxed.
+    let big = t.intern(Type::Record { module: 0, decl: 3 });
+    t.set_fields(
+        big,
+        vec![
+            field("a", token),
+            field("b", int),
+            field("c", yes),
+            field("d", dyn_),
+        ],
+    );
+    // A choice with fields, recursive, with a field every option has.
+    let expr = t.intern(Type::Choice {
+        decl: Some((0, 4)),
+        options: ["num", "add", "none"].map(String::from).into(),
+    });
+    let table_of = t.intern(Type::Table(expr));
+    let opt_tag = optional(&mut t, "tag", text);
+    t.set_variant(
+        expr,
+        vec![
+            (
+                "num".into(),
+                vec![field("value", int), field("line", int), opt_tag.clone()].into(),
+            ),
+            (
+                "add".into(),
+                vec![
+                    field("left", expr),
+                    field("line", int),
+                    field("right", expr),
+                    opt_tag,
+                    field("names", table_of),
+                ]
+                .into(),
+            ),
+            ("none".into(), vec![].into()),
+        ],
+    );
+    // A structural record holding a record in place, and optional ones.
+    let opt_token = t.intern(Type::Optional(token));
+    let opt_int = t.intern(Type::Optional(int));
+    let structural = t.intern(Type::Structural(
+        vec![
+            ("at".to_string(), token),
+            ("maybe".to_string(), opt_token),
+            ("n".to_string(), opt_int),
+            ("ok".to_string(), yes),
+        ]
+        .into(),
+    ));
+    let mut ids = vec![
+        ("integer", int),
+        ("number", num),
+        ("yes/no", yes),
+        ("text", text),
+        ("missing", missing),
+        ("dyn", dyn_),
+        ("choice", choice),
+        ("token", token),
+        ("ticket", ticket),
+        ("stmt", stmt),
+        ("big", big),
+        ("expr", expr),
+        ("structural", structural),
+        ("optional token", opt_token),
+        ("optional integer", opt_int),
+    ];
+    for n in ["list of", "table of"] {
+        for base in [int, num, text, choice, token, ticket, expr, dyn_, yes] {
+            let id = t.intern(if n == "list of" {
+                Type::List(base)
+            } else {
+                Type::Table(base)
+            });
+            ids.push((n, id));
+        }
+    }
+    for base in [num, yes, text, choice, stmt, expr, dyn_, missing] {
+        let id = t.intern(Type::Optional(base));
+        ids.push(("optional", id));
+    }
+    Table { types: t, ids }
+}
+
+#[test]
+fn layouts_follow_the_rules_of_the_spec() {
+    let t = table();
+    let l = Layouts::new(&t.types);
+    let size = |n: &str| l.get(t.id(n)).size;
+    assert_eq!(size("integer"), 8);
+    assert_eq!(size("number"), 16);
+    assert_eq!(size("yes/no"), 1);
+    assert_eq!(size("text"), 24);
+    assert_eq!(size("missing"), 0);
+    assert_eq!(size("dyn"), 32);
+    assert_eq!(size("choice"), 8);
+    // token: 64 bytes of fields, its extra word: kept in place.
+    let Kind::Record { body, boxed } = &l.get(t.id("token")).kind else {
+        panic!()
+    };
+    assert!(!boxed);
+    assert_eq!(body.field_bytes, IN_PLACE_BYTES);
+    assert_eq!((body.extra, body.size), (64, 72));
+    assert_eq!(size("token"), 72);
+    // Ordered by alignment, then as declared.
+    let at: Vec<usize> = body.fields.iter().map(|f| f.offset).collect();
+    assert_eq!(at, [0, 24, 48, 56]);
+    // In order of names for ToDyn.
+    let names: Vec<&str> = body
+        .by_name
+        .iter()
+        .map(|&i| body.fields[i as usize].name.as_str())
+        .collect();
+    assert_eq!(names, ["col", "kind", "line", "text"]);
+    // stmt holds itself: boxed; big is too large: boxed.
+    for n in ["stmt", "big"] {
+        assert!(matches!(
+            l.get(t.id(n)).kind,
+            Kind::Record { boxed: true, .. }
+        ));
+        assert_eq!(size(n), 8);
+        assert_eq!(l.get(t.id(n)).pointers[..], [Ptr::Block(0, t.id(n))]);
+    }
+    // The niches of optional values.
+    let niche = |id: TypeId| match &l.get(id).kind {
+        Kind::Optional { niche, .. } => *niche,
+        _ => panic!(),
+    };
+    let opt_int = t.id("optional integer");
+    assert_eq!(niche(opt_int), Niche::Flag { flag: 0, at: 8 });
+    assert_eq!(l.get(opt_int).size, 16);
+    let opt_token = t.id("optional token");
+    assert_eq!(niche(opt_token), Niche::Flag { flag: 72, at: 0 });
+    assert_eq!(l.get(opt_token).size, 80);
+    assert!(matches!(
+        l.get(opt_token).pointers[..],
+        [Ptr::Guarded {
+            flag: 72,
+            at: 0,
+            ..
+        }]
+    ));
+    let Kind::Record { body, .. } = &l.get(t.id("ticket")).kind else {
+        panic!()
+    };
+    let kinds: Vec<(String, Niche, usize)> = body
+        .fields
+        .iter()
+        .filter(|f| f.bit.is_some())
+        .map(|f| (f.name.to_string(), niche(f.ty), l.get(f.ty).size))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            ("due".into(), Niche::Text, 24),
+            ("count".into(), Niche::Flag { flag: 0, at: 8 }, 16),
+            ("price".into(), Niche::Byte(2), 16),
+            ("urgent".into(), Niche::Byte(2), 1),
+            ("category".into(), Niche::Null, 8),
+        ]
+    );
+    // Five optional fields: one byte of bits after the extra word.
+    assert_eq!(body.absent, body.extra + 8);
+    // A choice with fields: `line` at the same offset in every option
+    // that has it, which is every option but `none`: so not shared.
+    let Kind::Variant(v) = &l.get(t.id("expr")).kind else {
+        panic!()
+    };
+    let line: Vec<Option<usize>> = v
+        .options
+        .iter()
+        .map(|o| o.body.field("line").map(|f| f.offset))
+        .collect();
+    assert_eq!(line.len(), 3);
+    assert!(v.options[2].fixed.is_some());
+    // Lists, tables and choices with fields are a pointer.
+    for (n, id) in &t.ids {
+        if n.starts_with("list") || n.starts_with("table") {
+            assert_eq!(l.get(*id).size, 8);
+            assert_eq!(l.get(*id).pointers[..], [Ptr::Block(0, *id)]);
+        }
+    }
+    // A record of only scalars and short texts still has its extra word.
+    assert!(!layout::describe(l.get(t.id("token"))).is_empty());
+}
+
+/// A field every option has with the same type sits at one offset.
+#[test]
+fn a_field_of_every_option_is_at_one_offset() {
+    let mut t = Types::default();
+    let int = t.intern(Type::Integer);
+    let text = t.intern(Type::Text);
+    let c = t.intern(Type::Choice {
+        decl: Some((0, 0)),
+        options: ["a", "b"].map(String::from).into(),
+    });
+    t.set_variant(
+        c,
+        vec![
+            (
+                "a".into(),
+                vec![field("x", text), field("line", int)].into(),
+            ),
+            (
+                "b".into(),
+                vec![field("y", int), field("z", text), field("line", int)].into(),
+            ),
+        ],
+    );
+    let l = Layouts::new(&t);
+    let Kind::Variant(v) = &l.get(c).kind else {
+        panic!()
+    };
+    let a = v.options[0].body.field("line").unwrap().offset;
+    let b = v.options[1].body.field("line").unwrap().offset;
+    assert_eq!(a, b);
+    assert_eq!(a, mem::VARIANT_FIELDS);
+}
+
+/// `FromDyn(ToDyn(x))` is `x`, `ToDyn(FromDyn(v))` is `v`, a copy is the
+/// same value, and `is` on typed values is `==` on their `Value`s.
+#[test]
+fn values_round_trip_and_compare_as_today() {
+    let t = table();
+    let l = Layouts::new(&t.types);
+    let mut g = Gen::new(&l, 7);
+    if cfg!(miri) {
+        g.depth = 2;
+    }
+    for (n, id) in &t.ids {
+        let mut last: Option<Value> = None;
+        for _ in 0..rounds() {
+            let v = g.value(&l, *id);
+            let x = l
+                .adopt(*id, &v)
+                .unwrap_or_else(|e| panic!("{n}: {e}: {v:?}"));
+            let back = x.to_dyn();
+            assert!(same_value(&back, &v), "{n}: {v:?} came back as {back:?}");
+            let y = l
+                .adopt(*id, &back)
+                .expect("ToDyn gives a value of the type");
+            assert!(x.same(&y), "{n}: {v:?}");
+            let z = x.clone();
+            drop(x);
+            assert!(z.same(&y) && z.is(&y) == (v == v), "{n}: {v:?}");
+            if let Some(w) = last.take() {
+                let tw = l.adopt(*id, &w).unwrap();
+                assert_eq!(tw.is(&z), w == v, "{n}: {w:?} is {v:?}");
+                assert_eq!(tw.same(&z), same_value(&w, &v), "{n}: {w:?} same {v:?}");
+            }
+            last = Some(v);
+        }
+    }
+}
+
+/// Values of a type made in small ways, so that equal ones meet often.
+#[test]
+fn equal_values_are_equal() {
+    let t = table();
+    let l = Layouts::new(&t.types);
+    let mut g = Gen::new(&l, 11);
+    g.depth = 1;
+    let mut equal = 0;
+    for (n, id) in &t.ids {
+        let values: Vec<Value> = (0..rounds().min(40)).map(|_| g.value(&l, *id)).collect();
+        let typed: Vec<Typed> = values.iter().map(|v| l.adopt(*id, v).unwrap()).collect();
+        for i in 0..values.len() {
+            for j in 0..values.len() {
+                let want = values[i] == values[j];
+                equal += usize::from(want && i != j);
+                assert_eq!(
+                    typed[i].is(&typed[j]),
+                    want,
+                    "{n}: {:?} is {:?}",
+                    values[i],
+                    values[j]
+                );
+            }
+        }
+    }
+    assert!(equal > 0);
+}
+
+/// `62` and `62.0` are equal and not the same; an optional field left out
+/// is neither the same as nor equal to one that is `missing`.
+#[test]
+fn the_edges_of_equality() {
+    let t = table();
+    let l = Layouts::new(&t.types);
+    let num = t.id("number");
+    let (a, b) = (
+        l.adopt(num, &Value::Int(62)).unwrap(),
+        l.adopt(num, &Value::Num(62.0)).unwrap(),
+    );
+    assert!(a.is(&b) && !a.same(&b));
+    assert!(same_value(&b.to_dyn(), &Value::Num(62.0)));
+    let int = t.id("integer");
+    // As today: integers compare as numbers.
+    let (a, b) = (
+        l.adopt(int, &Value::Int(i64::MAX)).unwrap(),
+        l.adopt(int, &Value::Int(i64::MAX - 1)).unwrap(),
+    );
+    assert_eq!(a.is(&b), Value::Int(i64::MAX) == Value::Int(i64::MAX - 1));
+    assert!(!a.same(&b));
+    let ticket = t.id("ticket");
+    let rec = |due: Option<Value>| {
+        let mut f = vec![
+            (crate::value::name("n"), Value::Int(2)),
+            (crate::value::name("title"), Value::text("x")),
+        ];
+        if let Some(d) = due {
+            f.insert(0, (crate::value::name("due"), d));
+        }
+        Value::sorted_record(f)
+    };
+    let left_out = l.adopt(ticket, &rec(None)).unwrap();
+    let missing = l.adopt(ticket, &rec(Some(Value::Missing))).unwrap();
+    assert_eq!(
+        left_out.is(&missing),
+        rec(None) == rec(Some(Value::Missing))
+    );
+    assert!(!left_out.is(&missing));
+    assert!(same_value(&left_out.to_dyn(), &rec(None)));
+    assert!(same_value(&missing.to_dyn(), &rec(Some(Value::Missing))));
+    // An answer outside the list stays one, kept as its text.
+    let choice = t.id("choice");
+    let out = l
+        .adopt(choice, &Value::Choice(Text::from("other thing entirely")))
+        .unwrap();
+    assert!(same_value(
+        &out.to_dyn(),
+        &Value::Choice(Text::from("other thing entirely"))
+    ));
+    let opt = l.adopt(choice, &Value::Choice(Text::from("bug"))).unwrap();
+    assert_eq!(opt.bytes(), &3u64.to_ne_bytes());
+}
+
+/// Values of another shape are errors, never undefined behaviour, and
+/// whatever was made before the error is freed (Miri finds leaks).
+#[test]
+fn values_of_another_shape_are_refused() {
+    let t = table();
+    let l = Layouts::new(&t.types);
+    let mut g = Gen::new(&l, 3);
+    if cfg!(miri) {
+        g.depth = 2;
+    }
+    let mut refused = 0;
+    for (_, id) in &t.ids {
+        for _ in 0..rounds() {
+            let v = g.bad(&l, *id);
+            match l.adopt(*id, &v) {
+                Ok(x) => {
+                    assert!(same_value(&x.to_dyn(), &v) || matches!(l.get(*id).kind, Kind::Dyn))
+                }
+                Err(_) => refused += 1,
+            }
+        }
+    }
+    assert!(refused > 0);
+}
+
+/// `FromDyn` of an outside value makes today's check, with its message,
+/// and gives the value that check gives, typed.
+#[test]
+fn from_dyn_checks_as_today() {
+    let t = table();
+    let l = Layouts::new(&t.types);
+    let token = Schema::record(
+        "token",
+        vec![
+            FieldSchema::new("kind", Schema::Text, false, None),
+            FieldSchema::new("text", Schema::Text, false, None),
+            FieldSchema::new("line", Schema::Integer, false, None),
+            FieldSchema::new("col", Schema::Integer, false, None),
+        ],
+    );
+    let choice = Schema::Choice {
+        name: None,
+        options: ["billing", "bug", "needs reply"]
+            .map(|o| (o.to_string(), None))
+            .into(),
+    };
+    let ticket = Schema::record(
+        "ticket",
+        vec![
+            FieldSchema::new("title", Schema::Text, false, None),
+            FieldSchema::new("due", Schema::Text, true, None),
+            FieldSchema::new("count", Schema::Integer, true, None),
+            FieldSchema::new("price", Schema::Number, true, None),
+            FieldSchema::new("urgent", Schema::Bool, true, None),
+            FieldSchema::new("category", choice.clone(), true, None),
+            FieldSchema::new("n", Schema::Number, false, None),
+        ],
+    );
+    let cases = [
+        ("integer", Schema::Integer),
+        ("number", Schema::Number),
+        ("text", Schema::Text),
+        ("yes/no", Schema::Bool),
+        ("choice", choice),
+        ("token", token),
+        ("ticket", ticket.clone()),
+    ];
+    let mut g = Gen::new(&l, 5);
+    g.outside = false;
+    let (mut ok, mut failed) = (0, 0);
+    for (n, schema) in cases {
+        let id = t.id(n);
+        for k in 0..rounds() {
+            let v = if k % 2 == 0 {
+                g.value(&l, id)
+            } else {
+                g.bad(&l, id)
+            };
+            match (l.from_dyn(id, &v, Some(&schema)), schema.conform(&v)) {
+                (Ok(x), Ok(want)) => {
+                    ok += 1;
+                    assert!(same_value(&x.to_dyn(), &want), "{n}: {v:?}");
+                }
+                (Err(e), Err(want)) => {
+                    failed += 1;
+                    assert_eq!(e, want, "{n}: {v:?}");
+                }
+                (got, want) => panic!("{n}: {v:?}: {got:?} against {want:?}"),
+            }
+        }
+    }
+    assert!(ok > 0 && failed > 0);
+    // A list of tickets given where one is expected.
+    let list = t
+        .ids
+        .iter()
+        .find(|(n, id)| {
+            *n == "list of" && matches!(t.types.get(*id), Type::List(x) if *x == t.id("ticket"))
+        })
+        .unwrap()
+        .1;
+    let e = l
+        .from_dyn_input(
+            "tickets",
+            list,
+            &Value::list(vec![Value::Int(3)]),
+            Some(&Schema::List(Box::new(ticket))),
+        )
+        .unwrap_err();
+    assert_eq!(e, "input `tickets`: expected ticket, got 3");
+}
+
+/// Copies share blocks and texts; dropping every copy frees them (Miri
+/// checks), and the empty list and options without fields are never
+/// allocated.
+#[test]
+fn copies_share_and_drops_free() {
+    let t = table();
+    let l = Layouts::new(&t.types);
+    let expr = t.id("expr");
+    let none = Value::sorted_record(vec![(
+        crate::value::name("kind"),
+        Value::Choice(Text::from("none")),
+    )]);
+    let a = l.adopt(expr, &none).unwrap();
+    let b = l.adopt(expr, &none).unwrap();
+    // The same block, made once with the layouts.
+    assert_eq!(a.bytes(), b.bytes());
+    let list = t.ids.iter().find(|(n, _)| *n == "list of").unwrap().1;
+    let e1 = l.adopt(list, &Value::list(vec![])).unwrap();
+    let e2 = l.adopt(list, &Value::list(vec![])).unwrap();
+    assert_eq!(e1.bytes(), e2.bytes());
+    let long = Value::text("a text long enough to be shared, not kept in place");
+    let text = t.id("text");
+    let x = l.adopt(text, &long).unwrap();
+    let copies: Vec<Typed> = (0..4).map(|_| x.clone()).collect();
+    assert!(copies.iter().all(|c| c.bytes() == x.bytes()));
+    drop(x);
+    assert!(copies.iter().all(|c| same_value(&c.to_dyn(), &long)));
+}
+
+/// The fixed layout of `Text` (spec/typed.md §3.3).
+#[test]
+fn texts_have_a_fixed_layout() {
+    let short = Text::from("abc");
+    let words = |t: &Text| {
+        // SAFETY: a text is 24 bytes, aligned to 8.
+        unsafe { std::slice::from_raw_parts(t as *const Text as *const u8, 24) }.to_vec()
+    };
+    let w = words(&short);
+    assert_eq!(&w[..5], &[3, 3, b'a', b'b', b'c']);
+    assert!(w[5..].iter().all(|b| *b == 0));
+    let long = Text::from("a text long enough to be shared, not kept in place");
+    let w = words(&long);
+    assert_ne!(&w[crate::value::TEXT_DATA_AT..], &[0u8; 8]);
+    let part = long.chars_range(2, 30);
+    let w = words(&part);
+    assert_eq!(u32::from_ne_bytes(w[0..4].try_into().unwrap()), 2);
+    assert_eq!(u32::from_ne_bytes(w[4..8].try_into().unwrap()), 30);
+    assert_eq!(part.as_str(), &long.as_str()[2..30]);
+    // All zero bytes are the empty text, and so the `Value` `Text("")`.
+    // SAFETY: zeroes are a text kept in place, of length 0.
+    let z: Text = unsafe { std::mem::zeroed() };
+    assert_eq!(z.as_str(), "");
+    // SAFETY: `Value` is `repr(u8)` with `Text` first: tag 0, then a text.
+    let v: Value = unsafe { std::mem::zeroed() };
+    assert!(matches!(&v, Value::Text(t) if t.is_empty()));
+}

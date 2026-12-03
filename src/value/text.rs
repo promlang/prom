@@ -1,0 +1,579 @@
+//! [`Text`], with the fixed layout generated code reads (spec/typed.md
+//! §3.3).
+
+use super::{Value, same_bytes};
+use std::fmt;
+use std::ops::Deref;
+use std::sync::{Arc, OnceLock};
+
+/// A piece of text.
+///
+/// A short text (at most [`INLINE`] bytes: a name, a keyword, a character,
+/// a number written out) is kept in the value itself, so making, copying
+/// and dropping it allocates nothing and touches no shared count. A longer
+/// one is a view of a shared, immutable string: taking a part of it
+/// (`part`, `split`, `lines`, `trim`) makes a new view of the same string
+/// instead of copying it, and positions are counted in characters in
+/// constant time: a view that is all ASCII counts characters as bytes, any
+/// other string builds an index of its characters the first time a
+/// position in it is needed. So a program that walks a text character by
+/// character with `part(t, i, i)` takes time linear in the length of the
+/// text, not quadratic.
+///
+/// A view keeps its whole string alive, like a slice does.
+///
+/// # Layout
+///
+/// The layout is fixed (`repr(C)`, 24 bytes, aligned to 8), so that
+/// generated code can read a text without calling the runtime
+/// (spec/typed.md §3.3):
+///
+/// | Bytes | Kept in the value ([`TEXT_DATA_AT`] word null) | A view of a shared string |
+/// |---|---|---|
+/// | 0 | the length in bytes, at most [`INLINE`] | `start`: the first byte of the view (`u32`, native order) |
+/// | 1 | the length in characters | |
+/// | 2..16 | the bytes, then zeros | `end`, `char_start`, `char_end` (`u32` each) |
+/// | 16..24 | null | the address of the shared string |
+///
+/// So the word at [`TEXT_DATA_AT`] tells the two apart, and two texts kept
+/// in the value are equal exactly when their first two words are. A text
+/// never has `1` there: typed layouts use it for `missing`
+/// (spec/typed.md §3.4).
+#[repr(C)]
+pub struct Text {
+    head: [u8; 16],
+    /// Null, or a pointer given up by `Arc::<TextData>::into_raw`.
+    data: *const TextData,
+}
+
+/// The longest text kept in the value itself, in bytes.
+pub const INLINE: usize = 14;
+
+/// Where the address of the shared string is, in a [`Text`].
+pub const TEXT_DATA_AT: usize = 16;
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<Text>() == 24);
+const _: () = assert!(std::mem::offset_of!(Text, data) == TEXT_DATA_AT);
+
+// The shared string is behind an `Arc`, whose count is atomic, and is
+// never changed while it is shared (`push_str` changes it only when this
+// view is the only one).
+unsafe impl Send for Text {}
+unsafe impl Sync for Text {}
+
+/// Copies `src` (at most [`INLINE`] bytes) to the start of `dst`, with
+/// two copies of a fixed size that may overlap rather than a call of
+/// `memcpy`.
+#[inline(always)]
+fn copy_short(dst: &mut [u8], src: &[u8]) {
+    let n = src.len();
+    debug_assert!(n <= INLINE && dst.len() >= INLINE);
+    if n >= 8 {
+        dst[..8].copy_from_slice(&src[..8]);
+        dst[n - 8..n].copy_from_slice(&src[n - 8..]);
+    } else if n >= 4 {
+        dst[..4].copy_from_slice(&src[..4]);
+        dst[n - 4..n].copy_from_slice(&src[n - 4..]);
+    } else {
+        for (d, s) in dst.iter_mut().zip(src) {
+            *d = *s;
+        }
+    }
+}
+
+/// An offset in a text, as [`Text`] keeps it.
+fn offset(n: usize) -> u32 {
+    u32::try_from(n).expect("a text of 4 GiB or more")
+}
+
+pub(super) struct TextData {
+    pub(super) s: String,
+    ascii: bool,
+    /// For a string that is not all ASCII: the byte offset of each character,
+    /// then the length of the string. Built on first use.
+    index: OnceLock<Box<[usize]>>,
+}
+
+impl TextData {
+    /// The byte offset of character number `c` (counted from 0).
+    fn byte_of(&self, c: usize) -> usize {
+        if self.ascii {
+            return c;
+        }
+        self.index.get_or_init(|| {
+            self.s
+                .char_indices()
+                .map(|(i, _)| i)
+                .chain(std::iter::once(self.s.len()))
+                .collect()
+        })[c]
+    }
+}
+
+/// How many characters `s` has.
+fn char_count(s: &str) -> usize {
+    if s.is_ascii() {
+        s.len()
+    } else {
+        s.chars().count()
+    }
+}
+
+/// A view of a shared string, as its parts.
+struct View<'a> {
+    data: &'a TextData,
+    start: u32,
+    end: u32,
+    char_start: u32,
+    char_end: u32,
+}
+
+impl Text {
+    pub fn new(s: String) -> Text {
+        if let Some(t) = Text::short(&s) {
+            return t;
+        }
+        let ascii = s.is_ascii();
+        let (end, char_end) = (s.len(), if ascii { s.len() } else { char_count(&s) });
+        Text::view_of(
+            Arc::new(TextData {
+                s,
+                ascii,
+                index: OnceLock::new(),
+            }),
+            [0, offset(end), 0, offset(char_end)],
+        )
+    }
+
+    /// A view of `data`: bytes `range[0]..range[1]`, characters
+    /// `range[2]..range[3]`.
+    #[inline]
+    fn view_of(data: Arc<TextData>, range: [u32; 4]) -> Text {
+        let mut head = [0u8; 16];
+        for (i, r) in range.iter().enumerate() {
+            head[4 * i..4 * i + 4].copy_from_slice(&r.to_ne_bytes());
+        }
+        Text {
+            head,
+            data: Arc::into_raw(data),
+        }
+    }
+
+    /// The parts of a view of a shared string; `None` for a text kept in
+    /// the value.
+    #[inline(always)]
+    fn view(&self) -> Option<View<'_>> {
+        if self.data.is_null() {
+            return None;
+        }
+        let at = |i: usize| {
+            u32::from_ne_bytes(self.head[4 * i..4 * i + 4].try_into().expect("four bytes"))
+        };
+        Some(View {
+            // SAFETY: a non-null `data` comes from `Arc::into_raw`, and this
+            // text holds one count of it.
+            data: unsafe { &*self.data },
+            start: at(0),
+            end: at(1),
+            char_start: at(2),
+            char_end: at(3),
+        })
+    }
+
+    /// Another count of the shared string of a view.
+    #[inline]
+    fn data_arc(&self) -> Arc<TextData> {
+        debug_assert!(!self.data.is_null());
+        // SAFETY: as in `view`; the count taken is given to the new `Arc`.
+        unsafe {
+            Arc::increment_strong_count(self.data);
+            Arc::from_raw(self.data)
+        }
+    }
+
+    /// `s` kept in the value itself, when it is short enough.
+    #[inline]
+    fn short(s: &str) -> Option<Text> {
+        (s.len() <= INLINE).then(|| Text::inline(s, char_count(s)))
+    }
+
+    /// `s`, at most [`INLINE`] bytes and `chars` characters, kept in the
+    /// value itself.
+    #[inline]
+    fn inline(s: &str, chars: usize) -> Text {
+        let mut head = [0u8; 16];
+        head[0] = s.len() as u8;
+        head[1] = chars as u8;
+        copy_short(&mut head[2..], s.as_bytes());
+        Text {
+            head,
+            data: std::ptr::null(),
+        }
+    }
+
+    #[inline]
+    pub fn as_str(&self) -> &str {
+        match self.view() {
+            Some(v) => &v.data.s[v.start as usize..v.end as usize],
+            // SAFETY: the bytes were copied from a whole `str`
+            // (`Text::inline`), so they are valid UTF-8.
+            None => unsafe {
+                std::str::from_utf8_unchecked(&self.head[2..2 + self.head[0] as usize])
+            },
+        }
+    }
+
+    /// Whether the text is `s`: the lengths first, then the bytes.
+    #[inline]
+    pub fn is(&self, s: &str) -> bool {
+        same_bytes(self.as_bytes(), s.as_bytes())
+    }
+
+    /// Whether the two texts are the same. Two texts kept in the value
+    /// itself are compared whole, in two words: the bytes past the length
+    /// of such a text are always zero.
+    #[inline(always)]
+    pub(crate) fn same(&self, other: &Text) -> bool {
+        if self.data.is_null() && other.data.is_null() {
+            return self.head == other.head;
+        }
+        same_bytes(self.as_bytes(), other.as_bytes())
+    }
+
+    /// A text kept in the value itself, as two words: equal texts kept so
+    /// have equal words (see [`Text::same`]). `None` for a longer text.
+    #[inline(always)]
+    pub(crate) fn words(&self) -> Option<[u64; 2]> {
+        if !self.data.is_null() {
+            return None;
+        }
+        let (lo, hi) = self.head.split_at(8);
+        Some([
+            u64::from_ne_bytes(lo.try_into().expect("8 bytes")),
+            u64::from_ne_bytes(hi.try_into().expect("8 bytes")),
+        ])
+    }
+
+    /// Whether the text is kept in the value itself (dropping it frees
+    /// nothing).
+    #[inline(always)]
+    pub(crate) fn is_inline(&self) -> bool {
+        self.data.is_null()
+    }
+
+    /// How many characters the text has.
+    #[inline]
+    pub fn char_len(&self) -> usize {
+        match self.view() {
+            Some(v) => (v.char_end - v.char_start) as usize,
+            None => self.head[1] as usize,
+        }
+    }
+
+    /// Whether every character of the text is ASCII (one byte each).
+    #[inline]
+    fn ascii(&self) -> bool {
+        self.len() == self.char_len()
+    }
+
+    /// Characters `from..to`, counted from 0 with `to` excluded, clamped to
+    /// the text. Shares the string, or copies a short part.
+    #[inline]
+    pub fn chars_range(&self, from: usize, to: usize) -> Text {
+        // A view of a longer string, all ASCII (a character is a byte),
+        // and a short part of it, the commonest case: the part is copied
+        // straight from the bytes.
+        if let Some(v) = self.view()
+            && v.end - v.start == v.char_end - v.char_start
+        {
+            let to = to.min((v.char_end - v.char_start) as usize);
+            let from = from.min(to);
+            if to - from <= INLINE {
+                let (b, e) = (v.start as usize + from, v.start as usize + to);
+                let bytes = &v.data.s.as_bytes()[b..e];
+                // SAFETY: ASCII bytes are a whole UTF-8 string.
+                return Text::inline(unsafe { std::str::from_utf8_unchecked(bytes) }, to - from);
+            }
+        }
+        self.chars_range_any(from, to)
+    }
+
+    fn chars_range_any(&self, from: usize, to: usize) -> Text {
+        let to = to.min(self.char_len());
+        let from = from.min(to);
+        let Some(v) = self.view() else {
+            let s = self.as_str();
+            if self.ascii() {
+                return Text::inline(&s[from..to], to - from);
+            }
+            let mut at = s.char_indices().map(|(i, _)| i).chain([s.len()]);
+            let b = at.nth(from).unwrap_or(s.len());
+            let e = if to == from {
+                b
+            } else {
+                at.nth(to - from - 1).unwrap_or(s.len())
+            };
+            return Text::inline(&s[b..e], to - from);
+        };
+        let (cs, ce) = (v.char_start as usize + from, v.char_start as usize + to);
+        let (b, e) = if self.ascii() {
+            // A view that is all ASCII: a character is a byte.
+            (v.start as usize + from, v.start as usize + to)
+        } else {
+            (v.data.byte_of(cs), v.data.byte_of(ce))
+        };
+        if e - b <= INLINE {
+            return Text::inline(&v.data.s[b..e], ce - cs);
+        }
+        Text::view_of(
+            self.data_arc(),
+            [offset(b), offset(e), offset(cs), offset(ce)],
+        )
+    }
+
+    /// Views of `pieces`, which must be slices of `self.as_str()` that do not
+    /// overlap, in order (as `split` or `lines` give them). The characters
+    /// before each piece are counted once, so the whole call takes time
+    /// linear in the length of the text.
+    pub fn pieces<'a>(
+        &'a self,
+        pieces: impl IntoIterator<Item = &'a str> + 'a,
+    ) -> impl Iterator<Item = Text> + 'a {
+        let whole = self.as_str();
+        let base = whole.as_ptr() as usize;
+        let ascii = self.ascii();
+        let count = move |from: usize, to: usize| {
+            if ascii {
+                to - from
+            } else {
+                char_count(&whole[from..to])
+            }
+        };
+        // The byte and character offsets in `whole` reached so far.
+        let (mut byte, mut chars) = (0, 0);
+        pieces.into_iter().map(move |p| {
+            let start = p.as_ptr() as usize - base;
+            let end = start + p.len();
+            assert!(byte <= start && end <= whole.len(), "not a piece in order");
+            chars += count(byte, start);
+            let char_start = chars;
+            chars += count(start, end);
+            byte = end;
+            match self.view() {
+                Some(v) if p.len() > INLINE => Text::view_of(
+                    self.data_arc(),
+                    [
+                        v.start + offset(start),
+                        v.start + offset(end),
+                        v.char_start + offset(char_start),
+                        v.char_start + offset(chars),
+                    ],
+                ),
+                _ => Text::inline(p, chars - char_start),
+            }
+        })
+    }
+
+    /// Each character, in order, as a text (kept in the value itself).
+    pub fn characters(&self) -> Vec<Value> {
+        let s = self.as_str();
+        let mut out = Vec::with_capacity(self.char_len());
+        if self.ascii() {
+            out.extend(s.bytes().map(|b| {
+                let mut head = [0u8; 16];
+                head[0] = 1;
+                head[1] = 1;
+                head[2] = b;
+                Value::Text(Text {
+                    head,
+                    data: std::ptr::null(),
+                })
+            }));
+        } else {
+            out.extend(
+                s.char_indices()
+                    .map(|(i, c)| Value::Text(Text::inline(&s[i..i + c.len_utf8()], 1))),
+            );
+        }
+        out
+    }
+
+    /// A whole number written in decimal, as `Display` writes it.
+    pub fn of_int(n: i64) -> Text {
+        let mut buf = [0u8; 20];
+        let mut at = buf.len();
+        let mut m = n.unsigned_abs();
+        loop {
+            at -= 1;
+            buf[at] = b'0' + (m % 10) as u8;
+            m /= 10;
+            if m == 0 {
+                break;
+            }
+        }
+        let digits = std::str::from_utf8(&buf[at..]).expect("digits");
+        if n >= 0 {
+            return Text::from(digits);
+        }
+        let mut t = Text::from("-");
+        t.push_str(digits);
+        t
+    }
+
+    /// The text on its own: a view of a part of a longer string is copied,
+    /// so that keeping it (a key of a table) does not keep the whole string.
+    pub fn compact(self) -> Text {
+        match self.view() {
+            Some(v) if v.start != 0 || v.end as usize != v.data.s.len() => {
+                Text::from(self.as_str())
+            }
+            _ => self,
+        }
+    }
+
+    /// Appends `more`: in place when this view is the only one of its string
+    /// and covers all of it, or when the whole is still short; otherwise
+    /// into a new string.
+    pub fn push_str(&mut self, more: &str) {
+        if more.is_empty() {
+            return;
+        }
+        match self.view() {
+            Some(v) if v.start == 0 && v.end as usize == v.data.s.len() => {
+                let char_end = v.char_end as usize;
+                // SAFETY: `data` holds one count of the string (see `view`);
+                // it is given back below without being dropped.
+                let mut arc = std::mem::ManuallyDrop::new(unsafe { Arc::from_raw(self.data) });
+                if let Some(data) = Arc::get_mut(&mut arc) {
+                    data.s.push_str(more);
+                    data.ascii &= more.is_ascii();
+                    data.index = OnceLock::new();
+                    let end = offset(data.s.len());
+                    let char_end = offset(char_end + char_count(more));
+                    self.head[4..8].copy_from_slice(&end.to_ne_bytes());
+                    self.head[12..16].copy_from_slice(&char_end.to_ne_bytes());
+                    return;
+                }
+            }
+            None if self.head[0] as usize + more.len() <= INLINE => {
+                let at = 2 + self.head[0] as usize;
+                self.head[at..at + more.len()].copy_from_slice(more.as_bytes());
+                self.head[0] += more.len() as u8;
+                self.head[1] += char_count(more) as u8;
+                return;
+            }
+            _ => {}
+        }
+        // Room to grow: a text that is appended to once is often appended
+        // to again (`a + b + c`, `set x to x + more`).
+        let len = self.len() + more.len();
+        let mut s = String::with_capacity(len.max(2 * self.len()).max(32));
+        s.push_str(self);
+        s.push_str(more);
+        *self = Text::new(s);
+    }
+
+    /// For tests: whether the text is a view of a shared string, and the
+    /// length of that whole string.
+    #[cfg(test)]
+    pub(super) fn shared_len(&self) -> Option<usize> {
+        self.view().map(|v| v.data.s.len())
+    }
+}
+
+impl Clone for Text {
+    #[inline(always)]
+    fn clone(&self) -> Text {
+        if !self.data.is_null() {
+            // SAFETY: as in `Text::view`; the new text holds the new count.
+            unsafe { Arc::increment_strong_count(self.data) };
+        }
+        Text {
+            head: self.head,
+            data: self.data,
+        }
+    }
+}
+
+impl Drop for Text {
+    #[inline(always)]
+    fn drop(&mut self) {
+        if !self.data.is_null() {
+            // SAFETY: as in `Text::view`; this text's count is given back.
+            drop(unsafe { Arc::from_raw(self.data) });
+        }
+    }
+}
+
+impl Deref for Text {
+    type Target = str;
+    fn deref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl From<String> for Text {
+    fn from(s: String) -> Text {
+        Text::new(s)
+    }
+}
+
+impl From<&str> for Text {
+    fn from(s: &str) -> Text {
+        Text::short(s).unwrap_or_else(|| Text::new(s.to_string()))
+    }
+}
+
+impl PartialEq for Text {
+    fn eq(&self, other: &Text) -> bool {
+        self.same(other)
+    }
+}
+
+impl Eq for Text {}
+
+/// Texts are ordered as their strings are: by Unicode code point (the byte
+/// order of UTF-8).
+impl PartialOrd for Text {
+    fn partial_cmp(&self, other: &Text) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Text {
+    fn cmp(&self, other: &Text) -> std::cmp::Ordering {
+        self.as_str().cmp(other.as_str())
+    }
+}
+
+/// Hashed as its string is, so a table of texts is found by `str`.
+impl std::hash::Hash for Text {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        self.as_str().hash(h)
+    }
+}
+
+impl std::borrow::Borrow<str> for Text {
+    fn borrow(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl PartialEq<str> for Text {
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl fmt::Debug for Text {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        fmt::Debug::fmt(self.as_str(), f)
+    }
+}
+
+impl fmt::Display for Text {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}

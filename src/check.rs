@@ -2506,8 +2506,29 @@ impl<'a> Checker<'a> {
         }
         if let Ty::Choice(c) = t {
             self.choice_ids.insert(*c, id);
+            // Kept after the choice: an option may hold the choice again.
+            if self.is_variant(*c) && !self.types.has_variant(id) {
+                self.variant_options(*c, id);
+            }
         }
         id
+    }
+
+    /// Keeps the fields of each option of the choice with fields `c`
+    /// (`TypeId` `id`), for layouts (spec/typed.md §3.7).
+    fn variant_options(&mut self, c: usize, id: TypeId) {
+        // Marked first, so that an option holding the choice stops here.
+        self.types.set_variant(id, vec![]);
+        let mut options = vec![];
+        for o in self.choices[c].options.clone() {
+            let fields = self.option_fields(c, &o).unwrap_or_default();
+            let fields = fields
+                .iter()
+                .map(|(n, t, opt)| (n.clone(), self.type_id(t), *opt))
+                .collect::<Vec<_>>();
+            options.push((o, fields.into()));
+        }
+        self.types.set_variant(id, options);
     }
 
     fn type_id_new(&mut self, t: &Ty) -> TypeId {
