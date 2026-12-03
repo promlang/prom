@@ -2231,7 +2231,7 @@ impl<'p> Lower<'_, 'p, '_> {
         self.names.extend(callee.names.iter().cloned());
         for u in callee.updates.iter() {
             self.updates.push(UpdateInfo {
-                name: u.name,
+                name: u.name.clone(),
                 keep: u.keep.clone(),
             });
         }
@@ -2241,7 +2241,7 @@ impl<'p> Lower<'_, 'p, '_> {
                 names: p
                     .names
                     .iter()
-                    .map(|(n, _)| (*n, AtomicU32::new(0)))
+                    .map(|(n, _)| (n.clone(), AtomicU32::new(0)))
                     .collect(),
                 unset: match p.unset {
                     Ok(c) => Ok(c + cb),

@@ -90,13 +90,27 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
     already in that form, and so does the Rust lexer for an ASCII name;
     the virtual machine reads `list[i]`, runs these tests and checks the
     inputs of a flow run in place without leaving its loop when nothing
-    can fail; a field name is made once and kept for the process, so
-    copying one changes no count of references.
+    can fail; a field name the program writes is made once and kept for
+    the process, so copying one changes no count of references.
   - `--selfhost` on `prom run`, `test` and `serve` reads the prom
     parser's tree back from its values, without making JSON of them first.
   - `tests/selfhost_bench.rs` gains `phases`: the lexer, parser and
     checker timed apart on `selfhost/` and on `examples/`, and the whole
     command.
+
+### Fixed
+
+- Field names read from data are no longer all kept for the life of the
+  process (PROM-47). Every key of a JSON object (an input sent to
+  `prom serve`, an answer read as JSON, a provider's response) became a
+  field name kept until the process ended, so a long-running
+  `prom serve` sent JSON with ever new keys grew its memory without
+  bound. Now the names a program writes are kept, as are names from data
+  the program already knows; at most 1024 other names from data, each at
+  most 64 bytes, are kept too, and past that a name from data is owned by
+  the values that use it and freed with them. Copying a kept name is
+  still copying an address, and names are equal by their text wherever
+  they are kept.
 
 ## [0.6.0] - 2026-12-02
 

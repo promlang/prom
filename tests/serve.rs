@@ -510,3 +510,44 @@ fn the_front_end_written_in_prom_serves_the_same() {
         assert_eq!(r.body["result"], "Yes, size M is in stock.", "{extra:?}");
     }
 }
+
+/// The resident memory of a process, in kilobytes.
+fn rss_kb(pid: u32) -> u64 {
+    let out = Command::new("ps")
+        .args(["-o", "rss=", "-p", &pid.to_string()])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().parse().unwrap()
+}
+
+/// PROM-47: requests whose JSON has ever new keys (field names) do not
+/// grow the server's memory without bound: names read from data are not
+/// all kept for the life of the process.
+#[test]
+fn fresh_keys_in_requests_do_not_grow_memory() {
+    let dir = project("fresh_keys", "reply", REPLY);
+    let s = serve(&dir, "reply.prom", &[], None);
+    let mut n = 0;
+    let mut send = |requests: usize| {
+        for _ in 0..requests {
+            let mut body = String::from(r#"{"junk": {"#);
+            for k in 0..10_000 {
+                if k > 0 {
+                    body.push(',');
+                }
+                body.push_str(&format!(r#""a-fresh-field-name-{n:08}-{k:05}": 1"#));
+            }
+            body.push_str("}}");
+            n += 1;
+            // Read in full, then refused: `message` is missing.
+            let r = post(&s.addr, "/flows/reply", &body);
+            assert_eq!(r.status, 400, "{}", r.text);
+        }
+    };
+    send(10);
+    let warm = rss_kb(s.child.id());
+    // 400,000 new names: about 40 MB if each were kept.
+    send(40);
+    let grown = rss_kb(s.child.id()).saturating_sub(warm);
+    assert!(grown < 12_000, "memory grew by {grown} KB");
+}

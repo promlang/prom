@@ -4,11 +4,12 @@
 //! prom parser gives for a file (`parser.read_of`).
 //!
 //! A field name is written once per entry and then by its number, and read
-//! back as the shared name of [`crate::value::name`], as the interpreter
-//! makes them.
+//! back by [`crate::value::data_name`]: the shared name the interpreter
+//! makes when the program knows it, without keeping every name of the
+//! data for the rest of the process.
 
 use super::bytes::{Reader, Writer};
-use crate::value::{Name, Value, name};
+use crate::value::{Name, Value, data_name};
 use std::collections::{BTreeMap, HashMap};
 
 pub fn encode(v: &Value) -> Vec<u8> {
@@ -166,7 +167,7 @@ impl Dec<'_> {
     fn name(&mut self) -> Option<Name> {
         let n = usize::try_from(self.r.uint()?).ok()?;
         if n == self.names.len() {
-            let k = name(self.r.str()?);
+            let k = data_name(self.r.str()?);
             self.names.push(k);
         }
         self.names.get(n).cloned()

@@ -39,23 +39,116 @@ pub enum Value {
     Table(Arc<Payload<Entries>>),
 }
 
-/// The name of a field: made once by [`name`] and kept for the rest of the
-/// process, so copying one is copying an address (no count of references
-/// to change), and two names are the same name when they are at the same
-/// address.
-#[derive(Clone, Copy)]
-pub struct Name(&'static str);
+/// The name of a field. Names written in programs (and the first few
+/// names read from data) are made once by [`name`] and kept for the rest of
+/// the process: copying one copies an address (no count of references to
+/// change), and two of them are the same name when they are at the same
+/// address. Other names read from data ([`data_name`]) are owned, counted
+/// and freed with the last value that uses them, so data with ever new
+/// names cannot grow the table of kept names without bound. Two names are
+/// equal when their texts are, wherever they are kept.
+pub struct Name {
+    ptr: std::ptr::NonNull<u8>,
+    /// The length in bytes, with [`OWNED`] set for an owned name (an
+    /// `Arc<str>` given up to `ptr`). A `str` is never longer than
+    /// `isize::MAX` bytes, so the top bit is free.
+    len: usize,
+}
+
+/// The bit of [`Name::len`] set for an owned name.
+const OWNED: usize = 1 << (usize::BITS - 1);
+
+// A kept name is a `&'static str`, an owned one an `Arc<str>`: both can be
+// shared between threads.
+unsafe impl Send for Name {}
+unsafe impl Sync for Name {}
 
 impl Name {
-    /// Whether `a` and `b` are the same name, made by [`name`]: compared by
-    /// address.
-    #[inline]
-    pub fn ptr_eq(a: &Name, b: &Name) -> bool {
-        std::ptr::eq(a.0, b.0)
+    fn kept(s: &'static str) -> Name {
+        Name {
+            ptr: std::ptr::NonNull::from(s).cast(),
+            len: s.len(),
+        }
     }
 
-    pub fn as_str(&self) -> &'static str {
-        self.0
+    fn owned(s: &str) -> Name {
+        let len = s.len();
+        let raw = Arc::into_raw(Arc::<str>::from(s));
+        Name {
+            ptr: std::ptr::NonNull::new(raw as *mut u8).expect("an Arc is never null"),
+            len: len | OWNED,
+        }
+    }
+
+    #[inline]
+    fn is_owned(&self) -> bool {
+        self.len & OWNED != 0
+    }
+
+    #[inline]
+    fn raw(&self) -> *const str {
+        std::ptr::slice_from_raw_parts(self.ptr.as_ptr() as *const u8, self.len & !OWNED)
+            as *const str
+    }
+
+    /// Whether `a` and `b` are the same name at the same address (two uses
+    /// of a name made by [`name`], or two copies of one owned name). Names
+    /// at different addresses can still be equal: see `==`.
+    #[inline]
+    pub fn ptr_eq(a: &Name, b: &Name) -> bool {
+        a.ptr == b.ptr && a.len == b.len
+    }
+
+    #[inline]
+    pub fn as_str(&self) -> &str {
+        // Kept names live for the rest of the process; owned ones as long
+        // as this `Name`, which holds a count of their `Arc`.
+        unsafe { &*self.raw() }
+    }
+
+    /// One more holder of an owned name. Out of line: most names are kept,
+    /// and copying or dropping one should stay a test of one bit.
+    #[cold]
+    #[inline(never)]
+    fn count_up(&self) {
+        // Made by `Arc::into_raw` in `Name::owned`.
+        unsafe { Arc::increment_strong_count(self.raw()) }
+    }
+
+    /// One less holder of an owned name, freed with the last.
+    #[cold]
+    #[inline(never)]
+    fn count_down(&self) {
+        // Made by `Arc::into_raw` in `Name::owned`, counted by `count_up`.
+        unsafe { Arc::decrement_strong_count(self.raw()) }
+    }
+
+    /// Whether this name is kept for the rest of the process (made by
+    /// [`name`]), rather than owned.
+    pub fn is_kept(&self) -> bool {
+        !self.is_owned()
+    }
+}
+
+impl Clone for Name {
+    #[inline]
+    fn clone(&self) -> Name {
+        if self.is_owned() {
+            self.count_up();
+        }
+        Name {
+            ptr: self.ptr,
+            len: self.len,
+        }
+    }
+}
+
+impl Drop for Name {
+    #[inline]
+    fn drop(&mut self) {
+        if self.is_owned() {
+            self.count_down();
+        }
     }
 }
 
@@ -63,20 +156,20 @@ impl Deref for Name {
     type Target = str;
     #[inline]
     fn deref(&self) -> &str {
-        self.0
+        self.as_str()
     }
 }
 
 impl std::borrow::Borrow<str> for Name {
     fn borrow(&self) -> &str {
-        self.0
+        self.as_str()
     }
 }
 
 impl PartialEq for Name {
     #[inline]
     fn eq(&self, other: &Name) -> bool {
-        Name::ptr_eq(self, other) || self.0 == other.0
+        Name::ptr_eq(self, other) || self.as_str() == other.as_str()
     }
 }
 
@@ -84,7 +177,7 @@ impl Eq for Name {}
 
 impl std::hash::Hash for Name {
     fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
-        self.0.hash(h)
+        self.as_str().hash(h)
     }
 }
 
@@ -96,19 +189,19 @@ impl PartialOrd for Name {
 
 impl Ord for Name {
     fn cmp(&self, other: &Name) -> std::cmp::Ordering {
-        self.0.cmp(other.0)
+        self.as_str().cmp(other.as_str())
     }
 }
 
 impl fmt::Debug for Name {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        fmt::Debug::fmt(self.0, f)
+        fmt::Debug::fmt(self.as_str(), f)
     }
 }
 
 impl fmt::Display for Name {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.write_str(self.0)
+        f.write_str(self.as_str())
     }
 }
 
@@ -116,22 +209,69 @@ impl fmt::Display for Name {
 /// change a shared one) copies short keys in place and shares long ones.
 pub type Entries = BTreeMap<Text, Value>;
 
-/// The name `s`, shared with every other use of the same name made by
-/// [`name`]: the field names written in programs, so that looking a field up
-/// by name mostly compares two addresses.
-pub fn name(s: &str) -> Name {
+/// The names kept for the rest of the process, and how many of them were
+/// first read from data rather than written in a program.
+struct Kept {
+    names: HashSet<&'static str>,
+    from_data: usize,
+}
+
+fn with_kept<R>(f: impl FnOnce(&mut Kept) -> R) -> R {
     use std::sync::Mutex;
-    static NAMES: Mutex<Option<HashSet<Name>>> = Mutex::new(None);
-    let mut names = NAMES.lock().unwrap_or_else(|e| e.into_inner());
-    let names = names.get_or_insert_with(HashSet::new);
-    if let Some(n) = names.get(s) {
-        return *n;
-    }
-    // Names are few (those of a program's fields, and of the fields of the
-    // values it reads), and each is kept once for the rest of the process.
-    let n = Name(Box::leak(s.to_string().into_boxed_str()));
-    names.insert(n);
-    n
+    static KEPT: Mutex<Option<Kept>> = Mutex::new(None);
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    f(kept.get_or_insert_with(|| Kept {
+        names: HashSet::new(),
+        from_data: 0,
+    }))
+}
+
+/// How many names first read from data [`data_name`] keeps for the rest of
+/// the process, at most. Past that, new names from data are owned.
+pub const DATA_NAMES_KEPT: usize = 1024;
+
+/// The longest name read from data that [`data_name`] keeps, in bytes.
+pub const DATA_NAME_KEPT_LEN: usize = 64;
+
+/// The name `s`, kept for the rest of the process and shared with every
+/// other use of the same name: for the field names written in programs
+/// (their code, their types), so that looking a field up by name mostly
+/// compares two addresses. A program has few names.
+pub fn name(s: &str) -> Name {
+    with_kept(|kept| {
+        if let Some(n) = kept.names.get(s) {
+            return Name::kept(n);
+        }
+        let n: &'static str = Box::leak(s.to_string().into_boxed_str());
+        kept.names.insert(n);
+        Name::kept(n)
+    })
+}
+
+/// The name `s` read from data (a key of a JSON object, of a record read
+/// back from the cache): the kept name when the program (or earlier data)
+/// made it already; else kept while few names from data are
+/// ([`DATA_NAMES_KEPT`], each at most [`DATA_NAME_KEPT_LEN`] bytes), and
+/// owned past that. So a long-running `prom serve` reading JSON with ever
+/// new keys keeps a bounded number of them.
+pub fn data_name(s: &str) -> Name {
+    with_kept(|kept| {
+        if let Some(n) = kept.names.get(s) {
+            return Name::kept(n);
+        }
+        if kept.from_data >= DATA_NAMES_KEPT || s.len() > DATA_NAME_KEPT_LEN {
+            return Name::owned(s);
+        }
+        let n: &'static str = Box::leak(s.to_string().into_boxed_str());
+        kept.names.insert(n);
+        kept.from_data += 1;
+        Name::kept(n)
+    })
+}
+
+/// How many names are kept for the rest of the process.
+pub fn kept_names() -> usize {
+    with_kept(|kept| kept.names.len())
 }
 
 /// The fields of a record, kept in the order of their names (Unicode code
@@ -232,7 +372,7 @@ impl Fields {
     pub fn insert_str(&mut self, k: &str, v: Value) {
         match self.0.binary_search_by(|(n, _)| (**n).cmp(k)) {
             Ok(i) => self.0[i].1 = v,
-            Err(i) => self.0.insert(i, (name(k), v)),
+            Err(i) => self.0.insert(i, (data_name(k), v)),
         }
     }
 
@@ -278,7 +418,7 @@ pub(crate) fn same_bytes(a: &[u8], b: &[u8]) -> bool {
 
 impl From<BTreeMap<String, Value>> for Fields {
     fn from(map: BTreeMap<String, Value>) -> Fields {
-        Fields(map.into_iter().map(|(k, v)| (name(&k), v)).collect())
+        Fields(map.into_iter().map(|(k, v)| (data_name(&k), v)).collect())
     }
 }
 
@@ -1698,7 +1838,7 @@ fn read_fields(
 /// fields is.
 pub(crate) fn name_kind() -> Name {
     static KIND: OnceLock<Name> = OnceLock::new();
-    *KIND.get_or_init(|| name("kind"))
+    KIND.get_or_init(|| name("kind")).clone()
 }
 
 /// A record given the shape of `fields`; the fields they do not declare
@@ -2074,6 +2214,65 @@ mod tests {
     #[test]
     fn a_value_is_small() {
         assert_eq!(std::mem::size_of::<Value>(), 32);
+    }
+
+    /// A name is two words, kept or owned, and `Option<Name>` too.
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn a_name_is_small() {
+        assert_eq!(std::mem::size_of::<Name>(), 16);
+        assert_eq!(std::mem::size_of::<Option<Name>>(), 16);
+    }
+
+    /// JSON objects with ever new keys (what a public `prom serve` may be
+    /// sent) keep a bounded number of names for the rest of the process;
+    /// the others are owned and freed with their records.
+    #[test]
+    fn names_from_data_are_kept_in_bounded_number() {
+        let before = kept_names();
+        for i in 0..20_000 {
+            let j: Json = serde_json::from_str(&format!(
+                r#"{{"fresh-key-{i}": {{"nested-key-{i}": 1}}, "id": {i}}}"#
+            ))
+            .unwrap();
+            let v = Value::from_json(&j);
+            let Value::Record(r) = &v else { panic!() };
+            assert_eq!(r.len(), 2);
+            assert!(r.get(&format!("fresh-key-{i}")).is_some());
+        }
+        // Other tests of this process may keep names at the same time:
+        // a program's names, a few.
+        let grown = kept_names() - before;
+        assert!(grown <= DATA_NAMES_KEPT + 1_000, "{grown} names kept");
+        // Long names from data are never kept.
+        let long = "k".repeat(DATA_NAME_KEPT_LEN + 1);
+        assert!(!data_name(&long).is_kept());
+    }
+
+    /// Owned and kept names of one text are the same name: equal, ordered,
+    /// hashed and looked up alike.
+    #[test]
+    fn owned_and_kept_names_are_the_same_name() {
+        let kept = name("owned-or-kept");
+        let owned = Name::owned("owned-or-kept");
+        assert!(kept.is_kept() && !owned.is_kept());
+        assert!(!Name::ptr_eq(&kept, &owned));
+        assert_eq!(kept, owned);
+        assert_eq!(kept.cmp(&owned), std::cmp::Ordering::Equal);
+        let copy = owned.clone();
+        assert!(Name::ptr_eq(&copy, &owned));
+        drop(owned);
+        assert_eq!(&*copy, "owned-or-kept");
+        let mut f = Fields::new();
+        f.insert(copy.clone(), Value::Int(1));
+        assert!(matches!(f.get_name(&kept), Some(Value::Int(1))));
+        let hint = std::sync::atomic::AtomicU32::new(0);
+        assert!(matches!(f.get_hinted(&kept, &hint), Some(Value::Int(1))));
+        f.insert(kept.clone(), Value::Int(2));
+        assert_eq!(f.len(), 1);
+        assert!(matches!(f.get_name(&copy), Some(Value::Int(2))));
+        let set: HashSet<Name> = [kept, copy].into_iter().collect();
+        assert_eq!(set.len(), 1);
     }
 
     #[test]

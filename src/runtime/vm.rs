@@ -1182,7 +1182,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                             .then_some(*key)
                     });
                     // Copies the fields first if another name shares them.
-                    Arc::make_mut(r).insert(u.name, v);
+                    Arc::make_mut(r).insert(u.name.clone(), v);
                     if let Some(key) = keep {
                         r.set_shape(key);
                     }
@@ -1294,7 +1294,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                     Some(i) => own(&mut self.stack, base, ir, rec.values[*i])?,
                     None => rec.kind.clone().unwrap_or(Value::Missing),
                 };
-                fields.push((*k, v));
+                fields.push((k.clone(), v));
             }
             return Ok(Value::sorted_record(fields));
         }
@@ -1316,7 +1316,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                     Some(i) => given[*i].take(),
                     None => rec.kind.clone(),
                 };
-                (*k, v.unwrap_or(Value::Missing))
+                (k.clone(), v.unwrap_or(Value::Missing))
             })
             .collect();
         self.give_back(given);

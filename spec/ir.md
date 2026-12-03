@@ -204,9 +204,13 @@ keyword, a character, a number written out) is kept in the value itself:
 making, copying and dropping it allocates nothing and touches no shared
 count; a longer one is a view of a shared string, and a part of it a new
 view. The keys of a table are texts too. The names of fields are shared,
-one for each spelling the program writes (`value::name`), and `kind`,
-which tells the option of a choice with fields, is found by the address
-of its name. Every failure is a `Halt`: an error, `stop with`, or a
+one for each spelling the program writes (`value::name`), kept for the
+life of the process; names read from data (`value::data_name`) are those
+when the program knows them, a bounded number of others are kept too,
+and past that a name is owned by its values and freed with them, so data
+with ever new keys does not grow memory for good. Names are equal by their
+text; `kind`, which tells the option of a choice with fields, is found by
+the address of its name first. Every failure is a `Halt`: an error, `stop with`, or a
 question without an answer. A failure inside flows run in the loop of the
 virtual machine lets go of their frames and puts back how deep flows run.
 
