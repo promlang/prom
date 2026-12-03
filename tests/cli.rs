@@ -5,6 +5,9 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+#[cfg(unix)]
+mod common;
+
 fn folder() -> PathBuf {
     folder_named("prom-cli")
 }
@@ -41,10 +44,16 @@ fn folder_named(name: &str) -> PathBuf {
 }
 
 fn prom(dir: &Path, args: &[&str]) -> (Output, String, String) {
+    prom_with(dir, args, &[])
+}
+
+/// [`prom`], with these variables in its environment.
+fn prom_with(dir: &Path, args: &[&str], env: &[(&str, &Path)]) -> (Output, String, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_prom"))
         .args(args)
         .current_dir(dir)
         .env("NO_COLOR", "1")
+        .envs(env.iter().copied())
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
@@ -312,27 +321,20 @@ fn build_with_the_front_end_written_in_prom() {
         eprintln!("skipped: no C compiler (`{cc}`) to link with");
         return;
     }
-    // The runtime library the executable links against, next to prom.
-    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-    let mut c = Command::new(cargo);
-    c.current_dir(env!("CARGO_MANIFEST_DIR"))
-        .args(["build", "-q", "-p", "prom-rt"]);
-    if exe.components().any(|c| c.as_os_str() == "release") {
-        c.arg("--release");
-    }
-    assert!(c.output().unwrap().status.success());
+    // The runtime library the executable links against.
+    let rt = common::runtime_lib(&exe).unwrap();
 
     let dir = shouting("prom-cli-build");
     let built = |args: &[&str]| {
         let mut all = vec!["build", "shout.prom", "-o", "program"];
         all.extend(args);
-        let (out, stdout, stderr) = prom(&dir, &all);
+        let (out, stdout, stderr) = prom_with(&dir, &all, &[("PROM_RT_LIB", &rt.path)]);
         let ran = Command::new(dir.join("program"))
             .args(["hi", "--no-trace"])
             .current_dir(&dir)
             .env("NO_COLOR", "1")
             .output()
-            .unwrap();
+            .unwrap_or_else(|e| panic!("cannot run the program built ({e}): {stderr}"));
         let _ = std::fs::remove_file(dir.join("program"));
         (out.status.code(), stdout, stderr, ran)
     };

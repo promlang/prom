@@ -36,6 +36,9 @@ use prom::selfhost;
 use prom::testing::{self, Outcome};
 use std::path::{Path, PathBuf};
 
+#[cfg(unix)]
+mod common;
+
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
@@ -357,15 +360,14 @@ fn prom_exe() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_prom"))
 }
 
-/// Whether `prom build` can run here: the native engine is built in, and
-/// the system has a C compiler to link with. The runtime library it links
-/// against is built first, as `cargo build -p prom-rt` (`cargo test` does
-/// not build it).
+/// The runtime library `prom build` links against (see
+/// [`common::runtime_lib`]), if `prom build` can run here: the native engine
+/// is built in, and the system has a C compiler to link with.
 #[cfg(unix)]
-fn can_build() -> bool {
+fn can_build() -> Option<common::RuntimeLib> {
     if !Engine::native_available() {
         eprintln!("skipped: no native engine in this build");
-        return false;
+        return None;
     }
     let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
     if std::process::Command::new(&cc)
@@ -374,22 +376,9 @@ fn can_build() -> bool {
         .is_err()
     {
         eprintln!("skipped: no C compiler (`{cc}`) to link with");
-        return false;
+        return None;
     }
-    let lib = prom_exe().with_file_name("libprom_rt.a");
-    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-    let mut c = std::process::Command::new(cargo);
-    c.current_dir(root()).args(["build", "-q", "-p", "prom-rt"]);
-    if prom_exe().components().any(|c| c.as_os_str() == "release") {
-        c.arg("--release");
-    }
-    let out = c.output().expect("cargo runs");
-    assert!(
-        out.status.success() && lib.is_file(),
-        "cannot build the runtime library: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    true
+    Some(common::runtime_lib(&prom_exe()).unwrap())
 }
 
 /// One run to compare: a flow of a file, its inputs as JSON, and the
@@ -478,9 +467,10 @@ fn run_raw(mut cmd: std::process::Command, case: &Case, state: &Path) -> std::pr
 #[cfg(unix)]
 #[test]
 fn built_executables_agree_with_prom_run() {
-    if !can_build() {
+    let Some(runtime) = can_build() else {
         return;
-    }
+    };
+    let rt = &runtime.path;
     let dir = scratch("build");
     let providers = dir.join("providers");
     std::fs::create_dir_all(&providers).unwrap();
@@ -508,6 +498,7 @@ fn built_executables_agree_with_prom_run() {
                         .args(["--flow", flow, "-o"])
                         .arg(&out)
                         .env("NO_COLOR", "1")
+                        .env("PROM_RT_LIB", rt)
                         .output()
                         .unwrap();
                     assert!(
