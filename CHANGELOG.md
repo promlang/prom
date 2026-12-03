@@ -29,10 +29,14 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
     fields that free nothing (numbers, yes/no, short texts) are not
     dropped one by one.
   - The loop reaches the registers of the running frame by address,
-    without a check of bounds (the IR names only registers of its frame),
-    and writes a value over one that frees nothing without moving the old
-    one out; a temporary or a variable read for the last time is looked
-    at in place and let go after, instead of being moved out first.
+    without a check of bounds: the IR of each flow is verified once, when
+    it is made (release builds too, `Ir::verify`), to name only registers
+    of its frame and labels of its instructions, and a flow whose IR does
+    not is a panic naming it (about 1.5 million instructions, 0.07%, on
+    `selfhost/`). It writes a value over one that frees nothing without
+    moving the old one out; a temporary or a variable read for the last
+    time is looked at in place and let go after, instead of being moved
+    out first.
   - A `run` checks its inputs from the IR alone (the flow's declaration
     is read only to report an error), makes its frame without filling it
     one register at a time, and the inputs of a flow run in place are

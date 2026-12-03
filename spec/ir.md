@@ -56,7 +56,10 @@ list of its own and goes on with the callee's instructions, so flows
 running each other cost no Rust stack (a flow that runs natively, or has
 two inputs of one name, is still run by a call). The IR names only
 registers of its own frame, so the loop reaches them by address, without
-checking bounds; an instruction looks at a temporary in place and lets it
+checking bounds. That is verified once for each flow, when its IR is made
+(every register an instruction, operand or table names is in the frame,
+every label an instruction; a failure is a panic naming the flow), and
+each frame is checked to be on the stack when the loop enters it; an instruction looks at a temporary in place and lets it
 go after, rather than moving it out first.
 
 ## 2. Operands

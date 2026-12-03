@@ -601,6 +601,274 @@ pub(super) struct Ir {
     pub native: std::sync::OnceLock<Option<super::native::NativeFn>>,
 }
 
+impl Ir {
+    /// Checks what the virtual machine relies on without checking it as
+    /// it runs (it reaches registers by address, see `vm::frame_at`):
+    /// every register an instruction, an operand or a table of the IR
+    /// names is one of the frame's `regs`, and every label is an
+    /// instruction. Run once for each flow, when its IR is made (release
+    /// builds too); an error names the first thing out of place.
+    pub(super) fn verify(&self) -> Result<(), String> {
+        let n = self.regs;
+        let code = self.code.len() as u32;
+        let reg = |r: Reg, what: &str| -> Result<(), String> {
+            match r < n {
+                true => Ok(()),
+                false => Err(format!("{what} names register {r}, of {n}")),
+            }
+        };
+        let op = |o: Op, what: &str| -> Result<(), String> {
+            match o {
+                Op::Tmp(r) | Op::Reg(r) | Op::Var(r, _) | Op::Move(r, _) => reg(r, what),
+                Op::Const(_) => Ok(()),
+                Op::Path(p) => match self.paths.get(p as usize) {
+                    Some(info) => reg(info.slot, what),
+                    None => Err(format!("{what} names path {p}, of {}", self.paths.len())),
+                },
+            }
+        };
+        let label = |l: Label, what: &str| -> Result<(), String> {
+            match l < code {
+                true => Ok(()),
+                false => Err(format!("{what} jumps to {l}, of {code} instructions")),
+            }
+        };
+        let table = |i: u32, len: usize, what: &str| -> Result<(), String> {
+            match (i as usize) < len {
+                true => Ok(()),
+                false => Err(format!("{what} names entry {i}, of {len}")),
+            }
+        };
+        for &r in self.inputs.iter() {
+            reg(r, "an input")?;
+        }
+        for p in self.paths.iter() {
+            reg(p.slot, "a path")?;
+        }
+        for l in self.lists.iter() {
+            for &o in l.iter() {
+                op(o, "an item of a list")?;
+            }
+        }
+        for r in self.records.iter() {
+            for &o in r.values.iter() {
+                op(o, "a value of a record")?;
+            }
+        }
+        for c in self.calls.iter() {
+            for &o in c.args.iter() {
+                op(o, "a value given to a flow")?;
+            }
+            for f in c.inputs.iter() {
+                if let From::Name(Some(r)) = *f {
+                    reg(r, "an input given by name")?;
+                }
+            }
+        }
+        for a in self.asks.iter() {
+            match &a.about {
+                AskAbout::Given(list) => {
+                    for (_, o) in list.iter() {
+                        op(*o, "a value asked about")?;
+                    }
+                }
+                AskAbout::Inputs(list) => {
+                    for (_, r) in list.iter() {
+                        if let Some(r) = *r {
+                            reg(r, "an input asked about")?;
+                        }
+                    }
+                }
+            }
+        }
+        for t in self.togethers.iter() {
+            for &(r, l) in t.iter() {
+                reg(r, "a branch of `together`")?;
+                label(l, "a branch of `together`")?;
+            }
+        }
+        for i in self.inlines.iter() {
+            for (r, ..) in i.inputs.iter() {
+                reg(*r, "an input of a flow run in place")?;
+            }
+            for (r, ..) in i.fast.iter() {
+                reg(*r, "an input of a flow run in place")?;
+            }
+        }
+        for s in self.switches.iter() {
+            label(s.default, "a switch")?;
+            for (_, l) in s.small.iter() {
+                label(*l, "a switch")?;
+            }
+            for l in s.map.values() {
+                label(*l, "a switch")?;
+            }
+            for (_, l) in s.words.iter() {
+                if *l != 0 {
+                    label(*l - 1, "a switch")?;
+                }
+            }
+        }
+        // Every instruction, each kind named (a new one must be added here).
+        for (at, ins) in self.code.iter().enumerate() {
+            let what = "it";
+            let check = || -> Result<(), String> {
+                match *ins {
+                    Ins::Mov { dst, a } | Ins::Neg { dst, a } | Ins::UpdateStart { dst, a } => {
+                        reg(dst, what)?;
+                        op(a, what)?;
+                    }
+                    Ins::Field { dst, a, .. }
+                    | Ins::IsText { dst, a, .. }
+                    | Ins::UpdateField { dst, a, .. } => {
+                        reg(dst, what)?;
+                        op(a, what)?;
+                    }
+                    Ins::Clear { dst } => reg(dst, what)?,
+                    Ins::ClearRange { from, to } => {
+                        if from > to || to > n {
+                            return Err(format!("{what} clears {from}..{to}, of {n}"));
+                        }
+                    }
+                    Ins::Copy { dst, src } => {
+                        reg(dst, what)?;
+                        reg(src, what)?;
+                    }
+                    Ins::Inputs { info } => table(info, self.inlines.len(), what)?,
+                    Ins::Drop { a }
+                    | Ins::NeedInt { a, .. }
+                    | Ins::NeedText { a, .. }
+                    | Ins::NeedRecord { a }
+                    | Ins::NoMatch { a }
+                    | Ins::Ret { a }
+                    | Ins::Stop { a } => op(a, what)?,
+                    Ins::Fail { .. } => {}
+                    Ins::Index { dst, a, b }
+                    | Ins::Has { dst, a, b }
+                    | Ins::Bin { dst, a, b, .. }
+                    | Ins::Add { dst, a, b }
+                    | Ins::AddInt { dst, a, b }
+                    | Ins::SubInt { dst, a, b }
+                    | Ins::MulInt { dst, a, b } => {
+                        reg(dst, what)?;
+                        op(a, what)?;
+                        op(b, what)?;
+                    }
+                    Ins::Append { slot, a } => {
+                        reg(slot, what)?;
+                        op(a, what)?;
+                    }
+                    Ins::Call { dst, args, .. } => {
+                        reg(dst, what)?;
+                        for o in args {
+                            op(o, what)?;
+                        }
+                    }
+                    Ins::CallN { dst, args, .. } => {
+                        reg(dst, what)?;
+                        table(args, self.lists.len(), what)?;
+                    }
+                    Ins::List { dst, items } => {
+                        reg(dst, what)?;
+                        table(items, self.lists.len(), what)?;
+                    }
+                    Ins::Record { dst, rec } => {
+                        reg(dst, what)?;
+                        table(rec, self.records.len(), what)?;
+                    }
+                    Ins::Push { list, a, .. } => {
+                        if let Some(r) = list {
+                            reg(r, what)?;
+                        }
+                        op(a, what)?;
+                    }
+                    Ins::SetEntry {
+                        table: t, key, a, ..
+                    } => {
+                        if let Some(r) = t {
+                            reg(r, what)?;
+                        }
+                        op(key, what)?;
+                        op(a, what)?;
+                    }
+                    Ins::Remove { table: t, key, .. } => {
+                        if let Some(r) = t {
+                            reg(r, what)?;
+                        }
+                        op(key, what)?;
+                    }
+                    Ins::Run { dst, call } => {
+                        reg(dst, what)?;
+                        table(call, self.calls.len(), what)?;
+                    }
+                    Ins::Ask { dst, ask } => {
+                        reg(dst, what)?;
+                        table(ask, self.asks.len(), what)?;
+                    }
+                    Ins::Together { t } => table(t, self.togethers.len(), what)?,
+                    Ins::Jmp { to } => label(to, what)?,
+                    Ins::Br { a, t, f }
+                    | Ins::BrText { a, t, f, .. }
+                    | Ins::BrMissing { a, t, f } => {
+                        op(a, what)?;
+                        label(t, what)?;
+                        label(f, what)?;
+                    }
+                    Ins::BrCmp { a, b, t, f, .. }
+                    | Ins::BrCmpInt { a, b, t, f, .. }
+                    | Ins::BrEq { a, b, t, f }
+                    | Ins::BrIn { a, b, t, f } => {
+                        op(a, what)?;
+                        op(b, what)?;
+                        label(t, what)?;
+                        label(f, what)?;
+                    }
+                    Ins::BrSet { slot, t, f } => {
+                        reg(slot, what)?;
+                        label(t, what)?;
+                        label(f, what)?;
+                    }
+                    Ins::Switch { a, table: s } => {
+                        op(a, what)?;
+                        table(s, self.switches.len(), what)?;
+                    }
+                    Ins::IterStart { list, at, a } => {
+                        reg(list, what)?;
+                        reg(at, what)?;
+                        op(a, what)?;
+                    }
+                    Ins::IterNext {
+                        list,
+                        at,
+                        item,
+                        exit,
+                    } => {
+                        reg(list, what)?;
+                        reg(at, what)?;
+                        reg(item, what)?;
+                        label(exit, what)?;
+                    }
+                    Ins::RangeNext {
+                        cur,
+                        end,
+                        item,
+                        exit,
+                    } => {
+                        reg(cur, what)?;
+                        reg(end, what)?;
+                        reg(item, what)?;
+                        label(exit, what)?;
+                    }
+                    Ins::Tick { counter, .. } => reg(counter, what)?,
+                }
+                Ok(())
+            };
+            check().map_err(|e| format!("instruction {at} ({ins:?}): {e}"))?;
+        }
+        Ok(())
+    }
+}
+
 /// FNV-1a: texts in a switch, and names, are short.
 #[derive(Default, Clone, Copy)]
 pub(super) struct BuildFnv;
@@ -883,7 +1151,8 @@ impl<'p> Lower<'_, 'p, '_> {
         for s in &mut self.switches {
             s.words = word_table(&s.map);
         }
-        Ir {
+        let flow = &self.flow.name.name;
+        let ir = Ir {
             distinct_inputs: seen.len() == inputs.len(),
             fits,
             module: self.m,
@@ -906,7 +1175,13 @@ impl<'p> Lower<'_, 'p, '_> {
             togethers: self.togethers.into(),
             inlines: self.inlines.into(),
             native: Default::default(),
+        };
+        // The virtual machine reaches registers without checking bounds:
+        // a register out of the frame is a bug of lowering, caught here.
+        if let Err(e) = ir.verify() {
+            panic!("the IR of flow `{flow}` is not sound: {e}");
         }
+        ir
     }
 
     // ----- registers, constants, labels -----
@@ -3009,5 +3284,67 @@ fn may_read(e: &Expr, n: &str) -> bool {
         ExprKind::List(items) => items.iter().any(|i| may_read(i, n)),
         ExprKind::Record { fields, .. } => fields.iter().any(|(_, v)| may_read(v, n)),
         ExprKind::Update(b, fields) => may_read(b, n) || fields.iter().any(|(_, v)| may_read(v, n)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An IR of `regs` registers running `code`, with no tables but one
+    /// constant (`missing`) and the paths given.
+    fn ir(regs: u32, code: Vec<Ins>, paths: Vec<PathInfo>) -> Ir {
+        Ir {
+            module: 0,
+            decl: 0,
+            regs,
+            vars: 0,
+            inputs: Box::new([]),
+            distinct_inputs: true,
+            fits: Box::new([]),
+            schemas: Box::new([]),
+            code: code.into(),
+            consts: Box::new([Value::Missing]),
+            texts: Box::new([]),
+            names: Box::new([]),
+            updates: Box::new([]),
+            paths: paths.into(),
+            lists: Box::new([]),
+            records: Box::new([]),
+            calls: Box::new([]),
+            asks: Box::new([]),
+            switches: Box::new([]),
+            togethers: Box::new([]),
+            inlines: Box::new([]),
+            native: Default::default(),
+        }
+    }
+
+    #[test]
+    fn the_verifier_rejects_a_register_out_of_the_frame() {
+        let ret = Ins::Ret { a: Op::Tmp(1) };
+        let mov = |dst| Ins::Mov {
+            dst,
+            a: Op::Const(0),
+        };
+        assert!(ir(2, vec![mov(1), ret], vec![]).verify().is_ok());
+        let e = ir(2, vec![mov(2), ret], vec![]).verify().unwrap_err();
+        assert!(
+            e.contains("instruction 0") && e.contains("register 2, of 2"),
+            "{e}"
+        );
+        // An operand read, a range cleared, a jump, and a path's slot.
+        let read = Ins::Ret { a: Op::Var(7, 0) };
+        assert!(ir(2, vec![read], vec![]).verify().is_err());
+        let clear = Ins::ClearRange { from: 0, to: 3 };
+        assert!(ir(2, vec![clear, ret], vec![]).verify().is_err());
+        assert!(ir(2, vec![Ins::Jmp { to: 5 }], vec![]).verify().is_err());
+        let path = PathInfo {
+            slot: 9,
+            names: Box::new([]),
+            unset: Ok(0),
+        };
+        let e = ir(2, vec![ret], vec![path]).verify().unwrap_err();
+        assert!(e.contains("a path"), "{e}");
     }
 }
