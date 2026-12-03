@@ -6,6 +6,49 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ## [Unreleased]
 
+### Changed
+
+- The virtual machine does less work per instruction (PROM-50; spec/ir.md
+  §1, §3, §5), with the same output, byte for byte, on all three engines.
+  `prom check --selfhost --no-cache selfhost/` takes 2.28 billion
+  instructions instead of 2.95 (−23%) and 0.60 billion cycles instead of
+  0.72 (−17%; Apple M1 Max, release build, best of 21). Per step on
+  `selfhost/` (`tests/selfhost_bench.rs phases`, best of 9, processor
+  time): lexer 63 → 58 ms, parser 111 → 83 ms, checker 32 → 30 ms; the
+  three in one session 212 → 173 ms, the whole command 230 → 193 ms. The
+  default front end and the native engine's code are unchanged. What
+  changed:
+  - A record keeps its fields in one block of memory with its count of
+    holders and its shape (`value::Record`), instead of a shared payload
+    and a list: one allocation per record instead of two, a field one load
+    closer. The values of `{ ... }` go straight to their fields as they
+    are worked out. Each thread keeps a few blocks of each small size it
+    let go of for its next records (at most 32 of each size up to 12
+    fields, about 130 KB, given back when the thread ends); a record
+    held once is let go of without an atomic read-modify-write, and its
+    fields that free nothing (numbers, yes/no, short texts) are not
+    dropped one by one.
+  - The loop reaches the registers of the running frame by address,
+    without a check of bounds (the IR names only registers of its frame),
+    and writes a value over one that frees nothing without moving the old
+    one out; a temporary or a variable read for the last time is looked
+    at in place and let go after, instead of being moved out first.
+  - A `run` checks its inputs from the IR alone (the flow's declaration
+    is read only to report an error), makes its frame without filling it
+    one register at a time, and the inputs of a flow run in place are
+    checked from a compact list.
+  - Short texts are compared whole, as two words; `Switch` finds a short
+    text in a table by those words; `part` of a view that is all ASCII
+    copies the bytes straight; one-field paths (`s.at`) are read in place;
+    `part`, `list[i]`, `count`, `length` and the tests of a character read
+    their operands once.
+  Tried and left out: giving records written in a flow the shape of the
+  type they are given as (`finish` of a flow that gives a record, a value
+  given to an input, a field of such a record), so that they are not
+  checked again when given to a flow: it halved the checks of inputs, but
+  checking each record as it is made cost more than it saved (+4%
+  instructions). Building with one code unit made no difference.
+
 ## [0.7.0] - 2026-12-03
 
 ### Added

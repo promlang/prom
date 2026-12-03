@@ -54,7 +54,10 @@ does not call itself for a `run`: it keeps where to come back to (the
 caller's IR, frame, next instruction and the register for the value) in a
 list of its own and goes on with the callee's instructions, so flows
 running each other cost no Rust stack (a flow that runs natively, or has
-two inputs of one name, is still run by a call).
+two inputs of one name, is still run by a call). The IR names only
+registers of its own frame, so the loop reaches them by address, without
+checking bounds; an instruction looks at a temporary in place and lets it
+go after, rather than moving it out first.
 
 ## 2. Operands
 
@@ -86,7 +89,9 @@ reached are left out, and so are jumps to the next instruction.
 
 `when` and `is one of` over written texts or answers only become a
 `Switch`: one lookup of the text (a short list for up to six texts, a hash
-table above), the first arm written winning.
+table above), the first arm written winning. A text kept in the value
+itself (§5) is compared whole, as two words, and looked up in the table
+by those words.
 
 ## 4. Instructions
 
@@ -203,7 +208,11 @@ reference counted, 32 bytes each. A text of at most 14 bytes (a name, a
 keyword, a character, a number written out) is kept in the value itself:
 making, copying and dropping it allocates nothing and touches no shared
 count; a longer one is a view of a shared string, and a part of it a new
-view. The keys of a table are texts too. The names of fields are shared,
+view. The fields of a record are kept in one block of memory with its
+count and its shape, each field written straight to its place as the
+record is made; a thread keeps a few blocks of each small size it let go
+of for the next records (at most 32 of each size up to 12 fields, given
+back when the thread ends). The keys of a table are texts too. The names of fields are shared,
 one for each spelling the program writes (`value::name`), kept for the
 life of the process; names read from data (`value::data_name`) are those
 when the program knows them, a bounded number of others are kept too,
