@@ -454,7 +454,11 @@ impl<'a> Lexer<'a> {
         let raw = &self.src[start..self.pos];
         // Names are compared in NFC so the same accented name typed on
         // different systems (composed or decomposed) is one name.
-        let text: String = raw.nfc().collect();
+        let text: String = if raw.is_ascii() {
+            raw.to_string()
+        } else {
+            raw.nfc().collect()
+        };
         let tok = match Kw::from_str(&text) {
             Some(k) => Tok::Kw(k),
             None => Tok::Ident(text),

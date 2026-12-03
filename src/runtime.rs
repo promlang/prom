@@ -1350,7 +1350,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                             Some(i) => given[*i].take(),
                             None => kind.clone(),
                         };
-                        (k.clone(), v.unwrap_or(Value::Missing))
+                        (*k, v.unwrap_or(Value::Missing))
                     })
                     .collect();
                 self.give_back(given);
@@ -1363,7 +1363,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 for (k, v) in fields {
                     let v = self.eval(fr, v)?;
                     // Copies the fields first if another name shares them.
-                    Arc::make_mut(&mut r).insert(k.clone(), v);
+                    Arc::make_mut(&mut r).insert(*k, v);
                 }
                 Value::Record(r)
             }

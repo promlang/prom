@@ -515,7 +515,10 @@ fn phase_times(target: &std::path::Path, runs: usize) -> [Duration; 5] {
             .output()
             .expect("prom runs");
         let elapsed = started.elapsed();
-        assert!(out.status.success(), "prom check --selfhost failed: {out:?}");
+        assert!(
+            out.status.success(),
+            "prom check --selfhost failed: {out:?}"
+        );
         elapsed
     });
     [lex, read, check, whole, command]

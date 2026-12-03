@@ -648,7 +648,10 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 }
                 Ins::Copy { dst, src } => {
                     let v = self.stack[base + src as usize].clone();
-                    self.stack[base + dst as usize] = v;
+                    match v {
+                        Some(v) => put(&mut self.stack[base + dst as usize], v),
+                        None => discard(self.stack[base + dst as usize].take()),
+                    }
                 }
                 Ins::AddInt { dst, a, b } => {
                     let ints = match (rd!(a), rd!(b)) {
@@ -786,11 +789,13 @@ impl<'p, 'a> Runtime<'p, 'a> {
                     (Some(Value::Int(c)), Some(Value::Int(e))) if c <= e => {
                         let (c, e) = (*c, *e);
                         set!(item, Value::Int(c));
-                        self.stack[base + cur as usize] = if c == e {
-                            None
+                        // The counter holds a whole number: nothing to free.
+                        let counter = &mut self.stack[base + cur as usize];
+                        if c == e {
+                            discard(counter.take());
                         } else {
-                            Some(Value::Int(c + 1))
-                        };
+                            put(counter, Value::Int(c + 1));
+                        }
                     }
                     _ => pc = exit as usize,
                 },
@@ -909,13 +914,14 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 }
                 // `is_letter(c)`, `is_numeric(c)`, `is_mark(c)` of a text lent.
                 Ins::Call {
-                    f:
-                        Builtin::Text(
-                            t @ (TextFn::IsLetter | TextFn::IsNumeric | TextFn::IsMark),
-                            _,
-                        ),
+                    f: Builtin::Text(t @ (TextFn::IsLetter | TextFn::IsNumeric | TextFn::IsMark), _),
                     dst,
-                    args: [a @ (Op::Var(..) | Op::Move(..) | Op::Path(_) | Op::Reg(_)), _, _],
+                    args:
+                        [
+                            a @ (Op::Var(..) | Op::Move(..) | Op::Path(_) | Op::Reg(_)),
+                            _,
+                            _,
+                        ],
                 } if matches!(rd!(a), Value::Text(_)) => {
                     let yes = match rd!(a) {
                         Value::Text(x) => char_test(t, x),
@@ -947,6 +953,38 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 }
                 Ins::Record { dst, rec } => {
                     let v = self.vm_record(ir, base, rec)?;
+                    set!(dst, v);
+                }
+                // A flow run in place whose inputs are all there, each of
+                // its type as it is: nothing to check further.
+                Ins::Inputs { info }
+                    if self.depth < MAX_DEPTH
+                        && ir.inlines[info as usize].inputs.iter().all(
+                            |(reg, _, _, key, fits)| {
+                                self.stack[base + *reg as usize]
+                                    .as_ref()
+                                    .is_some_and(|v| fits_as_is(*fits, *key, v))
+                            },
+                        ) => {}
+                // `list[i]` of a list lent, `i` a whole number in range.
+                Ins::Index {
+                    dst,
+                    a: a @ (Op::Var(..) | Op::Move(..) | Op::Path(_) | Op::Reg(_)),
+                    b: b @ (Op::Var(..) | Op::Move(..) | Op::Const(_) | Op::Tmp(_)),
+                } if matches!(
+                    (rd!(a), rd!(b)),
+                    (Value::List(items), Value::Int(i)) if *i >= 1 && *i as u64 <= items.len() as u64
+                ) =>
+                {
+                    let v = match (rd!(a), rd!(b)) {
+                        (Value::List(items), Value::Int(i)) => items[(*i - 1) as usize].clone(),
+                        _ => unreachable!(),
+                    };
+                    // A temporary is read once (a whole number: nothing to
+                    // free).
+                    if let Op::Tmp(r) = b {
+                        self.stack[base + r as usize] = None;
+                    }
                     set!(dst, v);
                 }
                 ref other => self.step(ir, base, other)?,
@@ -1144,7 +1182,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                             .then_some(*key)
                     });
                     // Copies the fields first if another name shares them.
-                    Arc::make_mut(r).insert(u.name.clone(), v);
+                    Arc::make_mut(r).insert(u.name, v);
                     if let Some(key) = keep {
                         r.set_shape(key);
                     }
@@ -1256,7 +1294,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                     Some(i) => own(&mut self.stack, base, ir, rec.values[*i])?,
                     None => rec.kind.clone().unwrap_or(Value::Missing),
                 };
-                fields.push((k.clone(), v));
+                fields.push((*k, v));
             }
             return Ok(Value::sorted_record(fields));
         }
@@ -1278,7 +1316,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                     Some(i) => given[*i].take(),
                     None => rec.kind.clone(),
                 };
-                (k.clone(), v.unwrap_or(Value::Missing))
+                (*k, v.unwrap_or(Value::Missing))
             })
             .collect();
         self.give_back(given);

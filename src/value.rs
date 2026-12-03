@@ -1698,7 +1698,7 @@ fn read_fields(
 /// fields is.
 pub(crate) fn name_kind() -> Name {
     static KIND: OnceLock<Name> = OnceLock::new();
-    KIND.get_or_init(|| name("kind")).clone()
+    *KIND.get_or_init(|| name("kind"))
 }
 
 /// A record given the shape of `fields`; the fields they do not declare
@@ -2006,7 +2006,7 @@ mod tests {
         let (Value::Record(a), Value::Record(b)) = (&full, &out) else {
             panic!()
         };
-        assert!(Name::ptr_eq(a, b));
+        assert!(Arc::ptr_eq(a, b));
         // The answers of the AI stay closed.
         let Value::Record(read) = record.read(&full.to_json()).unwrap() else {
             panic!()
@@ -2023,7 +2023,7 @@ mod tests {
         let (Value::List(a), Value::List(b)) = (&list, &out) else {
             panic!()
         };
-        assert!(Name::ptr_eq(a, b));
+        assert!(Arc::ptr_eq(a, b));
     }
 
     #[test]
@@ -2049,7 +2049,7 @@ mod tests {
         let (Value::Table(a), Value::Table(b)) = (&t, &again) else {
             panic!()
         };
-        assert!(Name::ptr_eq(a, b));
+        assert!(Arc::ptr_eq(a, b));
         // A table and a record with the same entries are not equal.
         assert_ne!(t, r);
     }

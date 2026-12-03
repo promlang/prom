@@ -116,11 +116,13 @@ flow lexed_of source as text, gives lexed:
                 set skip to yes
             else:
                 set start to shape.start
-                set change to run open_blocks with width: shape.width
-                set levels to change.levels
-                for each t in change.tokens:
-                    add t to tokens
-                set problems to problems + change.problems
+                # A line indented as the innermost block opens and ends none.
+                if shape.width is not last(levels):
+                    set change to run open_blocks with width: shape.width
+                    set levels to change.levels
+                    for each t in change.tokens:
+                        add t to tokens
+                    set problems to problems + change.problems
 
         if not skip:
             set read to run read_line with has_newline: line_number < line_count
@@ -272,7 +274,16 @@ flow read_line line as text and line_number as integer and start as integer and 
                 set brackets to brackets - 1
             add { kind: "symbol", text: c, line: line_number, col: col } to found
         otherwise:
-            if run is_digit with c: c:
+            # Names first: they are the commonest tokens.
+            if c is "_" or is_letter(c):
+                set spelling to run name_at with rest: part(line, col, size)
+                set word to normalize(spelling)
+                set kind to "name"
+                if run is_keyword with word: word:
+                    set kind to "keyword"
+                add { kind: kind, text: word, line: line_number, col: col } to found
+                set next to col + length(spelling)
+            else if run is_digit with c: c:
                 set spelling to run number_at with rest: part(line, col, size)
                 set kind to "integer"
                 if contains(spelling, "."):
@@ -285,14 +296,6 @@ flow read_line line as text and line_number as integer and start as integer and 
                     text: digits
                     line: line_number
                     col: col
-                set next to col + length(spelling)
-            else if c is "_" or is_letter(c):
-                set spelling to run name_at with rest: part(line, col, size)
-                set word to normalize(spelling)
-                set kind to "name"
-                if run is_keyword with word: word:
-                    set kind to "keyword"
-                add { kind: kind, text: word, line: line_number, col: col } to found
                 set next to col + length(spelling)
             else:
                 # A symbol, or a character that gives no token: a space, or

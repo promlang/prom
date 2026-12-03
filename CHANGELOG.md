@@ -61,6 +61,43 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 - The command line is in the library (`prom::cli`), which the `prom`
   binary and executables made by `prom build` share.
 
+### Changed
+
+- The front end written in prom is faster (PROM-45): `prom check
+  --selfhost --no-cache selfhost/` takes about 0.26 s of processor time
+  instead of 0.47 s (1.5 billion cycles down to 0.85 billion), with the
+  same output, byte for byte. Per step on `selfhost/` (release build, best
+  of 7, processor time): lexer 81 → 62 ms, parser 288 → 112 ms, checker
+  74 → 71 ms; on the nine examples together, 4.1 + 9.4 + 4.0 ms → 3.4 +
+  3.7 + 4.3 ms. `prom test --selfhost --offline selfhost/` takes 0.93
+  instead of 1.76 billion cycles without the cache, and 0.39 instead of
+  0.58 with it. What changed:
+  - `selfhost/parser.prom`: the cursor keeps the tokens and their codes
+    as lists, not as texts of fixed-width digits read back with `part`
+    and `integer_of` (written when a list given to a flow was checked item
+    by item, spec/core.md §5.6); where a token ends is worked out when it
+    is asked for, at once for keywords, symbols, layout and names written
+    as their text; a value of one part (most of them) is read without
+    going through every level of operators; empty results are made in
+    place; `chunks_of` passes the tokens inside a line or a block straight
+    to their chunk.
+  - `selfhost/lexer.prom`: a run of spaces is passed over at once, names
+    are tried before numbers, and a line indented as the innermost block
+    does not work the blocks out again. `selfhost/places.prom` reads the
+    characters of a line in place instead of making a list of them.
+  - Runtime: `is_letter`, `is_numeric` and `is_mark` of one ASCII
+    character are told at once; `normalize` and `decompose` keep a text
+    already in that form, and so does the Rust lexer for an ASCII name;
+    the virtual machine reads `list[i]`, runs these tests and checks the
+    inputs of a flow run in place without leaving its loop when nothing
+    can fail; a field name is made once and kept for the process, so
+    copying one changes no count of references.
+  - `--selfhost` on `prom run`, `test` and `serve` reads the prom
+    parser's tree back from its values, without making JSON of them first.
+  - `tests/selfhost_bench.rs` gains `phases`: the lexer, parser and
+    checker timed apart on `selfhost/` and on `examples/`, and the whole
+    command.
+
 ## [0.6.0] - 2026-12-02
 
 ### Release builds

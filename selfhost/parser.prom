@@ -339,6 +339,11 @@ flow end_of cur as cursor and at as integer, gives place:
         finish with { line: t.line, col: t.col + length(t.text) }
     if t.kind is one of "newline", "dedent", "eof", "prompt":
         finish with { line: t.line, col: t.col }
+    # So do names written as their text, most of them.
+    if t.kind is "name":
+        set size to length(t.text)
+        if part(cur.source_lines[t.line], t.col, t.col + size - 1) is t.text:
+            finish with { line: t.line, col: t.col + size }
     finish with run token_end with t: t, source_lines: cur.source_lines
 
 # Where a node ends whose last token is right before `at` (spec/ast.md §2):
