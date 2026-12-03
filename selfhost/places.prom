@@ -84,12 +84,18 @@ flow token_end book as book and i as integer, gives place:
         finish with { line: t.line, col: t.col + length(t.text) }
     # Names, numbers and texts can be written longer than their `text`: a
     # name typed decomposed, `1_000`, a text with escapes. Read the source.
-    set chars to characters(book.lines[t.line])
+    set line to book.lines[t.line]
+    set size to length(t.text)
+    # Most are written as their text.
+    if t.kind is "name" and part(line, t.col, t.col + size - 1) is t.text:
+        finish with { line: t.line, col: t.col + size }
+    if t.kind is "text" and part(line, t.col, t.col + size + 1) is "\"" + t.text + "\"":
+        finish with { line: t.line, col: t.col + size + 2 }
     set col to t.col + 1
     if t.kind is "text":
         set closed to no
-        repeat while not closed and col <= count(chars):
-            set c to chars[col]
+        repeat while not closed and col <= length(line):
+            set c to part(line, col, col)
             if c is "\\":
                 set col to col + 2
             else:
@@ -98,8 +104,8 @@ flow token_end book as book and i as integer, gives place:
         finish with { line: t.line, col: col }
     set dotted to no
     set going to yes
-    repeat while going and col <= count(chars):
-        set c to chars[col]
+    repeat while going and col <= length(line):
+        set c to part(line, col, col)
         if t.kind is "name":
             set going to c is "_" or is_letter(c) or is_numeric(c) or is_mark(c)
         else if c is "." and t.kind is "number" and not dotted:

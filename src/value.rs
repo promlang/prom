@@ -39,8 +39,78 @@ pub enum Value {
     Table(Arc<Payload<Entries>>),
 }
 
-/// The name of a field.
-pub type Name = Arc<str>;
+/// The name of a field: made once by [`name`] and kept for the rest of the
+/// process, so copying one is copying an address (no count of references
+/// to change), and two names are the same name when they are at the same
+/// address.
+#[derive(Clone, Copy)]
+pub struct Name(&'static str);
+
+impl Name {
+    /// Whether `a` and `b` are the same name, made by [`name`]: compared by
+    /// address.
+    #[inline]
+    pub fn ptr_eq(a: &Name, b: &Name) -> bool {
+        std::ptr::eq(a.0, b.0)
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        self.0
+    }
+}
+
+impl Deref for Name {
+    type Target = str;
+    #[inline]
+    fn deref(&self) -> &str {
+        self.0
+    }
+}
+
+impl std::borrow::Borrow<str> for Name {
+    fn borrow(&self) -> &str {
+        self.0
+    }
+}
+
+impl PartialEq for Name {
+    #[inline]
+    fn eq(&self, other: &Name) -> bool {
+        Name::ptr_eq(self, other) || self.0 == other.0
+    }
+}
+
+impl Eq for Name {}
+
+impl std::hash::Hash for Name {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        self.0.hash(h)
+    }
+}
+
+impl PartialOrd for Name {
+    fn partial_cmp(&self, other: &Name) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Name {
+    fn cmp(&self, other: &Name) -> std::cmp::Ordering {
+        self.0.cmp(other.0)
+    }
+}
+
+impl fmt::Debug for Name {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        fmt::Debug::fmt(self.0, f)
+    }
+}
+
+impl fmt::Display for Name {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(self.0)
+    }
+}
 
 /// The entries of a table. The keys are texts, so copying a table (to
 /// change a shared one) copies short keys in place and shares long ones.
@@ -55,10 +125,12 @@ pub fn name(s: &str) -> Name {
     let mut names = NAMES.lock().unwrap_or_else(|e| e.into_inner());
     let names = names.get_or_insert_with(HashSet::new);
     if let Some(n) = names.get(s) {
-        return n.clone();
+        return *n;
     }
-    let n: Name = Arc::from(s);
-    names.insert(n.clone());
+    // Names are few (those of a program's fields, and of the fields of the
+    // values it reads), and each is kept once for the rest of the process.
+    let n = Name(Box::leak(s.to_string().into_boxed_str()));
+    names.insert(n);
     n
 }
 
@@ -86,7 +158,7 @@ impl Fields {
 
     /// [`Fields::get`], first by the address of the name.
     pub fn get_name(&self, k: &Name) -> Option<&Value> {
-        match self.0.iter().find(|(n, _)| Arc::ptr_eq(n, k)) {
+        match self.0.iter().find(|(n, _)| Name::ptr_eq(n, k)) {
             Some((_, v)) => Some(v),
             None => self.get(k),
         }
@@ -105,11 +177,11 @@ impl Fields {
         use std::sync::atomic::Ordering::Relaxed;
         let at = hint.load(Relaxed) as usize;
         if let Some((n, v)) = self.0.get(at)
-            && Arc::ptr_eq(n, k)
+            && Name::ptr_eq(n, k)
         {
             return Some(v);
         }
-        let at = match self.0.iter().position(|(n, _)| Arc::ptr_eq(n, k)) {
+        let at = match self.0.iter().position(|(n, _)| Name::ptr_eq(n, k)) {
             Some(i) => i,
             None => self.0.iter().position(|(n, _)| same_name(n, k))?,
         };
@@ -146,7 +218,7 @@ impl Fields {
 
     /// Sets field `k`, in its place.
     pub fn insert(&mut self, k: Name, v: Value) {
-        if let Some((_, old)) = self.0.iter_mut().find(|(n, _)| Arc::ptr_eq(n, &k)) {
+        if let Some((_, old)) = self.0.iter_mut().find(|(n, _)| Name::ptr_eq(n, &k)) {
             *old = v;
             return;
         }
@@ -160,7 +232,7 @@ impl Fields {
     pub fn insert_str(&mut self, k: &str, v: Value) {
         match self.0.binary_search_by(|(n, _)| (**n).cmp(k)) {
             Ok(i) => self.0[i].1 = v,
-            Err(i) => self.0.insert(i, (Arc::from(k), v)),
+            Err(i) => self.0.insert(i, (name(k), v)),
         }
     }
 
@@ -206,7 +278,7 @@ pub(crate) fn same_bytes(a: &[u8], b: &[u8]) -> bool {
 
 impl From<BTreeMap<String, Value>> for Fields {
     fn from(map: BTreeMap<String, Value>) -> Fields {
-        Fields(map.into_iter().map(|(k, v)| (Arc::from(k), v)).collect())
+        Fields(map.into_iter().map(|(k, v)| (name(&k), v)).collect())
     }
 }
 
@@ -1934,7 +2006,7 @@ mod tests {
         let (Value::Record(a), Value::Record(b)) = (&full, &out) else {
             panic!()
         };
-        assert!(Arc::ptr_eq(a, b));
+        assert!(Name::ptr_eq(a, b));
         // The answers of the AI stay closed.
         let Value::Record(read) = record.read(&full.to_json()).unwrap() else {
             panic!()
@@ -1951,7 +2023,7 @@ mod tests {
         let (Value::List(a), Value::List(b)) = (&list, &out) else {
             panic!()
         };
-        assert!(Arc::ptr_eq(a, b));
+        assert!(Name::ptr_eq(a, b));
     }
 
     #[test]
@@ -1977,7 +2049,7 @@ mod tests {
         let (Value::Table(a), Value::Table(b)) = (&t, &again) else {
             panic!()
         };
-        assert!(Arc::ptr_eq(a, b));
+        assert!(Name::ptr_eq(a, b));
         // A table and a record with the same entries are not equal.
         assert_ne!(t, r);
     }
