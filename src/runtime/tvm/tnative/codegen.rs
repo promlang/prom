@@ -1136,6 +1136,26 @@ impl<'g, 'b> Gen<'g, 'b> {
                         let (d, x, y) = (self.addr(dst), self.addr(a[0]), self.addr(a[1]));
                         self.call_kernel(K::Concat, &[d, x, y]);
                     }
+                    // Straight to the kernel's function, not through the
+                    // typed engine: but for an empty separator, which it
+                    // tells.
+                    KFn::Split => {
+                        let (d, x, y) = (self.addr(dst), self.addr(a[0]), self.addr(a[1]));
+                        let done = self.call_kernel(K::Split, &[d, x, y]).expect("a result");
+                        let slow = self.b.create_block();
+                        let after = self.b.create_block();
+                        self.b.ins().brif(done, after, &[], slow, &[]);
+                        self.b.switch_to_block(slow);
+                        self.slow(i);
+                        self.b.ins().jump(after, &[]);
+                        self.b.switch_to_block(after);
+                        self.reload(dst);
+                    }
+                    KFn::Lines => {
+                        let (d, x) = (self.addr(dst), self.addr(a[0]));
+                        self.call_kernel(K::Lines, &[d, x]);
+                        self.reload(dst);
+                    }
                     _ => return self.slow(i),
                 }
             }

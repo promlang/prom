@@ -243,9 +243,11 @@ pub(super) enum K {
     Push,
     TableGet,
     TableHas,
+    Split,
+    Lines,
 }
 
-const NK: usize = 21;
+const NK: usize = 23;
 
 /// For each [`K`]: how many words it takes, and whether it gives one.
 pub(super) const KERNEL_SIGS: [(usize, bool); NK] = [
@@ -270,6 +272,8 @@ pub(super) const KERNEL_SIGS: [(usize, bool); NK] = [
     (4, false), // Push (ctx, list type, list word, value)
     (5, false), // TableGet (ctx, table type << 32 | result type, table, key, dst)
     (4, true),  // TableHas (ctx, item type, table, key)
+    (3, true),  // Split (dst, text, separator): whether it was split
+    (2, false), // Lines (dst, text)
 ];
 
 fn kernel_table() -> [*const u8; NK] {
@@ -295,6 +299,8 @@ fn kernel_table() -> [*const u8; NK] {
         k_push as *const u8,
         k_table_get as *const u8,
         k_table_has as *const u8,
+        k_split as *const u8,
+        k_lines as *const u8,
     ]
 }
 
@@ -642,6 +648,25 @@ unsafe extern "C" fn k_table_get(
     let (table, ty) = (TypeId((types >> 32) as u32), TypeId(types as u32));
     // SAFETY: a table's block, a text, room for the result.
     unsafe { super::table_get(&o.prog.layouts, table, ty, b, &*key, d) }
+}
+
+/// `split(t, sep)` into the list word at `dst`, when `sep` is not empty
+/// (else the typed engine says why not): whether it was split.
+unsafe extern "C" fn k_split(dst: *mut *mut u8, t: *const Text, sep: *const Text) -> i64 {
+    // SAFETY: two texts of the frame, and room for a list's word.
+    unsafe {
+        if (&*sep).is_empty() {
+            return 0;
+        }
+        dst.write(super::kernel::split_block(&*t, &*sep));
+    }
+    1
+}
+
+/// `lines(t)` into the list word at `dst`.
+unsafe extern "C" fn k_lines(dst: *mut *mut u8, t: *const Text) {
+    // SAFETY: a text of the frame, and room for a list's word.
+    unsafe { dst.write(super::kernel::lines_block(&*t)) }
 }
 
 /// Whether table `b` (items of type `t`) has `key`.

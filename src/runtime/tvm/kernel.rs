@@ -77,18 +77,12 @@ impl<'p> Runtime<'p, '_> {
                 // `split`, `lines`, `trim` and `join` on typed texts: what
                 // `text_builtin` does on `Value`s, without them.
                 KFn::Split if !fl.text(fr, a[1]).is_empty() => {
-                    let (t, sep) = (fl.text(fr, a[0]), fl.text(fr, a[1]).as_str());
-                    // A separator of one character (most are) is looked
-                    // for as one: the same pieces, found sooner.
-                    let block = match sep.as_bytes() {
-                        &[b] if b.is_ascii() => texts_block_split(t, b, false),
-                        _ => texts_block(t.pieces(t.split(sep))),
-                    };
-                    (out as *mut *mut u8).write(block);
+                    let (t, sep) = (fl.text(fr, a[0]), fl.text(fr, a[1]));
+                    (out as *mut *mut u8).write(split_block(t, sep));
                 }
                 KFn::Lines => {
                     let t = fl.text(fr, a[0]);
-                    (out as *mut *mut u8).write(texts_block_split(t, b'\n', true));
+                    (out as *mut *mut u8).write(lines_block(t));
                 }
                 KFn::Trim => {
                     let t = fl.text(fr, a[0]);
@@ -313,6 +307,21 @@ impl<'p> Runtime<'p, '_> {
 /// A new list of the texts `items`, as its block.
 fn texts_block(items: impl Iterator<Item = Text>) -> *mut u8 {
     texts_block_of(items.collect())
+}
+
+/// The block of the list `split(t, sep)` gives, `sep` not empty.
+pub(super) fn split_block(t: &Text, sep: &Text) -> *mut u8 {
+    // A separator of one character (most are) is looked for as one: the
+    // same pieces, found sooner.
+    match sep.as_str().as_bytes() {
+        &[b] if b.is_ascii() => texts_block_split(t, b, false),
+        _ => texts_block(t.pieces(t.split(sep.as_str()))),
+    }
+}
+
+/// The block of the list `lines(t)` gives.
+pub(super) fn lines_block(t: &Text) -> *mut u8 {
+    texts_block_split(t, b'\n', true)
 }
 
 /// The list of `t` split at the bytes `sep` (`Text::split_byte`), each
