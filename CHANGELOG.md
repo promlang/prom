@@ -8,6 +8,27 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Changed
 
+- Flow calls and records cost less in typed native code (PROM-78, M9 T20;
+  spec/typed.md §6.20). Profiled first. Compiled flows now take the
+  values given and the depth of flows running each other in machine
+  registers and return a value of one word in one; each makes its own
+  frame with a bump of the stack's top, or none at all when every value it
+  holds fits in machine registers (`fib`), and a failure is told in the
+  context. The frame stack's first chunk is made once per run (every call
+  made by the first flow went through the kernel to make one). Small
+  blocks are made and freed in generated code from the thread's arena,
+  found once per run. `div` and `rem` by a constant need no check (a shift
+  or a mask by a power of two), `+` and `-` of a constant are checked by
+  a comparison, and `sort` of integers or texts no longer goes through
+  dynamic values. Measured on `scripts/bench.py` (Apple M1 Max, a shared
+  machine, best of 10, ratio to Rust on `native`): `records` 185 → 105 ms
+  (13.8x → 7.8x), `descend` 91 → 53 ms (7.5x → 4.4x), `fib` 93 → 56 ms
+  (4.5x → 2.7x), `collatz` 549 → 247 ms (4.0x → 1.8x), `lists` 242 → 55
+  ms (4.5x → 1.0x), `loops` 2.2x → 1.3x; `lists` on `vm` 554 → 374 ms; no
+  program slower. `prom check --selfhost --no-cache selfhost` 30.1 → 28.5
+  ms, warm 20.1 → 19.1 ms; compiling the selfhost programs 69 → 67 ms.
+  The cache format is unchanged.
+
 - Generated code keeps more values in machine registers (PROM-77, M9 T19;
   spec/typed.md §6.18). Profiled first: the lexer's and the parser's
   generated code, 60% of a check in one process, wrote each character

@@ -1400,7 +1400,9 @@ TIR). What was decided on the way:
   failure in the context. Failures are returned, never unwound. Inputs are
   not passed in machine registers: the caller writes them where the
   callee reads them, which keeps the typed VM and compiled code on one
-  frame layout and makes the fallback free.
+  frame layout and makes the fallback free. (Since T20, §6.20: the values and the
+  depth are given in machine registers, what a flow gives returned in one
+  when it is a word, and each flow makes its own frame, or none.)
 - **No address in the code.** The kernel functions are found in a table in
   the context; the flows a flow runs, its frame size and the constants
   that hold pointers (long texts, `dyn` values) through its `Env`, made in
@@ -4007,6 +4009,207 @@ number reader (`number_of`) 7.3%, `memmove` 7.2%, `characters` 5.9%,
 making texts (`push_str`, `of_int`, `Text::new`) 12%. And `vm`'s integer
 loops being slower than `vm-dyn`'s is worth a look of its own.
 
+### 6.20. Cheaper calls and records, as built (T20, PROM-78)
+
+T20 takes the worst rows of §6.19 on `native`: `records` 13.2x Rust,
+`descend` 6.4x, `fib` and `lists` 4.5x, `collatz` 4.0x. The code is in
+`src/runtime/tvm/tnative.rs`, `src/runtime/tvm/tnative/codegen.rs`, the
+kernel's `sort` (`src/runtime/tvm/kernel.rs`) and the arena of blocks
+(`src/typed/mem.rs`).
+
+**Profiled first** (`samply` at 4,000 samples a second, `PROM_PERF_MAP=1`,
+the flows' code written out with `PROM_NATIVE_DUMP` and disassembled):
+
+- `fib`: all of it in its own code, about 60 machine instructions a call:
+  the caller loaded the callee's frame size from its `Env`, bumped the
+  engine's stack and checked its end, wrote the argument into the
+  callee's frame, called, put the stack's top and end back and read the
+  result back from its own frame; the callee loaded and stored the depth
+  through a pointer twice, and saved ten registers, most of them holding
+  the caller's side of all that across the calls.
+- `records`: 5% of the time in `k_grow`, the kernel function that makes a
+  new chunk of the frame stack, called on *every* call `main` made: a
+  flow run by the typed engine (the first one) left the stack's top and
+  end null, so each call it made found no room, and put them back to null
+  after. Every root call of every program paid it. Then `step`'s own code,
+  `main`'s, `memmove` (the list of 1,000 records grown by `realloc`, 12%)
+  and freeing the old lists (9%).
+- `lists`: 70% in `sort`, which made `Value`s of the 2 million integers,
+  sorted pairs of them, and made the result typed again.
+- `collatz`: 99% in `steps_of`'s loop, not in the calls: `rem(x, 2)` and
+  `div(x, 2)` as a full division rounded down (a dozen instructions), and
+  each `+ 1` checked by `adds; cset; tst; b.ne`.
+- `descend`: making and freeing small blocks about 40% (`free_block_in`,
+  `reuse::give`, `alloc_block`, `k_free`, and 9% in `_tlv_get_addr`, the
+  lookup of the thread's arena, done for each block made and each freed).
+
+**What was built.**
+
+- **A lighter calling convention.** A flow's code is now `value f(ctx,
+  env, depth, out, args...)`. The values given come in machine registers,
+  by their type alone, so a caller compiled apart from its callee agrees
+  with it (`codegen::passes`): a word for a value of one word or one byte;
+  the words of a text or a record kept in place of up to 80 bytes (§6.18);
+  the address of anything else, which the callee copies. Past 16 words of
+  arguments, the rest go by address, and past 16 inputs through an array
+  of addresses. What a flow gives comes back in a register when it is a
+  word or a byte, else is written through `out`. The depth of flows
+  running each other is an argument: a flow compares it with the limit
+  (the same limit, at the same depth, with the same message) and gives
+  one more to the flows it runs; it is written to the runtime only before
+  the typed engine runs an instruction (`k_slow`), and the runtime's is
+  put back when the code returns. A failure is told in the context
+  (`Ctx::failed`), which each caller tests after a call before it unwinds
+  as before. A flow that is not compiled is called the same way, through
+  a kernel function for its number of words (`INTERP`, 0 to 16), which
+  writes the values into a frame and runs it on the typed engine (or the
+  dynamic one); the typed engine calls compiled code by reading the
+  inputs out of the frame it made (`take_inputs`, `call_code`).
+- **Each flow makes its own frame, or none.** The frame is a bump of the
+  stack's top in the flow's own code, its size a constant there. The
+  stack's chunks are aligned to a megabyte and a whole number of them
+  long, and a frame never crosses a megabyte (one that would is made at
+  the start of the next chunk, `k_frame`), so whether it fits needs no
+  end to compare with, and letting it go is one store of the top. The
+  stack's first chunk is made once, before the first compiled code runs
+  (the bug above). A flow all of whose registers are held in machine
+  registers is first compiled without a frame; when its code asks for one
+  even so (an instruction run by the typed engine, an unwind that drops
+  a value held in memory), it is compiled again with one. `fib` and
+  `steps_of` have none. An input given in words is held by the rule of
+  the other registers (§6.18 left an input never written in the frame,
+  where its caller wrote it; there is no such place any more).
+- **Small blocks made and freed in generated code.** The context carries
+  the thread's arena (§6.17), found once per run instead of once per
+  block. A block of up to 128 bytes is taken from the head of the arena's
+  list of its size in generated code (zeroed store by store) and, when its
+  last count goes, a boxed record of up to six pointers has them dropped
+  there and is put back first on that list while it holds fewer than 64;
+  the kernel does the rest, as before. Debug builds tell the kernel of
+  each block so made or freed (`k_track`), so that blocks are still
+  counted.
+- **Arithmetic with constants.** `div` and `rem` by a constant above zero
+  need no check (not zero, not -1): by a power of two, a shift or a mask,
+  which round down already; by another, a division by the constant (which
+  Cranelift makes a multiplication) and the fix rounding down by a
+  `select`. `x + c`, `c + x` and `x - c` are checked by comparing the
+  result with `x` (a compare and branch the machine fuses) rather than
+  by the overflow flag.
+- **`sort` of integers and texts typed.** A list of integers or texts is
+  sorted in place in a new block, without `Value`s, by value and by bytes
+  as before: those orders are total, so a sort that is not stable gives
+  the same list.
+
+Each step measured alone (best of 3, wall time of the process, alternated
+with the step before; a shared machine):
+
+| Step | `fib` | `collatz` | `records` | `descend` | `lists` |
+|---|---|---|---|---|---|
+| before | 96 | 544 | 189 | 94 | 245 |
+| the stack's first chunk made once; typed `sort`; constants in arithmetic | 97 | 257 | 170 | 94 | 58 |
+| values and depth in registers, frames made by the callee or none | 59 | 238 | 108 | 91 | 58 |
+| blocks from the arena in generated code (records of up to 2 pointers) | 58 | — | 107 | 75 | — |
+| the same, up to 6 pointers | — | — | — | 57 | — |
+
+**Tried and dropped.**
+
+- Both sides of a short branch computed and the registers chosen with
+  `select` (`if rem(x, 2) is 0: ... else: ...` in `collatz`), each side's
+  failure checked by one branch back to the blocks as they were: 238 →
+  300 ms. The branch is mostly predicted, and the overflow checks of the
+  side not taken lengthen the chain from one `x` to the next. Removed.
+- Cranelift at `speed` for every flow: `fib`, `collatz`, `records` and
+  `descend` the same within the noise (the gain is in what the code does,
+  not how it is scheduled).
+- Merging two `with`s on one record: not built. Since §6.18 a record kept
+  in place of up to 80 bytes is held in machine words, so `r17 = r0 with
+  vx; r18 = r17 with bounces` is register moves Cranelift removes; the
+  machine code of `step` copies nothing between them.
+- Returning a record of several words in registers: Cranelift returns at
+  most two words without an implicit pointer on every target prom builds
+  for (and the C ABI of Windows differs again); `step`'s 48 bytes stay
+  written through `out`.
+
+**What is left.** `records` (7.8x): `step`'s and `main`'s own code (40% and
+34% of the samples), growing the lists (`memmove` of `realloc`, 12%: their
+room doubles, but the allocator moves blocks of this size) and freeing the
+old lists (9%: each record's `extra` word looked at). `descend` (4.4x):
+the flows' own code now, building the cursor's lists 21%. `fib` (2.7x):
+Cranelift's code at `none` still moves values between registers around
+each call, and each `+`/`-` of two values checks the overflow flag in
+four instructions. `collatz` (1.8x): the loop's checks (`3 * x + 1` too
+large, the loop's count of turns) against Rust's unchecked loop.
+
+**Risks.** Every compiled flow, and the typed engine calling compiled
+code, depends on caller and callee agreeing on `codegen::passes`: it
+depends on the inputs' types and layouts only, both in the code's
+fingerprint (now including each callee's input types and what it gives,
+`typed-native flow 3`) and in the cache's key. Rust calls generated code
+through function pointers transmuted by arity (`call_code`, `INTERP`), up
+to 16 words of arguments, all `u64` in the C ABI of the target. The depth
+held in a register is written to the runtime only before `k_slow`: a new
+kernel function that runs flows must write it first. The arena's lists
+are written by generated code at the offsets of `reuse::Cache` (now
+`repr(C)`); a list may hold a few more blocks than 64 (one freed while
+its fields were dropped), which only delays handing them to the pool.
+Compiling is not slower (the 328 selfhost flows: 69.1 → 66.5 ms, best of
+8). The cache's format is unchanged (`prom-cache 5`): the code changed,
+and its entries are keyed by the build of prom and the fingerprints
+above. The machine code itself cannot run under Miri (§6.2.1).
+
+**Tested.** `tests/fixtures/offline/calls.prom` (new): `div` and `rem` by
+constants on numbers below zero, `+` and `-` of constants at both ends of
+the integers, a flow of 18 inputs of every kind (past the registers and
+past the 16 words), records given and given back with `with`, yes/no
+given back, recursion past the depth limit with a list held at each level,
+`sort` of integers and texts (not ASCII, longer than a word, equal);
+`tvm::tests::miri_flows_run_typed` gains `sort`, and
+`tnative::tests::frames_never_cross_a_megabyte` the frame stack, both
+under Miri (Stacked and Tree Borrows), with the arena's tests
+(`typed::`, `PROM_BLOCK_CACHE=1`). The whole suite; `tests/engines.rs`,
+`tests/selfhost.rs`, `tests/selfhost_parser.rs` and the typed VM's tests
+built for x86_64 and run under Rosetta, with `scripts/native-smoke.sh`
+and `scripts/bench.py`'s checksums on `native` and `vm` there;
+`scripts/bench.py` on all five engines (every checksum Rust's);
+`--selfhost=compare`, `check` and `test --offline`, `native` and `vm`,
+cold, warm and `--no-cache`, on every example and `selfhost/`, and on the
+53 `.prom` files with characters not ASCII (both engines, `--no-cache`,
+all `same:`); `tests/selfhost_parser.rs` on 3,000 broken inputs for two
+seeds; `scripts/bench-selfhost.py --threshold 1.5` (0.28 of the
+baseline).
+
+**Measured** (Apple M1 Max, release build, `origin/main` at 5deb0fd and
+this branch, `scripts/bench.py --engines native,vm --runs 5` run twice
+each, alternated, best of the ten runs; the machine was shared, its load
+average 4-11, so only bests are compared; ms, and the ratio to Rust):
+
+| program | Rust | `native` before | `native` after | `vm` before | `vm` after |
+|---|---|---|---|---|---|
+| startup | 3.1 | 6.1 (2.0x) | 6.2 (2.0x) | 6.2 (2.0x) | 5.7 (1.8x) |
+| loops | 91.0 | 199.8 (2.2x) | 119.3 (1.3x) | 1,519.5 (16.7x) | 1,511.4 (16.6x) |
+| collatz | 136.4 | 548.7 (4.0x) | 246.6 (1.8x) | 5,187.5 (38.0x) | 5,186.7 (38.0x) |
+| fib | 20.7 | 93.1 (4.5x) | 55.8 (2.7x) | 425.1 (20.6x) | 428.4 (20.7x) |
+| lists | 53.3 | 241.6 (4.5x) | 55.0 (1.0x) | 553.8 (10.4x) | 374.0 (7.0x) |
+| records | 13.4 | 185.2 (13.8x) | 104.8 (7.8x) | 1,135.7 (84.8x) | 1,119.4 (83.6x) |
+| tables | 256.2 | 277.1 (1.1x) | 274.8 (1.1x) | 484.8 (1.9x) | 486.1 (1.9x) |
+| text | 106.4 | 440.3 (4.1x) | 433.9 (4.1x) | 810.4 (7.6x) | 806.8 (7.6x) |
+| choices | 45.4 | 132.0 (2.9x) | 123.2 (2.7x) | 853.5 (18.8x) | 845.3 (18.6x) |
+| scan | 73.4 | 80.3 (1.1x) | 69.1 (0.9x) | 437.9 (6.0x) | 434.5 (5.9x) |
+| descend | 12.1 | 90.6 (7.5x) | 53.2 (4.4x) | 447.9 (36.9x) | 441.5 (36.4x) |
+| names | 167.2 | 264.2 (1.6x) | 262.0 (1.6x) | 474.0 (2.8x) | 470.8 (2.8x) |
+
+| `prom check --selfhost selfhost` (best of 21, alternated) | before | after |
+|---|---|---|
+| `--no-cache`, user cache filled, `native` | 30.1 ms (29.8) | 28.5 ms (28.5) |
+| warm, `native` | 20.1 ms (19.7) | 19.1 ms (19.3) |
+| `--no-cache`, no user cache (compiles), `native` | 116.6 ms | 114.6 ms |
+| `--no-cache`, `vm` | 96.5 ms | 95.6 ms |
+| compiling the 328 selfhost flows (best of 8) | 69.1 ms | 66.5 ms |
+
+`vm` changes only where `sort` is typed (`lists` 554 → 374 ms); `scan`
+on `native` is now under Rust's time (its blocks come from the arena,
+Rust's from `malloc`). No row is slower beyond the noise.
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged
@@ -4164,3 +4367,4 @@ cargo test --release --test typed_proto -- --ignored --nocapture --test-threads=
 | T17 | Smaller results in the parser | Values, names and statements read into results kept in place instead of the 18-field `parsed`; records made by a plan and long switches on texts by a search in the typed VM; the files' tokens and trees left to the end of the process; the checker given the parser's lines (§6.16). | T16 | The prom parser the same as the Rust one, on broken inputs too; the same results on every engine; Miri on the new code; `--selfhost=compare` cold, warm and without the cache | `--no-cache` selfhost check 41.8 → 35.3 ms, `vm` 123.7 → 100.3 ms (measured) |
 | T18 | Fewer trips to the allocator and the kernel | Integer comparisons exact where one side is bounded below 2^53; a few characters of an ASCII text cut in generated code; the items of a list dropped in one loop; small blocks from an arena of each thread; `split` and `lines` straight into their list and to the kernel (§6.17). | T17 | The same results on every engine, integers at the edges of 2^53 too; Miri on the arena; `--selfhost=compare` cold, warm and without the cache | `--no-cache` selfhost check 35.7 → 34.7 ms (33.1 in a second series), cold 43.1 → 40.4 ms, `vm` 102.6 → 101.1 ms (measured) |
 | T19 | Values held in machine registers | Texts, optional texts and records kept in place of up to 80 bytes held in Cranelift variables, a word each, written to the frame only where the kernel, the typed engine, an unwind or the end of a flow reads it; registers most of whose instructions go to the kernel, and inputs never written, left in the frame (§6.18). | T18 | The same results on every engine, with every such register held too, on aarch64 and x86_64; `--selfhost=compare` cold, warm and without the cache | `--no-cache` selfhost check 32.8 → 30.2 ms (32.7 → 29.8 in a second series), cold 39.4 → 36.8 ms, in the process 22.3 → 19.1 ms; compiling 60 → 67 ms (measured) |
+| T20 | Cheaper calls and records | Values and the depth given to compiled flows in machine registers, each flow making its own frame or none; small blocks made and freed in generated code from the thread's arena; `div`, `rem`, `+`, `-` by constants; `sort` of integers and texts typed; the frame stack's first chunk made once (§6.20). | T19, T11 | The same results on every engine (calls of every kind and width, the depth limit, arithmetic at the edges, `sort`), on aarch64 and x86_64; Miri on the frame stack and `sort`; `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `native`: `records` 13.8x → 7.8x Rust, `descend` 7.5x → 4.4x, `fib` 4.5x → 2.7x, `collatz` 4.0x → 1.8x, `lists` 4.5x → 1.0x; `--no-cache` selfhost check 30.1 → 28.5 ms (measured) |
