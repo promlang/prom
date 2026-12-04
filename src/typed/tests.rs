@@ -1037,3 +1037,83 @@ fn tables_of_a_few_keys_and_of_many() {
         }
     }
 }
+
+/// A list's block of a size the arena does not make, let go, is kept for
+/// the next list of the thread that grows to at least a quarter of it, with
+/// items of a size that fills it exactly: that list gets it, its items
+/// kept and its room the block's (spec/typed.md §6.21). A list of items of
+/// another size, or one that asks for much less, does not. Runs under Miri
+/// too, with `PROM_BLOCK_CACHE=1` (and without, when nothing is kept).
+#[test]
+fn a_list_let_go_is_taken_by_the_next_that_grows() {
+    let kept = match std::env::var("PROM_BLOCK_CACHE").as_deref() {
+        Ok("0") => false,
+        Ok("1") => true,
+        _ => !cfg!(miri),
+    };
+    // A list of `n` items of `size` bytes, room for `cap`, each item's
+    // first word `k + 7`.
+    let list = |n: usize, cap: usize, size: usize| {
+        // SAFETY: a new block, written within it.
+        unsafe {
+            let b = Layouts::new_block(24 + cap * size);
+            Layouts::set_list_len_cap(b, n, cap);
+            for k in 0..n {
+                (b.add(24 + k * size) as *mut u64).write(k as u64 + 7);
+            }
+            b
+        }
+    };
+    let check = |b: *mut u8, n: usize, size: usize| {
+        for k in 0..n {
+            // SAFETY: a list of at least `n` items of `size` bytes.
+            assert_eq!(
+                unsafe { (b.add(24 + k * size) as *const u64).read() },
+                k as u64 + 7
+            );
+        }
+    };
+    // SAFETY: each block made above with the sizes given, held by nothing
+    // else, freed with the size it has.
+    unsafe {
+        // Let go: 1,024 items of 8 bytes.
+        let big = list(1024, 1024, 8);
+        Layouts::free_raw(big, 24 + 1024 * 8);
+        // Items of 24 bytes do not fill it exactly: grown as any.
+        let other = list(100, 100, 24);
+        let (g, cap) = Layouts::grow_list(other, 100, 100, 24, 200);
+        assert_eq!(cap, 200);
+        check(g, 100, 24);
+        Layouts::free_raw(g, 24 + 200 * 24);
+        // Far less than a quarter of it: grown as any.
+        let small = list(70, 70, 8);
+        let (g, cap) = Layouts::grow_list(small, 70, 70, 8, 140);
+        assert_eq!(cap, 140);
+        check(g, 70, 8);
+        Layouts::free_raw(g, 24 + 140 * 8);
+        // Let go again (the one kept may have been replaced by a larger
+        // one only), then grown to a quarter of it: the block let go.
+        let big = list(1024, 1024, 8);
+        Layouts::free_raw(big, 24 + 1024 * 8);
+        let half = list(256, 256, 8);
+        let (g, cap) = Layouts::grow_list(half, 256, 256, 8, 512);
+        assert_eq!(cap, if kept { 1024 } else { 512 });
+        check(g, 256, 8);
+        // Written to its end.
+        for k in 256..cap {
+            (g.add(24 + k * 8) as *mut u64).write(k as u64 + 7);
+        }
+        check(g, cap, 8);
+        Layouts::free_raw(g, 24 + cap * 8);
+        // A larger list let go replaces it; a smaller one does not.
+        let bigger = list(2048, 2048, 8);
+        Layouts::free_raw(bigger, 24 + 2048 * 8);
+        let less = list(600, 600, 8);
+        Layouts::free_raw(less, 24 + 600 * 8);
+        let q = list(512, 512, 8);
+        let (g, cap) = Layouts::grow_list(q, 512, 512, 8, 1024);
+        assert_eq!(cap, if kept { 2048 } else { 1024 });
+        check(g, 512, 8);
+        Layouts::free_raw(g, 24 + cap * 8);
+    }
+}

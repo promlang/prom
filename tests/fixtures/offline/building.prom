@@ -1,0 +1,172 @@
+# Texts and lists built a piece at a time (spec/typed.md §6.21, T21): the
+# characters of a text walked without their list, texts appended to in
+# place (also when the text appended is a view of the same string), numbers
+# read with `integer_of` and written with `text_of` at their edges, options
+# of a choice with fields that have none, lists grown again after a larger
+# one was let go, records of a list let go, and flows that fail with records
+# held, where native code makes a frame only on the way out. Every engine
+# must give the same results and the same messages.
+# `tests/engines.rs` runs these tests on each.
+
+body has:
+    x: integer
+    y: integer
+    tag: text
+
+shape is one of:
+    circle has:
+        r: integer
+    rect has:
+        w: integer
+        h: integer
+    dot
+
+# Each character, and whether it is a letter, of texts of every kind: kept
+# in place, longer, not ASCII, empty; and the text changed in the loop.
+flow walk w as text, gives list of text:
+    set out to []
+    set t to w
+    for each c in characters(t):
+        add c to out
+        set t to t + "!"
+    for each c in characters(""):
+        add "never" to out
+    for each c in characters(t + "é"):
+        if is_letter(c):
+            add c to out
+    finish with out
+
+flow walk_all, gives list of integer:
+    set out to []
+    for each t in ["", "a", "abc", "fourteen bytes", "fifteen bytes!!", "naïve café", "日本語のテキスト、長め", "x😀y"]:
+        set n to 0
+        set letters to 0
+        for each c in characters(t):
+            set n to n + 1
+            if is_letter(c):
+                set letters to letters + 1
+        add n to out
+        add letters to out
+        set walked to run walk with w: t
+        add count(walked) to out
+    finish with out
+
+# A line built with `+` from its own text, pieces of every length; a text
+# appended to itself, and to a view of itself.
+flow grow n as integer, gives list of text:
+    set line to ""
+    set twice to "ab"
+    for each i from 1 to n:
+        set line to line + text_of(i) + ","
+        set twice to twice + twice
+        if length(twice) > 64:
+            set twice to part(twice, 1, 3)
+    set copy to line
+    set line to line + copy
+    set same to line
+    set line to line + same + "é"
+    set kept to "a constant text longer than fourteen bytes"
+    set more to kept + "!"
+    finish with [line, twice, kept, more, part(line, 1, 30)]
+
+# `integer_of` and `text_of` at their edges.
+flow numbers, gives list of text:
+    set out to []
+    for each t in ["0", "-0", "7", "007", "-12", "123456789012345678", "-123456789012345678", "1234567890123456789", "9223372036854775807", "-9223372036854775808", "9223372036854775808", "99999999999999999999", "1_000", "1.5", "-", "", "+5", " 5", "5 ", "٣", "12a"]:
+        set v to integer_of(t)
+        if v is missing:
+            add "missing" to out
+        else:
+            add text_of(v) to out
+    for each n in [0, -1, 9, -9, 10, 99999999999999, -9999999999999, 100000000000000, -10000000000000, 9223372036854775807]:
+        add text_of(n) to out
+    set least to -9223372036854775807 - 1
+    add text_of(least) to out
+    finish with out
+
+# Options of a choice with fields that have none, among those that do.
+flow shapes n as integer, gives list of integer:
+    set all to []
+    for each i from 1 to n:
+        set k to rem(i, 3)
+        when k is 0:
+            add shape.dot to all
+        when k is 1:
+            add shape.circle { r: i } to all
+        otherwise:
+            add shape.rect { w: i, h: 2 } to all
+    set out to []
+    for each s in all:
+        when s is circle:
+            add s.r to out
+        when s is rect:
+            add s.w * s.h to out
+        when s is dot:
+            add 0 to out
+    finish with out
+
+# Lists grown past the arena's sizes, let go and made again, of items of
+# different sizes, with records whose texts are long.
+flow rounds n as integer, gives list of integer:
+    set bodies to []
+    for each i from 1 to 300:
+        add body { x: i, y: 0 - i, tag: "a tag longer than fourteen bytes " + text_of(i) } to bodies
+    for each round from 1 to n:
+        set next to []
+        for each b in bodies:
+            add b with x: b.x + round to next
+        set small to []
+        for each b in bodies:
+            add b.y to small
+        set texts to []
+        for each b in bodies:
+            add b.tag to texts
+        set bodies to next
+    set total to 0
+    for each b in bodies:
+        set total to total + b.x + length(b.tag)
+    finish with [total, count(bodies)]
+
+# A record held when the flow fails, and when it fails too deep.
+flow fails b as body, gives body:
+    set c to b with x: b.x + 1
+    if c.x > 3:
+        finish with c with y: [1, 2][c.x]
+    finish with c
+
+flow deep b as body and n as integer, gives integer:
+    if n is 0:
+        finish with b.x
+    finish with run deep with b: (b with x: b.x + 1), n: n - 1
+
+test "characters walked" for walk_all:
+    expect result: [0, 0, 1, 1, 1, 3, 3, 3, 7, 14, 13, 28, 15, 12, 28, 10, 9, 20, 11, 10, 22, 3, 2, 6]
+
+test "texts built in place" for grow:
+    n: 40
+    expect result: ["1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,é", "abaabaabaabaabaabaabaabaabaabaabaabaabaabaabaaba", "a constant text longer than fourteen bytes", "a constant text longer than fourteen bytes!", "1,2,3,4,5,6,7,8,9,10,11,12,13,"]
+
+test "numbers read and written" for numbers:
+    expect result: ["0", "0", "7", "7", "-12", "123456789012345678", "-123456789012345678", "1234567890123456789", "9223372036854775807", "-9223372036854775808", "missing", "missing", "1000", "missing", "missing", "missing", "missing", "missing", "missing", "missing", "missing", "0", "-1", "9", "-9", "10", "99999999999999", "-9999999999999", "100000000000000", "-10000000000000", "9223372036854775807", "-9223372036854775808"]
+
+test "options without fields" for shapes:
+    n: 10
+    expect result: [1, 4, 0, 4, 10, 0, 7, 16, 0, 10]
+
+test "lists grown again" for rounds:
+    n: 5
+    expect result: [60342, 300]
+
+test "a record held as it fails (fails on purpose)" for fails:
+    b: { x: 3, y: 1, tag: "a tag longer than fourteen bytes" }
+    expect result: { x: 0, y: 0, tag: "" }
+
+test "a record held too deep (fails on purpose)" for deep:
+    b: { x: 1, y: 1, tag: "a tag longer than fourteen bytes" }
+    n: 2000
+    expect result: 0
+
+test "a record held, not too deep" for deep:
+    b: { x: 1, y: 1, tag: "a tag longer than fourteen bytes" }
+    n: 100
+    expect result: 101

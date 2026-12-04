@@ -1248,7 +1248,15 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
         self.cur = other;
         match &g.otherwise {
             Some(b) => self.block(b),
-            None => self.end(Term::NoMatch { src: s }),
+            // What the failure shows is given it as a copy, so that the
+            // subject is only read where it matches (an item of a list
+            // walked is then borrowed, not counted once more and dropped
+            // on every turn): the copy is made on this way out alone.
+            None => {
+                let shown = self.temp(self.ty(s));
+                self.emit(Inst::Copy { dst: shown, src: s });
+                self.end(Term::NoMatch { src: shown })
+            }
         }
         self.place(end);
     }
