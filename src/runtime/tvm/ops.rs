@@ -517,19 +517,60 @@ pub(super) struct WithField {
     pub bit: Option<u32>,
 }
 
-/// A switch on a text with more than a few cases, made ready: the cases
-/// found by a binary search rather than compared one by one.
+/// A switch on a text with more than one case, made ready: the cases
+/// found by a hash of the text rather than compared one by one.
 pub(super) struct TextSwitch {
     /// The cases of at most `value::INLINE` bytes, by the two words of
-    /// the text kept in place (`Text::short_words`), sorted; of cases
-    /// written twice, the first.
+    /// the text kept in place (`Text::short_words`), in a table of a power
+    /// of two places, at least twice as many as the cases: each at the
+    /// place [`TextSwitch::place`] gives, or the first free one after it
+    /// (a free place's block is [`TextSwitch::FREE`]); of cases written
+    /// twice, the first.
     pub short: Box<[([u64; 2], BlockId)]>,
+    /// 64 less the bits of a place; 0 for a switch of at most
+    /// [`FEW_CASES`] cases, whose `short` are its cases in turn.
+    pub shift: u32,
     /// The longer cases, in order: their places in the switch's cases.
     pub long: Box<[u32]>,
     /// The switch of the TIR (for the longer cases' texts).
     pub table: u32,
     pub default: BlockId,
 }
+
+impl TextSwitch {
+    pub const FREE: BlockId = BlockId::MAX;
+
+    /// Where the case of words `w` is looked for first.
+    #[inline(always)]
+    pub fn place(&self, w: [u64; 2]) -> usize {
+        ((w[0] ^ w[1].rotate_left(32)).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> self.shift) as usize
+    }
+
+    /// The block of the case of words `w`, if one.
+    #[inline(always)]
+    pub fn find(&self, w: [u64; 2]) -> Option<BlockId> {
+        if self.shift == 0 {
+            // A few cases: in turn.
+            return self.short.iter().find(|(k, _)| *k == w).map(|(_, b)| *b);
+        }
+        let mask = self.short.len() - 1;
+        let mut i = self.place(w);
+        loop {
+            let (k, b) = self.short[i];
+            if b == Self::FREE {
+                return None;
+            }
+            if k == w {
+                return Some(b);
+            }
+            i = (i + 1) & mask;
+        }
+    }
+}
+
+/// The switches on texts of at most this many cases look for theirs in
+/// turn, not by a hash.
+const FEW_CASES: usize = 4;
 
 /// The switches on texts with more cases than this are made a
 /// [`TextSwitch`].
@@ -540,26 +581,51 @@ fn text_switch(s: &crate::runtime::tir::SwitchInfo, table: u32) -> Option<TextSw
     if s.cases.len() <= TEXT_SWITCH_CASES {
         return None;
     }
-    let mut short: Vec<([u64; 2], BlockId)> = vec![];
+    if s.cases.len() <= FEW_CASES {
+        let mut short: Vec<([u64; 2], BlockId)> = vec![];
+        let mut long = vec![];
+        for (i, (c, b)) in s.cases.iter().enumerate() {
+            let Case::Text(t) = c else { return None };
+            match t.short_words() {
+                Some(w) if !short.iter().any(|(x, _)| *x == w) => short.push((w, *b)),
+                Some(_) => {}
+                None => long.push(i as u32),
+            }
+        }
+        return Some(TextSwitch {
+            short: short.into(),
+            shift: 0,
+            long: long.into(),
+            table,
+            default: s.default,
+        });
+    }
+    let places = (2 * s.cases.len()).next_power_of_two().max(2);
+    let mut sw = TextSwitch {
+        short: vec![([0, 0], TextSwitch::FREE); places].into(),
+        shift: 64 - places.trailing_zeros(),
+        long: Box::new([]),
+        table,
+        default: s.default,
+    };
     let mut long = vec![];
     for (i, (c, b)) in s.cases.iter().enumerate() {
         let Case::Text(t) = c else { return None };
         match t.short_words() {
             Some(w) => {
-                if !short.iter().any(|(x, _)| *x == w) {
-                    short.push((w, *b));
+                if sw.find(w).is_none() {
+                    let mut k = sw.place(w);
+                    while sw.short[k].1 != TextSwitch::FREE {
+                        k = (k + 1) & (places - 1);
+                    }
+                    sw.short[k] = (w, *b);
                 }
             }
             None => long.push(i as u32),
         }
     }
-    short.sort_unstable_by_key(|(w, _)| *w);
-    Some(TextSwitch {
-        short: short.into(),
-        long: long.into(),
-        table,
-        default: s.default,
-    })
+    sw.long = long.into();
+    Some(sw)
 }
 
 /// Where the record an [`Op::Record`] makes goes.

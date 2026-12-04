@@ -402,6 +402,8 @@ impl GivenTyped {
 /// ([`Runtime::t_exec`]): where to come back to.
 struct Saved {
     fl: *const Flow,
+    /// The flow's operations (`fl.code`, found once).
+    code: *const ops::Code,
     fr: *mut u8,
     /// The operation after the `Call`.
     pc: u32,
@@ -583,10 +585,7 @@ type W = std::mem::MaybeUninit<u64>;
 #[inline(never)]
 fn t_switch_text(tir: &Tir, s: &ops::TextSwitch, x: &Text) -> BlockId {
     match x.short_words() {
-        Some(w) => match s.short.binary_search_by(|(k, _)| k.cmp(&w)) {
-            Ok(i) => s.short[i].1,
-            Err(_) => s.default,
-        },
+        Some(w) => s.find(w).unwrap_or(s.default),
         None => {
             let cases = &tir.switches[s.table as usize].cases;
             for &i in s.long.iter() {
@@ -2150,6 +2149,7 @@ impl<'p> Runtime<'p, '_> {
                             }
                             self.tvm.saved.push(Saved {
                                 fl: fl as *const Flow,
+                                code: code as *const ops::Code,
                                 fr,
                                 pc: pc as u32,
                                 out: fr.add(plan.out as usize),
@@ -2318,7 +2318,9 @@ impl<'p> Runtime<'p, '_> {
                         self.tvm.pop(back.mark);
                         fl = caller;
                         fr = back.fr;
-                        code = fl.code(prog);
+                        // SAFETY: the caller's operations, which the program
+                        // keeps.
+                        code = &*back.code;
                         ops = code.ops.as_ptr();
                         pc = back.pc as usize;
                         continue;
