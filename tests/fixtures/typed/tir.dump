@@ -352,7 +352,7 @@ tir flow kind_of (4 registers, 80 bytes; gives text):
   b2:
     r3 = const "other "
     ret r3
-tir flow feel (11 registers, 216 bytes; gives text):
+tir flow feel (12 registers, 224 bytes; gives text):
   r0    @0     input   note         text (24) borrowed
   r1    @24    var     how          one of calm, upset (8) owned
   r2    @32    var     size         integer (8)
@@ -364,6 +364,7 @@ tir flow feel (11 registers, 216 bytes; gives text):
   r8    @144   temp                 text (24) owned
   r9    @168   temp                 text (24) owned
   r10   @192   temp                 text (24) owned
+  r11   @216   temp                 one of calm, upset (8) owned
   b0:
     together r1 <- b1, r2 <- b2
     switch r1 { calm: b3, upset: b4 } else b5
@@ -389,4 +390,5 @@ tir flow feel (11 registers, 216 bytes; gives text):
     r10 = const "upset"
     ret r10
   b5:
-    no_match r1
+    r11 = move r1
+    no_match r11
