@@ -6,7 +6,9 @@
 //! - On disk ([`ParseCache::disk`]), for `prom check`, `run` and `test`: in
 //!   `.prom-cache/ast/` under the project root, one file per source text.
 //!   `prom check --selfhost` also keeps there what the prom parser gives
-//!   for each file (`.prom-cache/selfhost/`, see [`SelfhostCache`]).
+//!   for each file (`.prom-cache/selfhost/`, see [`SelfhostCache`]; on the
+//!   typed engines `.prom-cache/selfhost-typed/`, typed images that load
+//!   straight into typed memory, spec/typed.md §6.11).
 //! - Built into the binary ([`ParseCache::prebuilt`]), for the selfhost
 //!   programs: `build.rs` reads them when prom is built.
 //!
@@ -339,6 +341,51 @@ impl SelfhostCache {
         );
     }
 
+    /// What is kept typed for each of `sources`, in order, made by `load`
+    /// of its entry's payload when the entry is there and whole
+    /// (`.prom-cache/selfhost-typed/`, the typed images of
+    /// `crate::typed::image`), read and loaded on several threads
+    /// ([`on_threads`]). A file found counts as found; one not found is
+    /// not counted, as the caller looks for it next with
+    /// [`SelfhostCache::get_all`].
+    pub fn get_typed_all<T: Send>(
+        &self,
+        sources: &[&str],
+        load: impl Fn(&[u8]) -> Option<T> + Sync,
+    ) -> Vec<Option<T>> {
+        let got = on_threads(
+            sources.len(),
+            |i| sources[i].len(),
+            |i| {
+                let path = entry_path(&self.dir, TYPED, &self.key, sources[i]);
+                read_entry(&path, &self.key, sources[i]).and_then(|p| load(&p))
+            },
+        );
+        let found = got.iter().filter(|g| g.is_some()).count();
+        self.hits.fetch_add(found, Ordering::Relaxed);
+        got
+    }
+
+    /// Writes the typed entry of each source and its value, its payload
+    /// made by `encode` (none when it gives none), on several threads.
+    pub fn put_typed_all<T: Sync>(
+        &self,
+        entries: &[(&str, T)],
+        encode: impl Fn(&T) -> Option<Vec<u8>> + Sync,
+    ) {
+        on_threads(
+            entries.len(),
+            |i| entries[i].0.len(),
+            |i| {
+                let (source, v) = &entries[i];
+                if let Some(payload) = encode(v) {
+                    let path = entry_path(&self.dir, TYPED, &self.key, source);
+                    write_entry(&path, &self.key, source, &payload);
+                }
+            },
+        );
+    }
+
     /// How many files were found in the cache, and how many were not.
     pub fn stats(&self) -> (usize, usize) {
         (
@@ -347,6 +394,10 @@ impl SelfhostCache {
         )
     }
 }
+
+/// The kind of the typed entries of [`SelfhostCache`].
+#[cfg(not(target_arch = "wasm32"))]
+const TYPED: &str = "selfhost-typed";
 
 /// `f` of each of `0..n`, in order, worked out on as many threads as there
 /// are cores (at most `n`): the largest first (by `size`), each thread
@@ -456,9 +507,10 @@ pub(crate) fn entry_path(root: &Path, kind: &str, key: &str, text: &str) -> Path
 
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 /// The first line of every entry: the version of the format of entries.
-/// An entry of another version (`prom-cache 1`: its checksum was FNV-1a) is
-/// a miss, and is written again.
-const MAGIC: &[u8] = b"prom-cache 2\n";
+/// An entry of another version is a miss, and is written again:
+/// `prom-cache 1` (its checksum was FNV-1a), `prom-cache 2` (before
+/// `.prom-cache/selfhost-typed/`, spec/typed.md §6.11).
+const MAGIC: &[u8] = b"prom-cache 3\n";
 
 /// An entry: the magic line, the key, the source text, a checksum of the
 /// payload ([`bytes::sum`]), then the payload.
@@ -558,8 +610,9 @@ mod tests {
         assert_eq!(entry_payload(&bad, "k", "text"), None);
     }
 
-    /// An entry of the version before (whose checksum was FNV-1a) is not
-    /// read, even for the same key and text.
+    /// An entry of a version before (`prom-cache 1`, whose checksum was
+    /// FNV-1a, and `prom-cache 2`) is not read, even for the same key and
+    /// text.
     #[test]
     fn an_entry_of_another_version_is_not_read() {
         let e = entry_bytes("k", "text", b"payload");
@@ -574,6 +627,9 @@ mod tests {
             .extend_from_slice(&fnv(FNV_START, b"payload").to_le_bytes());
         w.buf.extend_from_slice(b"payload");
         assert_eq!(entry_payload(&w.buf, "k", "text"), None);
+        let mut two = b"prom-cache 2\n".to_vec();
+        two.extend_from_slice(&e[MAGIC.len()..]);
+        assert_eq!(entry_payload(&two, "k", "text"), None);
     }
 
     /// An entry of `.prom-cache/selfhost/` whose payload is cut or changed

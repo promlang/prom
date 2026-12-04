@@ -333,11 +333,12 @@ fn check_selfhost_json_is_the_same_with_and_without_the_cache() {
     }
 }
 
-/// A cut, changed or old entry of `.prom-cache/selfhost/` is a miss on
-/// every engine: the file is read again by the prom parser, the report is
-/// the same as without the cache, and the entry is written again. On the
-/// typed engines, what is read from the cache is made typed ahead of the
-/// run (`Runtime::adopt_ahead`); a bad entry never gets that far.
+/// A cut, changed or old entry of `.prom-cache/selfhost/` (on the typed
+/// engines, `.prom-cache/selfhost-typed/`) is a miss on every engine: the
+/// file is read again by the prom parser, the report is the same as
+/// without the cache, and the entry is written again. On the typed
+/// engines, what is read from the cache is loaded typed and given to the
+/// run as it is (spec/typed.md §6.11); a bad entry never gets that far.
 #[test]
 fn bad_selfhost_entries_are_misses_on_every_engine() {
     let dir = support();
@@ -380,9 +381,9 @@ fn bad_selfhost_entries_are_misses_on_every_engine() {
             for (e, bytes) in &good {
                 match how {
                     6 => {
-                        // An entry of the version before (`prom-cache 1`).
+                        // An entry of the version before (`prom-cache 2`).
                         let mut b = bytes.clone();
-                        b[11] = b'1';
+                        b[11] = b'2';
                         std::fs::write(e, b).unwrap();
                     }
                     7 => {
@@ -498,7 +499,7 @@ fn bad_typed_program_entries_are_misses() {
             match how {
                 6 => {
                     let mut b = good.clone();
-                    b[11] = b'1';
+                    b[11] = b'2';
                     std::fs::write(&e[0], b).unwrap();
                 }
                 7 => {

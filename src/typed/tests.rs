@@ -720,3 +720,137 @@ fn blocks_freed_are_made_again_zeroed() {
         Layouts::free_raw(g, 24 + 64 * 8);
     }
 }
+
+/// A value written as an image (spec/typed.md §6.11) and loaded back is
+/// the value, for every type an image holds; one holding a `dyn` value or
+/// a table is not written. An image is loaded only with layouts of its
+/// fingerprint, and a copy of what is loaded is counted as any value
+/// (its blocks are immortal: dropping it frees nothing).
+#[test]
+fn images_load_back_the_value() {
+    let t = table();
+    let l = Layouts::new(&t.types);
+    let mut g = Gen::new(&l, 11);
+    if cfg!(miri) {
+        g.depth = 2;
+    }
+    let (mut written, mut not) = (0, 0);
+    for (n, id) in &t.ids {
+        let fp = image::fingerprint(&l, *id);
+        for _ in 0..rounds() {
+            let v = g.value(&l, *id);
+            let Some(bytes) = image::encode_value(&l, *id, fp, &v) else {
+                not += 1;
+                continue;
+            };
+            written += 1;
+            let x = image::load(&l, *id, fp, &bytes).unwrap_or_else(|| panic!("{n}: {v:?}"));
+            assert_eq!(x.ty(), *id);
+            // SAFETY: a value of `id` made with `l`.
+            let back = unsafe { l.to_dyn(*id, x.as_ptr()) };
+            assert!(same_value(&back, &v), "{n}: {v:?} came back as {back:?}");
+            let mut room = vec![0u64; l.get(*id).size.div_ceil(8).max(1)];
+            let p = room.as_mut_ptr() as *mut u8;
+            // SAFETY: room for a value of `id`; the copy is dropped.
+            unsafe {
+                l.copy(*id, x.as_ptr(), p);
+                assert!(same_value(&l.to_dyn(*id, p), &v), "{n}: a copy");
+                l.drop_value(*id, p);
+            }
+            assert!(
+                image::load(&l, *id, fp ^ 1, &bytes).is_none(),
+                "{n}: another fingerprint"
+            );
+        }
+    }
+    assert!(written > 0 && not > 0, "{written} written, {not} not");
+}
+
+/// Two places that hold one block hold one block of the image, loaded once.
+#[test]
+fn an_image_keeps_a_shared_block_once() {
+    let mut types = table().types;
+    let int = types.intern(Type::Integer);
+    let ints = types.intern(Type::List(int));
+    let lists = types.intern(Type::List(ints));
+    let l = Layouts::new(&types);
+    let v = Value::list(vec![
+        Value::list(vec![Value::Int(1), Value::Int(2), Value::Int(3)]),
+        Value::list(vec![Value::Int(4)]),
+    ]);
+    let x = l.adopt(lists, &v).unwrap();
+    let mut room = [0u64; 1];
+    let p = room.as_mut_ptr() as *mut u8;
+    let fp = image::fingerprint(&l, lists);
+    // SAFETY: a list of lists at `p`, item 1 made to hold item 0's block.
+    let bytes = unsafe {
+        l.copy(lists, x.as_ptr(), p);
+        drop(x);
+        let b = (p as *const *mut u8).read();
+        let (i0, i1) = (b.add(mem::LIST_ITEMS), b.add(mem::LIST_ITEMS + 8));
+        l.drop_value(ints, i1);
+        l.copy(ints, i0, i1);
+        let bytes = image::encode(&l, lists, fp, p).unwrap();
+        l.drop_value(lists, p);
+        bytes
+    };
+    let y = image::load(&l, lists, fp, &bytes).unwrap();
+    // SAFETY: a list of two lists.
+    unsafe {
+        let b = (y.as_ptr() as *const *const u8).read();
+        let i0 = (b.add(mem::LIST_ITEMS) as *const *const u8).read();
+        let i1 = (b.add(mem::LIST_ITEMS + 8) as *const *const u8).read();
+        assert_eq!(i0, i1);
+        let three = Value::list(vec![Value::Int(1), Value::Int(2), Value::Int(3)]);
+        assert!(same_value(
+            &l.to_dyn(lists, y.as_ptr()),
+            &Value::list(vec![three.clone(), three])
+        ));
+    }
+}
+
+/// An image cut, lengthened or with any byte changed is not loaded, or
+/// loads as a sound value of its type: loading never panics, nor does
+/// using what it loads.
+#[test]
+fn a_bad_image_is_not_loaded() {
+    let t = table();
+    let l = Layouts::new(&t.types);
+    let mut g = Gen::new(&l, 5);
+    g.depth = 2;
+    let mut seen = 0;
+    for name in ["ticket", "stmt", "expr", "token", "structural", "choice"] {
+        let id = t.id(name);
+        let fp = image::fingerprint(&l, id);
+        let mut tried = 0;
+        while tried < if cfg!(miri) { 1 } else { 4 } {
+            let v = g.value(&l, id);
+            let Some(bytes) = image::encode_value(&l, id, fp, &v) else {
+                continue;
+            };
+            tried += 1;
+            for cut in 0..bytes.len() {
+                assert!(
+                    image::load(&l, id, fp, &bytes[..cut]).is_none(),
+                    "{name}: cut"
+                );
+            }
+            let mut longer = bytes.clone();
+            longer.extend_from_slice(&[0; 8]);
+            assert!(image::load(&l, id, fp, &longer).is_none(), "{name}: longer");
+            let step = if cfg!(miri) { 7 } else { 1 };
+            for at in (0..bytes.len()).step_by(step) {
+                for flip in [1u8, 0x80, 0xff] {
+                    let mut bad = bytes.clone();
+                    bad[at] ^= flip;
+                    if let Some(x) = image::load(&l, id, fp, &bad) {
+                        // SAFETY: loaded, so a sound value of `id`.
+                        let _ = unsafe { l.to_dyn(id, x.as_ptr()) };
+                        seen += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(seen > 0, "some changes are values of the type");
+}

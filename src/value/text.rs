@@ -118,6 +118,16 @@ impl TextData {
                 .collect()
         })[c]
     }
+
+    /// How many characters the string has (for one that is not all ASCII:
+    /// the last place of the index).
+    fn byte_of_len(&self) -> usize {
+        if self.ascii {
+            return self.s.len();
+        }
+        self.byte_of(0);
+        self.index.get().map_or(0, |i| i.len() - 1)
+    }
 }
 
 /// How many characters `s` has.
@@ -539,6 +549,67 @@ impl Text {
     #[cfg(test)]
     pub(super) fn shared_len(&self) -> Option<usize> {
         self.view().map(|v| v.data.s.len())
+    }
+
+    /// For typed images (`crate::typed::image`): the address of the shared
+    /// string this text is a view of, and that whole string; `None` for a
+    /// text kept in the value.
+    pub(crate) fn shared_whole(&self) -> Option<(usize, &str)> {
+        self.view()
+            .map(|v| ((v.data as *const TextData).addr(), v.data.s.as_str()))
+    }
+}
+
+/// A string that views of it, written into typed memory word by word,
+/// share and never count: made by `crate::typed::image` when it loads an
+/// image, and kept for the rest of the process once the image is sound
+/// ([`KeptString::keep`]), or freed with the image when it is not.
+pub(crate) struct KeptString(Box<TextData>);
+
+impl KeptString {
+    /// `s` as an immortal string (spec/typed.md §4.5).
+    pub(crate) fn new(s: String) -> KeptString {
+        KeptString(Box::new(TextData {
+            count: AtomicIsize::new(count::IMMORTAL),
+            ascii: s.is_ascii(),
+            s,
+            index: OnceLock::new(),
+        }))
+    }
+
+    /// The word a view of this string holds at [`TEXT_DATA_AT`].
+    pub(crate) fn word(&self) -> usize {
+        (&*self.0 as *const TextData).addr()
+    }
+
+    /// Whether `head`, the first 16 bytes of a text, is a view of this
+    /// string as [`Text`] makes them: a range of whole characters in it,
+    /// its first and last characters counted as they are.
+    pub(crate) fn fits(&self, head: &[u8; 16]) -> bool {
+        let at = |i: usize| {
+            u32::from_ne_bytes(head[4 * i..4 * i + 4].try_into().expect("four bytes")) as usize
+        };
+        let (start, end, char_start, char_end) = (at(0), at(1), at(2), at(3));
+        let d = &self.0;
+        if start > end || end > d.s.len() || char_start > char_end {
+            return false;
+        }
+        if d.ascii {
+            return char_start == start && char_end == end;
+        }
+        if !d.s.is_char_boundary(start) || !d.s.is_char_boundary(end) {
+            return false;
+        }
+        // The index has an offset for each character, then the length.
+        let chars = d.byte_of_len();
+        char_end <= chars && d.byte_of(char_start) == start && d.byte_of(char_end) == end
+    }
+
+    /// Kept for the rest of the process: views of it are in typed memory
+    /// that is never freed.
+    pub(crate) fn keep(self) {
+        static KEPT: std::sync::Mutex<Vec<KeptString>> = std::sync::Mutex::new(vec![]);
+        KEPT.lock().unwrap_or_else(|e| e.into_inner()).push(self);
     }
 }
 

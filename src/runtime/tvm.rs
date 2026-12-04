@@ -212,6 +212,90 @@ pub(crate) struct Stack {
     /// The frames of compiled flows (`PROM_ENGINE=native`).
     #[cfg(prom_native)]
     native: tnative::NStack,
+    /// What the next run is given typed ([`Runtime::give_typed`]).
+    given: Option<GivenTyped>,
+    /// The field of what the next run gives to take typed
+    /// ([`Runtime::take_typed`]), and what was taken.
+    take: Option<&'static str>,
+    taken: Option<TakenTyped>,
+}
+
+/// The items of a list that a run gave in a field of its record
+/// ([`Runtime::take_typed`]), typed: each in memory of its own, holding a
+/// count of what it holds, dropped with this.
+pub(crate) struct TakenTyped {
+    pub layouts: Arc<Layouts>,
+    pub ty: TypeId,
+    items: Vec<Box<[u64]>>,
+}
+
+// SAFETY: the run that made the items is over, and the items are only read
+// (written as images, `crate::typed::image::encode`, on several threads)
+// until this is dropped, on the thread that asked for them, before another
+// run: no count of what they hold changes meanwhile.
+unsafe impl Send for TakenTyped {}
+// SAFETY: as above.
+unsafe impl Sync for TakenTyped {}
+
+impl TakenTyped {
+    /// Item `i`, at its address: to be read, never dropped or changed.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub fn get(&self, i: usize) -> Option<*const u8> {
+        self.items.get(i).map(|m| m.as_ptr() as *const u8)
+    }
+}
+
+impl Drop for TakenTyped {
+    fn drop(&mut self) {
+        for m in &mut self.items {
+            // SAFETY: a value of `ty`, made with `layouts`, held here.
+            unsafe { self.layouts.drop_value(self.ty, m.as_mut_ptr() as *mut u8) };
+        }
+    }
+}
+
+impl Engine {
+    /// Whether runs on this engine take values made typed before them
+    /// ([`GivenTyped`], [`Runtime::adopt_ahead`]): on the typed engines,
+    /// unless blocks are counted (a run then starts with none made before
+    /// it).
+    pub(crate) fn takes_typed(self) -> bool {
+        self.is_typed() && !counting()
+    }
+}
+
+/// Values given typed to the next [`Runtime::run`], in place of field
+/// `field` of items of its input `input` (a list of records whose field is
+/// optional and left out in the `Value`s given): for each, the item and
+/// the value, loaded with `layouts` (`crate::typed::image`). On the typed
+/// engines, when the flow runs typed with those layouts, each is written
+/// into the item made typed; anywhere else, each is made a `Value` and put
+/// in the item first. Either way the run sees the same items.
+pub(crate) struct GivenTyped {
+    pub input: &'static str,
+    pub field: &'static str,
+    pub layouts: Arc<Layouts>,
+    pub items: Vec<(usize, crate::typed::image::Loaded)>,
+}
+
+impl GivenTyped {
+    /// Puts each value, made a `Value`, in its item of `inputs[k]`.
+    fn into_values(self, k: usize, inputs: &mut [Option<Value>]) {
+        let Some(Some(Value::List(list))) = inputs.get(k) else {
+            return;
+        };
+        let mut items: Vec<Value> = list.iter().cloned().collect();
+        for (i, v) in &self.items {
+            // SAFETY: loaded with these layouts, a value of its type.
+            let v = unsafe { self.layouts.to_dyn(v.ty(), v.as_ptr()) };
+            if let Some(Value::Record(r)) = items.get(*i) {
+                let mut fields = r.to_fields();
+                fields.insert_str(self.field, v);
+                items[*i] = Value::from_fields(fields);
+            }
+        }
+        inputs[k] = Some(Value::list(items));
+    }
 }
 
 /// A flow the loop of the typed engine runs another one in
@@ -479,6 +563,54 @@ unsafe fn list_len(b: *const u8) -> usize {
 type Out = Result<Reg, Halt>;
 
 impl<'p> Runtime<'p, '_> {
+    /// Gives the next run values typed ([`GivenTyped`]).
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) fn give_typed(&mut self, g: GivenTyped) {
+        self.tvm.given = Some(g);
+    }
+
+    /// Asks the next run, when it runs typed, for the items of the list in
+    /// field `field` of the record it gives, typed ([`TakenTyped`],
+    /// [`Runtime::taken_typed`]): the field is then the empty list in the
+    /// `Value` it gives. Where the run is not typed, nothing is taken and
+    /// the `Value` holds them all.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) fn take_typed(&mut self, field: &'static str) {
+        self.tvm.take = Some(field);
+    }
+
+    /// What the last run gave typed ([`Runtime::take_typed`]).
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) fn taken_typed(&mut self) -> Option<TakenTyped> {
+        self.tvm.taken.take()
+    }
+
+    /// What was given typed to this run ([`Runtime::give_typed`]) for a run
+    /// of `flow` that takes `Value`s only: put in `inputs`.
+    pub(super) fn given_as_values(&mut self, flow: &FlowDecl, inputs: &mut [Option<Value>]) {
+        self.tvm.take = None;
+        if let Some(g) = self.tvm.given.take()
+            && let Some(k) = flow.inputs.iter().position(|i| i.name.name == g.input)
+        {
+            g.into_values(k, inputs);
+        }
+    }
+
+    /// The record type `name` declared in module `m`, as the typed engines
+    /// lay it out: its id in [`Runtime::program_types`] and the layouts
+    /// ([`Runtime::typed_layouts`]; waits for them).
+    pub(crate) fn typed_record(&self, m: usize, name: &str) -> Option<(TypeId, &'p Arc<Layouts>)> {
+        let decl = self.p.modules[m]
+            .ast
+            .decls
+            .iter()
+            .position(|d| matches!(d, Decl::Record(r) if r.name.name == name))?;
+        let t = self
+            .program_types()
+            .find(&crate::types::Type::Record { module: m, decl })?;
+        Some((t, self.typed_layouts()))
+    }
+
     /// The layouts of [`Runtime::program_types`], made once and kept with
     /// the project: the typed program's ([`Runtime::typed_program`]), but
     /// when the flows kept with the types are not sound (then the program is
@@ -641,28 +773,13 @@ impl<'p> Runtime<'p, '_> {
     /// typed as soon), or when blocks are counted (the run starts with no
     /// crossings then).
     pub fn adopt_ahead(&self, m: usize, name: &str, values: &[Value]) {
-        if !self.engine.is_typed()
-            || self.p.shapes.typed.get().is_some()
-            || counting()
-            || values.is_empty()
-        {
+        if !self.engine.takes_typed() || self.p.shapes.typed.get().is_some() || values.is_empty() {
             return;
         }
-        let Some(decl) = self.p.modules[m]
-            .ast
-            .decls
-            .iter()
-            .position(|d| matches!(d, Decl::Record(r) if r.name.name == name))
-        else {
+        let Some((t, layouts)) = self.typed_record(m, name) else {
             return;
         };
-        let Some(t) = self
-            .program_types()
-            .find(&crate::types::Type::Record { module: m, decl })
-        else {
-            return;
-        };
-        let layouts: &Layouts = self.typed_layouts();
+        let layouts: &Layouts = layouts;
         let one = |v: &Value| {
             let mut made = Made::default();
             layouts.adopt_parts(t, v, &mut made);
@@ -1002,8 +1119,12 @@ impl<'p> Runtime<'p, '_> {
         &mut self,
         m: usize,
         flow: &'p FlowDecl,
-        inputs: Vec<Option<Value>>,
+        mut inputs: Vec<Option<Value>>,
     ) -> Result<Value, Halt> {
+        let (given, take) = match self.depth {
+            0 => (self.tvm.given.take(), self.tvm.take.take()),
+            _ => (None, None),
+        };
         let prog = self.typed_program();
         let decl = self.p.modules[m]
             .ast
@@ -1012,6 +1133,22 @@ impl<'p> Runtime<'p, '_> {
             .position(|d| matches!(d, Decl::Flow(f) if std::ptr::eq(f, flow)))
             .expect("the flow is declared in its module");
         let fl = &prog.flows[prog.by_decl[&(m, decl)] as usize];
+        // What was given typed is written into the input made typed when
+        // the flow runs typed with the layouts it was loaded with; else it
+        // is given as `Value`s.
+        let given = match given {
+            Some(g) => match fl.tir.bridge.inputs.iter().position(|(n, ..)| n == g.input) {
+                Some(k) if fl.runs_typed() && Arc::ptr_eq(&g.layouts, &prog.layouts) => {
+                    Some((k, g))
+                }
+                Some(k) => {
+                    g.into_values(k, &mut inputs);
+                    None
+                }
+                None => None,
+            },
+            None => None,
+        };
         if !fl.runs_typed() {
             return self.vm_run(m, flow, inputs);
         }
@@ -1031,7 +1168,7 @@ impl<'p> Runtime<'p, '_> {
         if count {
             track::start();
         }
-        let out = self.t_enter(prog, fl, inputs);
+        let out = self.t_enter(prog, fl, inputs, given, take);
         if count {
             self.tvm.cx.clear(&prog.layouts);
             let live = track::live();
@@ -1059,6 +1196,8 @@ impl<'p> Runtime<'p, '_> {
         prog: &'p Program,
         fl: &'p Flow,
         inputs: Vec<Option<Value>>,
+        given: Option<(usize, GivenTyped)>,
+        take: Option<&'static str>,
     ) -> Result<Value, Halt> {
         if self.depth >= MAX_DEPTH {
             return Err(too_deep());
@@ -1098,6 +1237,27 @@ impl<'p> Runtime<'p, '_> {
                     }
                 }
             };
+            let made = made.and_then(|()| match &given {
+                Some((gk, g)) if *gk == k => {
+                    let items: Vec<_> = g
+                        .items
+                        .iter()
+                        .map(|(i, v)| (*i, v.ty(), v.as_ptr()))
+                        .collect();
+                    let dst = fl.at(fr, fl.tir.inputs[k]);
+                    // SAFETY: the input just made, and values loaded with
+                    // the program's layouts.
+                    match unsafe { l.give_fields(*ty, dst, g.field, &items) } {
+                        true => Ok(()),
+                        false => {
+                            // SAFETY: made above.
+                            unsafe { l.drop_value(*ty, dst) };
+                            Err(format!("the values given typed do not fit `{}`", g.field))
+                        }
+                    }
+                }
+                _ => Ok(()),
+            });
             match made.map_err(|e| format!("input `{name}`: {e}")) {
                 Ok(()) => {}
                 Err(e) => {
@@ -1138,6 +1298,15 @@ impl<'p> Runtime<'p, '_> {
             let ty = fl.tir.gives;
             // SAFETY: `Ret` gave the flow's value away: it is the caller's.
             unsafe {
+                if let Some(field) = take
+                    && let Some((item, items)) = l.take_list_field(ty, p, field)
+                {
+                    self.tvm.taken = Some(TakenTyped {
+                        layouts: prog.layouts.clone(),
+                        ty: item,
+                        items,
+                    });
+                }
                 let v = l.to_dyn_in(ty, p, Some(&mut self.tvm.cx));
                 l.drop_value(ty, p);
                 v

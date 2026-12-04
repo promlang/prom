@@ -9,6 +9,7 @@ use std::sync::{Arc, OnceLock, Weak};
 
 pub(crate) mod count;
 mod text;
+pub(crate) use text::KeptString;
 pub use text::{INLINE, TEXT_DATA_AT, Text};
 
 /// A value of a prom program.

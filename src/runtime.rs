@@ -45,6 +45,8 @@ pub use native::{
 };
 pub use tvm::compile_in_background;
 pub use tvm::count_blocks;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use tvm::{GivenTyped, TakenTyped};
 pub use vm::Engine;
 
 /// Which question: module index, flow name, question name.
@@ -823,11 +825,12 @@ impl<'p, 'a> Runtime<'p, 'a> {
         &mut self,
         m: usize,
         flow: &'p FlowDecl,
-        inputs: Vec<Option<Value>>,
+        mut inputs: Vec<Option<Value>>,
     ) -> Result<Value, Halt> {
         if matches!(self.engine, Engine::Vm | Engine::Native) {
             return self.typed_run(m, flow, inputs);
         }
+        self.given_as_values(flow, &mut inputs);
         if self.engine != Engine::Tree {
             return self.vm_run(m, flow, inputs);
         }

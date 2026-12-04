@@ -24,12 +24,16 @@ use crate::cache::{self, ParseCache, SelfhostCache};
 use crate::check_json;
 use crate::diag::{Diagnostic, Severity};
 use crate::project::{self, Project};
-use crate::runtime::{Ai, Answer, AskRequest, Halt, Runtime};
+use crate::runtime::{Ai, Answer, AskRequest, Engine, GivenTyped, Halt, Runtime, TakenTyped};
 use crate::span::{FileId, SourceFile, Span};
+use crate::typed::Layouts;
+use crate::typed::image::{self, Loaded};
+use crate::types::TypeId;
 use crate::value::Value;
 use serde_json::Value as Json;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::OnceLock;
 
 /// The selfhost project, as it is in `selfhost/`.
@@ -230,9 +234,29 @@ impl Session {
     /// disk), so the typed engines take them without checking them first
     /// ([`Runtime::trusted`]).
     pub fn run(&self, m: usize, flow: &str, inputs: Vec<(&str, Value)>) -> Result<Value, String> {
+        self.run_typed(m, flow, inputs, None, None).map(|(v, _)| v)
+    }
+
+    /// [`Session::run`], with values given typed ([`GivenTyped`]), and
+    /// what it gives in field `take` taken typed when it runs typed
+    /// ([`TakenTyped`]).
+    fn run_typed(
+        &self,
+        m: usize,
+        flow: &str,
+        inputs: Vec<(&str, Value)>,
+        given: Option<GivenTyped>,
+        take: Option<&'static str>,
+    ) -> Result<(Value, Option<TakenTyped>), String> {
         let sh = selfhost();
         let mut rt = Runtime::new(&sh.project, &NoAi);
         rt.trusted = true;
+        if let Some(g) = given {
+            rt.give_typed(g);
+        }
+        if let Some(field) = take {
+            rt.take_typed(field);
+        }
         let f = rt
             .flow(m, flow)
             .ok_or_else(|| format!("the selfhost project has no flow {flow}"))?;
@@ -251,7 +275,8 @@ impl Session {
                 .name("prom-keep".into())
                 .spawn(|| Runtime::new(&selfhost().project, &NoAi).keep_program());
         }
-        out
+        let taken = rt.taken_typed();
+        out.map(|v| (v, taken))
     }
 
     /// What `parser.read_of` gives for `source`: its `tokens`, its `tree`
@@ -278,15 +303,15 @@ impl Session {
 
     /// What is known of each file of `sources` without reading it: kept in
     /// memory, or on disk (the entries decoded on several threads,
-    /// [`SelfhostCache::get_all`]).
-    fn known(&mut self, sources: &[&str]) -> Vec<Option<Value>> {
+    /// [`SelfhostCache::get_all`]); nothing for the files `skip` says.
+    fn known(&mut self, sources: &[&str], skip: &[bool]) -> Vec<Option<Value>> {
         let mut out: Vec<Option<Value>> =
             sources.iter().map(|s| self.read.get(*s).cloned()).collect();
         let Some(d) = &self.disk else { return out };
         let (at, wanted): (Vec<usize>, Vec<&str>) = sources
             .iter()
             .enumerate()
-            .filter(|(i, _)| out[*i].is_none())
+            .filter(|(i, _)| out[*i].is_none() && !skip.get(*i).is_some_and(|s| *s))
             .map(|(i, s)| (i, *s))
             .unzip();
         for (i, v) in at.into_iter().zip(d.get_all(&wanted)) {
@@ -314,7 +339,7 @@ impl Session {
             .iter()
             .map(|m| p.sources.get(m.file).text.as_str())
             .collect();
-        let known = self.known(&texts);
+        let known = self.known(&texts, &[]);
         let mut modules = vec![];
         for (m, read) in p.modules.iter().zip(known) {
             let src = &p.sources.get(m.file).text;
@@ -351,13 +376,26 @@ impl Session {
             .map(|(doc, _)| doc)
     }
 
+    /// Whether what the cache keeps of files is kept typed
+    /// (`.prom-cache/selfhost-typed/`, spec/typed.md §6.11): for a check
+    /// on the typed engines that keeps nothing in memory and gives nothing
+    /// back but the report, with a cache on disk, unless blocks are
+    /// counted. Otherwise the cache keeps `Value`s (`.prom-cache/selfhost/`).
+    fn keeps_typed(&self, reads: bool) -> bool {
+        !reads && !self.keep && self.disk.is_some() && Engine::default_engine().takes_typed()
+    }
+
     /// [`Session::check`], and with `reads`, what `parser.read_of` gives
     /// for each module of `p`, in order.
     ///
     /// One run of `checker.check_sources` reads the files and checks the
     /// project: each file is given as its text, with what is known of it
     /// already (in memory or on disk), and what the run reads is given back
-    /// only when it is to be kept or `reads` asks for it.
+    /// only when it is to be kept or `reads` asks for it. On the typed
+    /// engines, what the cache keeps typed is loaded straight into typed
+    /// memory and given to the run as it is ([`GivenTyped`]); a file it
+    /// does not keep typed is looked for among the `Value`s it keeps, and
+    /// kept typed after the run.
     pub fn check_reading(
         &mut self,
         p: &Project,
@@ -370,7 +408,23 @@ impl Session {
             .iter()
             .map(|m| p.sources.get(m.file).text.as_str())
             .collect();
-        let known = self.known(&texts);
+        // Each entry is read while the layouts are made; it is loaded once
+        // they are there.
+        let kind = OnceLock::new();
+        let kind_of = || kind.get_or_init(TypedReads::new).as_ref();
+        let loaded: Vec<Option<Loaded>> = match &self.disk {
+            Some(d) if self.keeps_typed(reads) => d.get_typed_all(&texts, |b| {
+                let k = kind_of()?;
+                image::load(&k.layouts, k.t, k.fp, b)
+            }),
+            _ => texts.iter().map(|_| None).collect(),
+        };
+        if self.keeps_typed(reads) {
+            kind_of();
+        }
+        let typed = kind.into_inner().flatten();
+        let typed_hit: Vec<bool> = loaded.iter().map(Option::is_some).collect();
+        let known = self.known(&texts, &typed_hit);
         // The typed engines make what is known typed while the selfhost
         // program is made (`Runtime::prepare`), the largest files first.
         let mut ahead: Vec<(usize, &Value)> = texts
@@ -385,6 +439,8 @@ impl Session {
         drop(ahead);
         let mut sources = vec![];
         for (m, read) in p.modules.iter().zip(&known) {
+            // A file loaded typed is given typed (below), its `read` left
+            // out of the `Value`.
             let src = &p.sources.get(m.file).text;
             let mut fields = vec![
                 ("name", Value::text(m.rel.as_str())),
@@ -397,10 +453,30 @@ impl Session {
             }
             sources.push(record(fields));
         }
-        let unread = known.iter().filter(|r| r.is_none()).count();
+        let unread = known
+            .iter()
+            .zip(&typed_hit)
+            .filter(|(r, t)| r.is_none() && !**t)
+            .count();
         let give = unread > 0 && (reads || self.keep || self.disk.is_some());
         let input = project_record(p, earlier, shown_root, vec![]);
-        let out = self.run(
+        let items: Vec<(usize, Loaded)> = loaded
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, l)| Some((i, l?)))
+            .collect();
+        let given = match &typed {
+            Some(k) if !items.is_empty() => Some(GivenTyped {
+                input: "sources",
+                field: "read",
+                layouts: k.layouts.clone(),
+                items,
+            }),
+            _ => None,
+        };
+        // What is read is kept typed: taken typed from the run.
+        let take = (give && typed.is_some()).then_some("reads");
+        let (out, taken) = self.run_typed(
             selfhost().checker,
             "check_sources",
             vec![
@@ -408,6 +484,8 @@ impl Session {
                 ("sources", Value::list(sources)),
                 ("give_reads", Value::Bool(give)),
             ],
+            given,
+            take,
         )?;
         let Value::Record(out) = out else {
             return Err("check_sources gives a record".into());
@@ -426,12 +504,31 @@ impl Session {
         // What is neither kept nor given back: let go on another thread.
         let mut spare = vec![];
         let mut to_write = vec![];
+        // The files read by the run whose reads were taken typed, each with
+        // its place among them.
+        let mut to_write_taken = vec![];
         if give {
-            for (m, read) in p.modules.iter().zip(known) {
+            for ((m, read), hit) in p.modules.iter().zip(known).zip(&typed_hit) {
+                if *hit {
+                    continue;
+                }
                 let read = match read {
-                    Some(r) => r,
+                    Some(r) => {
+                        // Kept as a `Value`, not typed yet: kept typed too.
+                        if typed.is_some() {
+                            to_write.push((p.sources.get(m.file).text.as_str(), r.clone()));
+                        }
+                        r
+                    }
                     None => {
                         let src = p.sources.get(m.file).text.as_str();
+                        if let Some(t) = &taken {
+                            let k = to_write_taken.len();
+                            t.get(k)
+                                .ok_or("check_sources gave fewer reads than files read")?;
+                            to_write_taken.push((src, k));
+                            continue;
+                        }
                         let r = given
                             .next()
                             .ok_or("check_sources gave fewer reads than files read")?;
@@ -453,11 +550,43 @@ impl Session {
         } else if reads {
             all = known.into_iter().flatten().collect();
         } else {
+            if typed.is_some() {
+                for (m, read) in p.modules.iter().zip(&known) {
+                    if let Some(r) = read {
+                        to_write.push((p.sources.get(m.file).text.as_str(), r.clone()));
+                    }
+                }
+            }
             spare = known.into_iter().flatten().collect();
         }
-        if let Some(d) = &self.disk {
-            d.put_all(&to_write);
+        match (&self.disk, &typed) {
+            (Some(d), Some(k)) => {
+                let entries: Vec<(&str, Write)> = to_write
+                    .iter()
+                    .map(|(s, v)| (*s, Write::Value(v)))
+                    .chain(to_write_taken.iter().map(|(s, i)| (*s, Write::Taken(*i))))
+                    .collect();
+                d.put_typed_all(&entries, |w| match w {
+                    Write::Value(v) => image::encode_value(&k.layouts, k.t, k.fp, v),
+                    Write::Taken(i) => {
+                        let t = taken.as_ref()?;
+                        let fp = match Arc::ptr_eq(&t.layouts, &k.layouts) && t.ty == k.t {
+                            true => k.fp,
+                            false => image::fingerprint(&t.layouts, t.ty),
+                        };
+                        // SAFETY: a value of `t.ty` made with `t.layouts`,
+                        // only read meanwhile.
+                        unsafe { image::encode(&t.layouts, t.ty, fp, t.get(*i)?) }
+                    }
+                });
+            }
+            (Some(d), None) => d.put_all(&to_write),
+            _ => {}
         }
+        // Let go here, not on another thread: what was taken may share
+        // blocks of one thread (counted without atomics) with what the
+        // program's crossings keep for the next run.
+        drop(taken);
         drop_later((
             spare,
             to_write.into_iter().map(|(_, r)| r).collect::<Vec<_>>(),
@@ -465,6 +594,36 @@ impl Session {
             out,
         ));
         Ok((report, all))
+    }
+}
+
+/// What is written to `.prom-cache/selfhost-typed/` for a file: a read
+/// given back as a `Value`, or the one taken typed at this place.
+enum Write<'a> {
+    Value(&'a Value),
+    Taken(usize),
+}
+
+/// What the typed engines load what `.prom-cache/selfhost-typed/` keeps
+/// with, and write it with: the type of `parser.file_read`, the layouts of
+/// the selfhost program and their fingerprint ([`image::fingerprint`]).
+struct TypedReads {
+    t: TypeId,
+    fp: u64,
+    layouts: Arc<Layouts>,
+}
+
+impl TypedReads {
+    /// Waits for the layouts of the selfhost program.
+    fn new() -> Option<TypedReads> {
+        let sh = selfhost();
+        let rt = Runtime::new(&sh.project, &NoAi);
+        let (t, layouts) = rt.typed_record(sh.parser, "file_read")?;
+        Some(TypedReads {
+            t,
+            fp: image::fingerprint(layouts, t),
+            layouts: layouts.clone(),
+        })
     }
 }
 

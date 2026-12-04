@@ -1327,6 +1327,132 @@ impl Layouts {
         Ok(())
     }
 
+    /// Gives field `name` of items of the list of type `t` at `p`, which
+    /// `FromDyn` just made (each of its blocks held once): for each `(i,
+    /// ty, v)`, item `i` (a record whose field `name` is optional and was
+    /// left out) gets a copy of `v`, a value of type `ty` that the field
+    /// holds. Whether every item fits; when one does not, nothing is
+    /// changed.
+    ///
+    /// # Safety
+    ///
+    /// `p` holds a value of `t`; each `v` holds a value of its `ty`, made
+    /// with these layouts.
+    pub(crate) unsafe fn give_fields(
+        &self,
+        t: TypeId,
+        p: *mut u8,
+        name: &str,
+        items: &[(usize, TypeId, *const u8)],
+    ) -> bool {
+        let Kind::List { item } = &self.get(t).kind else {
+            return false;
+        };
+        let Kind::Record { body, boxed } = &self.get(*item).kind else {
+            return false;
+        };
+        let Some(f) = body.field(name) else {
+            return false;
+        };
+        let (Kind::Optional { inner, niche }, Some(bitn)) = (&self.get(f.ty).kind, f.bit) else {
+            return false;
+        };
+        let isz = self.get(*item).size;
+        // SAFETY: a list of `t` at `p`, made by `FromDyn`.
+        unsafe {
+            let b = rd_ptr(p);
+            if items.is_empty() {
+                return true;
+            }
+            if b.is_null() || b == empty_list() || count::get(&*(b as *const AtomicIsize)) != 1 {
+                return false;
+            }
+            let (len, _) = list_len_cap(b);
+            let base = |i: usize| {
+                let at = b.add(LIST_ITEMS + i * isz);
+                if *boxed { rd_ptr(at).add(HEAD) } else { at }
+            };
+            let fits = items.iter().all(|&(i, ty, _)| {
+                i < len
+                    && ty == *inner
+                    && (!*boxed
+                        || count::get(
+                            &*(rd_ptr(b.add(LIST_ITEMS + i * isz)) as *const AtomicIsize),
+                        ) == 1)
+                    && bit(base(i).add(body.absent), bitn)
+                    && self.is_missing(f.ty, base(i).add(f.offset))
+            });
+            if !fits {
+                return false;
+            }
+            for &(i, _, v) in items {
+                let at = base(i).add(f.offset);
+                match *niche {
+                    Niche::Flag { flag, at: inside } => {
+                        self.copy(*inner, v, at.add(inside));
+                        *at.add(flag) = 0;
+                    }
+                    _ => self.copy(*inner, v, at),
+                }
+                *base(i).add(body.absent + bitn as usize / 8) &= !(1 << (bitn % 8));
+            }
+        }
+        true
+    }
+
+    /// Takes the items of the list in field `name` of the record of type
+    /// `t` at `p`, which the caller holds: each copied into memory of its
+    /// own (one more count of what it holds), and, when the record's block
+    /// is held once, the field left the empty list. The items' type and
+    /// the copies; `None` when the field is not a list.
+    ///
+    /// # Safety
+    ///
+    /// `p` holds a value of `t`.
+    pub(crate) unsafe fn take_list_field(
+        &self,
+        t: TypeId,
+        p: *mut u8,
+        name: &str,
+    ) -> Option<(TypeId, Vec<Box<[u64]>>)> {
+        let Kind::Record { body, boxed } = &self.get(t).kind else {
+            return None;
+        };
+        let f = body.field(name)?;
+        let Kind::List { item } = &self.get(f.ty).kind else {
+            return None;
+        };
+        let isz = self.get(*item).size;
+        // SAFETY: a record of `t` at `p`, its field a list of `item`.
+        unsafe {
+            let (base, once) = if *boxed {
+                let b = rd_ptr(p);
+                (b.add(HEAD), count::get(&*(b as *const AtomicIsize)) == 1)
+            } else {
+                (p, true)
+            };
+            let at = base.add(f.offset);
+            let b = rd_ptr(at);
+            let (len, _) = list_len_cap(b);
+            let items = (0..len)
+                .map(|i| {
+                    let mut room = vec![0u64; isz.div_ceil(8).max(1)].into_boxed_slice();
+                    self.copy(
+                        *item,
+                        b.add(LIST_ITEMS + i * isz),
+                        room.as_mut_ptr() as *mut u8,
+                    );
+                    room
+                })
+                .collect();
+            if once {
+                self.drop_value(f.ty, at);
+                wr_ptr(at, empty_list());
+            }
+            Some((*item, items))
+        }
+    }
+
     /// What a value of type `t` is, for the errors of `adopt`.
     fn expected(&self, t: TypeId) -> &'static str {
         match &self.get(t).kind {
@@ -1576,6 +1702,8 @@ pub fn same_value(a: &Value, b: &Value) -> bool {
     }
 }
 
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub(crate) mod image;
 pub(crate) mod prims;
 
 /// Counts the blocks made and not yet freed on a thread, in debug builds

@@ -163,8 +163,8 @@ fn break_entry(path: &std::path::Path, good: &[u8], how: usize) {
             b[at] ^= 0x40;
         }
         3 => b = b"not an entry".to_vec(),
-        // The version before (`prom-cache 1`).
-        4 => b[11] = b'1',
+        // The version before (`prom-cache 2`).
+        4 => b[11] = b'2',
         // Another key (another build of prom).
         5 => {
             let at = b
@@ -353,4 +353,152 @@ fn values_made_ahead_of_flows_that_are_not_sound_are_let_go() {
     rt.prepare();
     assert!(was_read(&prepared(&src, &dir)));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Values given typed to a run (`GivenTyped`, spec/typed.md §6.11) are seen
+/// by the flow as the same values given as `Value`s: written into the
+/// input made typed on the typed engines, made `Value`s on the dynamic
+/// ones and when they were loaded with other layouts than the program's;
+/// given in place of a field that is there, the run fails rather than
+/// lose either.
+#[test]
+fn values_given_typed_are_the_values_given() {
+    const GIVEN: &str = "point has:
+    x: integer
+    y: integer
+
+item has:
+    name: text
+    at: point, optional
+
+flow total items as list of item, gives integer:
+    set n to 0
+    for each i in items:
+        if i.at is not missing:
+            set n to n + i.at.x * 10 + i.at.y
+    finish with n
+";
+    let rec = |fields: &[(&str, Value)]| {
+        Value::record(
+            fields
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.clone()))
+                .collect(),
+        )
+    };
+    let point = |x, y| rec(&[("x", Value::Int(x)), ("y", Value::Int(y))]);
+    let name = |n: &str| ("name", Value::text(n));
+    let items = Value::list(vec![
+        rec(&[name("a")]),
+        rec(&[name("b")]),
+        rec(&[name("c"), ("at", point(3, 4))]),
+    ]);
+    let p = project(GIVEN);
+    for (engine, own) in [
+        (Engine::Vm, false),
+        (Engine::Native, false),
+        (Engine::VmDyn, false),
+        (Engine::Vm, true),
+    ] {
+        let mut rt = Runtime::new(&p, &NoAi);
+        rt.engine = engine;
+        let (t, layouts) = rt.typed_record(0, "point").unwrap();
+        // Loaded with the program's layouts, or with layouts of their own
+        // (of the same types: the image loads, the run converts).
+        let layouts = match own {
+            false => layouts.clone(),
+            true => Arc::new(Layouts::new(rt.program_types())),
+        };
+        let fp = crate::typed::image::fingerprint(&layouts, t);
+        let load = |v: &Value| {
+            let bytes = crate::typed::image::encode_value(&layouts, t, fp, v).unwrap();
+            crate::typed::image::load(&layouts, t, fp, &bytes).unwrap()
+        };
+        let f = rt.flow(0, "total").unwrap();
+        let mut run = |at: usize| {
+            rt.give_typed(GivenTyped {
+                input: "items",
+                field: "at",
+                layouts: layouts.clone(),
+                items: vec![(at, load(&point(1, 2)))],
+            });
+            rt.run(0, f, [("items".to_string(), items.clone())].into())
+        };
+        let got = run(1);
+        assert!(
+            matches!(got, Ok(Value::Int(46))),
+            "{engine:?} {own}: {got:?}"
+        );
+        if engine == Engine::Vm && !own {
+            let got = run(2);
+            assert!(
+                matches!(&got, Err(Halt::Error(e)) if e.contains("do not fit")),
+                "{got:?}"
+            );
+        }
+    }
+}
+
+/// What a run gives in a field taken typed (`Runtime::take_typed`) is the
+/// list the `Value` would hold, item for item, and the `Value` holds the
+/// empty list instead; a run that is not typed takes nothing and gives
+/// the whole `Value`.
+#[test]
+fn what_is_taken_typed_is_what_the_run_gives() {
+    const TAKEN: &str = "point has:
+    x: integer
+    y: integer
+
+both has:
+    n: integer
+    points: list of point
+
+flow points_of n as integer, gives both:
+    set ps to []
+    for each i in [1, 2, 3]:
+        add { x: i, y: i * 2 } to ps
+    finish with both:
+        n: n
+        points: ps
+";
+    let p = project(TAKEN);
+    let point = |x: i64| {
+        Value::record(
+            [("x", Value::Int(x)), ("y", Value::Int(2 * x))]
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v))
+                .collect(),
+        )
+    };
+    let want: Vec<Value> = (1..=3).map(point).collect();
+    for engine in [Engine::Vm, Engine::Native, Engine::VmDyn] {
+        let mut rt = Runtime::new(&p, &NoAi);
+        rt.engine = engine;
+        let f = rt.flow(0, "points_of").unwrap();
+        rt.take_typed("points");
+        let got = rt
+            .run(0, f, [("n".to_string(), Value::Int(3))].into())
+            .unwrap();
+        let Value::Record(r) = &got else {
+            panic!("{got:?}")
+        };
+        let given = r.get("points").cloned();
+        match rt.taken_typed() {
+            Some(t) => {
+                assert!(engine.is_typed(), "{engine:?}");
+                assert_eq!(given, Some(Value::list(vec![])), "{engine:?}");
+                let taken: Vec<Value> = (0..3)
+                    // SAFETY: values of `t.ty` made with `t.layouts`.
+                    .map(|i| unsafe { t.layouts.to_dyn(t.ty, t.get(i).unwrap()) })
+                    .collect();
+                assert!(t.get(3).is_none());
+                assert_eq!(taken, want, "{engine:?}");
+            }
+            None => {
+                assert!(!engine.is_typed(), "{engine:?}");
+                assert_eq!(given, Some(Value::list(want.clone())), "{engine:?}");
+            }
+        }
+        assert_eq!(r.get("n"), Some(&Value::Int(3)));
+    }
 }
