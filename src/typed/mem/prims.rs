@@ -75,9 +75,25 @@ impl Layouts {
     /// Block `b` of `old` bytes, which nothing else holds, made `new`
     /// bytes long (moved if it must be): what it holds is kept, the bytes
     /// after are not zeroed.
+    #[cfg(test)]
     pub(crate) unsafe fn grow_block(b: *mut u8, old: usize, new: usize) -> *mut u8 {
         // SAFETY: made by `new_block(old)`.
         unsafe { super::grow_block_raw(b, old, new) }
+    }
+
+    /// The block `b` of a list held once, of `len` items of `size` bytes
+    /// and room for `cap`, grown to room for `want` items or more: the
+    /// block, moved if it must be (what it holds is kept, the bytes after
+    /// are not zeroed), and its room.
+    pub(crate) unsafe fn grow_list(
+        b: *mut u8,
+        len: usize,
+        cap: usize,
+        size: usize,
+        want: usize,
+    ) -> (*mut u8, usize) {
+        // SAFETY: made by `new_block(24 + cap * size)`.
+        unsafe { super::grow_list_raw(b, len, cap, size, want) }
     }
 
     /// Frees block `b` of `size` bytes without dropping what it holds

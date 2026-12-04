@@ -3238,8 +3238,7 @@ pub(super) unsafe fn push_item(l: &Layouts, ty: TypeId, lp: *mut *mut u8, vp: *c
         let b = if held_once && len < cap {
             b
         } else if held_once {
-            let new_cap = (cap * 2).max(4);
-            let nb = Layouts::grow_block(b, 24 + cap * size, 24 + new_cap * size);
+            let (nb, new_cap) = Layouts::grow_list(b, len, cap, size, (cap * 2).max(4));
             Layouts::set_list_len_cap(nb, len, new_cap);
             nb
         } else {

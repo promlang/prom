@@ -1589,6 +1589,16 @@ impl<'g, 'b> Gen<'g, 'b> {
                         self.record_body(Loc::At(b, HEAD as i32), ob, rec, true);
                         self.set(dst, b);
                     }
+                    // An option without fields: the block the layouts keep
+                    // for it (never counted), from the kernel.
+                    (Kind::Variant(v), Some(o)) if v.options[o as usize].fixed.is_some() => {
+                        let which = (i64::from(self.ty(dst).0) << 32) | i64::from(o);
+                        let which = self.iconst(which);
+                        let b = self
+                            .call_kernel(K::OptionBlock, &[self.ctx, which])
+                            .expect("a block");
+                        self.set(dst, b);
+                    }
                     _ => return self.slow(i),
                 }
             }
@@ -3209,7 +3219,11 @@ pub(super) fn pool_of(consts: &[Konst]) -> Pool {
 /// it in place when nothing else holds its string (`set line to line +
 /// ","`, the parts of `a + b + c`), and the drop is left out. `dst`, `a`
 /// and `c` are then three registers.
-fn concat_taking(tir: &crate::runtime::tvm::Tir, i: &Inst, next: Option<&Inst>) -> Option<(Reg, Reg, Reg)> {
+fn concat_taking(
+    tir: &crate::runtime::tvm::Tir,
+    i: &Inst,
+    next: Option<&Inst>,
+) -> Option<(Reg, Reg, Reg)> {
     let Inst::Kernel {
         f: KFn::Concat,
         dst,
@@ -3222,7 +3236,9 @@ fn concat_taking(tir: &crate::runtime::tvm::Tir, i: &Inst, next: Option<&Inst>) 
         return None;
     };
     match next {
-        Some(&Inst::Drop { src }) if src == a && a != c && a != dst && c != dst => Some((dst, a, c)),
+        Some(&Inst::Drop { src }) if src == a && a != c && a != dst && c != dst => {
+            Some((dst, a, c))
+        }
         _ => None,
     }
 }

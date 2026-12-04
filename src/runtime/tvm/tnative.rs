@@ -301,9 +301,10 @@ pub(super) enum K {
     ConcatTake,
     TextOfInt,
     IntegerOf,
+    OptionBlock,
 }
 
-const NK: usize = 27;
+const NK: usize = 28;
 
 /// For each [`K`]: how many words it takes, and whether it gives one.
 pub(super) const KERNEL_SIGS: [(usize, bool); NK] = [
@@ -334,6 +335,7 @@ pub(super) const KERNEL_SIGS: [(usize, bool); NK] = [
     (3, false), // ConcatTake (dst, a, b): `a` handed over
     (2, false), // TextOfInt (dst, n)
     (4, false), // IntegerOf (dst, text, flag << 32 | at, size)
+    (2, true),  // OptionBlock (ctx, type << 32 | option)
 ];
 
 fn kernel_table() -> [*const u8; NK] {
@@ -365,6 +367,7 @@ fn kernel_table() -> [*const u8; NK] {
         k_concat_take as *const u8,
         k_text_of_int as *const u8,
         k_integer_of as *const u8,
+        k_option_block as *const u8,
     ]
 }
 
@@ -706,6 +709,19 @@ unsafe extern "C" fn k_integer_of(dst: *mut u8, t: *const Text, shape: u64, size
             None => *dst.add(flag) = 1,
         }
     }
+}
+
+/// The block the layouts keep for an option without fields of a choice
+/// with fields (`which`: the choice's type, then the option, 32 bits each),
+/// never counted.
+unsafe extern "C" fn k_option_block(ctx: *mut Ctx, which: u64) -> *mut u8 {
+    // SAFETY: as above.
+    let o = unsafe { on(ctx, std::ptr::null()) };
+    let (t, k) = (TypeId((which >> 32) as u32), (which & 0xffff_ffff) as usize);
+    o.prog
+        .layouts
+        .option_block(t, k)
+        .expect("an option without fields")
 }
 
 /// A new block of `size` bytes, zeroed, counted once.

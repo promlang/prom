@@ -310,9 +310,116 @@ unsafe fn free_block_in(cache: reuse::Here, block: *mut u8, size: usize) {
     track::freed(block);
     // SAFETY: made by `alloc_block(size)`, and nothing holds it now.
     unsafe {
-        if !reuse::give(cache, block, size) {
+        if !reuse::give(cache, block, size) && !spare::keep(block, size) {
             std::alloc::dealloc(block, raw_layout(size))
         }
+    }
+}
+
+/// The block of a list held once, of `len` items of `size` bytes and room
+/// for `cap`, grown to room for `want` items or more (more than `cap`):
+/// the block, moved if it must be, and its room. The thread's spare block
+/// is taken when it fits ([`spare`]), else the block is grown as any.
+unsafe fn grow_list_raw(
+    b: *mut u8,
+    len: usize,
+    cap: usize,
+    size: usize,
+    want: usize,
+) -> (*mut u8, usize) {
+    let (old, new) = (LIST_ITEMS + cap * size, LIST_ITEMS + want * size);
+    if let Some((nb, bytes)) = spare::take(new, size) {
+        // SAFETY: `b` holds the list's head and `len` items; the spare
+        // block at least `new` bytes, nothing holds it; `b` is freed once
+        // they are copied.
+        unsafe {
+            ptr::copy_nonoverlapping(b, nb, LIST_ITEMS + len * size);
+            free_block_raw(b, old);
+        }
+        track::made(nb);
+        return (nb, (bytes - LIST_ITEMS) / size);
+    }
+    // SAFETY: as the caller promises.
+    (unsafe { grow_block_raw(b, old, new) }, want)
+}
+
+/// One block of each thread, of a size the arena does not make (a list of
+/// more than 64 words) and at most [`spare::MOST`] bytes, kept when it is
+/// freed rather than given back to the allocator: the largest freed so far
+/// (a smaller one freed later goes back). A list held once that grows past
+/// its room takes it when it is large enough and at most four times what
+/// the list asks, so that a list made again each round (`set next to []`,
+/// `add`, `set xs to next`) gets the last round's block back once, rather
+/// than being moved each time it doubles (spec/typed.md §6.21). Off when
+/// the arena is (`PROM_BLOCK_CACHE=0`, Miri unless `PROM_BLOCK_CACHE=1`).
+mod spare {
+    use std::cell::Cell;
+
+    /// The largest block kept.
+    pub(super) const MOST: usize = 1 << 20;
+
+    struct Spare(Cell<(*mut u8, usize)>);
+
+    impl Drop for Spare {
+        fn drop(&mut self) {
+            let (b, n) = self.0.get();
+            if !b.is_null() {
+                // SAFETY: a block of `n` bytes from the allocator that
+                // nothing holds.
+                unsafe { std::alloc::dealloc(b, super::raw_layout(n)) };
+            }
+        }
+    }
+
+    thread_local! {
+        static SPARE: Spare = const { Spare(Cell::new((std::ptr::null_mut(), 0))) };
+    }
+
+    /// Keeps block `b` of `size` bytes (the allocator's: of no size the
+    /// arena makes), which nothing holds, when it is the thread's largest;
+    /// whether it was kept (else the caller frees it). The block it
+    /// replaces is freed.
+    ///
+    /// # Safety
+    /// `b` was made by the allocator with `raw_layout(size)`.
+    pub(super) unsafe fn keep(b: *mut u8, size: usize) -> bool {
+        if size > MOST || !super::reuse::kept_any() {
+            return false;
+        }
+        SPARE
+            .try_with(|s| {
+                let (old, n) = s.0.get();
+                if !old.is_null() && n >= size {
+                    return false;
+                }
+                s.0.set((b, size));
+                if !old.is_null() {
+                    // SAFETY: the block kept before, nothing holds it.
+                    unsafe { std::alloc::dealloc(old, super::raw_layout(n)) };
+                }
+                true
+            })
+            .unwrap_or(false)
+    }
+
+    /// The thread's spare block, when it has at least `want` bytes, at most
+    /// four times as many, and room for a list of items of `size` bytes
+    /// exactly: the block and its size. The caller owns it.
+    pub(super) fn take(want: usize, size: usize) -> Option<(*mut u8, usize)> {
+        SPARE
+            .try_with(|s| {
+                let (b, n) = s.0.get();
+                let fits = !b.is_null()
+                    && n >= want
+                    && n / 4 <= want
+                    && (n - super::LIST_ITEMS).is_multiple_of(size);
+                fits.then(|| {
+                    s.0.set((std::ptr::null_mut(), 0));
+                    (b, n)
+                })
+            })
+            .ok()
+            .flatten()
     }
 }
 
@@ -632,6 +739,11 @@ mod reuse {
     #[inline]
     pub(super) fn kept(size: usize) -> bool {
         class(size).is_some() && wanted()
+    }
+
+    /// Whether blocks are kept at all (not `PROM_BLOCK_CACHE=0`).
+    pub(super) fn kept_any() -> bool {
+        wanted()
     }
 
     /// How many blocks of `size` bytes were ever carved from chunks, on any
@@ -1264,6 +1376,27 @@ impl Layouts {
                         }
                     }
                 }
+                // Records whose only pointer is their `extra` word, most
+                // often null.
+                [Ptr::Extra(at)] => {
+                    for i in 0..n {
+                        let v = p.add(i * stride);
+                        if !rd_ptr(v.add(*at)).is_null() {
+                            self.drop_ptr(here, &Ptr::Extra(*at), v);
+                        }
+                    }
+                }
+                // Blocks of one type (boxed records, choices with fields):
+                // the type looked at once.
+                [Ptr::Block(at, t)] => {
+                    let kind = &self.get(*t).kind;
+                    for i in 0..n {
+                        let b = rd_ptr(p.add(i * stride + at));
+                        if !b.is_null() && release(b) {
+                            self.free_block_of(here, kind, b);
+                        }
+                    }
+                }
                 [q] => {
                     for i in 0..n {
                         self.drop_ptr(here, q, p.add(i * stride));
@@ -1296,9 +1429,17 @@ impl Layouts {
 
     /// [`Layouts::free_block`] with this thread's cache of blocks found.
     unsafe fn free_block_in(&self, here: reuse::Here, t: TypeId, b: *mut u8) {
-        // SAFETY: `b` is a block of a value of `t` that nothing holds.
+        // SAFETY: as the caller promises.
+        unsafe { self.free_block_of(here, &self.get(t).kind, b) }
+    }
+
+    /// [`Layouts::free_block_in`] of a block whose type's kind is `kind`.
+    #[inline]
+    unsafe fn free_block_of(&self, here: reuse::Here, kind: &Kind, b: *mut u8) {
+        // SAFETY: `b` is a block of a value of a type of `kind` that
+        // nothing holds.
         unsafe {
-            match &self.get(t).kind {
+            match kind {
                 Kind::Record { body, .. } => {
                     for q in &body.pointers {
                         self.drop_ptr(here, q, b.add(HEAD));
@@ -1329,7 +1470,9 @@ impl Layouts {
                         free_block_in(here, b, HEAD + OUTSIDE_SIZE);
                     } else {
                         let o = &v.options[option as usize];
-                        self.drop_ptrs(here, &o.body.pointers, p);
+                        for q in &o.body.pointers {
+                            self.drop_ptr(here, q, p);
+                        }
                         free_block_in(here, b, HEAD + o.body.size);
                     }
                 }
