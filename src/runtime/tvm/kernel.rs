@@ -74,25 +74,43 @@ impl<'p> Runtime<'p, '_> {
                 KFn::Normalize if fl.text(fr, a[0]).as_str().is_ascii() => {
                     std::ptr::write(out as *mut Text, fl.text(fr, a[0]).clone());
                 }
+                // `split`, `lines`, `trim` and `join` on typed texts: what
+                // `text_builtin` does on `Value`s, without them.
+                KFn::Split if !fl.text(fr, a[1]).is_empty() => {
+                    let (t, sep) = (fl.text(fr, a[0]), fl.text(fr, a[1]));
+                    let parts = t.pieces(t.split(sep.as_str()));
+                    (out as *mut *mut u8).write(texts_block(parts));
+                }
+                KFn::Lines => {
+                    let t = fl.text(fr, a[0]);
+                    (out as *mut *mut u8).write(texts_block(t.pieces(t.lines())));
+                }
+                KFn::Trim => {
+                    let t = fl.text(fr, a[0]);
+                    let trimmed = t.pieces([t.trim()]).next().expect("one piece");
+                    std::ptr::write(out as *mut Text, trimmed);
+                }
+                KFn::Join => {
+                    let b = block_of(fl.at(fr, a[0]));
+                    let items = (0..list_len(b))
+                        .map(|k| (*(b.add(24 + k * 24) as *const Text)).as_str())
+                        .collect::<Vec<&str>>();
+                    let joined = items.join(fl.text(fr, a[1]).as_str());
+                    std::ptr::write(out as *mut Text, Text::from(joined));
+                }
                 KFn::CharacterOf
-                | KFn::Trim
                 | KFn::Lower
                 | KFn::Upper
-                | KFn::Lines
                 | KFn::Split
-                | KFn::Join
                 | KFn::NumberOf
                 | KFn::IntegerOf
                 | KFn::Normalize
                 | KFn::Decompose => {
                     let name = match f {
                         KFn::CharacterOf => "character_of",
-                        KFn::Trim => "trim",
                         KFn::Lower => "lower",
                         KFn::Upper => "upper",
-                        KFn::Lines => "lines",
                         KFn::Split => "split",
-                        KFn::Join => "join",
                         KFn::NumberOf => "number_of",
                         KFn::IntegerOf => "integer_of",
                         KFn::Normalize => "normalize",
@@ -146,6 +164,12 @@ impl<'p> Runtime<'p, '_> {
                     let (n, m) = (list_len(x), list_len(y));
                     let b = if n + m == 0 {
                         Layouts::empty_list_block()
+                    } else if m == 0 || n == 0 {
+                        // One of them empty: the other one, shared (lists
+                        // never change while held twice).
+                        let one = if m == 0 { a[0] } else { a[1] };
+                        l.dup_at(fl.ty(one), fl.at(fr, one));
+                        block_of(fl.at(fr, one))
                     } else {
                         let b = Layouts::new_block(24 + (n + m) * size);
                         Layouts::set_list_len_cap(b, n + m, n + m);
@@ -243,6 +267,24 @@ impl<'p> Runtime<'p, '_> {
             }
         }
         Ok(())
+    }
+}
+
+/// A new list of the texts `items`, as its block.
+fn texts_block(items: impl Iterator<Item = Text>) -> *mut u8 {
+    let items: Vec<Text> = items.collect();
+    if items.is_empty() {
+        return Layouts::empty_list_block();
+    }
+    // SAFETY: a new list block with room for `items.len()` texts, each
+    // written once.
+    unsafe {
+        let b = Layouts::new_block(24 + items.len() * 24);
+        Layouts::set_list_len_cap(b, items.len(), items.len());
+        for (k, t) in items.into_iter().enumerate() {
+            std::ptr::write(b.add(24 + k * 24) as *mut Text, t);
+        }
+        b
     }
 }
 

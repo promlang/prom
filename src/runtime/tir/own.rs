@@ -382,6 +382,7 @@ pub(super) fn may_fail(i: &Inst) -> bool {
             | Inst::Ask { .. }
             | Inst::Together { .. }
             | Inst::Tick { .. }
+            | Inst::Deep
             | Inst::Dyn { .. }
     )
 }
@@ -494,6 +495,12 @@ pub(super) fn effects(tir: &Tir, slots: &Slots, i: &Inst) -> Fx {
             }
         }
         Inst::Take { dst, src, field } => fx.def = Some((dst, Def::Moved { src, field })),
+        // Made after the pass: a copy of the field, owned (a `Field` then
+        // a `Dup`, as far as counts go).
+        Inst::Lift { dst, src, .. } => {
+            fx.reads.push((src, WHOLE));
+            fx.def = Some((dst, Def::Made));
+        }
         Inst::OptionField { dst, src, .. } => {
             fx.reads.push((src, WHOLE));
             fx.def = Some((
@@ -616,7 +623,7 @@ pub(super) fn effects(tir: &Tir, slots: &Slots, i: &Inst) -> Fx {
             }
             fx.def = Some((dst, Def::Made));
         }
-        Inst::Dup { .. } | Inst::Drop { .. } | Inst::DropField { .. } => {}
+        Inst::Dup { .. } | Inst::Drop { .. } | Inst::DropField { .. } | Inst::Deep => {}
     }
     fx
 }
@@ -877,6 +884,7 @@ pub(super) fn own_all(tirs: &mut [Tir], layouts: &Layouts) -> Signatures {
         let own = sigs.of(t.module, t.decl, t.inputs.len());
         let kept = made[k].lock().unwrap_or_else(|e| e.into_inner()).take();
         own_flow(t, shared.get(), &own, kept);
+        super::lift::lift(t, shared.get());
     });
     sigs
 }

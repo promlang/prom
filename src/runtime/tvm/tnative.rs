@@ -240,9 +240,12 @@ pub(super) enum K {
     Concat,
     NewBlock,
     Widen,
+    Push,
+    TableGet,
+    TableHas,
 }
 
-const NK: usize = 18;
+const NK: usize = 21;
 
 /// For each [`K`]: how many words it takes, and whether it gives one.
 pub(super) const KERNEL_SIGS: [(usize, bool); NK] = [
@@ -264,6 +267,9 @@ pub(super) const KERNEL_SIGS: [(usize, bool); NK] = [
     (3, false), // Concat (dst, a, b)
     (1, true),  // NewBlock (size)
     (5, false), // Widen (ctx, from type, to type, src, dst)
+    (4, false), // Push (ctx, list type, list word, value)
+    (5, false), // TableGet (ctx, table type << 32 | result type, table, key, dst)
+    (4, true),  // TableHas (ctx, item type, table, key)
 ];
 
 fn kernel_table() -> [*const u8; NK] {
@@ -286,6 +292,9 @@ fn kernel_table() -> [*const u8; NK] {
         k_concat as *const u8,
         k_new_block as *const u8,
         k_widen as *const u8,
+        k_push as *const u8,
+        k_table_get as *const u8,
+        k_table_has as *const u8,
     ]
 }
 
@@ -293,6 +302,8 @@ fn kernel_table() -> [*const u8; NK] {
 pub(super) mod fail {
     /// `number too large`.
     pub const TOO_LARGE: i64 = 0;
+    /// Flows run each other too deep (a flow run in place, `Inst::Deep`).
+    pub const DEEP: i64 = 6;
     /// `no item number {a}: the list has {b} item(s)...`.
     pub const INDEX: i64 = 1;
     /// The flow's text `a`.
@@ -399,6 +410,7 @@ unsafe extern "C" fn k_fail(ctx: *mut Ctx, env: *const Env, what: i64, a: i64, b
         fail::TEXT => fl.tir.texts[a as usize].to_string(),
         fail::THERE => "a value the checker found is there is missing".to_string(),
         fail::DIV_ZERO => format!("`{}`: division by zero", if a == 0 { "div" } else { "rem" }),
+        fail::DEEP => return o.c.halt = Some(too_deep()),
         fail::OPTION => {
             let Kind::Variant(v) = &l.get(fl.ty(a as Reg)).kind else {
                 unreachable!("a choice with fields")
@@ -606,6 +618,45 @@ unsafe extern "C" fn k_new_block(size: u64) -> *mut u8 {
     unsafe { Layouts::new_block(size as usize) }
 }
 
+/// `add` of the value at `v` to the list of type `t` whose word is at
+/// `lp`, when it is not held once or has no room left (`push_item`).
+unsafe extern "C" fn k_push(ctx: *mut Ctx, t: u64, lp: *mut *mut u8, v: *const u8) {
+    // SAFETY: as above.
+    let o = unsafe { on(ctx, std::ptr::null()) };
+    let l = &o.prog.layouts;
+    // SAFETY: a list of type `t` and a value of its item type, given.
+    unsafe { super::push_item(l, TypeId(t as u32), lp, v) }
+}
+
+/// `table[key]` into `d` (`super::table_get`): `types` is the table's type,
+/// then the result's, 32 bits each.
+unsafe extern "C" fn k_table_get(
+    ctx: *mut Ctx,
+    types: u64,
+    b: *mut u8,
+    key: *const Text,
+    d: *mut u8,
+) {
+    // SAFETY: as above.
+    let o = unsafe { on(ctx, std::ptr::null()) };
+    let (table, ty) = (TypeId((types >> 32) as u32), TypeId(types as u32));
+    // SAFETY: a table's block, a text, room for the result.
+    unsafe { super::table_get(&o.prog.layouts, table, ty, b, &*key, d) }
+}
+
+/// Whether table `b` (items of type `t`) has `key`.
+unsafe extern "C" fn k_table_has(ctx: *mut Ctx, t: u64, b: *mut u8, key: *const Text) -> i64 {
+    // SAFETY: as above.
+    let o = unsafe { on(ctx, std::ptr::null()) };
+    // SAFETY: a table's block and a text.
+    let there = unsafe {
+        o.prog
+            .layouts
+            .table_item(TypeId(t as u32), b, (*key).as_str())
+    };
+    i64::from(there.is_some())
+}
+
 /// The value of type `a` at `src` widened to type `b` at `dst`, then
 /// dropped (spec/typed.md §3.5).
 unsafe extern "C" fn k_widen(ctx: *mut Ctx, a: u64, b: u64, src: *mut u8, dst: *mut u8) {
@@ -794,21 +845,59 @@ impl<'p> Runtime<'p, '_> {
 
 // ----- compiling -----
 
-/// The code generator's level (`PROM_NATIVE_OPT`: `none` or `speed`).
+/// The code generator's level (`PROM_NATIVE_OPT`): `none` or `speed` for
+/// every flow, or `loops`: `speed` for the flows with a loop, `none` for the
+/// others.
 fn opt_level() -> &'static str {
     static LEVEL: OnceLock<&'static str> = OnceLock::new();
     LEVEL.get_or_init(|| match std::env::var("PROM_NATIVE_OPT").as_deref() {
         Ok("none") => "none",
         Ok("speed") => "speed",
+        Ok("loops") => "loops",
         _ => DEFAULT_OPT,
     })
 }
 
-/// Chosen by measuring (spec/typed.md §6.2.1).
-const DEFAULT_OPT: &str = "none";
+/// Chosen by measuring (spec/typed.md §6.2.1, §4.8).
+const DEFAULT_OPT: &str = "loops";
+
+/// Whether flow `fl` is compiled at Cranelift's `speed` level: under
+/// `loops`, when some block of it jumps back (a loop).
+fn at_speed(fl: &Flow) -> bool {
+    opt_level() == "loops"
+        && fl.tir.blocks.iter().enumerate().any(|(b, block)| {
+            let back = |t: BlockId| t as usize <= b;
+            match block.end {
+                Term::Jmp(t) => back(t),
+                Term::Br { t, f, .. } => back(t) || back(f),
+                Term::Switch { table, .. } => {
+                    let s = &fl.tir.switches[table as usize];
+                    back(s.default) || s.cases.iter().any(|(_, t)| back(*t))
+                }
+                _ => false,
+            }
+        })
+}
+
+/// The target at Cranelift's `speed` level, for the flows [`at_speed`]
+/// picks (made once).
+fn speed_isa(pic: bool) -> Option<&'static dyn TargetIsa> {
+    static ISAS: [OnceLock<Option<OwnedTargetIsa>>; 2] = [OnceLock::new(), OnceLock::new()];
+    ISAS[usize::from(pic)]
+        .get_or_init(|| isa_at(pic, "speed").ok())
+        .as_deref()
+}
 
 /// The target the code is compiled for: this machine.
 pub(crate) fn host_isa(pic: bool) -> Result<OwnedTargetIsa, String> {
+    let level = match opt_level() {
+        "loops" => "none",
+        level => level,
+    };
+    isa_at(pic, level)
+}
+
+fn isa_at(pic: bool, level: &str) -> Result<OwnedTargetIsa, String> {
     let mut flags = settings::builder();
     let verify = if cfg!(debug_assertions) {
         "true"
@@ -816,7 +905,7 @@ pub(crate) fn host_isa(pic: bool) -> Result<OwnedTargetIsa, String> {
         "false"
     };
     for (k, v) in [
-        ("opt_level", opt_level()),
+        ("opt_level", level),
         ("enable_verifier", verify),
         ("is_pic", if pic { "true" } else { "false" }),
     ] {
@@ -880,6 +969,10 @@ pub(crate) fn generate(
     fctx: &mut FunctionBuilderContext,
 ) -> Result<Machine, String> {
     let fl = &prog.flows[k];
+    let isa = match at_speed(fl) {
+        true => speed_isa(isa.flags().is_pic()).unwrap_or(isa),
+        false => isa,
+    };
     let pool = codegen::pool_of(&fl.tir.consts);
     cx.clear();
     let cc = isa.default_call_conv();
@@ -1117,7 +1210,13 @@ fn compile_all(prog: &Program, native: &Native, root: Option<PathBuf>) {
                 }
                 let isa = isa_shared.0;
                 let entry = root.as_ref().zip(key.as_ref()).map(|(root, key)| {
-                    let fp = format!("{:032x}", fingerprint(prog, k));
+                    // The level it is compiled at is part of its name.
+                    let speed = if at_speed(&prog.flows[k]) {
+                        "-speed"
+                    } else {
+                        ""
+                    };
+                    let fp = format!("{:032x}{speed}", fingerprint(prog, k));
                     (entry_path(root, "native", key, &fp), fp, key)
                 });
                 if let Some(m) = entry

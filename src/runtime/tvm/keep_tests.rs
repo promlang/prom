@@ -229,7 +229,7 @@ fn bytes_that_are_not_the_projects_program_are_not_read() {
     }
     // Another format.
     let mut other = good.clone();
-    other[0] = 2;
+    other[0] = other[0].wrapping_add(1);
     assert!(decode(&p, &other).is_none());
     // Bytes changed with a right checksum (as no entry written by prom
     // has): never a panic; what is read is verified.

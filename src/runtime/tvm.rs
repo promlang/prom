@@ -1478,6 +1478,13 @@ impl<'p> Runtime<'p, '_> {
                         l.drop_value(a, s);
                         continue;
                     }
+                    Op::Deep => {
+                        if self.depth >= MAX_DEPTH {
+                            too_deep()
+                        } else {
+                            continue;
+                        }
+                    }
                     Op::Tick { counter, msg } => {
                         let n = int(fr, counter) + 1;
                         wr(fr, counter, n as u64);
@@ -2031,29 +2038,14 @@ impl<'p> Runtime<'p, '_> {
                     copy_bytes(fl.at(fr, dst), b.add(24 + (i - 1) as usize * size), size);
                 }
                 Inst::Push { list, val, once } => self.t_push(prog, fl, fr, list, val, once),
-                Inst::TableGet { dst, table, key } => {
-                    let Kind::Table { item } = l.get(fl.ty(table)).kind else {
-                        unreachable!("a table")
-                    };
-                    let b = block_of(fl.at(fr, table));
-                    let d = fl.at(fr, dst);
-                    match l.table_item(item, b, fl.text(fr, key).as_str()) {
-                        Some(p) => {
-                            let size = l.get(item).size;
-                            match l.get(fl.ty(dst)).kind {
-                                Kind::Optional {
-                                    niche: Niche::Flag { flag, at },
-                                    ..
-                                } => {
-                                    copy_bytes(d.add(at), p, size);
-                                    *d.add(flag) = 0;
-                                }
-                                _ => copy_bytes(d, p, size),
-                            }
-                        }
-                        None => l.missing_at(fl.ty(dst), d),
-                    }
-                }
+                Inst::TableGet { dst, table, key } => table_get(
+                    l,
+                    fl.ty(table),
+                    fl.ty(dst),
+                    block_of(fl.at(fr, table)),
+                    fl.text(fr, key),
+                    fl.at(fr, dst),
+                ),
                 Inst::TableHas { dst, table, key } => {
                     let Kind::Table { item } = l.get(fl.ty(table)).kind else {
                         unreachable!("a table")
@@ -2152,6 +2144,24 @@ impl<'p> Runtime<'p, '_> {
                     let f = &body.fields[field as usize];
                     let from = body_at(boxed, fl.at(fr, src)).add(f.offset);
                     copy_bytes(fl.at(fr, dst), from, fl.slot(dst).size as usize);
+                }
+                Inst::Deep => {
+                    if self.depth >= MAX_DEPTH {
+                        return Err(too_deep());
+                    }
+                }
+                Inst::Lift { dst, src, field } => {
+                    let (body, _) = record_of(l, fl.ty(src));
+                    let f = &body.fields[field as usize];
+                    let b = block_of(fl.at(fr, src));
+                    let from = b.add(8 + f.offset);
+                    let n = fl.slot(dst).size as usize;
+                    copy_bytes(fl.at(fr, dst), from, n);
+                    if Layouts::held_once(b) {
+                        std::ptr::write_bytes(from, 0, n);
+                    } else {
+                        l.dup_at(f.ty, fl.at(fr, dst));
+                    }
                 }
                 Inst::ICmp {
                     op,
@@ -2461,42 +2471,15 @@ impl<'p> Runtime<'p, '_> {
         val: Reg,
         once: bool,
     ) {
-        let l = &prog.layouts;
-        let ty = fl.ty(list);
-        let Kind::List { item } = l.get(ty).kind else {
-            unreachable!("a list")
-        };
-        let size = l.get(item).size;
+        let _ = once;
         // SAFETY: the list and the value are given.
         unsafe {
-            let lp = fl.at(fr, list) as *mut *mut u8;
-            let b = lp.read();
-            let empty = b == Layouts::empty_list_block();
-            let _ = once;
-            let held_once = !empty && Layouts::held_once(b);
-            let (len, cap) = Layouts::list_len_cap(b);
-            let b = if held_once && len < cap {
-                b
-            } else {
-                let new_cap = (cap * 2).max(4).max(len + 1);
-                let nb = Layouts::new_block(24 + new_cap * size);
-                if held_once {
-                    std::ptr::copy_nonoverlapping(b.add(24), nb.add(24), len * size);
-                    Layouts::free_raw(b, 24 + cap * size);
-                } else {
-                    for k in 0..len {
-                        l.copy(item, b.add(24 + k * size), nb.add(24 + k * size));
-                    }
-                    if !empty {
-                        l.release_block(ty, b);
-                    }
-                }
-                Layouts::set_list_len_cap(nb, len, new_cap);
-                nb
-            };
-            copy_bytes(b.add(24 + len * size), fl.at(fr, val), size);
-            (b.add(8) as *mut usize).write(len + 1);
-            lp.write(b);
+            push_item(
+                &prog.layouts,
+                fl.ty(list),
+                fl.at(fr, list) as *mut *mut u8,
+                fl.at(fr, val),
+            )
         }
     }
 
@@ -2838,5 +2821,90 @@ fn cmp_f64(op: CmpOp, x: f64, y: f64) -> bool {
         CmpOp::Le => x <= y,
         CmpOp::Gt => x > y,
         CmpOp::Ge => x >= y,
+    }
+}
+
+/// `add` of the value at `vp` (given) to the list of type `ty` whose word
+/// is at `lp` (given; written back): in place when its block is held once
+/// and has room, grown in place when held once (`realloc`), else copied
+/// with twice the room (`once` is not trusted: a block that crossed into a
+/// `Value` is held by the crossings too).
+///
+/// # Safety
+/// `lp` holds a list of type `ty`, `vp` a value of its item type.
+pub(super) unsafe fn push_item(l: &Layouts, ty: TypeId, lp: *mut *mut u8, vp: *const u8) {
+    let Kind::List { item } = l.get(ty).kind else {
+        unreachable!("a list")
+    };
+    let size = l.get(item).size;
+    // SAFETY: as the caller promises.
+    unsafe {
+        let b = lp.read();
+        let empty = b == Layouts::empty_list_block();
+        let held_once = !empty && Layouts::held_once(b);
+        let (len, cap) = Layouts::list_len_cap(b);
+        let b = if held_once && len < cap {
+            b
+        } else if held_once {
+            let new_cap = (cap * 2).max(4);
+            let nb = Layouts::grow_block(b, 24 + cap * size, 24 + new_cap * size);
+            Layouts::set_list_len_cap(nb, len, new_cap);
+            nb
+        } else {
+            // Twice the items: the room of a list copied (held more than
+            // once) is not that of the list it was copied from.
+            let new_cap = (len * 2).max(4);
+            let nb = Layouts::new_block(24 + new_cap * size);
+            for k in 0..len {
+                l.copy(item, b.add(24 + k * size), nb.add(24 + k * size));
+            }
+            if !empty {
+                l.release_block(ty, b);
+            }
+            Layouts::set_list_len_cap(nb, len, new_cap);
+            nb
+        };
+        copy_bytes(b.add(24 + len * size), vp, size);
+        (b.add(8) as *mut usize).write(len + 1);
+        lp.write(b);
+    }
+}
+
+/// `table[key]` into `d`, a value of type `ty` (`T, optional`), from the
+/// block `b` (lent) of a table of type `table`: a view of the item, or
+/// `missing`.
+///
+/// # Safety
+/// `b` is the block of a table of type `table`; `d` is room for a value
+/// of `ty`.
+pub(super) unsafe fn table_get(
+    l: &Layouts,
+    table: TypeId,
+    ty: TypeId,
+    b: *mut u8,
+    key: &Text,
+    d: *mut u8,
+) {
+    let Kind::Table { item } = l.get(table).kind else {
+        unreachable!("a table")
+    };
+    // SAFETY: as the caller promises.
+    unsafe {
+        match l.table_item(item, b, key.as_str()) {
+            Some(p) => {
+                let size = l.get(item).size;
+                match l.get(ty).kind {
+                    Kind::Optional {
+                        niche: Niche::Flag { flag, at },
+                        ..
+                    } => {
+                        copy_bytes(d.add(at), p, size);
+                        *d.add(flag) = 0;
+                    }
+                    _ => copy_bytes(d, p, size),
+                }
+            }
+            None => l.missing_at(ty, d),
+        }
     }
 }

@@ -267,7 +267,7 @@ tir flow area (17 registers, 136 bytes; gives integer):
   b8:
     r12 = iadd r1, r2
     ret r12
-tir flow classify (14 registers, 256 bytes; gives text):
+tir flow classify (17 registers, 312 bytes; gives text):
   r0    @0     input   text         text (24) borrowed
   r1    @24    var     c            text (24) owned
   r2    @48    var     n            integer (8)
@@ -278,10 +278,13 @@ tir flow classify (14 registers, 256 bytes; gives text):
   r7    @104   temp                 integer (8)
   r8    @112   temp                 text (24) borrowed
   r9    @136   temp                 text (24) borrowed
-  r10   @160   temp                 text (24) owned
-  r11   @184   temp                 text (24) owned
-  r12   @208   temp                 text (24) owned
-  r13   @232   temp                 text (24) owned
+  r10   @160   temp                 text (24) borrowed
+  r11   @184   temp                 yes/no (1)
+  r12   @192   temp                 text (24) borrowed
+  r13   @216   temp                 text (24) borrowed
+  r14   @240   temp                 text (24) owned
+  r15   @264   temp                 text (24) owned
+  r16   @288   temp                 text (24) owned
   b0:
     r2 = const 0
     r3 = const ""
@@ -296,33 +299,43 @@ tir flow classify (14 registers, 256 bytes; gives text):
     r7 = const 1
     r2 = iadd r2, r7                         ; unwind r3
     r1 = kernel part_text(r0, r2, r2)        ; unwind r3
-    switch r1 { "(": b7, "[": b7, ")": b8, "]": b8 } else b6
+    switch r1 { "(": b11, "[": b11, ")": b12, "]": b12 } else b6
   b3:
     ret r3
   b4:
     r8 = const "open "
-    r11 = kernel concat(r3, r8)              ; unwind r3
+    r14 = kernel concat(r3, r8)              ; unwind r3
     drop r3
-    r3 = move r11
+    r3 = move r14
     jmp b1
   b5:
     r9 = const "close "
-    r12 = kernel concat(r3, r9)              ; unwind r3
+    r15 = kernel concat(r3, r9)              ; unwind r3
     drop r3
-    r3 = move r12
+    r3 = move r15
     jmp b1
   b6:
-    r10 = call kind_of(r1)                   ; unwind r1, r3
-    drop r1
-    r13 = kernel concat(r3, r10)             ; unwind r3, r10
-    drop r3
-    drop r10
-    r3 = move r13
-    jmp b1
+    deep                                     ; unwind r1, r3
+    jmp b7
   b7:
+    r11 = kernel is_letter(r1)               ; unwind r1, r3
+    drop r1
+    br r11, b8, b9
+  b8:
+    r10 = const "word "
+    jmp b10
+  b9:
+    r10 = const "other "
+    jmp b10
+  b10:
+    r16 = kernel concat(r3, r10)             ; unwind r3
+    drop r3
+    r3 = move r16
+    jmp b1
+  b11:
     drop r1
     jmp b4
-  b8:
+  b12:
     drop r1
     jmp b5
 tir flow kind_of (4 registers, 80 bytes; gives text):

@@ -1,0 +1,104 @@
+# Values changed in place when held once, small flows run in place, lists
+# of texts made directly (spec/typed.md §4.8, T10): every engine must give
+# the same results and the same messages. `tests/engines.rs` runs these
+# tests on each.
+
+walk has:
+    name: text
+    vars: table of integer
+    calls: list of text
+    depth: integer
+
+# A field of a record held once, changed and put back: handed over (the
+# table is not copied) unless the record is held twice.
+flow with_var w as walk and name as text and n as integer, gives walk:
+    set vars to w.vars
+    set vars[name] to n
+    finish with w with vars: vars
+
+flow called w as walk and name as text, gives walk:
+    finish with w with calls: w.calls + [name], depth: w.depth + 1
+
+# Walks kept along the way hold the table and the list too: those are
+# copied when changed, and every walk kept shows what it had then.
+flow walks n as integer, gives list of integer:
+    set w to walk { name: "w", vars: table of integer, calls: [], depth: 0 }
+    set kept to []
+    for each i from 1 to n:
+        set w to run with_var with w: w, name: "v" + text_of(rem(i, 7)), n: i
+        set w to run called with w: w, name: "call number " + text_of(i)
+        if rem(i, 5) is 0:
+            add w to kept
+    set out to [count(w.calls), w.depth, count(keys(w.vars))]
+    for each k in kept:
+        add count(k.calls) to out
+        add value_or(k.vars["v1"], 0) to out
+        add length(last(k.calls)) to out
+    finish with out
+
+# `xs + [x]` adds to `xs` in place when nothing else holds it; a list kept
+# meanwhile is not changed.
+flow appended n as integer, gives list of list of integer:
+    set xs to []
+    set kept to []
+    for each i from 1 to n:
+        set xs to xs + [i, i * 2]
+        if rem(i, 3) is 0:
+            set ys to xs
+            add ys + [0] to kept
+            set xs to xs + []
+            set xs to [] + xs
+    add xs to kept
+    finish with kept
+
+# A small flow run in place still fails as a run does where flows run each
+# other too deep: `small` is run at every level, before going deeper.
+flow small n as integer, gives integer:
+    finish with n + 1
+
+flow down n as integer, gives integer:
+    if n is 0:
+        finish with 0
+    set m to run small with n: n
+    finish with (run down with n: n - 1) + m - n
+
+# `split`, `lines`, `trim` and `join` on typed texts: short and long, ASCII
+# and not, `\r\n` ends of lines, empty pieces.
+flow pieces s as text, gives list of text:
+    set out to split(s, ",")
+    for each l in lines(s):
+        add "[" + trim(l) + "]" to out
+    add join(split(s, "é"), "+") to out
+    add join([], "-") + join(["only"], "-") to out
+    finish with out
+
+flow no_separator s as text, gives list of text:
+    finish with split(s, "")
+
+test "a walk changed in place, some kept" for walks:
+    n: 40
+    expect result: [40, 40, 7, 5, 1, 13, 10, 8, 14, 15, 15, 14, 20, 15, 14, 25, 22, 14, 30, 29, 14, 35, 29, 14, 40, 36, 14]
+
+test "lists added to in place, some kept" for appended:
+    n: 7
+    expect result: [[1, 2, 2, 4, 3, 6, 0], [1, 2, 2, 4, 3, 6, 4, 8, 5, 10, 6, 12, 0], [1, 2, 2, 4, 3, 6, 4, 8, 5, 10, 6, 12, 7, 14]]
+
+test "a flow run in place, not too deep" for down:
+    n: 990
+    expect result: 990
+
+test "a flow run in place one level too deep (fails on purpose)" for down:
+    n: 1000
+    expect result: 0
+
+test "a flow run in place at the very limit" for down:
+    n: 999
+    expect result: 999
+
+test "texts cut into pieces" for pieces:
+    s: "a,bé, longer than fourteen bytes ,\r\n  x \nlast line with é and more,"
+    expect result: ["a", "bé", " longer than fourteen bytes ", "\r\n  x \nlast line with é and more", "", "[a,bé, longer than fourteen bytes ,]", "[x]", "[last line with é and more,]", "a,b+, longer than fourteen bytes ,\r\n  x \nlast line with + and more,", "only"]
+
+test "split needs a separator (fails on purpose)" for no_separator:
+    s: "abc"
+    expect result: []

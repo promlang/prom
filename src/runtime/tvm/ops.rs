@@ -233,6 +233,8 @@ pub(super) enum Op {
     Call {
         call: u32,
     },
+    /// Fails when flows run each other as deep as they may (`Inst::Deep`).
+    Deep,
     /// One more round of `repeat while` (the counter at `counter`):
     /// fails with text `msg` past the limit.
     Tick {
@@ -896,6 +898,7 @@ pub(super) fn decode(
                     }
                 }
                 Inst::Call { call, .. } => push(&mut ops, &mut unwind, Op::Call { call }),
+                Inst::Deep => push(&mut ops, &mut unwind, Op::Deep),
                 Inst::Tick { counter, msg } => push(
                     &mut ops,
                     &mut unwind,

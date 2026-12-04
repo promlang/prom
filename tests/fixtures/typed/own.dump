@@ -17,10 +17,20 @@ tir flow pair (7 registers, 168 bytes; gives list of item):
     r4 = const "y"
     dup r0
     r3 = list [r0, r4]
+    deep                                     ; unwind r0, r3
+    jmp b1
+  b1:
     dup r3
-    r1 = call make_item(r0, r3)              ; unwind r3
+    r1 = record { name: r0, tags: r3 }
+    jmp b2
+  b2:
     r5 = const "second"
-    r2 = call make_item(r5, r3)              ; unwind r1
+    deep                                     ; unwind r1, r3
+    jmp b3
+  b3:
+    r2 = record { name: r5, tags: r3 }
+    jmp b4
+  b4:
     r6 = list [r1, r2]
     ret r6
 tir flow partial (8 registers, 176 bytes; gives list of text):
@@ -37,8 +47,12 @@ tir flow partial (8 registers, 176 bytes; gives list of text):
     r4 = kernel concat(r0, r3)
     r5 = const "a"
     r6 = list [r5]
-    r1 = call make_item(r4, r6)
-    drop r1.extra
+    deep                                     ; unwind r4, r6
+    jmp b1
+  b1:
+    r1 = record { name: r4, tags: r6 }
+    jmp b2
+  b2:
     r2 = take r1.tags@24
     r7 = take r1.name@0
     push r2, r7

@@ -1956,6 +1956,9 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
                         return self.dyn_arith(op, a, b, R_OPS);
                     };
                     let ty = self.ty(a);
+                    if let Some(items) = self.list_just_made(b, ty) {
+                        return self.appended(a, &items, ty);
+                    }
                     return self.kernel(KFn::ListConcat, vec![a, b], ty);
                 }
                 _ => {}
@@ -1967,6 +1970,41 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
             R_OPS
         };
         self.dyn_arith(op, a, b, why)
+    }
+
+    /// When `b` is a list written out (`[x, y]`) of type `ty` that the
+    /// last instruction made, and nothing else reads it: that instruction
+    /// taken back, and the registers of its items (spec/typed.md §4.8).
+    fn list_just_made(&mut self, b: Reg, ty: TypeId) -> Option<Vec<Reg>> {
+        if self.ended() || self.ty(b) != ty || self.regs[b as usize].role != Role::Temp {
+            return None;
+        }
+        let code = &mut self.blocks[self.cur as usize].0;
+        let Some(&Inst::List { dst, items }) = code.last() else {
+            return None;
+        };
+        if dst != b || self.defs[b as usize] != 1 {
+            return None;
+        }
+        code.pop();
+        self.defs[b as usize] -= 1;
+        Some(self.lists[items as usize].to_vec())
+    }
+
+    /// `a + [items]`: a copy of `a` with each item added to it in turn, which
+    /// changes `a`'s list in place when nothing else holds it (instead of a
+    /// new list of every item of both).
+    fn appended(&mut self, a: Reg, items: &[Reg], ty: TypeId) -> Reg {
+        let dst = self.temp(ty);
+        self.emit(Inst::Copy { dst, src: a });
+        for &v in items {
+            self.emit(Inst::Push {
+                list: dst,
+                val: v,
+                once: false,
+            });
+        }
+        dst
     }
 
     fn dyn_arith(&mut self, op: BinOp, a: Reg, b: Reg, why: &'static str) -> Reg {
@@ -2785,6 +2823,7 @@ fn dst_mut(i: &mut Inst) -> Option<&mut Reg> {
         | Inst::Copy { dst, .. }
         | Inst::Move { dst, .. }
         | Inst::Take { dst, .. }
+        | Inst::Lift { dst, .. }
         | Inst::Convert { dst, .. }
         | Inst::Narrow { dst, .. }
         | Inst::ToDyn { dst, .. }
@@ -2817,6 +2856,7 @@ fn dst_mut(i: &mut Inst) -> Option<&mut Reg> {
         | Inst::TableRemove { .. }
         | Inst::Together { .. }
         | Inst::Tick { .. }
+        | Inst::Deep
         | Inst::Dup { .. }
         | Inst::Drop { .. }
         | Inst::DropField { .. } => None,
@@ -2836,6 +2876,7 @@ pub(super) fn inst_regs(i: &mut Inst, f: &mut impl FnMut(&mut Reg)) {
         Inst::Copy { dst, src }
         | Inst::Move { dst, src }
         | Inst::Take { dst, src, .. }
+        | Inst::Lift { dst, src, .. }
         | Inst::Convert { dst, src, .. }
         | Inst::Narrow { dst, src, .. }
         | Inst::ToDyn { dst, src }
@@ -2893,7 +2934,7 @@ pub(super) fn inst_regs(i: &mut Inst, f: &mut impl FnMut(&mut Reg)) {
             f(key);
         }
         Inst::Tick { counter, .. } => f(counter),
-        Inst::Together { .. } => {}
+        Inst::Together { .. } | Inst::Deep => {}
     }
 }
 

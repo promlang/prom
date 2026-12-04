@@ -401,6 +401,18 @@ impl<'t> Interp<'t> {
                     let s = self.body_at(tir, frame, src).add(off);
                     self.bytes(tir, frame, dst, s);
                 }
+                Inst::Lift { dst, src, field } => {
+                    let f = &self.body(tir.ty(src)).fields[field as usize];
+                    let (off, fty) = (f.offset, f.ty);
+                    let body = self.body_at(tir, frame, src);
+                    let s = body.add(off);
+                    self.bytes(tir, frame, dst, s);
+                    if Layouts::held_once(body.sub(8)) {
+                        std::ptr::write_bytes(s, 0, self.size(fty));
+                    } else {
+                        l.dup_at(fty, frame.at(tir, dst));
+                    }
+                }
                 Inst::OptionField {
                     dst,
                     src,
@@ -682,6 +694,8 @@ impl<'t> Interp<'t> {
                 Inst::DropField { src, field } => {
                     self.drop_part(tir, frame, Part { reg: src, field })
                 }
+                // It runs no flow from another: never too deep.
+                Inst::Deep => {}
                 ref other => panic!("the reference interpreter does not run {other:?}"),
             }
         }
@@ -1023,7 +1037,7 @@ impl<'t> Interp<'t> {
             let b = if n == 1 && len < cap {
                 b
             } else {
-                let new_cap = (cap * 2).max(4);
+                let new_cap = (len * 2).max(4);
                 let nb = Layouts::new_block(24 + new_cap * size);
                 if n == 1 {
                     std::ptr::copy_nonoverlapping(b.add(24), nb.add(24), len * size);

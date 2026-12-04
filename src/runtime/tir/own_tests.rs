@@ -468,15 +468,15 @@ fn the_verifier_refuses_a_borrowed_value_dropped_or_given() {
         },
         "which the flow borrows",
     );
-    // `pair` gives its name to a record and to a call: one copy is
-    // needed.
+    // `pair` gives its name to a record and to a call (run in place,
+    // spec/typed.md §4.8): one copy is needed.
     refused(
         "pair",
         |t| {
             let at = find(t, "pair", |i| matches!(i, Inst::Dup { .. }));
             remove(t, at);
         },
-        "after it was moved or dropped",
+        "moved or dropped",
     );
     // `both`'s second branch gives on what the flow holds.
     refused(

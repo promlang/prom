@@ -72,8 +72,17 @@ impl Layouts {
         unsafe { alloc_block(size) }
     }
 
+    /// Block `b` of `old` bytes, which nothing else holds, made `new`
+    /// bytes long (moved if it must be): what it holds is kept, the bytes
+    /// after are not zeroed.
+    pub(crate) unsafe fn grow_block(b: *mut u8, old: usize, new: usize) -> *mut u8 {
+        // SAFETY: made by `new_block(old)`.
+        unsafe { super::grow_block_raw(b, old, new) }
+    }
+
     /// Frees block `b` of `size` bytes without dropping what it holds
     /// (it was moved elsewhere).
+    #[cfg(test)]
     pub(crate) unsafe fn free_raw(b: *mut u8, size: usize) {
         // SAFETY: made by `new_block(size)`.
         unsafe { free_block_raw(b, size) }
@@ -195,24 +204,28 @@ impl Layouts {
         let size = self.get(item).size;
         // SAFETY: a table's block; the item's room.
         unsafe {
-            if let Some(at) = self.table_item(item, b, key.as_str()) {
-                self.drop_value(item, at);
-                ptr::copy_nonoverlapping(val, at, size);
-                return;
-            }
             let t = Self::table(b);
             // A new item goes after the room of every other (an item taken
             // out leaves its room unused).
-            let i = match size {
+            let next = match size {
                 0 => 0,
                 size => (t.items.len() * 8 / size) as u32,
             };
-            let words = ((i as usize + 1) * size).div_ceil(8);
-            if t.items.len() < words {
-                t.items.resize(words, 0);
+            // The key is looked up once (hashed once), new or not.
+            let (i, old) = match t.index.entry(key.clone()) {
+                std::collections::hash_map::Entry::Occupied(e) => (*e.get(), true),
+                std::collections::hash_map::Entry::Vacant(e) => (*e.insert(next), false),
+            };
+            if !old {
+                let words = ((i as usize + 1) * size).div_ceil(8);
+                if t.items.len() < words {
+                    t.items.resize(words, 0);
+                }
             }
-            t.index.insert(key.clone(), i);
             let at = (t.items.as_mut_ptr() as *mut u8).add(i as usize * size);
+            if old {
+                self.drop_value(item, at);
+            }
             ptr::copy_nonoverlapping(val, at, size);
         }
     }

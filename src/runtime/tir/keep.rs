@@ -27,7 +27,11 @@ use std::collections::HashMap;
 /// The version of the format; another one is a miss. (The key of an entry
 /// names the build of prom too: a prom whose TIR changes never reads one
 /// written by another.)
-const FORMAT: u64 = 1;
+const FORMAT: u64 = 2;
+/// The tag of [`Inst::Lift`] (format 2).
+const LIFT: u8 = 39;
+/// The tag of [`Inst::Deep`] (format 2).
+const DEEP: u8 = 40;
 
 /// The flows of a typed program read back ([`decode_flows`]): the TIR of
 /// each flow in the order the project declares them, which flows' types may
@@ -1078,6 +1082,8 @@ fn inst(w: &mut Writer, i: &Inst) {
         Inst::Record { dst, rec } => put(18, &[dst, rec]),
         Inst::Field { dst, src, field } => put(19, &[dst, src, field]),
         Inst::Take { dst, src, field } => put(20, &[dst, src, field]),
+        Inst::Lift { dst, src, field } => put(LIFT, &[dst, src, field]),
+        Inst::Deep => put(DEEP, &[]),
         Inst::OptionField {
             dst,
             src,
@@ -1341,6 +1347,12 @@ fn read_inst(r: &mut Reader) -> Option<Inst> {
         36 => Inst::Dup { src: n()? },
         37 => Inst::Drop { src: n()? },
         38 => Inst::DropField {
+            src: n()?,
+            field: n()?,
+        },
+        DEEP => Inst::Deep,
+        LIFT => Inst::Lift {
+            dst: n()?,
             src: n()?,
             field: n()?,
         },

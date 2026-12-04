@@ -904,6 +904,21 @@ impl<'g, 'b> Gen<'g, 'b> {
                         self.record_body(b, HEAD as i32, body, rec, true);
                         self.set(dst, b);
                     }
+                    // An option with fields of a choice with fields: a block
+                    // of its option's number, then its fields (an option
+                    // without fields is a block the layouts keep: the
+                    // typed engine gives it).
+                    (Kind::Variant(v), Some(o))
+                        if !v.options[o as usize].body.fields.is_empty() =>
+                    {
+                        let ob = &v.options[o as usize].body;
+                        let n = self.iconst((HEAD + ob.size) as i64);
+                        let b = self.call_kernel(K::NewBlock, &[n]).expect("a block");
+                        let w = self.iconst(i64::from(o));
+                        self.b.ins().store(mem(), w, b, VARIANT_FIELDS as i32);
+                        self.record_body(b, HEAD as i32, ob, rec, true);
+                        self.set(dst, b);
+                    }
                     _ => return self.slow(i),
                 }
             }
@@ -921,6 +936,46 @@ impl<'g, 'b> Gen<'g, 'b> {
                     let s = self.addr(src);
                     self.transfer(Loc::Reg(dst), Loc::At(s, f.offset as i32), n);
                 }
+            }
+            Inst::Lift { dst, src, field } => {
+                let Kind::Record { body, .. } = self.kind(src) else {
+                    unreachable!("a record")
+                };
+                let f = &body.fields[field as usize];
+                let (fty, off) = (f.ty, (HEAD + f.offset) as i32);
+                let n = self.size(dst);
+                let b = self.get(src);
+                self.transfer(Loc::Reg(dst), Loc::At(b, off), n);
+                // Held once: the field handed over, left zero; else copied.
+                let c = self.b.ins().load(I64, mem(), b, 0);
+                let once = self.b.ins().icmp_imm_s(IntCC::Equal, c, 1);
+                let take = self.b.create_block();
+                let copy = self.b.create_block();
+                let done = self.b.create_block();
+                self.b.ins().brif(once, take, &[], copy, &[]);
+                self.b.switch_to_block(take);
+                let z = self.iconst(0);
+                let mut k = 0;
+                while k < n {
+                    let (ty, w) = match n - k {
+                        r if r >= 8 => (I64, 8),
+                        r if r >= 4 => (types::I32, 4),
+                        r if r >= 2 => (types::I16, 2),
+                        _ => (I8, 1),
+                    };
+                    let zv = if ty == I64 {
+                        z
+                    } else {
+                        self.b.ins().ireduce(ty, z)
+                    };
+                    self.b.ins().store(mem(), zv, b, off + k as i32);
+                    k += w;
+                }
+                self.b.ins().jump(done, &[]);
+                self.b.switch_to_block(copy);
+                self.count(fty, Loc::Reg(dst), true);
+                self.b.ins().jump(done, &[]);
+                self.b.switch_to_block(done);
             }
             Inst::OptionField {
                 dst,
@@ -1006,6 +1061,38 @@ impl<'g, 'b> Gen<'g, 'b> {
                 self.item(dst, b, k);
             }
             Inst::Call { dst, call } => self.call(dst, call),
+            Inst::TableGet { dst, table, key } => {
+                let types = (i64::from(self.ty(table).0) << 32) | i64::from(self.ty(dst).0);
+                let t = self.iconst(types);
+                let b = self.get(table);
+                let k = self.addr(key);
+                let d = self.addr(dst);
+                self.call_kernel(K::TableGet, &[self.ctx, t, b, k, d]);
+                self.reload(dst);
+            }
+            Inst::TableHas { dst, table, key } => {
+                let Kind::Table { item } = self.kind(table) else {
+                    unreachable!("a table")
+                };
+                let t = self.iconst(i64::from(item.0));
+                let b = self.get(table);
+                let k = self.addr(key);
+                let r = self
+                    .call_kernel(K::TableHas, &[self.ctx, t, b, k])
+                    .expect("a result");
+                let r = self.b.ins().ireduce(I8, r);
+                self.set(dst, r);
+            }
+            Inst::Deep => {
+                // As the flow run in place would see it: one deeper.
+                let ok = self.b.ins().icmp_imm_s(
+                    IntCC::UnsignedLessThan,
+                    self.depth,
+                    MAX_DEPTH as i64 - 1,
+                );
+                let z = self.iconst(0);
+                self.check(ok, fail::DEEP, z, z);
+            }
             Inst::Tick { counter, msg } => {
                 let n = self.get(counter);
                 let n = self.b.ins().iadd_imm_s(n, 1);
@@ -1453,7 +1540,15 @@ impl<'g, 'b> Gen<'g, 'b> {
         self.b.ins().store(mem(), len1, b, LIST_LEN as i32);
         self.b.ins().jump(done, &[]);
         self.b.switch_to_block(slow);
-        self.slow(i);
+        let _ = i;
+        let t = self.iconst(i64::from(self.ty(list).0));
+        let (va, vo) = self.place(Loc::Reg(val));
+        let vp = self.b.ins().iadd_imm_s(va, i64::from(vo));
+        self.spill(list);
+        let lp = self.addr(list);
+        self.call_kernel(K::Push, &[self.ctx, t, lp, vp]);
+        self.reload(list);
+        self.counts.kernel += 1;
         self.b.ins().jump(done, &[]);
         self.b.switch_to_block(done);
     }

@@ -30,8 +30,10 @@
 
 mod balance;
 mod bridge;
+mod inline;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod keep;
+mod lift;
 mod lower;
 pub(crate) use lower::R_NEVER;
 mod own;
@@ -445,6 +447,18 @@ pub enum Inst {
         src: Reg,
         field: u32,
     },
+    /// Field `field` of a boxed record, handed over when its block is held
+    /// once (the field is left all zero bytes, which dropping frees
+    /// nothing for, until a `With` sets it or the record is dropped), else
+    /// copied (a [`Inst::Field`] then a [`Inst::Dup`]): what `dst` gets is
+    /// owned either way. Made after ownership ([`lift`]) only where nothing
+    /// reads the record but its other fields until it is given to a `With`
+    /// of that field or dropped (spec/typed.md §4.8).
+    Lift {
+        dst: Reg,
+        src: Reg,
+        field: u32,
+    },
     /// Field `field` of option `option` of a choice with fields; with
     /// `check`, fails unless `src` is that option (a field the options
     /// share is at one offset in each, and read without).
@@ -532,6 +546,9 @@ pub enum Inst {
     Together {
         t: u32,
     },
+    /// Where a flow is run in place ([`inline`]): fails as a `run` of it
+    /// would when flows already run each other as deep as they may.
+    Deep,
     /// One more round of `repeat while`: fails with the text `msg` past
     /// [`Tir::max_repeat`].
     Tick {
@@ -672,7 +689,7 @@ pub struct SwitchInfo {
 }
 
 /// A flow lowered to TIR.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Tir {
     pub module: usize,
     pub decl: usize,
@@ -931,6 +948,7 @@ fn kind_of(i: &Inst) -> String {
         Inst::Record { .. } => "Record".into(),
         Inst::Field { .. } => "Field".into(),
         Inst::Take { .. } => "Take".into(),
+        Inst::Lift { .. } => "Lift".into(),
         Inst::OptionField { .. } => "OptionField".into(),
         Inst::With { .. } => "With".into(),
         Inst::List { .. } => "List".into(),
@@ -945,6 +963,7 @@ fn kind_of(i: &Inst) -> String {
         Inst::Ask { .. } => "Ask".into(),
         Inst::Together { .. } => "Together".into(),
         Inst::Tick { .. } => "Tick".into(),
+        Inst::Deep => "Deep".into(),
         Inst::Dyn { op, .. } => {
             let op = format!("{op:?}");
             format!("Dyn {}", op.split('(').next().unwrap_or(""))
@@ -1401,7 +1420,17 @@ impl Verifier<'_> {
                 }
                 Ok(())
             }
-            Inst::Field { dst, src, field } | Inst::Take { dst, src, field } => {
+            Inst::Lift { src, .. }
+                if !matches!(
+                    self.layouts.get(self.reg(src)?).kind,
+                    Kind::Record { boxed: true, .. }
+                ) =>
+            {
+                self.fail("a field lifted out of a record that is not boxed")
+            }
+            Inst::Field { dst, src, field }
+            | Inst::Take { dst, src, field }
+            | Inst::Lift { dst, src, field } => {
                 let body = self.body(self.reg(src)?)?;
                 match body.fields.get(field as usize) {
                     Some(f) => self.is(dst, f.ty),
@@ -1544,6 +1573,7 @@ impl Verifier<'_> {
                 self.text(msg)?;
                 self.is(counter, self.scalar(Type::Integer)?)
             }
+            Inst::Deep => Ok(()),
             Inst::Dyn { op, dst, args } => {
                 for &r in self.list(args)? {
                     self.is_dyn(r)?;
@@ -1872,6 +1902,10 @@ impl Tir {
                 "r{dst} = take r{src}.{}",
                 self.field_name(layouts, src, None, field)
             ),
+            Inst::Lift { dst, src, field } => format!(
+                "r{dst} = lift r{src}.{}",
+                self.field_name(layouts, src, None, field)
+            ),
             Inst::OptionField {
                 dst,
                 src,
@@ -1940,6 +1974,7 @@ impl Tir {
                 format!("together {}", b.join(", "))
             }
             Inst::Tick { counter, .. } => format!("tick r{counter}"),
+            Inst::Deep => "deep".into(),
             Inst::Dyn { op, dst, args } => {
                 let op = match op {
                     DynOp::Field(k) => format!("field .{}", self.texts[k as usize].as_str()),
@@ -2104,6 +2139,22 @@ impl<'p> Runtime<'p, '_> {
             *out = Some(rt.tir(m, d, shared.get()));
         });
         let mut tirs: Vec<Tir> = made.into_iter().map(|t| t.expect("lowered")).collect();
+        // Small flows run in place (spec/typed.md §4.8), where the typed
+        // engines would run them: not a flow whose types may not hold
+        // (W0280, a value never of its type) or with two inputs of a name.
+        let fit: Vec<bool> = tirs
+            .iter()
+            .map(|t| match &self.p.modules[t.module].ast.decls[t.decl] {
+                Decl::Flow(f) => {
+                    let mut names: Vec<&str> =
+                        f.inputs.iter().map(|i| i.name.name.as_str()).collect();
+                    names.sort_unstable();
+                    !types.is_unsound(f) && names.windows(2).all(|w| w[0] != w[1])
+                }
+                _ => false,
+            })
+            .collect();
+        inline::inline_all(&mut tirs, &fit, layouts);
         let sigs = own::own_all(&mut tirs, layouts);
         if let Err(e) = Runtime::verify_owned(&tirs, &sigs, types, layouts, Some(p)) {
             panic!("{e}");

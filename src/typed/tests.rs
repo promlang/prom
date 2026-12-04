@@ -677,3 +677,46 @@ fn shared_values_are_counted_on_any_thread() {
     assert!(Text::from("short").is_uncounted());
     assert!(!Text::from("a text long enough not to be kept in place").is_uncounted());
 }
+
+/// Blocks freed are kept for the next block of their size on the same
+/// thread (spec/typed.md §4.8): what is made again is zeroed and counted
+/// once, whatever was in it; blocks of other sizes, and large ones, are not
+/// mixed up; a list's block grown keeps its bytes. Under Miri with
+/// `PROM_BLOCK_CACHE=1` (and `-Zmiri-disable-isolation`), the cache itself
+/// runs there.
+#[test]
+fn blocks_freed_are_made_again_zeroed() {
+    let sizes = [8usize, 16, 24, 64, 72, 248, 256, 512, 520, 4096];
+    for _ in 0..3 {
+        let mut made = vec![];
+        for (k, &size) in sizes.iter().enumerate() {
+            // SAFETY: new blocks of the sizes asked, written within them,
+            // freed once with their size.
+            unsafe {
+                let b = Layouts::new_block(size);
+                assert_eq!((b as *const isize).read(), 1, "counted once");
+                for at in 8..size {
+                    assert_eq!(*b.add(at), 0, "zeroed at {at} of {size}");
+                }
+                std::ptr::write_bytes(b.add(8), 0xA5 ^ k as u8, size - 8);
+                made.push((b, size));
+            }
+        }
+        for (b, size) in made {
+            // SAFETY: made above, with this size, and held by nothing else.
+            unsafe { Layouts::free_raw(b, size) };
+        }
+    }
+    // SAFETY: a block grown, its bytes kept, freed with its new size.
+    unsafe {
+        let b = Layouts::new_block(24 + 4 * 8);
+        for k in 0..4u64 {
+            (b.add(24 + 8 * k as usize) as *mut u64).write(k + 7);
+        }
+        let g = Layouts::grow_block(b, 24 + 4 * 8, 24 + 64 * 8);
+        for k in 0..4u64 {
+            assert_eq!((g.add(24 + 8 * k as usize) as *const u64).read(), k + 7);
+        }
+        Layouts::free_raw(g, 24 + 64 * 8);
+    }
+}

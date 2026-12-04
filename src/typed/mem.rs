@@ -130,12 +130,20 @@ fn raw_layout(size: usize) -> std::alloc::Layout {
 
 /// A new block of `size` bytes (the count included), zeroed, counted once.
 unsafe fn alloc_block(size: usize) -> *mut u8 {
-    let layout = raw_layout(size);
-    // SAFETY: the layout is never of size zero.
-    let block = unsafe { std::alloc::alloc_zeroed(layout) };
-    if block.is_null() {
-        std::alloc::handle_alloc_error(layout);
-    }
+    // SAFETY: a block taken from the cache is one of `size` bytes nothing
+    // holds (spec/typed.md §4.8).
+    let block = match unsafe { reuse::take(size) } {
+        Some(b) => b,
+        None => {
+            let layout = raw_layout(size);
+            // SAFETY: the layout is never of size zero.
+            let block = unsafe { std::alloc::alloc_zeroed(layout) };
+            if block.is_null() {
+                std::alloc::handle_alloc_error(layout);
+            }
+            block
+        }
+    };
     // SAFETY: the block is at least a word long, and aligned to 8.
     unsafe { (block as *mut isize).write(1) };
     track::made(block);
@@ -144,8 +152,145 @@ unsafe fn alloc_block(size: usize) -> *mut u8 {
 
 unsafe fn free_block_raw(block: *mut u8, size: usize) {
     track::freed(block);
-    // SAFETY: made by `alloc_block(size)`.
-    unsafe { std::alloc::dealloc(block, raw_layout(size)) }
+    // SAFETY: made by `alloc_block(size)`, and nothing holds it now.
+    unsafe {
+        if !reuse::give(block, size) {
+            std::alloc::dealloc(block, raw_layout(size))
+        }
+    }
+}
+
+/// Block `b` of `old` bytes made `new` bytes long, its bytes kept.
+unsafe fn grow_block_raw(b: *mut u8, old: usize, new: usize) -> *mut u8 {
+    track::freed(b);
+    // SAFETY: made by `alloc_block(old)`; the new size is not zero.
+    let nb = unsafe { std::alloc::realloc(b, raw_layout(old), new.max(HEAD)) };
+    if nb.is_null() {
+        std::alloc::handle_alloc_error(raw_layout(new));
+    }
+    track::made(nb);
+    nb
+}
+
+/// Blocks freed, kept for the next block of the same size made on the same
+/// thread (spec/typed.md §4.8): the dynamic form of reuse. A record that
+/// dies just before a record of its size is made (the parser's `parsed`,
+/// made by nearly every flow it runs and read once by the caller) gets the
+/// same memory back without going through the allocator.
+mod reuse {
+    use std::cell::UnsafeCell;
+
+    /// Blocks of up to `CLASSES` words are kept, `KEEP` of each size at most.
+    const CLASSES: usize = 64;
+    const KEEP: u32 = 64;
+
+    struct Cache {
+        /// For each size in words, a list of blocks linked through their
+        /// first word (where the count was).
+        heads: [*mut u8; CLASSES + 1],
+        lens: [u32; CLASSES + 1],
+        on: bool,
+    }
+
+    impl Drop for Cache {
+        fn drop(&mut self) {
+            for (words, head) in self.heads.iter_mut().enumerate() {
+                let mut b = std::mem::replace(head, std::ptr::null_mut());
+                while !b.is_null() {
+                    // SAFETY: a block of the cache, `words` words long,
+                    // its first word the next one.
+                    unsafe {
+                        let next = (b as *mut *mut u8).read();
+                        std::alloc::dealloc(b, super::raw_layout(words * 8));
+                        b = next;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Off with `PROM_BLOCK_CACHE=0`, so that tools that find a use of
+    /// freed memory see each block freed (AddressSanitizer), and under Miri
+    /// unless `PROM_BLOCK_CACHE=1` (which runs the cache itself there).
+    fn wanted() -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| match std::env::var("PROM_BLOCK_CACHE").as_deref() {
+            Ok("0") => false,
+            Ok("1") => true,
+            _ => !cfg!(miri),
+        })
+    }
+
+    thread_local! {
+        static CACHE: UnsafeCell<Cache> = UnsafeCell::new(Cache {
+            heads: [std::ptr::null_mut(); CLASSES + 1],
+            lens: [0; CLASSES + 1],
+            on: wanted(),
+        });
+    }
+
+    /// The size class of a block of `size` bytes, when blocks of it are
+    /// kept: blocks are made in whole words (`raw_layout`).
+    #[inline]
+    fn class(size: usize) -> Option<usize> {
+        let words = size.max(super::HEAD).div_ceil(8);
+        (size.is_multiple_of(8) && words <= CLASSES).then_some(words)
+    }
+
+    /// A zeroed block of `size` bytes from the cache, if it has one.
+    ///
+    /// # Safety
+    /// The block given is the caller's, as from the allocator.
+    #[inline]
+    pub(super) unsafe fn take(size: usize) -> Option<*mut u8> {
+        let c = class(size)?;
+        CACHE
+            .try_with(|cache| {
+                // SAFETY: the cache is this thread's, and no reference to it
+                // outlives this call.
+                let cache = unsafe { &mut *cache.get() };
+                let b = cache.heads[c];
+                if b.is_null() {
+                    return None;
+                }
+                // SAFETY: a block of the cache: its first word links the
+                // next; it is `size` bytes long.
+                unsafe {
+                    cache.heads[c] = (b as *mut *mut u8).read();
+                    cache.lens[c] -= 1;
+                    std::ptr::write_bytes(b, 0, size);
+                }
+                Some(b)
+            })
+            .ok()
+            .flatten()
+    }
+
+    /// Keeps block `b` of `size` bytes, which nothing holds, for the next
+    /// block of its size; whether it was kept (else the caller frees it).
+    ///
+    /// # Safety
+    /// `b` was made by `alloc_block(size)` and nothing holds it.
+    #[inline]
+    pub(super) unsafe fn give(b: *mut u8, size: usize) -> bool {
+        let Some(c) = class(size) else {
+            return false;
+        };
+        CACHE
+            .try_with(|cache| {
+                // SAFETY: as in `take`.
+                let cache = unsafe { &mut *cache.get() };
+                if !cache.on || cache.lens[c] >= KEEP {
+                    return false;
+                }
+                // SAFETY: the block is at least a word long; nothing holds it.
+                unsafe { (b as *mut *mut u8).write(cache.heads[c]) };
+                cache.heads[c] = b;
+                cache.lens[c] += 1;
+                true
+            })
+            .unwrap_or(false)
+    }
 }
 
 /// A block made with `Box` (a table, an answer outside the list, extra
