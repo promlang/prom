@@ -20,7 +20,7 @@ git add bench/results/<version>-<os>-<arch>.json
 
 `<os>-<arch>` as in the release archives (`darwin-arm64`, `linux-x86_64`,
 ...). CI runs the same script on `ubuntu-latest` for every push and pull
-request and keeps its JSON as the `bench-results` artifact of the `bench
+request, on the two default engines only (`--engines native,vm`), and keeps its JSON as the `bench-results` artifact of the `bench
 programs` job; those runners are shared and vary by 10-20%, so compare a
 release with the last one on one machine, not with CI.
 
