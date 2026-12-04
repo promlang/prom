@@ -1,0 +1,90 @@
+# Texts read one character at a time, as the lexer reads a line, and the
+# ways the native engine takes them without the kernel (spec/typed.md
+# §6.15): one character of a text kept in place or of a view, ASCII or
+# not, in range or not; a text grown in place, then read; `normalize` of
+# short ASCII texts and of others; `when` and `is one of` on texts with
+# many cases; long lines that are not ASCII, split, then read.
+
+flow characters s as text, gives list of text:
+    set out to []
+    for each i from -1 to length(s) + 2:
+        add part(s, i, i) to out
+    add part(s, 2, 3) to out
+    add part(s, 3, 2) to out
+    finish with out
+
+# A text made longer in place (its string may move), read after each step.
+flow grown n as integer, gives list of text:
+    set t to "start"
+    set out to []
+    for each i from 1 to n:
+        set t to t + "ab" + text_of(i)
+        add part(t, length(t), length(t)) to out
+        add part(t, 7, 7) to out
+    add part(t, 1, 5) to out
+    finish with out
+
+flow normalized words as list of text, gives list of text:
+    set out to []
+    for each w in words:
+        add normalize(w) to out
+    finish with out
+
+flow kind c as text, gives text:
+    when c is "a" or "b" or "c" or "d" or "e":
+        finish with "early"
+    when c is "é" or "ñandú" or "über" or "a":
+        finish with "accented"
+    when c is "a much longer case than fourteen bytes" or "keyword" or "otherwise":
+        finish with "long"
+    when c is "f" or "g" or "h" or "i" or "j" or "k":
+        finish with "late"
+    otherwise:
+        if c is one of "to", "with", "from", "each", "steps", "table", "using", "optional", "remove", "über", "zz":
+            finish with "word"
+        finish with "other"
+
+flow kinds words as list of text, gives list of text:
+    set out to []
+    for each w in words:
+        add (run kind with c: w) to out
+    finish with out
+
+# The lines of a text, some long and not ASCII, each read a character at a
+# time where it is not blank.
+flow line_starts s as text, gives list of text:
+    set out to []
+    for each l in split(s, "\n"):
+        set k to 1
+        repeat while k <= length(l) and part(l, k, k) is " ":
+            set k to k + 1
+        add part(l, k, k) + part(l, k + 1, k + 1) + ":" + text_of(length(l)) to out
+    finish with out
+
+test "one character at a time, ASCII and not, short and long" for characters:
+    s: "abc é"
+    expect result: ["", "", "a", "b", "c", " ", "é", "", "", "bc", ""]
+
+test "one character of a long view" for characters:
+    s: "a view longer than fourteen bytes"
+    expect result: ["", "", "a", " ", "v", "i", "e", "w", " ", "l", "o", "n", "g", "e", "r", " ", "t", "h", "a", "n", " ", "f", "o", "u", "r", "t", "e", "e", "n", " ", "b", "y", "t", "e", "s", "", "", " v", ""]
+
+test "one character of a long view, not ASCII" for characters:
+    s: "ñandú, a longer text"
+    expect result: ["", "", "ñ", "a", "n", "d", "ú", ",", " ", "a", " ", "l", "o", "n", "g", "e", "r", " ", "t", "e", "x", "t", "", "", "an", ""]
+
+test "a text grown in place, read as it grows" for grown:
+    n: 12
+    expect result: ["1", "b", "2", "b", "3", "b", "4", "b", "5", "b", "6", "b", "7", "b", "8", "b", "9", "b", "0", "b", "1", "b", "2", "b", "start"]
+
+test "normalize of ASCII and of other texts" for normalized:
+    words: ["name", "a much longer name than fourteen bytes", "e\u{301}", "café", "", "x\u{301} and a longer text after it"]
+    expect result: ["name", "a much longer name than fourteen bytes", "é", "café", "", "x́ and a longer text after it"]
+
+test "texts against many cases" for kinds:
+    words: ["a", "e", "é", "ñandú", "über", "a much longer case than fourteen bytes", "keyword", "otherwise", "k", "to", "steps", "optional", "zz", "zzz", "", "ab", "é "]
+    expect result: ["early", "early", "accented", "accented", "accented", "long", "long", "long", "late", "word", "word", "word", "word", "other", "other", "other", "other"]
+
+test "long lines, some not ASCII" for line_starts:
+    s: "  plain ASCII line that is long enough\n    ñandú — a line that is not ASCII and long\n\nshort\n  é\n  the last line, ASCII again"
+    expect result: ["pl:38", "ña:45", ":0", "sh:5", "é:3", "th:28"]

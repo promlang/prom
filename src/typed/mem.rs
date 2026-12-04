@@ -286,10 +286,18 @@ unsafe fn alloc_block(size: usize) -> *mut u8 {
 }
 
 unsafe fn free_block_raw(block: *mut u8, size: usize) {
+    // SAFETY: as the caller promises.
+    unsafe { free_block_in(reuse::here(), block, size) }
+}
+
+/// [`free_block_raw`] with the thread's cache of blocks found already
+/// ([`reuse::here`]): a structure freed whole looks for it once, not once
+/// for each of its blocks.
+unsafe fn free_block_in(cache: reuse::Here, block: *mut u8, size: usize) {
     track::freed(block);
     // SAFETY: made by `alloc_block(size)`, and nothing holds it now.
     unsafe {
-        if !reuse::give(block, size) {
+        if !reuse::give(cache, block, size) {
             std::alloc::dealloc(block, raw_layout(size))
         }
     }
@@ -364,6 +372,17 @@ mod reuse {
         });
     }
 
+    /// The cache of the thread that found it, or none (null) when the
+    /// thread is ending. Only used on that thread, and while it runs.
+    #[derive(Clone, Copy)]
+    pub(in crate::typed) struct Here(*mut Cache);
+
+    /// This thread's cache.
+    #[inline]
+    pub(in crate::typed) fn here() -> Here {
+        Here(CACHE.try_with(UnsafeCell::get).unwrap_or(std::ptr::null_mut()))
+    }
+
     /// The size class of a block of `size` bytes, when blocks of it are
     /// kept: blocks are made in whole words (`raw_layout`).
     #[inline]
@@ -379,52 +398,51 @@ mod reuse {
     #[inline]
     pub(super) unsafe fn take(size: usize) -> Option<*mut u8> {
         let c = class(size)?;
-        CACHE
-            .try_with(|cache| {
-                // SAFETY: the cache is this thread's, and no reference to it
-                // outlives this call.
-                let cache = unsafe { &mut *cache.get() };
-                let b = cache.heads[c];
-                if b.is_null() {
-                    return None;
-                }
-                // SAFETY: a block of the cache: its first word links the
-                // next; it is `size` bytes long.
-                unsafe {
-                    cache.heads[c] = (b as *mut *mut u8).read();
-                    cache.lens[c] -= 1;
-                    std::ptr::write_bytes(b, 0, size);
-                }
-                Some(b)
-            })
-            .ok()
-            .flatten()
+        let Here(cache) = here();
+        if cache.is_null() {
+            return None;
+        }
+        // SAFETY: the cache is this thread's, and no reference to it
+        // outlives this call.
+        let cache = unsafe { &mut *cache };
+        let b = cache.heads[c];
+        if b.is_null() {
+            return None;
+        }
+        // SAFETY: a block of the cache: its first word links the next; it
+        // is `size` bytes long.
+        unsafe {
+            cache.heads[c] = (b as *mut *mut u8).read();
+            cache.lens[c] -= 1;
+            std::ptr::write_bytes(b, 0, size);
+        }
+        Some(b)
     }
 
     /// Keeps block `b` of `size` bytes, which nothing holds, for the next
     /// block of its size; whether it was kept (else the caller frees it).
     ///
     /// # Safety
-    /// `b` was made by `alloc_block(size)` and nothing holds it.
+    /// `b` was made by `alloc_block(size)` and nothing holds it; `here` was
+    /// found on this thread ([`here`]).
     #[inline]
-    pub(super) unsafe fn give(b: *mut u8, size: usize) -> bool {
+    pub(super) unsafe fn give(here: Here, b: *mut u8, size: usize) -> bool {
         let Some(c) = class(size) else {
             return false;
         };
-        CACHE
-            .try_with(|cache| {
-                // SAFETY: as in `take`.
-                let cache = unsafe { &mut *cache.get() };
-                if !cache.on || cache.lens[c] >= KEEP {
-                    return false;
-                }
-                // SAFETY: the block is at least a word long; nothing holds it.
-                unsafe { (b as *mut *mut u8).write(cache.heads[c]) };
-                cache.heads[c] = b;
-                cache.lens[c] += 1;
-                true
-            })
-            .unwrap_or(false)
+        if here.0.is_null() {
+            return false;
+        }
+        // SAFETY: as in `take`: this thread's cache, the thread running.
+        let cache = unsafe { &mut *here.0 };
+        if !cache.on || cache.lens[c] >= KEEP {
+            return false;
+        }
+        // SAFETY: the block is at least a word long; nothing holds it.
+        unsafe { (b as *mut *mut u8).write(cache.heads[c]) };
+        cache.heads[c] = b;
+        cache.lens[c] += 1;
+        true
     }
 }
 
@@ -753,10 +771,10 @@ impl Layouts {
     /// `FromDyn` left half made.
     pub unsafe fn drop_value(&self, t: TypeId, p: *mut u8) {
         // SAFETY: as the caller promises.
-        unsafe { self.drop_ptrs(&self.get(t).pointers, p) }
+        unsafe { self.drop_ptrs(reuse::here(), &self.get(t).pointers, p) }
     }
 
-    unsafe fn drop_ptrs(&self, ptrs: &[Ptr], p: *mut u8) {
+    unsafe fn drop_ptrs(&self, here: reuse::Here, ptrs: &[Ptr], p: *mut u8) {
         for q in ptrs {
             // SAFETY: `ptrs` are those of the value at `p`.
             unsafe {
@@ -770,7 +788,7 @@ impl Layouts {
                     Ptr::Block(at, t) => {
                         let b = rd_ptr(p.add(at));
                         if !b.is_null() && release(b) {
-                            self.free_block(t, b);
+                            self.free_block_in(here, t, b);
                         }
                     }
                     Ptr::Choice(at) => {
@@ -787,7 +805,7 @@ impl Layouts {
                     }
                     Ptr::Guarded { flag, at, inner } => {
                         if *p.add(flag) == 0 {
-                            self.drop_ptrs(&self.get(inner).pointers, p.add(at));
+                            self.drop_ptrs(here, &self.get(inner).pointers, p.add(at));
                         }
                     }
                 }
@@ -797,27 +815,35 @@ impl Layouts {
 
     /// Frees block `b` of a value of type `t`, its last count gone.
     unsafe fn free_block(&self, t: TypeId, b: *mut u8) {
+        // SAFETY: as the caller promises.
+        unsafe { self.free_block_in(reuse::here(), t, b) }
+    }
+
+    /// [`Layouts::free_block`] with this thread's cache of blocks found.
+    unsafe fn free_block_in(&self, here: reuse::Here, t: TypeId, b: *mut u8) {
         // SAFETY: `b` is a block of a value of `t` that nothing holds.
         unsafe {
             match &self.get(t).kind {
                 Kind::Record { body, .. } => {
-                    self.drop_ptrs(&body.pointers, b.add(HEAD));
-                    free_block_raw(b, HEAD + body.size);
+                    self.drop_ptrs(here, &body.pointers, b.add(HEAD));
+                    free_block_in(here, b, HEAD + body.size);
                 }
                 Kind::List { item } => {
                     let (len, cap) = list_len_cap(b);
                     let il = self.get(*item);
-                    for i in 0..len {
-                        self.drop_ptrs(&il.pointers, b.add(LIST_ITEMS + i * il.size));
+                    if !il.pointers.is_empty() {
+                        for i in 0..len {
+                            self.drop_ptrs(here, &il.pointers, b.add(LIST_ITEMS + i * il.size));
+                        }
                     }
-                    free_block_raw(b, LIST_ITEMS + cap * il.size);
+                    free_block_in(here, b, LIST_ITEMS + cap * il.size);
                 }
                 Kind::Table { item } => {
                     let mut table = unboxed::<TableData>(b);
                     let il = self.get(*item);
                     let items = table.data.items.as_mut_ptr() as *mut u8;
                     for i in table.data.index.values() {
-                        self.drop_ptrs(&il.pointers, items.add(i as usize * il.size));
+                        self.drop_ptrs(here, &il.pointers, items.add(i as usize * il.size));
                     }
                     drop(table);
                 }
@@ -826,12 +852,12 @@ impl Layouts {
                     let option = (p as *const u64).read();
                     if option == OUTSIDE {
                         ptr::drop_in_place(p.add(OUTSIDE_TEXT) as *mut Text);
-                        self.drop_ptrs(&[Ptr::Extra(OUTSIDE_EXTRA)], p);
-                        free_block_raw(b, HEAD + OUTSIDE_SIZE);
+                        self.drop_ptrs(here, &[Ptr::Extra(OUTSIDE_EXTRA)], p);
+                        free_block_in(here, b, HEAD + OUTSIDE_SIZE);
                     } else {
                         let o = &v.options[option as usize];
-                        self.drop_ptrs(&o.body.pointers, p);
-                        free_block_raw(b, HEAD + o.body.size);
+                        self.drop_ptrs(here, &o.body.pointers, p);
+                        free_block_in(here, b, HEAD + o.body.size);
                     }
                 }
                 _ => unreachable!("a block of a list, table, record or choice with fields"),

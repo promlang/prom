@@ -20,7 +20,7 @@ impl Layouts {
     /// Drops the `extra` word at `p`.
     pub(crate) unsafe fn drop_extra_at(&self, p: *mut u8) {
         // SAFETY: an `extra` word at `p`.
-        unsafe { self.drop_ptrs(&[Ptr::Extra(0)], p) }
+        unsafe { self.drop_ptrs(super::reuse::here(), &[Ptr::Extra(0)], p) }
     }
 
     /// Writes `missing` of type `t` (optional) at `p`.
@@ -108,7 +108,7 @@ impl Layouts {
         unsafe {
             match dup {
                 true => self.retain_ptrs(&[at], p, p),
-                false => self.drop_ptrs(&[at], p),
+                false => self.drop_ptrs(super::reuse::here(), &[at], p),
             }
         }
     }

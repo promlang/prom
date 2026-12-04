@@ -55,9 +55,14 @@ pub const INLINE: usize = 14;
 /// Where the address of the shared string is, in a [`Text`].
 pub const TEXT_DATA_AT: usize = 16;
 
+/// Where the address of a shared string's first byte is, in the string
+/// (what a [`Text`] that is a view holds at [`TEXT_DATA_AT`]).
+pub const TEXT_BYTES_AT: usize = 8;
+
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<Text>() == 24);
 const _: () = assert!(std::mem::offset_of!(Text, data) == TEXT_DATA_AT);
+const _: () = assert!(std::mem::offset_of!(TextData, bytes) == TEXT_BYTES_AT);
 
 // The shared string has a signed count (`value::count`, spec/typed.md
 // §4.5): every string a text is made with is marked shared between threads
@@ -97,6 +102,10 @@ fn offset(n: usize) -> u32 {
 #[repr(C)]
 pub(super) struct TextData {
     count: AtomicIsize,
+    /// The first byte of `s`, at [`TEXT_BYTES_AT`], so that generated
+    /// code can read a character without calling the runtime (`part(t, i,
+    /// i)` of an ASCII text). Set again whenever `s` changes.
+    bytes: *const u8,
     pub(super) s: String,
     ascii: bool,
     /// For a string that is not all ASCII: the byte offset of each character,
@@ -142,6 +151,29 @@ fn char_starts(s: &str) -> Box<[usize]> {
     out.into_boxed_slice()
 }
 
+/// Where the first byte `sep` of `bytes` is: looked for eight bytes at a
+/// time (a line of a file is a few dozen bytes, too short for `memchr` to
+/// set up its wider search), then byte by byte.
+#[inline]
+fn find_byte(bytes: &[u8], sep: u8) -> Option<usize> {
+    const ONES: u64 = 0x0101_0101_0101_0101;
+    const HIGHS: u64 = 0x8080_8080_8080_8080;
+    let pattern = ONES * u64::from(sep);
+    let mut chunks = bytes.chunks_exact(8);
+    let mut at = 0;
+    for c in &mut chunks {
+        let x = u64::from_le_bytes(c.try_into().expect("8 bytes")) ^ pattern;
+        // A byte of `x` that is zero sets its high bit here, and the first
+        // one (the lowest) is exact: bytes below it borrow nothing.
+        let zero = x.wrapping_sub(ONES) & !x & HIGHS;
+        if zero != 0 {
+            return Some(at + (zero.trailing_zeros() / 8) as usize);
+        }
+        at += 8;
+    }
+    chunks.remainder().iter().position(|&b| b == sep).map(|k| at + k)
+}
+
 /// How many characters `s` has.
 fn char_count(s: &str) -> usize {
     if s.is_ascii() {
@@ -170,6 +202,7 @@ impl Text {
         Text::view_of(
             Text::view_of_new(TextData {
                 count: AtomicIsize::new(-1),
+                bytes: s.as_ptr(),
                 s,
                 ascii,
                 index: OnceLock::new(),
@@ -378,6 +411,19 @@ impl Text {
                 return Text::inline(unsafe { std::str::from_utf8_unchecked(bytes) }, to - from);
             }
         }
+        // A text kept in place, all ASCII: the part is its bytes.
+        if self.data.is_null() && self.head[0] == self.head[1] {
+            let to = to.min(self.head[0] as usize);
+            let from = from.min(to);
+            let mut head = [0u8; 16];
+            head[0] = (to - from) as u8;
+            head[1] = (to - from) as u8;
+            head[2..2 + to - from].copy_from_slice(&self.head[2 + from..2 + to]);
+            return Text {
+                head,
+                data: std::ptr::null(),
+            };
+        }
         self.chars_range_any(from, to)
     }
 
@@ -443,14 +489,7 @@ impl Text {
         // The byte, and the character, the next piece starts at.
         let (mut at, mut c) = (0usize, 0usize);
         loop {
-            let rest = &bytes[at..];
-            // A short rest looked through byte by byte, a long one with
-            // `memchr` (what `str::find` of a character uses).
-            let found = if rest.len() < 32 {
-                rest.iter().position(|&b| b == sep)
-            } else {
-                s[at..].find(sep as char)
-            };
+            let found = find_byte(&bytes[at..], sep);
             if lines && found.is_none() && at == bytes.len() {
                 break;
             }
@@ -461,6 +500,11 @@ impl Text {
             }
             let n = chars(at, to);
             out.push(match &view {
+                // A long piece that is not all ASCII is a string of its
+                // own: a place in it is then found with an index of its
+                // own characters, not of the whole text's (most lines of
+                // a file are ASCII, and a lexer reads only the others').
+                Some(_) if to - at > INLINE && n != to - at => Text::new(s[at..to].to_string()),
                 Some(v) if to - at > INLINE => {
                     views += 1;
                     Text::view_of(
@@ -604,6 +648,7 @@ impl Text {
                 if count::held_once(unsafe { &(*self.data).count }) {
                     let data = unsafe { &mut *(self.data as *mut TextData) };
                     data.s.push_str(more);
+                    data.bytes = data.s.as_ptr();
                     data.ascii &= more.is_ascii();
                     data.index = OnceLock::new();
                     let end = offset(data.s.len());
@@ -666,6 +711,7 @@ impl KeptString {
         let data = Box::new(TextData {
             count: AtomicIsize::new(count::IMMORTAL),
             ascii: s.is_ascii(),
+            bytes: s.as_ptr(),
             s,
             index: OnceLock::new(),
         });
@@ -821,7 +867,7 @@ impl fmt::Display for Text {
 
 #[cfg(test)]
 mod tests {
-    use super::char_starts;
+    use super::{TEXT_BYTES_AT, Text, char_starts, find_byte};
 
     /// The index of a string's characters is what `char_indices` gives,
     /// then the length.
@@ -834,6 +880,59 @@ mod tests {
                 .chain([s.len()])
                 .collect();
             assert_eq!(*char_starts(s), *want, "{s:?}");
+        }
+    }
+
+    /// The first separator is found wherever it is: in the first eight
+    /// bytes, past them, at the very end, after bytes above 0x80, or not.
+    #[test]
+    fn a_byte_is_found_where_it_first_is() {
+        for n in 0..40 {
+            for at in 0..=n {
+                for filler in [b'a', 0x80, 0xff, b'\n' + 1, b'\n' - 1] {
+                    let mut bytes = vec![filler; n];
+                    if at < n {
+                        bytes[at] = b'\n';
+                        if at + 3 < n {
+                            bytes[at + 3] = b'\n';
+                        }
+                    }
+                    let want = bytes.iter().position(|&b| b == b'\n');
+                    assert_eq!(find_byte(&bytes, b'\n'), want, "{bytes:?}");
+                }
+            }
+        }
+    }
+
+    /// A part of a text kept in place, all ASCII, is what the general way
+    /// gives, in range or not.
+    #[test]
+    fn parts_of_short_texts_are_the_same_parts() {
+        for s in ["", "a", "abc", "fourteen bytes", "añb", "é"] {
+            let t = Text::from(s);
+            let n = t.char_len();
+            for from in 0..n + 2 {
+                for to in 0..n + 3 {
+                    let (a, b) = (t.chars_range(from, to), t.chars_range_any(from, to));
+                    assert_eq!((a.as_str(), a.char_len()), (b.as_str(), b.char_len()));
+                    assert_eq!(a.words(), b.words(), "{s:?} {from} {to}");
+                }
+            }
+        }
+    }
+
+    /// A shared string keeps the address of its first byte where generated
+    /// code reads it, also once it has grown in place.
+    #[test]
+    fn a_shared_string_keeps_where_its_bytes_are() {
+        let mut t = Text::from("a text longer than a text kept in place");
+        for _ in 0..50 {
+            let v = t.view().expect("a view");
+            // SAFETY: a counted string held by `t`.
+            let at = unsafe { (v.data as *const super::TextData as *const u8).add(TEXT_BYTES_AT) };
+            let bytes = unsafe { (at as *const *const u8).read() };
+            assert_eq!(bytes, v.data.s.as_ptr());
+            t.push_str(" and more");
         }
     }
 }

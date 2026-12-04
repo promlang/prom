@@ -28,7 +28,7 @@ use crate::typed::layout::{Body, NUMBER_FRACTION, NUMBER_WHOLE};
 use crate::typed::{HEAD, LIST_CAP, LIST_ITEMS, LIST_LEN, VARIANT_FIELDS};
 use crate::typed::{Kind, Layouts, Niche, Ptr};
 use crate::types::TypeId;
-use crate::value::{TEXT_DATA_AT, Text, Value};
+use crate::value::{TEXT_BYTES_AT, TEXT_DATA_AT, Text, Value};
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
     AbiParam, AtomicRmwOp, Block, InstBuilder, MemFlagsData, SigRef, Signature, Type, Value as V,
@@ -1070,10 +1070,36 @@ impl<'g, 'b> Gen<'g, 'b> {
             Inst::Kernel { f, dst, args } => {
                 let a = &self.fl.tir.lists[args as usize];
                 match f {
-                    KFn::PartText => {
-                        let (d, t) = (self.addr(dst), self.addr(a[0]));
-                        let (from, to) = (self.get(a[1]), self.get(a[2]));
-                        self.call_kernel(K::PartText, &[d, t, from, to]);
+                    KFn::PartText => self.part_text(dst, a[0], a[1], a[2]),
+                    KFn::Normalize => {
+                        // A text kept in place, all ASCII (a name the lexer
+                        // reads), is its own normal form: copied here, as the
+                        // kernel would (nothing to count); else the kernel.
+                        let t = a[0];
+                        let src = self.addr(t);
+                        let w0 = self.b.ins().load(I64, mem(), src, 0);
+                        let data = self.b.ins().load(I64, mem(), src, TEXT_DATA_AT as i32);
+                        let bytes = self.b.ins().band_imm_s(w0, 0xff);
+                        let chars = self.b.ins().ushr_imm_u(w0, 8);
+                        let chars = self.b.ins().band_imm_s(chars, 0xff);
+                        let ascii = self.b.ins().icmp(IntCC::Equal, bytes, chars);
+                        let inline = self.b.ins().icmp_imm_s(IntCC::Equal, data, 0);
+                        let fast_ok = self.b.ins().band(ascii, inline);
+                        let fast = self.b.create_block();
+                        let slow = self.b.create_block();
+                        let done = self.b.create_block();
+                        self.b.ins().brif(fast_ok, fast, &[], slow, &[]);
+                        self.b.switch_to_block(fast);
+                        let w1 = self.b.ins().load(I64, mem(), src, 8);
+                        let d = self.addr(dst);
+                        self.b.ins().store(mem(), w0, d, 0);
+                        self.b.ins().store(mem(), w1, d, 8);
+                        self.b.ins().store(mem(), data, d, TEXT_DATA_AT as i32);
+                        self.b.ins().jump(done, &[]);
+                        self.b.switch_to_block(slow);
+                        self.slow(i);
+                        self.b.ins().jump(done, &[]);
+                        self.b.switch_to_block(done);
                     }
                     KFn::IsLetter | KFn::IsNumeric | KFn::IsMark => {
                         let v = self.char_test(f, a[0]);
@@ -1522,6 +1548,87 @@ impl<'g, 'b> Gen<'g, 'b> {
         self.b.switch_to_block(done);
     }
 
+    /// `part(t, from, to)` into `dst`. One character of an ASCII text (the
+    /// lexers' `part(line, col, col)`) is read here: from a text kept in
+    /// place, or from the string a view shares, whose first byte it holds
+    /// at [`TEXT_BYTES_AT`]; the character is a text kept in place, as
+    /// `Text::chars_range` makes it. Anything else goes to the kernel.
+    fn part_text(&mut self, dst: Reg, t: Reg, from: Reg, to: Reg) {
+        let (from, to) = (self.get(from), self.get(to));
+        let a = self.addr(t);
+        let fast = self.b.create_block();
+        let inline = self.b.create_block();
+        let view = self.b.create_block();
+        let slow = self.b.create_block();
+        let done = self.b.create_block();
+        self.b.append_block_param(fast, I64);
+        // `k`, the character's place counted from 0: a register in range
+        // is below the length, counted unsigned (so `from` < 1 is not).
+        let one = self.b.ins().icmp(IntCC::Equal, from, to);
+        let k = self.b.ins().iadd_imm_s(from, -1);
+        let w0 = self.b.ins().load(I64, mem(), a, 0);
+        let data = self.b.ins().load(I64, mem(), a, TEXT_DATA_AT as i32);
+        let check = self.b.create_block();
+        self.b.ins().brif(one, check, &[], slow, &[]);
+        self.b.switch_to_block(check);
+        self.b.ins().brif(data, view, &[], inline, &[]);
+
+        // Kept in place: bytes and characters at 0 and 1, the bytes at 2.
+        self.b.switch_to_block(inline);
+        let bytes = self.b.ins().band_imm_s(w0, 0xff);
+        let chars = self.b.ins().ushr_imm_u(w0, 8);
+        let chars = self.b.ins().band_imm_s(chars, 0xff);
+        let ascii = self.b.ins().icmp(IntCC::Equal, bytes, chars);
+        let inside = self.b.ins().icmp(IntCC::UnsignedLessThan, k, bytes);
+        let ok = self.b.ins().band(ascii, inside);
+        let at = self.b.ins().iadd(a, k);
+        let byte_in = self.b.create_block();
+        self.b.ins().brif(ok, byte_in, &[], slow, &[]);
+        self.b.switch_to_block(byte_in);
+        let byte = self.b.ins().uload8(I64, mem(), at, 2);
+        self.b.ins().jump(fast, &[byte.into()]);
+
+        // A view: `start`, `end`, `char_start`, `char_end`, four bytes
+        // each; all ASCII when it has as many bytes as characters.
+        self.b.switch_to_block(view);
+        let w1 = self.b.ins().load(I64, mem(), a, 8);
+        let start = self.b.ins().band_imm_s(w0, 0xffff_ffff);
+        let end = self.b.ins().ushr_imm_u(w0, 32);
+        let cs = self.b.ins().band_imm_s(w1, 0xffff_ffff);
+        let ce = self.b.ins().ushr_imm_u(w1, 32);
+        let len = self.b.ins().isub(end, start);
+        let chars = self.b.ins().isub(ce, cs);
+        let ascii = self.b.ins().icmp(IntCC::Equal, len, chars);
+        let inside = self.b.ins().icmp(IntCC::UnsignedLessThan, k, len);
+        let ok = self.b.ins().band(ascii, inside);
+        let byte_at = self.b.create_block();
+        self.b.ins().brif(ok, byte_at, &[], slow, &[]);
+        self.b.switch_to_block(byte_at);
+        let s = self.b.ins().load(I64, mem(), data, TEXT_BYTES_AT as i32);
+        let s = self.b.ins().iadd(s, start);
+        let s = self.b.ins().iadd(s, k);
+        let byte = self.b.ins().uload8(I64, mem(), s, 0);
+        self.b.ins().jump(fast, &[byte.into()]);
+
+        // One byte, one character, kept in place.
+        self.b.switch_to_block(fast);
+        let byte = self.b.block_params(fast)[0];
+        let d = self.addr(dst);
+        let head = self.b.ins().ishl_imm_s(byte, 16);
+        let head = self.b.ins().bor_imm_s(head, 0x0101);
+        let zero = self.iconst(0);
+        self.b.ins().store(mem(), head, d, 0);
+        self.b.ins().store(mem(), zero, d, 8);
+        self.b.ins().store(mem(), zero, d, TEXT_DATA_AT as i32);
+        self.b.ins().jump(done, &[]);
+
+        self.b.switch_to_block(slow);
+        let d = self.addr(dst);
+        self.call_kernel(K::PartText, &[d, a, from, to]);
+        self.b.ins().jump(done, &[]);
+        self.b.switch_to_block(done);
+    }
+
     /// `is_letter`, `is_numeric` or `is_mark` (`f`) of the text in `t`.
     fn char_test(&mut self, f: KFn, t: Reg) -> V {
         // One ASCII character kept in place, the common case, is told
@@ -1804,22 +1911,60 @@ impl<'g, 'b> Gen<'g, 'b> {
                 self.b.switch_to_block(inline);
                 let w0 = self.b.ins().load(I64, mem(), a, 0);
                 let w1 = self.b.ins().load(I64, mem(), a, 8);
+                // The cases by their first word (the lengths and the first
+                // six bytes), in the order they are written; the first of
+                // two equal cases is the one taken.
                 let mut done = std::collections::HashSet::new();
+                let mut by_first: Vec<(u64, Vec<(u64, BlockId)>)> = vec![];
                 for (c, b) in s.cases.iter() {
                     let Case::Text(t) = c else { unreachable!() };
                     let Some([c0, c1]) = t.words() else { continue };
                     if !done.insert((c0, c1)) {
                         continue;
                     }
-                    let x0 = self.b.ins().bxor_imm_s(w0, c0 as i64);
-                    let x1 = self.b.ins().bxor_imm_s(w1, c1 as i64);
-                    let x = self.b.ins().bor(x0, x1);
-                    let next = self.b.create_block();
-                    let to = self.blocks[*b as usize];
-                    self.b.ins().brif(x, next, &[], to, &[]);
-                    self.b.switch_to_block(next);
+                    match by_first.iter_mut().find(|(f, _)| *f == c0) {
+                        Some((_, second)) => second.push((c1, *b)),
+                        None => by_first.push((c0, vec![(c1, *b)])),
+                    }
                 }
-                self.b.ins().jump(default, &[]);
+                // Each group: its second words compared one by one.
+                let group = |g: &mut Self, second: &[(u64, BlockId)]| {
+                    for &(c1, b) in second {
+                        let x1 = g.b.ins().bxor_imm_s(w1, c1 as i64);
+                        let next = g.b.create_block();
+                        let to = g.blocks[b as usize];
+                        g.b.ins().brif(x1, next, &[], to, &[]);
+                        g.b.switch_to_block(next);
+                    }
+                    g.b.ins().jump(default, &[]);
+                };
+                if by_first.len() <= 4 {
+                    // A few cases: compared one by one.
+                    for (c0, second) in &by_first {
+                        let x0 = self.b.ins().bxor_imm_s(w0, *c0 as i64);
+                        let here = self.b.create_block();
+                        let next = self.b.create_block();
+                        self.b.ins().brif(x0, next, &[], here, &[]);
+                        self.b.switch_to_block(here);
+                        group(self, second);
+                        self.b.switch_to_block(next);
+                    }
+                    self.b.ins().jump(default, &[]);
+                } else {
+                    // Many: the first word found by a search Cranelift
+                    // builds (a tree of comparisons), then the second.
+                    let mut groups = vec![];
+                    for (c0, second) in &by_first {
+                        let here = self.b.create_block();
+                        sw.set_entry(u128::from(*c0), here);
+                        groups.push((here, second));
+                    }
+                    sw.emit(self.b, w0, default);
+                    for (here, second) in groups {
+                        self.b.switch_to_block(here);
+                        group(self, second);
+                    }
+                }
                 self.b.switch_to_block(shared);
                 self.switch_by_kernel(src, table);
             }
