@@ -376,6 +376,11 @@ mod reuse {
     /// `bump` to `end` (zeroed: never handed out).
     struct Cache {
         heads: Lists,
+        /// The last block of each list (when it is not empty), and how many
+        /// it holds: so that a thread that ends hands its lists over at
+        /// once, without walking them.
+        tails: Lists,
+        lens: [usize; CLASSES + 1],
         bump: *mut u8,
         end: *mut u8,
         on: bool,
@@ -387,6 +392,8 @@ mod reuse {
     /// chunk made, kept for the whole process.
     struct Shared {
         heads: Lists,
+        tails: Lists,
+        lens: [usize; CLASSES + 1],
         spare: Vec<(*mut u8, *mut u8)>,
         bump: *mut u8,
         end: *mut u8,
@@ -399,6 +406,8 @@ mod reuse {
 
     static SHARED: Mutex<Shared> = Mutex::new(Shared {
         heads: [std::ptr::null_mut(); CLASSES + 1],
+        tails: [std::ptr::null_mut(); CLASSES + 1],
+        lens: [0; CLASSES + 1],
         spare: vec![],
         bump: std::ptr::null_mut(),
         end: std::ptr::null_mut(),
@@ -426,21 +435,14 @@ mod reuse {
                 if first.is_null() {
                     continue;
                 }
-                // SAFETY: blocks of a list, each linking the next.
-                unsafe {
-                    let mut last = first;
-                    moved += 1;
-                    loop {
-                        let next = (last as *mut *mut u8).read();
-                        if next.is_null() {
-                            break;
-                        }
-                        last = next;
-                        moved += 1;
-                    }
-                    (last as *mut *mut u8).write(s.heads[c]);
+                // SAFETY: the last block of the list, which links none.
+                unsafe { (self.tails[c] as *mut *mut u8).write(s.heads[c]) };
+                if s.heads[c].is_null() {
+                    s.tails[c] = self.tails[c];
                 }
                 s.heads[c] = first;
+                s.lens[c] += self.lens[c];
+                moved += self.lens[c];
             }
             SHARED_BLOCKS.fetch_add(moved, Ordering::Relaxed);
             if self.bump < self.end {
@@ -463,6 +465,8 @@ mod reuse {
     thread_local! {
         static CACHE: UnsafeCell<Cache> = UnsafeCell::new(Cache {
             heads: [std::ptr::null_mut(); CLASSES + 1],
+            tails: [std::ptr::null_mut(); CLASSES + 1],
+            lens: [0; CLASSES + 1],
             bump: std::ptr::null_mut(),
             end: std::ptr::null_mut(),
             on: wanted(),
@@ -571,6 +575,7 @@ mod reuse {
         }
         // SAFETY: the lists link blocks nothing holds.
         if let Some(b) = unsafe { pop(&mut cache.heads, c) } {
+            cache.lens[c] -= 1;
             if zero {
                 // SAFETY: a block of `size` bytes.
                 unsafe { std::ptr::write_bytes(b, 0, size) };
@@ -593,16 +598,12 @@ mod reuse {
             let mut s = shared();
             let first = std::mem::replace(&mut s.heads[c], std::ptr::null_mut());
             if !first.is_null() {
-                let mut count = 0;
-                let mut b = first;
-                while !b.is_null() {
-                    count += 1;
-                    // SAFETY: the shared lists link blocks nothing holds.
-                    b = unsafe { (b as *mut *mut u8).read() };
-                }
+                let (count, last) = (std::mem::take(&mut s.lens[c]), s.tails[c]);
                 SHARED_BLOCKS.fetch_sub(count, Ordering::Relaxed);
                 drop(s);
                 cache.heads[c] = first;
+                cache.tails[c] = last;
+                cache.lens[c] = count - 1;
                 // SAFETY: as above.
                 let b = unsafe { pop(&mut cache.heads, c) }.expect("a block");
                 if zero {
@@ -634,6 +635,7 @@ mod reuse {
         let mut s = shared();
         // SAFETY: the shared lists link blocks nothing holds.
         if let Some(b) = unsafe { pop(&mut s.heads, c) } {
+            s.lens[c] -= 1;
             SHARED_BLOCKS.fetch_sub(1, Ordering::Relaxed);
             if zero {
                 // SAFETY: a block of `size` bytes.
@@ -668,7 +670,11 @@ mod reuse {
             let mut s = shared();
             // SAFETY: the block is at least a word long; nothing holds it.
             unsafe { (b as *mut *mut u8).write(s.heads[c]) };
+            if s.heads[c].is_null() {
+                s.tails[c] = b;
+            }
             s.heads[c] = b;
+            s.lens[c] += 1;
             SHARED_BLOCKS.fetch_add(1, Ordering::Relaxed);
             return true;
         }
@@ -679,7 +685,11 @@ mod reuse {
         }
         // SAFETY: the block is at least a word long; nothing holds it.
         unsafe { (b as *mut *mut u8).write(cache.heads[c]) };
+        if cache.heads[c].is_null() {
+            cache.tails[c] = b;
+        }
         cache.heads[c] = b;
+        cache.lens[c] += 1;
         true
     }
 }
