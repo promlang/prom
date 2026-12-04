@@ -8,6 +8,30 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Changed
 
+- `prom check --selfhost` starts the checker's run sooner (PROM-72, M9
+  T15; spec/typed.md §6.14). Profiled first, the whole command: the run
+  started 10 ms after `main`, behind the selfhost programs' trees, the
+  kept program's types, its flows read and verified, then their
+  operations, one after the other; the verifier's count balance allocated
+  for every register and block, and every thread reading a flow waited on
+  one lock. Built: the trees built into prom are decoded in parts on
+  threads; the kept program's types are read while they are; the hash of
+  the selfhost sources is worked out when prom is built; the count balance
+  keeps a part's state in a word and allocates once per flow (6.1 → 4.3
+  ms for the selfhost programs on one thread); the shapes of record types
+  are behind a read-write lock; a flow's operations for the typed VM are
+  made when first needed (on `vm`, on threads while the run starts);
+  images check their texts and blocks faster; `prom check` writes its
+  summary at once. No format changed (`prom-cache 4`). Measured (Apple M1
+  Max, a shared machine): `prom check --selfhost selfhost` warm 24.6 →
+  21.2 ms on `native` and 35.6 → 33.0 ms on `vm`, `--no-cache` 55.7 →
+  51.2 ms, cold 60.0 → 56.0 ms, `examples/support` warm 12.9 → 10.1 ms;
+  the time of all threads of a warm check 72 → 57 ms, its peak memory 53
+  → 48 MB. Tried and dropped: a one-call SipHash (no faster), the
+  checker's `check_run` without its default record (the same); a faster
+  allocator and not verifying kept flows on `native` (each about 1 ms)
+  are left for a decision of their own.
+
 - The run of the checker written in prom is shorter (PROM-71, M9 T14;
   spec/typed.md §6.13). Profiled first: whole walks kept before each
   `if`, `when` and loop made the checker copy its state, tables and lists

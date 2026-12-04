@@ -2866,6 +2866,188 @@ check is now 1.6 times as slow, its checker's run about 9.6 ms of it; the
 rest is the process, reading the kept program and its code, and loading
 the images of `.prom-cache/selfhost-typed/` (§6.12).
 
+### 6.14. The whole command shorter, as built (PROM-72)
+
+PROM-72 looks at the whole of a warm `prom check --selfhost`, not only the
+checker's run: after PROM-71 (§6.13) the run was about 9.6 ms of 24 ms, and
+the rest was spent before it. The code is in `src/runtime/tir/balance.rs`
+and `src/runtime/tir/own.rs` (the count balance), `src/runtime/tir/keep.rs`
+and `src/runtime/tvm.rs` (the kept program, the operations made when
+needed), `src/project.rs`, `src/cache/` and `build.rs` (the selfhost
+programs' trees), `src/typed/mem/image.rs` and `src/value/text.rs` (the
+images), `src/selfhost.rs` and `src/cli/mod.rs`.
+
+**Profiled first.** Marks printed from the start of the process (a build
+made for the measure; the best of several runs, on a machine shared with
+other work): the selfhost programs' trees decoded by 1.9 ms, the kept
+types read by 2.9 ms, the kept flows read and verified by 8.1 ms, the
+program ready by 9.9 ms, the run over at 19.3 ms, the output printed by
+20.0 ms; the process ended about 1 ms after `main` returned, and started
+about 1.3 ms before it (`prom --version` takes 3.2 ms where `/bin/echo`
+takes 1.9). So the run started at 10 ms, and what came before it was on
+one thread after another: the trees, then the types, then the flows, then
+their operations. And a sampling profiler (`samply`) on 200 warm checks,
+the machine code of the native engine built with line tables, gave the
+time of every thread, about 52 ms for a check of 24 ms:
+
+- reading and verifying the kept flows 33% (the count balance alone 20%:
+  for each flow a `Vec` per register for its parts, a vector per
+  instruction for what it writes, every block's state cloned into a new
+  vector and compared part by part); 2.4% of it waiting on one lock, the
+  shapes of the record types (`Shapes`), taken by every thread that read a
+  flow with a value made typed from a `Value`;
+- the checker's run 19%;
+- loading the images of `.prom-cache/selfhost-typed/` 15%, a quarter of it
+  checking each text kept in place byte by byte;
+- decoding the selfhost programs' trees 6.6% (a thread per file, the
+  parser's file a quarter of them);
+- `malloc` and `free` 28% of everything, spread over all of these;
+- hashing the selfhost sources (FNV, a byte at a time, 400 KB) 1.5%,
+  on the critical path: the key of the kept program needs it.
+
+What was built:
+
+- **The trees decoded in parts.** `build.rs` writes each selfhost file's
+  tree in parts of about 16 KB of whole declarations
+  (`ast_codec::encode_parts`); `project::parse_all` decodes all the parts
+  of all the files on up to 8 threads, the longest first, and joins each
+  file's (`ParseCache::prebuilt_parts`, `ParseCache::joined`), while the
+  files are added to the source map on the thread that waits. A file
+  without parts, or a part not whole (never, for trees built into prom), is
+  read by the parser as before.
+- **The kept program read while the trees are made.** Its type table and
+  layouts need no tree: `KeptAhead::start` reads them on a thread of its
+  own from the start (`decode_types_alone`), and the project checks them
+  against its declarations once it is made (`types_declared`), as
+  `decode_types` did; read again if they were not read for this very key.
+- **The sources' hash worked out by `build.rs`**
+  (`PROM_SELFHOST_SOURCES_HASH`), the same as `cache::hash128` of the
+  sources gives (`the_sources_hash_is_the_sources`).
+- **The count balance without allocating per register and block.** A
+  register's parts are a slice of one vector (`Slots::parts`); what an
+  instruction writes is checked as it is found (`Regions::new`,
+  `lower_dst`); a part's state is one word (`St::code`), so a block's state
+  is reused from one block to the next (`clone_from`) and two states are
+  compared as words, at once when they are the same. One thread, the 319
+  flows of the selfhost programs: 6.1 → 4.3 ms. Nothing it accepts or
+  refuses changed (`the_count_balance_refuses_one_count_changed`, the
+  verifier's tests on hand-made TIR).
+- **The shapes of the record types behind a read-write lock**, read by
+  every thread at once.
+- **Kept flows read with room made once** for their registers, blocks and
+  instructions (no more than 4,096 at a time before the bytes are found
+  there, so that bytes made up cannot make the reader take much more
+  memory than they hold): one thread, 2.2 → 1.8 ms.
+- **The operations made when needed.** A flow's operations for the typed
+  VM (`Flow::code`) and the bytes of its frames to zero (`Flow::zero`) are
+  made the first time they are needed, not for every flow before the
+  program is ready. On `native` most flows never need their operations: the
+  machine code is in place a fraction of a millisecond after the run
+  starts. On `vm`, `Runtime::prepare` makes them on threads, the largest
+  first, while the run starts (`Runtime::ops_ahead`); a run that comes to
+  one being made waits for it. The code of a flow's frame zeroing is the
+  same, and its fingerprint (§6.12) is fed the same bytes, so packs written
+  before are read as before.
+- **Images checked faster.** A text kept in place is checked to be zero
+  after its bytes as one 128-bit number and, when it is ASCII, counted
+  without decoding it; the words a block takes are checked to be free all
+  at once; the index of a long string's characters (for one that is not
+  all ASCII) is made in one pass over its bytes, its room made once
+  (`char_starts`).
+- **The lines of a file counted before they are indexed** (`SourceFile`),
+  and **the summary of `prom check` written at once** (it was a write for
+  each of its hundreds of lines).
+
+**Tried and dropped.**
+
+- A SipHash-1-3 of a key's bytes in one call, keyed as std's: 6.8 ns for
+  a key of 10 bytes, std's 7.1 ns; nothing to gain while keeping the
+  defence of §6.13.
+- `check_run` without its default record (`value_or(found, { ... })`):
+  the run the same within 0.05 ms (measured in one process, 60 runs); the
+  checker is left as it was.
+- A faster allocator (mimalloc, a C library) for the `prom` command: the
+  warm check about 1.4 ms faster and the checker's run about 1 ms. Not
+  taken: a new dependency built from C on every platform is a decision of
+  its own.
+- Not verifying the kept flows on `native` (the machine code read from
+  the same cache is trusted as it is): the program ready 1.3 ms sooner and
+  the check about 1 ms faster. Not done: every kept flow stays verified
+  (§6.10).
+
+**What the profile showed that was not changed.**
+
+- The process: about 1.3 ms before `main` (loading a binary of 9 MB) and
+  about 1 ms after it returns (the system taking the process down: calling
+  `_exit` at once saves nothing).
+- Freeing in the run: about 9% of a warm run, a fifth of the last tenth of
+  it (the trees and tables of the check let go at its end); about 18% of
+  a run with `--no-cache` (4.6% in its last tenth). The drops are the
+  checker's own (TIR `Drop`s at last use), so a process that is about to
+  end cannot skip them without the checker giving those values back.
+- With `--no-cache`, the run is about 43 ms, about 34 ms of it the prom
+  lexer and parser; the native code is 44% of it, freeing 18%, `malloc`
+  10%, `part` of a text 5%.
+- Reading and verifying the kept flows still take about 3 ms of the
+  critical path for 6.6 ms of one thread's work: eight threads scale
+  poorly on a loaded machine.
+- Loading the images copies each one from the bytes read into its blocks;
+  reading the file into memory aligned for the blocks would save the copy.
+
+**Tested.** `selfhost::tests` (the trees in parts, decoded on threads and
+one after the other, are the parser's; the hash worked out by `build.rs`
+is the sources'); `value::text::tests::char_starts_are_char_indices`;
+`typed::tests` (images, among them bad ones: cut, lengthened, a bit
+changed anywhere) under Miri, Stacked and Tree Borrows; the count balance's
+tests and the tests of kept programs (`runtime::tir::own_tests`,
+`runtime::tvm::keep_tests`: kept flows the same as made ones, flow for
+flow, their zeroing and fingerprints as before); the whole suite;
+`--selfhost=compare`, `check` and `test --offline`, with `native` and `vm`
+on every example and `selfhost/`, cold and warm, with and without
+`--no-cache` (160 runs, all the same); `scripts/native-smoke.sh`;
+`scripts/bench-selfhost.py`.
+
+**Version.** No format changed: kept programs, packs, images and the
+parse cache are written as before, and the code of a flow has the
+fingerprint it had. The trees built into prom are in parts, but they are
+part of the binary, not of a cache. The cache stays `prom-cache 4`.
+
+**Measured** (Apple M1 Max, release build, wall time, `origin/main` and
+this branch alternated; best of 41 for the warm checks, 31 for
+`examples/support`, 21 for the Rust front end, 15 for the others and 7
+for a fresh user cache; the machine was shared with other work, its load
+average between 8 and 20, so only the bests are compared). "Cold"
+removes `.prom-cache/selfhost/` and `.prom-cache/selfhost-typed/` before
+each run; "no user cache" is `PROM_CACHE_DIR=`; "fresh user cache" an
+empty one each run.
+
+| `prom check --selfhost` | before | after |
+|---|---|---|
+| `selfhost`, warm, `native` | 24.6 ms | 21.2 ms |
+| the same, `vm` | 35.6 ms | 33.0 ms |
+| cold, `native` / `vm` | 60.0 / 133.8 ms | 56.0 / 129.9 ms |
+| `--no-cache`, user cache filled, `native` / `vm` | 55.7 / 129.0 ms | 51.2 / 124.9 ms |
+| no user cache, `native` / `vm` | 62.3 / 55.3 ms | 60.1 / 52.6 ms |
+| fresh user cache, `native` | 60.2 ms | 58.5 ms |
+| `examples/support`, warm, `native` / `vm` | 12.9 / 12.1 ms | 10.1 / 9.6 ms |
+| `prom check selfhost` (the Rust front end) | 15.1 ms | 14.4 ms |
+
+A second series of 41 warm checks gave 23.4 → 20.2 ms on `native` and
+35.0 → 31.8 ms on `vm`. The time of all threads of a warm check (`user` and
+`sys`, median of 21) went from 72 to 57 ms, and its peak memory from 53 to
+48 MB (on `native` the operations of most flows are never made).
+
+The warm check is 3.3 ms (14%) faster on `native` and 2.6 ms on `vm`; a
+small project gains as much (2.8 ms, 22%): what was built is before the
+run, the same for every project. Cold and `--no-cache` gain 4 ms; a check
+that makes the program (no user cache, a fresh one) 2 ms, within the
+noise. No check measured got slower. The checker's run itself is about as
+before (about 9 ms on `native`). Against the Rust front end (14.4 ms as a
+command), the warm prom check is now 1.47 times as slow: the run starts
+about 5 ms after `main` (the kept flows read and verified, or the images
+loaded, whichever is last), and the process takes about 2.3 ms to start
+and end.
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged
