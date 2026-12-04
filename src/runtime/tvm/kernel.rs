@@ -281,6 +281,15 @@ impl<'p> Runtime<'p, '_> {
                     }
                     self.t_adopt_made(prog, fl, fr, dst, &total)?;
                 }
+                // A list of integers or texts sorted as it is, without
+                // `Value`s: the same order as `sort` (integers by value,
+                // texts by their bytes), which is total on these, so one
+                // equal item cannot be told from another and a sort that is
+                // not stable gives the same list.
+                KFn::Sort if fl.ty(a[0]) == fl.ty(dst) && sorts_typed(l, fl.ty(a[0])) => {
+                    let b = block_of(fl.at(fr, a[0]));
+                    (out as *mut *mut u8).write(sorted_block(l, fl.ty(a[0]), b));
+                }
                 KFn::Sort | KFn::SortBy(_) => {
                     let field = match f {
                         KFn::SortBy(k) => {
@@ -301,6 +310,52 @@ impl<'p> Runtime<'p, '_> {
             }
         }
         Ok(())
+    }
+}
+
+/// Whether `sort` of a list of type `t` is made by [`sorted_block`]: a list
+/// of integers or of texts.
+fn sorts_typed(l: &Layouts, t: TypeId) -> bool {
+    let Kind::List { item } = l.get(t).kind else {
+        return false;
+    };
+    matches!(l.get(item).kind, Kind::Integer | Kind::Text)
+}
+
+/// A new list of the items of the list block `b` (of type `t`, lent;
+/// [`sorts_typed`]) in order, as its block.
+///
+/// # Safety
+/// `b` is the block of a list of type `t`.
+unsafe fn sorted_block(l: &Layouts, t: TypeId, b: *mut u8) -> *mut u8 {
+    let Kind::List { item } = l.get(t).kind else {
+        unreachable!("a list")
+    };
+    // SAFETY: as the caller promises; the new block has room for `n`
+    // items, each written once before the slice of them is made.
+    unsafe {
+        let n = list_len(b);
+        if n == 0 {
+            return Layouts::empty_list_block();
+        }
+        let size = l.get(item).size;
+        let nb = Layouts::new_block(24 + n * size);
+        Layouts::set_list_len_cap(nb, n, n);
+        match l.get(item).kind {
+            Kind::Integer => {
+                std::ptr::copy_nonoverlapping(b.add(24), nb.add(24), n * 8);
+                std::slice::from_raw_parts_mut(nb.add(24) as *mut i64, n).sort_unstable();
+            }
+            _ => {
+                for k in 0..n {
+                    let x = (*(b.add(24 + k * 24) as *const Text)).clone();
+                    std::ptr::write(nb.add(24 + k * 24) as *mut Text, x);
+                }
+                std::slice::from_raw_parts_mut(nb.add(24) as *mut Text, n)
+                    .sort_unstable_by(|x, y| x.as_str().cmp(y.as_str()));
+            }
+        }
+        nb
     }
 }
 

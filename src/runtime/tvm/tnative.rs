@@ -853,6 +853,16 @@ impl<'p> Runtime<'p, '_> {
         let k = unsafe { (fl as *const Flow).offset_from(prog.flows.as_ptr()) } as usize;
         let env = &native.envs[k];
         let code = env.code()?;
+        // The stack's first chunk, made once: a stack with none (`cur` and
+        // `end` null) would send every call of the flow run here through
+        // `k_grow`, which the call then undoes (it puts `cur` and `end`
+        // back as they were).
+        let st = &mut self.tvm.native;
+        if st.cur.is_null() {
+            // SAFETY: the runtime's own stack; no frame is on it.
+            let p = unsafe { k_grow(st, 0) };
+            st.cur = p as *mut u64;
+        }
         let rt: *mut Runtime = self;
         // SAFETY: the stack and the depth are the runtime's, which outlives
         // the call; generated code and the kernel are the only ones to use

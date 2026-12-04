@@ -114,6 +114,10 @@ pub(super) struct Gen<'g, 'b> {
     /// place (`if k is "newline"`), its two words: a comparison with it is
     /// made with them, not with the register's memory.
     const_texts: Vec<Option<[u64; 2]>>,
+    /// For each register only ever written by one integer constant, the
+    /// integer: arithmetic with it is made for it (`rem(x, 2)` a mask, `x
+    /// + 1` checked by a comparison).
+    const_ints: Vec<Option<i64>>,
     /// For each unwind (`Tir::unwinds`), its cold block: drops what the
     /// flow holds, then returns the failure.
     unwinds: HashMap<u32, Block>,
@@ -166,6 +170,7 @@ impl<'g, 'b> Gen<'g, 'b> {
             .collect();
         let blocks = fl.tir.blocks.iter().map(|_| b.create_block()).collect();
         let const_texts = const_texts(fl);
+        let const_ints = const_ints(fl);
         Gen {
             b,
             fl,
@@ -181,6 +186,7 @@ impl<'g, 'b> Gen<'g, 'b> {
             vars,
             words,
             const_texts,
+            const_ints,
             unwinds: HashMap::new(),
             failed,
             sigs: HashMap::new(),
@@ -957,6 +963,40 @@ impl<'g, 'b> Gen<'g, 'b> {
                     _ => self.transfer(Loc::Reg(dst), Loc::Reg(src), n),
                 }
             }
+            // `x + c` and `x - c` of a constant: too large exactly when the
+            // result is past `x` the wrong way (a compare and a branch the
+            // machine fuses, where the overflow flag is not branched on).
+            Inst::Int { op, dst, a, b }
+                if matches!(op, IntOp::Add | IntOp::Sub)
+                    && (self.const_ints[b as usize].is_some()
+                        || (op == IntOp::Add && self.const_ints[a as usize].is_some())) =>
+            {
+                let (x, c) = match self.const_ints[b as usize] {
+                    Some(c) => (a, c),
+                    None => (b, self.const_ints[a as usize].expect("a constant")),
+                };
+                let x = self.get(x);
+                let (r, up) = match op {
+                    IntOp::Add => (self.b.ins().iadd_imm_s(x, c), c >= 0),
+                    _ => {
+                        let y = self.iconst(c);
+                        (self.b.ins().isub(x, y), c < 0)
+                    }
+                };
+                if c != 0 {
+                    // Going up, the result is less than `x` only when it
+                    // wrapped; going down, more.
+                    let cc = if up {
+                        IntCC::SignedGreaterThanOrEqual
+                    } else {
+                        IntCC::SignedLessThanOrEqual
+                    };
+                    let ok = self.b.ins().icmp(cc, r, x);
+                    let z = self.iconst(0);
+                    self.check(ok, fail::TOO_LARGE, z, z);
+                }
+                self.set(dst, r);
+            }
             Inst::Int { op, dst, a, b } if matches!(op, IntOp::Add | IntOp::Sub | IntOp::Mul) => {
                 let (x, y) = (self.get(a), self.get(b));
                 let (r, over) = match op {
@@ -977,6 +1017,38 @@ impl<'g, 'b> Gen<'g, 'b> {
                 let ok = self.b.ins().icmp_imm_s(IntCC::Equal, over, 0);
                 self.check(ok, fail::TOO_LARGE, z, z);
                 self.set(dst, r);
+            }
+            // `div` and `rem` by a constant above zero: no division by
+            // zero, no overflow; by a power of two, a shift or a mask (which
+            // round down already).
+            Inst::Int { op, dst, a, b } if self.const_ints[b as usize].is_some_and(|c| c > 0) => {
+                let c = self.const_ints[b as usize].expect("a constant");
+                let x = self.get(a);
+                let v = if c.count_ones() == 1 {
+                    match op {
+                        IntOp::Div => self.b.ins().sshr_imm_u(x, i64::from(c.trailing_zeros())),
+                        _ => self.b.ins().band_imm_s(x, c - 1),
+                    }
+                } else {
+                    let y = self.iconst(c);
+                    let q = self.b.ins().sdiv(x, y);
+                    let qc = self.b.ins().imul_imm_s(q, c);
+                    let r = self.b.ins().isub(x, qc);
+                    // Rounded down: a remainder below zero (the divisor is
+                    // above), one less, and the divisor added.
+                    let neg = self.b.ins().icmp_imm_s(IntCC::SignedLessThan, r, 0);
+                    match op {
+                        IntOp::Div => {
+                            let q1 = self.b.ins().iadd_imm_s(q, -1);
+                            self.b.ins().select(neg, q1, q)
+                        }
+                        _ => {
+                            let rc = self.b.ins().iadd_imm_s(r, c);
+                            self.b.ins().select(neg, rc, r)
+                        }
+                    }
+                };
+                self.set(dst, v);
             }
             Inst::Int { op, dst, a, b } => {
                 // `div` and `rem`, rounded down (as `div_rem`).
@@ -2506,22 +2578,20 @@ fn held_in_words(fl: &Flow, l: &Layouts) -> Vec<bool> {
     held
 }
 
-/// For each register of `fl`, the words of the constant text kept in place
-/// that is all it is ever written (not an input, one `Const` and no other
-/// write, never read before it), else `None` ([`Gen::const_texts`]).
-fn const_texts(fl: &Flow) -> Vec<Option<[u64; 2]>> {
+/// For each register of `fl`, the constant that is all it is ever written
+/// (not an input, one `Const` and no other write, never read before it),
+/// else `None`.
+fn const_regs(fl: &Flow) -> Vec<Option<&Konst>> {
     let tir = &fl.tir;
     let mut writes = vec![0u32; tir.regs.len()];
-    let mut words = vec![None; tir.regs.len()];
+    let mut known = vec![None; tir.regs.len()];
     for &r in &tir.inputs {
         writes[r as usize] += 1;
     }
     for i in tir.blocks.iter().flat_map(|b| b.code.iter()) {
         tir.defs_uses(i, &mut |_| {}, &mut |r| writes[r as usize] += 1);
-        if let Inst::Const { dst, k } = *i
-            && let Konst::Text(t) = &tir.consts[k as usize]
-        {
-            words[dst as usize] = t.words();
+        if let Inst::Const { dst, k } = *i {
+            known[dst as usize] = Some(&tir.consts[k as usize]);
         }
     }
     // A register some path may read before it is written (its frame
@@ -2530,11 +2600,36 @@ fn const_texts(fl: &Flow) -> Vec<Option<[u64; 2]>> {
         let at = fl.slots[r].at;
         fl.zero().iter().any(|&(from, to)| from <= at && at < to)
     };
-    words
+    known
         .into_iter()
         .zip(writes)
         .enumerate()
-        .map(|(r, (w, n))| w.filter(|_| n == 1 && !zeroed(r)))
+        .map(|(r, (k, n))| k.filter(|_| n == 1 && !zeroed(r)))
+        .collect()
+}
+
+/// For each register of `fl`, the words of the constant text kept in place
+/// that is all it is ever written ([`const_regs`]), else `None`
+/// ([`Gen::const_texts`]).
+fn const_texts(fl: &Flow) -> Vec<Option<[u64; 2]>> {
+    const_regs(fl)
+        .into_iter()
+        .map(|k| match k {
+            Some(Konst::Text(t)) => t.words(),
+            _ => None,
+        })
+        .collect()
+}
+
+/// For each register of `fl`, the integer that is all it is ever written
+/// ([`const_regs`]), else `None` ([`Gen::const_ints`]).
+fn const_ints(fl: &Flow) -> Vec<Option<i64>> {
+    const_regs(fl)
+        .into_iter()
+        .map(|k| match k {
+            Some(Konst::Int(n)) => Some(*n),
+            _ => None,
+        })
         .collect()
 }
 
