@@ -1,16 +1,20 @@
 //! Small flows run in place (spec/typed.md §5.2, §4.8; T10).
 //!
-//! Before ownership, a `run` of a small flow that runs no other flow (once
-//! the flows it ran were put in place themselves), asks nothing, has no
-//! `together` and nothing on `dyn` values is replaced by the flow's own
-//! blocks: its registers become registers of the caller's frame, the values
-//! given are copied into those of its inputs, and each `finish` copies its
-//! value to the call's register and goes on after the call. A [`Inst::Deep`]
-//! first fails as the call would where flows run too deep, so that what a
-//! program does stays exactly what it did. Ownership (§4) then works on the
-//! whole, as on any flow: a value given to the flow in place and dead after
-//! is moved, a field read only is a view, and so on, where the call had to
-//! copy and count.
+//! Before ownership, a `run` of a small flow ([`BUDGET`]) that runs no
+//! other flow (once the flows it ran were put in place themselves), asks
+//! nothing, has no `together`, nothing on `dyn` values and changes nothing
+//! in place (`with`, `add`, `set t[k]`, `remove`: in the caller, which
+//! holds the value too, it would be copied first) is replaced by the flow's
+//! own blocks, in every flow but those with `together`. Its registers
+//! become registers of the caller's frame; an input it never sets is read
+//! where the value given is, the others are copied into; the register
+//! every `finish` gives, when there is one, is the call's, else each
+//! `finish` copies its value there; then it goes on after the call. A
+//! [`Inst::Deep`] first fails as the call would where flows run too deep,
+//! so that what a program does stays exactly what it did. Ownership (§4)
+//! then works on the whole, as on any flow: a value given to the flow in
+//! place and dead after is moved, a field read only is a view, and so on,
+//! where the call had to copy and count.
 //!
 //! The dynamic IR does the same (spec/ir.md §6); TIR did not until T10.
 
@@ -18,7 +22,7 @@ use super::*;
 use std::collections::HashMap;
 
 /// The most instructions a flow run in place may have.
-pub(super) const BUDGET: usize = 24;
+const BUDGET: usize = 24;
 /// No flow grows past this many instructions by putting others in place.
 const MOST: usize = 4000;
 

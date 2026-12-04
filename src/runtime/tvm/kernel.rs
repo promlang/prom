@@ -124,7 +124,7 @@ impl<'p> Runtime<'p, '_> {
                     let v = text_builtin(name, TextFn::of(name), &refs)?;
                     match (f, &v) {
                         // A list of texts made here: its block, at once.
-                        (KFn::Lines | KFn::Split, Value::List(items)) => {
+                        (KFn::Split, Value::List(items)) => {
                             (out as *mut *mut u8).write(text_list(items));
                         }
                         _ => self.t_adopt_made(prog, fl, fr, dst, &v)?,

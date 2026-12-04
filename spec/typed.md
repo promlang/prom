@@ -4,9 +4,9 @@
 > M9 (PROM-51). T1 (types from the checker, §2.6), T2 (hashed tables,
 > PROM-53), T3 (layouts and conversions, §3.10), T4 (the typed IR,
 > §2.7), T5 (ownership, §4.6), T6 (the typed virtual machine, §6.6), T7
-> (typed native code, §6.2.1), T8 (counts, §4.7) and T9 (the typed
-> engines by default, `PROM_ENGINE=vm` and `native`, §6.9) are
-> implemented; the rest is not yet. Nothing in it is part of
+> (typed native code, §6.2.1), T8 (counts, §4.7), T9 (the typed
+> engines by default, `PROM_ENGINE=vm` and `native`, §6.9) and T10
+> (toward Rust, §4.8) are implemented; the rest is not yet. Nothing in it is part of
 > the language or of any promise in [`stability.md`](stability.md): like
 > the IR ([`ir.md`](ir.md)), the typed IR, layouts and calling convention
 > below are internal and may change in any release. What a program does stays defined by
@@ -360,7 +360,10 @@ first, an input of a flow, an answer, ...), `Ask` (its values and answer
 are `dyn`: `vm_ask` checks the answer, then `FromDyn` adopts it). On
 `dyn`: `Dyn` (today's operations: a field, `[]`, `has`, `+`, the other
 operators and comparisons, a built-in, a record, a list, `with`, `add`,
-`set t[k]`, `remove`), and `Switch` on a `dyn` value.
+`set t[k]`, `remove`), and `Switch` on a `dyn` value. Since T10 (§4.8):
+`Lift` (a field of a boxed record, handed over when the record is held
+once) and `Deep` (where a flow is run in place, the depth check of its
+call).
 
 **Lowering.** From the tree and the checker's types (§2.6):
 
@@ -1092,6 +1095,198 @@ T8 (PROM-59) builds §4.5. What was decided on the way:
   mostly what it enables: `together` on the typed engines, and counts
   that T9 and T10 can rely on being cheap.
 
+### 4.8. Toward Rust, as built (T10)
+
+T10 (PROM-61) takes the levers of §9's T10 row one at a time, measures
+each and keeps what pays. A profile of the native engine on the selfhost
+front end before it (`prom check --selfhost --no-cache selfhost`, Apple M1
+Max): the generated code about 38% of the samples; the typed VM's
+functions for the instructions the code generator does not inline about
+27% (`k_slow`: `add` past a list's room, tables, `split`, lists written
+out, options of choices with fields, `list + list`); freeing
+(`free_block`, `drop_ptrs`: lists of tokens, the parser's `parsed`
+records) about 17%; `malloc` and `free` about 15%. The checker's own run
+was the worst: 59% of its samples in `k_slow`.
+
+What was built, in the order it was measured, each step on top of the
+ones before (the lexer, parser and checker in one process,
+`Session::once().check`, and the checker's run alone, given what the
+parser read; best of 60, wall time):
+
+| Step | front end | checker |
+|---|---|---|
+| before (`origin/main`, 0.8.0) | 52.6 ms | 20.6 ms |
+| blocks freed kept for the next block of their size | 49.8 | 20.6 |
+| `a + [x]` adds in place | 50.0 | 20.7 |
+| fields lifted out of records held once | 49.5 | 20.4 |
+| `split`, `lines`, `trim`, `join` typed; `+` of an empty list shares; `add` and tables through functions of their own | 46.4 | 18.8 |
+| small flows run in place | 43.7 | 18.8 |
+| options of choices with fields made inline | 42.9 | 18.5 |
+| Cranelift's `speed` for flows with a loop | 42.0 | 18.4 |
+
+- **Reuse of dying blocks (§4.4), dynamically.** The blocks a run makes
+  were counted first: about 250,000 a run of the front end, 81,000 of them
+  the parser's `parsed` record (248 bytes), made by nearly every flow of
+  the parser and read once by its caller, which then makes its own. A
+  block whose last count goes is now kept on a list of its size (up to 64
+  words, at most 64 blocks of each size, a thread's own:
+  `typed::mem::reuse`) and given, zeroed, to the next block of that size
+  made on the thread, without the allocator. 52.6 → 49.8 ms. A reuse the
+  ownership pass makes explicit (Perceus' reset and reuse: `Drop x;
+  Record y` of one size reusing `x`'s block in place) was not built: the
+  cache already takes the allocator out of every such pair, in one flow
+  and across flows (a callee's `parsed` dropped by its caller, the next
+  made by another callee), and what is left of a pair (the cache's
+  thread-local list, about 1.5% of the samples, and zeroing the block)
+  bounds what an explicit reuse could add at about 2%; its cost would be
+  a reset instruction, the verifier's balance of tokens, and every engine
+  taught both. `PROM_BLOCK_CACHE=0` turns the cache off (for
+  AddressSanitizer, which then sees every block freed); it is off under
+  Miri unless `PROM_BLOCK_CACHE=1`. Debug builds count a block given to
+  the cache as freed and one taken from it as made (§4.6), so a use of a
+  block after its last count still panics.
+- **In place when held once, more often.** Two shapes of the selfhost
+  programs copied a list or a table on every change:
+  - `set xs to xs + [x]` made a new list of every item of both (`list +
+    list` lends its values, §4.6). Lowering now makes `a + [x, y]` a copy
+    of `a` then an `add` of each item, so `xs`'s list grows in place when
+    nothing else holds it (as the dynamic IR's `Append` does, ir.md). This
+    found a bug of `add`: a list held twice was copied with twice the room
+    of the list it was copied from, not of its items, so a list copied on
+    every `add` doubled its room each time (after 40, an allocation of
+    2^41 items failed): it is now twice its items.
+  - `set vars to w.vars; set vars[k] to v; finish with w with vars: vars`
+    (the checker's `with_var`, `report_one`, `check_run`, ...) read a field
+    of a boxed record and copied it (`Dup`), so the table was held twice
+    when changed, and copied whole every time. A pass after ownership
+    (`tir/lift.rs`) makes such a read a `Lift`: when the record's block is
+    held once, the field is handed over and left zero bytes (which
+    dropping frees nothing for), else copied as before. As far as counts
+    go, a lift is the read and the `Dup`, and the verifier checks it so.
+    The pass makes one only where, on every path from it, nothing reads
+    the record but its other fields until a `with` of that field is given
+    it, or it is dropped (a `with` of another field gives the record it
+    makes, which is followed instead), where no copy or view of the whole
+    record is made anywhere in the flow, and where the field is read
+    nowhere else. 112 in the selfhost programs (after flows are run in
+    place, below). The tables still copied are those another value really
+    holds too (the checker keeps the names known before a loop, to restore
+    them after it).
+
+  Little alone on time (50.0 and 49.5 ms), but they take out a cost
+  quadratic in the length of the list or table.
+- **Fewer trips through the typed VM.** The code generator now calls
+  functions of their own (no spill of every register, no lookup of the
+  instruction) for `add` past a list's room (which grows a list held once
+  with `realloc`), `table[key]` and `has`, and makes an option of a choice
+  with fields inline, as a boxed record; the kernel makes `split`,
+  `lines`, `trim` and `join` of typed texts directly (they went through
+  `Value`s), shares the other list of `a + b` when one is empty, and
+  hashes a key once in `set t[k]`. 49.5 → 46.4 ms, then 43.7 → 42.9 ms;
+  the checker 20.4 → 18.8, then 18.5 ms.
+- **Small flows run in place (§5.2), before ownership**
+  (`tir/inline.rs`). A flow of at most 24 instructions that runs no other
+  flow (once those it ran were put in place), asks nothing, has no
+  `together`, nothing on `dyn`, changes nothing in place (`with`, `add`,
+  `set t[k]`, `remove`), whose types hold (no W0280, no value never of its
+  type, §6.6) and whose inputs have distinct names is put in place in
+  every flow that runs it (but one with `together`): its registers become
+  the caller's, an input it never sets is read where the value given is,
+  the register every `finish` gives becomes the call's, and each `finish`
+  goes on after the call. A new instruction, `Deep`, first fails as the
+  call would where flows already run each other 1,000 levels deep.
+  Ownership then works on the whole: what the flow only read is borrowed,
+  the record it gives is made in the caller's register. The selfhost
+  programs: about 960,000 calls a run of the front end before (`peek`
+  192,000, then `code_of`, `nothing`, `place_of`, `end_of`, `is_keyword`,
+  `is_name`, `text_at`); 453 calls put in place, the TIR 17,217 → 24,344
+  instructions. 46.4 → 43.7 ms; the checker the same. Two settings were
+  measured and left: putting in place the flows that change a value in
+  place too made the checker 2% slower (a `with_var` put in place loses
+  its lift: the caller holds the walk too); 12, 16, 40 and 48 instructions
+  instead of 24 gave 45.5, 44.2, 43.3 and 43.9 ms, the code growing 35% to
+  51% (41% at 24).
+- **Cranelift's level per flow (§6.2.1).** `speed` for every flow made the
+  code about 1.5% faster and compiling 25-40% slower; `speed` for the
+  flows with a loop (a block that jumps back) and `none` for the others is
+  the default now (`PROM_NATIVE_OPT=loops`; `none` or `speed` set every
+  flow): 1.2% on the front end, compiling the selfhost programs 46-55 →
+  52-62 ms, on threads, and not at all once the code is in the user's
+  cache. The cache names an entry compiled at `speed` apart.
+- **Closed records (§3.5): not built.** Its bound was measured by leaving
+  the `extra` word out of every record's pointer map (unsound in general;
+  built only for the measure): 42.4 → 41.1 ms on the front end, the
+  checker the same. The types that would gain most are the lexer's tokens
+  and the parser's nodes, and those are exactly the ones values cross into
+  from outside (the reads of `.prom-cache/selfhost/` made typed, the
+  inputs of a run), which may bring fields a type does not declare: a
+  sound analysis leaves them open, and the gain with them.
+- **Bounds checks hoisted: not built.** Loops over a list's items already
+  read them unchecked (`ItemAt`); leaving out every check of `[i]` that is
+  left (built only for the measure) changed nothing measurable (42.1 →
+  42.0 ms). Constant folding and common subexpressions in TIR were not
+  tried: the generated code is about a third of a run, spread thin over
+  the flows.
+
+**Tested.** `tests/engines.rs` on every engine, blocks counted, now with
+`tests/fixtures/offline/in_place.prom` (walks changed in place and some
+kept, lists added to and some kept, a flow run in place at the depth
+limit and one level past it, texts cut into pieces short and long, ASCII
+and not); `runtime::tir` and `tvm` tests (the dumps, the verifier on hand-
+made TIR, kept programs of the new format, 2, with `Lift` and `Deep`);
+`typed::tests::blocks_freed_are_made_again_zeroed`; under Miri
+(`typed::`, `tvm::tests::miri`, and the new test with the cache on) and
+under AddressSanitizer with the cache off (the TIR, typed and typed VM
+tests, and `the_engines_agree`); `--selfhost=compare` with `native` and
+`vm` on every example and `selfhost/`, cold and warm, with and without
+`--no-cache`; `scripts/native-smoke.sh`.
+
+**Measured** (Apple M1 Max, release build, best of 15 wall time unless
+said; before is `origin/main` at 0.8.0, run alternately with after on the
+same machine):
+
+| | before | after |
+|---|---|---|
+| `prom check --selfhost --no-cache selfhost`, user cache filled, `native` | 72.6 ms | 65.3 ms |
+| the same, `vm` | 142.6 ms | 134.2 ms |
+| `prom check --selfhost selfhost`, warm, `native` | 35.7 ms | 33.9 ms |
+| the same, `vm` | 46.5 ms | 43.9 ms |
+| `--no-cache`, no user cache (`PROM_CACHE_DIR=`), `native` (best of 7) | 119-124 ms | 127-128 ms |
+| `--no-cache`, an empty user cache made and written (best of 7) | 135 ms | 141 ms |
+| 9 examples, `prom check --selfhost --no-cache` (best of 7 each, summed) | 141-144 ms | 156-158 ms |
+| 9 examples, `prom test --offline`, warm | 39 ms | 38-39 ms |
+| in one process (`selfhost_bench phases`): lexer, parser, checker; the three in one session; the command | 28.2, 29.6, 21.1; 53.1; 76.5 ms | 24.4, 25.0, 18.7; 42.8; 64.7 ms |
+
+So the front end's own run is 20% faster and the checker's 11%, but a
+command gains less: what is around the run grew. The selfhost programs'
+typed program is 41% larger, so making its operations once it is read
+from the user's cache takes 2.6 ms instead of 1.9, and every short
+`prom check --selfhost` of a small project (which runs on the typed VM
+before the machine code is loaded) about 1.5 ms more (10%); a run that
+makes the typed program and compiles it (no user cache) about 4% more,
+the passes having more to do (ownership on larger flows, about 4 ms more
+on threads, and compiling at `speed`).
+
+**The gap to Rust.** The Rust front end checks `selfhost/` in 17.5 ms as a
+command (`prom check --no-cache selfhost`, 3.2 ms of it starting the
+process), about 13 ms in the process. Against it, the prom front end is
+3.7 times as slow without its caches (65.3 ms), 1.9 times with them
+(33.9 ms), and 3 times in one process (42.8 ms). A profile after: the
+generated code about 38% of the samples; freeing 18% (`drop_ptrs` alone
+13%: the end of a run drops the lexer's tokens, their copies in the
+parser's chunks and cursor, and the trees, item by item through the
+layouts' tables); the typed VM's functions 14% (down from 30%); `malloc`
+and `free` 8% (from 15%); texts cut by characters (`k_part_text`, the
+lexer's `part(line, col, col)`) 5%; building the character index of a
+long non-ASCII text 3%. Warm, the run is about 15 ms of the 34; the rest
+is the process (3 ms), reading `.prom-cache/selfhost/` (about 8 ms) and
+making the largest file's read typed (about 5 ms), which keeping the
+reads typed in the cache would take away. What would close more of the
+gap is less the levers of this ticket than the shape of the programs and
+of their values: texts kept as views cut by bytes rather than by
+characters, tokens that are not copied into every list that holds them,
+and dropping a structure that dies whole at once.
+
 ## 5. Calls
 
 ### 5.1. Calling convention
@@ -1259,7 +1454,8 @@ TIR). What was decided on the way:
   `none` and `speed` give code of the same speed on the selfhost programs
   (106 against 115 ms in one process), and `none` compiles faster (46-52
   ms against 64-68 ms for the 308 flows), so `none` (`PROM_NATIVE_OPT`
-  picks). The backtracking register allocator is kept: the single-pass one
+  picks). Since T10 (§4.8) the default is `speed` for the flows with a
+  loop and `none` for the others (`PROM_NATIVE_OPT=loops`). The backtracking register allocator is kept: the single-pass one
   halves compiling but makes the code about 20% slower.
 - **The cache** (`.prom-cache/native/`, as today's native engine; off with
   `--no-cache`): one entry per flow, named by a fingerprint of what the
@@ -2174,7 +2370,7 @@ output. Gains are estimates from §8 except where measured.
 | 6 | Typed native code: JIT, cache, `prom build` (T7, done: §6.2.1) | none (`PROM_ENGINE=typed-native`, `PROM_BUILD_TYPED=1`) | estimated 6-10× over today: 20-35 ms; measured (§6.2.1): 201 → 183 ms (compiling included), the front end in one process 168 → 106 ms, *descend* 5.4× faster |
 | 7 | Counts not atomic, shared marking for `together` (T8) | none | 20-30% of what is left (§8, `typed/arc`) |
 | 8 | Typed engines become the default; dynamic VM behind `vm-dyn` for one release, then removed (T9, done: §6.9) | yes | measured (§6.9): 212 → 89 ms (136 ms with an empty user cache; 161 ms on the typed VM) |
-| 9 | Reuse, closed records, TIR inlining, bounds checks hoisted (T10) | none | toward the 10 ms of the Rust front end |
+| 9 | Reuse, closed records, TIR inlining, bounds checks hoisted (T10, done: §4.8) | none | toward the 10 ms of the Rust front end; measured (§4.8): 72.6 → 65.3 ms (the front end in one process 53.1 → 42.8 ms; warm 35.7 → 33.9 ms), 3.7 times the Rust front end's 17.5 ms |
 
 ### Risks
 

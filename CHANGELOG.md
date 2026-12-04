@@ -6,6 +6,38 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ## [Unreleased]
 
+### Changed
+
+- The typed engines are faster on the selfhost front end (PROM-61, M9
+  T10; spec/typed.md §4.8). Blocks freed are kept for the next block of
+  their size on the same thread (`PROM_BLOCK_CACHE=0` turns it off);
+  `a + [x]` adds to `a`'s list in place when nothing else holds it; a
+  field of a record held once that is changed and given back with `with`
+  is handed over instead of copied (`set vars to w.vars`, then `w with
+  vars: vars`); small flows (at most 24 instructions, running no other
+  flow, changing nothing in place) are run in place in the flows that run
+  them, with the same depth limit; `split`, `lines`, `trim` and `join` work
+  on typed texts; `add` past a list's room, `table[key]`, `has` and
+  options of choices with fields no longer go through the typed VM from
+  native code; native code is compiled at Cranelift's `speed` level for
+  flows with a loop (`PROM_NATIVE_OPT=loops`, the new default; `none` and
+  `speed` still set every flow). Kept typed programs and native code in
+  the user's cache are of a new format and are made again. Closed record
+  types and hoisted bounds checks were measured and not built (about 3%
+  and nothing at best). Measured (Apple M1 Max): `prom check --selfhost
+  --no-cache selfhost` 72.6 → 65.3 ms (`vm` 142.6 → 134.2 ms), warm 35.7 →
+  33.9 ms, the front end in one process 53.1 → 42.8 ms and its checker
+  21.1 → 18.7 ms; the Rust front end takes 17.5 ms. Slower: a short
+  `prom check --selfhost` of a small project by about 1.5 ms (the selfhost
+  program is 41% larger), and a run with no user cache by about 4%.
+
+### Fixed
+
+- `add` to a list held twice gave the copy twice the room of the list it
+  was copied from, not of its items, so a list copied on every `add`
+  doubled its room each time and a run could fail to allocate (typed
+  engines; found by PROM-61).
+
 ## [0.8.0] - 2026-12-04
 
 The typed engines (M9) are the default, and the release binaries carry the
