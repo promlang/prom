@@ -1076,7 +1076,14 @@ impl Layouts {
     /// text and their `extra` word, ...), each pointer's case found once
     /// for every item.
     #[inline]
-    unsafe fn drop_items(&self, here: reuse::Here, ptrs: &[Ptr], p: *mut u8, n: usize, stride: usize) {
+    unsafe fn drop_items(
+        &self,
+        here: reuse::Here,
+        ptrs: &[Ptr],
+        p: *mut u8,
+        n: usize,
+        stride: usize,
+    ) {
         // SAFETY (each): item `i` of the values at `p` has pointers `ptrs`.
         unsafe {
             match ptrs {

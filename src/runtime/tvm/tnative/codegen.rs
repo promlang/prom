@@ -1719,7 +1719,17 @@ impl<'g, 'b> Gen<'g, 'b> {
     /// from the first character, when the string has them (it is read up
     /// to its length, [`TEXT_SIZE_AT`], never past).
     #[allow(clippy::too_many_arguments)]
-    fn part_short(&mut self, dst: Reg, a: V, from: V, to: V, w0: V, data: V, done: Block, slow: Block) {
+    fn part_short(
+        &mut self,
+        dst: Reg,
+        a: V,
+        from: V,
+        to: V,
+        w0: V,
+        data: V,
+        done: Block,
+        slow: Block,
+    ) {
         let i128t = types::I128;
         // `k`, the first character's place from 0, and `n`, how many: in
         // range when `k` < the length, counted unsigned (so `from` < 1 is
@@ -1728,7 +1738,10 @@ impl<'g, 'b> Gen<'g, 'b> {
         let k = self.b.ins().iadd_imm_s(from, -1);
         let n = self.b.ins().isub(to, k);
         let n1 = self.b.ins().iadd_imm_s(n, -1);
-        let few = self.b.ins().icmp_imm_s(IntCC::UnsignedLessThan, n1, crate::value::INLINE as i64);
+        let few = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::UnsignedLessThan, n1, crate::value::INLINE as i64);
         let inline = self.b.create_block();
         let view = self.b.create_block();
         let cut = self.b.create_block();
@@ -1745,7 +1758,10 @@ impl<'g, 'b> Gen<'g, 'b> {
         let chars = self.b.ins().band_imm_s(chars, 0xff);
         let ascii = self.b.ins().icmp(IntCC::Equal, bytes, chars);
         let end = self.b.ins().iadd(k, n);
-        let inside = self.b.ins().icmp(IntCC::UnsignedLessThanOrEqual, end, bytes);
+        let inside = self
+            .b
+            .ins()
+            .icmp(IntCC::UnsignedLessThanOrEqual, end, bytes);
         let starts = self.b.ins().icmp(IntCC::UnsignedLessThan, k, bytes);
         let ok = self.b.ins().band(ascii, inside);
         let ok = self.b.ins().band(ok, starts);
@@ -1779,7 +1795,10 @@ impl<'g, 'b> Gen<'g, 'b> {
         let at = self.b.ins().iadd(start, k);
         let size = self.b.ins().load(I64, mem(), data, TEXT_SIZE_AT as i32);
         let last = self.b.ins().iadd_imm_s(at, 16);
-        let room = self.b.ins().icmp(IntCC::UnsignedLessThanOrEqual, last, size);
+        let room = self
+            .b
+            .ins()
+            .icmp(IntCC::UnsignedLessThanOrEqual, last, size);
         let ok = self.b.ins().band(ok, room);
         let take = self.b.create_block();
         self.b.ins().brif(ok, take, &[], slow, &[]);
