@@ -9,14 +9,19 @@
 //! and a flow it does not compile runs on the typed engine (or, by the rule
 //! of W0280, on the dynamic one) when a compiled flow runs it.
 //!
-//! - **Calls** (§5.1). A flow's code is `status f(ctx, env, frame, out)`:
-//!   the caller pushes the callee's frame on the engine's stack ([`NStack`],
-//!   a bump of a pointer), copies the values given into the callee's
-//!   inputs (those it borrows stay the caller's, those it takes are its),
-//!   and calls it through the callee's [`Env`]; the callee writes what it
-//!   gives through `out` and returns 0, or 1 once it failed (the failure in
-//!   [`Ctx::halt`]), having dropped what it held. Failures are returned,
-//!   never unwound.
+//! - **Calls** (§5.1, §6.20). A flow's code is `value f(ctx, env, depth,
+//!   out, args...)`: the values given in machine registers
+//!   ([`codegen::passes`]: a word each, the words of a text or a small
+//!   record kept in place, else an address), those it borrows staying the
+//!   caller's, those it takes becoming its; the depth of flows running
+//!   each other in a register; what it gives returned in one when it is a
+//!   word, else written through `out`. The flow makes its own frame on the
+//!   engine's stack ([`NStack`], a bump of a pointer), or none when it
+//!   needs none. A failure is told in the context ([`Ctx::failed`], why in
+//!   [`Ctx::halt`]), the flow having dropped what it held: failures are
+//!   returned, never unwound. A flow that is not compiled is called the
+//!   same way, through a function of the kernel for its arity
+//!   ([`INTERP`]).
 //! - **No addresses in the code.** The kernel's functions, the flows run,
 //!   the constants that hold pointers and the empty list are all reached
 //!   through the context and the flow's `Env`, so the same bytes are kept
@@ -32,6 +37,7 @@ use super::*;
 use crate::cache::{build_key, entry_path, read_entry, write_entry};
 use crate::runtime::tir::Inst;
 use crate::typed::Ptr;
+use codegen::{MAX_ARGS, Pass};
 use cranelift_codegen::Context;
 use cranelift_codegen::control::ControlPlane;
 use cranelift_codegen::ir::UserFuncName;
@@ -55,22 +61,29 @@ mod codegen;
 /// A word kept as it is, pointers with their provenance.
 type W = std::mem::MaybeUninit<u64>;
 
-/// A flow's code: `(ctx, env, frame, out) -> status` (0: it gave its value
-/// through `out`; 1: it failed, [`Ctx::halt`] says why).
-pub(crate) type TFn = unsafe extern "C" fn(*mut Ctx, *const Env, *mut u8, *mut u8) -> i64;
+/// A flow's code: `value f(ctx, env, depth, out, args...)`, as many words
+/// of arguments as [`codegen::passes`] says (spec/typed.md §6.20); called
+/// through [`call_code`], which knows them.
+pub(crate) type TFn = unsafe extern "C" fn();
 
 /// What generated code and the kernel share while compiled flows run.
 #[repr(C)]
 pub(crate) struct Ctx {
     stack: *mut NStack,
+    /// The runtime's depth of flows running each other: written by
+    /// generated code (which keeps its own in a machine register) before
+    /// the typed engine runs something.
     depth: *mut usize,
     empty_list: *mut u8,
+    /// Not 0 once a flow failed: each caller then drops what it holds and
+    /// returns, up to [`Runtime::tn_run`].
+    failed: u64,
     /// The kernel's functions, by [`K`].
     kernel: [*const u8; NK],
     rt: *mut c_void,
     prog: *const Program,
     native: *const Native,
-    /// Why the flow failed (status 1).
+    /// Why the flow failed.
     halt: Option<Halt>,
     /// A panic in the kernel, carried over the generated code.
     panic: Option<Box<dyn Any + Send>>,
@@ -79,25 +92,33 @@ pub(crate) struct Ctx {
 pub(super) const CTX_STACK: i32 = offset_of!(Ctx, stack) as i32;
 pub(super) const CTX_DEPTH: i32 = offset_of!(Ctx, depth) as i32;
 pub(super) const CTX_EMPTY_LIST: i32 = offset_of!(Ctx, empty_list) as i32;
+pub(super) const CTX_FAILED: i32 = offset_of!(Ctx, failed) as i32;
 pub(super) const CTX_KERNEL: i32 = offset_of!(Ctx, kernel) as i32;
 
-/// The frames of compiled flows: chunks of words that never move, the
-/// top and the end of the current one read and written by generated code.
+/// The frames of compiled flows: chunks that never move, each aligned to
+/// a megabyte and a whole number of them long, the top read and written
+/// by generated code. A frame never crosses from one megabyte to the next
+/// (one that would is made at the start of the next chunk, [`k_frame`]),
+/// so whether a frame fits where the top is needs no end to compare with
+/// (spec/typed.md §6.20).
 #[repr(C)]
 pub(crate) struct NStack {
-    cur: *mut u64,
-    end: *mut u64,
-    chunks: Vec<(*mut u64, usize)>,
+    cur: *mut u8,
+    /// Each chunk's start and size, in the order they are used: the
+    /// frames are in the chunks up to the one the top is in.
+    chunks: Vec<(*mut u8, usize)>,
 }
 
 pub(super) const STACK_CUR: i32 = offset_of!(NStack, cur) as i32;
-pub(super) const STACK_END: i32 = offset_of!(NStack, end) as i32;
+
+/// The bits of a megabyte: a frame never crosses one.
+pub(super) const CHUNK_BITS: u32 = 20;
+const CHUNK: usize = 1 << CHUNK_BITS;
 
 impl Default for NStack {
     fn default() -> Self {
         NStack {
             cur: std::ptr::null_mut(),
-            end: std::ptr::null_mut(),
             chunks: vec![],
         }
     }
@@ -106,25 +127,50 @@ impl Default for NStack {
 impl Drop for NStack {
     fn drop(&mut self) {
         for &(c, n) in &self.chunks {
-            // SAFETY: made by `new_chunk`, of `n` words; no frame is used.
-            drop(unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(c, n)) });
+            // SAFETY: made by `new_chunk`, of `n` bytes; no frame is used.
+            unsafe { std::alloc::dealloc(c, chunk_layout(n)) };
         }
     }
 }
 
-fn new_chunk(words: usize) -> (*mut u64, usize) {
-    let n = (1usize << 16).max(words);
-    (
-        Box::into_raw(vec![0u64; n].into_boxed_slice()) as *mut u64,
-        n,
-    )
+fn chunk_layout(n: usize) -> std::alloc::Layout {
+    std::alloc::Layout::from_size_align(n, CHUNK).expect("a chunk of a sane size")
+}
+
+/// A chunk with room for a frame of `bytes` bytes and the top after it
+/// (strictly before its end), zeroed.
+fn new_chunk(bytes: usize) -> (*mut u8, usize) {
+    let n = (bytes + 1).next_multiple_of(CHUNK);
+    let layout = chunk_layout(n);
+    // SAFETY: not of size zero.
+    let p = unsafe { std::alloc::alloc_zeroed(layout) };
+    if p.is_null() {
+        std::alloc::handle_alloc_error(layout);
+    }
+    (p, n)
+}
+
+impl NStack {
+    /// A frame of `bytes` bytes on top of the stack: a bump of the top, or
+    /// the start of the next chunk ([`k_frame`]). Let go by putting the top
+    /// back at the frame's start.
+    fn push(&mut self, bytes: usize) -> *mut u8 {
+        let fr = self.cur;
+        let next = fr.wrapping_add(bytes);
+        if !fr.is_null() && (fr.addr() ^ next.addr()) >> CHUNK_BITS == 0 {
+            self.cur = next;
+            return fr;
+        }
+        // SAFETY: this stack.
+        unsafe { k_frame(self, bytes as u64) }
+    }
 }
 
 /// What a flow's code is called with: its code, the size of its frame,
 /// its constants and the flows it runs.
 #[repr(C)]
 pub(crate) struct Env {
-    /// A [`TFn`]: [`k_interpreted`] until the flow's code is ready.
+    /// A [`TFn`]: one of [`INTERP`] until the flow's code is ready.
     code: AtomicUsize,
     words: u64,
     pool: *const W,
@@ -155,7 +201,6 @@ impl Env {
 }
 
 pub(super) const ENV_CODE: i32 = offset_of!(Env, code) as i32;
-pub(super) const ENV_WORDS: i32 = offset_of!(Env, words) as i32;
 pub(super) const ENV_POOL: i32 = offset_of!(Env, pool) as i32;
 pub(super) const ENV_CALLEES: i32 = offset_of!(Env, callees) as i32;
 
@@ -177,6 +222,10 @@ pub(crate) struct Native {
     /// Each flow's instructions, all blocks in turn: an instruction the
     /// code runs through the kernel is found by its number here.
     insts: Vec<Box<[Inst]>>,
+    /// For each flow, how its inputs are given to its code, how many words
+    /// of arguments that takes, and whether what it gives is returned in a
+    /// machine register (spec/typed.md §6.20).
+    calls: Vec<(Vec<Pass>, usize, bool)>,
     module: Mutex<Option<JITModule>>,
     /// The thread compiling the code, while it does ([`compile_program`]).
     worker: Mutex<Option<std::thread::JoinHandle<()>>>,
@@ -228,7 +277,7 @@ pub(super) enum K {
     TooDeep,
     End,
     Switch,
-    Grow,
+    Frame,
     Free,
     TextDrop,
     TextEq,
@@ -254,10 +303,10 @@ pub(super) const KERNEL_SIGS: [(usize, bool); NK] = [
     (4, true),  // Slow (ctx, env, fr, inst)
     (4, false), // Unwind (ctx, env, fr, unwind)
     (5, false), // Fail (ctx, env, what, a, b)
-    (3, false), // TooDeep (ctx, env, fr)
+    (1, false), // TooDeep (ctx)
     (4, false), // End (ctx, env, fr, block)
     (5, true),  // Switch (ctx, env, fr, src, table)
-    (2, true),  // Grow (stack, words)
+    (2, true),  // Frame (stack, bytes)
     (3, false), // Free (ctx, type, block)
     (1, false), // TextDrop (text)
     (2, true),  // TextEq (a, b)
@@ -284,7 +333,7 @@ fn kernel_table() -> [*const u8; NK] {
         k_too_deep as *const u8,
         k_end as *const u8,
         k_switch as *const u8,
-        k_grow as *const u8,
+        k_frame as *const u8,
         k_free as *const u8,
         k_text_drop as *const u8,
         k_text_eq as *const u8,
@@ -434,16 +483,10 @@ unsafe extern "C" fn k_fail(ctx: *mut Ctx, env: *const Env, what: i64, a: i64, b
     o.c.halt = Some(Halt::Error(msg));
 }
 
-/// Too deep: the inputs the flow takes are dropped, and it fails.
-unsafe extern "C" fn k_too_deep(ctx: *mut Ctx, env: *const Env, fr: *mut u8) {
+/// Too deep: the flow fails (generated code dropped the inputs it takes).
+unsafe extern "C" fn k_too_deep(ctx: *mut Ctx) {
     // SAFETY: as above.
-    let o = unsafe { on(ctx, env) };
-    let fl = o.flow();
-    let l = &o.prog.layouts;
-    let _ = status(o.c, || {
-        drop_taken_inputs(l, fl, fr);
-        Err(too_deep())
-    });
+    unsafe { (*ctx).halt = Some(too_deep()) };
 }
 
 /// Drops the inputs flow `fl` takes (owns), on frame `fr`.
@@ -490,34 +533,34 @@ unsafe extern "C" fn k_switch(
     i64::from(to)
 }
 
-/// A frame of `words` words in the next chunk of the stack (the current
-/// one is full).
-unsafe extern "C" fn k_grow(st: *mut NStack, words: u64) -> *mut u8 {
+/// A frame of `bytes` bytes at the start of the next chunk of the stack (it
+/// would cross a megabyte where the top is, or there is no chunk yet), made
+/// when there is none or it is too small; the top after it.
+unsafe extern "C" fn k_frame(st: *mut NStack, bytes: u64) -> *mut u8 {
     // SAFETY: the context's stack.
     let s = unsafe { &mut *st };
-    let words = words as usize;
+    let bytes = bytes as usize;
+    let cur = s.cur;
+    // The chunk after the top's: none of the frames are in it (they are all
+    // in the chunks up to the top's).
     let next = s
         .chunks
         .iter()
-        // SAFETY: the end of a chunk.
-        .position(|&(p, n)| unsafe { p.add(n) } == s.end)
+        .position(|&(p, n)| p <= cur && cur.addr() < p.addr() + n)
         .map_or(0, |i| i + 1);
     if next == s.chunks.len() {
-        s.chunks.push(new_chunk(words));
-    } else if s.chunks[next].1 < words {
+        s.chunks.push(new_chunk(bytes));
+    } else if s.chunks[next].1 <= bytes {
         // No frame is in it: a larger one in its place.
         let (old, n) = s.chunks[next];
-        // SAFETY: made by `new_chunk`, of `n` words.
-        drop(unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(old, n)) });
-        s.chunks[next] = new_chunk(words);
+        // SAFETY: made by `new_chunk`, of `n` bytes.
+        unsafe { std::alloc::dealloc(old, chunk_layout(n)) };
+        s.chunks[next] = new_chunk(bytes);
     }
-    let (p, n) = s.chunks[next];
-    // SAFETY: inside the chunk.
-    unsafe {
-        s.cur = p.add(words);
-        s.end = p.add(n);
-    }
-    p as *mut u8
+    let p = s.chunks[next].0;
+    // SAFETY: inside the chunk (it is longer than the frame).
+    s.cur = unsafe { p.add(bytes) };
+    p
 }
 
 /// Frees block `b` of a value of type `t`, whose last count generated
@@ -699,19 +742,217 @@ unsafe extern "C" fn k_widen(ctx: *mut Ctx, a: u64, b: u64, src: *mut u8, dst: *
     });
 }
 
-/// The code of a flow that is not compiled: runs it on the typed engine,
-/// or on the dynamic one (W0280, `together`), on the frame the caller made.
-unsafe extern "C" fn k_interpreted(
-    ctx: *mut Ctx,
-    env: *const Env,
-    fr: *mut u8,
-    out: *mut u8,
-) -> i64 {
-    // SAFETY: as above.
+/// Runs a flow that is not compiled, called as compiled code is
+/// (spec/typed.md §6.20): on the typed engine, or on the dynamic one
+/// (W0280, `together`), on a frame of the engine's stack holding the
+/// values given (`args`, as [`codegen::passes`] gives them), at depth `d`.
+///
+/// # Safety
+///
+/// As a flow's code is called: `ctx` and `env` those of generated code,
+/// `args` the values given as the flow's passes say, `out` room for what it
+/// gives when that is not a word.
+unsafe fn interp(ctx: *mut Ctx, env: *const Env, d: u64, out: *mut u8, args: &[u64]) -> u64 {
+    // SAFETY: as the caller promises.
     let o = unsafe { on(ctx, env) };
     let fl = o.flow();
+    let (passes, _, word) = &o.native.calls[o.k];
     let (rt, prog) = (o.rt, o.prog);
-    status(o.c, || rt.tn_interpreted(prog, fl, fr, out))
+    // SAFETY: the runtime's stack, which only this thread uses.
+    let st = unsafe { &mut *o.c.stack };
+    let fr = st.push(fl.words * 8);
+    // SAFETY: the frame has room for every input.
+    unsafe { put_inputs(fl, passes, fr, args) };
+    let mut value = 0u64;
+    let dst = match word {
+        true => &mut value as *mut u64 as *mut u8,
+        false => out,
+    };
+    let saved = rt.depth;
+    rt.depth = d as usize;
+    let s = status(o.c, || rt.tn_interpreted(prog, fl, fr, dst));
+    rt.depth = saved;
+    st.cur = fr;
+    if s != 0 {
+        o.c.failed = 1;
+    }
+    u64::from_le(value)
+}
+
+/// Writes the values given in `args` (as `passes` says) into the inputs of
+/// flow `fl` on frame `fr`.
+///
+/// # Safety
+///
+/// `fr` is a frame of `fl`; `args` are values of the inputs' types given as
+/// `passes` says (an address is that of a value of the input's type).
+unsafe fn put_inputs(fl: &Flow, passes: &[Pass], fr: *mut u8, args: &[u64]) {
+    let mut k = 0;
+    for (&r, &p) in fl.tir.inputs.iter().zip(passes) {
+        let (at, size) = (fl.at(fr, r), fl.slot(r).size as usize);
+        // SAFETY (each): `size` bytes of the input's slot written from the
+        // words given (little-endian, as every target of Cranelift prom
+        // builds for is) or from the address given.
+        unsafe {
+            match p {
+                Pass::Word => {
+                    let w = args[k].to_le_bytes();
+                    copy_bytes(at, w.as_ptr(), size);
+                    k += 1;
+                }
+                Pass::Words(n) => {
+                    let mut b = [0u8; 8 * 10];
+                    for (j, w) in args[k..k + n as usize].iter().enumerate() {
+                        b[8 * j..8 * j + 8].copy_from_slice(&w.to_le_bytes());
+                    }
+                    copy_bytes(at, b.as_ptr(), size);
+                    k += n as usize;
+                }
+                Pass::At => {
+                    copy_bytes(at, args[k] as usize as *const u8, size);
+                    k += 1;
+                }
+                Pass::Over(j) => {
+                    let arr = args[args.len() - 1] as usize as *const u64;
+                    let from = arr.add(j as usize).read() as usize as *const u8;
+                    copy_bytes(at, from, size);
+                }
+            }
+        }
+    }
+}
+
+/// The values of the inputs of flow `fl` on frame `fr`, as its code takes
+/// them (`passes`); `over` holds the addresses of those past
+/// [`MAX_ARGS`], the last argument its address.
+///
+/// # Safety
+///
+/// `fr` is a frame of `fl` whose inputs are set.
+unsafe fn take_inputs(fl: &Flow, passes: &[Pass], fr: *mut u8, over: &mut Vec<u64>) -> Vec<u64> {
+    let mut args = Vec::with_capacity(MAX_ARGS);
+    for (&r, &p) in fl.tir.inputs.iter().zip(passes) {
+        let (at, size) = (fl.at(fr, r), fl.slot(r).size as usize);
+        // SAFETY (each): `size` bytes of the input's slot read.
+        unsafe {
+            match p {
+                Pass::Word => {
+                    let mut w = [0u8; 8];
+                    copy_bytes(w.as_mut_ptr(), at, size);
+                    args.push(u64::from_le_bytes(w));
+                }
+                Pass::Words(n) => {
+                    let mut b = [0u8; 8 * 10];
+                    copy_bytes(b.as_mut_ptr(), at, size);
+                    for j in 0..n as usize {
+                        let w: [u8; 8] = b[8 * j..8 * j + 8].try_into().expect("a word");
+                        args.push(u64::from_le_bytes(w));
+                    }
+                }
+                Pass::At => args.push(at.addr() as u64),
+                Pass::Over(_) => over.push(at.addr() as u64),
+            }
+        }
+    }
+    if !over.is_empty() {
+        args.push(over.as_ptr().addr() as u64);
+    }
+    args
+}
+
+/// Calls code `f` (a flow's, or one of [`INTERP`]) with the context, the
+/// flow's `Env`, the depth, `out` and the words of `args`.
+///
+/// # Safety
+///
+/// `f` takes `args.len()` words of arguments after the first four, and
+/// they are what it takes.
+unsafe fn call_code(
+    f: TFn,
+    ctx: *mut Ctx,
+    env: *const Env,
+    d: u64,
+    out: *mut u8,
+    args: &[u64],
+) -> u64 {
+    macro_rules! call {
+        ($($i:literal)*) => {{
+            type F = unsafe extern "C" fn(*mut Ctx, *const Env, u64, *mut u8 $(, call!(@w $i))*) -> u64;
+            // SAFETY: as the caller promises.
+            unsafe { std::mem::transmute::<TFn, F>(f)(ctx, env, d, out $(, args[$i])*) }
+        }};
+        (@w $i:literal) => { u64 };
+    }
+    match args.len() {
+        0 => call!(),
+        1 => call!(0),
+        2 => call!(0 1),
+        3 => call!(0 1 2),
+        4 => call!(0 1 2 3),
+        5 => call!(0 1 2 3 4),
+        6 => call!(0 1 2 3 4 5),
+        7 => call!(0 1 2 3 4 5 6),
+        8 => call!(0 1 2 3 4 5 6 7),
+        9 => call!(0 1 2 3 4 5 6 7 8),
+        10 => call!(0 1 2 3 4 5 6 7 8 9),
+        11 => call!(0 1 2 3 4 5 6 7 8 9 10),
+        12 => call!(0 1 2 3 4 5 6 7 8 9 10 11),
+        13 => call!(0 1 2 3 4 5 6 7 8 9 10 11 12),
+        14 => call!(0 1 2 3 4 5 6 7 8 9 10 11 12 13),
+        15 => call!(0 1 2 3 4 5 6 7 8 9 10 11 12 13 14),
+        16 => call!(0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15),
+        n => unreachable!("{n} words of arguments, past {MAX_ARGS}"),
+    }
+}
+
+macro_rules! interp_fns {
+    ($($name:ident: $($a:ident)*;)*) => {
+        $(
+            /// [`interp`] for this many words of arguments.
+            unsafe extern "C" fn $name(
+                ctx: *mut Ctx,
+                env: *const Env,
+                d: u64,
+                out: *mut u8,
+                $($a: u64,)*
+            ) -> u64 {
+                // SAFETY: called as a flow's code is.
+                unsafe { interp(ctx, env, d, out, &[$($a),*]) }
+            }
+        )*
+        /// The code of a flow that is not compiled, by the words of
+        /// arguments it takes: runs it on the typed or the dynamic engine
+        /// ([`interp`]).
+        // SAFETY (each): a function pointer, called as its own type by
+        // `call_code` and generated code.
+        static INTERP: [TFn; MAX_ARGS + 1] = unsafe {[
+            $(std::mem::transmute::<
+                unsafe extern "C" fn(*mut Ctx, *const Env, u64, *mut u8 $(, interp_fns!(@w $a))*) -> u64,
+                TFn,
+            >($name),)*
+        ]};
+    };
+    (@w $a:ident) => { u64 };
+}
+
+interp_fns! {
+    interp_0: ;
+    interp_1: a0;
+    interp_2: a0 a1;
+    interp_3: a0 a1 a2;
+    interp_4: a0 a1 a2 a3;
+    interp_5: a0 a1 a2 a3 a4;
+    interp_6: a0 a1 a2 a3 a4 a5;
+    interp_7: a0 a1 a2 a3 a4 a5 a6;
+    interp_8: a0 a1 a2 a3 a4 a5 a6 a7;
+    interp_9: a0 a1 a2 a3 a4 a5 a6 a7 a8;
+    interp_10: a0 a1 a2 a3 a4 a5 a6 a7 a8 a9;
+    interp_11: a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10;
+    interp_12: a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11;
+    interp_13: a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12;
+    interp_14: a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13;
+    interp_15: a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14;
+    interp_16: a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15;
 }
 
 impl<'p> Runtime<'p, '_> {
@@ -853,16 +1094,17 @@ impl<'p> Runtime<'p, '_> {
         let k = unsafe { (fl as *const Flow).offset_from(prog.flows.as_ptr()) } as usize;
         let env = &native.envs[k];
         let code = env.code()?;
-        // The stack's first chunk, made once: a stack with none (`cur` and
-        // `end` null) would send every call of the flow run here through
-        // `k_grow`, which the call then undoes (it puts `cur` and `end`
-        // back as they were).
+        // The stack's first chunk, made once (its top is never null after).
         let st = &mut self.tvm.native;
         if st.cur.is_null() {
             // SAFETY: the runtime's own stack; no frame is on it.
-            let p = unsafe { k_grow(st, 0) };
-            st.cur = p as *mut u64;
+            st.cur = unsafe { k_frame(st, 0) };
         }
+        let (passes, _, word) = &native.calls[k];
+        let mut over = vec![];
+        // SAFETY: the flow's frame, its inputs set by the typed engine.
+        let args = unsafe { take_inputs(fl, passes, fr, &mut over) };
+        let depth = self.depth;
         let rt: *mut Runtime = self;
         // SAFETY: the stack and the depth are the runtime's, which outlives
         // the call; generated code and the kernel are the only ones to use
@@ -872,6 +1114,7 @@ impl<'p> Runtime<'p, '_> {
                 stack: std::ptr::addr_of_mut!((*rt).tvm.native),
                 depth: std::ptr::addr_of_mut!((*rt).depth),
                 empty_list: Layouts::empty_list_block(),
+                failed: 0,
                 kernel: kernel_table(),
                 rt: rt as *mut c_void,
                 prog,
@@ -880,18 +1123,27 @@ impl<'p> Runtime<'p, '_> {
                 panic: None,
             }
         };
-        // SAFETY: the code of flow `k`, called as it was compiled to be.
-        let st = unsafe { code(&mut ctx, env, fr, out) };
+        let o = if *word { std::ptr::null_mut() } else { out };
+        // SAFETY: the code of flow `k`, called as it was compiled to be: the
+        // values of its inputs as its passes say.
+        let v = unsafe { call_code(code, &mut ctx, env, depth as u64, o, &args) };
+        // What generated code wrote there before the typed engine ran
+        // something: the depth is the caller's again.
+        self.depth = depth;
         if let Some(p) = ctx.panic.take() {
             std::panic::resume_unwind(p);
         }
-        Some(match st {
-            0 => Ok(()),
-            _ => Err(ctx
-                .halt
-                .take()
-                .unwrap_or_else(|| Halt::Error("compiled code failed without a reason".into()))),
-        })
+        if ctx.failed != 0 {
+            return Some(Err(ctx.halt.take().unwrap_or_else(|| {
+                Halt::Error("compiled code failed without a reason".into())
+            })));
+        }
+        if *word {
+            let size = prog.layouts.get(fl.tir.gives).size;
+            // SAFETY: room for what the flow gives, a word or a byte.
+            unsafe { copy_bytes(out, v.to_le_bytes().as_ptr(), size) };
+        }
+        Some(Ok(()))
     }
 }
 
@@ -1026,18 +1278,26 @@ pub(crate) fn generate(
         false => isa,
     };
     let pool = codegen::pool_of(&fl.tir.consts);
-    cx.clear();
     let cc = isa.default_call_conv();
-    cx.func.signature = codegen::flow_signature(cc);
-    cx.func.name = UserFuncName::user(1, k as u32);
-    let counts = {
+    let (_, arity) = codegen::passes(&prog.layouts, fl);
+    // A flow whose registers can all be held in machine registers is first
+    // compiled without a frame; when its code asks for one even so (an
+    // instruction run by the typed engine, an unwind, ...), again with one.
+    let mut frameless = codegen::may_be_frameless(fl, &prog.layouts);
+    let counts = loop {
+        cx.clear();
+        cx.func.signature = codegen::flow_signature(cc, arity);
+        cx.func.name = UserFuncName::user(1, k as u32);
         let mut b = FunctionBuilder::new(&mut cx.func, fctx);
-        let mut g = codegen::Gen::new(&mut b, fl, prog, &pool, cc);
+        let mut g = codegen::Gen::new(&mut b, fl, prog, &pool, cc, frameless);
         g.flow();
-        let counts = g.counts;
+        let (counts, again) = (g.counts, g.wanted_frame);
         b.seal_all_blocks();
         b.finalize(isa.frontend_config());
-        counts
+        if !again {
+            break counts;
+        }
+        frameless = false;
     };
     let code = cx
         .compile(isa, &mut ControlPlane::default())
@@ -1199,10 +1459,12 @@ pub(crate) fn fingerprint(prog: &Program, k: usize) -> u128 {
         c.args.hash(h);
         g.tir.inputs.len().hash(h);
         for &r in &g.tir.inputs {
-            (g.slots[r as usize].at, g.slots[r as usize].size).hash(h);
+            let s = g.slots[r as usize];
+            (s.at, s.size, s.ty.0).hash(h);
         }
+        g.tir.gives.0.hash(h);
     }
-    h.fingerprint("typed-native flow 2")
+    h.fingerprint("typed-native flow 3")
 }
 
 /// The layouts of every type of the project, hashed (in the cache's key:
@@ -1473,7 +1735,7 @@ fn load_pack(
     let path = entry_path(root, "native", &key, PACK);
     let pack = decode_pack(&read_entry(&path, &key, PACK)?)?;
     let mut jit = JITModule::new(JITBuilder::with_isa(isa.clone(), default_libcall_names()));
-    let sig = codegen::flow_signature(isa.default_call_conv());
+    let sig = codegen::flow_signature(isa.default_call_conv(), 0);
     let (mut inline, mut kernel) = (0, 0);
     let mut ids = Vec::with_capacity(pack.flows.len());
     for (_, _, _, m) in &pack.flows {
@@ -1751,7 +2013,7 @@ fn compile_flows(
         return ((0, 0, 0, 0), why);
     }
     let mut jit = JITModule::new(JITBuilder::with_isa(isa.clone(), default_libcall_names()));
-    let sig = codegen::flow_signature(isa.default_call_conv());
+    let sig = codegen::flow_signature(isa.default_call_conv(), 0);
     let mut ids = vec![None; n];
     for (k, m) in made.iter().enumerate() {
         match m {
@@ -1850,13 +2112,20 @@ fn make_native(prog: &Program) -> Native {
                 .collect()
         })
         .collect();
-    let interpreted: TFn = k_interpreted;
+    let calls: Vec<(Vec<Pass>, usize, bool)> = prog
+        .flows
+        .iter()
+        .map(|f| {
+            let (passes, arity) = codegen::passes(&prog.layouts, f);
+            (passes, arity, codegen::gives_word(&prog.layouts, f))
+        })
+        .collect();
     let mut envs: Box<[Env]> = prog
         .flows
         .iter()
         .enumerate()
         .map(|(k, f)| Env {
-            code: AtomicUsize::new(interpreted as usize),
+            code: AtomicUsize::new(INTERP[calls[k].1] as usize),
             words: f.words as u64,
             pool: pools[k].words.as_ptr(),
             callees: std::ptr::null(),
@@ -1884,6 +2153,7 @@ fn make_native(prog: &Program) -> Native {
         callees,
         pools,
         insts,
+        calls,
         module: Mutex::new(None),
         worker: Mutex::new(None),
         stop: AtomicBool::new(false),

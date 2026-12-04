@@ -20,11 +20,13 @@
 
 use super::super::{Flow, Program, Slot};
 use super::{
-    CTX_DEPTH, CTX_EMPTY_LIST, CTX_KERNEL, CTX_STACK, ENV_CALLEES, ENV_CODE, ENV_POOL, ENV_WORDS,
-    K, KERNEL_SIGS, Pool, STACK_CUR, STACK_END, fail, ptr,
+    CHUNK_BITS, CTX_DEPTH, CTX_EMPTY_LIST, CTX_FAILED, CTX_KERNEL, CTX_STACK, ENV_CALLEES,
+    ENV_CODE, ENV_POOL, K, KERNEL_SIGS, Pool, STACK_CUR, fail, ptr,
 };
 use crate::runtime::MAX_DEPTH;
-use crate::runtime::tir::{BlockId, Case, CmpOp, Conv, EXTRA, Inst, IntOp, KFn, Konst, Reg, Term};
+use crate::runtime::tir::{
+    BlockId, Case, CmpOp, Conv, EXTRA, Inst, IntOp, KFn, Konst, Own, Reg, Term,
+};
 use crate::typed::layout::{Body, NUMBER_FRACTION, NUMBER_WHOLE};
 use crate::typed::{HEAD, LIST_CAP, LIST_ITEMS, LIST_LEN, VARIANT_FIELDS};
 use crate::typed::{Kind, Layouts, Niche, Ptr};
@@ -32,8 +34,8 @@ use crate::types::TypeId;
 use crate::value::{TEXT_BYTES_AT, TEXT_DATA_AT, TEXT_SIZE_AT, Text, Value};
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
-    AbiParam, AtomicRmwOp, Block, InstBuilder, MemFlagsData, SigRef, Signature, Type, Value as V,
-    types,
+    AbiParam, AtomicRmwOp, Block, InstBuilder, MemFlagsData, SigRef, Signature, StackSlotData,
+    StackSlotKind, Type, Value as V, types,
 };
 use cranelift_codegen::isa::CallConv;
 use cranelift_frontend::{FunctionBuilder, Switch, Variable};
@@ -48,14 +50,92 @@ fn mem() -> MemFlagsData {
 const I64: Type = types::I64;
 const I8: Type = types::I8;
 
-/// The signature of a flow's code: `(ctx, env, frame, out) -> status`.
-pub(crate) fn flow_signature(cc: CallConv) -> Signature {
+/// The signature of a flow's code (spec/typed.md §6.20): `(ctx, env,
+/// depth, out, args...) -> value`, `arity` words of arguments
+/// ([`passes`]). A failure is told in the context ([`super::CTX_FAILED`]).
+pub(crate) fn flow_signature(cc: CallConv, arity: usize) -> Signature {
     let mut s = Signature::new(cc);
-    for _ in 0..4 {
+    for _ in 0..4 + arity {
         s.params.push(AbiParam::new(I64));
     }
     s.returns.push(AbiParam::new(I64));
     s
+}
+
+/// The most words of arguments a flow's code takes after its first four
+/// (spec/typed.md §6.20): past them, inputs are given through an array of
+/// their addresses ([`Pass::Over`]).
+pub(crate) const MAX_ARGS: usize = 16;
+
+/// How the value given for one input of a flow reaches its code.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum Pass {
+    /// A register of one word or one byte: in one argument (a byte
+    /// zero-extended).
+    Word,
+    /// A text or a record kept in place of up to 80 bytes ([`in_words`]):
+    /// its bytes in that many arguments, 8 each (the last one's bytes past
+    /// the value's size not read).
+    Words(u8),
+    /// Anything else: the address of its bytes, which the flow copies.
+    At,
+    /// An input past [`MAX_ARGS`]: the address of its bytes is item `k` of
+    /// an array whose address is the last argument.
+    Over(u16),
+}
+
+/// How each input of `fl` is given to its code, and how many words of
+/// arguments that takes (spec/typed.md §6.20). Only the inputs' types
+/// decide, so a caller compiled apart from its callee agrees with it.
+pub(crate) fn passes(l: &Layouts, fl: &Flow) -> (Vec<Pass>, usize) {
+    let inputs = &fl.tir.inputs;
+    let n = inputs.len();
+    let over = n > MAX_ARGS;
+    let direct = if over { MAX_ARGS - 1 } else { n };
+    // Words left for inputs given in more than one.
+    let mut spare = MAX_ARGS - direct - usize::from(over);
+    let mut out = Vec::with_capacity(n);
+    let mut arity = 0;
+    for (k, &r) in inputs.iter().enumerate() {
+        let s = fl.slots[r as usize];
+        let p = if k >= direct {
+            Pass::Over((k - direct) as u16)
+        } else if s.size == 8 || s.size == 1 {
+            Pass::Word
+        } else {
+            let words = (s.size as usize).div_ceil(8);
+            if in_words(l, s.ty) && words - 1 <= spare {
+                spare -= words - 1;
+                Pass::Words(words as u8)
+            } else {
+                Pass::At
+            }
+        };
+        arity += match p {
+            Pass::Words(w) => w as usize,
+            Pass::Over(_) => 0,
+            _ => 1,
+        };
+        out.push(p);
+    }
+    (out, arity + usize::from(over))
+}
+
+/// Whether `fl` may need no frame: every register held in machine
+/// registers (a word or a byte, or [`held_in_words`]). Whether it does is
+/// known once it is compiled ([`Gen::wanted_frame`]).
+pub(crate) fn may_be_frameless(fl: &Flow, l: &Layouts) -> bool {
+    let held = held_in_words(fl, l);
+    fl.slots
+        .iter()
+        .zip(held)
+        .all(|(s, h)| h || s.size == 8 || s.size == 1)
+}
+
+/// Whether what `fl` gives is returned in a machine register (a value of
+/// one word or one byte), else written through `out`.
+pub(crate) fn gives_word(l: &Layouts, fl: &Flow) -> bool {
+    matches!(l.get(fl.tir.gives).size, 8 | 1)
 }
 
 /// The signature of kernel function `k`.
@@ -99,8 +179,19 @@ pub(super) struct Gen<'g, 'b> {
     cc: CallConv,
     ctx: V,
     env: V,
-    fr: V,
+    /// The flow's frame: made by the flow when it starts, or, when it
+    /// needs none ([`Gen::frameless`]), a stand-in never read.
+    frame: V,
+    /// Whether the flow is compiled without a frame; whether the frame
+    /// was asked for even so (it is then compiled again with one).
+    frameless: bool,
+    pub wanted_frame: bool,
     out: V,
+    /// The depth of flows running each other where the flow was run, and
+    /// the flow's own (one more): given in a machine register, written to
+    /// the runtime only before the typed engine runs something.
+    depth: V,
+    level: V,
     blocks: Vec<Block>,
     /// The registers of one word or one byte kept in machine registers,
     /// and their type.
@@ -123,7 +214,8 @@ pub(super) struct Gen<'g, 'b> {
     unwinds: HashMap<u32, Block>,
     failed: Block,
     sigs: HashMap<u8, SigRef>,
-    flow_sig: SigRef,
+    /// The signatures of flows' code, by arity.
+    flow_sigs: HashMap<usize, SigRef>,
     /// The number of the instruction being compiled, over all blocks (the
     /// typed engine's instruction is found by it: [`super::Native::insts`]).
     at: u32,
@@ -139,13 +231,13 @@ impl<'g, 'b> Gen<'g, 'b> {
         prog: &'g Program,
         pool: &'g Pool,
         cc: CallConv,
+        frameless: bool,
     ) -> Self {
         let entry = b.create_block();
         b.append_block_params_for_function_params(entry);
         b.switch_to_block(entry);
         let p = b.block_params(entry).to_vec();
         let failed = b.create_block();
-        let flow_sig = b.import_signature(flow_signature(cc));
         let l = &prog.layouts;
         let vars = fl
             .slots
@@ -171,6 +263,7 @@ impl<'g, 'b> Gen<'g, 'b> {
         let blocks = fl.tir.blocks.iter().map(|_| b.create_block()).collect();
         let const_texts = const_texts(fl);
         let const_ints = const_ints(fl);
+        let zero = b.ins().iconst(I64, 0);
         Gen {
             b,
             fl,
@@ -180,8 +273,12 @@ impl<'g, 'b> Gen<'g, 'b> {
             cc,
             ctx: p[0],
             env: p[1],
-            fr: p[2],
+            depth: p[2],
             out: p[3],
+            frame: zero,
+            frameless,
+            wanted_frame: false,
+            level: zero,
             blocks,
             vars,
             words,
@@ -190,44 +287,144 @@ impl<'g, 'b> Gen<'g, 'b> {
             unwinds: HashMap::new(),
             failed,
             sigs: HashMap::new(),
-            flow_sig,
+            flow_sigs: HashMap::new(),
             at: 0,
             unwind: 0,
             counts: Counts::default(),
         }
     }
 
+    /// The flow's frame (for a flow compiled without one, noted: it is
+    /// compiled again with one).
+    fn fr(&mut self) -> V {
+        if self.frameless {
+            self.wanted_frame = true;
+        }
+        self.frame
+    }
+
     // ----- the flow -----
 
-    /// The whole function: the start (the depth, the frame), each block,
-    /// the way out of a failure.
+    /// The whole function: the start (the frame, the inputs, the depth),
+    /// each block, the way out of a failure.
     pub(super) fn flow(&mut self) {
         let tir = &self.fl.tir;
-        // The depth of flows running each other: checked, one more.
-        let depth_at = self.b.ins().load(I64, mem(), self.ctx, CTX_DEPTH);
-        let depth = self.b.ins().load(I64, mem(), depth_at, 0);
-        let deep =
-            self.b
-                .ins()
-                .icmp_imm_s(IntCC::UnsignedGreaterThanOrEqual, depth, MAX_DEPTH as i64);
+        let entry = self.b.current_block().expect("the entry");
+        let params = self.b.block_params(entry).to_vec();
+        // The frame, on the engine's stack: a bump of its top, made by the
+        // kernel when the frame would cross into another megabyte (the
+        // stack's chunks are aligned to one, so the top's own megabyte
+        // ends its chunk or is all in it).
+        if !self.frameless {
+            let bytes = (self.fl.words * 8) as i64;
+            let stack = self.b.ins().load(I64, mem(), self.ctx, CTX_STACK);
+            let top = self.b.ins().load(I64, mem(), stack, STACK_CUR);
+            let next = self.b.ins().iadd_imm_s(top, bytes);
+            let cross = self.b.ins().bxor(top, next);
+            let cross = self.b.ins().ushr_imm_u(cross, i64::from(CHUNK_BITS));
+            let fits = self.b.create_block();
+            let grow = self.b.create_block();
+            let go = self.b.create_block();
+            self.b.append_block_param(go, I64);
+            self.b.ins().brif(cross, grow, &[], fits, &[]);
+            self.b.switch_to_block(fits);
+            self.b.ins().store(mem(), next, stack, STACK_CUR);
+            self.b.ins().jump(go, &[top.into()]);
+            self.b.switch_to_block(grow);
+            self.b.set_cold_block(grow);
+            let n = self.iconst(bytes);
+            let f = self.call_kernel(K::Frame, &[stack, n]).expect("a frame");
+            self.b.ins().jump(go, &[f.into()]);
+            self.b.switch_to_block(go);
+            self.frame = self.b.block_params(go)[0];
+        }
+        // The inputs, from the arguments.
+        let (passes, arity) = passes(self.l, self.fl);
+        let args = &params[4..4 + arity];
+        let mut k = 0;
+        for (i, &r) in tir.inputs.iter().enumerate() {
+            let size = self.size(r);
+            match passes[i] {
+                Pass::Word => {
+                    let x = match self.var(r) {
+                        Some((_, ty)) if ty == I8 => self.b.ins().ireduce(I8, args[k]),
+                        _ => args[k],
+                    };
+                    self.set(r, x);
+                    k += 1;
+                }
+                Pass::Words(n) => {
+                    let ws = &args[k..k + n as usize];
+                    if self.split(r) {
+                        for (j, &w) in ws.iter().enumerate() {
+                            let v = self.words[r as usize][j];
+                            self.b.def_var(v, w);
+                        }
+                    } else {
+                        let at = self.slot(r).at as i32;
+                        let fr = self.fr();
+                        for (o, ty) in pieces(0, 0, size) {
+                            let w = ws[(o / 8) as usize];
+                            let x = match o % 8 {
+                                0 => w,
+                                sh => self.b.ins().ushr_imm_u(w, i64::from(sh * 8)),
+                            };
+                            let x = match ty == I64 {
+                                true => x,
+                                false => self.b.ins().ireduce(ty, x),
+                            };
+                            self.b.ins().store(mem(), x, fr, at + o);
+                        }
+                    }
+                    k += n as usize;
+                }
+                Pass::At | Pass::Over(_) => {
+                    let from = match passes[i] {
+                        Pass::Over(j) => {
+                            let arr = args[arity - 1];
+                            self.b.ins().load(I64, mem(), arr, i32::from(j) * 8)
+                        }
+                        _ => {
+                            k += 1;
+                            args[k - 1]
+                        }
+                    };
+                    let fr = self.fr();
+                    let at = self.slot(r).at as i32;
+                    let ps = pieces(at, 0, size);
+                    let parts = self.read(Loc::At(from, 0), &ps);
+                    self.write(Loc::At(fr, at), &parts);
+                    self.reload(r);
+                }
+            }
+        }
+        // The depth of flows running each other: checked; this flow's is
+        // one more.
+        let deep = self.b.ins().icmp_imm_s(
+            IntCC::UnsignedGreaterThanOrEqual,
+            self.depth,
+            MAX_DEPTH as i64,
+        );
         let too_deep = self.b.create_block();
         let go = self.b.create_block();
         self.b.ins().brif(deep, too_deep, &[], go, &[]);
         self.b.switch_to_block(too_deep);
         self.b.set_cold_block(too_deep);
-        self.call_kernel(K::TooDeep, &[self.ctx, self.env, self.fr]);
-        let one = self.b.ins().iconst(I64, 1);
-        self.b.ins().return_(&[one]);
-        self.b.switch_to_block(go);
-        let d1 = self.b.ins().iadd_imm_s(depth, 1);
-        self.b.ins().store(mem(), d1, depth_at, 0);
-        // The registers some path reads before it writes them: zeroed.
-        let zero = self.b.ins().iconst(I64, 0);
-        for &(from, to) in self.fl.zero().iter() {
-            for at in (from..to).step_by(8) {
-                self.b.ins().store(mem(), zero, self.fr, at as i32);
+        // What it was given to keep is dropped, then it fails.
+        for &r in &tir.inputs {
+            if tir.regs[r as usize].own == Own::Owned {
+                let t = self.ty(r);
+                self.count(t, Loc::Reg(r), false);
             }
         }
+        self.call_kernel(K::TooDeep, &[self.ctx]);
+        let failed = self.failed;
+        self.b.ins().jump(failed, &[]);
+        self.b.switch_to_block(go);
+        self.level = self.b.ins().iadd_imm_s(self.depth, 1);
+        // The registers some path reads before it writes them: zeroed (in
+        // machine registers for those held there, else in the frame).
+        let zero = self.b.ins().iconst(I64, 0);
         for (r, s) in self.fl.slots.iter().enumerate() {
             let zeroed = self
                 .fl
@@ -240,15 +437,21 @@ impl<'g, 'b> Gen<'g, 'b> {
             if let Some((v, ty)) = self.vars[r] {
                 let z = self.b.ins().iconst(ty, 0);
                 self.b.def_var(v, z);
+            } else if self.split(r as Reg) {
+                for k in 0..self.words[r].len() {
+                    let v = self.words[r][k];
+                    self.b.def_var(v, zero);
+                }
+            } else {
+                let fr = self.fr();
+                for (o, ty) in pieces(s.at as i32, 0, s.size as usize) {
+                    let z = match ty == I64 {
+                        true => zero,
+                        false => self.b.ins().iconst(ty, 0),
+                    };
+                    self.b.ins().store(mem(), z, fr, s.at as i32 + o);
+                }
             }
-            for k in 0..self.words[r].len() {
-                let v = self.words[r][k];
-                self.b.def_var(v, zero);
-            }
-        }
-        // The inputs, into machine registers.
-        for &r in &tir.inputs {
-            self.reload(r);
         }
         let first = self.blocks[0];
         self.b.ins().jump(first, &[]);
@@ -265,30 +468,32 @@ impl<'g, 'b> Gen<'g, 'b> {
             self.term(bi as BlockId);
         }
         self.fill_unwinds();
-        // A failure: the depth as it was, then the status.
+        // A failure: told in the context, the frame let go.
         let failed = self.failed;
         self.b.switch_to_block(failed);
         self.b.set_cold_block(failed);
+        let one = self.iconst(1);
+        self.b.ins().store(mem(), one, self.ctx, CTX_FAILED);
         self.leave();
-        let one = self.b.ins().iconst(I64, 1);
-        self.b.ins().return_(&[one]);
+        let z = self.iconst(0);
+        self.b.ins().return_(&[z]);
     }
 
-    /// Where the depth of flows running each other is, and what it is now:
-    /// read again where it is needed rather than kept from the start (a
-    /// machine register less held through the whole flow).
-    fn depth(&mut self) -> (V, V) {
-        let at = self.b.ins().load(I64, mem(), self.ctx, CTX_DEPTH);
-        let depth = self.b.ins().load(I64, mem(), at, 0);
-        (at, depth)
-    }
-
-    /// The depth as it was before this flow ran: every flow it ran has
-    /// put it back as it found it, so it is one less than now.
+    /// Lets the flow's frame go: the stack's top where it was when the
+    /// flow started (the frame's start).
     fn leave(&mut self) {
-        let (at, depth) = self.depth();
-        let d = self.b.ins().iadd_imm_s(depth, -1);
-        self.b.ins().store(mem(), d, at, 0);
+        if self.frameless {
+            return;
+        }
+        let stack = self.b.ins().load(I64, mem(), self.ctx, CTX_STACK);
+        self.b.ins().store(mem(), self.frame, stack, STACK_CUR);
+    }
+
+    /// Writes this flow's depth where the typed engine reads it, before it
+    /// runs something.
+    fn tell_depth(&mut self) {
+        let at = self.b.ins().load(I64, mem(), self.ctx, CTX_DEPTH);
+        self.b.ins().store(mem(), self.level, at, 0);
     }
 
     fn slot(&self, r: Reg) -> Slot {
@@ -369,7 +574,8 @@ impl<'g, 'b> Gen<'g, 'b> {
         }
         debug_assert!(self.var(r).is_none(), "a part of a machine register");
         let at = self.slot(r).at as i32 + off;
-        self.b.ins().load(ty, mem(), self.fr, at)
+        let fr = self.fr();
+        self.b.ins().load(ty, mem(), fr, at)
     }
 
     /// A store of `x` at `off` in register `r` (as [`Gen::fload`]).
@@ -385,7 +591,8 @@ impl<'g, 'b> Gen<'g, 'b> {
         }
         debug_assert!(self.var(r).is_none(), "a part of a machine register");
         let at = self.slot(r).at as i32 + off;
-        self.b.ins().store(mem(), x, self.fr, at);
+        let fr = self.fr();
+        self.b.ins().store(mem(), x, fr, at);
     }
 
     /// The address of register `r` in the frame, for a register that is
@@ -394,7 +601,8 @@ impl<'g, 'b> Gen<'g, 'b> {
     fn addr(&mut self, r: Reg) -> V {
         debug_assert!(!self.split(r), "the address of a register in words");
         let at = self.slot(r).at;
-        self.b.ins().iadd_imm_s(self.fr, i64::from(at))
+        let fr = self.fr();
+        self.b.ins().iadd_imm_s(fr, i64::from(at))
     }
 
     /// The address of register `r` in the frame, to be read there: written
@@ -402,14 +610,16 @@ impl<'g, 'b> Gen<'g, 'b> {
     fn addr_in(&mut self, r: Reg) -> V {
         self.spill(r);
         let at = self.slot(r).at;
-        self.b.ins().iadd_imm_s(self.fr, i64::from(at))
+        let fr = self.fr();
+        self.b.ins().iadd_imm_s(fr, i64::from(at))
     }
 
     /// The address of register `r` in the frame, to be written there: the
     /// caller reads it back ([`Gen::reload`]) once it is.
     fn addr_out(&mut self, r: Reg) -> V {
         let at = self.slot(r).at;
-        self.b.ins().iadd_imm_s(self.fr, i64::from(at))
+        let fr = self.fr();
+        self.b.ins().iadd_imm_s(fr, i64::from(at))
     }
 
     /// The value of a register of one word or one byte.
@@ -429,13 +639,15 @@ impl<'g, 'b> Gen<'g, 'b> {
         if let Some((v, _)) = self.var(r) {
             let x = self.b.use_var(v);
             let at = self.slot(r).at as i32;
-            self.b.ins().store(mem(), x, self.fr, at);
+            let fr = self.fr();
+            self.b.ins().store(mem(), x, fr, at);
         }
         if self.split(r) {
             let at = self.slot(r).at as i32;
             for (k, ty) in pieces(0, 0, self.size(r)) {
                 let x = self.word_get(r, k, ty);
-                self.b.ins().store(mem(), x, self.fr, at + k);
+                let fr = self.fr();
+                self.b.ins().store(mem(), x, fr, at + k);
             }
         }
     }
@@ -445,7 +657,8 @@ impl<'g, 'b> Gen<'g, 'b> {
     fn reload(&mut self, r: Reg) {
         if let Some((v, ty)) = self.var(r) {
             let at = self.slot(r).at as i32;
-            let x = self.b.ins().load(ty, mem(), self.fr, at);
+            let fr = self.fr();
+            let x = self.b.ins().load(ty, mem(), fr, at);
             self.b.def_var(v, x);
         }
         if self.split(r) {
@@ -461,7 +674,8 @@ impl<'g, 'b> Gen<'g, 'b> {
                 }
             };
             for (k, ty) in pieces(0, 0, size) {
-                let x = self.b.ins().load(ty, mem(), self.fr, at + k);
+                let fr = self.fr();
+                let x = self.b.ins().load(ty, mem(), fr, at + k);
                 let x = match ty == I64 {
                     true => x,
                     false => self.b.ins().uextend(I64, x),
@@ -493,11 +707,11 @@ impl<'g, 'b> Gen<'g, 'b> {
         match loc {
             Loc::Reg(r) => {
                 self.spill(r);
-                (self.fr, self.slot(r).at as i32)
+                (self.fr(), self.slot(r).at as i32)
             }
             Loc::In(r, off) => {
                 self.spill(r);
-                (self.fr, self.slot(r).at as i32 + off)
+                (self.fr(), self.slot(r).at as i32 + off)
             }
             Loc::At(a, off) => (a, off),
         }
@@ -616,7 +830,8 @@ impl<'g, 'b> Gen<'g, 'b> {
                     self.spill(r);
                 }
                 let u = self.iconst(i64::from(u));
-                self.call_kernel(K::Unwind, &[self.ctx, self.env, self.fr, u]);
+                let fr = self.fr();
+                self.call_kernel(K::Unwind, &[self.ctx, self.env, fr, u]);
             }
             let failed = self.failed;
             self.b.ins().jump(failed, &[]);
@@ -890,8 +1105,11 @@ impl<'g, 'b> Gen<'g, 'b> {
             self.spill(r);
         }
         let at = self.iconst(i64::from(self.at));
+        // What the typed engine runs reads the depth there.
+        self.tell_depth();
+        let fr = self.fr();
         let st = self
-            .call_kernel(K::Slow, &[self.ctx, self.env, self.fr, at])
+            .call_kernel(K::Slow, &[self.ctx, self.env, fr, at])
             .expect("a status");
         self.on_status(st);
         for &r in &regs {
@@ -1416,10 +1634,9 @@ impl<'g, 'b> Gen<'g, 'b> {
             Inst::Deep => {
                 // As the flow run in place would see it: one deeper (the
                 // depth is this flow's, one more than it was before it).
-                let (_, depth) = self.depth();
                 let ok = self.b.ins().icmp_imm_s(
                     IntCC::UnsignedLessThanOrEqual,
-                    depth,
+                    self.level,
                     MAX_DEPTH as i64 - 1,
                 );
                 let z = self.iconst(0);
@@ -2193,52 +2410,120 @@ impl<'g, 'b> Gen<'g, 'b> {
         self.read(Loc::Reg(r), &ps)
     }
 
-    /// `Call`: the callee's frame pushed on the engine's stack, the values
-    /// given copied into it, then its code called through its `Env`
-    /// (spec/typed.md §5.1: a status, the result written through `out`).
+    /// `Call` (spec/typed.md §6.20): the callee's code called through its
+    /// `Env` with the values given in machine registers ([`passes`]) and
+    /// this flow's depth; what it gives returned in one, or written through
+    /// `out` when it is not a word; a failure told in the context.
     fn call(&mut self, dst: Reg, call: u32) {
         let callee = &self.prog.flows[self.fl.callees[call as usize] as usize];
         let c = &self.fl.tir.calls[call as usize];
+        let (passes, arity) = passes(self.l, callee);
+        let word = gives_word(self.l, callee);
         let callees = self.b.ins().load(I64, mem(), self.env, ENV_CALLEES);
         let cenv = self.b.ins().load(I64, mem(), callees, (call * 8) as i32);
-        let words = self.b.ins().load(I64, mem(), cenv, ENV_WORDS);
-        let stack = self.b.ins().load(I64, mem(), self.ctx, CTX_STACK);
-        let top = self.b.ins().load(I64, mem(), stack, STACK_CUR);
-        let end = self.b.ins().load(I64, mem(), stack, STACK_END);
-        let bytes = self.b.ins().ishl_imm_s(words, 3);
-        let need = self.b.ins().iadd(top, bytes);
-        let fits = self.b.ins().icmp(IntCC::UnsignedLessThanOrEqual, need, end);
-        let fast = self.b.create_block();
-        let grow = self.b.create_block();
-        let go = self.b.create_block();
-        self.b.append_block_param(go, I64);
-        self.b.ins().brif(fits, fast, &[], grow, &[]);
-        self.b.switch_to_block(fast);
-        self.b.ins().store(mem(), need, stack, STACK_CUR);
-        self.b.ins().jump(go, &[top.into()]);
-        self.b.switch_to_block(grow);
-        self.b.set_cold_block(grow);
-        let nf = self.call_kernel(K::Grow, &[stack, words]).expect("a frame");
-        self.b.ins().jump(go, &[nf.into()]);
-        self.b.switch_to_block(go);
-        let nf = self.b.block_params(go)[0];
-        for (k, &r) in c.args.iter().enumerate() {
-            let to = callee.slots[callee.tir.inputs[k] as usize];
-            let n = self.size(r);
-            self.transfer(Loc::At(nf, to.at as i32), Loc::Reg(r), n);
-        }
         let code = self.b.ins().load(I64, mem(), cenv, ENV_CODE);
-        let out = self.addr_out(dst);
-        let sig = self.flow_sig;
-        let inst = self
-            .b
-            .ins()
-            .call_indirect(sig, code, &[self.ctx, cenv, nf, out]);
-        let st = self.b.inst_results(inst)[0];
-        self.b.ins().store(mem(), top, stack, STACK_CUR);
-        self.b.ins().store(mem(), end, stack, STACK_END);
-        self.on_status(st);
-        self.reload(dst);
+        let out = match word {
+            true => self.iconst(0),
+            false => self.addr_out(dst),
+        };
+        let mut args = vec![self.ctx, cenv, self.level, out];
+        let mut over = vec![];
+        for (k, &r) in c.args.iter().enumerate() {
+            match passes[k] {
+                Pass::Word => {
+                    let x = self.get(r);
+                    let x = match self.size(r) {
+                        1 => self.b.ins().uextend(I64, x),
+                        _ => x,
+                    };
+                    args.push(x);
+                }
+                Pass::Words(n) => {
+                    let ws = self.words_of(r, n as usize);
+                    args.extend(ws);
+                }
+                Pass::At => {
+                    let a = self.address(Loc::Reg(r));
+                    args.push(a);
+                }
+                Pass::Over(_) => {
+                    let a = self.address(Loc::Reg(r));
+                    over.push(a);
+                }
+            }
+        }
+        if !over.is_empty() {
+            let slot = self.b.create_sized_stack_slot(StackSlotData::new(
+                StackSlotKind::ExplicitSlot,
+                (over.len() * 8) as u32,
+                3,
+            ));
+            for (j, &a) in over.iter().enumerate() {
+                self.b.ins().stack_store(I64, a, slot, (j * 8) as i32);
+            }
+            let at = self.b.ins().stack_addr(I64, slot, 0);
+            args.push(at);
+        }
+        debug_assert_eq!(args.len(), 4 + arity, "the callee's arity");
+        let sig = self.flow_sig(arity);
+        let inst = self.b.ins().call_indirect(sig, code, &args);
+        let v = self.b.inst_results(inst)[0];
+        let failed = self.b.ins().load(I64, mem(), self.ctx, CTX_FAILED);
+        self.on_status(failed);
+        match word {
+            true => {
+                let v = match self.size(dst) {
+                    1 => self.b.ins().ireduce(I8, v),
+                    _ => v,
+                };
+                self.set(dst, v);
+            }
+            false => self.reload(dst),
+        }
+    }
+
+    /// The signature of a flow's code of `arity` words of arguments.
+    fn flow_sig(&mut self, arity: usize) -> SigRef {
+        if let Some(s) = self.flow_sigs.get(&arity) {
+            return *s;
+        }
+        let s = self.b.import_signature(flow_signature(self.cc, arity));
+        self.flow_sigs.insert(arity, s);
+        s
+    }
+
+    /// The bytes of register `r` as `n` words (the last one's bytes past
+    /// its size zero, or as they are in its machine words).
+    fn words_of(&mut self, r: Reg, n: usize) -> Vec<V> {
+        if self.split(r) {
+            return (0..n)
+                .map(|k| {
+                    let v = self.words[r as usize][k];
+                    self.b.use_var(v)
+                })
+                .collect();
+        }
+        let mut ws: Vec<Option<V>> = vec![None; n];
+        let size = self.size(r);
+        for (k, ty) in pieces(0, 0, size) {
+            let x = self.fload(ty, r, k);
+            let x = match ty == I64 {
+                true => x,
+                false => self.b.ins().uextend(I64, x),
+            };
+            let (wk, sh) = ((k / 8) as usize, k % 8);
+            let x = match sh {
+                0 => x,
+                _ => self.b.ins().ishl_imm_u(x, i64::from(sh * 8)),
+            };
+            ws[wk] = Some(match ws[wk] {
+                Some(w) => self.b.ins().bor(w, x),
+                None => x,
+            });
+        }
+        ws.into_iter()
+            .map(|w| w.unwrap_or_else(|| self.b.ins().iconst(I64, 0)))
+            .collect()
     }
 
     // ----- ends of blocks -----
@@ -2257,12 +2542,23 @@ impl<'g, 'b> Gen<'g, 'b> {
             }
             Term::Switch { src, table } => self.switch(src, table),
             Term::Ret { src } | Term::Yield { src } => {
-                let n = self.l.get(tir.gives).size;
-                let out = self.out;
-                self.transfer(Loc::At(out, 0), Loc::Reg(src), n);
+                let v = match gives_word(self.l, self.fl) {
+                    true => {
+                        let v = self.get(src);
+                        match self.size(src) {
+                            1 => self.b.ins().uextend(I64, v),
+                            _ => v,
+                        }
+                    }
+                    false => {
+                        let n = self.l.get(tir.gives).size;
+                        let out = self.out;
+                        self.transfer(Loc::At(out, 0), Loc::Reg(src), n);
+                        self.iconst(0)
+                    }
+                };
                 self.leave();
-                let z = self.iconst(0);
-                self.b.ins().return_(&[z]);
+                self.b.ins().return_(&[v]);
             }
             Term::Stop { src } | Term::NoMatch { src } => {
                 self.spill(src);
@@ -2276,7 +2572,8 @@ impl<'g, 'b> Gen<'g, 'b> {
     /// (nothing to unwind: the flow gave what it held to the end).
     fn end(&mut self, bi: BlockId) {
         let b = self.iconst(i64::from(bi));
-        self.call_kernel(K::End, &[self.ctx, self.env, self.fr, b]);
+        let fr = self.fr();
+        self.call_kernel(K::End, &[self.ctx, self.env, fr, b]);
         let failed = self.failed;
         self.b.ins().jump(failed, &[]);
     }
@@ -2398,8 +2695,9 @@ impl<'g, 'b> Gen<'g, 'b> {
                 self.spill(src);
                 let r = self.iconst(i64::from(src));
                 let t = self.iconst(i64::from(table));
+                let fr = self.fr();
                 let to = self
-                    .call_kernel(K::Switch, &[self.ctx, self.env, self.fr, r, t])
+                    .call_kernel(K::Switch, &[self.ctx, self.env, fr, r, t])
                     .expect("a block");
                 let mut targets: Vec<BlockId> = s.cases.iter().map(|(_, b)| *b).collect();
                 targets.sort_unstable();
@@ -2498,9 +2796,11 @@ fn in_words(l: &Layouts, t: TypeId) -> bool {
 ///   each time anyway; one that reaches them only on a rare path (a shared
 ///   text compared by the kernel, a message made on a failure) is held in
 ///   words, and written to the frame on that path;
-/// - an input the flow never writes stays in the frame, where its caller
-///   wrote it: read there where it is used, rather than held through the
-///   whole flow.
+/// - an input given by its address ([`Pass::At`]) that the flow never
+///   writes stays in the frame, where it is copied: read there where it
+///   is used, rather than held through the whole flow. One given in
+///   machine words ([`Pass::Words`]) is held by the same rule as the
+///   others (spec/typed.md §6.20).
 fn held_in_words(fl: &Flow, l: &Layouts) -> Vec<bool> {
     let tir = &fl.tir;
     let kind = |r: Reg| &l.get(fl.slots[r as usize].ty).kind;
@@ -2570,8 +2870,9 @@ fn held_in_words(fl: &Flow, l: &Layouts) -> Vec<bool> {
         }
     }
     let written = written.into_inner();
-    for &r in &tir.inputs {
-        if !written[r as usize] {
+    let (passes, _) = passes(l, fl);
+    for (&r, p) in tir.inputs.iter().zip(passes) {
+        if !written[r as usize] && matches!(p, Pass::At | Pass::Over(_)) {
             held[r as usize] = false;
         }
     }
