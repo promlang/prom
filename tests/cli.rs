@@ -322,7 +322,9 @@ fn build_with_the_front_end_written_in_prom() {
         return;
     }
     // The runtime library the executable links against.
-    let rt = common::runtime_lib(&exe).unwrap();
+    let Some(rt) = common::runtime_lib(&exe).unwrap() else {
+        return;
+    };
 
     let dir = shouting("prom-cli-build");
     let built = |args: &[&str]| {

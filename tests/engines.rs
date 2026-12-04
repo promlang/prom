@@ -407,7 +407,8 @@ fn prom_exe() -> PathBuf {
 
 /// The runtime library `prom build` links against (see
 /// [`common::runtime_lib`]), if `prom build` can run here: the native engine
-/// is built in, and the system has a C compiler to link with.
+/// is built in, the system has a C compiler to link with, and the sources
+/// have not changed since prom was built.
 #[cfg(unix)]
 fn can_build() -> Option<common::RuntimeLib> {
     if !Engine::native_available() {
@@ -423,7 +424,7 @@ fn can_build() -> Option<common::RuntimeLib> {
         eprintln!("skipped: no C compiler (`{cc}`) to link with");
         return None;
     }
-    Some(common::runtime_lib(&prom_exe()).unwrap())
+    common::runtime_lib(&prom_exe()).unwrap()
 }
 
 /// One run to compare: a flow of a file, its inputs as JSON, and the

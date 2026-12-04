@@ -18,7 +18,17 @@ impl Drop for RuntimeLib {
 
 /// Builds the runtime library for the `prom` at `prom` (`cargo build -p
 /// prom-rt`, with the same profile and target: `cargo test` does not build
-/// it) and gives a copy of the test's own.
+/// it) and gives a copy of the test's own; `None` (the test is skipped,
+/// and says why) when the sources changed after `prom` was built.
+///
+/// Cargo builds the library from the sources as they are when the test
+/// runs, which are not always those `prom` was built from: edit a file (or
+/// merge a branch) while `cargo test` runs, and the library is for another
+/// build of prom (`prom_rt_abi_<build>`), which `prom build` cannot link
+/// (the longer the tests take, as on a loaded machine, the likelier). No
+/// library can be built for that `prom` any more, so the test is skipped,
+/// naming the file; a library for another build when no source is newer
+/// than `prom` is an error.
 ///
 /// Cargo puts `libprom_rt.a` next to `prom` again on every build, even when
 /// nothing changed: it removes the file, then copies it back. A `prom
@@ -27,7 +37,7 @@ impl Drop for RuntimeLib {
 /// on a file next to it, held by one test process at a time, and while
 /// the lock is held the library is linked (or copied) to a name of this
 /// process's own, which no cargo run touches.
-pub fn runtime_lib(prom: &Path) -> Result<RuntimeLib, String> {
+pub fn runtime_lib(prom: &Path) -> Result<Option<RuntimeLib>, String> {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static COUNTER: AtomicUsize = AtomicUsize::new(0);
     let dir = prom.parent().ok_or("prom is in no folder")?;
@@ -75,5 +85,87 @@ pub fn runtime_lib(prom: &Path) -> Result<RuntimeLib, String> {
         .or_else(|_| std::fs::copy(&lib, &own.path).map(|_| ()))
         .map_err(|e| format!("cannot copy {}: {e}", lib.display()))?;
     drop(lock);
-    Ok(own)
+    let want = env!("PROM_NATIVE_BUILD");
+    match abi_of(&own.path) {
+        Some(got) if got == want => Ok(Some(own)),
+        got => {
+            let got = got.unwrap_or_else(|| "unknown".into());
+            match newer_source(prom) {
+                Some(f) => {
+                    eprintln!(
+                        "skipped: {} changed after {} was built, so the runtime library built now is for another build of prom ({got}, not {want}); run the tests again",
+                        f.display(),
+                        prom.display()
+                    );
+                    Ok(None)
+                }
+                None => Err(format!(
+                    "the runtime library {} is for build {got} of prom, and {} is build {want}, though no source changed since it was built",
+                    lib.display(),
+                    prom.display()
+                )),
+            }
+        }
+    }
+}
+
+/// The build of prom a runtime library is for: `<build>` of its symbol
+/// `prom_rt_abi_<build>`, found in the archive's symbol table (its first
+/// member, on macOS as on Linux).
+fn abi_of(lib: &Path) -> Option<String> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(lib).ok()?;
+    // The archive's magic, then the first member's header, whose size is
+    // at bytes 48..58.
+    let mut head = [0u8; 8 + 60];
+    f.read_exact(&mut head).ok()?;
+    if &head[..8] != b"!<arch>\n" {
+        return None;
+    }
+    let size: usize = std::str::from_utf8(&head[56..66])
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
+    let mut table = vec![0; size];
+    f.read_exact(&mut table).ok()?;
+    let key = b"prom_rt_abi_";
+    let at = table.windows(key.len()).position(|w| w == key)? + key.len();
+    let n = table[at..]
+        .iter()
+        .take_while(|b| b.is_ascii_hexdigit())
+        .count();
+    Some(String::from_utf8_lossy(&table[at..at + n]).into_owned())
+}
+
+/// A file the build of prom depends on (`build.rs`: `src/`, `selfhost/`,
+/// `Cargo.lock`; and the runtime library's own) that changed after `prom`
+/// was built, if one did.
+fn newer_source(prom: &Path) -> Option<PathBuf> {
+    fn newer(path: &Path, than: std::time::SystemTime) -> Option<PathBuf> {
+        let meta = std::fs::metadata(path).ok()?;
+        if !meta.is_dir() {
+            return meta
+                .modified()
+                .is_ok_and(|m| m > than)
+                .then(|| path.to_path_buf());
+        }
+        std::fs::read_dir(path)
+            .ok()?
+            .flatten()
+            .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+            .find_map(|e| newer(&e.path(), than))
+    }
+    let built = std::fs::metadata(prom).and_then(|m| m.modified()).ok()?;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    [
+        "src",
+        "selfhost",
+        "build.rs",
+        "Cargo.toml",
+        "Cargo.lock",
+        "rt",
+    ]
+    .iter()
+    .find_map(|p| newer(&root.join(p), built))
 }
