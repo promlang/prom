@@ -25,6 +25,8 @@ pub mod values;
 mod tests;
 
 pub use layout::{Kind, Layout, Layouts, Niche, Ptr};
+#[cfg(prom_native)]
+pub(crate) use mem::Arena;
 pub(crate) use mem::Made;
 pub(crate) use mem::image;
 pub use mem::track;

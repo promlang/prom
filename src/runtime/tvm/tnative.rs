@@ -75,6 +75,8 @@ pub(crate) struct Ctx {
     /// the typed engine runs something.
     depth: *mut usize,
     empty_list: *mut u8,
+    /// This thread's arena of blocks ([`crate::typed::Arena`]), or null.
+    arena: *mut u8,
     /// Not 0 once a flow failed: each caller then drops what it holds and
     /// returns, up to [`Runtime::tn_run`].
     failed: u64,
@@ -92,6 +94,7 @@ pub(crate) struct Ctx {
 pub(super) const CTX_STACK: i32 = offset_of!(Ctx, stack) as i32;
 pub(super) const CTX_DEPTH: i32 = offset_of!(Ctx, depth) as i32;
 pub(super) const CTX_EMPTY_LIST: i32 = offset_of!(Ctx, empty_list) as i32;
+pub(super) const CTX_ARENA: i32 = offset_of!(Ctx, arena) as i32;
 pub(super) const CTX_FAILED: i32 = offset_of!(Ctx, failed) as i32;
 pub(super) const CTX_KERNEL: i32 = offset_of!(Ctx, kernel) as i32;
 
@@ -294,9 +297,10 @@ pub(super) enum K {
     TableHas,
     Split,
     Lines,
+    Track,
 }
 
-const NK: usize = 23;
+const NK: usize = 24;
 
 /// For each [`K`]: how many words it takes, and whether it gives one.
 pub(super) const KERNEL_SIGS: [(usize, bool); NK] = [
@@ -316,13 +320,14 @@ pub(super) const KERNEL_SIGS: [(usize, bool); NK] = [
     (2, true),  // CharTest (text, f)
     (3, true),  // TextTest (a, b, f)
     (3, false), // Concat (dst, a, b)
-    (1, true),  // NewBlock (size)
+    (2, true),  // NewBlock (ctx, size)
     (5, false), // Widen (ctx, from type, to type, src, dst)
     (4, false), // Push (ctx, list type, list word, value)
     (5, false), // TableGet (ctx, table type << 32 | result type, table, key, dst)
     (4, true),  // TableHas (ctx, item type, table, key)
     (3, true),  // Split (dst, text, separator): whether it was split
     (2, false), // Lines (dst, text)
+    (2, false), // Track (block, made): debug builds
 ];
 
 fn kernel_table() -> [*const u8; NK] {
@@ -350,6 +355,7 @@ fn kernel_table() -> [*const u8; NK] {
         k_table_has as *const u8,
         k_split as *const u8,
         k_lines as *const u8,
+        k_track as *const u8,
     ]
 }
 
@@ -568,10 +574,10 @@ unsafe extern "C" fn k_frame(st: *mut NStack, bytes: u64) -> *mut u8 {
 unsafe extern "C" fn k_free(ctx: *mut Ctx, t: u64, b: *mut u8) {
     // SAFETY: as above.
     let o = unsafe { on(ctx, std::ptr::null()) };
-    let l = &o.prog.layouts;
+    let (l, arena) = (&o.prog.layouts, o.c.arena);
     let _ = status(o.c, || {
         // SAFETY: nothing holds the block any more.
-        unsafe { l.free_released(TypeId(t as u32), b) };
+        unsafe { l.free_released(TypeId(t as u32), b, arena) };
         Ok(())
     });
 }
@@ -662,9 +668,15 @@ unsafe extern "C" fn k_concat(dst: *mut Text, a: *const Text, b: *const Text) {
 }
 
 /// A new block of `size` bytes, zeroed, counted once.
-unsafe extern "C" fn k_new_block(size: u64) -> *mut u8 {
-    // SAFETY: a block of the size asked.
-    unsafe { Layouts::new_block(size as usize) }
+unsafe extern "C" fn k_new_block(ctx: *mut Ctx, size: u64) -> *mut u8 {
+    // SAFETY: a block of the size asked, from this thread's arena.
+    unsafe { Layouts::new_block_in(size as usize, (*ctx).arena) }
+}
+
+/// Notes that generated code took block `b` from the arena (`made` 1) or
+/// gave it back (0): debug builds count blocks.
+unsafe extern "C" fn k_track(b: *const u8, made: u64) {
+    crate::typed::Arena::noted(b, made != 0);
 }
 
 /// `add` of the value at `v` to the list of type `t` whose word is at
@@ -1114,6 +1126,7 @@ impl<'p> Runtime<'p, '_> {
                 stack: std::ptr::addr_of_mut!((*rt).tvm.native),
                 depth: std::ptr::addr_of_mut!((*rt).depth),
                 empty_list: Layouts::empty_list_block(),
+                arena: crate::typed::Arena::here(),
                 failed: 0,
                 kernel: kernel_table(),
                 rt: rt as *mut c_void,

@@ -116,9 +116,18 @@ impl Layouts {
     /// Frees block `b` of a value of type `t` whose last count was just
     /// given back (by native code, which counts blocks itself).
     #[cfg(prom_native)]
-    pub(crate) unsafe fn free_released(&self, t: TypeId, b: *mut u8) {
-        // SAFETY: nothing holds the block any more.
-        unsafe { self.free_block(t, b) }
+    pub(crate) unsafe fn free_released(&self, t: TypeId, b: *mut u8, arena: *mut u8) {
+        // SAFETY: nothing holds the block any more; the arena is this
+        // thread's (`Arena::here`), or none.
+        unsafe { self.free_block_in(super::reuse::Here::from_raw(arena), t, b) }
+    }
+
+    /// A new zeroed block of `size` bytes, counted once, from the arena
+    /// `arena` of this thread ([`super::Arena::here`]) or the allocator.
+    #[cfg(prom_native)]
+    pub(crate) unsafe fn new_block_in(size: usize, arena: *mut u8) -> *mut u8 {
+        // SAFETY: a block of the size asked.
+        unsafe { super::alloc_block_in(super::reuse::Here::from_raw(arena), size) }
     }
 
     pub(crate) unsafe fn list_len_cap(b: *const u8) -> (usize, usize) {

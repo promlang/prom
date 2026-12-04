@@ -265,9 +265,15 @@ fn raw_layout(size: usize) -> std::alloc::Layout {
 
 /// A new block of `size` bytes (the count included), zeroed, counted once.
 unsafe fn alloc_block(size: usize) -> *mut u8 {
+    // SAFETY: as the caller promises.
+    unsafe { alloc_block_in(reuse::here(), size) }
+}
+
+/// [`alloc_block`] with the thread's arena found already.
+unsafe fn alloc_block_in(here: reuse::Here, size: usize) -> *mut u8 {
     // SAFETY: a block taken from the arena is one of `size` bytes nothing
     // holds (spec/typed.md §4.8, §6.17).
-    let block = match unsafe { reuse::take(size, true) } {
+    let block = match unsafe { reuse::take_in(here, size, true) } {
         Some(b) => b,
         None => {
             let layout = raw_layout(size);
@@ -306,6 +312,42 @@ unsafe fn free_block_in(cache: reuse::Here, block: *mut u8, size: usize) {
     unsafe {
         if !reuse::give(cache, block, size) {
             std::alloc::dealloc(block, raw_layout(size))
+        }
+    }
+}
+
+/// What native code needs of this thread's arena of blocks (spec/typed.md
+/// §4.8, §6.20): its address (null when there is none), and where its
+/// lists are. A block of a size class the arena makes is taken from the
+/// head of its list (`heads[c]`, linked through the blocks' first words,
+/// `lens[c]` of them) and given back to it while it holds fewer than
+/// `most`; anything else goes through the kernel.
+pub(crate) struct Arena;
+
+impl Arena {
+    pub(crate) const HEADS: usize = reuse::HEADS;
+    pub(crate) const TAILS: usize = reuse::TAILS;
+    pub(crate) const LENS: usize = reuse::LENS;
+    pub(crate) const MOST: usize = reuse::MOST;
+
+    /// This thread's arena, for native code: null when blocks are not kept
+    /// (`PROM_BLOCK_CACHE=0`, Miri) or the thread is ending.
+    pub(crate) fn here() -> *mut u8 {
+        reuse::here().raw()
+    }
+
+    /// The size class of a block of `size` bytes in the arena, when it makes
+    /// blocks of that size.
+    pub(crate) fn class(size: usize) -> Option<usize> {
+        reuse::class_of(size)
+    }
+
+    /// Notes that native code made block `b` from the arena (`made`) or
+    /// gave it back (debug builds count blocks, [`track`]).
+    pub(crate) fn noted(b: *const u8, made: bool) {
+        match made {
+            true => track::made(b),
+            false => track::freed(b),
         }
     }
 }
@@ -390,7 +432,9 @@ mod reuse {
     const KEEP: usize = 64;
 
     /// A thread's arena: its lists, and the room left in its chunk, from
-    /// `bump` to `end` (zeroed: never handed out).
+    /// `bump` to `end` (zeroed: never handed out). Its lists are read and
+    /// written by native code too ([`super::Arena`]), at the offsets below.
+    #[repr(C)]
     struct Cache {
         heads: Lists,
         /// The last block of each list (when it is not empty), and how many
@@ -520,6 +564,43 @@ mod reuse {
     #[derive(Clone, Copy)]
     pub(in crate::typed) struct Here(*mut Cache);
 
+    impl Here {
+        /// The arena's address for native code: null when there is none or
+        /// it is off (then native code leaves every block to the kernel).
+        pub(in crate::typed) fn raw(self) -> *mut u8 {
+            if self.0.is_null() {
+                return std::ptr::null_mut();
+            }
+            // SAFETY: this thread's arena, the thread running.
+            match unsafe { (*self.0).on } {
+                true => self.0 as *mut u8,
+                false => std::ptr::null_mut(),
+            }
+        }
+
+        /// The arena whose address [`Here::raw`] gave (on this thread).
+        pub(in crate::typed) fn from_raw(p: *mut u8) -> Here {
+            match p.is_null() {
+                true => here(),
+                false => Here(p as *mut Cache),
+            }
+        }
+    }
+
+    /// Where native code finds a list's first block, its last, and how
+    /// many it holds: the offset of size class 0 in the arena, 8 bytes a
+    /// class.
+    pub(in crate::typed) const HEADS: usize = std::mem::offset_of!(Cache, heads);
+    pub(in crate::typed) const TAILS: usize = std::mem::offset_of!(Cache, tails);
+    pub(in crate::typed) const LENS: usize = std::mem::offset_of!(Cache, lens);
+    /// The most blocks a list holds before it goes to the pool.
+    pub(in crate::typed) const MOST: usize = KEEP;
+
+    /// [`class`] for native code.
+    pub(in crate::typed) fn class_of(size: usize) -> Option<usize> {
+        class(size)
+    }
+
     /// This thread's arena.
     #[inline]
     pub(in crate::typed) fn here() -> Here {
@@ -612,8 +693,18 @@ mod reuse {
     /// The block given is the caller's, as from the allocator.
     #[inline]
     pub(super) unsafe fn take(size: usize, zero: bool) -> Option<*mut u8> {
+        // SAFETY: as the caller promises.
+        unsafe { take_in(here(), size, zero) }
+    }
+
+    /// [`take`] with the thread's arena found already.
+    ///
+    /// # Safety
+    /// As [`take`]; `here` was found on this thread.
+    #[inline]
+    pub(super) unsafe fn take_in(here: Here, size: usize, zero: bool) -> Option<*mut u8> {
         let c = class(size)?;
-        let Here(cache) = here();
+        let Here(cache) = here;
         if cache.is_null() {
             // SAFETY: as the caller promises.
             return unsafe { take_shared(c, size, zero) };
