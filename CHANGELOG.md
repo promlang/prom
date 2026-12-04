@@ -8,6 +8,21 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Changed
 
+- The typed program kept in the user's cache and its machine code are ready
+  sooner (PROM-70, M9 T13; spec/typed.md §6.12): the verifier's count
+  balance and the frames' zeroing no longer allocate for each block and
+  instruction, each kept flow is verified as soon as it is read, the
+  largest first; a flow's code is found by a fingerprint fed by `Hash`
+  instead of its `Debug` text, and the code of a whole program is kept in
+  one entry of `.prom-cache/native/` (read ahead, while the program is
+  made), used only when every flow compiled is the one it was written for.
+  Every entry of `.prom-cache/` and of the user's cache is now
+  `prom-cache 4`. Measured (Apple M1 Max): `prom check --selfhost
+  selfhost` warm 30.7 → 26.5 ms on `native` and 40.3 → 37.0 ms on `vm`,
+  `--no-cache` 64.9 → 58.6 ms, `examples/support` warm 15.3 → 12.7 ms; a
+  fresh user cache within the noise. The code of a program takes twice
+  the room in the cache (its flows' entries and the pack).
+
 - `prom check --selfhost` keeps what the prom parser gives for each file
   typed on the typed engines (PROM-69, M9 T12; spec/typed.md §6.11): in
   `.prom-cache/selfhost-typed/`, as images of typed memory that load

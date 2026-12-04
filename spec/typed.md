@@ -2515,6 +2515,177 @@ on every example and `selfhost/` with `native` and `vm`, cold, warm and
 `--no-cache`, and with `vm-dyn`, `native-dyn` and `tree` on `selfhost/`
 and two examples.
 
+### 6.12. The kept program and its code ready sooner, as built (PROM-70)
+
+PROM-70 makes the typed program kept in the user's cache (§6.10) and its
+machine code ready sooner in a warm `prom check --selfhost`. The code is
+in `src/runtime/tir/balance.rs` (the count balance), `src/runtime/tvm/ops.rs`
+(the frames' zeroing), `src/runtime/tir/keep.rs` (reading the kept flows)
+and `src/runtime/tvm/tnative.rs` (fingerprints, the pack).
+
+**Profiled first.** A warm `prom check --selfhost selfhost` on `native`
+before, with marks printed from the start of the process (a build made
+for the measure; medians of 15 runs): the selfhost programs loaded at
+1.9 ms, the kept types read by 2.7 ms, the kept flows read by 5.0 ms and
+verified by 8.2 ms, their operations made by 10.6 ms (the program ready),
+the machine code in place at 16.0 ms, the run over at 26.1 ms. Thread time
+summed over all threads in those runs: reading the flows 11-22 ms,
+verifying them 16-29 ms (21 ms of it the count balance), making the
+operations 3.5-4 ms and the frames' zeroing 12-14 ms; the code's
+fingerprints 9-12 ms and reading the 320 entries of code 12-17 ms. On one
+thread, alone, for the 320 flows: verifying 11.8 ms, the zeroing 8.0 ms,
+the fingerprints 7.5 ms, reading about 3 ms, the operations about 2 ms.
+And the threads scaled badly: 8 of them verified in 2.2 ms what one did in
+8 ms, most of their samples in `malloc` and `free`. So the program was
+late because of the verifier and the zeroing, and their allocations, more
+than because its passes ran one after the other; and the code was late
+because of the fingerprints and the 320 files.
+
+- **The count balance (§4.4) without allocating.** Its state was a `Vec`
+  of each part's state, a view holding the `Vec` of what it is a view of:
+  each block cloned them all, each part dropped or moved scanned every
+  part for views of it, each instruction that may fail scanned every part
+  for what it holds, and each instruction made a hash map and vectors.
+  The lists views are of are now kept once per flow and named by a number
+  (a state is 8 bytes, copied as such); the parts held and the views are
+  also sets of bits, which those scans go through instead; the work list is
+  a heap; an instruction's few states are small arrays. The verifier also
+  wrote a message for every constant and conversion that passed (`format!`
+  of a constant and its type); now only for those that fail. One thread:
+  11.8 → 7.0 ms; 8 threads: 2.2 → 2.0 ms alone, far better in the process,
+  where the threads no longer wait on the allocator for each other.
+- **The frames' zeroing (§6.6) with sets of bits.** What is surely
+  written where each block starts was a `Vec<bool>` per block, worked out
+  in rounds over every block, with the registers each instruction reads
+  and writes collected in new `Vec`s: now 64 registers to a word, a work
+  list, nothing allocated per instruction. One thread: 8.0 → 1.1 ms.
+- **Read and verified in one pass.** Each kept flow is verified as soon
+  as it is read, on the thread that read it (`Runtime::verify_one`, what
+  `Runtime::verify_owned` checks of each flow); the calls are still
+  checked against the flows they run once all are read. The threads take
+  the largest flows first (`par_each_costed`), here, in `verify_owned`,
+  and for the operations, so that a long flow is not left to the end.
+- **Fingerprints fed by `Hash`.** A flow's fingerprint was two SipHash-1-3
+  of the `Debug` text of what the code generator reads; it is now two
+  SipHash-1-3 of the bytes `Hash` feeds for the same parts (each number at
+  its width, each slice after its length, each variant after its number;
+  constants as their kind then their bits or bytes), written to one buffer
+  and hashed once. One thread: 7.5 → 1.0 ms.
+- **The code of the whole program in one entry, its pack.** Once the code
+  of every flow compiled is in place, it is also written to one entry of
+  `.prom-cache/native/`: its key is the key of each flow's entries (the
+  build of prom, `PROM_NATIVE_BUILD`, the target and Cranelift's
+  settings, the kernel, the size of the context, the fingerprint of the
+  layouts), its text a fixed one (so one pack per cache root and key,
+  written over when another program is compiled there), its payload the
+  fingerprint of the program (of each flow, whether it is compiled, its
+  fingerprint and its level), then each flow compiled, in order: its
+  number, fingerprint, level and code. A warm process reads that file
+  (2.3 MB for the selfhost programs) instead of 320. When the pack is
+  missing, broken or not the program's, each flow's own entry is looked
+  for as before, the flows missing compiled, and the pack written again.
+- **Read ahead.** On `native`, when the typed program is read from the
+  user's cache, its types' layouts are known about 5 ms before its flows
+  are verified: `Runtime::prepare` then reads the pack and loads its code
+  on a thread of its own (`Runtime::read_code_ahead`), and the code is put
+  in place as soon as the program is made, if the pack is the program's;
+  else its memory is freed and the code found as above. About 0.4 ms of a
+  warm check (measured with and without, alternated).
+
+**Why the code is never another program's.** A flow's code is put in
+place from a pack only when (1) the entry is whole and for exactly the key
+the flow's own entry would have, compared in full (`read_entry`): the same
+build of prom, `PROM_NATIVE_BUILD`, target, Cranelift settings, kernel,
+context and layouts (the pack read ahead is used only when the program was
+made with the very layouts its key was made from, `Arc::ptr_eq`); (2) its
+program fingerprint is the program's; and (3) its list of flows compiled
+is the program's, flow for flow: the same number, the same fingerprint,
+the same level (`pack_is_for`). The fingerprint is of exactly the parts
+the `Debug` one was of (the slots, inputs, `gives`, frame and
+`max_repeat`; each block's instructions, end and unwinds; the constants,
+lists, records, switches and unwinds; the zeroing; each call's arguments
+and where the flow it runs keeps its inputs), and the bytes fed are a
+prefix-free encoding of them, so two flows feed the same bytes only when
+those parts are the same: what the old fingerprint told apart, the new
+one does (up to a collision of 128 bits, as before). So a flow gets code
+from a pack only where its own entry would have given it, and then only
+in the same place of the same program.
+`fingerprints_tell_flows_apart_as_their_text_did` checks that two flows of
+the selfhost programs and of the tests have the same fingerprint exactly
+when they had the same `Debug` one, flows changed in one part each
+(a slot, the frame, the zeroing, a constant) included.
+
+**Still verified.** Every kept flow passes the same verifier as before
+(§6.10) before the program is used, now flow by flow as each is read; the
+program is made again if any fails. The count balance was rewritten for
+speed, not changed in what it accepts: while it was rewritten, the checker
+before was kept beside it and gave the same verdict and the same message
+on every flow of the selfhost programs and of the ownership fixture, each
+with one count changed (each drop and copy taken out, each made twice,
+each move made a copy: 7,526 programs, all but one refused by both);
+`the_count_balance_refuses_one_count_changed` keeps the refusals, and the
+tests of the verifier on hand-made TIR are unchanged.
+
+**Tried and dropped.** Fewer threads for loading the images of
+`.prom-cache/selfhost-typed/` (2 or 4 instead of 8) to leave the cores to
+the program: within the noise (0.1-0.5 ms either way), and 1 thread is
+4 ms slower; 8 stays. Reading the pack ahead was kept, but it gains less
+than the code ready 1.9 ms sooner suggests: the run's first milliseconds
+are not much slower on the typed VM.
+
+**Version.** Entries are now `prom-cache 4`: each flow's code is found by
+the new fingerprint, and the pack is new; every entry an earlier prom
+wrote is a miss, made again once. The pack takes as much room as the
+entries of the flows it holds (2.3 MB more in the user's cache for the
+selfhost programs, the same again in a project's `.prom-cache/native/`
+for its own program).
+
+**Measured** (Apple M1 Max, release build, wall time, `origin/main` and
+this branch alternated, best of 31 for the warm checks, 21 for
+`examples/support`, 15 for the others and 7 for a fresh user cache; a
+machine shared with other work, ±1-2 ms; the medians move as the bests
+do). "Cold" removes `.prom-cache/selfhost/` and
+`.prom-cache/selfhost-typed/` before each run; "no user cache" is
+`PROM_CACHE_DIR=`; "fresh user cache" an empty one each run (the program
+made, compiled and written).
+
+| `prom check --selfhost` | before | after |
+|---|---|---|
+| `selfhost`, warm, `native` | 30.7 ms | 26.5 ms |
+| the same, `vm` | 40.3 ms | 37.0 ms |
+| cold, `native` / `vm` | 69.8 / 139.3 ms | 64.1 / 135.1 ms |
+| `--no-cache`, user cache filled, `native` / `vm` | 64.9 / 135.5 ms | 58.6 / 132.9 ms |
+| no user cache, `native` / `vm` | 67.0 / 60.3 ms | 65.0 / 59.2 ms |
+| fresh user cache, `native` | 65.5 ms | 67.6 ms |
+| `examples/support`, warm, `native` / `vm` | 15.3 / 14.9 ms | 12.7 / 12.4 ms |
+
+The warm check is 4.2 ms faster on `native` (14%) and 3.3 ms on `vm`;
+every check that reads the kept program gains as much (a small project
+2.6 ms, 17%), and a check that makes it gains from the faster verifier
+and zeroing too. A fresh user cache is the same within the noise (the
+pack is written after the code is in place). The targets of §6.10
+(`native` ≤ 30 ms, `vm` ≤ 40 ms) are now met. What is left of a warm run
+on `native` (medians of 15, from the start of the process): the kept
+types read at 2.6 ms, the flows read and verified by 7.3 ms, the program
+ready at 8.9 ms, its code in place at 9.7 ms, the run over at 21.7 ms,
+the process at 22.4 ms. The checker's own run (about 12.8 ms) is now more
+than half of it; the next steps are there, and in reading the kept flows
+(about 3 ms of threads' time, most of it allocating).
+
+Tested: `runtime::tvm::keep_tests` (the fingerprints, as above; a pack is
+read back as written and is the code of a program only for its
+fingerprint and each flow's, cut anywhere, lengthened or of another
+version it is not read, any byte changed never makes it panic; the
+zeroing is the one before for every flow); `runtime::tir::own_tests`
+(the count balance, as above); `tests/cache.rs`
+(`bad_native_code_packs_are_misses`: the pack written, then read whole; a
+missing, cut, changed, unreadable, old or another build's pack is a miss,
+the report the same and the pack written again byte for byte);
+`tests/engines.rs` (the native code cache with its pack); the whole
+suite; `--selfhost=compare` with `native` and `vm` on every example and
+`selfhost/`, cold, warm, with and without `--no-cache`, and with the user
+cache empty, filled and off; `scripts/native-smoke.sh`.
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged
@@ -2666,3 +2837,4 @@ cargo test --release --test typed_proto -- --ignored --nocapture --test-threads=
 | T10 | Toward Rust | Reuse of dying blocks, closed record types (no `extra`), inlining of small flows in TIR, bounds checks hoisted out of loops, Cranelift `opt_level` per flow. | T7 | Benchmarks against the Rust front end; `tests/engines.rs` | Selfhost check toward 10-15 ms |
 | T11 | Benchmark harness | The kernels of `bench/typed/` and the selfhost phases timed on every engine against Rust, in CI (no thresholds at first, recorded per release). | T6 | — | Keeps the gains |
 | T12 | The selfhost cache typed | `.prom-cache/selfhost-typed/`: what the prom parser gives kept as typed images, loaded in place and given to the run typed, the run's reads taken typed; the selfhost programs loaded on threads (§6.11). | T10 | Images load back as the values; bad images are not loaded and never panic; values given and taken typed are the values given and given back on every engine; `--selfhost=compare` cold and warm | Warm selfhost check 33.9 → 30.6 ms, cold 86.1 → 67.7 ms (measured) |
+| T13 | The kept program ready sooner | The count balance and the frames' zeroing without allocating, kept flows verified as each is read, the largest first; fingerprints fed by `Hash`; the code of a whole program in one entry, read ahead (§6.12). | T12 | Fingerprints tell flows apart as before; packs bad or of another program are misses and never panic; the count balance as before on flows with one count changed; `--selfhost=compare` cold and warm | Warm selfhost check 30.7 → 26.5 ms, `vm` 40.3 → 37.0 ms (measured) |
