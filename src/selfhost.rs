@@ -195,6 +195,9 @@ pub struct Session {
     disk: Option<SelfhostCache>,
     /// Whether what is read is kept in memory (`read`).
     keep: bool,
+    /// Whether the process ends right after the check
+    /// ([`Session::exiting`]).
+    exiting: bool,
 }
 
 impl Default for Session {
@@ -203,6 +206,7 @@ impl Default for Session {
             read: HashMap::new(),
             disk: None,
             keep: true,
+            exiting: false,
         }
     }
 }
@@ -228,6 +232,18 @@ impl Session {
             read: HashMap::new(),
             disk: Some(disk),
             keep: false,
+            exiting: false,
+        }
+    }
+
+    /// The same session, for a process that ends right after its check
+    /// (`prom check --selfhost`): the files' tokens and trees, which the
+    /// check's run would let go of at its end, block by block, are left to
+    /// the end of the process instead (on the typed engines).
+    pub fn exiting(self) -> Self {
+        Session {
+            exiting: true,
+            ..self
         }
     }
 
@@ -489,8 +505,15 @@ impl Session {
             }),
             _ => None,
         };
-        // What is read is kept typed: taken typed from the run.
-        let take = (give && typed.is_some()).then_some("reads");
+        // What is read is kept typed: taken typed from the run. Else, in a
+        // process about to end, the files as the checker had them are taken
+        // typed and never let go of.
+        let hold = self.exiting && !give && Engine::default_engine().takes_typed();
+        let take = match (give && typed.is_some(), hold) {
+            (true, _) => Some("reads"),
+            (false, true) => Some("held"),
+            _ => None,
+        };
         let (out, taken) = self.run_typed(
             selfhost().checker,
             "check_sources",
@@ -498,10 +521,20 @@ impl Session {
                 ("project", input),
                 ("sources", Value::list(sources)),
                 ("give_reads", Value::Bool(give)),
+                ("hold", Value::Bool(hold)),
             ],
             given,
             take,
         )?;
+        let taken = match hold {
+            true => {
+                // Left to the end of the process: what freeing them would
+                // take is time the command need not spend.
+                std::mem::forget(taken);
+                None
+            }
+            false => taken,
+        };
         let Value::Record(out) = out else {
             return Err("check_sources gives a record".into());
         };
@@ -781,9 +814,12 @@ fn front_end(
     let root = shown_root(&project);
     // The native code of the checker's flows is kept in the user's cache
     // (`load_selfhost`), not the project's.
-    let session = || match use_cache {
-        true => Session::with_cache(SelfhostCache::new(&project.root, sources_hash())),
-        false => Session::once(),
+    let session = || {
+        match use_cache {
+            true => Session::with_cache(SelfhostCache::new(&project.root, sources_hash())),
+            false => Session::once(),
+        }
+        .exiting()
     };
     let out = on_large_stack(|| {
         let mut s = session();

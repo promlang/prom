@@ -50,6 +50,7 @@ source_file has:
 checked has:
     report: report
     reads: list of parser.file_read "for each file given without its `read`, in order, what the lexer and the parser gave, when asked for; empty otherwise"
+    held: list of source_module "with `hold`, the files as the checker had them, for the caller to let go of (or not, when its process ends right after); empty otherwise"
 
 # A document a question can be given with `with`: a `.md` or `.txt` file.
 document has:
@@ -502,8 +503,9 @@ flow check project as project, gives report:
 # the checker as the parser made them. This is what `prom check --selfhost`
 # runs (src/selfhost.rs); `project.modules` is not looked at. With
 # `give_reads`, what was read here is given back too, for the caller to
-# keep.
-flow check_sources project as project and sources as list of source_file and give_reads as yes/no, gives checked:
+# keep. With `hold`, the files' tokens and trees are given back rather than
+# let go of here, at the end of the run.
+flow check_sources project as project and sources as list of source_file and give_reads as yes/no and hold as yes/no, gives checked:
     set modules to []
     set reads to []
     for each f in sources:
@@ -514,9 +516,15 @@ flow check_sources project as project and sources as list of source_file and giv
             if give_reads:
                 add read to reads
             add (run source_module_of with f: f, read: read) to modules
+    set whole to project with modules: modules
+    set report to run check with project: whole
+    set held to []
+    if hold:
+        set held to whole.modules
     finish with checked:
-        report: run check with project: (project with modules: modules)
+        report: report
         reads: reads
+        held: held
 
 flow source_module_of f as source_file and read as parser.file_read, gives source_module:
     finish with source_module:
