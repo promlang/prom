@@ -60,10 +60,15 @@ pub const TEXT_DATA_AT: usize = 16;
 /// its count.
 pub const TEXT_BYTES_AT: usize = std::mem::size_of::<usize>();
 
+/// Where the length in bytes of a shared string is, in the string: just
+/// after the address of its first byte.
+pub const TEXT_SIZE_AT: usize = 2 * std::mem::size_of::<usize>();
+
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<Text>() == 24);
 const _: () = assert!(std::mem::offset_of!(Text, data) == TEXT_DATA_AT);
 const _: () = assert!(std::mem::offset_of!(TextData, bytes) == TEXT_BYTES_AT);
+const _: () = assert!(std::mem::offset_of!(TextData, size) == TEXT_SIZE_AT);
 
 // The shared string has a signed count (`value::count`, spec/typed.md
 // §4.5): every string a text is made with is marked shared between threads
@@ -107,6 +112,10 @@ pub(super) struct TextData {
     /// code can read a character without calling the runtime (`part(t, i,
     /// i)` of an ASCII text). Set again whenever `s` changes.
     bytes: *const u8,
+    /// The length of `s` in bytes, at [`TEXT_SIZE_AT`], so that generated
+    /// code knows how far past a view it may read (several characters of
+    /// an ASCII text at once). Set again whenever `s` changes.
+    size: usize,
     pub(super) s: String,
     ascii: bool,
     /// For a string that is not all ASCII: the byte offset of each character,
@@ -204,6 +213,7 @@ impl Text {
             Text::view_of_new(TextData {
                 count: AtomicIsize::new(-1),
                 bytes: s.as_ptr(),
+                size: s.len(),
                 s,
                 ascii,
                 index: OnceLock::new(),
@@ -673,6 +683,7 @@ impl Text {
                     let data = unsafe { &mut *(self.data as *mut TextData) };
                     data.s.push_str(more);
                     data.bytes = data.s.as_ptr();
+                    data.size = data.s.len();
                     data.ascii &= more.is_ascii();
                     data.index = OnceLock::new();
                     let end = offset(data.s.len());
@@ -736,6 +747,7 @@ impl KeptString {
             count: AtomicIsize::new(count::IMMORTAL),
             ascii: s.is_ascii(),
             bytes: s.as_ptr(),
+            size: s.len(),
             s,
             index: OnceLock::new(),
         });

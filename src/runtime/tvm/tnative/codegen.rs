@@ -28,7 +28,7 @@ use crate::typed::layout::{Body, NUMBER_FRACTION, NUMBER_WHOLE};
 use crate::typed::{HEAD, LIST_CAP, LIST_ITEMS, LIST_LEN, VARIANT_FIELDS};
 use crate::typed::{Kind, Layouts, Niche, Ptr};
 use crate::types::TypeId;
-use crate::value::{TEXT_BYTES_AT, TEXT_DATA_AT, Text, Value};
+use crate::value::{TEXT_BYTES_AT, TEXT_DATA_AT, TEXT_SIZE_AT, Text, Value};
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
     AbiParam, AtomicRmwOp, Block, InstBuilder, MemFlagsData, SigRef, Signature, Type, Value as V,
@@ -97,8 +97,6 @@ pub(super) struct Gen<'g, 'b> {
     env: V,
     fr: V,
     out: V,
-    depth_at: V,
-    depth: V,
     blocks: Vec<Block>,
     /// The registers kept in machine registers, and their type.
     vars: Vec<Option<(Variable, Type)>>,
@@ -146,7 +144,6 @@ impl<'g, 'b> Gen<'g, 'b> {
             .collect();
         let blocks = fl.tir.blocks.iter().map(|_| b.create_block()).collect();
         let const_texts = const_texts(fl);
-        let dummy = p[0];
         Gen {
             b,
             fl,
@@ -158,8 +155,6 @@ impl<'g, 'b> Gen<'g, 'b> {
             env: p[1],
             fr: p[2],
             out: p[3],
-            depth_at: dummy,
-            depth: dummy,
             blocks,
             vars,
             const_texts,
@@ -182,8 +177,6 @@ impl<'g, 'b> Gen<'g, 'b> {
         // The depth of flows running each other: checked, one more.
         let depth_at = self.b.ins().load(I64, mem(), self.ctx, CTX_DEPTH);
         let depth = self.b.ins().load(I64, mem(), depth_at, 0);
-        self.depth_at = depth_at;
-        self.depth = depth;
         let deep =
             self.b
                 .ins()
@@ -246,9 +239,26 @@ impl<'g, 'b> Gen<'g, 'b> {
         let failed = self.failed;
         self.b.switch_to_block(failed);
         self.b.set_cold_block(failed);
-        self.b.ins().store(mem(), self.depth, self.depth_at, 0);
+        self.leave();
         let one = self.b.ins().iconst(I64, 1);
         self.b.ins().return_(&[one]);
+    }
+
+    /// Where the depth of flows running each other is, and what it is now:
+    /// read again where it is needed rather than kept from the start (a
+    /// machine register less held through the whole flow).
+    fn depth(&mut self) -> (V, V) {
+        let at = self.b.ins().load(I64, mem(), self.ctx, CTX_DEPTH);
+        let depth = self.b.ins().load(I64, mem(), at, 0);
+        (at, depth)
+    }
+
+    /// The depth as it was before this flow ran: every flow it ran has
+    /// put it back as it found it, so it is one less than now.
+    fn leave(&mut self) {
+        let (at, depth) = self.depth();
+        let d = self.b.ins().iadd_imm_s(depth, -1);
+        self.b.ins().store(mem(), d, at, 0);
     }
 
     fn slot(&self, r: Reg) -> Slot {
@@ -1167,10 +1177,12 @@ impl<'g, 'b> Gen<'g, 'b> {
                 self.set(dst, r);
             }
             Inst::Deep => {
-                // As the flow run in place would see it: one deeper.
+                // As the flow run in place would see it: one deeper (the
+                // depth is this flow's, one more than it was before it).
+                let (_, depth) = self.depth();
                 let ok = self.b.ins().icmp_imm_s(
-                    IntCC::UnsignedLessThan,
-                    self.depth,
+                    IntCC::UnsignedLessThanOrEqual,
+                    depth,
                     MAX_DEPTH as i64 - 1,
                 );
                 let z = self.iconst(0);
@@ -1593,7 +1605,9 @@ impl<'g, 'b> Gen<'g, 'b> {
     /// lexers' `part(line, col, col)`) is read here: from a text kept in
     /// place, or from the string a view shares, whose first byte it holds
     /// at [`TEXT_BYTES_AT`]; the character is a text kept in place, as
-    /// `Text::chars_range` makes it. Anything else goes to the kernel.
+    /// `Text::chars_range` makes it. So are a few characters of an ASCII
+    /// text, at most a text kept in place (a name cut out of a line:
+    /// [`Gen::part_short`]). Anything else goes to the kernel.
     fn part_text(&mut self, dst: Reg, t: Reg, from: Reg, to: Reg) {
         let (from, to) = (self.get(from), self.get(to));
         let a = self.addr(t);
@@ -1610,7 +1624,10 @@ impl<'g, 'b> Gen<'g, 'b> {
         let w0 = self.b.ins().load(I64, mem(), a, 0);
         let data = self.b.ins().load(I64, mem(), a, TEXT_DATA_AT as i32);
         let check = self.b.create_block();
-        self.b.ins().brif(one, check, &[], slow, &[]);
+        let range = self.b.create_block();
+        self.b.ins().brif(one, check, &[], range, &[]);
+        self.b.switch_to_block(range);
+        self.part_short(dst, a, from, to, w0, data, done, slow);
         self.b.switch_to_block(check);
         self.b.ins().brif(data, view, &[], inline, &[]);
 
@@ -1668,6 +1685,114 @@ impl<'g, 'b> Gen<'g, 'b> {
         self.call_kernel(K::PartText, &[d, a, from, to]);
         self.b.ins().jump(done, &[]);
         self.b.switch_to_block(done);
+    }
+
+    /// `part(t, from, to)` of `from` < `to` (the text at `a`, its first
+    /// word `w0` and its data word `data` loaded), when the text is all
+    /// ASCII and the characters are in it and at most [`crate::value::INLINE`]
+    /// of them: a text kept in place, as `Text::chars_range` makes it, its
+    /// bytes after the characters zero. Jumps to `done` when made, else to
+    /// `slow`.
+    ///
+    /// The characters are cut out of 16 bytes read at once: the two words
+    /// of a text kept in place (shifted), or 16 bytes of the shared string
+    /// from the first character, when the string has them (it is read up
+    /// to its length, [`TEXT_SIZE_AT`], never past).
+    #[allow(clippy::too_many_arguments)]
+    fn part_short(&mut self, dst: Reg, a: V, from: V, to: V, w0: V, data: V, done: Block, slow: Block) {
+        let i128t = types::I128;
+        // `k`, the first character's place from 0, and `n`, how many: in
+        // range when `k` < the length, counted unsigned (so `from` < 1 is
+        // not), `n - 1` < 14 (so `to` < `from` is not), `k + n` at most the
+        // length. Wrapping arithmetic: values out of range only fail these.
+        let k = self.b.ins().iadd_imm_s(from, -1);
+        let n = self.b.ins().isub(to, k);
+        let n1 = self.b.ins().iadd_imm_s(n, -1);
+        let few = self.b.ins().icmp_imm_s(IntCC::UnsignedLessThan, n1, crate::value::INLINE as i64);
+        let inline = self.b.create_block();
+        let view = self.b.create_block();
+        let cut = self.b.create_block();
+        self.b.append_block_param(cut, i128t);
+        let sized = self.b.create_block();
+        self.b.ins().brif(few, sized, &[], slow, &[]);
+        self.b.switch_to_block(sized);
+        self.b.ins().brif(data, view, &[], inline, &[]);
+
+        // Kept in place: bytes and characters at 0 and 1, the bytes at 2.
+        self.b.switch_to_block(inline);
+        let bytes = self.b.ins().band_imm_s(w0, 0xff);
+        let chars = self.b.ins().ushr_imm_u(w0, 8);
+        let chars = self.b.ins().band_imm_s(chars, 0xff);
+        let ascii = self.b.ins().icmp(IntCC::Equal, bytes, chars);
+        let end = self.b.ins().iadd(k, n);
+        let inside = self.b.ins().icmp(IntCC::UnsignedLessThanOrEqual, end, bytes);
+        let starts = self.b.ins().icmp(IntCC::UnsignedLessThan, k, bytes);
+        let ok = self.b.ins().band(ascii, inside);
+        let ok = self.b.ins().band(ok, starts);
+        let take = self.b.create_block();
+        self.b.ins().brif(ok, take, &[], slow, &[]);
+        self.b.switch_to_block(take);
+        let w1 = self.b.ins().load(I64, mem(), a, 8);
+        let whole = self.b.ins().iconcat(w0, w1);
+        let skip = self.b.ins().iadd_imm_s(k, 2);
+        let skip = self.b.ins().ishl_imm_u(skip, 3);
+        let v = self.b.ins().ushr(whole, skip);
+        self.b.ins().jump(cut, &[v.into()]);
+
+        // A view: `start`, `end`, `char_start`, `char_end`, four bytes
+        // each; all ASCII when it has as many bytes as characters. The
+        // 16 bytes from the first character must be in the string.
+        self.b.switch_to_block(view);
+        let w1 = self.b.ins().load(I64, mem(), a, 8);
+        let start = self.b.ins().band_imm_s(w0, 0xffff_ffff);
+        let vend = self.b.ins().ushr_imm_u(w0, 32);
+        let cs = self.b.ins().band_imm_s(w1, 0xffff_ffff);
+        let ce = self.b.ins().ushr_imm_u(w1, 32);
+        let len = self.b.ins().isub(vend, start);
+        let chars = self.b.ins().isub(ce, cs);
+        let ascii = self.b.ins().icmp(IntCC::Equal, len, chars);
+        let end = self.b.ins().iadd(k, n);
+        let inside = self.b.ins().icmp(IntCC::UnsignedLessThanOrEqual, end, len);
+        let starts = self.b.ins().icmp(IntCC::UnsignedLessThan, k, len);
+        let ok = self.b.ins().band(ascii, inside);
+        let ok = self.b.ins().band(ok, starts);
+        let at = self.b.ins().iadd(start, k);
+        let size = self.b.ins().load(I64, mem(), data, TEXT_SIZE_AT as i32);
+        let last = self.b.ins().iadd_imm_s(at, 16);
+        let room = self.b.ins().icmp(IntCC::UnsignedLessThanOrEqual, last, size);
+        let ok = self.b.ins().band(ok, room);
+        let take = self.b.create_block();
+        self.b.ins().brif(ok, take, &[], slow, &[]);
+        self.b.switch_to_block(take);
+        let s = self.b.ins().load(I64, mem(), data, TEXT_BYTES_AT as i32);
+        let s = self.b.ins().iadd(s, at);
+        // Any alignment: a character may start anywhere in the string.
+        let loose = MemFlagsData::new().with_notrap();
+        let lo = self.b.ins().load(I64, loose, s, 0);
+        let hi = self.b.ins().load(I64, loose, s, 8);
+        let v = self.b.ins().iconcat(lo, hi);
+        self.b.ins().jump(cut, &[v.into()]);
+
+        // The `n` bytes from the lowest of `v`, after the two lengths.
+        self.b.switch_to_block(cut);
+        let v = self.b.block_params(cut)[0];
+        let zero = self.iconst(0);
+        let one = self.iconst(1);
+        let one = self.b.ins().iconcat(one, zero);
+        let bits = self.b.ins().ishl_imm_u(n, 3);
+        let mask = self.b.ins().ishl(one, bits);
+        let mask = self.b.ins().isub(mask, one);
+        let v = self.b.ins().band(v, mask);
+        let v = self.b.ins().ishl_imm_u(v, 16);
+        let lens = self.b.ins().imul_imm_s(n, 0x0101);
+        let lens = self.b.ins().iconcat(lens, zero);
+        let v = self.b.ins().bor(v, lens);
+        let (lo, hi) = self.b.ins().isplit(v);
+        let d = self.addr(dst);
+        self.b.ins().store(mem(), lo, d, 0);
+        self.b.ins().store(mem(), hi, d, 8);
+        self.b.ins().store(mem(), zero, d, TEXT_DATA_AT as i32);
+        self.b.ins().jump(done, &[]);
     }
 
     /// `is_letter`, `is_numeric` or `is_mark` (`f`) of the text in `t`.
@@ -1884,7 +2009,7 @@ impl<'g, 'b> Gen<'g, 'b> {
                 let n = self.l.get(tir.gives).size;
                 let out = self.out;
                 self.transfer(Loc::At(out, 0), Loc::Reg(src), n);
-                self.b.ins().store(mem(), self.depth, self.depth_at, 0);
+                self.leave();
                 let z = self.iconst(0);
                 self.b.ins().return_(&[z]);
             }

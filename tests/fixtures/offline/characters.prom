@@ -3,7 +3,9 @@
 # §6.15): one character of a text kept in place or of a view, ASCII or
 # not, in range or not; a text grown in place, then read; `normalize` of
 # short ASCII texts and of others; `when` and `is one of` on texts with
-# many cases; long lines that are not ASCII, split, then read.
+# many cases; long lines that are not ASCII, split, then read; a few
+# characters at once (a name cut out of a line), from texts kept in place
+# and views, at their ends and past them.
 
 flow characters s as text, gives list of text:
     set out to []
@@ -60,6 +62,40 @@ flow line_starts s as text, gives list of text:
             set k to k + 1
         add part(l, k, k) + part(l, k + 1, k + 1) + ":" + text_of(length(l)) to out
     finish with out
+
+# Every part of at most 16 characters of each line, from before its start
+# to past its end, against the same part put together a character at a
+# time: the parts that differ (none).
+flow pieces s as text, gives list of text:
+    set out to []
+    for each l in split(s, "\n"):
+        for each from from -1 to length(l) + 2:
+            for each size from 0 to 17:
+                set to to from + size - 1
+                set whole to part(l, from, to)
+                set each to ""
+                for each i from from to to:
+                    set each to each + part(l, i, i)
+                if whole is not each or length(whole) is not length(each):
+                    add text_of(from) + ".." + text_of(to) + " of " + l + ": " + whole to out
+    finish with out
+
+# A few characters cut out of lines, as the lexer cuts names.
+flow names s as text, gives list of text:
+    set out to []
+    for each l in split(s, "\n"):
+        add part(l, 1, 4) to out
+        add part(l, length(l) - 3, length(l)) to out
+        add part(l, 2, length(l)) to out
+    finish with out
+
+test "parts of texts kept in place and of views" for pieces:
+    s: "abc é\nshort\na view longer than fourteen bytes\nñandú, a longer text\n0123456789abcdefghij\nends at the very end of its string"
+    expect result: []
+
+test "names cut out of lines" for names:
+    s: "set name to value\nabcdefghijklmnopq\nxy\nñandú, and a longer text"
+    expect result: ["set ", "alue", "et name to value", "abcd", "nopq", "bcdefghijklmnopq", "xy", "xy", "y", "ñand", "text", "andú, and a longer text"]
 
 test "one character at a time, ASCII and not, short and long" for characters:
     s: "abc é"
