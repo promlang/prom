@@ -1,6 +1,6 @@
 [package]
 name = "prom-rt"
-version = "0.8.0"
+version = "0.9.0"
 edition = "2024"
 description = "The prom runtime as a static library: what executables made by `prom build` link against"
 license = "MIT OR Apache-2.0"

@@ -6,6 +6,16 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-04
+
+The front end written in prom gets close to the Rust one. On Apple M1 Max,
+release build, best of 15: `prom check --selfhost selfhost` takes 19.8 ms
+with its caches warm (36 ms in 0.8.0) and 33.6 ms after an edit
+(`--no-cache`; 73 ms in 0.8.0), against 14.8 ms for the Rust front end.
+Peak memory of a warm check went from 75 MB to about 48 MB. The cache
+format is now `prom-cache 5`, so every cache is written again once. The
+entries below keep the numbers measured when each step landed.
+
 ### Changed
 
 - `prom check --selfhost` after an edit is a little faster again (PROM-76,
