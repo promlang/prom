@@ -442,7 +442,17 @@ fn text_list(items: &[Value]) -> *mut u8 {
 
 /// What `integer_of` gives for text `t` (`number_of`, then a whole number
 /// only), without making a `Value`.
-fn integer_of(t: &str) -> Option<i64> {
+pub(super) fn integer_of(t: &str) -> Option<i64> {
+    // A sign and at most 18 digits (most numbers read): the number, which
+    // fits; else as `number_of` reads it (`_`, `.`, more digits).
+    let b = t.as_bytes();
+    let digits = b.strip_prefix(b"-").unwrap_or(b);
+    if !digits.is_empty() && digits.len() <= 18 && digits.iter().all(u8::is_ascii_digit) {
+        let n = digits
+            .iter()
+            .fold(0i64, |n, d| n * 10 + i64::from(d - b'0'));
+        return Some(if digits.len() < b.len() { -n } else { n });
+    }
     match crate::runtime::number_of(t) {
         Some(Value::Int(n)) => Some(n),
         _ => None,

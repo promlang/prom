@@ -298,9 +298,12 @@ pub(super) enum K {
     Split,
     Lines,
     Track,
+    ConcatTake,
+    TextOfInt,
+    IntegerOf,
 }
 
-const NK: usize = 24;
+const NK: usize = 27;
 
 /// For each [`K`]: how many words it takes, and whether it gives one.
 pub(super) const KERNEL_SIGS: [(usize, bool); NK] = [
@@ -328,6 +331,9 @@ pub(super) const KERNEL_SIGS: [(usize, bool); NK] = [
     (3, true),  // Split (dst, text, separator): whether it was split
     (2, false), // Lines (dst, text)
     (2, false), // Track (block, made): debug builds
+    (3, false), // ConcatTake (dst, a, b): `a` handed over
+    (2, false), // TextOfInt (dst, n)
+    (4, false), // IntegerOf (dst, text, flag << 32 | at, size)
 ];
 
 fn kernel_table() -> [*const u8; NK] {
@@ -356,6 +362,9 @@ fn kernel_table() -> [*const u8; NK] {
         k_split as *const u8,
         k_lines as *const u8,
         k_track as *const u8,
+        k_concat_take as *const u8,
+        k_text_of_int as *const u8,
+        k_integer_of as *const u8,
     ]
 }
 
@@ -664,6 +673,38 @@ unsafe extern "C" fn k_concat(dst: *mut Text, a: *const Text, b: *const Text) {
         let mut t = (*a).clone();
         t.push_str((*b).as_str());
         std::ptr::write(dst, t);
+    }
+}
+
+/// `a + b` into `dst`, the text at `a` handed over (its register holds
+/// nothing after): appended to in place when nothing else holds its
+/// string (`Text::concat_taken`).
+unsafe extern "C" fn k_concat_take(dst: *mut Text, a: *const Text, b: *const Text) {
+    // SAFETY: two texts of the frame, the first one's given; room for one.
+    unsafe {
+        let t = std::ptr::read(a).concat_taken(&*b);
+        std::ptr::write(dst, t);
+    }
+}
+
+/// `text_of(n)` of an integer into `dst`.
+unsafe extern "C" fn k_text_of_int(dst: *mut Text, n: i64) {
+    // SAFETY: room for a text.
+    unsafe { std::ptr::write(dst, Text::of_int(n)) }
+}
+
+/// `integer_of(t)` of the text at `t` into `dst`, an optional integer of
+/// `size` bytes whose flag (1: `missing`) is at byte `shape >> 32` and the
+/// integer at byte `shape & 0xffff_ffff`.
+unsafe extern "C" fn k_integer_of(dst: *mut u8, t: *const Text, shape: u64, size: u64) {
+    let (flag, at) = ((shape >> 32) as usize, (shape & 0xffff_ffff) as usize);
+    // SAFETY: room for the optional integer, a text.
+    unsafe {
+        std::ptr::write_bytes(dst, 0, size as usize);
+        match super::kernel::integer_of((*t).as_str()) {
+            Some(n) => (dst.add(at) as *mut i64).write_unaligned(n),
+            None => *dst.add(flag) = 1,
+        }
     }
 }
 

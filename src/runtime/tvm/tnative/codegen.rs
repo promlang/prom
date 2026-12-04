@@ -189,6 +189,9 @@ pub(super) struct Gen<'g, 'b> {
     /// The flow's frame: made by the flow when it starts, or, when it
     /// needs none ([`Gen::frameless`]), a stand-in never read.
     frame: V,
+    /// In a cold path of a flow compiled without a frame that needs one
+    /// (an unwind): the frame made for that path ([`Gen::with_cold_frame`]).
+    cold_frame: Option<V>,
     /// Whether the flow is compiled without a frame; whether the frame
     /// was asked for even so (it is then compiled again with one).
     frameless: bool,
@@ -286,6 +289,7 @@ impl<'g, 'b> Gen<'g, 'b> {
             depth: p[2],
             out: p[3],
             frame: zero,
+            cold_frame: None,
             frameless,
             wanted_frame: false,
             freeing: false,
@@ -306,12 +310,64 @@ impl<'g, 'b> Gen<'g, 'b> {
     }
 
     /// The flow's frame (for a flow compiled without one, noted: it is
-    /// compiled again with one).
+    /// compiled again with one), or the frame a cold path of a flow
+    /// compiled without one made for itself ([`Gen::cold_frame`]).
     fn fr(&mut self) -> V {
+        if let Some(f) = self.cold_frame {
+            return f;
+        }
         if self.frameless {
             self.wanted_frame = true;
         }
         self.frame
+    }
+
+    /// A frame, on the engine's stack: a bump of its top, made by the
+    /// kernel when the frame would cross into another megabyte (the
+    /// stack's chunks are aligned to one, so the top's own megabyte ends
+    /// its chunk or is all in it). Its blocks cold with `cold`.
+    fn make_frame(&mut self, cold: bool) -> V {
+        let bytes = (self.fl.words * 8) as i64;
+        let stack = self.b.ins().load(I64, mem(), self.ctx, CTX_STACK);
+        let top = self.b.ins().load(I64, mem(), stack, STACK_CUR);
+        let next = self.b.ins().iadd_imm_s(top, bytes);
+        let cross = self.b.ins().bxor(top, next);
+        let cross = self.b.ins().ushr_imm_u(cross, i64::from(CHUNK_BITS));
+        let fits = self.b.create_block();
+        let grow = self.b.create_block();
+        let go = self.b.create_block();
+        if cold {
+            self.b.set_cold_block(fits);
+            self.b.set_cold_block(go);
+        }
+        self.b.append_block_param(go, I64);
+        self.b.ins().brif(cross, grow, &[], fits, &[]);
+        self.b.switch_to_block(fits);
+        self.b.ins().store(mem(), next, stack, STACK_CUR);
+        self.b.ins().jump(go, &[top.into()]);
+        self.b.switch_to_block(grow);
+        self.b.set_cold_block(grow);
+        let n = self.iconst(bytes);
+        let f = self.call_kernel(K::Frame, &[stack, n]).expect("a frame");
+        self.b.ins().jump(go, &[f.into()]);
+        self.b.switch_to_block(go);
+        self.b.block_params(go)[0]
+    }
+
+    /// Runs `f` (a cold path that ends the flow: an unwind, a failure
+    /// before the flow starts) with a frame: the flow's, or, for a flow
+    /// compiled without one, one made here for the path alone and let go
+    /// when `f` is done, so that the flow's other paths make none.
+    fn with_cold_frame(&mut self, f: impl FnOnce(&mut Self)) {
+        if !self.frameless || self.cold_frame.is_some() {
+            return f(self);
+        }
+        let fr = self.make_frame(true);
+        self.cold_frame = Some(fr);
+        f(self);
+        self.cold_frame = None;
+        let stack = self.b.ins().load(I64, mem(), self.ctx, CTX_STACK);
+        self.b.ins().store(mem(), fr, stack, STACK_CUR);
     }
 
     // ----- the flow -----
@@ -327,27 +383,7 @@ impl<'g, 'b> Gen<'g, 'b> {
         // stack's chunks are aligned to one, so the top's own megabyte
         // ends its chunk or is all in it).
         if !self.frameless {
-            let bytes = (self.fl.words * 8) as i64;
-            let stack = self.b.ins().load(I64, mem(), self.ctx, CTX_STACK);
-            let top = self.b.ins().load(I64, mem(), stack, STACK_CUR);
-            let next = self.b.ins().iadd_imm_s(top, bytes);
-            let cross = self.b.ins().bxor(top, next);
-            let cross = self.b.ins().ushr_imm_u(cross, i64::from(CHUNK_BITS));
-            let fits = self.b.create_block();
-            let grow = self.b.create_block();
-            let go = self.b.create_block();
-            self.b.append_block_param(go, I64);
-            self.b.ins().brif(cross, grow, &[], fits, &[]);
-            self.b.switch_to_block(fits);
-            self.b.ins().store(mem(), next, stack, STACK_CUR);
-            self.b.ins().jump(go, &[top.into()]);
-            self.b.switch_to_block(grow);
-            self.b.set_cold_block(grow);
-            let n = self.iconst(bytes);
-            let f = self.call_kernel(K::Frame, &[stack, n]).expect("a frame");
-            self.b.ins().jump(go, &[f.into()]);
-            self.b.switch_to_block(go);
-            self.frame = self.b.block_params(go)[0];
+            self.frame = self.make_frame(false);
         }
         // The inputs, from the arguments.
         let (passes, arity) = passes(self.l, self.fl);
@@ -422,11 +458,16 @@ impl<'g, 'b> Gen<'g, 'b> {
         self.b.switch_to_block(too_deep);
         self.b.set_cold_block(too_deep);
         // What it was given to keep is dropped, then it fails.
-        for &r in &tir.inputs {
-            if tir.regs[r as usize].own == Own::Owned {
-                let t = self.ty(r);
-                self.count(t, Loc::Reg(r), false);
-            }
+        let owned: Vec<Reg> = (tir.inputs.iter().copied())
+            .filter(|&r| tir.regs[r as usize].own == Own::Owned)
+            .collect();
+        if !owned.is_empty() {
+            self.with_cold_frame(|g| {
+                for r in owned {
+                    let t = g.ty(r);
+                    g.count(t, Loc::Reg(r), false);
+                }
+            });
         }
         self.call_kernel(K::TooDeep, &[self.ctx]);
         let failed = self.failed;
@@ -471,9 +512,24 @@ impl<'g, 'b> Gen<'g, 'b> {
             let bl = self.blocks[bi];
             self.b.switch_to_block(bl);
             let block = &tir.blocks[bi];
+            let mut taken = false;
             for (k, i) in block.code.iter().enumerate() {
                 self.unwind = block.unwind.get(k).copied().unwrap_or(0);
-                self.inst(i);
+                if std::mem::take(&mut taken) {
+                    // The drop of what the concatenation before took.
+                    self.at += 1;
+                    continue;
+                }
+                match concat_taking(tir, i, block.code.get(k + 1)) {
+                    Some((dst, a, c)) => {
+                        let (x, y) = (self.addr_in(a), self.addr_in(c));
+                        let d = self.addr_out(dst);
+                        self.call_kernel(K::ConcatTake, &[d, x, y]);
+                        self.reload(dst);
+                        taken = true;
+                    }
+                    None => self.inst(i),
+                }
                 self.at += 1;
             }
             self.term(bi as BlockId);
@@ -837,12 +893,14 @@ impl<'g, 'b> Gen<'g, 'b> {
                 let mut regs: Vec<Reg> = parts.iter().map(|p| p.reg).collect();
                 regs.sort_unstable();
                 regs.dedup();
-                for r in regs {
-                    self.spill(r);
-                }
-                let u = self.iconst(i64::from(u));
-                let fr = self.fr();
-                self.call_kernel(K::Unwind, &[self.ctx, self.env, fr, u]);
+                self.with_cold_frame(|g| {
+                    for r in regs {
+                        g.spill(r);
+                    }
+                    let u = g.iconst(i64::from(u));
+                    let fr = g.fr();
+                    g.call_kernel(K::Unwind, &[g.ctx, g.env, fr, u]);
+                });
             }
             let failed = self.failed;
             self.b.ins().jump(failed, &[]);
@@ -1717,6 +1775,40 @@ impl<'g, 'b> Gen<'g, 'b> {
                         let x = self.addr_in(a[0]);
                         let d = self.addr_out(dst);
                         self.call_kernel(K::Lines, &[d, x]);
+                        self.reload(dst);
+                    }
+                    // `text_of` an integer and `integer_of` a text: straight
+                    // to the kernel's function.
+                    KFn::TextOf if matches!(self.kind(a[0]), Kind::Integer) => {
+                        let n = self.get(a[0]);
+                        let d = self.addr_out(dst);
+                        self.call_kernel(K::TextOfInt, &[d, n]);
+                        self.reload(dst);
+                    }
+                    KFn::IntegerOf
+                        if matches!(self.kind(a[0]), Kind::Text)
+                            && matches!(
+                                self.kind(dst),
+                                Kind::Optional {
+                                    niche: Niche::Flag { .. },
+                                    ..
+                                }
+                            ) =>
+                    {
+                        let Kind::Optional {
+                            niche: Niche::Flag { flag, at },
+                            ..
+                        } = *self.kind(dst)
+                        else {
+                            unreachable!("an optional integer")
+                        };
+                        let shape = ((flag as i64) << 32) | at as i64;
+                        let size = self.size(dst) as i64;
+                        let x = self.addr_in(a[0]);
+                        let d = self.addr_out(dst);
+                        let shape = self.iconst(shape);
+                        let size = self.iconst(size);
+                        self.call_kernel(K::IntegerOf, &[d, x, shape, size]);
                         self.reload(dst);
                     }
                     _ => return self.slow(i),
@@ -3110,4 +3202,27 @@ pub(super) fn pool_of(consts: &[Konst]) -> Pool {
         words.extend(ws);
     }
     Pool { words, at }
+}
+
+/// `a + c` (a [`KFn::Concat`] into `dst`) whose next instruction drops
+/// `a`: then `a`'s text is handed to the concatenation, which appends to
+/// it in place when nothing else holds its string (`set line to line +
+/// ","`, the parts of `a + b + c`), and the drop is left out. `dst`, `a`
+/// and `c` are then three registers.
+fn concat_taking(tir: &crate::runtime::tvm::Tir, i: &Inst, next: Option<&Inst>) -> Option<(Reg, Reg, Reg)> {
+    let Inst::Kernel {
+        f: KFn::Concat,
+        dst,
+        args,
+    } = *i
+    else {
+        return None;
+    };
+    let &[a, c] = &tir.lists[args as usize][..] else {
+        return None;
+    };
+    match next {
+        Some(&Inst::Drop { src }) if src == a && a != c && a != dst && c != dst => Some((dst, a, c)),
+        _ => None,
+    }
 }

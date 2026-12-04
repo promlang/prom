@@ -746,58 +746,24 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
                 var, iter, body, ..
             } => {
                 self.forget_set_in(body);
-                let r = self.expr(iter);
-                let list = match self.tyof(r) {
-                    Type::List(_) => r,
-                    _ => {
-                        let d = self.as_dyn(r, R_UNKNOWN);
-                        let what = self.text("for each");
-                        let ty = self.find(Type::List(self.b.dyn_)).expect("list of dyn");
-                        self.adopt_dyn(d, ty, Why::Need(what), R_UNKNOWN)
+                if let ExprKind::Call(callee, args) = &iter.kind
+                    && let ExprKind::Var(f) = &callee.kind
+                    && f.as_str() == "characters"
+                    && let [t] = args.as_slice()
+                {
+                    // `for each c in characters(t)`: the characters of the
+                    // text one at a time, without their list.
+                    let r = self.expr(t);
+                    if let Type::Text = self.tyof(r) {
+                        self.for_each_character(var, r, body);
+                    } else {
+                        let r = self.kernel_or_dyn("characters", KFn::Characters, vec![r]);
+                        self.for_each_item(var, r, body);
                     }
-                };
-                // The list as it is now: the body may set the variable.
-                let list = self.snapshot(list);
-                let Type::List(item) = self.tyof(list) else {
-                    unreachable!("a list")
-                };
-                let item = self.reg(*item, Role::Item, Some(&var.name));
-                let n = self.temp(self.b.int);
-                self.emit(Inst::Len { dst: n, src: list });
-                let at = self.konst(Konst::Int(0), self.b.int);
-                let one = self.konst(Konst::Int(1), self.b.int);
-                let (head, round, exit) = (self.new_block(), self.new_block(), self.new_block());
-                self.place(head);
-                let more = self.temp(self.b.bool_);
-                self.emit(Inst::ICmp {
-                    op: CmpOp::Lt,
-                    exact: true,
-                    dst: more,
-                    a: at,
-                    b: n,
-                });
-                self.end(Term::Br {
-                    cond: more,
-                    t: round,
-                    f: exit,
-                });
-                self.cur = round;
-                self.emit(Inst::ItemAt {
-                    dst: item,
-                    list,
-                    at,
-                });
-                self.emit(Inst::Int {
-                    op: IntOp::Add,
-                    dst: at,
-                    a: at,
-                    b: one,
-                });
-                self.loops.push((&var.name, item));
-                self.block(body);
-                self.loops.pop();
-                self.place(head);
-                self.cur = exit;
+                } else {
+                    let r = self.expr(iter);
+                    self.for_each_item(var, r, body);
+                }
             }
             Stmt::ForRange {
                 var,
@@ -960,6 +926,109 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
         };
         let k = v.options.iter().position(|o| o.name.as_str() == text)?;
         Some((r, k as u32))
+    }
+
+    /// `for each var in r`: over the items of list `r` (or of `r`, a
+    /// `dyn`, made a list).
+    fn for_each_item(&mut self, var: &'p crate::ast::Ident, r: Reg, body: &'p [Stmt]) {
+        let list = match self.tyof(r) {
+            Type::List(_) => r,
+            _ => {
+                let d = self.as_dyn(r, R_UNKNOWN);
+                let what = self.text("for each");
+                let ty = self.find(Type::List(self.b.dyn_)).expect("list of dyn");
+                self.adopt_dyn(d, ty, Why::Need(what), R_UNKNOWN)
+            }
+        };
+        // The list as it is now: the body may set the variable.
+        let list = self.snapshot(list);
+        let Type::List(item) = self.tyof(list) else {
+            unreachable!("a list")
+        };
+        let item = self.reg(*item, Role::Item, Some(&var.name));
+        let n = self.temp(self.b.int);
+        self.emit(Inst::Len { dst: n, src: list });
+        let at = self.konst(Konst::Int(0), self.b.int);
+        let one = self.konst(Konst::Int(1), self.b.int);
+        let (head, round, exit) = (self.new_block(), self.new_block(), self.new_block());
+        self.place(head);
+        let more = self.temp(self.b.bool_);
+        self.emit(Inst::ICmp {
+            op: CmpOp::Lt,
+            exact: true,
+            dst: more,
+            a: at,
+            b: n,
+        });
+        self.end(Term::Br {
+            cond: more,
+            t: round,
+            f: exit,
+        });
+        self.cur = round;
+        self.emit(Inst::ItemAt {
+            dst: item,
+            list,
+            at,
+        });
+        self.emit(Inst::Int {
+            op: IntOp::Add,
+            dst: at,
+            a: at,
+            b: one,
+        });
+        self.loops.push((&var.name, item));
+        self.block(body);
+        self.loops.pop();
+        self.place(head);
+        self.cur = exit;
+    }
+
+    /// `for each var in characters(t)`, `t` a text: each character as
+    /// `part(t, k, k)` gives it, `k` from 1 to its length, so that the list
+    /// of them is never made (spec/typed.md §6.21). The same characters, in
+    /// the same order, as the items of that list.
+    fn for_each_character(&mut self, var: &'p crate::ast::Ident, t: Reg, body: &'p [Stmt]) {
+        // The text as it is now: the body may set the variable.
+        let t = self.snapshot(t);
+        let item = self.reg(self.b.text, Role::Item, Some(&var.name));
+        let n = self.temp(self.b.int);
+        self.emit(Inst::Len { dst: n, src: t });
+        let at = self.konst(Konst::Int(0), self.b.int);
+        let one = self.konst(Konst::Int(1), self.b.int);
+        let (head, round, exit) = (self.new_block(), self.new_block(), self.new_block());
+        self.place(head);
+        let more = self.temp(self.b.bool_);
+        self.emit(Inst::ICmp {
+            op: CmpOp::Lt,
+            exact: true,
+            dst: more,
+            a: at,
+            b: n,
+        });
+        self.end(Term::Br {
+            cond: more,
+            t: round,
+            f: exit,
+        });
+        self.cur = round;
+        self.emit(Inst::Int {
+            op: IntOp::Add,
+            dst: at,
+            a: at,
+            b: one,
+        });
+        let args = self.list(vec![t, at, at]);
+        self.emit(Inst::Kernel {
+            f: KFn::PartText,
+            dst: item,
+            args,
+        });
+        self.loops.push((&var.name, item));
+        self.block(body);
+        self.loops.pop();
+        self.place(head);
+        self.cur = exit;
     }
 
     /// Forgets the options known of variables `stmts` set (a loop: its

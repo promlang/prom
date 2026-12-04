@@ -646,7 +646,9 @@ impl Text {
         out
     }
 
-    /// A whole number written in decimal, as `Display` writes it.
+    /// A whole number written in decimal, as `Display` writes it: at most
+    /// 20 characters, kept in the value when they are 14 or fewer (every
+    /// number of up to 14 digits, or 13 and a sign).
     pub fn of_int(n: i64) -> Text {
         let mut buf = [0u8; 20];
         let mut at = buf.len();
@@ -659,13 +661,22 @@ impl Text {
                 break;
             }
         }
-        let digits = std::str::from_utf8(&buf[at..]).expect("digits");
-        if n >= 0 {
-            return Text::from(digits);
+        if n < 0 {
+            at -= 1;
+            buf[at] = b'-';
         }
-        let mut t = Text::from("-");
-        t.push_str(digits);
-        t
+        let digits = &buf[at..];
+        if digits.len() <= INLINE {
+            let mut head = [0u8; 16];
+            head[0] = digits.len() as u8;
+            head[1] = digits.len() as u8;
+            head[2..2 + digits.len()].copy_from_slice(digits);
+            return Text {
+                head,
+                data: std::ptr::null(),
+            };
+        }
+        Text::from(std::str::from_utf8(digits).expect("digits"))
     }
 
     /// The text on its own: a view of a part of a longer string is copied,
@@ -721,6 +732,20 @@ impl Text {
         s.push_str(self);
         s.push_str(more);
         *self = Text::new(s);
+    }
+
+    /// `self + more`, `self` handed over: appended in place when this view
+    /// is the only one of its string ([`Text::push_str`]). When `more` is
+    /// a view of that same string, its bytes are copied first (the string
+    /// may move as it grows).
+    pub fn concat_taken(mut self, more: &Text) -> Text {
+        if !self.data.is_null() && std::ptr::eq(self.data, more.data) {
+            let more = more.as_str().to_owned();
+            self.push_str(&more);
+        } else {
+            self.push_str(more.as_str());
+        }
+        self
     }
 
     /// For tests: whether the text is a view of a shared string, and the
