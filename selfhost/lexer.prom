@@ -382,10 +382,15 @@ flow number_at line as text and from as integer, gives text:
 # A text literal. `rest` starts right after the opening quote, or at the
 # start of the line a text goes on to; `value` is what was read before.
 flow read_text rest as text and value as text, gives text_read:
-    set out to value
+    # Up to the first quote or `\`, the text is as written: taken whole.
+    set size to 1
+    repeat while size <= length(rest) and part(rest, size, size) is not one of "\"", "\\":
+        set size to size + 1
+    set out to part(rest, 1, size - 1)
+    if value is not "":
+        set out to value + out
     set open to no
     set bad to []
-    set size to 1
     repeat while size <= length(rest):
         set c to part(rest, size, size)
         set next to size + 1
