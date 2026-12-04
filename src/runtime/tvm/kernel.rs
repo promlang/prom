@@ -81,14 +81,14 @@ impl<'p> Runtime<'p, '_> {
                     // A separator of one character (most are) is looked
                     // for as one: the same pieces, found sooner.
                     let block = match sep.as_bytes() {
-                        &[b] if b.is_ascii() => texts_block_of(t.split_byte(b, false)),
+                        &[b] if b.is_ascii() => texts_block_split(t, b, false),
                         _ => texts_block(t.pieces(t.split(sep))),
                     };
                     (out as *mut *mut u8).write(block);
                 }
                 KFn::Lines => {
                     let t = fl.text(fr, a[0]);
-                    (out as *mut *mut u8).write(texts_block_of(t.split_byte(b'\n', true)));
+                    (out as *mut *mut u8).write(texts_block_split(t, b'\n', true));
                 }
                 KFn::Trim => {
                     let t = fl.text(fr, a[0]);
@@ -313,6 +313,29 @@ impl<'p> Runtime<'p, '_> {
 /// A new list of the texts `items`, as its block.
 fn texts_block(items: impl Iterator<Item = Text>) -> *mut u8 {
     texts_block_of(items.collect())
+}
+
+/// The list of `t` split at the bytes `sep` (`Text::split_byte`), each
+/// piece written in the list's block as it is found.
+fn texts_block_split(t: &Text, sep: u8, lines: bool) -> *mut u8 {
+    if lines && t.is_empty() {
+        return Layouts::empty_list_block();
+    }
+    let cap = t.split_byte_bound(sep);
+    // SAFETY: a new list block with room for `cap` texts, each written
+    // once, at most `cap` of them.
+    unsafe {
+        let b = Layouts::new_block(24 + cap * 24);
+        let mut n = 0;
+        t.split_byte_each(sep, lines, |piece| {
+            assert!(n < cap, "no more pieces than separators and one");
+            std::ptr::write(b.add(24 + n * 24) as *mut Text, piece);
+            n += 1;
+        });
+        debug_assert!(n > 0, "a text not empty has a piece");
+        Layouts::set_list_len_cap(b, n, cap);
+        b
+    }
 }
 
 /// [`texts_block`] of texts already in a `Vec`.

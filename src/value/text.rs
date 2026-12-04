@@ -500,6 +500,21 @@ impl Text {
     /// `\n`: a `\r` before it is left out, and there is no last, empty
     /// line). One pass over the bytes, the characters counted as it goes.
     pub fn split_byte(&self, sep: u8, lines: bool) -> Vec<Text> {
+        let mut out = Vec::with_capacity(self.split_byte_bound(sep));
+        self.split_byte_each(sep, lines, |t| out.push(t));
+        out
+    }
+
+    /// At most how many pieces [`Text::split_byte`] gives: one more than
+    /// the separators.
+    pub fn split_byte_bound(&self, sep: u8) -> usize {
+        self.as_str().bytes().filter(|&b| b == sep).count() + 1
+    }
+
+    /// [`Text::split_byte`], each piece given to `each` in order (at most
+    /// [`Text::split_byte_bound`] of them), so that they can be written
+    /// where they go.
+    pub fn split_byte_each(&self, sep: u8, lines: bool, mut each: impl FnMut(Text)) {
         debug_assert!(sep.is_ascii());
         let s = self.as_str();
         let bytes = s.as_bytes();
@@ -515,8 +530,6 @@ impl Text {
                 b.iter().filter(|&&b| (b as i8) >= -0x40).count()
             }
         };
-        // At most one piece more than separators.
-        let mut out = Vec::with_capacity(bytes.iter().filter(|&&b| b == sep).count() + 1);
         // The views made, each holding a count of the string, taken at
         // once at the end (nothing can drop one before).
         let mut views = 0;
@@ -533,7 +546,7 @@ impl Text {
                 to -= 1;
             }
             let n = chars(at, to);
-            out.push(match &view {
+            each(match &view {
                 // A long piece that is not all ASCII is a string of its
                 // own: a place in it is then found with an index of its
                 // own characters, not of the whole text's (most lines of
@@ -564,7 +577,6 @@ impl Text {
             // SAFETY: as in `view`; the counts taken are the views'.
             unsafe { count::retain_n(&(*self.data).count, views) };
         }
-        out
     }
 
     /// Views of `pieces`, which must be slices of `self.as_str()` that do not
