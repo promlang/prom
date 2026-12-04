@@ -1563,11 +1563,22 @@ fn perf_map(prog: &Program, code: impl Iterator<Item = (usize, *const u8)>) {
     }
     let mut at: Vec<(usize, usize)> = code.map(|(k, p)| (p.addr(), k)).collect();
     at.sort_unstable();
+    let dump = std::env::var_os("PROM_NATIVE_DUMP").map(PathBuf::from);
     let mut out = String::new();
     for (i, &(p, k)) in at.iter().enumerate() {
         let size = at.get(i + 1).map_or(4096, |n| n.0 - p);
         let t = &prog.flows[k].tir;
         out.push_str(&format!("{p:x} {size:x} prom:{}#{}\n", t.name, t.module));
+        if let Some(dir) = &dump
+            && i + 1 < at.len()
+            && size < 1 << 20
+        {
+            // SAFETY: the flow's machine code, loaded and never freed, up
+            // to where the next flow's starts (the last one's end is not
+            // known: not written).
+            let bytes = unsafe { std::slice::from_raw_parts(p as *const u8, size) };
+            let _ = std::fs::write(dir.join(format!("{}#{}.bin", t.name, t.module)), bytes);
+        }
     }
     use std::io::Write;
     let path = format!("/tmp/perf-{}.map", std::process::id());

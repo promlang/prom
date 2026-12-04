@@ -22,7 +22,7 @@ use super::{
 };
 use crate::runtime::MAX_DEPTH;
 use crate::runtime::tir::{
-    BlockId, Case, CmpOp, Conv, EXTRA, Inst, IntOp, KFn, Konst, Reg, Term, WHOLE,
+    BlockId, Case, CmpOp, Conv, EXTRA, Inst, IntOp, KFn, Konst, Reg, Term,
 };
 use crate::typed::layout::{Body, NUMBER_FRACTION, NUMBER_WHOLE};
 use crate::typed::{HEAD, LIST_CAP, LIST_ITEMS, LIST_LEN, VARIANT_FIELDS};
@@ -70,10 +70,13 @@ fn kernel_signature(cc: CallConv, k: K) -> Signature {
     s
 }
 
-/// Where a value is: a whole register, or bytes at an address.
+/// Where a value is: a whole register, the bytes of a register from an
+/// offset (a field of a record kept in place, the value of an optional),
+/// or bytes at an address.
 #[derive(Clone, Copy)]
 enum Loc {
     Reg(Reg),
+    In(Reg, i32),
     At(V, i32),
 }
 
@@ -98,8 +101,14 @@ pub(super) struct Gen<'g, 'b> {
     fr: V,
     out: V,
     blocks: Vec<Block>,
-    /// The registers kept in machine registers, and their type.
+    /// The registers of one word or one byte kept in machine registers,
+    /// and their type.
     vars: Vec<Option<(Variable, Type)>>,
+    /// The registers of more than a word kept in machine registers, a
+    /// variable for each 8 bytes (the last one's high bytes unused when
+    /// the size is not a multiple of 8); empty for the others
+    /// ([`held_in_words`]).
+    words: Vec<Vec<Variable>>,
     /// For each register only ever written by one constant text kept in
     /// place (`if k is "newline"`), its two words: a comparison with it is
     /// made with them, not with the register's memory.
@@ -142,6 +151,18 @@ impl<'g, 'b> Gen<'g, 'b> {
                 _ => None,
             })
             .collect();
+        let held = held_in_words(fl, l);
+        let words = fl
+            .slots
+            .iter()
+            .zip(&held)
+            .map(|(s, &h)| match h {
+                true => (0..(s.size as usize).div_ceil(8))
+                    .map(|_| b.declare_var(I64))
+                    .collect(),
+                false => vec![],
+            })
+            .collect();
         let blocks = fl.tir.blocks.iter().map(|_| b.create_block()).collect();
         let const_texts = const_texts(fl);
         Gen {
@@ -157,6 +178,7 @@ impl<'g, 'b> Gen<'g, 'b> {
             out: p[3],
             blocks,
             vars,
+            words,
             const_texts,
             unwinds: HashMap::new(),
             failed,
@@ -200,25 +222,26 @@ impl<'g, 'b> Gen<'g, 'b> {
             }
         }
         for (r, s) in self.fl.slots.iter().enumerate() {
-            let Some((v, ty)) = self.vars[r] else {
-                continue;
-            };
             let zeroed = self
                 .fl
                 .zero()
                 .iter()
                 .any(|&(from, to)| from <= s.at && s.at < to);
-            if zeroed {
+            if !zeroed {
+                continue;
+            }
+            if let Some((v, ty)) = self.vars[r] {
                 let z = self.b.ins().iconst(ty, 0);
                 self.b.def_var(v, z);
+            }
+            for k in 0..self.words[r].len() {
+                let v = self.words[r][k];
+                self.b.def_var(v, zero);
             }
         }
         // The inputs, into machine registers.
         for &r in &tir.inputs {
-            if let Some((v, ty)) = self.vars[r as usize] {
-                let x = self.fload(ty, r, 0);
-                self.b.def_var(v, x);
-            }
+            self.reload(r);
         }
         let first = self.blocks[0];
         self.b.ins().jump(first, &[]);
@@ -281,94 +304,232 @@ impl<'g, 'b> Gen<'g, 'b> {
         self.vars[r as usize]
     }
 
-    /// A load from register `r` (at `off` in it), in the frame.
+    /// Whether register `r` is held in machine words ([`held_in_words`]).
+    fn split(&self, r: Reg) -> bool {
+        !self.words[r as usize].is_empty()
+    }
+
+    /// The bytes of `ty` at `pos` of a register held in words: within one
+    /// word (the pieces values are cut in never cross one, [`pieces`]).
+    fn word_get(&mut self, r: Reg, pos: i32, ty: Type) -> V {
+        let (k, sh) = ((pos / 8) as usize, pos % 8);
+        debug_assert!(sh as u32 + ty.bytes() <= 8, "a piece across words");
+        let w = self.b.use_var(self.words[r as usize][k]);
+        let x = match sh {
+            0 => w,
+            _ => self.b.ins().ushr_imm_u(w, i64::from(sh * 8)),
+        };
+        match ty == I64 {
+            true => x,
+            false => self.b.ins().ireduce(ty, x),
+        }
+    }
+
+    /// Sets the bytes of `x` at `pos` of a register held in words.
+    fn word_set(&mut self, r: Reg, pos: i32, x: V) {
+        let ty = self.b.func.dfg.value_type(x);
+        let (k, sh) = ((pos / 8) as usize, pos % 8);
+        debug_assert!(sh as u32 + ty.bytes() <= 8, "a piece across words");
+        let v = self.words[r as usize][k];
+        if ty == I64 {
+            self.b.def_var(v, x);
+            return;
+        }
+        let bits = ty.bits() as i64;
+        let mask = ((1i64 << bits) - 1) << (sh * 8);
+        let w = self.b.use_var(v);
+        let w = self.b.ins().band_imm_s(w, !mask);
+        let x = self.b.ins().uextend(I64, x);
+        let x = match sh {
+            0 => x,
+            _ => self.b.ins().ishl_imm_u(x, i64::from(sh * 8)),
+        };
+        let w = self.b.ins().bor(w, x);
+        self.b.def_var(v, w);
+    }
+
+    /// A load of `ty` at `off` in register `r`: from its machine words when
+    /// it is held in them, else from the frame.
     fn fload(&mut self, ty: Type, r: Reg, off: i32) -> V {
+        if self.split(r) {
+            return self.word_get(r, off, ty);
+        }
+        if let Some((v, vty)) = self.var(r)
+            && off == 0
+            && vty == ty
+        {
+            return self.b.use_var(v);
+        }
+        debug_assert!(self.var(r).is_none(), "a part of a machine register");
         let at = self.slot(r).at as i32 + off;
         self.b.ins().load(ty, mem(), self.fr, at)
     }
 
-    /// A store of `x` into register `r`, in the frame.
-    fn fstore(&mut self, x: V, r: Reg) {
-        let at = self.slot(r).at as i32;
+    /// A store of `x` at `off` in register `r` (as [`Gen::fload`]).
+    fn fstore_at(&mut self, x: V, r: Reg, off: i32) {
+        if self.split(r) {
+            return self.word_set(r, off, x);
+        }
+        if let Some((v, vty)) = self.var(r)
+            && off == 0
+            && vty == self.b.func.dfg.value_type(x)
+        {
+            return self.b.def_var(v, x);
+        }
+        debug_assert!(self.var(r).is_none(), "a part of a machine register");
+        let at = self.slot(r).at as i32 + off;
         self.b.ins().store(mem(), x, self.fr, at);
     }
 
-    /// The address of register `r` in the frame.
+    /// The address of register `r` in the frame, for a register that is
+    /// in the frame. For one held in machine words, [`Gen::addr_in`] (to
+    /// read it there) or [`Gen::addr_out`] (to write it there).
     fn addr(&mut self, r: Reg) -> V {
+        debug_assert!(!self.split(r), "the address of a register in words");
+        let at = self.slot(r).at;
+        self.b.ins().iadd_imm_s(self.fr, i64::from(at))
+    }
+
+    /// The address of register `r` in the frame, to be read there: written
+    /// there first when it is held in machine registers.
+    fn addr_in(&mut self, r: Reg) -> V {
+        self.spill(r);
+        let at = self.slot(r).at;
+        self.b.ins().iadd_imm_s(self.fr, i64::from(at))
+    }
+
+    /// The address of register `r` in the frame, to be written there: the
+    /// caller reads it back ([`Gen::reload`]) once it is.
+    fn addr_out(&mut self, r: Reg) -> V {
         let at = self.slot(r).at;
         self.b.ins().iadd_imm_s(self.fr, i64::from(at))
     }
 
     /// The value of a register of one word or one byte.
     fn get(&mut self, r: Reg) -> V {
-        match self.var(r) {
-            Some((v, _)) => self.b.use_var(v),
-            None => {
-                let ty = if self.size(r) == 1 { I8 } else { I64 };
-                self.fload(ty, r, 0)
-            }
-        }
+        let ty = if self.size(r) == 1 { I8 } else { I64 };
+        self.fload(ty, r, 0)
     }
 
     /// Sets a register of one word or one byte.
     fn set(&mut self, r: Reg, x: V) {
-        match self.var(r) {
-            Some((v, _)) => self.b.def_var(v, x),
-            None => {
-                self.fstore(x, r);
+        self.fstore_at(x, r, 0);
+    }
+
+    /// Writes a register kept in machine registers to the frame (where a
+    /// function of the kernel, the typed engine or an unwind reads it).
+    fn spill(&mut self, r: Reg) {
+        if let Some((v, _)) = self.var(r) {
+            let x = self.b.use_var(v);
+            let at = self.slot(r).at as i32;
+            self.b.ins().store(mem(), x, self.fr, at);
+        }
+        if self.split(r) {
+            let at = self.slot(r).at as i32;
+            for (k, ty) in pieces(0, 0, self.size(r)) {
+                let x = self.word_get(r, k, ty);
+                self.b.ins().store(mem(), x, self.fr, at + k);
             }
         }
     }
 
-    /// Writes a register kept in a machine register to the frame.
-    fn spill(&mut self, r: Reg) {
-        if let Some((v, _)) = self.var(r) {
-            let x = self.b.use_var(v);
-            self.fstore(x, r);
-        }
-    }
-
-    /// Reads a register kept in a machine register back from the frame.
+    /// Reads a register kept in machine registers back from the frame
+    /// (after something wrote it there).
     fn reload(&mut self, r: Reg) {
         if let Some((v, ty)) = self.var(r) {
-            let x = self.fload(ty, r, 0);
+            let at = self.slot(r).at as i32;
+            let x = self.b.ins().load(ty, mem(), self.fr, at);
             self.b.def_var(v, x);
+        }
+        if self.split(r) {
+            let at = self.slot(r).at as i32;
+            let size = self.size(r);
+            // Each word whole, its pieces put together (the bytes past the
+            // register's size zero).
+            let mut word: Option<(usize, V)> = None;
+            let flush = |g: &mut Self, word: &mut Option<(usize, V)>| {
+                if let Some((k, w)) = word.take() {
+                    let v = g.words[r as usize][k];
+                    g.b.def_var(v, w);
+                }
+            };
+            for (k, ty) in pieces(0, 0, size) {
+                let x = self.b.ins().load(ty, mem(), self.fr, at + k);
+                let x = match ty == I64 {
+                    true => x,
+                    false => self.b.ins().uextend(I64, x),
+                };
+                let (wk, sh) = ((k / 8) as usize, k % 8);
+                let x = match sh {
+                    0 => x,
+                    _ => self.b.ins().ishl_imm_u(x, i64::from(sh * 8)),
+                };
+                match word {
+                    Some((pk, w)) if pk == wk => {
+                        let w = self.b.ins().bor(w, x);
+                        word = Some((wk, w));
+                    }
+                    _ => {
+                        flush(self, &mut word);
+                        word = Some((wk, x));
+                    }
+                }
+            }
+            flush(self, &mut word);
         }
     }
 
-    /// The address and offset of `loc`, written to the frame first when it
-    /// is a register kept in a machine register.
+    /// The address and offset of `loc` in memory, written to the frame
+    /// first when it is (in) a register kept in machine registers: to be
+    /// read there.
     fn place(&mut self, loc: Loc) -> (V, i32) {
         match loc {
             Loc::Reg(r) => {
                 self.spill(r);
                 (self.fr, self.slot(r).at as i32)
             }
+            Loc::In(r, off) => {
+                self.spill(r);
+                (self.fr, self.slot(r).at as i32 + off)
+            }
             Loc::At(a, off) => (a, off),
         }
     }
 
-    /// Reads `size` bytes at `src` as values (8, 4, 2, 1 at a time).
-    fn read_bytes(&mut self, a: V, off: i32, size: usize) -> Vec<(i32, V)> {
-        let mut out = vec![];
-        let mut k = 0usize;
-        while k < size {
-            let (ty, n) = match size - k {
-                n if n >= 8 => (I64, 8),
-                n if n >= 4 => (types::I32, 4),
-                n if n >= 2 => (types::I16, 2),
-                _ => (I8, 1),
+    /// Reads the `pieces` of the value at `loc` (each at its offset from
+    /// `loc`).
+    fn read(&mut self, loc: Loc, pieces: &[(i32, Type)]) -> Vec<(i32, V)> {
+        let mut out = Vec::with_capacity(pieces.len());
+        for &(k, ty) in pieces {
+            let x = match loc {
+                Loc::At(a, off) => self.b.ins().load(ty, mem(), a, off + k),
+                Loc::Reg(r) => self.fload(ty, r, k),
+                Loc::In(r, off) => self.fload(ty, r, off + k),
             };
-            let x = self.b.ins().load(ty, mem(), a, off + k as i32);
-            out.push((k as i32, x));
-            k += n;
+            out.push((k, x));
         }
         out
     }
 
-    fn write_bytes(&mut self, a: V, off: i32, parts: &[(i32, V)]) {
+    /// Writes `parts` (each at its offset from `loc`) at `loc`.
+    fn write(&mut self, loc: Loc, parts: &[(i32, V)]) {
         for &(k, x) in parts {
-            self.b.ins().store(mem(), x, a, off + k);
+            match loc {
+                Loc::At(a, off) => {
+                    self.b.ins().store(mem(), x, a, off + k);
+                }
+                Loc::Reg(r) => self.fstore_at(x, r, k),
+                Loc::In(r, off) => self.fstore_at(x, r, off + k),
+            }
+        }
+    }
+
+    /// Where `loc` starts in its register or block, for cutting a value
+    /// into pieces that are aligned there ([`pieces`]).
+    fn offset(loc: Loc) -> i32 {
+        match loc {
+            Loc::Reg(_) => 0,
+            Loc::In(_, off) | Loc::At(_, off) => off,
         }
     }
 
@@ -379,30 +540,19 @@ impl<'g, 'b> Gen<'g, 'b> {
         if size == 0 {
             return;
         }
-        let scalar_ty = |size: usize| if size == 1 { I8 } else { I64 };
-        match (dst, src) {
-            (Loc::Reg(d), _) if self.var(d).is_some() => {
-                let x = match src {
-                    Loc::Reg(s) if self.var(s).is_some() => self.get(s),
-                    _ => {
-                        let (a, off) = self.place(src);
-                        self.b.ins().load(scalar_ty(size), mem(), a, off)
-                    }
-                };
-                self.set(d, x);
-            }
-            (_, Loc::Reg(s)) if self.var(s).is_some() => {
-                let x = self.get(s);
-                let (a, off) = self.place(dst);
-                self.b.ins().store(mem(), x, a, off);
-            }
-            _ => {
-                let (sa, soff) = self.place(src);
-                let parts = self.read_bytes(sa, soff, size);
-                let (da, doff) = self.place(dst);
-                self.write_bytes(da, doff, &parts);
-            }
+        // A whole machine register: one value.
+        let whole = |g: &Self, loc: Loc| match loc {
+            Loc::Reg(r) | Loc::In(r, 0) => g.var(r).filter(|_| g.size(r) == size),
+            _ => None,
+        };
+        if let Some((_, ty)) = whole(self, src).or(whole(self, dst)) {
+            let x = self.read(src, &[(0, ty)]);
+            self.write(dst, &x);
+            return;
         }
+        let ps = pieces(Self::offset(dst), Self::offset(src), size);
+        let parts = self.read(src, &ps);
+        self.write(dst, &parts);
     }
 
     fn sig(&mut self, k: K) -> SigRef {
@@ -451,10 +601,12 @@ impl<'g, 'b> Gen<'g, 'b> {
             self.b.switch_to_block(bl);
             let parts = &self.fl.tir.unwinds[u as usize];
             if !parts.is_empty() {
-                for p in parts.iter() {
-                    if p.field == WHOLE {
-                        self.spill(p.reg);
-                    }
+                // The registers dropped, or a part of them, in the frame.
+                let mut regs: Vec<Reg> = parts.iter().map(|p| p.reg).collect();
+                regs.sort_unstable();
+                regs.dedup();
+                for r in regs {
+                    self.spill(r);
                 }
                 let u = self.iconst(i64::from(u));
                 self.call_kernel(K::Unwind, &[self.ctx, self.env, self.fr, u]);
@@ -593,17 +745,32 @@ impl<'g, 'b> Gen<'g, 'b> {
             self.counts.inline += 1;
             return;
         }
-        let (a, o) = self.place(loc);
-        self.count_ptrs(ptrs, a, o, dup);
+        self.count_ptrs(ptrs, loc, dup);
         self.counts.inline += 1;
     }
 
-    /// [`Gen::count`] of pointers `ptrs` of a value at `a + o`.
-    fn count_ptrs(&mut self, ptrs: &[Ptr], a: V, o: i32, dup: bool) {
+    /// One word at `loc`.
+    fn word_at(&mut self, loc: Loc) -> V {
+        self.read(loc, &[(0, I64)])[0].1
+    }
+
+    /// The address of `loc` in memory, written to the frame first when it
+    /// is in a register held in machine registers ([`Gen::place`]): for
+    /// the kernel to read it there.
+    fn address(&mut self, loc: Loc) -> V {
+        let (a, o) = self.place(loc);
+        self.b.ins().iadd_imm_s(a, i64::from(o))
+    }
+
+    /// [`Gen::count`] of pointers `ptrs` of a value at `loc`. The bytes are
+    /// read where they are (in machine registers or in memory); a register
+    /// held in machine registers is written to the frame only on the way
+    /// to the kernel, which reads them there.
+    fn count_ptrs(&mut self, ptrs: &[Ptr], loc: Loc, dup: bool) {
         for p in ptrs.iter() {
             match *p {
                 Ptr::Block(off, bt) => {
-                    let w = self.b.ins().load(I64, mem(), a, o + off as i32);
+                    let w = self.word_at(shift(loc, off as i32));
                     match dup {
                         true => self.retain(w),
                         false => self.release(w, bt),
@@ -612,20 +779,20 @@ impl<'g, 'b> Gen<'g, 'b> {
                 Ptr::Text(off) => {
                     // Shared when its data word is neither null (kept in
                     // place) nor 1 (`missing`).
-                    let o = o + off as i32;
-                    let data = self.b.ins().load(I64, mem(), a, o + TEXT_DATA_AT as i32);
+                    let t = shift(loc, off as i32);
+                    let data = self.word_at(shift(t, TEXT_DATA_AT as i32));
                     let shared = self.b.ins().icmp_imm_s(IntCC::UnsignedGreaterThan, data, 1);
                     // Its string's count is the first word there
                     // (`value::count`): a copy is counted inline; a drop
                     // of an immortal string (a constant) is nothing, of
                     // another one through the kernel (which may free it).
-                    let at = self.b.ins().iadd_imm_s(a, i64::from(o));
                     self.when(shared, |g| {
                         if dup {
                             g.retain_at(data);
                         } else {
                             let c = g.b.ins().load(I64, mem(), data, 0);
                             g.when(c, |g| {
+                                let at = g.address(t);
                                 g.call_kernel(K::TextDrop, &[at]);
                             });
                         }
@@ -634,11 +801,11 @@ impl<'g, 'b> Gen<'g, 'b> {
                 Ptr::Extra(off) => {
                     // Null but for a record given fields its type does not
                     // declare.
-                    let o = o + off as i32;
-                    let w = self.b.ins().load(I64, mem(), a, o);
-                    let at = self.b.ins().iadd_imm_s(a, i64::from(o));
+                    let x = shift(loc, off as i32);
+                    let w = self.word_at(x);
                     let how = if dup { ptr::DUP_EXTRA } else { ptr::DROP_EXTRA };
                     self.when(w, |g| {
+                        let at = g.address(x);
                         let how = g.iconst(how);
                         let z = g.iconst(0);
                         g.call_kernel(K::Ptr, &[g.ctx, how, at, z]);
@@ -647,59 +814,43 @@ impl<'g, 'b> Gen<'g, 'b> {
                 Ptr::Choice(off) => {
                     // An option is an odd word; an answer outside the list
                     // the address of a counted block.
-                    let o = o + off as i32;
-                    let w = self.b.ins().load(I64, mem(), a, o);
+                    let x = shift(loc, off as i32);
+                    let w = self.word_at(x);
                     let odd = self.b.ins().band_imm_s(w, 1);
                     let even = self.b.ins().icmp_imm_s(IntCC::Equal, odd, 0);
                     let set = self.b.ins().icmp_imm_s(IntCC::NotEqual, w, 0);
                     let block = self.b.ins().band(even, set);
-                    let at = self.b.ins().iadd_imm_s(a, i64::from(o));
                     let how = if dup {
                         ptr::DUP_CHOICE
                     } else {
                         ptr::DROP_CHOICE
                     };
                     self.when(block, |g| {
+                        let at = g.address(x);
                         let how = g.iconst(how);
                         let z = g.iconst(0);
                         g.call_kernel(K::Ptr, &[g.ctx, how, at, z]);
                     });
                 }
                 Ptr::Dyn(off) => {
-                    let at = self.b.ins().iadd_imm_s(a, i64::from(o + off as i32));
+                    let at = self.address(shift(loc, off as i32));
                     let how = self.iconst(if dup { ptr::DUP_DYN } else { ptr::DROP_DYN });
                     let z = self.iconst(0);
                     self.call_kernel(K::Ptr, &[self.ctx, how, at, z]);
                 }
                 Ptr::Guarded { flag, at, inner } => {
-                    let f = self.b.ins().load(I8, mem(), a, o + flag as i32);
+                    let f = self.read(shift(loc, flag as i32), &[(0, I8)])[0].1;
                     let there = self.b.ins().icmp_imm_s(IntCC::Equal, f, 0);
                     let inner = &self.l.get(inner).pointers;
-                    self.when(there, |g| g.count_ptrs(inner, a, o + at as i32, dup));
+                    self.when(there, |g| g.count_ptrs(inner, shift(loc, at as i32), dup));
                 }
             }
         }
     }
 
     /// Stores `n` zero bytes at `a + off`.
-    fn zero_at(&mut self, a: V, off: i32, n: usize) {
-        let z = self.iconst(0);
-        let mut k = 0;
-        while k < n {
-            let (ty, w) = match n - k {
-                r if r >= 8 => (I64, 8),
-                r if r >= 4 => (types::I32, 4),
-                r if r >= 2 => (types::I16, 2),
-                _ => (I8, 1),
-            };
-            let zv = if ty == I64 {
-                z
-            } else {
-                self.b.ins().ireduce(ty, z)
-            };
-            self.b.ins().store(mem(), zv, a, off + k as i32);
-            k += w;
-        }
+    fn zero_at(&mut self, at: Loc, n: usize) {
+        self.store_words(at, &vec![0; n.div_ceil(8)], n);
     }
 
     /// Runs what `f` emits when `cond` (an integer) is not zero.
@@ -752,10 +903,9 @@ impl<'g, 'b> Gen<'g, 'b> {
             Inst::Convert { dst, src, how, .. } => match how {
                 Conv::IntToNum => {
                     let n = self.get(src);
-                    let a = self.addr(dst);
                     let tag = self.b.ins().iconst(I8, i64::from(NUMBER_WHOLE));
-                    self.b.ins().store(mem(), tag, a, 0);
-                    self.b.ins().store(mem(), n, a, 8);
+                    self.fstore_at(tag, dst, 0);
+                    self.fstore_at(n, dst, 8);
                 }
                 Conv::Some => {
                     let n = self.size(src);
@@ -765,10 +915,9 @@ impl<'g, 'b> Gen<'g, 'b> {
                             ..
                         } => {
                             let (flag, at) = (*flag as i32, *at as i32);
-                            let a = self.addr(dst);
-                            self.transfer(Loc::At(a, at), Loc::Reg(src), n);
+                            self.transfer(Loc::In(dst, at), Loc::Reg(src), n);
                             let z = self.b.ins().iconst(I8, 0);
-                            self.b.ins().store(mem(), z, a, flag);
+                            self.fstore_at(z, dst, flag);
                         }
                         _ => self.transfer(Loc::Reg(dst), Loc::Reg(src), n),
                     }
@@ -802,8 +951,7 @@ impl<'g, 'b> Gen<'g, 'b> {
                         ..
                     } => {
                         let at = *at as i32;
-                        let s = self.addr(src);
-                        self.transfer(Loc::Reg(dst), Loc::At(s, at), n);
+                        self.transfer(Loc::Reg(dst), Loc::In(src, at), n);
                     }
                     _ => self.transfer(Loc::Reg(dst), Loc::Reg(src), n),
                 }
@@ -931,8 +1079,7 @@ impl<'g, 'b> Gen<'g, 'b> {
                     self.set(dst, n);
                 }
                 Kind::Text => {
-                    let a = self.addr(src);
-                    let n = self.text_len(a);
+                    let n = self.text_len(src);
                     self.set(dst, n);
                 }
                 _ => return self.slow(i),
@@ -941,13 +1088,12 @@ impl<'g, 'b> Gen<'g, 'b> {
                 let info = &self.fl.tir.records[rec as usize];
                 match (self.kind(dst), info.option) {
                     (Kind::Record { body, boxed: false }, _) => {
-                        let d = self.addr(dst);
-                        self.record_body(d, 0, body, rec, false);
+                        self.record_body(Loc::Reg(dst), body, rec, false);
                     }
                     (Kind::Record { body, boxed: true }, _) => {
                         let n = self.iconst((HEAD + body.size) as i64);
                         let b = self.call_kernel(K::NewBlock, &[n]).expect("a block");
-                        self.record_body(b, HEAD as i32, body, rec, true);
+                        self.record_body(Loc::At(b, HEAD as i32), body, rec, true);
                         self.set(dst, b);
                     }
                     // An option with fields of a choice with fields: a block
@@ -962,7 +1108,7 @@ impl<'g, 'b> Gen<'g, 'b> {
                         let b = self.call_kernel(K::NewBlock, &[n]).expect("a block");
                         let w = self.iconst(i64::from(o));
                         self.b.ins().store(mem(), w, b, VARIANT_FIELDS as i32);
-                        self.record_body(b, HEAD as i32, ob, rec, true);
+                        self.record_body(Loc::At(b, HEAD as i32), ob, rec, true);
                         self.set(dst, b);
                     }
                     _ => return self.slow(i),
@@ -979,8 +1125,7 @@ impl<'g, 'b> Gen<'g, 'b> {
                     let off = (HEAD + f.offset) as i32;
                     self.transfer(Loc::Reg(dst), Loc::At(b, off), n);
                 } else {
-                    let s = self.addr(src);
-                    self.transfer(Loc::Reg(dst), Loc::At(s, f.offset as i32), n);
+                    self.transfer(Loc::Reg(dst), Loc::In(src, f.offset as i32), n);
                 }
             }
             Inst::Lift { dst, src, field } => {
@@ -993,11 +1138,8 @@ impl<'g, 'b> Gen<'g, 'b> {
                     // Kept in place: the register alone holds it, so the
                     // field is handed over and left zero.
                     let off = f.offset as i32;
-                    self.spill(src);
-                    let s = self.addr(src);
-                    self.transfer(Loc::Reg(dst), Loc::At(s, off), n);
-                    self.zero_at(s, off, n);
-                    self.reload(src);
+                    self.transfer(Loc::Reg(dst), Loc::In(src, off), n);
+                    self.zero_at(Loc::In(src, off), n);
                     self.counts.inline += 1;
                     return;
                 }
@@ -1012,7 +1154,7 @@ impl<'g, 'b> Gen<'g, 'b> {
                 let done = self.b.create_block();
                 self.b.ins().brif(once, take, &[], copy, &[]);
                 self.b.switch_to_block(take);
-                self.zero_at(b, off, n);
+                self.zero_at(Loc::At(b, off), n);
                 self.b.ins().jump(done, &[]);
                 self.b.switch_to_block(copy);
                 self.count(fty, Loc::Reg(dst), true);
@@ -1092,9 +1234,8 @@ impl<'g, 'b> Gen<'g, 'b> {
                         // reads), is its own normal form: copied here, as the
                         // kernel would (nothing to count); else the kernel.
                         let t = a[0];
-                        let src = self.addr(t);
-                        let w0 = self.b.ins().load(I64, mem(), src, 0);
-                        let data = self.b.ins().load(I64, mem(), src, TEXT_DATA_AT as i32);
+                        let w0 = self.fload(I64, t, 0);
+                        let data = self.fload(I64, t, TEXT_DATA_AT as i32);
                         let bytes = self.b.ins().band_imm_s(w0, 0xff);
                         let chars = self.b.ins().ushr_imm_u(w0, 8);
                         let chars = self.b.ins().band_imm_s(chars, 0xff);
@@ -1106,11 +1247,10 @@ impl<'g, 'b> Gen<'g, 'b> {
                         let done = self.b.create_block();
                         self.b.ins().brif(fast_ok, fast, &[], slow, &[]);
                         self.b.switch_to_block(fast);
-                        let w1 = self.b.ins().load(I64, mem(), src, 8);
-                        let d = self.addr(dst);
-                        self.b.ins().store(mem(), w0, d, 0);
-                        self.b.ins().store(mem(), w1, d, 8);
-                        self.b.ins().store(mem(), data, d, TEXT_DATA_AT as i32);
+                        let w1 = self.fload(I64, t, 8);
+                        self.fstore_at(w0, dst, 0);
+                        self.fstore_at(w1, dst, 8);
+                        self.fstore_at(data, dst, TEXT_DATA_AT as i32);
                         self.b.ins().jump(done, &[]);
                         self.b.switch_to_block(slow);
                         self.slow(i);
@@ -1122,7 +1262,7 @@ impl<'g, 'b> Gen<'g, 'b> {
                         self.set(dst, v);
                     }
                     KFn::StartsWith | KFn::EndsWith | KFn::Contains => {
-                        let (x, y) = (self.addr(a[0]), self.addr(a[1]));
+                        let (x, y) = (self.addr_in(a[0]), self.addr_in(a[1]));
                         let f = self.iconst(match f {
                             KFn::StartsWith => 0,
                             KFn::EndsWith => 1,
@@ -1133,14 +1273,17 @@ impl<'g, 'b> Gen<'g, 'b> {
                         self.set(dst, r);
                     }
                     KFn::Concat => {
-                        let (d, x, y) = (self.addr(dst), self.addr(a[0]), self.addr(a[1]));
+                        let (x, y) = (self.addr_in(a[0]), self.addr_in(a[1]));
+                        let d = self.addr_out(dst);
                         self.call_kernel(K::Concat, &[d, x, y]);
+                        self.reload(dst);
                     }
                     // Straight to the kernel's function, not through the
                     // typed engine: but for an empty separator, which it
                     // tells.
                     KFn::Split => {
-                        let (d, x, y) = (self.addr(dst), self.addr(a[0]), self.addr(a[1]));
+                        let (x, y) = (self.addr_in(a[0]), self.addr_in(a[1]));
+                        let d = self.addr_out(dst);
                         let done = self.call_kernel(K::Split, &[d, x, y]).expect("a result");
                         let slow = self.b.create_block();
                         let after = self.b.create_block();
@@ -1152,7 +1295,8 @@ impl<'g, 'b> Gen<'g, 'b> {
                         self.reload(dst);
                     }
                     KFn::Lines => {
-                        let (d, x) = (self.addr(dst), self.addr(a[0]));
+                        let x = self.addr_in(a[0]);
+                        let d = self.addr_out(dst);
                         self.call_kernel(K::Lines, &[d, x]);
                         self.reload(dst);
                     }
@@ -1178,8 +1322,8 @@ impl<'g, 'b> Gen<'g, 'b> {
                 let types = (i64::from(self.ty(table).0) << 32) | i64::from(self.ty(dst).0);
                 let t = self.iconst(types);
                 let b = self.get(table);
-                let k = self.addr(key);
-                let d = self.addr(dst);
+                let k = self.addr_in(key);
+                let d = self.addr_out(dst);
                 self.call_kernel(K::TableGet, &[self.ctx, t, b, k, d]);
                 self.reload(dst);
             }
@@ -1189,7 +1333,7 @@ impl<'g, 'b> Gen<'g, 'b> {
                 };
                 let t = self.iconst(i64::from(item.0));
                 let b = self.get(table);
-                let k = self.addr(key);
+                let k = self.addr_in(key);
                 let r = self
                     .call_kernel(K::TableHas, &[self.ctx, t, b, k])
                     .expect("a result");
@@ -1234,13 +1378,12 @@ impl<'g, 'b> Gen<'g, 'b> {
                 let Kind::Record { body, .. } = self.kind(src) else {
                     unreachable!("a record kept in place")
                 };
-                let a = self.addr(src);
                 if field == EXTRA {
-                    self.count_ptrs(&[Ptr::Extra(body.extra)], a, 0, false);
+                    self.count_ptrs(&[Ptr::Extra(body.extra)], Loc::Reg(src), false);
                     self.counts.inline += 1;
                 } else {
                     let f = &body.fields[field as usize];
-                    self.count(f.ty, Loc::At(a, f.offset as i32), false);
+                    self.count(f.ty, Loc::In(src, f.offset as i32), false);
                 }
                 return;
             }
@@ -1284,10 +1427,9 @@ impl<'g, 'b> Gen<'g, 'b> {
                 // Words of the flow's pool: a view of the constant.
                 let (from, n) = self.pool.at[k as usize].expect("in the pool");
                 let pool = self.b.ins().load(I64, mem(), self.env, ENV_POOL);
-                let d = self.addr(dst);
                 for w in 0..n {
                     let x = self.b.ins().load(I64, mem(), pool, ((from + w) * 8) as i32);
-                    self.b.ins().store(mem(), x, d, (w * 8) as i32);
+                    self.fstore_at(x, dst, (w * 8) as i32);
                 }
             }
             (Konst::Missing, _) => {
@@ -1305,7 +1447,7 @@ impl<'g, 'b> Gen<'g, 'b> {
                         let v = self.b.ins().iconst(t, w);
                         self.set(dst, v);
                     }
-                    None => self.words_sized(dst, &room, n),
+                    None => self.store_words(Loc::Reg(dst), &room, n),
                 }
             }
             (Konst::EmptyTable, _) => return self.slow(i),
@@ -1314,34 +1456,26 @@ impl<'g, 'b> Gen<'g, 'b> {
         self.counts.inline += 1;
     }
 
-    /// Writes words into register `dst` (not kept in a machine register).
+    /// Writes words into register `dst`.
     fn words(&mut self, dst: Reg, ws: &[u64]) {
         let n = self.size(dst);
-        self.words_sized(dst, ws, n);
+        self.store_words(Loc::Reg(dst), ws, n);
     }
 
-    fn words_sized(&mut self, dst: Reg, ws: &[u64], size: usize) {
-        let d = self.addr(dst);
-        self.store_words(d, 0, ws, size);
-    }
-
-    /// Stores `size` bytes of `ws` at `a + off`.
-    fn store_words(&mut self, a: V, off: i32, ws: &[u64], size: usize) {
+    /// Stores `size` bytes of `ws` at `loc`.
+    fn store_words(&mut self, loc: Loc, ws: &[u64], size: usize) {
         let bytes: Vec<u8> = ws.iter().flat_map(|w| w.to_ne_bytes()).collect();
-        let mut k = 0usize;
-        while k < size {
-            let (ty, n) = match size - k {
-                n if n >= 8 => (I64, 8),
-                n if n >= 4 => (types::I32, 4),
-                n if n >= 2 => (types::I16, 2),
-                _ => (I8, 1),
-            };
+        let off = Self::offset(loc);
+        let mut parts = vec![];
+        for (k, ty) in pieces(off, off, size) {
+            let n = ty.bytes() as usize;
+            let k0 = k as usize;
             let mut w = [0u8; 8];
-            w[..n].copy_from_slice(&bytes[k..k + n]);
+            w[..n].copy_from_slice(&bytes[k0..k0 + n]);
             let x = self.b.ins().iconst(ty, i64::from_ne_bytes(w));
-            self.b.ins().store(mem(), x, a, off + k as i32);
-            k += n;
+            parts.push((k, x));
         }
+        self.write(loc, &parts);
     }
 
     /// Whether optional register `src` is `missing` (an `I8` 0 or 1), when
@@ -1386,23 +1520,22 @@ impl<'g, 'b> Gen<'g, 'b> {
         // One is a constant kept in place: the other is the same when it
         // is kept in place too, with the same words; a longer text is
         // looked at by the kernel.
-        let px = self.addr(x);
-        let dx = self.b.ins().load(I64, mem(), px, TEXT_DATA_AT as i32);
+        let dx = self.fload(I64, x, TEXT_DATA_AT as i32);
         let short = self.b.create_block();
         let long = self.b.create_block();
         let done = self.b.create_block();
         self.b.append_block_param(done, I8);
         self.b.ins().brif(dx, long, &[], short, &[]);
         self.b.switch_to_block(short);
-        let x0 = self.b.ins().load(I64, mem(), px, 0);
-        let x1 = self.b.ins().load(I64, mem(), px, 8);
+        let x0 = self.fload(I64, x, 0);
+        let x1 = self.fload(I64, x, 8);
         let x0 = self.b.ins().bxor_imm_s(x0, words[0] as i64);
         let x1 = self.b.ins().bxor_imm_s(x1, words[1] as i64);
         let x = self.b.ins().bor(x0, x1);
         let eq = self.b.ins().icmp_imm_s(IntCC::Equal, x, 0);
         self.b.ins().jump(done, &[eq.into()]);
         self.b.switch_to_block(long);
-        let (pa, pb) = (self.addr(a), self.addr(b));
+        let (pa, pb) = (self.addr_in(a), self.addr_in(b));
         let r = self.call_kernel(K::TextEq, &[pa, pb]).expect("a result");
         let r = self.b.ins().ireduce(I8, r);
         self.b.ins().jump(done, &[r.into()]);
@@ -1412,9 +1545,8 @@ impl<'g, 'b> Gen<'g, 'b> {
 
     /// [`Gen::text_eq`] of two registers neither of which is known.
     fn texts_eq(&mut self, a: Reg, b: Reg) -> V {
-        let (pa, pb) = (self.addr(a), self.addr(b));
-        let da = self.b.ins().load(I64, mem(), pa, TEXT_DATA_AT as i32);
-        let db = self.b.ins().load(I64, mem(), pb, TEXT_DATA_AT as i32);
+        let da = self.fload(I64, a, TEXT_DATA_AT as i32);
+        let db = self.fload(I64, b, TEXT_DATA_AT as i32);
         let both = self.b.ins().bor(da, db);
         let short = self.b.create_block();
         let long = self.b.create_block();
@@ -1422,16 +1554,17 @@ impl<'g, 'b> Gen<'g, 'b> {
         self.b.append_block_param(done, I8);
         self.b.ins().brif(both, long, &[], short, &[]);
         self.b.switch_to_block(short);
-        let a0 = self.b.ins().load(I64, mem(), pa, 0);
-        let b0 = self.b.ins().load(I64, mem(), pb, 0);
-        let a1 = self.b.ins().load(I64, mem(), pa, 8);
-        let b1 = self.b.ins().load(I64, mem(), pb, 8);
+        let a0 = self.fload(I64, a, 0);
+        let b0 = self.fload(I64, b, 0);
+        let a1 = self.fload(I64, a, 8);
+        let b1 = self.fload(I64, b, 8);
         let x0 = self.b.ins().bxor(a0, b0);
         let x1 = self.b.ins().bxor(a1, b1);
         let x = self.b.ins().bor(x0, x1);
         let eq = self.b.ins().icmp_imm_s(IntCC::Equal, x, 0);
         self.b.ins().jump(done, &[eq.into()]);
         self.b.switch_to_block(long);
+        let (pa, pb) = (self.addr_in(a), self.addr_in(b));
         let r = self.call_kernel(K::TextEq, &[pa, pb]).expect("a result");
         let r = self.b.ins().ireduce(I8, r);
         self.b.ins().jump(done, &[r.into()]);
@@ -1439,18 +1572,20 @@ impl<'g, 'b> Gen<'g, 'b> {
         self.b.block_params(done)[0]
     }
 
-    /// How many characters the text at `a` has.
-    fn text_len(&mut self, a: V) -> V {
-        let d = self.b.ins().load(I64, mem(), a, TEXT_DATA_AT as i32);
+    /// How many characters the text in register `t` has.
+    fn text_len(&mut self, t: Reg) -> V {
+        let d = self.fload(I64, t, TEXT_DATA_AT as i32);
         let short = self.b.create_block();
         let long = self.b.create_block();
         let done = self.b.create_block();
         self.b.append_block_param(done, I64);
         self.b.ins().brif(d, long, &[], short, &[]);
         self.b.switch_to_block(short);
-        let n = self.b.ins().uload8(I64, mem(), a, 1);
+        let n = self.fload(I8, t, 1);
+        let n = self.b.ins().uextend(I64, n);
         self.b.ins().jump(done, &[n.into()]);
         self.b.switch_to_block(long);
+        let a = self.addr_in(t);
         let n = self.call_kernel(K::TextLen, &[a]).expect("a result");
         self.b.ins().jump(done, &[n.into()]);
         self.b.switch_to_block(done);
@@ -1465,10 +1600,10 @@ impl<'g, 'b> Gen<'g, 'b> {
         self.transfer(Loc::Reg(dst), Loc::At(p, LIST_ITEMS as i32), n);
     }
 
-    /// A record's body at `a + o`: its bytes for the fields left out
+    /// A record's body at `at`: its bytes for the fields left out
     /// (`missing` and their bits) written at once, then each value given.
     /// In a new block (`zeroed`), only the words that are not zero.
-    fn record_body(&mut self, a: V, o: i32, body: &Body, rec: u32, zeroed: bool) {
+    fn record_body(&mut self, at: Loc, body: &Body, rec: u32, zeroed: bool) {
         let info = &self.fl.tir.records[rec as usize];
         let size = body.size;
         let mut room = vec![0u64; size.div_ceil(8).max(1)];
@@ -1483,44 +1618,38 @@ impl<'g, 'b> Gen<'g, 'b> {
             }
         }
         // The values first: one may be a view of what the record holds.
+        let o = Self::offset(at);
         let mut parts: Vec<(i32, Vec<(i32, V)>)> = vec![];
-        let mut scalars: Vec<(i32, V)> = vec![];
         for (f, v) in body.fields.iter().zip(info.values.iter()) {
             if let Some(r) = *v {
-                if self.var(r).is_some() {
-                    let x = self.get(r);
-                    scalars.push((f.offset as i32, x));
-                } else {
-                    let n = self.size(r);
-                    let s = self.addr(r);
-                    let bytes = self.read_bytes(s, 0, n);
-                    parts.push((f.offset as i32, bytes));
-                }
+                let n = self.size(r);
+                let ps = match self.var(r) {
+                    Some((_, ty)) => vec![(0, ty)],
+                    None => pieces(0, o + f.offset as i32, n),
+                };
+                let bytes = self.read(Loc::Reg(r), &ps);
+                parts.push((f.offset as i32, bytes));
             }
         }
         if zeroed {
             for (k, w) in room.iter().enumerate() {
                 if *w != 0 {
                     let n = (size - k * 8).min(8);
-                    self.store_words(a, o + (k * 8) as i32, &[*w], n);
+                    self.store_words(shift(at, (k * 8) as i32), &[*w], n);
                 }
             }
         } else {
-            self.store_words(a, o, &room, size);
-        }
-        for (off, x) in scalars {
-            self.b.ins().store(mem(), x, a, o + off);
+            self.store_words(at, &room, size);
         }
         for (off, bytes) in parts {
-            self.write_bytes(a, o + off, &bytes);
+            self.write(shift(at, off), &bytes);
         }
     }
 
     /// `Widen` of `src` into `dst` by the kernel (`widen_copy`).
     fn widen_by_kernel(&mut self, dst: Reg, src: Reg) {
         let (a, b) = (self.ty(src), self.ty(dst));
-        self.spill(src);
-        let (s, d) = (self.addr(src), self.addr(dst));
+        let (s, d) = (self.addr_in(src), self.addr_out(dst));
         let (a, b) = (self.iconst(i64::from(a.0)), self.iconst(i64::from(b.0)));
         self.call_kernel(K::Widen, &[self.ctx, a, b, s, d]);
         self.reload(dst);
@@ -1568,8 +1697,7 @@ impl<'g, 'b> Gen<'g, 'b> {
         else {
             unreachable!("records")
         };
-        let s = self.addr(src);
-        let extra = self.b.ins().load(I64, mem(), s, x.extra as i32);
+        let extra = self.fload(I64, src, x.extra as i32);
         let fast = self.b.create_block();
         let slow = self.b.create_block();
         let done = self.b.create_block();
@@ -1591,28 +1719,29 @@ impl<'g, 'b> Gen<'g, 'b> {
         for (f, m) in y.fields.iter().zip(moves) {
             if let Some(off) = *m {
                 let n = self.l.get(f.ty).size;
-                let bytes = self.read_bytes(s, off as i32, n);
+                let to = if *boxed { HEAD as i32 } else { 0 } + f.offset as i32;
+                let ps = pieces(off as i32, to, n);
+                let bytes = self.read(Loc::In(src, off as i32), &ps);
                 parts.push((f.offset as i32, bytes));
             }
         }
-        let (to, o) = if *boxed {
+        let to = if *boxed {
             let n = self.iconst((HEAD + y.size) as i64);
             let blk = self.call_kernel(K::NewBlock, &[n]).expect("a block");
             for (k, w) in room.iter().enumerate() {
                 if *w != 0 {
                     let n = (y.size - k * 8).min(8);
-                    self.store_words(blk, (HEAD + k * 8) as i32, &[*w], n);
+                    self.store_words(Loc::At(blk, (HEAD + k * 8) as i32), &[*w], n);
                 }
             }
             self.set(dst, blk);
-            (blk, HEAD as i32)
+            Loc::At(blk, HEAD as i32)
         } else {
-            let d = self.addr(dst);
-            self.store_words(d, 0, &room, y.size);
-            (d, 0)
+            self.store_words(Loc::Reg(dst), &room, y.size);
+            Loc::Reg(dst)
         };
         for (off, bytes) in parts {
-            self.write_bytes(to, o + off, &bytes);
+            self.write(shift(to, off), &bytes);
         }
         self.b.ins().jump(done, &[]);
         self.b.switch_to_block(slow);
@@ -1630,7 +1759,6 @@ impl<'g, 'b> Gen<'g, 'b> {
     /// [`Gen::part_short`]). Anything else goes to the kernel.
     fn part_text(&mut self, dst: Reg, t: Reg, from: Reg, to: Reg) {
         let (from, to) = (self.get(from), self.get(to));
-        let a = self.addr(t);
         let fast = self.b.create_block();
         let inline = self.b.create_block();
         let view = self.b.create_block();
@@ -1641,13 +1769,13 @@ impl<'g, 'b> Gen<'g, 'b> {
         // is below the length, counted unsigned (so `from` < 1 is not).
         let one = self.b.ins().icmp(IntCC::Equal, from, to);
         let k = self.b.ins().iadd_imm_s(from, -1);
-        let w0 = self.b.ins().load(I64, mem(), a, 0);
-        let data = self.b.ins().load(I64, mem(), a, TEXT_DATA_AT as i32);
+        let w0 = self.fload(I64, t, 0);
+        let data = self.fload(I64, t, TEXT_DATA_AT as i32);
         let check = self.b.create_block();
         let range = self.b.create_block();
         self.b.ins().brif(one, check, &[], range, &[]);
         self.b.switch_to_block(range);
-        self.part_short(dst, a, from, to, w0, data, done, slow);
+        self.part_short(dst, t, from, to, w0, data, done, slow);
         self.b.switch_to_block(check);
         self.b.ins().brif(data, view, &[], inline, &[]);
 
@@ -1659,17 +1787,29 @@ impl<'g, 'b> Gen<'g, 'b> {
         let ascii = self.b.ins().icmp(IntCC::Equal, bytes, chars);
         let inside = self.b.ins().icmp(IntCC::UnsignedLessThan, k, bytes);
         let ok = self.b.ins().band(ascii, inside);
-        let at = self.b.ins().iadd(a, k);
         let byte_in = self.b.create_block();
         self.b.ins().brif(ok, byte_in, &[], slow, &[]);
         self.b.switch_to_block(byte_in);
-        let byte = self.b.ins().uload8(I64, mem(), at, 2);
+        let byte = if self.split(t) {
+            // Byte `k + 2` of the two words.
+            let w1 = self.fload(I64, t, 8);
+            let whole = self.b.ins().iconcat(w0, w1);
+            let skip = self.b.ins().iadd_imm_s(k, 2);
+            let skip = self.b.ins().ishl_imm_u(skip, 3);
+            let v = self.b.ins().ushr(whole, skip);
+            let v = self.b.ins().ireduce(I64, v);
+            self.b.ins().band_imm_s(v, 0xff)
+        } else {
+            let a = self.addr(t);
+            let at = self.b.ins().iadd(a, k);
+            self.b.ins().uload8(I64, mem(), at, 2)
+        };
         self.b.ins().jump(fast, &[byte.into()]);
 
         // A view: `start`, `end`, `char_start`, `char_end`, four bytes
         // each; all ASCII when it has as many bytes as characters.
         self.b.switch_to_block(view);
-        let w1 = self.b.ins().load(I64, mem(), a, 8);
+        let w1 = self.fload(I64, t, 8);
         let start = self.b.ins().band_imm_s(w0, 0xffff_ffff);
         let end = self.b.ins().ushr_imm_u(w0, 32);
         let cs = self.b.ins().band_imm_s(w1, 0xffff_ffff);
@@ -1691,18 +1831,19 @@ impl<'g, 'b> Gen<'g, 'b> {
         // One byte, one character, kept in place.
         self.b.switch_to_block(fast);
         let byte = self.b.block_params(fast)[0];
-        let d = self.addr(dst);
         let head = self.b.ins().ishl_imm_s(byte, 16);
         let head = self.b.ins().bor_imm_s(head, 0x0101);
         let zero = self.iconst(0);
-        self.b.ins().store(mem(), head, d, 0);
-        self.b.ins().store(mem(), zero, d, 8);
-        self.b.ins().store(mem(), zero, d, TEXT_DATA_AT as i32);
+        self.fstore_at(head, dst, 0);
+        self.fstore_at(zero, dst, 8);
+        self.fstore_at(zero, dst, TEXT_DATA_AT as i32);
         self.b.ins().jump(done, &[]);
 
         self.b.switch_to_block(slow);
-        let d = self.addr(dst);
+        let a = self.addr_in(t);
+        let d = self.addr_out(dst);
         self.call_kernel(K::PartText, &[d, a, from, to]);
+        self.reload(dst);
         self.b.ins().jump(done, &[]);
         self.b.switch_to_block(done);
     }
@@ -1722,7 +1863,7 @@ impl<'g, 'b> Gen<'g, 'b> {
     fn part_short(
         &mut self,
         dst: Reg,
-        a: V,
+        t: Reg,
         from: V,
         to: V,
         w0: V,
@@ -1768,7 +1909,7 @@ impl<'g, 'b> Gen<'g, 'b> {
         let take = self.b.create_block();
         self.b.ins().brif(ok, take, &[], slow, &[]);
         self.b.switch_to_block(take);
-        let w1 = self.b.ins().load(I64, mem(), a, 8);
+        let w1 = self.fload(I64, t, 8);
         let whole = self.b.ins().iconcat(w0, w1);
         let skip = self.b.ins().iadd_imm_s(k, 2);
         let skip = self.b.ins().ishl_imm_u(skip, 3);
@@ -1779,7 +1920,7 @@ impl<'g, 'b> Gen<'g, 'b> {
         // each; all ASCII when it has as many bytes as characters. The
         // 16 bytes from the first character must be in the string.
         self.b.switch_to_block(view);
-        let w1 = self.b.ins().load(I64, mem(), a, 8);
+        let w1 = self.fload(I64, t, 8);
         let start = self.b.ins().band_imm_s(w0, 0xffff_ffff);
         let vend = self.b.ins().ushr_imm_u(w0, 32);
         let cs = self.b.ins().band_imm_s(w1, 0xffff_ffff);
@@ -1827,10 +1968,9 @@ impl<'g, 'b> Gen<'g, 'b> {
         let lens = self.b.ins().iconcat(lens, zero);
         let v = self.b.ins().bor(v, lens);
         let (lo, hi) = self.b.ins().isplit(v);
-        let d = self.addr(dst);
-        self.b.ins().store(mem(), lo, d, 0);
-        self.b.ins().store(mem(), hi, d, 8);
-        self.b.ins().store(mem(), zero, d, TEXT_DATA_AT as i32);
+        self.fstore_at(lo, dst, 0);
+        self.fstore_at(hi, dst, 8);
+        self.fstore_at(zero, dst, TEXT_DATA_AT as i32);
         self.b.ins().jump(done, &[]);
     }
 
@@ -1838,10 +1978,10 @@ impl<'g, 'b> Gen<'g, 'b> {
     fn char_test(&mut self, f: KFn, t: Reg) -> V {
         // One ASCII character kept in place, the common case, is told
         // here: its lengths (bytes, characters) are 1 and 1, its byte at 2.
-        let a = self.addr(t);
-        let len = self.b.ins().load(types::I16, mem(), a, 0);
-        let data = self.b.ins().load(I64, mem(), a, TEXT_DATA_AT as i32);
-        let byte = self.b.ins().uload8(I64, mem(), a, 2);
+        let len = self.fload(types::I16, t, 0);
+        let data = self.fload(I64, t, TEXT_DATA_AT as i32);
+        let byte = self.fload(I8, t, 2);
+        let byte = self.b.ins().uextend(I64, byte);
         let one = self.b.ins().icmp_imm_s(IntCC::Equal, len, 0x0101);
         let inline = self.b.ins().icmp_imm_s(IntCC::Equal, data, 0);
         let short = self.b.ins().band(one, inline);
@@ -1870,6 +2010,7 @@ impl<'g, 'b> Gen<'g, 'b> {
             KFn::IsNumeric => 1,
             _ => 2,
         });
+        let a = self.addr_in(t);
         let r = self.call_kernel(K::CharTest, &[a, fk]).expect("a result");
         let r = self.b.ins().ireduce(I8, r);
         self.b.ins().jump(done, &[r.into()]);
@@ -1929,17 +2070,11 @@ impl<'g, 'b> Gen<'g, 'b> {
         self.b.ins().brif(once, fast, &[], slow, &[]);
         self.b.switch_to_block(fast);
         let n = self.size(val);
-        // The value first (it may be a view inside the old one).
-        let keep: Vec<(i32, V)> = match self.var(val) {
-            Some(_) => vec![(0, self.get(val))],
-            None => {
-                let s = self.addr(val);
-                self.read_bytes(s, 0, n)
-            }
-        };
         let at = (HEAD + f.offset) as i32;
+        // The value first (it may be a view inside the old one).
+        let keep = self.read_value(val, at, n);
         self.count(f.ty, Loc::At(b, at), false);
-        self.write_bytes(b, at, &keep);
+        self.write(Loc::At(b, at), &keep);
         if let Some(bit) = f.bit {
             let at = (HEAD + body.absent + bit as usize / 8) as i32;
             let x = self.b.ins().load(I8, mem(), b, at);
@@ -1958,27 +2093,31 @@ impl<'g, 'b> Gen<'g, 'b> {
     fn with_in_place(&mut self, dst: Reg, src: Reg, body: &Body, field: u32, val: Reg) {
         let f = &body.fields[field as usize];
         let n = self.size(val);
+        let off = f.offset as i32;
         // The value first (it may be a view inside the old one).
-        let keep: Vec<(i32, V)> = match self.var(val) {
-            Some(_) => vec![(0, self.get(val))],
-            None => {
-                let s = self.addr(val);
-                self.read_bytes(s, 0, n)
-            }
-        };
+        let keep = self.read_value(val, off, n);
         if dst != src {
             let size = self.size(dst);
             self.transfer(Loc::Reg(dst), Loc::Reg(src), size);
         }
-        let d = self.addr(dst);
-        self.count(f.ty, Loc::At(d, f.offset as i32), false);
-        self.write_bytes(d, f.offset as i32, &keep);
+        self.count(f.ty, Loc::In(dst, off), false);
+        self.write(Loc::In(dst, off), &keep);
         if let Some(bit) = f.bit {
             let at = (body.absent + bit as usize / 8) as i32;
-            let x = self.b.ins().load(I8, mem(), d, at);
+            let x = self.fload(I8, dst, at);
             let x = self.b.ins().band_imm_s(x, i64::from(!(1u8 << (bit % 8))));
-            self.b.ins().store(mem(), x, d, at);
+            self.fstore_at(x, dst, at);
         }
+    }
+
+    /// The bytes of register `r` (`n` of them), in pieces to be written at
+    /// offset `to`.
+    fn read_value(&mut self, r: Reg, to: i32, n: usize) -> Vec<(i32, V)> {
+        let ps = match self.var(r) {
+            Some((_, ty)) => vec![(0, ty)],
+            None => pieces(0, to, n),
+        };
+        self.read(Loc::Reg(r), &ps)
     }
 
     /// `Call`: the callee's frame pushed on the engine's stack, the values
@@ -2016,7 +2155,7 @@ impl<'g, 'b> Gen<'g, 'b> {
             self.transfer(Loc::At(nf, to.at as i32), Loc::Reg(r), n);
         }
         let code = self.b.ins().load(I64, mem(), cenv, ENV_CODE);
-        let out = self.addr(dst);
+        let out = self.addr_out(dst);
         let sig = self.flow_sig;
         let inst = self
             .b
@@ -2108,14 +2247,13 @@ impl<'g, 'b> Gen<'g, 'b> {
                 // A text kept in place is a case when its two words are
                 // the case's (a longer case is never kept in place, so it
                 // is never one); a shared text is looked at by the kernel.
-                let a = self.addr(src);
-                let data = self.b.ins().load(I64, mem(), a, TEXT_DATA_AT as i32);
+                let data = self.fload(I64, src, TEXT_DATA_AT as i32);
                 let inline = self.b.create_block();
                 let shared = self.b.create_block();
                 self.b.ins().brif(data, shared, &[], inline, &[]);
                 self.b.switch_to_block(inline);
-                let w0 = self.b.ins().load(I64, mem(), a, 0);
-                let w1 = self.b.ins().load(I64, mem(), a, 8);
+                let w0 = self.fload(I64, src, 0);
+                let w1 = self.fload(I64, src, 8);
                 // The cases by their first word (the lengths and the first
                 // six bytes), in the order they are written; the first of
                 // two equal cases is the one taken.
@@ -2200,6 +2338,127 @@ impl<'g, 'b> Gen<'g, 'b> {
             }
         }
     }
+}
+
+/// The pieces a value of `size` bytes is read and written in, each at its
+/// offset from the value's start: 8, 4, 2 or 1 bytes, each aligned to its
+/// size both where the value is read (`a` from an aligned start) and
+/// where it is written (`b`). So a piece never crosses a word of a
+/// register held in machine words.
+fn pieces(a: i32, b: i32, size: usize) -> Vec<(i32, Type)> {
+    let mut out = vec![];
+    let mut k = 0usize;
+    while k < size {
+        let (x, y) = (a as usize + k, b as usize + k);
+        let n = [8usize, 4, 2, 1]
+            .into_iter()
+            .find(|&n| n <= size - k && x % n == 0 && y % n == 0)
+            .expect("one byte always fits");
+        let ty = match n {
+            8 => I64,
+            4 => types::I32,
+            2 => types::I16,
+            _ => I8,
+        };
+        out.push((k as i32, ty));
+        k += n;
+    }
+    out
+}
+
+/// `loc` moved `d` bytes on.
+fn shift(loc: Loc, d: i32) -> Loc {
+    match loc {
+        Loc::Reg(r) => Loc::In(r, d),
+        Loc::In(r, o) => Loc::In(r, o + d),
+        Loc::At(a, o) => Loc::At(a, o + d),
+    }
+}
+
+/// Which registers of `fl` are held in machine words (a Cranelift variable
+/// for each 8 bytes) rather than in the frame: texts and optional texts
+/// whose address nothing needs on the way through the flow. The frame
+/// is what the kernel's functions, the typed engine (an instruction not
+/// compiled), the unwinds and the ends of the flow read and write; a
+/// register held in words is written there just before one of them reads
+/// it, and read back after one writes it ([`Gen::spill`], [`Gen::reload`]).
+/// That is always right; this choice is only of where it pays: a register
+/// that an instruction always hands to the kernel or the typed engine
+/// stays in the frame, as it would be written there each time anyway.
+/// One that only reaches them on a rare path (a shared text compared by
+/// the kernel, a failure) is held in words, and written to the frame on
+/// that path.
+fn held_in_words(fl: &Flow, l: &Layouts) -> Vec<bool> {
+    let tir = &fl.tir;
+    let kind = |r: Reg| &l.get(fl.slots[r as usize].ty).kind;
+    let mut held: Vec<bool> = fl
+        .slots
+        .iter()
+        .map(|s| {
+            matches!(
+                l.get(s.ty).kind,
+                Kind::Text
+                    | Kind::Optional {
+                        niche: Niche::Text,
+                        ..
+                    }
+            )
+        })
+        .collect();
+    if std::env::var_os("PROM_T19_ALL").is_some() {
+        return held;
+    }
+    let pinned = std::cell::RefCell::new(vec![]);
+    for i in tir.blocks.iter().flat_map(|b| b.code.iter()) {
+        // The instructions compiled to code that reads and writes the
+        // registers' bytes itself (a function of the kernel only on a
+        // rare path).
+        let native = match *i {
+            Inst::Const { .. }
+            | Inst::Copy { .. }
+            | Inst::Move { .. }
+            | Inst::Record { .. }
+            | Inst::Field { .. }
+            | Inst::Take { .. }
+            | Inst::Lift { .. }
+            | Inst::OptionField { .. }
+            | Inst::List { .. }
+            | Inst::Push { .. }
+            | Inst::Index { .. }
+            | Inst::ItemAt { .. }
+            | Inst::Call { .. }
+            | Inst::Dup { .. }
+            | Inst::Drop { .. }
+            | Inst::DropField { .. } => true,
+            Inst::Convert { how, .. } => !matches!(how, Conv::Widen),
+            Inst::Eq { a, .. } => matches!(kind(a), Kind::Text | Kind::Integer | Kind::YesNo),
+            Inst::Narrow { src, .. } | Inst::IsMissing { src, .. } => !matches!(
+                kind(src),
+                Kind::Optional {
+                    niche: Niche::Same,
+                    ..
+                }
+            ),
+            Inst::Len { src, .. } => matches!(kind(src), Kind::Text | Kind::List { .. }),
+            Inst::With { src, .. } => matches!(kind(src), Kind::Record { .. }),
+            Inst::Kernel { f, .. } => matches!(
+                f,
+                KFn::PartText | KFn::Normalize | KFn::IsLetter | KFn::IsNumeric | KFn::IsMark
+            ),
+            _ => false,
+        };
+        if !native {
+            tir.defs_uses(
+                i,
+                &mut |r| pinned.borrow_mut().push(r),
+                &mut |r| pinned.borrow_mut().push(r),
+            );
+        }
+    }
+    for r in pinned.into_inner() {
+        held[r as usize] = false;
+    }
+    held
 }
 
 /// For each register of `fl`, the words of the constant text kept in place
