@@ -102,6 +102,10 @@ pub(super) struct Gen<'g, 'b> {
     blocks: Vec<Block>,
     /// The registers kept in machine registers, and their type.
     vars: Vec<Option<(Variable, Type)>>,
+    /// For each register only ever written by one constant text kept in
+    /// place (`if k is "newline"`), its two words: a comparison with it is
+    /// made with them, not with the register's memory.
+    const_texts: Vec<Option<[u64; 2]>>,
     /// For each unwind (`Tir::unwinds`), its cold block: drops what the
     /// flow holds, then returns the failure.
     unwinds: HashMap<u32, Block>,
@@ -141,6 +145,7 @@ impl<'g, 'b> Gen<'g, 'b> {
             })
             .collect();
         let blocks = fl.tir.blocks.iter().map(|_| b.create_block()).collect();
+        let const_texts = const_texts(fl);
         let dummy = p[0];
         Gen {
             b,
@@ -157,6 +162,7 @@ impl<'g, 'b> Gen<'g, 'b> {
             depth: dummy,
             blocks,
             vars,
+            const_texts,
             unwinds: HashMap::new(),
             failed,
             sigs: HashMap::new(),
@@ -1339,6 +1345,41 @@ impl<'g, 'b> Gen<'g, 'b> {
     /// Whether the texts in registers `a` and `b` are the same: two words
     /// when both are kept in place, else the kernel.
     fn text_eq(&mut self, a: Reg, b: Reg) -> V {
+        let known = |g: &Self, r: Reg| g.const_texts[r as usize];
+        let (x, words) = match (known(self, a), known(self, b)) {
+            (_, Some(w)) => (a, w),
+            (Some(w), None) => (b, w),
+            (None, None) => return self.texts_eq(a, b),
+        };
+        // One is a constant kept in place: the other is the same when it
+        // is kept in place too, with the same words; a longer text is
+        // looked at by the kernel.
+        let px = self.addr(x);
+        let dx = self.b.ins().load(I64, mem(), px, TEXT_DATA_AT as i32);
+        let short = self.b.create_block();
+        let long = self.b.create_block();
+        let done = self.b.create_block();
+        self.b.append_block_param(done, I8);
+        self.b.ins().brif(dx, long, &[], short, &[]);
+        self.b.switch_to_block(short);
+        let x0 = self.b.ins().load(I64, mem(), px, 0);
+        let x1 = self.b.ins().load(I64, mem(), px, 8);
+        let x0 = self.b.ins().bxor_imm_s(x0, words[0] as i64);
+        let x1 = self.b.ins().bxor_imm_s(x1, words[1] as i64);
+        let x = self.b.ins().bor(x0, x1);
+        let eq = self.b.ins().icmp_imm_s(IntCC::Equal, x, 0);
+        self.b.ins().jump(done, &[eq.into()]);
+        self.b.switch_to_block(long);
+        let (pa, pb) = (self.addr(a), self.addr(b));
+        let r = self.call_kernel(K::TextEq, &[pa, pb]).expect("a result");
+        let r = self.b.ins().ireduce(I8, r);
+        self.b.ins().jump(done, &[r.into()]);
+        self.b.switch_to_block(done);
+        self.b.block_params(done)[0]
+    }
+
+    /// [`Gen::text_eq`] of two registers neither of which is known.
+    fn texts_eq(&mut self, a: Reg, b: Reg) -> V {
         let (pa, pb) = (self.addr(a), self.addr(b));
         let da = self.b.ins().load(I64, mem(), pa, TEXT_DATA_AT as i32);
         let db = self.b.ins().load(I64, mem(), pb, TEXT_DATA_AT as i32);
@@ -1995,6 +2036,38 @@ impl<'g, 'b> Gen<'g, 'b> {
             }
         }
     }
+}
+
+/// For each register of `fl`, the words of the constant text kept in place
+/// that is all it is ever written (not an input, one `Const` and no other
+/// write, never read before it), else `None` ([`Gen::const_texts`]).
+fn const_texts(fl: &Flow) -> Vec<Option<[u64; 2]>> {
+    let tir = &fl.tir;
+    let mut writes = vec![0u32; tir.regs.len()];
+    let mut words = vec![None; tir.regs.len()];
+    for &r in &tir.inputs {
+        writes[r as usize] += 1;
+    }
+    for i in tir.blocks.iter().flat_map(|b| b.code.iter()) {
+        tir.defs_uses(i, &mut |_| {}, &mut |r| writes[r as usize] += 1);
+        if let Inst::Const { dst, k } = *i
+            && let Konst::Text(t) = &tir.consts[k as usize]
+        {
+            words[dst as usize] = t.words();
+        }
+    }
+    // A register some path may read before it is written (its frame
+    // bytes zeroed at the start) is not known either.
+    let zeroed = |r: usize| {
+        let at = fl.slots[r].at;
+        fl.zero().iter().any(|&(from, to)| from <= at && at < to)
+    };
+    words
+        .into_iter()
+        .zip(writes)
+        .enumerate()
+        .map(|(r, (w, n))| w.filter(|_| n == 1 && !zeroed(r)))
+        .collect()
 }
 
 fn int_cc(op: CmpOp) -> IntCC {
