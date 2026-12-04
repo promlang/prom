@@ -2482,8 +2482,27 @@ fn held_in_words(fl: &Flow, l: &Layouts) -> Vec<bool> {
     for r in pinned.into_inner() {
         held[r as usize] = false;
     }
+    // An input the flow never writes stays where its caller wrote it, in
+    // the frame: read there when it is used, not held through the flow.
+    if READ_ONLY_INPUTS {
+        let written = std::cell::RefCell::new(vec![false; held.len()]);
+        for i in tir.blocks.iter().flat_map(|b| b.code.iter()) {
+            tir.defs_uses(i, &mut |_| {}, &mut |r| written.borrow_mut()[r as usize] = true);
+            if let Inst::Lift { src, .. } | Inst::With { src, .. } = *i {
+                written.borrow_mut()[src as usize] = true;
+            }
+        }
+        let written = written.into_inner();
+        for &r in &tir.inputs {
+            if !written[r as usize] {
+                held[r as usize] = false;
+            }
+        }
+    }
     held
 }
+
+const READ_ONLY_INPUTS: bool = true;
 
 /// For each register of `fl`, the words of the constant text kept in place
 /// that is all it is ever written (not an input, one `Const` and no other
