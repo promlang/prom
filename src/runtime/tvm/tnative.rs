@@ -1557,6 +1557,9 @@ impl<'p> Runtime<'p, '_> {
 /// run time), so that a profile names the flows. Each flow is taken to end
 /// where the next one starts (the last, 4 KiB after its start). For
 /// profiling prom itself; see `loop_check` in `tests/selfhost_bench.rs`.
+/// With `PROM_NATIVE_DUMP=<folder>` as well, each flow's machine code (but
+/// the last one's, whose end is not known) is written there as it is, to
+/// `<flow>#<module>.bin`, for a disassembler.
 fn perf_map(prog: &Program, code: impl Iterator<Item = (usize, *const u8)>) {
     if std::env::var_os("PROM_PERF_MAP").is_none() {
         return;

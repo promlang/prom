@@ -6,6 +6,29 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ## [Unreleased]
 
+### Changed
+
+- Generated code keeps more values in machine registers (PROM-77, M9 T19;
+  spec/typed.md §6.18). Profiled first: the lexer's and the parser's
+  generated code, 60% of a check in one process, wrote each character
+  and each record it made to the frame and read it straight back. Now
+  texts, optional texts and records kept in place of up to 80 bytes are
+  held in Cranelift variables, a word each, and written to the frame only
+  where the kernel, the typed engine, an unwind or the end of a flow reads
+  them there; a register most of whose instructions go to the kernel, and
+  an input a flow never writes, stay in the frame. Measured (Apple M1 Max,
+  a shared machine): `prom check --selfhost --no-cache selfhost` 32.8 →
+  30.2 ms on `native` (32.7 → 29.8 ms in a second series), cold 39.4 →
+  36.8 ms, in one process 22.3 → 19.1 ms; `vm`, warm and a small project
+  the same within the noise. Compiling the selfhost programs takes about
+  10% longer (60 → 67 ms), so a check without a user cache is about 6 ms
+  slower (110 → 116 ms). The cache format is unchanged.
+
+### Added
+
+- `PROM_NATIVE_DUMP=<folder>`, with `PROM_PERF_MAP=1`, writes each flow's
+  machine code to the folder, for profiling prom itself.
+
 ## [0.9.0] - 2026-12-04
 
 The front end written in prom gets close to the Rust one. On Apple M1 Max,

@@ -3667,6 +3667,197 @@ the parser's code, where removing loads and stores from the frame did not
 pay (above), and the Rust front end (about 18 ms) is still about 1.85
 times as fast as the check after an edit.
 
+### 6.18. Values held in machine registers, as built (PROM-77)
+
+PROM-77 goes on from §6.17 on the check after an edit (`prom check
+--selfhost --no-cache`): 33.6 ms on `native` in the 0.9.0 release (warm
+19.8 ms), against 14.8 ms for the Rust front end. §6.17 found that what is
+left is spread over the lexer's and the parser's generated code, and that
+removing one load or store from the frame at a time did not pay; this
+ticket makes the structural change instead. The code is in
+`src/runtime/tvm/tnative/codegen.rs`.
+
+**Profiled first** (`samply` at 4,000 samples a second on `loop_check`,
+`PROM_PERF_MAP=1`; the flows' machine code written out with the new
+`PROM_NATIVE_DUMP=<folder>` and disassembled, each instruction given its
+samples). On `native`, in the process (22.3 ms best of 60):
+
+- The generated code itself was 60% of the samples: `read_line` 9.3%,
+  `name_at` 6.0%, `read_of` 4.5%, `primary` 2.7%, `postfix` 2.2%,
+  `chunks_of` 2.0%, `end_of` 1.9%, then the checker's flows at about 1%
+  each. The rest: freeing (`free_block_in` 5.6%, `drop_ptrs` 1.8%), the
+  allocator (about 5%), `split` (3.2%), the typed engine's slow path
+  (`t_kernel`, `k_slow`, 3%), tables (`TableIndex::get` 1.7%, SipHash 1.2%).
+- In `name_at`, the loop over a name's characters: `c`, the character
+  `part(line, col, col)` gives, was written to the frame (three words) and
+  read back at once by the comparison with `"_"`, by `is_letter`, by
+  `is_numeric` and by its drop; the constant `"_"` was written to the
+  frame each time round, though only the kernel's comparison of a shared
+  text reads it there; the line's words were loaded again for each
+  character. About a tenth of the flow's samples were on those stores and
+  the loads right after them; most of the rest sit after the branches on
+  the character's class (mispredicted: a letter or not), which no change of
+  where values are kept removes.
+- Across the parser's flows (`primary`, `postfix`, `read_of`, `end_of`),
+  every field of a result kept in place (`value_read`, `word_read`, a
+  `spot`, a `cursor`) was read from the frame where it was used, and every
+  record made was stored there field by field, often only to be read back
+  by the next instruction. In `primary`, 1,970 of 5,522 machine
+  instructions were loads or stores off a register (the frame, blocks),
+  1,307 more on the stack (Cranelift's spills and the prologue).
+- In `read_line`, Cranelift spills the frame's address and about 15 other
+  values held across the many calls (1,037 accesses to the stack in 4,430
+  instructions); this is the register allocator's choice and stays.
+
+**What was built: registers held in machine words.** Since T7, registers of
+one word or one byte were Cranelift variables, written to the frame only
+where something reads them there. Now so are texts (24 bytes), optional
+texts, records kept in place and optional records beside their flag, of
+more than a word and at most 80 bytes, holding no `dyn` value: a variable
+for each 8 bytes (`declare_var`, made SSA by `cranelift-frontend`), the
+last one's bytes past the register's size unused.
+
+- **What reads the frame.** The frame is read and written by: the kernel's
+  functions that take an address (texts compared, cut, joined or split
+  through the kernel, tables, `add` when the list grows, `widen_copy`), the
+  typed engine's function for an instruction not compiled (`k_slow`, which
+  reads and writes the registers `Tir::defs_uses` names), the unwinds
+  (`k_unwind`: every register a part of which the unwind drops), the ends
+  of a flow (`stop`, no `when` matched: the register shown), a switch the
+  kernel decides, and a flow run on the typed engine from compiled code
+  (its inputs, in the frame its caller made). Nothing else reads a frame:
+  a trace is made of flows and messages, not registers; code moves from
+  the typed engine to compiled code only at the start of a flow; a flow
+  that is too deep drops its inputs, which are still where its caller
+  wrote them.
+- **Written there where something may read it.** Every access of a
+  register by the code generator goes through one place (`fload`,
+  `fstore_at`, `read`, `write`), which uses the variables of a register
+  held in words and the frame for the others. Where an address is needed,
+  `addr_in` writes the register to the frame first (`spill`) and
+  `addr_out` leaves it to the caller to read it back after the kernel
+  wrote it (`reload`); the slow path, the unwinds and the ends of the flow
+  spill what they read and reload what they write, as they did for the
+  registers of one word. A register's bytes are read and written in
+  pieces aligned both where they are read and where they are written
+  (8, 4, 2 or 1 bytes), so a piece never crosses a word; a field of one
+  byte is a shift and a mask of its word. So a register held in words is
+  always right, whichever registers are held: the choice below is only of
+  where it pays, and the whole suite was also run with every register
+  that may be held held (a switch made for the purpose, since removed),
+  on this machine and on x86_64.
+- **Which are held** (`held_in_words`). A register stays in the frame when
+  more of the instructions that name it hand it to the kernel or the typed
+  engine than not: it would be written there each time anyway. One that
+  reaches them only on a rare path (a shared text compared by the kernel,
+  a message made on a failure) is held in words and spilled on that path.
+  An input the flow never writes stays in the frame where its caller wrote
+  it, read where it is used rather than held (and spilled around calls)
+  through the whole flow.
+- **What it gives.** A character cut out of a line, compared with a
+  constant and tested for its class is never written to the frame on the
+  common path; the constant text it is compared with is two immediates;
+  a field of a result kept in place is a variable (often no instruction at
+  all), and a record made is its words. A text kept in place is counted
+  from its data word in a machine register, the kernel called (with the
+  text spilled) only for a shared string. In the flows above, the loads
+  and stores off a register fell by 25-40% (`primary` 1,970 → 1,450,
+  `read_of` 451 → 338, `end_of` 294 → 213, `chunks_of` 366 → 224,
+  `read_line` 1,335 → 1,075); the stack accesses (Cranelift's spills of
+  values held across calls) rose in some (`postfix` 1,310 → 1,731,
+  `end_of` 54 → 180) and fell in others (`primary` 1,307 → 1,098). The
+  machine code of the selfhost programs is about the same size (1.75 →
+  1.77 MB). The generated code's own samples in `loop_check` fell by
+  about a quarter.
+
+Each step measured in the process (`loop_check`, `native`, best of 60,
+alternated, the machine loaded):
+
+| Step | before | after |
+|---|---|---|
+| texts and optional texts held in words | 22.2-22.4 ms | 20.6-20.7 ms |
+| records kept in place held in words too (at most 80 bytes) | 20.6-20.8 ms | 19.3-19.4 ms |
+| inputs never written left in the frame | 19.2-19.4 ms | 19.1-19.3 ms |
+| a register left in the frame only when most of its instructions hand it to the kernel (rather than when one does) | 19.1-19.3 ms | 19.2 ms |
+
+**Tried and dropped, or not done.**
+
+- Holding records of up to 40 bytes only (`spot`, `place`, the four
+  integers of a place): 20.5-21.1 ms, slower than texts alone: values
+  then go back and forth between registers held in words and registers in
+  the frame. Up to 160 bytes: the same as 80 (19.4 ms); 80 is kept.
+- Every register that may be held held, whatever its instructions:
+  19.2-19.4 ms, the same as the rule kept; the rule is kept as it writes
+  less to the frame in flows that use a text mostly through the kernel.
+- Holding registers in words only in the flows compiled at `speed` (those
+  with a loop), to compile faster: compiling took about as long (the flows
+  with a loop are most of the time Cranelift takes). Dropped.
+- Not addressed: the branches on a character's class in `name_at` and
+  `read_line` (mispredicted by nature); the stack spills of values held
+  across calls in the largest flows (`read_line`, `postfix`), Cranelift's
+  register allocator's choice; the `cset`, `and`, `tst`, `b.ne` Cranelift
+  makes of two conditions joined; freeing (`free_block_in` about 6%), the
+  allocator (about 5%) and `split` (about 3%), which §6.17 looked at.
+
+**Risks.** Compiling takes longer: more SSA values for Cranelift's
+register allocator. The 328 flows of the selfhost programs took 60-61 ms
+to compile (wall time, on threads, best of 8) and now 66-67 ms; a check
+without a user cache (which compiles them) is about 6 ms slower (110.0 →
+116.0 ms best of 21, 109.5 → 115.9 ms best of 31). With a user cache (the
+usual case: the code of the selfhost programs is kept there, §6.10) nothing
+is compiled. A register held in words is right only as long as every
+access of the code generator goes through the accessors above; a new
+instruction compiled inline that takes a register's address directly
+would read a stale frame. `addr` asserts (in debug builds) that it is not
+given a register held in words, and the engines' tests ran with every
+register that may be held held.
+
+**Tested.** The whole suite, twice more with every register that may be
+held held (texts, then texts and records); `tests/engines.rs`,
+`tests/selfhost.rs`, `tests/selfhost_parser.rs` and the typed VM's tests
+built for x86_64 and run under Rosetta with every register held, and
+`scripts/native-smoke.sh`, `--selfhost=compare` (120 runs) and the files
+not ASCII with an x86_64 `prom`; `tests/selfhost_parser.rs` on 3,000
+broken inputs for each of three seeds; `--selfhost=compare`, `check` and
+`test --offline`, `native` and `vm`, cold, warm and `--no-cache`, on every
+example and `selfhost/` (120 runs), and on every `.prom` file with
+characters not ASCII under `examples/`, `selfhost/` and `tests/fixtures/`
+(52 files, both engines, `--no-cache`): all the same;
+`scripts/native-smoke.sh`; `scripts/bench-selfhost.py --threshold 1.5`
+(0.30 of the baseline). No unsafe code was added that Miri can run: the
+change is in the code generator; the generated code cannot run under
+Miri (§6.2.1), and `PROM_NATIVE_DUMP` reads the loaded code, outside it.
+
+**Version.** No format changed: the cache stays `prom-cache 5`. The machine
+code changes; its entries are keyed by the build of prom (the fingerprint
+of its sources, `PROM_SOURCE_HASH`), so code made by an earlier build is a
+miss. The TIR and the kept programs are unchanged.
+
+**Measured** (Apple M1 Max, release build, wall time, `origin/main` and
+this branch alternated, a copy of each project and a user cache for each;
+best of 21, a second series of 31; the machine was shared with other
+work, its load average between 8 and 11, so only the bests are compared):
+
+| `prom check --selfhost` | before | after |
+|---|---|---|
+| `selfhost`, `--no-cache`, user cache filled, `native` / `vm` | 32.8 / 95.8 ms | 30.2 / 96.1 ms |
+| the same, a second series (`native`) | 32.7 ms | 29.8 ms |
+| cold, `native` / `vm` | 39.4 / 102.5 ms | 36.8 / 103.7 ms |
+| warm, `native` | 19.7 ms (19.8) | 19.5 ms (19.7) |
+| no user cache (`PROM_CACHE_DIR=`), `native` | 110.0 ms (109.5) | 116.0 ms (115.9) |
+| `examples/support`, warm / `--no-cache`, `native` | 10.0 / 10.4 ms | 10.1 / 10.5 ms |
+| `prom check --no-cache selfhost` (the Rust front end) | 16.9 ms | 17.0 ms |
+| in the process (`loop_check`, best of 100 / 30), `native` / `vm` | 22.3 / 86.8-87.0 ms | 19.1 / 86.5 ms |
+| compiling the selfhost programs' 328 flows (best of 8) | 60.4 ms | 66.6 ms |
+
+With `--no-cache` the check is 2.6-2.9 ms (8-9%) faster on `native`, cold
+2.6 ms; in the process 3.2 ms (14%). `vm` is not changed (its numbers move
+within the noise). Warm and on a small project the check is the same
+within the noise: there the selfhost programs run little. Without a user
+cache it is about 6 ms (5%) slower, compiling taking longer (above).
+Against the Rust front end (17.0 ms here), the check after an edit is now
+about 1.75 times as slow.
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged
@@ -3823,3 +4014,4 @@ cargo test --release --test typed_proto -- --ignored --nocapture --test-threads=
 | T16 | The prom lexer and parser faster | The parser reads chunks in place in the file's tokens and the lexer adds tokens to the file's list in place; one character of an ASCII text, `normalize` of a short one and a switch on texts by its first word in native code; texts compared with constants by their words; long lines not ASCII strings of their own; `split` eight bytes at a time; names, numbers and text literals read in the line (§6.15). | T15 | The prom lexer and parser the same as the Rust ones, on broken inputs too; the same results on every engine (characters of texts of every kind, switches of many cases); Miri on the new code; `--selfhost=compare` cold and warm | `--no-cache` selfhost check 54.3 → 44.2 ms, `vm` 134.3 → 127.7 ms; the lexer and parser in the process about 30 → 18.5 ms (measured) |
 | T17 | Smaller results in the parser | Values, names and statements read into results kept in place instead of the 18-field `parsed`; records made by a plan and long switches on texts by a search in the typed VM; the files' tokens and trees left to the end of the process; the checker given the parser's lines (§6.16). | T16 | The prom parser the same as the Rust one, on broken inputs too; the same results on every engine; Miri on the new code; `--selfhost=compare` cold, warm and without the cache | `--no-cache` selfhost check 41.8 → 35.3 ms, `vm` 123.7 → 100.3 ms (measured) |
 | T18 | Fewer trips to the allocator and the kernel | Integer comparisons exact where one side is bounded below 2^53; a few characters of an ASCII text cut in generated code; the items of a list dropped in one loop; small blocks from an arena of each thread; `split` and `lines` straight into their list and to the kernel (§6.17). | T17 | The same results on every engine, integers at the edges of 2^53 too; Miri on the arena; `--selfhost=compare` cold, warm and without the cache | `--no-cache` selfhost check 35.7 → 34.7 ms (33.1 in a second series), cold 43.1 → 40.4 ms, `vm` 102.6 → 101.1 ms (measured) |
+| T19 | Values held in machine registers | Texts, optional texts and records kept in place of up to 80 bytes held in Cranelift variables, a word each, written to the frame only where the kernel, the typed engine, an unwind or the end of a flow reads it; registers most of whose instructions go to the kernel, and inputs never written, left in the frame (§6.18). | T18 | The same results on every engine, with every such register held too, on aarch64 and x86_64; `--selfhost=compare` cold, warm and without the cache | `--no-cache` selfhost check 32.8 → 30.2 ms (32.7 → 29.8 in a second series), cold 39.4 → 36.8 ms, in the process 22.3 → 19.1 ms; compiling 60 → 67 ms (measured) |

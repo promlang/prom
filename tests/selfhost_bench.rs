@@ -552,7 +552,8 @@ fn compiling() {
 /// `PROM_BENCH_RUNS` times in one process (`Session::once`, as `prom check
 /// --selfhost --no-cache`), for a sampling profiler; with
 /// `PROM_BENCH_READ=1`, only the lexer and parser (`read_of` of each file).
-/// `PROM_PERF_MAP=1` names the flows' machine code for the profiler.
+/// `PROM_PERF_MAP=1` names the flows' machine code for the profiler (and
+/// `PROM_NATIVE_DUMP=<folder>` writes it out, for a disassembler).
 ///
 /// ```sh
 /// PROM_PERF_MAP=1 samply record target/release/deps/selfhost_bench-<hash> loop_check --ignored
