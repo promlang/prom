@@ -381,9 +381,9 @@ fn bad_selfhost_entries_are_misses_on_every_engine() {
             for (e, bytes) in &good {
                 match how {
                     6 => {
-                        // An entry of the version before (`prom-cache 3`).
+                        // An entry of the version before (`prom-cache 4`).
                         let mut b = bytes.clone();
-                        b[11] = b'3';
+                        b[11] = b'4';
                         std::fs::write(e, b).unwrap();
                     }
                     7 => {

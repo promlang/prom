@@ -35,6 +35,7 @@ source_module has:
     tree: tree                  "the tree of the file, from `parser.read_of`"
     tokens: list of lexer.token "its tokens, from `parser.read_of`"
     problems: list of lexer.problem "its syntax errors, from `parser.read_of`: the lexer's and the parser's"
+    lines: list of text, optional "its lines, when `parser.read_of` read it in this run"
 
 # A file of the project as `check_sources` takes it: its text, and what the
 # lexer and the parser gave for it when that is known already (kept by an
@@ -513,9 +514,10 @@ flow check_sources project as project and sources as list of source_file and giv
             add (run source_module_of with f: f, read: f.read) to modules
         else:
             set read to run parser.read_of with source: f.source
-            if give_reads:
-                add read to reads
             add (run source_module_of with f: f, read: read) to modules
+            if give_reads:
+                # The lines are the file's text again: not kept.
+                add (read with lines: missing) to reads
     set whole to project with modules: modules
     set report to run check with project: whole
     set held to []
@@ -535,6 +537,7 @@ flow source_module_of f as source_file and read as parser.file_read, gives sourc
         tree: read.tree
         tokens: read.tokens
         problems: read.problems
+        lines: read.lines
 
 # For each flow of a project, the flows it runs or hands over to, in the
 # order they are written, as `<module> <flow>`: what `prom run --estimate`
@@ -548,7 +551,10 @@ flow walk project as project, gives walked:
     # The lines of each file are split once, for both passes.
     set books to []
     for each m in project.modules:
-        add { file: m.file, tokens: m.tokens, lines: lines(m.source) } to books
+        if m.lines is missing:
+            add { file: m.file, tokens: m.tokens, lines: lines(m.source) } to books
+        else:
+            add { file: m.file, tokens: m.tokens, lines: value_or(m.lines, []) } to books
     set collected to run collect with project: project, books: books
     set syms to collected.symbols
     set found to collected.diagnostics

@@ -143,6 +143,7 @@ file_read has:
     tokens: list of lexer.token
     tree: checker.tree               "the `file` node"
     problems: list of lexer.problem  "the errors of the lexer, then those of the parser"
+    lines: list of text, optional    "the lines of the file (`lines`), for the checker to split them no more"
 
 
 # ----- the whole file -----
@@ -190,6 +191,7 @@ flow read_of source as text, gives file_read:
         tokens: tokens
         tree: { kind: "file", line: 1, col: 1, end_line: ending.line, end_col: ending.col, declarations: declarations }
         problems: problems
+        lines: source_lines
 
 # The file is read in chunks, each a line at the top level with the blocks
 # under it: one declaration, or what the parser skips after an error. A

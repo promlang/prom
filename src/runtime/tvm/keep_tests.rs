@@ -163,8 +163,8 @@ fn break_entry(path: &std::path::Path, good: &[u8], how: usize) {
             b[at] ^= 0x40;
         }
         3 => b = b"not an entry".to_vec(),
-        // The version before (`prom-cache 3`).
-        4 => b[11] = b'3',
+        // The version before (`prom-cache 4`).
+        4 => b[11] = b'4',
         // Another key (another build of prom).
         5 => {
             let at = b
