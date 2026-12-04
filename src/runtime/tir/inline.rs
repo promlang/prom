@@ -23,13 +23,19 @@ use std::collections::HashMap;
 
 /// The most instructions a flow run in place may have.
 const BUDGET: usize = 24;
+/// The most instructions a flow run in place may have where it is run in
+/// a loop of its caller (spec/typed.md §6.22): what the call costs there is
+/// paid on every turn.
+const LOOP_BUDGET: usize = 48;
 /// No flow grows past this many instructions by putting others in place.
 const MOST: usize = 4000;
 
 /// Whether each flow may be run in place where it is called, as `tirs` are
 /// now: `fit[k]` says whether flow `k` is sound to run typed (the checker's
-/// types hold in it, its inputs have distinct names).
-fn can_inline(t: &Tir, fit: bool) -> bool {
+/// types hold in it, its inputs have distinct names). A `with` on a record
+/// kept in place makes a new value (machine words, or bytes copied), never
+/// changes one another register holds: it may be put in place.
+fn can_inline(t: &Tir, fit: bool, layouts: &Layouts) -> bool {
     if !fit || t.owned || t.reasons.contains_key(R_NEVER) {
         return false;
     }
@@ -37,6 +43,14 @@ fn can_inline(t: &Tir, fit: bool) -> bool {
     for b in &t.blocks {
         n += b.code.len() + 1;
         for i in &b.code {
+            if let Inst::With { src, .. } = *i
+                && !matches!(
+                    layouts.get(t.ty(src)).kind,
+                    Kind::Record { boxed: false, .. }
+                )
+            {
+                return false;
+            }
             if matches!(
                 i,
                 Inst::Call { .. }
@@ -45,7 +59,6 @@ fn can_inline(t: &Tir, fit: bool) -> bool {
                     | Inst::Dyn { .. }
                     | Inst::ToDyn { .. }
                     | Inst::FromDyn { .. }
-                    | Inst::With { .. }
                     | Inst::Push { .. }
                     | Inst::TableSet { .. }
                     | Inst::TableRemove { .. }
@@ -57,7 +70,90 @@ fn can_inline(t: &Tir, fit: bool) -> bool {
             return false;
         }
     }
-    n <= BUDGET
+    n <= BUDGET.max(LOOP_BUDGET)
+}
+
+/// Whether each block of `t` is in a loop: on a path from itself back to
+/// itself (Tarjan's strongly connected components).
+fn in_loops(t: &Tir) -> Vec<bool> {
+    let n = t.blocks.len();
+    let next = |b: usize| -> Vec<usize> {
+        match t.blocks[b].end {
+            Term::Jmp(to) => vec![to as usize],
+            Term::Br { t: a, f, .. } => vec![a as usize, f as usize],
+            Term::Switch { table, .. } => {
+                let s = &t.switches[table as usize];
+                s.cases
+                    .iter()
+                    .map(|(_, to)| *to as usize)
+                    .chain([s.default as usize])
+                    .collect()
+            }
+            _ => vec![],
+        }
+    };
+    let mut index = vec![usize::MAX; n];
+    let mut low = vec![0; n];
+    let mut on = vec![false; n];
+    let mut stack: Vec<usize> = vec![];
+    let mut out = vec![false; n];
+    let mut count = 0;
+    for root in 0..n {
+        if index[root] != usize::MAX {
+            continue;
+        }
+        // (block, its successors, the next of them to visit)
+        let mut work: Vec<(usize, Vec<usize>, usize)> = vec![];
+        index[root] = count;
+        low[root] = count;
+        count += 1;
+        stack.push(root);
+        on[root] = true;
+        work.push((root, next(root), 0));
+        while let Some((b, succ, k)) = work.last_mut() {
+            let b = *b;
+            if *k < succ.len() {
+                let s = succ[*k];
+                *k += 1;
+                if s == b {
+                    out[b] = true;
+                }
+                if index[s] == usize::MAX {
+                    index[s] = count;
+                    low[s] = count;
+                    count += 1;
+                    stack.push(s);
+                    on[s] = true;
+                    let ns = next(s);
+                    work.push((s, ns, 0));
+                } else if on[s] {
+                    low[b] = low[b].min(index[s]);
+                }
+                continue;
+            }
+            work.pop();
+            if let Some((p, ..)) = work.last() {
+                low[*p] = low[*p].min(low[b]);
+            }
+            if low[b] == index[b] {
+                let mut comp = vec![];
+                loop {
+                    let w = stack.pop().expect("on the stack");
+                    on[w] = false;
+                    comp.push(w);
+                    if w == b {
+                        break;
+                    }
+                }
+                if comp.len() > 1 {
+                    for w in comp {
+                        out[w] = true;
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 fn size(t: &Tir) -> usize {
@@ -79,7 +175,7 @@ pub(super) fn inline_all(tirs: &mut [Tir], fit: &[bool], layouts: &Layouts) {
         let ok: Vec<bool> = tirs
             .iter()
             .zip(fit)
-            .map(|(t, &f)| can_inline(t, f))
+            .map(|(t, &f)| can_inline(t, f, layouts))
             .collect();
         let mut changed = false;
         for k in 0..tirs.len() {
@@ -134,16 +230,20 @@ fn inline_into<'c>(
     callee: &dyn Fn(&CallInfo) -> Option<&'c Tir>,
 ) -> bool {
     let mut any = false;
+    let mut looped = in_loops(t);
     let mut b = 0;
     while b < t.blocks.len() {
         let mut k = 0;
         while k < t.blocks[b].code.len() {
             if let Inst::Call { dst, call } = t.blocks[b].code[k]
                 && let Some(c) = callee(&t.calls[call as usize])
+                && size(c) <= if looped[b] { LOOP_BUDGET } else { BUDGET }
                 && size(t) + size(c) <= MOST
                 && t.ty(dst) == c.gives
             {
                 put_in_place(t, layouts, (b, k), dst, call, c);
+                // The flow's blocks and the rest of `b` are where `b` was.
+                looped.resize(t.blocks.len(), looped[b]);
                 any = true;
                 // The rest of the block is now a block of its own.
                 break;

@@ -691,6 +691,14 @@ impl<'g, 'b> Gen<'g, 'b> {
 
     /// The value of a register of one word or one byte.
     fn get(&mut self, r: Reg) -> V {
+        // A register only ever written by one integer constant: the
+        // constant itself, so that it is not held (and spilled) across
+        // the flow.
+        if let Some(n) = self.const_ints[r as usize]
+            && self.var(r).is_some()
+        {
+            return self.iconst(n);
+        }
         let ty = if self.size(r) == 1 { I8 } else { I64 };
         self.fload(ty, r, 0)
     }
@@ -1027,8 +1035,15 @@ impl<'g, 'b> Gen<'g, 'b> {
 
     /// A new block of `size` bytes, zeroed, counted once: the first of the
     /// thread's arena's list of its size when there is one (spec/typed.md
-    /// §6.20), else from the kernel.
+    /// §6.20), else carved from the room left in the arena's chunk (zeroed,
+    /// never handed out: §6.22), else from the kernel.
     fn new_block(&mut self, size: usize) -> V {
+        self.new_block_as(size, true)
+    }
+
+    /// [`Gen::new_block`], its bytes after the count zeroed only with
+    /// `zero` (else the caller writes every one of them).
+    fn new_block_as(&mut self, size: usize, zero: bool) -> V {
         let n = self.iconst(size as i64);
         let Some(c) = Arena::class(size).filter(|_| size <= INLINE_BLOCK) else {
             return self
@@ -1044,8 +1059,29 @@ impl<'g, 'b> Gen<'g, 'b> {
         let arena = self.b.ins().load(I64, mem(), self.ctx, CTX_ARENA);
         self.b.ins().brif(arena, check, &[], slow, &[]);
         self.b.switch_to_block(check);
+        let carve = self.b.create_block();
         let b = self.b.ins().load(I64, mem(), arena, heads);
-        self.b.ins().brif(b, fast, &[], slow, &[]);
+        self.b.ins().brif(b, fast, &[], carve, &[]);
+        // The list empty: from the chunk, when `c` words are left in it.
+        self.b.switch_to_block(carve);
+        let bump = self.b.ins().load(I64, mem(), arena, Arena::BUMP as i32);
+        let end = self.b.ins().load(I64, mem(), arena, Arena::END as i32);
+        let left = self.b.ins().isub(end, bump);
+        let fits = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::UnsignedGreaterThanOrEqual, left, (c * 8) as i64);
+        let carved = self.b.create_block();
+        self.b.ins().brif(fits, carved, &[], slow, &[]);
+        self.b.switch_to_block(carved);
+        let next = self.b.ins().iadd_imm_s(bump, (c * 8) as i64);
+        self.b.ins().store(mem(), next, arena, Arena::BUMP as i32);
+        let one = self.iconst(1);
+        self.b.ins().store(mem(), one, bump, 0);
+        if cfg!(debug_assertions) {
+            self.call_kernel(K::Track, &[bump, one]);
+        }
+        self.b.ins().jump(done, &[bump.into()]);
         self.b.switch_to_block(fast);
         let next = self.b.ins().load(I64, mem(), b, 0);
         self.b.ins().store(mem(), next, arena, heads);
@@ -1054,9 +1090,11 @@ impl<'g, 'b> Gen<'g, 'b> {
         self.b.ins().store(mem(), len, arena, lens);
         let one = self.iconst(1);
         self.b.ins().store(mem(), one, b, 0);
-        let zero = self.iconst(0);
-        for at in (8..c * 8).step_by(8) {
-            self.b.ins().store(mem(), zero, b, at as i32);
+        if zero {
+            let z = self.iconst(0);
+            for at in (8..c * 8).step_by(8) {
+                self.b.ins().store(mem(), z, b, at as i32);
+            }
         }
         if cfg!(debug_assertions) {
             self.call_kernel(K::Track, &[b, one]);
@@ -1571,8 +1609,9 @@ impl<'g, 'b> Gen<'g, 'b> {
                         self.record_body(Loc::Reg(dst), body, rec, false);
                     }
                     (Kind::Record { body, boxed: true }, _) => {
-                        let b = self.new_block(HEAD + body.size);
-                        self.record_body(Loc::At(b, HEAD as i32), body, rec, true);
+                        // Every byte of the body written: not zeroed first.
+                        let b = self.new_block_as(HEAD + body.size, false);
+                        self.record_body(Loc::At(b, HEAD as i32), body, rec, false);
                         self.set(dst, b);
                     }
                     // An option with fields of a choice with fields: a block
@@ -1583,10 +1622,12 @@ impl<'g, 'b> Gen<'g, 'b> {
                         if !v.options[o as usize].body.fields.is_empty() =>
                     {
                         let ob = &v.options[o as usize].body;
-                        let b = self.new_block(HEAD + ob.size);
+                        // Every byte of the body written (the option's
+                        // number last, over the zeros of its word).
+                        let b = self.new_block_as(HEAD + ob.size, false);
+                        self.record_body(Loc::At(b, HEAD as i32), ob, rec, false);
                         let w = self.iconst(i64::from(o));
                         self.b.ins().store(mem(), w, b, VARIANT_FIELDS as i32);
-                        self.record_body(Loc::At(b, HEAD as i32), ob, rec, true);
                         self.set(dst, b);
                     }
                     // An option without fields: the block the layouts keep
@@ -2121,8 +2162,10 @@ impl<'g, 'b> Gen<'g, 'b> {
     }
 
     /// A record's body at `at`: its bytes for the fields left out
-    /// (`missing` and their bits) written at once, then each value given.
-    /// In a new block (`zeroed`), only the words that are not zero.
+    /// (`missing` and their bits) and the padding written at once, then
+    /// each value given; a word the values cover whole is not written
+    /// first. In memory known zeroed (`zeroed`), only the words that are
+    /// not zero; else every byte of the body is written.
     fn record_body(&mut self, at: Loc, body: &Body, rec: u32, zeroed: bool) {
         let info = &self.fl.tir.records[rec as usize];
         let size = body.size;
@@ -2151,15 +2194,22 @@ impl<'g, 'b> Gen<'g, 'b> {
                 parts.push((f.offset as i32, bytes));
             }
         }
-        if zeroed {
-            for (k, w) in room.iter().enumerate() {
-                if *w != 0 {
-                    let n = (size - k * 8).min(8);
-                    self.store_words(shift(at, (k * 8) as i32), &[*w], n);
-                }
+        // The words the values given cover whole need nothing else.
+        let mut covered = vec![0u8; room.len() * 8];
+        for (off, bytes) in &parts {
+            for (k, x) in bytes {
+                let n = self.b.func.dfg.value_type(*x).bytes() as usize;
+                let from = (*off + *k) as usize;
+                covered[from..from + n].fill(1);
             }
-        } else {
-            self.store_words(at, &room, size);
+        }
+        for (k, w) in room.iter().enumerate() {
+            let n = (size - k * 8).min(8);
+            let whole = covered[k * 8..k * 8 + n].iter().all(|&c| c == 1);
+            if whole || (zeroed && *w == 0) {
+                continue;
+            }
+            self.store_words(shift(at, (k * 8) as i32), &[*w], n);
         }
         for (off, bytes) in parts {
             self.write(shift(at, off), &bytes);
@@ -2548,13 +2598,16 @@ impl<'g, 'b> Gen<'g, 'b> {
         let c = self.b.ins().load(I64, mem(), b, 0);
         let len = self.b.ins().load(I64, mem(), b, LIST_LEN as i32);
         let cap = self.b.ins().load(I64, mem(), b, (LIST_LEN + 8) as i32);
+        // Two branches, each fused with its comparison.
         let once = self.b.ins().icmp_imm_s(IntCC::Equal, c, 1);
-        let room = self.b.ins().icmp(IntCC::UnsignedLessThan, len, cap);
-        let fast_ok = self.b.ins().band(once, room);
         let fast = self.b.create_block();
         let slow = self.b.create_block();
         let done = self.b.create_block();
-        self.b.ins().brif(fast_ok, fast, &[], slow, &[]);
+        let has_room = self.b.create_block();
+        self.b.ins().brif(once, has_room, &[], slow, &[]);
+        self.b.switch_to_block(has_room);
+        let room = self.b.ins().icmp(IntCC::UnsignedLessThan, len, cap);
+        self.b.ins().brif(room, fast, &[], slow, &[]);
         self.b.switch_to_block(fast);
         let off = self.b.ins().imul_imm_s(len, size as i64);
         let p = self.b.ins().iadd(b, off);
@@ -3120,6 +3173,15 @@ fn const_regs(fl: &Flow) -> Vec<Option<&Konst>> {
     }
     for i in tir.blocks.iter().flat_map(|b| b.code.iter()) {
         tir.defs_uses(i, &mut |_| {}, &mut |r| writes[r as usize] += 1);
+        // Registers changed in place, which `defs_uses` does not count as
+        // written: a `repeat while`'s count of rounds, a list or table.
+        if let Inst::Tick { counter: r, .. }
+        | Inst::Push { list: r, .. }
+        | Inst::TableSet { table: r, .. }
+        | Inst::TableRemove { table: r, .. } = *i
+        {
+            writes[r as usize] += 2;
+        }
         if let Inst::Const { dst, k } = *i {
             known[dst as usize] = Some(&tir.consts[k as usize]);
         }

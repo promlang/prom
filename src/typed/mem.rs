@@ -15,7 +15,7 @@
 //! `FromDyn` fills zeroed memory, links each block in as soon as it is
 //! made, and on a failure the caller drops what is there.
 
-use super::layout::{Kind, Layouts, Niche, Ptr};
+use super::layout::{Kind, Layouts, Niche, Ptr, Variant};
 use crate::types::TypeId;
 use crate::value::count;
 use crate::value::{Entries, Name, TEXT_DATA_AT, TableHasher, Text, Value, name_kind};
@@ -25,6 +25,9 @@ use std::sync::atomic::AtomicIsize;
 
 /// The count of a block: a word at its start.
 pub const HEAD: usize = 8;
+/// The most options of a choice whose items a list frees with their sizes
+/// found once ([`Layouts::drop_variants`]).
+const SIMPLE_OPTIONS: usize = 16;
 /// A list's block: the count, the length, the room, then the items.
 pub const LIST_LEN: usize = 8;
 pub const LIST_CAP: usize = 16;
@@ -437,6 +440,8 @@ impl Arena {
     pub(crate) const HEADS: usize = reuse::HEADS;
     pub(crate) const TAILS: usize = reuse::TAILS;
     pub(crate) const LENS: usize = reuse::LENS;
+    pub(crate) const BUMP: usize = reuse::BUMP;
+    pub(crate) const END: usize = reuse::END;
     pub(crate) const MOST: usize = reuse::MOST;
 
     /// This thread's arena, for native code: null when blocks are not kept
@@ -595,7 +600,9 @@ mod reuse {
     static SHARED_BATCHES: AtomicUsize = AtomicUsize::new(0);
 
     /// How many blocks of each size were ever carved from chunks (for the
-    /// tests: memory stays bounded by the most blocks held at once).
+    /// tests: memory stays bounded by the most blocks held at once). Native
+    /// code carves blocks too, and does not count them: only the tests of
+    /// the arena, which run no native code, read it.
     static CARVED: [AtomicUsize; CLASSES + 1] = [const { AtomicUsize::new(0) }; CLASSES + 1];
 
     fn shared() -> std::sync::MutexGuard<'static, Shared> {
@@ -706,6 +713,12 @@ mod reuse {
     pub(in crate::typed) const TAILS: usize = std::mem::offset_of!(Cache, tails);
     #[cfg(prom_native)]
     pub(in crate::typed) const LENS: usize = std::mem::offset_of!(Cache, lens);
+    /// Where native code finds the room left in the thread's chunk: from
+    /// `bump` to `end`, zeroed, never handed out.
+    #[cfg(prom_native)]
+    pub(in crate::typed) const BUMP: usize = std::mem::offset_of!(Cache, bump);
+    #[cfg(prom_native)]
+    pub(in crate::typed) const END: usize = std::mem::offset_of!(Cache, end);
     /// The most blocks a list holds before it goes to the pool.
     #[cfg(prom_native)]
     pub(in crate::typed) const MOST: usize = KEEP;
@@ -1390,6 +1403,12 @@ impl Layouts {
                 // the type looked at once.
                 [Ptr::Block(at, t)] => {
                     let kind = &self.get(*t).kind;
+                    if let Kind::Variant(v) = kind
+                        && v.options.len() <= SIMPLE_OPTIONS
+                    {
+                        self.drop_variants(here, v, kind, p.add(*at), n, stride);
+                        return;
+                    }
                     for i in 0..n {
                         let b = rd_ptr(p.add(i * stride + at));
                         if !b.is_null() && release(b) {
@@ -1416,6 +1435,55 @@ impl Layouts {
                             self.drop_ptr(here, q, v);
                         }
                     }
+                }
+            }
+        }
+    }
+
+    /// [`Layouts::drop_items`] of `n` choices with fields of `v` (of kind
+    /// `kind`), the first at `p`, `stride` bytes apart: the block of an
+    /// option whose only pointer is its `extra` word, most often null, is
+    /// freed here, with its size found once for each option, not through
+    /// [`Layouts::free_block_of`] for each item.
+    #[inline(never)]
+    unsafe fn drop_variants(
+        &self,
+        here: reuse::Here,
+        v: &Variant,
+        kind: &Kind,
+        p: *mut u8,
+        n: usize,
+        stride: usize,
+    ) {
+        // For each option: its block's size and where its `extra` word
+        // is, when that is all it holds.
+        let mut simple = [None::<(usize, Option<usize>)>; SIMPLE_OPTIONS];
+        for (k, o) in v.options.iter().enumerate() {
+            simple[k] = match &o.body.pointers[..] {
+                [] => Some((HEAD + o.body.size, None)),
+                [Ptr::Extra(e)] => Some((HEAD + o.body.size, Some(*e))),
+                _ => None,
+            };
+        }
+        // SAFETY (each): item `i` is a choice of `v`: null, or the address
+        // of its block.
+        unsafe {
+            for i in 0..n {
+                let b = rd_ptr(p.add(i * stride));
+                if b.is_null() || !release(b) {
+                    continue;
+                }
+                let option = (b.add(HEAD) as *const u64).read();
+                match simple.get(option as usize).copied().flatten() {
+                    Some((size, extra)) => {
+                        if let Some(e) = extra
+                            && !rd_ptr(b.add(HEAD + e)).is_null()
+                        {
+                            self.drop_ptr(here, &Ptr::Extra(e), b.add(HEAD));
+                        }
+                        free_block_in(here, b, size);
+                    }
+                    None => self.free_block_of(here, kind, b),
                 }
             }
         }

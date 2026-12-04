@@ -1,0 +1,208 @@
+# Flows put in place where they run in a loop (spec/typed.md §6.22, T22):
+# longer flows, and flows that make records kept in place with `with`;
+# records made in blocks that are not zeroed first (blocks let go and
+# taken again, with what they held left in them); many blocks made at once
+# (past the arena's chunk); lists of choices with fields let go. Every engine must give the same results and the same
+# messages. `tests/engines.rs` runs these tests on each.
+
+body has:
+    x: integer
+    y: integer
+    vx: integer
+    bounces: integer
+
+place has:
+    line: integer
+    col: integer
+
+tagged has:
+    name: text
+    big: integer
+    seen: yes/no
+    note: text, optional
+    count: integer, optional
+    at: place
+
+shape is one of:
+    circle has:
+        r: integer
+    rect has:
+        w: integer
+        h: integer
+        label: text
+    dot
+
+# More than 24 instructions, and `with` on a record kept in place: put in
+# place where it runs in a loop, not elsewhere.
+flow step b as body, gives body:
+    set x to b.x + b.vx
+    set y to b.y + 1
+    if x < 0 or x > 100:
+        finish with b with vx: 0 - b.vx, bounces: b.bounces + 1
+    if y > 50:
+        finish with b with y: 0, bounces: b.bounces + 1
+    finish with b with x: x, y: y
+
+flow move all as list of body and n as integer, gives list of body:
+    set bodies to all
+    for each round from 1 to n:
+        set next to []
+        for each b in bodies:
+            add (run step with b: b) to next
+        set bodies to next
+    finish with bodies
+
+flow once b as body, gives body:
+    finish with run step with b: b
+
+flow starting n as integer, gives list of body:
+    set out to []
+    for each i from 1 to n:
+        add body { x: rem(i * 37, 100), y: rem(i * 11, 50), vx: rem(i, 7) - 3, bounces: 0 } to out
+    finish with out
+
+flow moved n as integer, gives list of integer:
+    set bodies to run move with all: (run starting with n: n), n: 40
+    set total to 0
+    set bounces to 0
+    for each b in bodies:
+        set total to rem(total * 31 + b.x * 3 + b.y, 1000000007)
+        set bounces to bounces + b.bounces
+    finish with [total, bounces, count(bodies)]
+
+# Flows run in place inside flows that run each other deep: too deep where
+# the call would be (997: `step` is the thousandth level; 998: one past).
+flow deep all as list of body and n as integer, gives integer:
+    if n is 0:
+        set bodies to run move with all: all, n: 2
+        finish with count(bodies)
+    finish with run deep with all: all, n: n - 1
+
+# Records made again where others were let go: what a field left out, a
+# field `missing`, a yes/no and the padding after it hold.
+flow made n as integer, gives list of tagged:
+    set junk to []
+    for each i from 1 to n:
+        add { name: "a name longer than fourteen bytes " + text_of(i), big: i, seen: yes, note: "n" + text_of(i), count: i, at: { line: i, col: i } } to junk
+    set junk to []
+    set out to []
+    for each i from 1 to n:
+        if rem(i, 2) is 0:
+            add tagged { name: "t", big: 0 - i, seen: no, at: { line: 1, col: 2 } } to out
+        else:
+            add tagged { name: "u", big: i, seen: yes, note: missing, count: missing, at: { line: 3, col: 4 } } to out
+    finish with out
+
+flow made_alike n as integer, gives list of yes/no:
+    set all to run made with n: n
+    set fresh to tagged { name: "t", big: -2, seen: no, at: { line: 1, col: 2 } }
+    set other to tagged { name: "u", big: 1, seen: yes, note: missing, count: missing, at: { line: 3, col: 4 } }
+    finish with [item(all, 2) is fresh, item(all, 1) is other, item(all, 1) is item(all, 3), item(all, 2) is item(all, 1)]
+
+# Many blocks alive at once: more than a chunk of the arena holds.
+flow many n as integer, gives list of integer:
+    set all to []
+    for each i from 1 to n:
+        add tagged { name: "x", big: i, seen: rem(i, 3) is 0, count: i, at: { line: i, col: 0 - i } } to all
+    set total to 0
+    set seen to 0
+    for each t in all:
+        set total to rem(total * 7 + t.big + t.at.line - t.at.col, 1000000007)
+        if t.seen:
+            set seen to seen + 1
+    set shapes to []
+    for each i from 1 to n:
+        set k to rem(i, 3)
+        when k is 0:
+            add shape.circle { r: i } to shapes
+        when k is 1:
+            add shape.rect { w: i, h: 2, label: "a label longer than fourteen bytes" } to shapes
+        otherwise:
+            add shape.dot to shapes
+    for each s in shapes:
+        when s is circle:
+            set total to rem(total + s.r, 1000000007)
+        when s is rect:
+            set total to rem(total + s.w * s.h + length(s.label), 1000000007)
+        when s is dot:
+            set total to total + 1
+    finish with [total, seen, count(all), count(shapes)]
+
+# Lists of choices with fields let go: options that hold a text, options
+# that hold none, options without fields.
+flow areas all as list of shape, gives integer:
+    set total to 0
+    for each s in all:
+        when s is circle:
+            set total to total + 3 * s.r * s.r
+        when s is rect:
+            set total to total + s.w * s.h + length(s.label)
+        when s is dot:
+            set total to total + 1
+    finish with total
+
+flow kept all as list of shape, gives list of shape:
+    set out to []
+    for each s in all:
+        add s to out
+    finish with out
+
+flow wider, gives list of body:
+    set a to { x: 1, y: 2, vx: 3, bounces: 0, colour: "red" }
+    set b to { x: 99, y: 50, vx: 5, bounces: 1, size: 3 }
+    finish with run move with all: [a, b], n: 2
+
+flow shapes_wider, gives list of shape:
+    set all to [shape.circle { r: 2 }, shape.dot]
+    add shape.rect { w: 2, h: 3, label: "ab" } to all
+    add shape.rect { w: 2, h: 3, label: "a label longer than fourteen bytes" } to all
+    add shape.dot to all
+    finish with run kept with all: all
+
+flow shapes_area, gives integer:
+    set all to run shapes_wider
+    finish with run areas with all: all
+
+test "a flow put in place in a loop" for moved:
+    n: 50
+    expect result: [423714821, 70, 50]
+
+test "a flow put in place, its records with extra fields (fails, showing them)" for wider:
+    expect result: []
+
+test "a flow put in place that fails (fails on purpose)" for move:
+    all: [{ x: 1, y: 2, vx: 3, bounces: 0 }, { x: 9223372036854775800, y: 2, vx: 30, bounces: 0 }]
+    n: 2
+    expect result: []
+
+test "a flow run alone" for once:
+    b: { x: 100, y: 50, vx: 5, bounces: 7 }
+    expect result: { x: 100, y: 50, vx: -5, bounces: 8 }
+
+test "flows put in place, deep" for deep:
+    all: [{ x: 1, y: 2, vx: 3, bounces: 0 }]
+    n: 997
+    expect result: 1
+
+test "flows put in place, too deep (fails on purpose)" for deep:
+    all: [{ x: 1, y: 2, vx: 3, bounces: 0 }]
+    n: 998
+    expect result: 1
+
+test "records made again where others were let go (fails, showing them)" for made:
+    n: 6
+    expect result: []
+
+test "records made again compare as made anew" for made_alike:
+    n: 40
+    expect result: [yes, yes, no, no]
+
+test "many blocks at once" for many:
+    n: 30000
+    expect result: [529212758, 10000, 30000, 30000]
+
+test "choices let go" for shapes_area:
+    expect result: 62
+
+test "choices kept (fails, showing them)" for shapes_wider:
+    expect result: []
