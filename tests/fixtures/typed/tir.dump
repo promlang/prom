@@ -292,7 +292,7 @@ tir flow classify (17 registers, 312 bytes; gives text):
     jmp b1
   b1:
     r5 = len r0
-    r6 = icmp lt r2, r5
+    r6 = icmp exact lt r2, r5
     br r6, b2, b3
   b2:
     tick r4                                  ; unwind r3
