@@ -61,6 +61,7 @@ fn with_fixture(f: impl FnOnce(&Runtime, &Layouts, Vec<Tir>)) {
 
 /// [`with_fixture`] for runs expected to go wrong: what they leave is
 /// not checked, and is not freed.
+#[cfg(debug_assertions)]
 fn with_fixture_unchecked(f: impl FnOnce(&Runtime, &Layouts, Vec<Tir>)) {
     let (p, _) = crate::project::load(&fixture());
     let rt = Runtime::new(&p, &NoAi);
@@ -616,7 +617,10 @@ fn the_count_balance_refuses_one_count_changed() {
     );
 }
 
+/// Blocks are counted only in debug builds (`typed::track`), so a release
+/// build has no leak or second free to see.
 #[test]
+#[cfg(debug_assertions)]
 fn the_interpreter_sees_leaks_and_double_frees() {
     // A drop taken out: the run ends with a block left.
     with_fixture_unchecked(|_, layouts, mut tirs| {

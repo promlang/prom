@@ -276,7 +276,7 @@ flow read_line line as text and line_number as integer and start as integer and 
         otherwise:
             # Names first: they are the commonest tokens.
             if c is "_" or is_letter(c):
-                set spelling to run name_at with rest: part(line, col, size)
+                set spelling to run name_at with from: col
                 set word to normalize(spelling)
                 set kind to "name"
                 if run is_keyword with word: word:
@@ -284,7 +284,7 @@ flow read_line line as text and line_number as integer and start as integer and 
                 add { kind: kind, text: word, line: line_number, col: col } to found
                 set next to col + length(spelling)
             else if run is_digit with c: c:
-                set spelling to run number_at with rest: part(line, col, size)
+                set spelling to run number_at with from: col
                 set kind to "integer"
                 if contains(spelling, "."):
                     set kind to "number"
@@ -356,28 +356,28 @@ flow is_digit c as text, gives yes/no:
 flow is_keyword word as text, gives yes/no:
     finish with word is one of "use", "flow", "ask", "set", "add", "if", "else", "when", "otherwise", "for", "finish", "stop", "test", "pretend", "expect", "knowledge", "and", "or", "not", "is", "yes", "no", "true", "false", "missing", "together", "repeat", "break", "ensure", "wait"
 
-# The name at the start of `rest`, as written: letters, digits, `_`, and
-# combining marks (so a name typed with separate accents stays whole).
-flow name_at rest as text, gives text:
-    for each size from 1 to length(rest):
-        set c to part(rest, size, size)
+# The name at column `from` of `line`, as written: letters, digits, `_`,
+# and combining marks (so a name typed with separate accents stays whole).
+flow name_at line as text and from as integer, gives text:
+    for each col from from to length(line):
+        set c to part(line, col, col)
         if not (c is "_" or is_letter(c) or is_numeric(c) or is_mark(c)):
-            finish with part(rest, 1, size - 1)
-    finish with rest
+            finish with part(line, from, col - 1)
+    finish with part(line, from, length(line))
 
-# The number at the start of `rest`, as written: digits and `_`, and at most
-# one `.` with a digit right after it.
-flow number_at rest as text, gives text:
+# The number at column `from` of `line`, as written: digits and `_`, and at
+# most one `.` with a digit right after it.
+flow number_at line as text and from as integer, gives text:
     set has_dot to no
-    for each size from 1 to length(rest):
-        set c to part(rest, size, size)
+    for each col from from to length(line):
+        set c to part(line, col, col)
         set fits to c is "_" or (run is_digit with c: c)
-        if c is "." and not has_dot and (run is_digit with c: part(rest, size + 1, size + 1)):
+        if c is "." and not has_dot and (run is_digit with c: part(line, col + 1, col + 1)):
             set fits to yes
             set has_dot to yes
         if not fits:
-            finish with part(rest, 1, size - 1)
-    finish with rest
+            finish with part(line, from, col - 1)
+    finish with part(line, from, length(line))
 
 # A text literal. `rest` starts right after the opening quote, or at the
 # start of the line a text goes on to; `value` is what was read before.
