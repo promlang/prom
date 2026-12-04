@@ -522,6 +522,75 @@ fn too_deep() -> Halt {
 /// A word copied as it is, pointers with their provenance.
 type W = std::mem::MaybeUninit<u64>;
 
+/// The block a switch on text `x` goes to (`Op::SwitchText`): a case of
+/// at most `INLINE` bytes found by its words, a longer one compared in
+/// turn.
+#[inline(never)]
+fn t_switch_text(tir: &Tir, s: &ops::TextSwitch, x: &Text) -> BlockId {
+    match x.short_words() {
+        Some(w) => match s.short.binary_search_by(|(k, _)| k.cmp(&w)) {
+            Ok(i) => s.short[i].1,
+            Err(_) => s.default,
+        },
+        None => {
+            let cases = &tir.switches[s.table as usize].cases;
+            for &i in s.long.iter() {
+                if let (Case::Text(t), b) = &cases[i as usize]
+                    && x.same(t)
+                {
+                    return *b;
+                }
+            }
+            s.default
+        }
+    }
+}
+
+/// Makes a record by its plan (`Op::Record`): the values given are moved
+/// into it, the fields left out made `missing`.
+///
+/// # Safety
+///
+/// `plan` is that of an `Inst::Record` of the flow whose frame is `fr`,
+/// whose values are there to be given.
+#[inline(never)]
+unsafe fn t_record_plan(l: &Layouts, plan: &ops::RecordPlan, fr: *mut u8) {
+    let size = plan.size as usize;
+    // SAFETY: as the caller promises; the body is zeroed before its
+    // fields are written (a new block is).
+    unsafe {
+        let base = match plan.how {
+            ops::RecordHow::InPlace => {
+                let p = fr.add(plan.dst as usize);
+                std::ptr::write_bytes(p, 0, size);
+                p
+            }
+            ops::RecordHow::Boxed => {
+                let b = Layouts::new_block(8 + size);
+                (fr.add(plan.dst as usize) as *mut *mut u8).write(b);
+                b.add(8)
+            }
+            ops::RecordHow::Variant { o } => {
+                let b = Layouts::new_block(8 + size);
+                (b.add(8) as *mut u64).write(o);
+                (fr.add(plan.dst as usize) as *mut *mut u8).write(b);
+                b.add(8)
+            }
+            ops::RecordHow::Fixed { ty, o } => {
+                let b = l.option_block(ty, o as usize).expect("an option's block");
+                (fr.add(plan.dst as usize) as *mut *mut u8).write(b);
+                return;
+            }
+        };
+        for &(off, src, n) in plan.copies.iter() {
+            copy_bytes(base.add(off as usize), fr.add(src as usize), n as usize);
+        }
+        for &(off, b) in plan.bytes.iter() {
+            *base.add(off as usize) = b;
+        }
+    }
+}
+
 /// Copies `size` bytes (a register's value) from `src` to `dst`; the two
 /// may be the same.
 #[inline(always)]
@@ -1871,6 +1940,10 @@ impl<'p> Runtime<'p, '_> {
                             continue;
                         }
                     }
+                    Op::Record { plan } => {
+                        t_record_plan(l, &code.records[plan as usize], fr);
+                        continue;
+                    }
                     Op::Slow { i } => match self.t_inst(prog, fl, fr, &code.insts[i as usize]) {
                         Ok(()) => continue,
                         Err(h) => h,
@@ -1881,6 +1954,15 @@ impl<'p> Runtime<'p, '_> {
                     }
                     Op::Br { cond, t, f } => {
                         pc = if byte(fr, cond) != 0 { t } else { f } as usize;
+                        continue;
+                    }
+                    Op::SwitchText { src, sw } => {
+                        let b = t_switch_text(
+                            &fl.tir,
+                            &code.texts[sw as usize],
+                            &*(fr.add(src as usize) as *const Text),
+                        );
+                        pc = code.starts[b as usize] as usize;
                         continue;
                     }
                     Op::Switch { src, table } => {

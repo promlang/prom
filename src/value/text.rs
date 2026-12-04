@@ -378,6 +378,29 @@ impl Text {
         self.data.is_null()
     }
 
+    /// The two words of the text as it is kept in the value itself, for a
+    /// text of at most [`INLINE`] bytes (`None` for a longer one), whether
+    /// it is kept so or is a view: two such texts are the same exactly
+    /// when their words are.
+    #[inline]
+    pub(crate) fn short_words(&self) -> Option<[u64; 2]> {
+        let words = |h: &[u8; 16]| {
+            let (a, b) = h.split_at(8);
+            [
+                u64::from_ne_bytes(a.try_into().expect("8 bytes")),
+                u64::from_ne_bytes(b.try_into().expect("8 bytes")),
+            ]
+        };
+        if self.data.is_null() {
+            return Some(words(&self.head));
+        }
+        let s = self.as_str();
+        if s.len() > INLINE {
+            return None;
+        }
+        Some(words(&Text::inline(s, self.char_len()).head))
+    }
+
     /// How many characters the text has.
     #[inline]
     pub fn char_len(&self) -> usize {

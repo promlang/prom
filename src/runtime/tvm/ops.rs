@@ -274,6 +274,10 @@ pub(super) enum Op {
         a: u32,
         b: u32,
     },
+    /// `Inst::Record` by plan `plan` of [`Code::records`].
+    Record {
+        plan: u32,
+    },
     /// Instruction `i` of [`Code::insts`], run by `t_inst`.
     Slow {
         i: u32,
@@ -298,6 +302,11 @@ pub(super) enum Op {
     Switch {
         src: Reg,
         table: u32,
+    },
+    /// `Switch` on the text at `src` by [`Code::texts`] `sw`.
+    SwitchText {
+        src: u32,
+        sw: u32,
     },
     /// `Ret` or `Yield` of register `src`.
     Ret {
@@ -332,6 +341,87 @@ pub(super) struct Code {
     pub pool: Box<[W]>,
     /// Each `Call`'s plan, by its number in the TIR.
     pub plans: Box<[CallPlan]>,
+    /// The plans [`Op::Record`] runs.
+    pub records: Box<[RecordPlan]>,
+    /// The switches on texts [`Op::SwitchText`] runs.
+    pub texts: Box<[TextSwitch]>,
+}
+
+/// A switch on a text with more than a few cases, made ready: the cases
+/// found by a binary search rather than compared one by one.
+pub(super) struct TextSwitch {
+    /// The cases of at most `value::INLINE` bytes, by the two words of
+    /// the text kept in place (`Text::short_words`), sorted; of cases
+    /// written twice, the first.
+    pub short: Box<[([u64; 2], BlockId)]>,
+    /// The longer cases, in order: their places in the switch's cases.
+    pub long: Box<[u32]>,
+    /// The switch of the TIR (for the longer cases' texts).
+    pub table: u32,
+    pub default: BlockId,
+}
+
+/// The switches on texts with more cases than this are made a
+/// [`TextSwitch`].
+const TEXT_SWITCH_CASES: usize = 4;
+
+fn text_switch(s: &crate::runtime::tir::SwitchInfo, table: u32) -> Option<TextSwitch> {
+    use crate::runtime::tir::Case;
+    if s.cases.len() <= TEXT_SWITCH_CASES {
+        return None;
+    }
+    let mut short: Vec<([u64; 2], BlockId)> = vec![];
+    let mut long = vec![];
+    for (i, (c, b)) in s.cases.iter().enumerate() {
+        let Case::Text(t) = c else { return None };
+        match t.short_words() {
+            Some(w) => {
+                if !short.iter().any(|(x, _)| *x == w) {
+                    short.push((w, *b));
+                }
+            }
+            None => long.push(i as u32),
+        }
+    }
+    short.sort_unstable_by_key(|(w, _)| *w);
+    Some(TextSwitch {
+        short: short.into(),
+        long: long.into(),
+        table,
+        default: s.default,
+    })
+}
+
+/// Where the record an [`Op::Record`] makes goes.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum RecordHow {
+    /// In place in the frame, `size` bytes at `dst`.
+    InPlace,
+    /// A block of `8 + size` bytes, its address at `dst`.
+    Boxed,
+    /// A block of `8 + size` bytes of a choice with fields, option `o`
+    /// (its word first in the body), its address at `dst`.
+    Variant { o: u64 },
+    /// An option without fields of the choice with fields `ty`: its one
+    /// block, made with the layouts (`Layouts::option_block`).
+    Fixed { ty: TypeId, o: u32 },
+}
+
+/// `Inst::Record` made ready (spec/typed.md §6.16): where the record goes,
+/// and each field's bytes, worked out once rather than looked up in the
+/// layouts at each record made.
+pub(super) struct RecordPlan {
+    pub dst: u32,
+    pub how: RecordHow,
+    /// The bytes of the body (without the block's count).
+    pub size: u32,
+    /// For each field given a value: its offset in the body, the offset of
+    /// the value in the frame, its size in bytes.
+    pub copies: Box<[(u32, u32, u32)]>,
+    /// The bytes of the fields left out that are not zero once each is
+    /// `missing` (the body starts zeroed): offset in the body, byte. The
+    /// bits that say they were left out are among them.
+    pub bytes: Box<[(u32, u8)]>,
 }
 
 /// Rounds a register's size up to whole words (registers are 8-aligned
@@ -565,6 +655,8 @@ pub(super) fn decode(
     let mut unwind: Vec<u32> = vec![];
     let mut insts: Vec<Inst> = vec![];
     let mut pool: Vec<W> = vec![];
+    let mut records: Vec<RecordPlan> = vec![];
+    let mut texts: Vec<TextSwitch> = vec![];
     let mut starts = vec![0u32; tir.blocks.len()];
     let regs = Regs::of(tir, l);
     // The register at each offset of the frame (those that take room).
@@ -972,6 +1064,16 @@ pub(super) fn decode(
                         b: ty(dst),
                     },
                 ),
+                Inst::Record { dst, rec } => {
+                    records.push(record_plan(tir, l, slots, dst, rec));
+                    push(
+                        &mut ops,
+                        &mut unwind,
+                        Op::Record {
+                            plan: (records.len() - 1) as u32,
+                        },
+                    );
+                }
                 _ => slow(&mut ops, &mut unwind),
             }
             k += 1;
@@ -1083,7 +1185,19 @@ pub(super) fn decode(
                     f,
                 })
             }
-            Term::Switch { src, table } => Op::Switch { src, table },
+            Term::Switch { src, table } => match &l.get(ty(src)).kind {
+                Kind::Text => match text_switch(&tir.switches[table as usize], table) {
+                    Some(s) => {
+                        texts.push(s);
+                        Op::SwitchText {
+                            src: at(src),
+                            sw: (texts.len() - 1) as u32,
+                        }
+                    }
+                    None => Op::Switch { src, table },
+                },
+                _ => Op::Switch { src, table },
+            },
             Term::Ret { src } | Term::Yield { src } => Op::Ret { src },
             Term::Stop { .. } | Term::Fail { .. } | Term::NoMatch { .. } => {
                 Op::End { b: bi as u32 }
@@ -1159,6 +1273,67 @@ pub(super) fn decode(
         insts: insts.into(),
         pool: pool.into(),
         plans,
+        records: records.into(),
+        texts: texts.into(),
+    }
+}
+
+/// The plan of `Inst::Record` `rec` of `tir`, made at register `dst`: what
+/// `Runtime::t_record` works out from the layouts at each record it makes.
+fn record_plan(tir: &Tir, l: &Layouts, slots: &[Slot], dst: Reg, rec: u32) -> RecordPlan {
+    let info = &tir.records[rec as usize];
+    let ty = slots[dst as usize].ty;
+    let (body, how) = match (&l.get(ty).kind, info.option) {
+        (Kind::Record { body, boxed: false }, _) => (body, RecordHow::InPlace),
+        (Kind::Record { body, boxed: true }, _) => (body, RecordHow::Boxed),
+        (Kind::Variant(v), Some(o)) => {
+            let ob = &v.options[o as usize].body;
+            let how = match ob.fields.is_empty() && l.option_block(ty, o as usize).is_some() {
+                true => RecordHow::Fixed { ty, o },
+                false => RecordHow::Variant { o: u64::from(o) },
+            };
+            (ob, how)
+        }
+        _ => unreachable!("a record"),
+    };
+    let mut copies = vec![];
+    let mut bytes: Vec<(u32, u8)> = vec![];
+    for (f, v) in body.fields.iter().zip(info.values.iter()) {
+        match v {
+            Some(r) => {
+                let s = &slots[*r as usize];
+                copies.push((f.offset as u32, s.at, s.size));
+            }
+            None => {
+                // `missing` written on zeroes, as the body starts: only the
+                // bytes it sets are kept.
+                let size = l.get(f.ty).size;
+                let mut room = vec![W::new(0); size.div_ceil(8)];
+                // SAFETY: zeroed room for a value of the type.
+                unsafe { l.missing_at(f.ty, room.as_mut_ptr() as *mut u8) };
+                // SAFETY: the `size` bytes just written.
+                let written =
+                    unsafe { std::slice::from_raw_parts(room.as_ptr() as *const u8, size) };
+                for (i, &b) in written.iter().enumerate() {
+                    if b != 0 {
+                        bytes.push(((f.offset + i) as u32, b));
+                    }
+                }
+                let bit = f.bit.expect("optional");
+                let at = (body.absent + bit as usize / 8) as u32;
+                match bytes.iter_mut().find(|(o, _)| *o == at) {
+                    Some((_, b)) => *b |= 1 << (bit % 8),
+                    None => bytes.push((at, 1 << (bit % 8))),
+                }
+            }
+        }
+    }
+    RecordPlan {
+        dst: slots[dst as usize].at,
+        how,
+        size: body.size as u32,
+        copies: copies.into(),
+        bytes: bytes.into(),
     }
 }
 

@@ -134,6 +134,22 @@ flow mixed a as integer and b as number, gives list of number:
 flow text_eq a as text and b as text, gives list of yes/no:
     finish with [a is b, a is not b, a is "", a is "name_1"]
 
+flow text_switch t as text, gives list of integer:
+    set out to []
+    for each w in split(t, " ") + ["alpha", "a case longer than fourteen", lower("GAMMA")]:
+        when w is "alpha": add 1 to out
+        when w is "beta": add 2 to out
+        when w is "gamma": add 3 to out
+        when w is "délta": add 4 to out
+        when w is "a case longer than fourteen": add 5 to out
+        when w is "fourteen bytes": add 6 to out
+        when w is "": add 7 to out
+        otherwise: add 0 to out
+    finish with out
+
+flow made_left_out n as integer, gives list of point:
+    finish with [point { x: n, y: 2 }, point { x: n, y: 3, label: "kept" }]
+
 flow text_ops a as text and b as text, gives list of text:
     finish with [a + b, trim(a), lower(a), upper(b), text_of(length(a)), normalize(a), decompose(b)]
 
@@ -774,6 +790,14 @@ fn miri_flows_run_typed() {
                 ("b", text("a text longer than fourteen")),
             ],
         ),
+        (
+            "text_switch",
+            vec![(
+                "t",
+                text("beta délta x  gamma fourteen bytes alphabet a case longer"),
+            )],
+        ),
+        ("made_left_out", vec![("n", int(1))]),
     ];
     for (flow, inputs) in cases {
         let inputs: Vec<(String, Value)> = inputs
