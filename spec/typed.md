@@ -2351,7 +2351,169 @@ the largest file's read typed (`adopt_ahead`, about 5 ms for
 checker's run itself (about 16 ms on `native`, 27 ms on `vm`). The next
 steps are there, not in the program: keeping the reads typed in
 `.prom-cache/selfhost/` (or splitting a boxed record's adoption across
-threads, its lists made first), and a faster checker.
+threads, its lists made first), and a faster checker (the first is §6.11).
+
+### 6.11. `.prom-cache/selfhost/` kept typed, as built (PROM-69)
+
+PROM-69 keeps what the prom parser gives for each file in a form the
+typed engines load straight into typed memory, and hands it to the run
+typed, so that no `Value` is made of it on the way in or out. The code is
+in `src/typed/mem/image.rs` (the format), `src/selfhost.rs` (the session)
+and `src/runtime/tvm.rs` (`GivenTyped`, `TakenTyped`).
+
+**Profiled first.** A warm `prom check --selfhost selfhost` on `native`
+before (times from the start of the front end, after about 3 ms of
+process): the project loaded at 0.7 ms; the eight entries of
+`.prom-cache/selfhost/` read by 9.6 ms (each read in 0.1-0.3 ms, decoded
+into `Value`s in 1-5 ms: decoding, not reading, was the cost); made typed
+ahead (`adopt_ahead`, §6.8) by 14-15 ms, mostly `parser.prom` on one
+thread; the typed program ready at about 13 ms (§6.10: the selfhost
+programs loaded at 2.8 ms, their kept flows read by 5.6 and verified by
+9.3, the operations made by 12-13); its machine code ready at 18 ms; the
+run over at 29 ms. So the run waited about 2 ms for the cache, and the
+cache's threads (8, decoding then adopting) slowed the program that was
+made alongside. Taking the cache off the critical path entirely could
+save only those 2 ms and the contention: the program and the run are
+what is left, as below.
+
+- **Typed images.** An image is the value's own bytes and those of every
+  block it holds, each block once, children before the blocks that hold
+  them, with each pointer written as the offset of its block in the image
+  and each long text's string as its number in a table of strings (the
+  empty list, and the block the layouts keep for an option without
+  fields, as words of their own). Loading copies the blocks into one
+  allocation, makes each string once, and walks the value by its layouts,
+  turning each offset into an address in place. Every block is immortal
+  (its count 0, §4.5): never counted, never changed in place (a change
+  copies it, as for constants), never freed; the allocation and the
+  strings are kept for the rest of the process (one check, or one
+  `prom run --selfhost`). `dyn` values, tables, extra fields and values
+  nested deeper than 4,000 levels are not written (the read is then kept
+  as before); the reads of the selfhost programs and of every example
+  have none. The images of `selfhost/` are 9.2 MB (the `Value` entries,
+  3.2 MB: records are laid out with room for every field of every kind of
+  node, §6.7); the largest, `parser.prom`'s, loads in about 2.5 ms on one
+  thread.
+- **The check that stands for verification.** The walk that fixes the
+  pointers is also a check that the bytes are a value of the type, so
+  that no image, however made, reaches the engines unless it is one: each
+  offset is inside the image, aligned, and below the block that holds it
+  (so no block holds itself, and the walk ends); no two blocks share a
+  word unless they are the same block taken as the same type (a block
+  met again is not fixed twice); a list's length is its room; each word
+  of a choice is one of its options, or a block of an answer outside them;
+  each option of a choice with fields is one of its options; each byte of
+  `yes/no` and each tag of a number is one they may be, and each flag of
+  an optional record in place; a field left out is `missing`; every text
+  kept in place is UTF-8 with its length and characters counted right,
+  zeros after; every view of a string is a range of whole characters of
+  it, its characters counted as `Text` counts them; no `extra` word is
+  set. The image also starts with the version of its format and a
+  fingerprint of the layouts of its type and every type it holds (by
+  structure, not by id: the table kept with the program, §6.10, and the
+  checker's give the same), so it is only loaded with layouts it was
+  written for. Anything else is not loaded (the strings made for it are
+  freed) and the file is read by the prom parser and written again. What
+  the walk cannot tell, a value of the type that is not the one written,
+  is what the entry's checksum and key exclude, as for every entry: an
+  entry is only ever written whole, by the same build of prom, for the
+  same selfhost programs and the same text.
+- **Given typed.** The run is given each file as a `Value` without its
+  `read`, and the images loaded as `GivenTyped` (`Runtime::give_typed`):
+  once the typed engine has made `sources` typed, each image is copied
+  into the `read` field of its item (`Layouts::give_fields`, which checks
+  that the item's block is held once and the field left out). Where the
+  run does not take them typed (the dynamic engines, a flow that runs on
+  the dynamic VM, a program made again with layouts of its own after its
+  kept flows were refused) they are made `Value`s and put in the items
+  first, so the run sees the same items either way.
+- **Taken typed.** When the run reads files (a cold check, or a file
+  changed), `checked.reads` is taken out of what it gives typed
+  (`Runtime::take_typed`, `Layouts::take_list_field`): each read copied
+  into memory of its own, the field left the empty list, so the run no
+  longer makes those reads `Value`s; they are written as images from
+  there on threads, and let go on a thread of their own. A read kept as a
+  `Value` (from `.prom-cache/selfhost/`, written by an earlier prom or
+  another engine) is made typed and written as an image too.
+- **Where.** The images are in `.prom-cache/selfhost-typed/`, an entry per
+  file as `.prom-cache/selfhost/` (the key, the source text in full, the
+  checksum, written to a file of its own and renamed). The typed engines
+  use them for `prom check --selfhost` (and `--selfhost=compare`); the
+  dynamic engines, `prom run --selfhost` and `prom test --selfhost`
+  (which want the trees as `Value`s) and `prom lsp --selfhost` (which
+  keeps them in memory) use `.prom-cache/selfhost/` as before. The
+  version of every entry is now `prom-cache 3`: entries of `prom-cache 2`
+  (every kind, the user's cache included) are misses and are written
+  again.
+- **The selfhost programs loaded on threads.** Loading the selfhost
+  programs decodes the trees built into prom (`ParseCache::prebuilt`),
+  one file after the other: about 2 ms of the typed program's critical
+  path. Their files are now decoded on a thread each
+  (`project::from_memory` with more than 64 KB of `.prom` files), about
+  1 ms sooner; every command of `--selfhost` gains it.
+
+**Tried and dropped.** Fewer threads for loading the images (1 to 8: within
+0.5 ms of each other; 8 is kept). **Not done**, the next steps, measured:
+the machine code of the selfhost programs is ready about 5 ms after their
+program (§6.10), and the run spends that time on the typed VM: 320 entries
+read from the user's cache (about 14 ms of threads' time) and a
+fingerprint of each flow, written out with `Debug` and hashed (about 9 ms;
+7.6 ms on one thread). Machine code ready with the program would save up
+to 2.7 ms of a warm run (the run on `native` alone takes 11.7 ms instead
+of 14.5). Verifying the kept flows (3.5 ms) and making their operations
+(2.3 ms) one after the other could overlap, flow by flow.
+
+**Measured** (Apple M1 Max, release build, best of 11 wall time, `origin/main`
+and this branch alternated; a machine shared with other work, ±1 ms).
+"Warm" has both caches filled; "cold" removes `.prom-cache/selfhost/` and
+`.prom-cache/selfhost-typed/` before each run; "no user cache" is
+`PROM_CACHE_DIR=` with the project's cache filled.
+
+| `prom check --selfhost selfhost` | before | after |
+|---|---|---|
+| warm, `native` | 33.9 ms | 30.6 ms |
+| warm, `vm` | 44.1 ms | 39.9 ms |
+| cold, `native` / `vm` | 86.1 / 155.2 ms | 67.7 / 136.5 ms |
+| `--no-cache`, user cache filled, `native` / `vm` | 65.3 / 139.9 ms | 64.6 / 139.0 ms |
+| no user cache, `native` / `vm` | 65.9 / 62.9 ms | 64.0 / 60.8 ms |
+| `examples/support`, warm, `native` / `vm` | 16.7 / 16.6 ms | 15.5 / 15.7 ms |
+| 9 examples, warm (best of 7 each, summed), `native` / `vm` | 141.1 / 139.9 ms | 134.4 / 132.4 ms |
+| peak memory, warm, `native` | 75.0 MB | 56.4 MB |
+
+The warm check is 3.3 ms (`native`) and 4.2 ms (`vm`) faster: the cache
+is off the critical path, and its threads no longer slow the program
+made alongside; 1 ms of it is the selfhost programs loaded on threads,
+which every `--selfhost` command gains (a small project, `--no-cache`,
+no user cache). A cold check is 18-19 ms faster: the run no longer makes
+its reads `Value`s, nor the session writes them as `Value`s. `vm-dyn` and
+`prom check` without `--selfhost` are unchanged (55.3 and 14.6 ms). What
+costs more: the images take 9.2 MB on disk for `selfhost/` (3.2 MB as
+`Value`s), and the first check after updating prom reads every file
+again (`prom-cache 3`).
+
+What is left of a warm run on `native`, from the start of the front end
+(the process takes about 3 ms before it): the project loaded at 0.7 ms,
+the images loaded by about 7.5 ms (off the critical path), the typed
+program ready at about 11 ms, its machine code at about 16 ms, the run
+over at about 26 ms. The checker's run itself (about 14.5 ms, the first
+5 of them on the typed VM) and the typed program (about 11 ms) are now
+all of the critical path.
+
+Tested: `typed::tests` (an image of a value of every type of the table of
+those tests loads back as the value, its copies counted as any value;
+another fingerprint is not loaded; a block held twice is one block of the
+image, loaded once; an image cut anywhere or lengthened is not loaded, one
+with any byte changed in three ways is not loaded or loads as a value of
+its type, and nothing panics); `runtime::tvm::keep_tests` (values given
+typed are the values given, on `vm`, `native`, `vm-dyn` and with layouts
+of their own, and a value given in place of a field that is there fails
+the run; what is taken typed is what the run gives, and nothing is taken
+where the run is not typed); `tests/cache.rs` (entries of
+`.prom-cache/selfhost-typed/` cut, changed or of `prom-cache 2` are misses,
+the report the same, as for `.prom-cache/selfhost/`); `--selfhost=compare`
+on every example and `selfhost/` with `native` and `vm`, cold, warm and
+`--no-cache`, and with `vm-dyn`, `native-dyn` and `tree` on `selfhost/`
+and two examples.
 
 ## 7. Migration
 
@@ -2503,3 +2665,4 @@ cargo test --release --test typed_proto -- --ignored --nocapture --test-threads=
 | T9 | Typed engines by default | `vm` and `native` mean the typed engines; the dynamic VM stays as `vm-dyn` for one release, then is removed with the dynamic IR; spec/ir.md rewritten for TIR. | T7, T8 | Full suite on all engines; CI benchmark of `prom check --selfhost --no-cache selfhost` with a regression threshold | The gains of T6-T8 for everyone |
 | T10 | Toward Rust | Reuse of dying blocks, closed record types (no `extra`), inlining of small flows in TIR, bounds checks hoisted out of loops, Cranelift `opt_level` per flow. | T7 | Benchmarks against the Rust front end; `tests/engines.rs` | Selfhost check toward 10-15 ms |
 | T11 | Benchmark harness | The kernels of `bench/typed/` and the selfhost phases timed on every engine against Rust, in CI (no thresholds at first, recorded per release). | T6 | — | Keeps the gains |
+| T12 | The selfhost cache typed | `.prom-cache/selfhost-typed/`: what the prom parser gives kept as typed images, loaded in place and given to the run typed, the run's reads taken typed; the selfhost programs loaded on threads (§6.11). | T10 | Images load back as the values; bad images are not loaded and never panic; values given and taken typed are the values given and given back on every engine; `--selfhost=compare` cold and warm | Warm selfhost check 33.9 → 30.6 ms, cold 86.1 → 67.7 ms (measured) |

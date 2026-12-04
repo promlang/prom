@@ -8,6 +8,23 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Changed
 
+- `prom check --selfhost` keeps what the prom parser gives for each file
+  typed on the typed engines (PROM-69, M9 T12; spec/typed.md §6.11): in
+  `.prom-cache/selfhost-typed/`, as images of typed memory that load
+  straight back into it (one copy, each pointer fixed in place, every
+  block and string checked to be a value of its type first, or the file
+  is read again), given to the run as they are; the run's reads of files
+  not kept yet are taken from it typed, never made `Value`s. The selfhost
+  programs built into prom are loaded on threads. Every entry of
+  `.prom-cache/` and of the user's cache is now `prom-cache 3`: entries
+  written by an earlier prom are read again once. Measured (Apple M1
+  Max): warm 33.9 → 30.6 ms (`vm` 44.1 → 39.9 ms), with
+  `.prom-cache/selfhost/` empty 86.1 → 67.7 ms, `examples/support` warm
+  16.7 → 15.5 ms, peak memory of a warm check 75 → 56 MB; `--no-cache`
+  within 1 ms. The images of `selfhost/` take 9.2 MB on disk instead of
+  3.2 MB. `vm-dyn`, `prom run --selfhost`, `prom test --selfhost` and
+  `prom lsp --selfhost` keep `.prom-cache/selfhost/` as before.
+
 - The typed engines are faster on the selfhost front end (PROM-61, M9
   T10; spec/typed.md §4.8). Blocks freed are kept for the next block of
   their size on the same thread (`PROM_BLOCK_CACHE=0` turns it off);
