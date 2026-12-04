@@ -492,6 +492,54 @@ pub fn from_memory_with_entry(files: &[(&str, &str)], entry: &str) -> (Project, 
     from_memory_parts(files, &ParseCache::off(), Path::new(""), Some(entry))
 }
 
+/// The tree and syntax errors of each of `files`, in order, from `cache`:
+/// on a thread each when there are several and they are long (more than
+/// 64 KB in all), where there are threads.
+fn parse_all(
+    cache: &ParseCache,
+    root: &Path,
+    sources: &SourceMap,
+    files: &[FileId],
+) -> Vec<crate::cache::Parsed> {
+    let long = files
+        .iter()
+        .map(|f| sources.get(*f).text.len())
+        .sum::<usize>()
+        > 64 << 10;
+    if cfg!(target_arch = "wasm32") || files.len() < 2 || !long {
+        return files
+            .iter()
+            .map(|&f| cache.parse(root, f, &sources.get(f).text))
+            .collect();
+    }
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = files
+            .iter()
+            .map(|&f| {
+                let run = move || cache.parse(root, f, &sources.get(f).text);
+                (
+                    f,
+                    std::thread::Builder::new()
+                        .name("prom-parse".into())
+                        .stack_size(64 << 20)
+                        .spawn_scoped(scope, run),
+                )
+            })
+            .collect();
+        workers
+            .into_iter()
+            .map(|(f, w)| match w {
+                Ok(w) => match w.join() {
+                    Ok(p) => p,
+                    Err(e) => std::panic::resume_unwind(e),
+                },
+                // No thread: read here.
+                Err(_) => cache.parse(root, f, &sources.get(f).text),
+            })
+            .collect()
+    })
+}
+
 fn from_memory_parts(
     files: &[(&str, &str)],
     cache: &ParseCache,
@@ -517,14 +565,35 @@ fn from_memory_parts(
             .map(|(p, _)| *p)
     });
 
+    // Each file is added in order, then the `.prom` files are read, on
+    // threads when they are many and long (the selfhost programs, whose
+    // trees are decoded from those built into prom).
+    let files: Vec<(&str, PathBuf, Option<FileId>)> = sorted
+        .into_iter()
+        .map(|(path, text)| {
+            let rel_path = PathBuf::from(path);
+            let file = match rel_path.extension().and_then(|e| e.to_str()) {
+                Some("prom" | "md" | "txt") => {
+                    Some(sources.add(rel_path.clone(), text.to_string()))
+                }
+                _ => None,
+            };
+            (*path, rel_path, file)
+        })
+        .collect();
+    let prom: Vec<FileId> = files
+        .iter()
+        .filter(|(_, p, _)| p.extension().is_some_and(|e| e == "prom"))
+        .filter_map(|(.., f)| *f)
+        .collect();
+    let mut parsed = parse_all(cache, cache_root, &sources, &prom).into_iter();
     let (mut modules, mut knowledge, mut entry) = (vec![], vec![], None);
-    for (path, text) in sorted {
-        let rel_path = PathBuf::from(path);
+    for (path, rel_path, file) in files {
+        let Some(file) = file else { continue };
         match rel_path.extension().and_then(|e| e.to_str()) {
             Some("prom") => {
-                let file = sources.add(rel_path.clone(), text.to_string());
                 check_file_name(file, &rel_path, &mut diags);
-                let (ast, mut sd) = cache.parse(cache_root, file, &sources.get(file).text);
+                let (ast, mut sd) = parsed.next().expect("each `.prom` file is read");
                 diags.append(&mut sd);
                 let stemmed = rel_path.with_extension("");
                 let rel: String = stemmed
@@ -537,7 +606,7 @@ fn from_memory_parts(
                         .map(|f| f.to_string_lossy().to_string())
                         .unwrap_or_default(),
                 );
-                if Some(*path) == first {
+                if Some(path) == first {
                     entry = Some(modules.len());
                 }
                 modules.push(Module {
@@ -553,7 +622,6 @@ fn from_memory_parts(
                     .file_stem()
                     .map(|s| s.to_string_lossy().to_string())
                     .unwrap_or_default();
-                sources.add(rel_path.clone(), text.to_string());
                 knowledge.push(KnowledgeFile {
                     key: name_key(&stem),
                     rel: path.to_string(),
