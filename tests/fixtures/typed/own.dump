@@ -144,12 +144,12 @@ tir flow early (18 registers, 240 bytes; gives text):
     push r3, r9
     r10 = len r3
     r11 = const 3
-    r12 = icmp gt r10, r11
+    r12 = icmp exact gt r10, r11
     br r12, b4, b1
   b3:
     r14 = len r3
     r15 = const 0
-    r16 = icmp eq r14, r15
+    r16 = icmp exact eq r14, r15
     br r16, b5, b6
   b4:
     drop r3
@@ -235,7 +235,7 @@ tir flow grow (9 registers, 88 bytes; gives list of text):
   r8    @80    temp                 list of text (8) owned
   b0:
     r3 = const 0
-    r4 = icmp eq r1, r3
+    r4 = icmp exact eq r1, r3
     br r4, b1, b2
   b1:
     ret r0
