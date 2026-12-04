@@ -4440,6 +4440,212 @@ The check is 0.6 ms (2-3%) faster with `--no-cache` and warm (the lexer
 walks its lines' characters without their lists); compiling is the same
 within the noise.
 
+### 6.22. The typed virtual machine faster, as built (T23, PROM-81)
+
+T23 takes the typed virtual machine (`PROM_ENGINE=vm`, §6.6), which runs
+the browser playground (WebAssembly, no native code) and every platform
+without native code. Before it, `scripts/bench.py` had it 6-83 times
+slower than Rust, and slower than the dynamic virtual machine (`vm-dyn`)
+on integer loops (`loops` 1,543 against 1,337 ms, `collatz` 5,316 against
+4,920). The code is in `src/runtime/tvm.rs` (the loop, `t_exec`) and
+`src/runtime/tvm/ops.rs` (the operations made of each flow's TIR); TIR,
+layouts and native code are unchanged.
+
+**Profiled first** (`samply` at 4,000 to 10,000 samples a second, each
+instruction of the loop given its samples; the processor's cycles and
+instructions retired of each run with `/usr/bin/time -l`; and, with a
+counter added for the purpose and not kept, how many operations of each
+kind and of each pair each benchmark runs):
+
+- `loops` (25 million rounds, 42.5 million operations at a tenth of the
+  size): half of the run outside the loop, in `t_inst` and `div_rem`:
+  `div` and `rem` were not operations of their own, so each went through
+  the general instruction runner, made a `Value` of its result and read it
+  back. A quarter of the operations were constants written to registers
+  each round only to be read by the next operation (`imul x, 1103515245`).
+  The same in `collatz` (18% of its operations), `lists`, `choices` and
+  `scan`.
+- In every benchmark, about a fifth to a third of the loop's samples sit on
+  the load of the jump table of the one place the loop dispatches from:
+  the processor guessing the next operation wrong. Two more places in the
+  loop dispatched through tables of their own, guessed wrong as often: the
+  comparison of `BrICmp`/`BrICmpK` (a `match` on the comparison) and every
+  copy of a value of a size not known in advance (`ItemAt`, `Index`, the
+  values given to a call, `Ret`). A small program of its own (an
+  interpreter of random operations) showed the cost on this machine:
+  about 1.6 ns an operation while the sequence of operations is short
+  enough to be learnt, 8 ns once it is not; two or four places to
+  dispatch from instead of one (the loop unrolled) changed nothing, so
+  what is left to do is fewer operations, each doing more.
+- A `for each i from a to b` ran three operations each round besides its
+  body (`i == b`, `i + 1`, `i <= b`); `with` (`records`: 2 million),
+  `add ... to` (1 million), a field of an option checked (`choices`),
+  `when` on a choice (`t_switch`, a loop over the cases), `value_or` and
+  the other narrowings, and tables (`tables`, `names`) went through
+  `t_inst` or `t_switch`.
+- `fib`: the cost of a call is mostly its dispatches; `Stack::push` was a
+  call of its own (12% of the samples), and `Ret` found the caller's
+  register through its code (`OnceLock`) and plan each time.
+- `prom check --selfhost --no-cache selfhost`: 15.6 million operations,
+  the loop 60% of the samples, a fifth of them on the dispatch; then
+  `t_switch_text` and `t_switch` 7%, `t_inst` 5%, `chars_range` (`part`)
+  3%, `t_record_plan` 3%. The commonest operations: copies (12%),
+  comparisons of texts and integers with their branch (16%), `DropText`,
+  `Br`, `Jmp`, `Deep`.
+
+**What was built** (operations of `tvm::ops::Op`, still at most 24 bytes;
+each made where `ops::decode` finds its pattern, the rest as before):
+
+- **`div` and `rem`** of integers are operations (`IDiv`, `IRem`: checked,
+  failing with today's messages on zero and the least integer by -1), and
+  by a constant above zero need no check: by a power of two a shift or a
+  mask (`IShrK`, `IAndK`), else a division by the constant (`IDivK`,
+  `IRemK`; Euclid's, which rounds down when the divisor is above zero).
+  `*` by a constant is `IMulK`, and constants of any size (not only of 32
+  bits) are taken into the operation, the constant's own write left out
+  when nothing else reads it.
+- **The step of a loop over integers** (`ForStep`): the three operations
+  of the end of `for each i from a to b` (equal: out; add the step; at
+  most: round again) are one, made wherever that test is (the jump to it
+  from the end of the body takes its place, §6.6).
+- **Comparisons without a branch.** A comparison of integers is read from
+  a table of what each comparison holds for less, equal and greater, not a
+  `match`; a comparison of integers and a constant of 32 bits is always
+  compared as integers (as numbers the order is the same: every integer of
+  53 bits or fewer is a number exactly, and a larger one rounds to one of
+  53 bits or more, never to the constant). `BrICmp` no longer writes the
+  yes/no it branches on (only made when the branch alone reads it). The
+  copies of values are tests in turn, a word at a time up to 64 bytes,
+  not a table.
+- **More operations in the loop**: `with` (`With`, by a plan: the record
+  moved, each field written; several `with`s in a row on one record, each
+  but the last read only by the next, one plan, so `b with vx: ..,
+  bounces: ..` copies the record once), `add ... to` a list with room held
+  once (`Push`; else the kernel as before), a field of an option of a
+  choice with fields (`Boxed8`/`Boxed24`/`BoxedN` unchecked, `OptField8`
+  checked), the drop of a field (`DropField` as the drops of §6.6),
+  narrowings told by a word or a byte (`Narrow`), `table[key]` and `table
+  has key` (`TableGet`, `TableHas`). An operation that may fail in a way
+  only the instruction knows (a checked field of another option, a value
+  that is `missing`) runs the instruction itself then, for its message.
+- **Switches**: on a choice or a choice with fields whose cases are all
+  options, a table of places by option (`SwitchOption`); on a text with
+  more than one case, the cases kept in place found by a hash of the
+  text's two words (a table twice as large as the cases), or in turn when
+  there are four or fewer.
+- **Fewer operations**: a test that a value is `missing` or of an option
+  and the branch on it are one (`BrWord`, `BrByte`, `BrVariant`), and
+  `not` before a branch swaps its places; a copy read once, by an
+  operation up to eight operations later in its block, is read in place
+  when nothing in between writes either place (and a word or a byte read
+  inside a copied value, as `missing` is told), the branches included;
+  a jump to a block of at most three operations ending in a jump, a
+  branch or a return is replaced by them.
+- **Calls**: the frame is a bump of the stack's top against the current
+  chunk's end, kept in the stack (`Stack::push` inline, a new chunk out of
+  line); the caller's register for the result and its operations are kept
+  where it is saved, so `Ret` copies its value there (its offset and size
+  in the operation) and goes on with no lookup.
+- `PROM_OPS_DUMP=flow,...` prints the operations of the flows named as
+  the typed engine first makes them, as `PROM_TIR_DUMP` prints their TIR.
+
+The operations are made when a flow first runs, never kept: the cache's
+format is unchanged (`prom-cache 5`).
+
+**Tried and dropped.**
+
+- `rem(x, k)` compared with a constant fused into the branch (`if rem(x,
+  2) is 0`): fewer operations and instructions, but `collatz` took 10%
+  more cycles (the processor guessed the operation after the branch wrong
+  more often). Removed.
+- Several places to dispatch from (the loop unrolled), and LLVM's tail
+  duplication of the dispatch asked for with `-tail-dup-indirect-size`:
+  the first gave nothing in the program above, the second was not done.
+  Threaded code proper needs computed jumps or guaranteed tail calls,
+  which Rust has not (and WebAssembly would need its tail calls).
+- A text switch of few cases by the hash: `text` took 25% more cycles than with its cases in turn.
+
+**Counted.** Operations run (at a tenth of each size; the selfhost check
+whole), before and after: `loops` 42.5 → 22.5 million, `collatz` 97.9 →
+69.0, `fib` 7.5 → 7.5 (comparisons, subtractions, calls and returns),
+`lists` 8.9 → 6.5, `records` 17.0 → 14.0, `tables` 8.1 → 5.5, `text` 12.8
+→ 11.8, `choices` 16.5 → 12.7, `scan` 8.7 → 7.2, `descend` 9.1 → 8.8,
+`names` 7.6 → 5.7, the selfhost check 15.6 → 14.3 million. What still goes
+through `t_inst` in them: kernel functions on texts and lists, `Lift`,
+`TableSet`, `TableRemove`.
+
+**Measured** (Apple M1 Max, release build; `origin/main` at f7ae03e and
+this branch, `scripts/bench.py --engines vm,native --runs 5` twice each,
+alternated, best of the ten runs; another agent was building and
+benchmarking on the machine, load average 6-8, so only bests are
+compared; ms, and the ratio to Rust):
+
+| program | Rust | `vm` before | `vm` after | change | `native` before | `native` after |
+|---|---|---|---|---|---|---|
+| startup | 3.1 | 5.8 (1.9x) | 5.7 (1.8x) | -2% | 6.4 (2.1x) | 6.6 (2.1x) |
+| loops | 92.3 | 1,542.5 (16.7x) | 420.1 (4.6x) | -73% | 123.0 (1.3x) | 121.4 (1.3x) |
+| collatz | 138.2 | ~5,315.5 (38.5x) | 3,065.8 (22.2x) | -42% | 250.9 (1.8x) | 253.2 (1.8x) |
+| fib | 21.4 | 429.7 (20.1x) | 415.5 (19.4x) | -3% | 56.1 (2.6x) | 57.7 (2.7x) |
+| lists | 56.2 | 381.6 (6.8x) | 237.2 (4.2x) | -38% | 55.5 (1.0x) | 56.8 (1.0x) |
+| records | 13.5 | 1,118.1 (82.7x) | 750.0 (55.5x) | -33% | 79.7 (5.9x) | 80.2 (5.9x) |
+| tables | 263.9 | 486.5 (1.8x) | 360.7 (1.4x) | -26% | 244.4 (0.9x) | 249.3 (0.9x) |
+| text | 108.4 | 736.4 (6.8x) | 644.0 (5.9x) | -13% | 184.9 (1.7x) | 187.0 (1.7x) |
+| choices | 46.6 | 837.8 (18.0x) | 454.0 (9.7x) | -46% | 107.3 (2.3x) | 110.5 (2.4x) |
+| scan | 74.8 | 446.8 (6.0x) | 329.0 (4.4x) | -26% | 71.0 (0.9x) | 73.3 (1.0x) |
+| descend | 12.5 | 446.2 (35.6x) | 394.5 (31.5x) | -12% | 54.8 (4.4x) | 55.5 (4.4x) |
+| names | 169.0 | 469.9 (2.8x) | 374.9 (2.2x) | -20% | 228.8 (1.4x) | 234.1 (1.4x) |
+| selfhost check | 17.4 | 97.5 (5.6x) | 85.8 (4.9x) | -12% | 28.2 (1.6x) | 28.5 (1.6x) |
+
+`prom check --selfhost selfhost` on `vm` (best of 21, alternated):
+`--no-cache` 99.6 → 85.3 ms, warm 33.6 → 29.4 ms. The `native` column
+does not use these operations (its code is unchanged); its bests are 1-3%
+slower here, which this loaded machine does not tell from noise.
+The typed VM is now faster than the dynamic one on every program
+(`loops` 420 against 1,378 ms, `collatz` 3,066 against 5,009).
+
+**What is left.** The dispatch: on code whose sequence of operations the
+processor cannot learn (the selfhost check, recursion, branches on data)
+an operation costs about 20 cycles whatever it does, so what remains is
+operations that do more (a record's fields read and compared at once,
+calls with their arguments) or, where there is a code generator, native
+code. `fib` (19x) is its calls and returns, `records` (55x) its calls and
+48-byte records copied in and out of frames, `descend` (32x) the blocks of
+its results made and freed, `collatz` (22x) its branch on data.
+
+**WebAssembly.** `cargo build -p prom-playground --target
+wasm32-unknown-unknown --release`: 2,907,097 → 2,933,912 bytes (+0.9%);
+with the playground's `wasm` profile 2,686,541 → 2,705,294 bytes (+0.7%).
+
+**Risks.** The new operations repeat what `t_inst` does for the same
+instructions; each is taken both ways by the tests below, against the
+dynamic virtual machine. `IDivK` and `IRemK` tell the compiler their
+constant is above zero (`assert_unchecked`): `ops::decode` makes no other.
+Forwarding a copy past other operations relies on the list of operations
+whose writes are known (`ops::writes`); any other stops it. Jumps
+replaced by the blocks they go to keep each operation's unwind, so a
+failure in a copy unwinds as the original does.
+
+**Tested.** `runtime::tvm::tests` gains a flow `superops` (`div` and `rem`
+by constants, powers of two and not, of negative integers and at the
+edges, `*` by a constant past the integers, `0 - i`, switches on a choice
+and a choice with fields, a checked and an unchecked field of an option,
+`missing` told by a text's word, `not` before a branch, two `with`s on one
+record), run on generated values and by hand at its edges against the
+dynamic virtual machine, and under Miri; and edges of `rem` by zero and
+the least integer by -1. The whole suite (`cargo build -p prom-rt
+--release && cargo test --workspace`); `tvm::tests::miri` under Miri
+(Stacked and Tree Borrows, and with `-Zmiri-strict-provenance`) and
+`typed::` under Miri (Stacked and Tree Borrows); `scripts/bench.py` on all
+five engines (every checksum Rust's); `--selfhost=compare`, `check` and
+`test --offline`, `native` and `vm`, cold, warm and `--no-cache`, on every
+example and `selfhost/` (120 runs, the same output on both engines); the
+55 `.prom` files with characters not ASCII (both engines, `--no-cache`,
+all `same:`); `tests/selfhost_parser.rs` on 3,000 broken inputs for two
+seeds, on `native` and on `vm`; `scripts/native-smoke.sh`;
+`scripts/bench-selfhost.py --threshold 1.5` (0.28 of the baseline);
+clippy by default, without default features and for the playground in
+WebAssembly.
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged
@@ -4599,3 +4805,4 @@ cargo test --release --test typed_proto -- --ignored --nocapture --test-threads=
 | T19 | Values held in machine registers | Texts, optional texts and records kept in place of up to 80 bytes held in Cranelift variables, a word each, written to the frame only where the kernel, the typed engine, an unwind or the end of a flow reads it; registers most of whose instructions go to the kernel, and inputs never written, left in the frame (§6.18). | T18 | The same results on every engine, with every such register held too, on aarch64 and x86_64; `--selfhost=compare` cold, warm and without the cache | `--no-cache` selfhost check 32.8 → 30.2 ms (32.7 → 29.8 in a second series), cold 39.4 → 36.8 ms, in the process 22.3 → 19.1 ms; compiling 60 → 67 ms (measured) |
 | T20 | Cheaper calls and records | Values and the depth given to compiled flows in machine registers, each flow making its own frame or none; small blocks made and freed in generated code from the thread's arena; `div`, `rem`, `+`, `-` by constants; `sort` of integers and texts typed; the frame stack's first chunk made once (§6.20). | T19, T11 | The same results on every engine (calls of every kind and width, the depth limit, arithmetic at the edges, `sort`), on aarch64 and x86_64; Miri on the frame stack and `sort`; `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `native`: `records` 13.8x → 7.8x Rust, `descend` 7.5x → 4.4x, `fib` 4.5x → 2.7x, `collatz` 4.0x → 1.8x, `lists` 4.5x → 1.0x; `--no-cache` selfhost check 30.1 → 28.5 ms (measured) |
 | T21 | Texts built in place, lists and calls that cost less | `for each c in characters(t)` walked without the list; `a + b` appending to `a` in place when `a` dies there; `integer_of` and `text_of` straight to the kernel, `integer_of` read quickly; frames made only on the cold paths that need them; a list's last large block kept for the next list that grows; lists of records and blocks freed with their type looked at once; options without fields made in generated code; the subject a `when` shows given a copy (§6.21). | T20 | The same results on every engine (characters of every kind, texts appended to themselves and their views, numbers at their edges, lists made again, failures holding records), on aarch64 and x86_64; Miri on the spare block and the texts; `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `native`: `text` 4.1x → 1.7x Rust, `records` 8.0x → 5.9x, `choices` 2.7x → 2.3x, `names` 1.6x → 1.4x, `tables` 1.1x → 0.9x; `--no-cache` selfhost check 28.4 → 27.8 ms (measured) |
+| T23 | The typed virtual machine faster | `div` and `rem` as operations, by constants without checks; the step of a loop over integers one operation; comparisons without a branch; `with`, `add`, fields of options, narrowings and tables in the loop; switches on options by a table and on texts by a hash; tests of `missing` fused with their branch; copies read in place further on; short blocks in place of jumps to them; calls and returns with less to look up (§6.22). | T6 | The same results on every engine (a flow of the new operations on generated values and at their edges, `div` and `rem` at theirs); Miri on the typed VM; `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `vm`: `loops` 16.7x → 4.6x Rust, `collatz` 38.5x → 22.2x, `choices` 18.0x → 9.7x, `records` 82.7x → 55.5x, `lists` 6.8x → 4.2x; `--no-cache` selfhost check on `vm` 99.6 → 85.3 ms (measured) |

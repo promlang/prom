@@ -8,6 +8,31 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Changed
 
+- The typed virtual machine (`PROM_ENGINE=vm`: the browser playground and
+  every platform without native code) is faster (PROM-81, M9 T23;
+  spec/typed.md §6.22). Profiled first: `div` and `rem` went through the
+  general instruction runner (half of `loops`), each comparison and each
+  copy of a value of a size not known in advance dispatched through a
+  table of its own, and `with`, `add`, `when` on a choice, fields of
+  options, narrowings and tables left the loop. Now `div` and `rem` are
+  operations (by a constant above zero without checks, by a power of two a
+  shift or a mask), the step of `for each i from a to b` is one operation,
+  comparisons and copies have no table, those instructions run in the
+  loop (several `with`s on one record as one), switches on options go by
+  a table and on texts by a hash, a test of `missing` and its branch are
+  one, a copy read once is read in place further on, a jump to a short
+  block is replaced by it, and calls and returns look up less. Measured on
+  `scripts/bench.py` (Apple M1 Max, a shared machine, best of 10, ratio to
+  Rust on `vm`): `loops` 1,543 → 420 ms (16.7x → 4.6x), `collatz` 5,316 →
+  3,066 ms (38.5x → 22.2x), `choices` 838 → 454 ms, `records` 1,118 → 750
+  ms, `lists` 382 → 237 ms, `tables` 487 → 361 ms, `scan` 447 → 329 ms,
+  `names` 470 → 375 ms, `text` 736 → 644 ms, `descend` 446 → 395 ms,
+  `fib` 430 → 416 ms; the typed VM is now faster than the dynamic one on
+  every program. `prom check --selfhost --no-cache selfhost` on `vm` 99.6
+  → 85.3 ms, warm 33.6 → 29.4 ms. The playground's WebAssembly is 0.7%
+  larger. `PROM_OPS_DUMP=flow` prints a flow's operations. The cache
+  format is unchanged.
+
 - Texts, lists and records built in a loop cost less in typed code
   (PROM-79, M9 T21; spec/typed.md §6.21). Profiled first. `for each c in
   characters(t)` walks the text without making the list of its
