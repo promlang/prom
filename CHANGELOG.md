@@ -8,6 +8,30 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Changed
 
+- `prom check --selfhost` after an edit is a little faster again (PROM-76,
+  M9 T18; spec/typed.md §6.17). Profiled first, this time the command
+  itself as well as the check in one process: a fresh process got most of
+  its small blocks from `calloc` (about 10% of the run), which a process
+  that checks many times hides; freeing during the run called a function
+  for each item of a list; cutting a name out of its line and every
+  `split` went to the kernel, `split` through the typed engine; integer
+  comparisons converted both sides to `f64`. Built: small blocks are
+  carved from chunks a thread takes, and kept on lists of their size when
+  freed; the items of a list are dropped in one loop; a few characters of
+  an ASCII text are cut in generated code; `split` and `lines` write their
+  pieces straight into the list, called straight from generated code; an
+  integer comparison is made as integers where one side is known to be
+  strictly between -2^53 and 2^53, which gives the same answer in every
+  case (`tests/fixtures/offline/comparisons.prom`, on every engine).
+  Measured (Apple M1 Max, a shared machine):
+  `prom check --selfhost --no-cache selfhost` 35.7 → 34.7 ms on `native`
+  (36.0 → 33.1 ms in a second series) and 102.6 → 101.1 ms on `vm`, cold
+  43.1 → 40.4 ms and 108.5 → 106.0 ms; warm, without a user cache and on
+  a small project the same within the noise. Small blocks are no longer
+  given back to the system once freed (they are kept for blocks of their
+  size). The lexer's and parser's own code is still the largest part of
+  the run.
+
 - `prom check --selfhost` after an edit is faster again (PROM-75, M9 T17;
   spec/typed.md §6.16). Profiled first: freeing was the largest cost, a
   third of it the end of the run letting go of every file's tokens and

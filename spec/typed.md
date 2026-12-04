@@ -3428,6 +3428,225 @@ either way; without a user cache `native` measured 0.9 ms slower, the
 program being made and compiled larger). Against the Rust front end
 (18.2 ms here), the check after an edit is now about 1.9 times as slow.
 
+### 6.17. Fewer trips to the allocator and the kernel, as built (PROM-76)
+
+PROM-76 goes on from §6.16 on the check after an edit (`prom check
+--selfhost --no-cache`): about 35 ms on `native` and 100 ms on `vm` after
+PROM-75, warm about 21 and 34 ms, against about 18 ms for the Rust front
+end. The code is in `src/runtime/tir/exact.rs` (new),
+`src/runtime/tvm/tnative/codegen.rs` and `src/runtime/tvm/tnative.rs`
+(the code generator and its kernel), `src/runtime/tvm/kernel.rs`,
+`src/typed/mem.rs` (blocks and drops) and `src/value/text.rs`.
+
+**Profiled first.** `samply` at 4,000 samples a second, `PROM_PERF_MAP=1`,
+on `loop_check` and, new here, on the command itself: 80 runs of `prom
+check --selfhost --no-cache selfhost` under the profiler, the thread that
+runs the front end alone (its samples are about 30 ms of the 35). The
+machine code of the hot flows was read with its samples (Cranelift's
+code written out and disassembled), and the kernel's functions likewise.
+Of the run's thread, on `native`:
+
+- **The allocator, about 10%**, which `loop_check` hides (a process that
+  checks 200 times has its cache of blocks full): a command starts with
+  the cache of freed blocks (§4.8) empty, and it keeps at most 64 of each
+  size, so most blocks came from `calloc` (`alloc_block` through
+  `k_new_block` 3.3 points, `push_item` growing lists 0.6), and most of
+  the rest were the strings of texts made longer (`k_concat`, 1.8).
+- **The lexer's and the parser's own code**, as T17 found: `read_line`
+  8.4%, `name_at` 5.4%, `read_of` 4.1%, `primary` 2.5%, `postfix` 2.0%,
+  `end_of` 1.6%, `chunks_of` 1.6%. What the code does there: each
+  character a text kept in place written to the frame and compared by its
+  words; each `t.kind is "keyword"` a copy of the field into a register of
+  its own, then the comparison; constants written to the frame each time
+  round; in `read_line`, the frame's address spilled and read back before
+  most uses (Cranelift's allocator, with about 15 values live across
+  calls). Cutting a name out of its line (`part(line, from, col - 1)`)
+  still went to the kernel (`k_part_text`, 1.2%, with the spills around
+  the call). `col <= size` each time round converted both integers to
+  `f64`.
+- **Freeing during the run**, about 3% (in `loop_check` 8%, but most of
+  it the end of `check_sources`, which the command leaves to the end of
+  the process, §6.16): one call of `drop_ptrs` for each item of a list,
+  its prologue and epilogue a fifth of its samples, and a `match` on each
+  pointer.
+- **`split`**: 10,129 calls a check, 897 KB: the 16 of the files (the
+  lexer's and the parser's of each), and the checker's small ones of type
+  names and paths (by a space 4,069 times, by `.` 3,263). The kernel's
+  function 3.6%, and the way to it from the generated code through the
+  typed engine (`k_slow`, `t_inst`, `t_kernel`) about as much again for
+  all the kernel's functions that take it.
+- Lists grown by doubling: 110 times a check a list of more than 100
+  items, 9.8 MB moved (the files' tokens, 72 bytes each, and their codes);
+  `memmove` from `push_item` 1.9%. Tables: SipHash 1.2%, finding a key
+  1.4%.
+
+On `vm` the picture of §6.16 holds: the loop (`t_exec`) 58% of its own.
+
+What was built, each step measured in the process against the step
+before, or as the command against `origin/main` (best of 60 in the
+process, `loop_check`, `native`; best of 21 of the command, alternated):
+
+| Step | before | after |
+|---|---|---|
+| integer comparisons exact where one side is bounded; a few characters cut in generated code; the depth of flows read again (in the process) | 25.2 ms | 24.1-24.6 ms |
+| the items of a list dropped in one loop (in the process) | 24.5 ms | 23.8 ms |
+| the steps above (the command) | 35.5 ms | 34.8 ms |
+| small blocks from an arena (the command) | 34.8 ms | 34.1 ms |
+| `split` and `lines` straight into their list, and to the kernel; the arena's lists handed over at once (the command) | 34.1 ms | 33.6 ms |
+
+- **Exact integer comparisons** (`tir/exact.rs`, a pass after small flows
+  are put in place). The language compares integers as numbers (`f64`).
+  That is the same as comparing them as integers whenever one of the two
+  is strictly between -2^53 and 2^53: such a `b` is exactly a number and
+  no other integer rounds to it (one of more than 2^53 rounds to 2^53 or
+  more), so `f64(a) = f64(b)` exactly when `a = b`, and the conversion
+  never going down, `f64(a) < f64(b)` exactly when `a < b`. One side is
+  enough. The pass bounds each register of integers: a constant by
+  itself, a length or count by 2^48 (no text, list or table that long
+  fits in a machine's memory), a sum, difference, product, quotient or
+  remainder by those of its operands, a copy by its source; anything
+  else (an input, a field, an item, what a flow gives) has none, and a
+  register still growing after four rounds (`set i to i + 1` in a loop)
+  has none. 432 of the 600 integer comparisons of the selfhost programs
+  are made exact (`col <= size`, `count(x) is 1`, `depth > 0`); most of
+  the rest are `peek`'s `at >= cur.size` (an input and a field) where it
+  is put in place, 152 times. The results are the same in every case:
+  `tests/fixtures/offline/comparisons.prom` compares 2^53 - 1, 2^53 and
+  2^53 + 1, and their opposites, with constants on both sides of 2^53,
+  with lengths, with sums of them, and two integers neither bounded, and
+  integers with numbers, on every engine (`tree` and `vm-dyn` included).
+  The gain alone is small (the conversions cost about what a comparison
+  does on this machine); it is kept for being exact where it can be.
+- **A few characters of an ASCII text cut in generated code.**
+  `part(t, from, to)` with `from` < `to`, of at most 14 characters, all
+  ASCII, inside the text: a text kept in place, as the kernel makes it
+  (its bytes after the characters zero), from the two words of a text
+  kept in place (shifted) or from 16 bytes of the shared string read at
+  once. A shared string now keeps its length in bytes next to the address
+  of its first byte (`TEXT_SIZE_AT`), set wherever the string changes, so
+  that the 16 bytes are read only when the string has them; otherwise,
+  and for anything else, the kernel. `k_part_text` is gone from the
+  profile.
+- **The depth of flows read again** at the end of a flow (one less than
+  it is then, every flow it ran having put it back) rather than held in
+  two machine registers through the whole flow.
+- **The items of a list dropped in one loop** (both engines: they free
+  through the same `Layouts`). Dropping a pointer is inlined
+  (`drop_ptr`), and a list's or table's items are dropped by
+  `drop_items` in one loop, with a loop of its own for items that are one
+  text, one pointer or two; a record's pointers likewise. No call for
+  each item.
+- **Small blocks from an arena** (`typed::mem::reuse`). Blocks of up to 64
+  words (a whole number of them) are carved one after the other from
+  chunks of 256 KiB that the thread making them takes, zeroed, from the
+  allocator; a block freed goes on a list of its size, on the thread that
+  frees it, for the next block of that size made there, with no bound now
+  (§4.8 kept 64 and gave the others back). Chunks are never given back: a
+  block of one may be held by any thread. A thread that ends hands its
+  lists (their last block and length are kept, so this is at once) and
+  the room left in its chunk to the others, which take a list whole when
+  their own of that size is empty; code that runs on a thread whose arena
+  is gone uses a shared one, under a lock. A block of these sizes grown
+  is moved to a new one (it never goes to `realloc`). `PROM_BLOCK_CACHE=0`
+  still turns it off (every block from the allocator and back), and so
+  does Miri unless `PROM_BLOCK_CACHE=1`. In the command, `calloc` for
+  blocks is gone from the profile.
+- **`split` and `lines` straight into their list.** The pieces are
+  written into the list's block as they are found (its room the number of
+  separators and one), not into a `Vec` then copied; from generated code
+  the two go to the kernel's functions directly (`K::Split`, `K::Lines`),
+  not through the typed engine; `split` by an empty text still does, for
+  its message.
+
+**Tried and dropped, or not done.**
+
+- Constant texts kept in place made in a loop written once before the
+  flow's first block (the `Const` then doing nothing): 23.5-24.1 ms both
+  ways, in the process. Dropped.
+- What is known of the character `part(t, i, i)` gives kept in a machine
+  register (its byte, or -1), and comparisons with a constant of one
+  character and `is_letter` and the others answered from it without
+  reading the frame: 22.9-23.6 ms both ways. Dropped. On this machine a
+  load from a word just stored costs about what the register does; what
+  pays is fewer calls and fewer allocations.
+- Code generated per type to drop it: not built. Once the items of a list
+  are dropped in one loop, freeing during the run is about 2.5% of the
+  command (`free_block_in` with the drops inlined into it); code per type
+  would still visit each pointer, and save the dispatch on its kind, well
+  under 1%. The typed VM's drops are the same code (above).
+- A faster hasher for tables: not changed. SipHash is chosen (see
+  `value::TableHasher`) because tables are read from requests (`prom
+  serve`); it is 1.2% of the run.
+- Lists grown by more than twice their room once large: would cut the
+  9.8 MB moved, for up to twice the memory of the largest lists; left.
+- Integer comparisons checked at run time (both sides within 2^53, else
+  as numbers): costs about what the conversions do; not built. The
+  comparisons left are mostly of an input and a field.
+- The frame's address spilled in large flows (`read_line`): Cranelift's
+  register allocator decides; not addressed. Neither are the copies of a
+  field into a register before it is compared with a constant.
+
+**Risks.** The arena never gives small blocks back to the system: a
+process keeps the most it ever held of each size, and blocks freed on
+another thread than the one that made them stay with that thread until
+it ends. A long `prom serve` that makes many small blocks once keeps
+their memory. The 16 bytes read for a part of a text rely on the string's
+length kept next to it (`TEXT_SIZE_AT`), which `Text::push_str`, the only
+code that changes a shared string, sets.
+
+**Tested.** The new fixture `tests/fixtures/offline/comparisons.prom`
+(integers at the edges of 2^53, both signs, lengths and sums, numbers),
+and `characters.prom` with every part of up to 17 characters of texts
+kept in place and of views, ASCII and not, from before their start to
+past their end (and a view that ends where its string does), against the
+same part put together a character at a time, and names cut out of
+lines, on every engine (`tests/engines.rs`); `typed::tests::
+blocks_go_from_thread_to_thread_in_the_arena` (blocks made on a thread
+and freed on another, a thread's lists taken by the next, a block grown
+on another thread), under Miri with `PROM_BLOCK_CACHE=1`, Stacked and Tree
+Borrows, as `typed::` is under Miri without it and with it; the ownership
+dumps (`tests/fixtures/typed/own.dump`, their comparisons now exact); the
+whole suite; `--selfhost=compare`, `check` and `test --offline`, `native`
+and `vm`, cold, warm and `--no-cache`, on every example and `selfhost/`
+(120 runs), and on every `.prom` file with characters not ASCII under
+`examples/`, `selfhost/` and `tests/fixtures/` (52 files, both engines,
+`--no-cache`): all the same; `scripts/native-smoke.sh`;
+`scripts/bench-selfhost.py --threshold 1.5` (0.34 of the baseline).
+
+**Version.** No format changed: the cache stays `prom-cache 5`. The kept
+programs change (their comparisons), and so does the machine code (the
+layout of a shared string): both are keyed by the build of prom.
+
+**Measured** (Apple M1 Max, release build, wall time, `origin/main` and
+this branch alternated, a copy of each project and a user cache for each;
+best of 21 for `--no-cache` on `native`, 15 on `vm` and cold, 31 warm and
+for `examples/support`, 9 without a user cache; the machine was shared
+with other work, its load average between 19 and 35, so only the bests
+are compared):
+
+| `prom check --selfhost` | before | after |
+|---|---|---|
+| `selfhost`, `--no-cache`, user cache filled, `native` / `vm` | 35.7 / 102.6 ms | 34.7 / 101.1 ms |
+| the same, a second series (`native`) | 36.0 ms | 33.1 ms |
+| cold, `native` / `vm` | 43.1 / 108.5 ms | 40.4 / 106.0 ms |
+| warm, `native` / `vm` | 20.4 / 33.6 ms | 20.6 / 32.6 ms |
+| no user cache (`PROM_CACHE_DIR=`), `native` / `vm` | 125.4 / 123.3 ms | 122.8 / 123.7 ms |
+| `examples/support`, warm, `native` / `vm` | 10.4 / 10.3 ms | 10.4 / 10.3 ms |
+| `examples/support`, `--no-cache`, `native` | 11.1 ms | 10.9 ms |
+| `prom check --no-cache selfhost` (the Rust front end) | 18.1 ms | 18.3 ms |
+| in the process (`loop_check`, best of 100 / 30), `native` / `vm` | 26.2-26.5 / 90.7-97.9 ms | 24.2-24.5 / 90.4 ms |
+
+With `--no-cache` the check is 1-3 ms (3-8%) faster on `native` and
+about 1.5 ms on `vm`; cold 2.7 and 2.5 ms; in the process 2 ms (8%) on
+`native`. Earlier series on a less loaded machine (load average about 10,
+the steps' table above) measured 35.2-35.8 → 33.6-34.1 ms on `native` and
+101.5-101.9 → 99.4-100.8 ms on `vm`. Warm, without a user cache and on a
+small project the check is the same within the noise. This is less than
+T17 gained: what is left of the run is spread thin over the lexer's and
+the parser's code, where removing loads and stores from the frame did not
+pay (above), and the Rust front end (about 18 ms) is still about 1.85
+times as fast as the check after an edit.
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged
@@ -3583,3 +3802,4 @@ cargo test --release --test typed_proto -- --ignored --nocapture --test-threads=
 | T14 | The checker's run shorter | Inputs copied whole taken; lifts from records kept in place; tables of a few keys not hashed; `split` and `lines` in one pass, `integer_of` and `is one of` typed, kernel functions and `set t[k]` straight from the slow path; the checker keeps what a walk knows, not the walk (§6.13). | T13 | The same results on every engine (walks and tables changed and kept, texts split); Miri on the new code; `--selfhost=compare` cold and warm | Checker's run 12.3 → 9.6 ms, warm selfhost check 26.7 → 24.1 ms, `vm` 38.0 → 35.3 ms (measured) |
 | T16 | The prom lexer and parser faster | The parser reads chunks in place in the file's tokens and the lexer adds tokens to the file's list in place; one character of an ASCII text, `normalize` of a short one and a switch on texts by its first word in native code; texts compared with constants by their words; long lines not ASCII strings of their own; `split` eight bytes at a time; names, numbers and text literals read in the line (§6.15). | T15 | The prom lexer and parser the same as the Rust ones, on broken inputs too; the same results on every engine (characters of texts of every kind, switches of many cases); Miri on the new code; `--selfhost=compare` cold and warm | `--no-cache` selfhost check 54.3 → 44.2 ms, `vm` 134.3 → 127.7 ms; the lexer and parser in the process about 30 → 18.5 ms (measured) |
 | T17 | Smaller results in the parser | Values, names and statements read into results kept in place instead of the 18-field `parsed`; records made by a plan and long switches on texts by a search in the typed VM; the files' tokens and trees left to the end of the process; the checker given the parser's lines (§6.16). | T16 | The prom parser the same as the Rust one, on broken inputs too; the same results on every engine; Miri on the new code; `--selfhost=compare` cold, warm and without the cache | `--no-cache` selfhost check 41.8 → 35.3 ms, `vm` 123.7 → 100.3 ms (measured) |
+| T18 | Fewer trips to the allocator and the kernel | Integer comparisons exact where one side is bounded below 2^53; a few characters of an ASCII text cut in generated code; the items of a list dropped in one loop; small blocks from an arena of each thread; `split` and `lines` straight into their list and to the kernel (§6.17). | T17 | The same results on every engine, integers at the edges of 2^53 too; Miri on the arena; `--selfhost=compare` cold, warm and without the cache | `--no-cache` selfhost check 35.7 → 34.7 ms (33.1 in a second series), cold 43.1 → 40.4 ms, `vm` 102.6 → 101.1 ms (measured) |
