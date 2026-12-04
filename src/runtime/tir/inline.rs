@@ -23,33 +23,46 @@ use std::collections::HashMap;
 
 /// The most instructions a flow run in place may have.
 const BUDGET: usize = 24;
-/// The most instructions a flow run in place may have where it is run in
-/// a loop of its caller (spec/typed.md §6.22): what the call costs there is
-/// paid on every turn.
+/// The most instructions a flow run in place may have where it is the
+/// only flow run in a loop of its caller (spec/typed.md §6.23): what the
+/// call costs there is paid on every turn, and is most of the turn.
 const LOOP_BUDGET: usize = 48;
 /// No flow grows past this many instructions by putting others in place.
 const MOST: usize = 4000;
 
+/// What a flow may be put in place.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fits {
+    No,
+    /// Anywhere it fits [`BUDGET`].
+    Anywhere,
+    /// Only as the one flow a loop runs: it makes records kept in place
+    /// with `with` (a new value, machine words or bytes copied, never a
+    /// change of one another register holds), which elsewhere gains too
+    /// little for the code it adds.
+    InLoops,
+}
+
 /// Whether each flow may be run in place where it is called, as `tirs` are
 /// now: `fit[k]` says whether flow `k` is sound to run typed (the checker's
-/// types hold in it, its inputs have distinct names). A `with` on a record
-/// kept in place makes a new value (machine words, or bytes copied), never
-/// changes one another register holds: it may be put in place.
-fn can_inline(t: &Tir, fit: bool, layouts: &Layouts) -> bool {
+/// types hold in it, its inputs have distinct names).
+fn can_inline(t: &Tir, fit: bool, layouts: &Layouts) -> Fits {
     if !fit || t.owned || t.reasons.contains_key(R_NEVER) {
-        return false;
+        return Fits::No;
     }
     let mut n = 0;
+    let mut with = false;
     for b in &t.blocks {
         n += b.code.len() + 1;
         for i in &b.code {
-            if let Inst::With { src, .. } = *i
-                && !matches!(
+            if let Inst::With { src, .. } = *i {
+                if !matches!(
                     layouts.get(t.ty(src)).kind,
                     Kind::Record { boxed: false, .. }
-                )
-            {
-                return false;
+                ) {
+                    return Fits::No;
+                }
+                with = true;
             }
             if matches!(
                 i,
@@ -63,19 +76,24 @@ fn can_inline(t: &Tir, fit: bool, layouts: &Layouts) -> bool {
                     | Inst::TableSet { .. }
                     | Inst::TableRemove { .. }
             ) {
-                return false;
+                return Fits::No;
             }
         }
         if matches!(b.end, Term::Yield { .. }) {
-            return false;
+            return Fits::No;
         }
     }
-    n <= BUDGET.max(LOOP_BUDGET)
+    match n {
+        _ if n <= BUDGET && !with => Fits::Anywhere,
+        _ if n <= LOOP_BUDGET => Fits::InLoops,
+        _ => Fits::No,
+    }
 }
 
-/// Whether each block of `t` is in a loop: on a path from itself back to
-/// itself (Tarjan's strongly connected components).
-fn in_loops(t: &Tir) -> Vec<bool> {
+/// For each block of `t` in a loop (on a path from itself back to itself),
+/// the number of its loop: blocks of the same strongly connected component
+/// (Tarjan's) have the same; `usize::MAX` for the others.
+fn in_loops(t: &Tir) -> Vec<usize> {
     let n = t.blocks.len();
     let next = |b: usize| -> Vec<usize> {
         match t.blocks[b].end {
@@ -96,7 +114,8 @@ fn in_loops(t: &Tir) -> Vec<bool> {
     let mut low = vec![0; n];
     let mut on = vec![false; n];
     let mut stack: Vec<usize> = vec![];
-    let mut out = vec![false; n];
+    let mut out = vec![usize::MAX; n];
+    let mut looped = vec![false; n];
     let mut count = 0;
     for root in 0..n {
         if index[root] != usize::MAX {
@@ -116,7 +135,7 @@ fn in_loops(t: &Tir) -> Vec<bool> {
                 let s = succ[*k];
                 *k += 1;
                 if s == b {
-                    out[b] = true;
+                    looped[b] = true;
                 }
                 if index[s] == usize::MAX {
                     index[s] = count;
@@ -145,9 +164,9 @@ fn in_loops(t: &Tir) -> Vec<bool> {
                         break;
                     }
                 }
-                if comp.len() > 1 {
+                if comp.len() > 1 || looped[b] {
                     for w in comp {
-                        out[w] = true;
+                        out[w] = b;
                     }
                 }
             }
@@ -172,7 +191,7 @@ pub(super) fn inline_all(tirs: &mut [Tir], fit: &[bool], layouts: &Layouts) {
     // Flows put in place in their callers first, so that a flow whose
     // callees are all put in place may then be put in place itself.
     loop {
-        let ok: Vec<bool> = tirs
+        let ok: Vec<Fits> = tirs
             .iter()
             .zip(fit)
             .map(|(t, &f)| can_inline(t, f, layouts))
@@ -191,20 +210,20 @@ pub(super) fn inline_all(tirs: &mut [Tir], fit: &[bool], layouts: &Layouts) {
             let wanted = tirs[k].calls.iter().any(|c| {
                 by_decl
                     .get(&(c.module, c.decl))
-                    .is_some_and(|&g| g != k && ok[g])
+                    .is_some_and(|&g| g != k && ok[g] != Fits::No)
             });
             if !wanted {
                 continue;
             }
             // The callees as they are now (a flow is never its own callee
             // here: one put in place runs no flow).
-            let mut callees: HashMap<usize, Tir> = HashMap::new();
+            let mut callees: HashMap<usize, (Tir, Fits)> = HashMap::new();
             for c in &tirs[k].calls {
                 if let Some(&g) = by_decl.get(&(c.module, c.decl))
                     && g != k
-                    && ok[g]
+                    && ok[g] != Fits::No
                 {
-                    callees.entry(g).or_insert_with(|| tirs[g].clone());
+                    callees.entry(g).or_insert_with(|| (tirs[g].clone(), ok[g]));
                 }
             }
             let t = &mut tirs[k];
@@ -212,6 +231,7 @@ pub(super) fn inline_all(tirs: &mut [Tir], fit: &[bool], layouts: &Layouts) {
                 by_decl
                     .get(&(c.module, c.decl))
                     .and_then(|g| callees.get(g))
+                    .map(|(t, f)| (t, *f))
             }) {
                 changed = true;
             }
@@ -227,22 +247,47 @@ pub(super) fn inline_all(tirs: &mut [Tir], fit: &[bool], layouts: &Layouts) {
 fn inline_into<'c>(
     t: &mut Tir,
     layouts: &Layouts,
-    callee: &dyn Fn(&CallInfo) -> Option<&'c Tir>,
+    callee: &dyn Fn(&CallInfo) -> Option<(&'c Tir, Fits)>,
 ) -> bool {
     let mut any = false;
-    let mut looped = in_loops(t);
+    // The loop of each block, and how many calls each loop makes: looked
+    // for only when a flow run may be put in place in loops alone.
+    let wanted = t
+        .calls
+        .iter()
+        .any(|c| callee(c).is_some_and(|(_, f)| f == Fits::InLoops));
+    let mut looped = match wanted {
+        true => in_loops(t),
+        false => vec![usize::MAX; t.blocks.len()],
+    };
+    let mut calls: HashMap<usize, usize> = HashMap::new();
+    for (b, block) in t.blocks.iter().enumerate() {
+        if looped[b] != usize::MAX {
+            let n = block
+                .code
+                .iter()
+                .filter(|i| matches!(i, Inst::Call { .. }))
+                .count();
+            *calls.entry(looped[b]).or_default() += n;
+        }
+    }
     let mut b = 0;
     while b < t.blocks.len() {
         let mut k = 0;
         while k < t.blocks[b].code.len() {
+            let only = looped[b] != usize::MAX && calls.get(&looped[b]) == Some(&1);
             if let Inst::Call { dst, call } = t.blocks[b].code[k]
-                && let Some(c) = callee(&t.calls[call as usize])
-                && size(c) <= if looped[b] { LOOP_BUDGET } else { BUDGET }
+                && let Some((c, fits)) = callee(&t.calls[call as usize])
+                && (fits == Fits::Anywhere || only)
                 && size(t) + size(c) <= MOST
                 && t.ty(dst) == c.gives
             {
                 put_in_place(t, layouts, (b, k), dst, call, c);
-                // The flow's blocks and the rest of `b` are where `b` was.
+                // The flow's blocks and the rest of `b` are where `b` was
+                // (and in its loop, one call fewer).
+                if let Some(n) = calls.get_mut(&looped[b]) {
+                    *n -= 1;
+                }
                 looped.resize(t.blocks.len(), looped[b]);
                 any = true;
                 // The rest of the block is now a block of its own.

@@ -1036,7 +1036,7 @@ impl<'g, 'b> Gen<'g, 'b> {
     /// A new block of `size` bytes, zeroed, counted once: the first of the
     /// thread's arena's list of its size when there is one (spec/typed.md
     /// §6.20), else carved from the room left in the arena's chunk (zeroed,
-    /// never handed out: §6.22), else from the kernel.
+    /// never handed out: §6.23), else from the kernel.
     fn new_block(&mut self, size: usize) -> V {
         self.new_block_as(size, true)
     }

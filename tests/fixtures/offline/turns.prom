@@ -1,4 +1,4 @@
-# Flows put in place where they run in a loop (spec/typed.md §6.22, T22):
+# Flows put in place where they run in a loop (spec/typed.md §6.23, T22):
 # longer flows, and flows that make records kept in place with `with`;
 # records made in blocks that are not zeroed first (blocks let go and
 # taken again, with what they held left in them); many blocks made at once
