@@ -14,8 +14,9 @@
 # It is a recursive-descent parser that follows src/parser.rs flow by flow.
 # Values in prom cannot be changed in place, so the parser's state (which
 # token comes next, and the errors reported so far) is a `spot` that each
-# flow takes and gives back, inside a `parsed` result. A syntax error makes a
-# result with `ok: no`; the flow that reads a whole line (or a whole
+# flow takes and gives back, inside its result (a `value_read`, a
+# `word_read`, ..., or a `parsed`). A syntax error makes a result with
+# `ok: no`; the flow that reads a whole line (or a whole
 # declaration) then skips that line, as the Rust parser does.
 #
 # It reports the errors the Rust parser reports (E0100 to E0118), with the

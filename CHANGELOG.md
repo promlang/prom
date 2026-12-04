@@ -8,6 +8,25 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Changed
 
+- `prom check --selfhost` after an edit is faster again (PROM-75, M9 T17;
+  spec/typed.md §6.16). Profiled first: freeing was the largest cost, a
+  third of it the end of the run letting go of every file's tokens and
+  trees, most of the rest the parser's 18-field result record, made and
+  dropped by nearly every flow of the parser. Built: the parser reads
+  values, names and statements into small results kept in place (no
+  allocation for them); the typed VM makes records by a plan worked out
+  once and finds the case of a long switch on texts by a search; a
+  command that ends right after its check leaves the files' tokens and
+  trees to the end of the process; the checker takes the lines the parser
+  split rather than splitting each file again. The tokens, trees and
+  errors are the same. `file_read` has one field more, so the cache
+  format is `prom-cache 5`. Measured (Apple M1 Max, a shared machine):
+  `prom check --selfhost --no-cache selfhost` 41.8 → 35.3 ms on `native`
+  and 123.7 → 100.3 ms on `vm`, cold 49.1 → 43.9 ms and 130.4 → 110.2 ms;
+  warm, without a user cache and on a small project the same within the
+  noise. Integer comparisons still go through `f64`, the lexer's own code
+  is now the largest part of reading a file; both left for later.
+
 - The lexer and parser written in prom read a file faster, which is what
   `prom check --selfhost` does for every file after an edit (PROM-73, M9
   T16; spec/typed.md §6.15). Profiled first, with the flows' machine code
