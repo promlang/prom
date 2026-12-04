@@ -8,6 +8,31 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Changed
 
+- Texts, lists and records built in a loop cost less in typed code
+  (PROM-79, M9 T21; spec/typed.md §6.21). Profiled first. `for each c in
+  characters(t)` walks the text without making the list of its
+  characters; `a + b` appends to `a` in place when `a` is let go there
+  (`set line to line + ","`, the parts of `a + b + c`), as a `String`
+  grows, instead of copying it each time; `integer_of` and `text_of` go
+  from native code straight to the kernel, and `integer_of` reads a plain
+  number without the general number reader. A flow whose values fit in
+  machine registers makes a frame only on the way out of a failure that
+  needs one. Each thread keeps the last large list block it lets go, and
+  the next list that grows to at least a quarter of it takes it rather
+  than being moved by `realloc` at each doubling. Lists of records and of
+  boxed values are freed with their type looked at once; an option
+  without fields is made without the typed engine; the subject a `when`
+  without `otherwise` shows when nothing matches is given a copy, so the
+  items of a list walked by such a `when` are no longer counted and
+  dropped on every turn. Measured on `scripts/bench.py` (Apple M1 Max, a
+  shared machine, best of 10, ratio to Rust on `native`): `text` 441 →
+  181 ms (4.1x → 1.7x), `records` 107 → 79 ms (8.0x → 5.9x), `choices`
+  124 → 107 ms (2.7x → 2.3x), `names` 264 → 227 ms, `tables` 276 → 239
+  ms (now under Rust's), `text` on `vm` 812 → 729 ms; `fib` and `descend`
+  unchanged; no program slower. `prom check --selfhost --no-cache
+  selfhost` 28.4 → 27.8 ms, warm 19.5 → 18.9 ms. The cache format is
+  unchanged.
+
 - Flow calls and records cost less in typed native code (PROM-78, M9 T20;
   spec/typed.md §6.20). Profiled first. Compiled flows now take the
   values given and the depth of flows running each other in machine
