@@ -8,6 +8,24 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Changed
 
+- The run of the checker written in prom is shorter (PROM-71, M9 T14;
+  spec/typed.md §6.13). Profiled first: whole walks kept before each
+  `if`, `when` and loop made the checker copy its state, tables and lists
+  thousands of times a run; a third of the run went through the typed
+  VM's slow path; SipHash was 8%. Built: a flow takes an input it copies
+  whole instead of borrowing it; fields are lifted out of records kept in
+  place too; tables of at most 8 keys keep them in a list instead of
+  hashing them; `split` by one ASCII character and `lines` cut a text in
+  one pass, `integer_of` and `is one of` on texts work on typed values,
+  lists written out and `-x` are made by the native code; the checker
+  keeps only what a walk knows (`known`) and the lines that made a name as
+  records, its output the same. Measured (Apple M1 Max, a shared machine):
+  the checker's run 12.3 → 9.6 ms on `native` (24.0 → 21.6 ms on `vm`);
+  `prom check --selfhost selfhost` warm 26.7 → 24.1 ms (`vm` 38.0 → 35.3
+  ms), `--no-cache` 60.4 → 57.4 ms, cold 66.0 → 62.4 ms; small projects
+  within the noise. The verifier now refuses a kept program whose
+  `together` branch is out of range instead of panicking.
+
 - The typed program kept in the user's cache and its machine code are ready
   sooner (PROM-70, M9 T13; spec/typed.md §6.12): the verifier's count
   balance and the frames' zeroing no longer allocate for each block and

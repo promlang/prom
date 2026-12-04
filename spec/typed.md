@@ -2686,6 +2686,186 @@ suite; `--selfhost=compare` with `native` and `vm` on every example and
 `selfhost/`, cold, warm, with and without `--no-cache`, and with the user
 cache empty, filled and off; `scripts/native-smoke.sh`.
 
+### 6.13. The checker's run shorter, as built (PROM-71)
+
+PROM-71 shortens the run of the checker written in prom, which after
+PROM-70 (§6.12) was the largest part of a warm `prom check --selfhost`:
+about 12.8 ms of the 22 ms of work. The code is in `src/runtime/tir/own.rs`
+(inputs taken), `src/runtime/tir/lift.rs` (lifts from records kept in
+place), `src/typed/mem.rs` (tables), `src/value/text.rs` (`split_byte`),
+`src/runtime/tvm/kernel.rs`, `src/runtime/tvm/tnative.rs` and
+`src/runtime/tvm/tnative/codegen.rs` (the kernel and the code generator),
+and `selfhost/statements.prom` (the checker).
+
+**Profiled first.** A sampling profiler (macOS `sample`) on a process that
+ran the warm check a thousand times, the machine code of each flow named
+by a map of its addresses written by a build made for the measure; and,
+in the same build, counters of the instructions sent through the typed
+VM's slow path (`k_slow`) and of the values copied because they were held
+twice (by flow and by kind). Of the checker's run on `native`:
+
+- The flows that walk statements (`check_flow` and below) were 72% of it,
+  the declarations and the symbols (`collect`, `check_declarations`,
+  `resolve_declared`) about 15%; the generated code itself about 30% of
+  the samples, spread over the flows.
+- 37% of the run went through `k_slow`, a third of that in `set t[k]`
+  (about 9,700 a run), then `split` (12,000), `x is one of list` (11,700),
+  `lines` (8, one per file, but 0.4 ms), `text_of`, `first`,
+  `integer_of` (through `Value`s), lists written out, `-x`, `table of T`.
+  `t_inst`'s own entry, for each of them, was 5%.
+- A walk (the checker's state, a record of 13 fields) was copied about
+  6,800 times a run, a table copied 1,900 times (6 items each, the names
+  made so far and the lines that made them), a list copied 3,000 times:
+  `if`, `when` and the loops kept the whole walk before them (`entry`,
+  `after_then`, ...) only to restore what it knew of missing values and
+  options, so the walk and everything in it were held twice and copied on
+  the next change; `check_block` borrowed its walk and copied it for its
+  first line; `with_made` and the start of a group read
+  `w.where.made` and `w.where.log` through a record kept in place, which
+  the lifts of T10 (§4.8) did not take out, so the table and the list were
+  copied on every change.
+- Table lookups (about 38,000 a run, 13,000 of them in `lookup`) and
+  `set t[k]` hashed their keys with SipHash-1-3: 8% of the run.
+- Freeing (`k_free`, `drop_ptrs`) 8%, joining texts (`k_concat`) 7%,
+  `malloc` and `free` about 8%.
+
+What was built, each step measured on the warm check before the next
+(best of 21 to 41, alternated with `origin/main`; a machine shared with
+other work, ±0.5 ms):
+
+| Step | warm, `native` |
+|---|---|
+| before (`origin/main`) | 26.2 ms |
+| inputs copied whole taken; what a walk knows kept apart; `where` taken out and put back; lifts from records kept in place | 24.1 |
+| `set t[k]` and kernel functions straight to their functions; `split` by one character; `integer_of` and `is one of` typed; `-x` in native code | 23.6 |
+| the lines that made a name kept as records | 23.6 (within the noise) |
+| tables of at most 8 keys looked through, not hashed | 23.3 |
+| `split` and `lines` in one pass; lists written out in native code | 23.3 |
+
+- **Inputs copied whole are taken** (`own.rs`). An input whose whole value
+  is copied into a register the flow owns (`set now to w`, then `now`
+  changed or given away) is now owned by the flow, not borrowed: where
+  the input is not read again the copy is a move, and a caller done with
+  its value hands it over (a caller that still needs it adds a count, as
+  the callee did before). `check_block` and `check_run` take their walk
+  now; the walks `check_block` copied went from 906 a run to 67.
+- **Lifts from records kept in place** (`lift.rs`, §4.8). A field of a
+  record kept in place that the flow owns is lifted as one of a boxed
+  record held once: read, left zero bytes, and put back by the `with` of
+  that field, under the same conditions (nothing reads the record but its
+  other fields until then); the register alone holds such a record, so
+  no count is tested. The verifier no longer refuses a lift from a record
+  that is not boxed; the typed VM, the code generator and the reference
+  interpreter handle both. `with_made`'s
+  `set where to w.where; set made to where.made; ...` is now a lift of
+  `where`, then of `made` and `log` out of it.
+- **The checker keeps less** (`selfhost/statements.prom`, the output the
+  same byte for byte). What an `if`, a `when` or a loop keeps to restore
+  after it is a record of what the walk knew (`known`: the paths not
+  missing and the options known), not the walk; `restore`, `meet` and
+  `out_of_loop` take it. `with_made`, `into_group` and the start of an
+  `if` take the walk's `where` out and put it back; `out_of_loop` changes
+  the walk in place. The lines that made a name are records
+  (`made_at`: the line and the place), not texts `<line>;<place>` split
+  again each time they are read. Copies a run: walks 6,800 → none,
+  tables 1,900 → 9, lists 2,600 → 57 (the parser's 390 aside).
+- **Fewer trips through `t_inst`.** The slow path sends kernel functions
+  and `set t[k]` straight to their functions (`t_kernel`,
+  `t_table_set`); `set t[k]` makes a key a text of its own once, not
+  twice. `-x` on integers, and a list written out (`[a, b]`), are made by
+  the generated code.
+- **Kernel functions.** `integer_of` of a typed text is worked out without
+  a `Value`; `is one of` on a list of texts compares texts directly;
+  `split` by one ASCII character and `lines` cut the text in one pass
+  (`Text::split_byte`: the separator found with `memchr` for a long rest,
+  the characters of each piece counted only when it is not ASCII, the
+  count of the string taken once for all its views); the dynamic
+  engine's `split` and `lines` use it too.
+- **Small tables are not hashed** (`TableIndex`). A table of at most 8
+  keys keeps them in a list, looked through comparing lengths first; the
+  ninth key moves them to a hash map, keyed by SipHash as before (so no
+  list is long enough for keys made to collide to cost anything, and a
+  table read from a request keeps its defence, `value.rs`). Nothing
+  depends on the order of the keys: every way through a table's entries
+  sorts them, or builds a `Value` table. Most of the checker's tables
+  (the names of a flow, the inputs of a flow, the names of a group) are
+  that small.
+
+**The checker's run** (`check_sources`, from the call to its result, in
+the process; best of 31): on `native` 12.3 → 9.6 ms (22% shorter), on `vm`
+24.0 → 21.6 ms (10%).
+
+**What the profile showed that was not changed.**
+
+- SipHash is still most of a lookup in a large table (the symbols of the
+  project: types, flows and fields by module): about 4% of the run. A
+  faster hasher was left out for the reason `value.rs` gives (tables read
+  from requests); a hash kept with each key would make every text larger.
+- Freeing and `malloc` are still about 15%: the end of a run drops the
+  walked trees and every walk's lists item by item (§4.8).
+- `lines` of the 8 files is still about 0.3 ms: `book.lines` is read only
+  to place a problem, but the checker has no way to make it only then.
+- `check_run` builds the default of `value_or(found, { ... table of
+  integer ... })` on every run of a flow, and splits its target each
+  time; `lookup` looks through every loop's names then the flow's. Each is
+  under 2% of the run.
+- Making `set t[k]`, `split` and the other kernel functions direct calls
+  from the generated code (rather than the slow path sending them on)
+  would save their dispatch, now about 2% of the run.
+- 16 keys instead of 8 for a table kept as a list measured the same
+  within the noise (23.1 and 23.3 ms); 8 stays.
+
+**Tested.** `tests/engines.rs` on every engine, now with
+`tests/fixtures/offline/in_place.prom`'s walks with a record kept in place
+taken out and put back (some kept meanwhile) and tables of a few keys and
+of many, changed, copied and kept, with `integer_of`; `tvm::tests` (the
+same, and `split` and `lines` of texts long, short, ASCII and not, with
+`\r\n`) on the typed VM against the dynamic one and under Miri (Stacked
+and Tree Borrows), as are `typed::tests::tables_of_a_few_keys_and_of_many`
+(across the change from a list to a hash map) and
+`value::tests::texts_split_by_a_byte_are_their_pieces` (the same texts,
+characters and parts as `pieces` of `split` and `lines`); the ownership
+dump (`own.dump`: an input copied whole now taken); the whole suite;
+`--selfhost=compare`, `check` and `test --offline`, with `native` and `vm`
+on every example and `selfhost/`, cold, warm, with and without
+`--no-cache`; `scripts/native-smoke.sh`; `scripts/bench-selfhost.py`.
+The bit-flipping test of kept programs found the verifier panicking on a
+`together` branch out of range (an index into the blocks): it is refused
+now.
+
+**Version.** No format changed: kept programs, packs and images are
+written as before (each is keyed by the build of prom, so none written by
+an earlier one is read). The cache stays `prom-cache 4`.
+
+**Measured** (Apple M1 Max, release build, wall time, `origin/main` and
+this branch alternated; best of 41 for the warm checks, 31 for
+`examples/support`, 15 for the others and 7 for a fresh user cache; the
+machine was shared with other work throughout, its load average between 18 and 46, so
+the medians move several ms and only the bests are compared):
+
+| `prom check --selfhost` | before | after |
+|---|---|---|
+| `selfhost`, warm, `native` | 26.7 ms | 24.1 ms |
+| the same, `vm` | 38.0 ms | 35.3 ms |
+| cold, `native` / `vm` | 66.0 / 141.2 ms | 62.4 / 136.1 ms |
+| `--no-cache`, user cache filled, `native` / `vm` | 60.4 / 136.5 ms | 57.4 / 133.7 ms |
+| no user cache, `native` / `vm` | 131.0 / 158.4 ms | 127.7 / 152.9 ms |
+| fresh user cache, `native` | 152.8 ms | 145.7 ms |
+| `examples/support`, warm, `native` / `vm` | 13.2 / 13.1 ms | 12.9 / 12.6 ms |
+| `prom check selfhost` (the Rust front end) | 15.4 ms | 15.2 ms |
+
+A second series of 41 warm checks gave 27.2 → 24.2 ms on `native` and
+38.3 → 35.7 ms on `vm`.
+
+The checker's run is 2.7 ms (22%) shorter on `native` and 2.4 ms on `vm`,
+and every check that runs it gains about as much: the warm check 2.6 ms
+(10%), cold and `--no-cache` 3-5 ms. A small project gains little (0.3-0.5
+ms, within the noise): its checker's run is short. No check measured got
+slower. Against the Rust front end (15.2 ms as a command), the warm prom
+check is now 1.6 times as slow, its checker's run about 9.6 ms of it; the
+rest is the process, reading the kept program and its code, and loading
+the images of `.prom-cache/selfhost-typed/` (§6.12).
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged
@@ -2838,3 +3018,4 @@ cargo test --release --test typed_proto -- --ignored --nocapture --test-threads=
 | T11 | Benchmark harness | The kernels of `bench/typed/` and the selfhost phases timed on every engine against Rust, in CI (no thresholds at first, recorded per release). | T6 | — | Keeps the gains |
 | T12 | The selfhost cache typed | `.prom-cache/selfhost-typed/`: what the prom parser gives kept as typed images, loaded in place and given to the run typed, the run's reads taken typed; the selfhost programs loaded on threads (§6.11). | T10 | Images load back as the values; bad images are not loaded and never panic; values given and taken typed are the values given and given back on every engine; `--selfhost=compare` cold and warm | Warm selfhost check 33.9 → 30.6 ms, cold 86.1 → 67.7 ms (measured) |
 | T13 | The kept program ready sooner | The count balance and the frames' zeroing without allocating, kept flows verified as each is read, the largest first; fingerprints fed by `Hash`; the code of a whole program in one entry, read ahead (§6.12). | T12 | Fingerprints tell flows apart as before; packs bad or of another program are misses and never panic; the count balance as before on flows with one count changed; `--selfhost=compare` cold and warm | Warm selfhost check 30.7 → 26.5 ms, `vm` 40.3 → 37.0 ms (measured) |
+| T14 | The checker's run shorter | Inputs copied whole taken; lifts from records kept in place; tables of a few keys not hashed; `split` and `lines` in one pass, `integer_of` and `is one of` typed, kernel functions and `set t[k]` straight from the slow path; the checker keeps what a walk knows, not the walk (§6.13). | T13 | The same results on every engine (walks and tables changed and kept, texts split); Miri on the new code; `--selfhost=compare` cold and warm | Checker's run 12.3 → 9.6 ms, warm selfhost check 26.7 → 24.1 ms, `vm` 38.0 → 35.3 ms (measured) |
