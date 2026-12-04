@@ -1,0 +1,10 @@
+# Recursion: the naive Fibonacci number of `n`, about 1.6 * 1.618^n calls of
+# a flow. Rust: bench/rust/src/bin/fib.rs.
+
+flow fib n as integer, gives integer:
+    if n < 2:
+        finish with n
+    finish with (run fib with n: n - 1) + (run fib with n: n - 2)
+
+flow main n as integer, gives integer:
+    finish with run fib

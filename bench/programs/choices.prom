@@ -1,0 +1,63 @@
+# Choices with fields and `when`: `n` shapes made, then measured by a flow
+# that branches on the option, and a `when` on a plain choice. Rust:
+# bench/rust/src/bin/choices.rs.
+
+shape is one of:
+    circle has:
+        r: integer
+    rect has:
+        w: integer
+        h: integer
+    tri has:
+        b: integer
+        h: integer
+    dot
+
+size is one of:
+    small
+    medium
+    large
+
+flow area s as shape, gives integer:
+    when s is circle:
+        finish with 3 * s.r * s.r
+    when s is rect:
+        finish with s.w * s.h
+    when s is tri:
+        finish with div(s.b * s.h, 2)
+    when s is dot:
+        finish with 1
+
+flow size_of a as integer, gives size:
+    if a < 1000:
+        finish with small
+    if a < 5000:
+        finish with medium
+    finish with large
+
+flow main n as integer, gives integer:
+    set shapes to []
+    for each i from 1 to n:
+        set k to rem(i, 4)
+        when k is 0:
+            add shape.circle { r: rem(i, 100) } to shapes
+        when k is 1:
+            add shape.rect { w: rem(i, 70), h: rem(i, 90) } to shapes
+        when k is 2:
+            add shape.tri { b: rem(i, 110), h: rem(i, 60) } to shapes
+        otherwise:
+            add shape.dot to shapes
+    set total to 0
+    set small_ones to 0
+    set large_ones to 0
+    for each s in shapes:
+        set a to run area with s: s
+        set total to rem(total + a, 1000000007)
+        set z to run size_of with a: a
+        when z is small:
+            set small_ones to small_ones + 1
+        when z is medium:
+            set total to rem(total + 1, 1000000007)
+        when z is large:
+            set large_ones to large_ones + 1
+    finish with rem(total * 1000 + small_ones * 7 + large_ones, 1000000007)

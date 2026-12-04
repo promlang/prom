@@ -26,6 +26,24 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Added
 
+- A benchmark harness against Rust (PROM-62, M9 T11; spec/typed.md
+  §6.19): programs of every common shape in `bench/programs/` (integer
+  loops, `repeat while`, recursion, lists, records with `with`, tables
+  with text keys, text building and splitting, choices with fields and
+  `when`) plus the kernels of `bench/typed/`, the same programs in safe
+  Rust in `bench/rust/`, and `scripts/bench.py`, which runs each on every
+  engine, checks each prints Rust's checksum, and times them and the
+  selfhost front end (by step with `--phases`) against Rust. CI runs it
+  as the `bench programs` job and keeps the JSON as an artifact, with no
+  thresholds; a release commits it to `bench/results/`. First numbers
+  (Apple M1 Max, `native`, wall time of the process against Rust's): tables
+  with text keys and lists of records 1.1-1.6x, integer loops 2.2x,
+  choices 3.0x, recursion, lists, text and `repeat while` 4.0-4.5x, a
+  recursive descent threading records 6.4x, records remade with `with`
+  in a loop 13.2x; the selfhost check 1.6x. No engine disagreed with Rust.
+  The profiles of the worst two point at adding to lists through the
+  kernel, records copied for each `with`, and blocks made and freed for
+  short-lived records.
 - `PROM_NATIVE_DUMP=<folder>`, with `PROM_PERF_MAP=1`, writes each flow's
   machine code to the folder, for profiling prom itself.
 

@@ -3858,6 +3858,155 @@ cache it is about 6 ms (5%) slower, compiling taking longer (above).
 Against the Rust front end (17.0 ms here), the check after an edit is now
 about 1.75 times as slow.
 
+### 6.19. Programs against Rust, as built (T11, PROM-62)
+
+Until T11 every number in this document was the front end written in
+prom. T11 measures prom programs in general against the same programs
+written in Rust, on every engine, so that "close to Rust" has a number per
+shape of program, and keeps those numbers per release. No thresholds yet
+(§9): the numbers are recorded, not judged.
+
+**What was built.**
+
+- **The programs** (`bench/programs/`, a project of its own): one flow
+  `main n` each, a fixed size, a checksum printed. `loops` (a linear
+  congruential generator: integer arithmetic, `rem`, `div`), `collatz`
+  (`repeat while`, `if`, a flow run per number), `fib` (naive recursion),
+  `lists` (`add`, a filter, `sort`, items by position), `records` (1,000
+  records of five integers moved in rounds by a flow that makes each anew
+  with `with`), `tables` (text keys: count, look up, `remove`, `keys` in
+  order), `text` (lines built with `+`, `join`, `lines`, `split`,
+  `integer_of`, `characters` and `when` on each), `choices` (a choice with
+  fields made and branched on, a plain choice given by a flow), and
+  `startup`, which does nothing (what starting `prom run` costs). The
+  three kernels of `bench/typed/kernels.prom` (§8: `scan`, `descend`,
+  `names`) are run as they are.
+- **The Rust programs** (`bench/rust/`, one binary each): the same
+  algorithm in safe, idiomatic Rust with std only (structs, enums and
+  `match`, `Vec`, `HashMap` with its keys sorted where prom walks a table,
+  `String`), `--release` with LTO, printing the same checksum. Idiomatic
+  means what a Rust programmer would write, not a transcription: the
+  `descend` parser keeps its position in `&mut self` where prom threads
+  records through the calls; `records` makes a new `Vec` each round, as
+  prom does, but its structs are `Copy`. Rust's arithmetic does not check
+  for overflow in release builds where prom's does; no program comes near
+  it. The package has its own `[workspace]`, so `cargo test --workspace`
+  does not build it.
+- **The script** (`scripts/bench.py`): builds the Rust programs, copies the
+  prom ones to `target/bench-work/` (the caches they fill stay out of
+  `bench/`), and runs each program on each engine: wall time of the whole
+  process (`prom run --no-trace`, or the Rust binary), the best of
+  `--runs` after a run that is not counted; that run compiles the flows of
+  `native` into the project's cache, so the timed runs load them
+  (`PROM_NATIVE_BACKGROUND=0`: compiled first, not on a thread while the
+  typed VM starts). Each engine must print Rust's checksum; one that does
+  not, or fails, is listed as a disagreement and the script exits with 1.
+  An engine whose uncounted run takes longer than `--budget` (4 s) is
+  timed on a size ten times smaller (`fib`: 5 less) and its time scaled by
+  the work of each size, marked `~`. Then `prom check --selfhost
+  --no-cache selfhost` on each engine against `prom check --no-cache
+  selfhost`, and with `--phases` the lexer, parser and checker of each
+  (`phases` of `tests/selfhost_bench.rs`, in one process, processor time),
+  which now also times the same steps with the Rust front end. A table on
+  stdout, everything in a JSON file.
+- **CI**: the `bench programs` job runs it on `ubuntu-latest` (`--phases
+  --runs 3`) and uploads the JSON as the `bench-results` artifact; it
+  fails only on a disagreement. The `bench` job and its threshold on the
+  selfhost check (§6.9) are unchanged.
+- **Per release**: the JSON committed as
+  `bench/results/<version>-<os>-<arch>.json` from the release commit on a
+  quiet machine (`bench/results/README.md`). The first is
+  `bench/results/0.9.0-dev-darwin-arm64.json`.
+
+**No engine disagreed** with Rust on any program: 12 programs, 5 engines,
+all the same checksum.
+
+**Measured** (Apple M1 Max, `main` after 0.9.0 at 5631c50, release build;
+a developer machine shared with other work, load average 8-13 during the
+run, so single numbers move by 10% or so; wall time of the process, best
+of 5, in ms, and the ratio to Rust; `~` timed on the smaller size and
+scaled):
+
+| program | size | Rust | `native` | `vm` | `vm-dyn` | `native-dyn` | `tree` |
+|---|---|---|---|---|---|---|---|
+| startup | — | 3.5 | 6.0 (1.8x) | 6.9 (2.0x) | 5.0 (1.5x) | 4.8 (1.4x) | 4.7 (1.4x) |
+| loops | 25,000,000 | 89.4 | 199.0 (2.2x) | 1,522.8 (17.0x) | 1,336.6 (14.9x) | 364.4 (4.1x) | 3,006.9 (33.6x) |
+| collatz | 1,000,000 | 137.2 | 548.9 (4.0x) | ~5,143 (37.5x) | ~4,868 (35.5x) | 1,682.0 (12.3x) | ~7,810 (56.9x) |
+| fib | 34 | 20.8 | 93.1 (4.5x) | 426.5 (20.6x) | 895.8 (43.2x) | 860.0 (41.4x) | 1,674.4 (80.7x) |
+| lists | 3,000,000 | 54.4 | 242.7 (4.5x) | 556.9 (10.2x) | 508.1 (9.3x) | 382.3 (7.0x) | 728.2 (13.4x) |
+| records | 10,000 rounds | 14.2 | 188.5 (13.2x) | 1,141.1 (80.2x) | 1,776.3 (125x) | 1,771.3 (125x) | 2,929.2 (206x) |
+| tables | 2,000,000 | 258.7 | 280.7 (1.1x) | 488.2 (1.9x) | 664.2 (2.6x) | 648.8 (2.5x) | 760.7 (2.9x) |
+| text | 200,000 lines | 107.2 | 440.0 (4.1x) | 821.8 (7.7x) | 800.3 (7.5x) | 708.3 (6.6x) | 1,044.8 (9.8x) |
+| choices | 5,000,000 | 44.6 | 132.3 (3.0x) | 855.1 (19.2x) | 1,263.1 (28.3x) | 1,044.3 (23.4x) | 2,178.1 (48.8x) |
+| scan | 3,000,000 | 70.3 | 77.2 (1.1x) | 435.3 (6.2x) | 922.5 (13.1x) | 891.9 (12.7x) | 1,397.7 (19.9x) |
+| descend | 250,000 | 14.1 | 90.8 (6.4x) | 449.4 (31.8x) | 834.4 (59.0x) | 869.5 (61.5x) | 1,450.1 (103x) |
+| names | 2,000,000 | 167.2 | 264.3 (1.6x) | 482.0 (2.9x) | 631.7 (3.8x) | 624.5 (3.7x) | 702.6 (4.2x) |
+| selfhost check (`--no-cache`) | `selfhost/` | 18.6 | 30.2 (1.6x) | 98.0 (5.3x) | 717.5 (38.5x) | 736.3 (39.5x) | 801.8 (43.0x) |
+
+The selfhost front end by step (`selfhost/`, processor time in ms, best of
+5; each step alone pays a session's setting up, so the three add up to
+more than the run in one process):
+
+| | lexer | parser | checker | the three in one process | `prom check` (wall) |
+|---|---|---|---|---|---|
+| Rust front end | 2.4 | 3.4 | 4.6 | 10.4 | 15.9 |
+| `native` | 15.4 | 14.6 | 15.0 | 19.9 | 28.6 |
+| `vm` | 39.0 | 45.3 | 28.4 | 87.6 | 104.7 |
+| `vm-dyn` | 512.3 | 99.1 | 30.8 | 652.4 | 660.4 |
+| `native-dyn` | 515.7 | 81.4 | 33.3 | 622.3 | 667.0 |
+
+**Where prom is close.** On `native`: tables with text keys (`tables`
+1.1x, `names` 1.6x) and building and reading a list of records (`scan`
+1.1x), where Rust spends its time in the same places (hashing, allocating
+strings and vectors) and prom's kernel does that work in Rust; integer
+loops (`loops` 2.2x), choices with fields (`choices` 3.0x); the selfhost
+check (1.6x as a command, 1.9x in one process). Starting a run costs about
+2.5 ms more than starting a Rust program.
+
+**Where it is far.** On `native`: `records` 13.2x, `descend` 6.4x, then
+`fib` and `lists` 4.5x, `text` 4.1x, `collatz` 4.0x: making records,
+calling flows, and adding to lists. The other engines are 2-200 times
+slower than Rust, and the typed VM is *slower* than the dynamic one on
+integer loops (`loops` 1,523 against 1,337 ms, `collatz` 5,143 against
+4,868), though faster everywhere else.
+
+**What the profiles of the worst two suggest** (`samply` at 4,000 samples
+a second, `PROM_PERF_MAP=1`, `native`; findings for later tickets, nothing
+changed here):
+
+- `records` (n = 20,000): the generated code of `step` 41% of the
+  samples and of `main` 29%; adding to the list 22%, through the kernel
+  for every item (`k_push`, `push_item`, then `k_grow` 11.6% and
+  `memmove` 8.7%); dropping the old lists 5% (`free_block_in`). TIR shows
+  why `step` is heavy for five additions: a 48-byte record given and given
+  back through a 544-byte frame of 33 registers, each `with` a copy of
+  the record into a new register (`r17 = r0 with once vx`, then `r18 =
+  r17 with once bounces`), and the item `dup`ed out of the list before
+  the call. Rust's structs are `Copy` values the compiler keeps in
+  registers (its whole run is 14 ms, a fifth of it starting the process).
+  Suggests: `add` done in generated code when the list has room, why
+  `k_grow` and `memmove` cost so much when the list grows (worth checking
+  that it grows geometrically), two `with`s on one record merged into one, and
+  records of a few words given and returned in registers (§5).
+- `descend` (n = 250,000): allocating and freeing blocks 39% inclusive
+  (`k_free` 27%, of which `free_block_in` 18.6%; `k_new_block` 11.7%,
+  `memset` 4.3%): every `parsed` result holds a `spot` and an `expr`,
+  each a block of its own made, read once and freed. The flows' own code
+  (`sum`, `product`, `primary`, `make_cursor`) is the remaining 55%.
+  Suggests: records of fixed size held in place inside their parent
+  instead of boxed, or their blocks reused when the result dies at once.
+
+Shorter profiles: `fib` (4.5x) spends 94% of its samples in its own
+generated code, nothing in the kernel, so what is left is the cost of a
+flow's call (its frame, the checks of the arithmetic) against a Rust call
+that LLVM partly inlines; `collatz` is likely the same, a flow run per
+number (not profiled). `text` (4.1x) is spread over the kernel: the
+generated code of `main` 15%, the typed engine's slow path for kernel
+functions (`t_kernel`, `k_slow`) 11%, `integer_of` through the general
+number reader (`number_of`) 7.3%, `memmove` 7.2%, `characters` 5.9%,
+making texts (`push_str`, `of_int`, `Text::new`) 12%. And `vm`'s integer
+loops being slower than `vm-dyn`'s is worth a look of its own.
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged
@@ -4007,7 +4156,7 @@ cargo test --release --test typed_proto -- --ignored --nocapture --test-threads=
 | T8 | Counts not atomic | Signed counts: not atomic until marked shared; marking before `together`; immortal constants; long texts on the same scheme. | T6 | `together` examples and fixtures under a thread sanitizer build; stress test sharing values across branches | 20-30% of the remaining time on record and list work |
 | T9 | Typed engines by default | `vm` and `native` mean the typed engines; the dynamic VM stays as `vm-dyn` for one release, then is removed with the dynamic IR; spec/ir.md rewritten for TIR. | T7, T8 | Full suite on all engines; CI benchmark of `prom check --selfhost --no-cache selfhost` with a regression threshold | The gains of T6-T8 for everyone |
 | T10 | Toward Rust | Reuse of dying blocks, closed record types (no `extra`), inlining of small flows in TIR, bounds checks hoisted out of loops, Cranelift `opt_level` per flow. | T7 | Benchmarks against the Rust front end; `tests/engines.rs` | Selfhost check toward 10-15 ms |
-| T11 | Benchmark harness | The kernels of `bench/typed/` and the selfhost phases timed on every engine against Rust, in CI (no thresholds at first, recorded per release). | T6 | — | Keeps the gains |
+| T11 | Benchmark harness | The kernels of `bench/typed/` and the selfhost phases timed on every engine against Rust, in CI (no thresholds at first, recorded per release). As built: programs of every common shape in `bench/programs/` against Rust twins in `bench/rust/`, `scripts/bench.py`, the `bench programs` job of CI, `bench/results/` (§6.19). | T6 | Every engine prints the checksum Rust prints, on every program | Keeps the gains; `native` 1.1-13x Rust by program, selfhost check 1.6x (measured) |
 | T12 | The selfhost cache typed | `.prom-cache/selfhost-typed/`: what the prom parser gives kept as typed images, loaded in place and given to the run typed, the run's reads taken typed; the selfhost programs loaded on threads (§6.11). | T10 | Images load back as the values; bad images are not loaded and never panic; values given and taken typed are the values given and given back on every engine; `--selfhost=compare` cold and warm | Warm selfhost check 33.9 → 30.6 ms, cold 86.1 → 67.7 ms (measured) |
 | T13 | The kept program ready sooner | The count balance and the frames' zeroing without allocating, kept flows verified as each is read, the largest first; fingerprints fed by `Hash`; the code of a whole program in one entry, read ahead (§6.12). | T12 | Fingerprints tell flows apart as before; packs bad or of another program are misses and never panic; the count balance as before on flows with one count changed; `--selfhost=compare` cold and warm | Warm selfhost check 30.7 → 26.5 ms, `vm` 40.3 → 37.0 ms (measured) |
 | T14 | The checker's run shorter | Inputs copied whole taken; lifts from records kept in place; tables of a few keys not hashed; `split` and `lines` in one pass, `integer_of` and `is one of` typed, kernel functions and `set t[k]` straight from the slow path; the checker keeps what a walk knows, not the walk (§6.13). | T13 | The same results on every engine (walks and tables changed and kept, texts split); Miri on the new code; `--selfhost=compare` cold and warm | Checker's run 12.3 → 9.6 ms, warm selfhost check 26.7 → 24.1 ms, `vm` 38.0 → 35.3 ms (measured) |

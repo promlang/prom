@@ -138,6 +138,25 @@ jobs:
       - name: time the selfhost check against the baseline
         run: python3 scripts/bench-selfhost.py --threshold 1.5
 
+  # Prom programs against the same programs in Rust on every engine, and the
+  # selfhost front end against the Rust one (scripts/bench.py, spec/typed.md
+  # §6.19). No thresholds (T11): the numbers are kept as an artifact. Fails
+  # only when an engine prints another checksum than Rust.
+  bench-programs:
+    name: bench programs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release -p prom
+      - name: every program on every engine, against Rust
+        run: python3 scripts/bench.py --phases --runs 3 --label "CI ubuntu-latest" --json target/bench/results.json
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: bench-results
+          path: target/bench/results.json
+
   playground:
     runs-on: ubuntu-latest
     steps:

@@ -1,0 +1,32 @@
+# Text: build `n` lines of ten numbers with `+`, join them, cut them up again
+# with `lines` and `split`, read the numbers back, and scan every character
+# with `when`, as a lexer does. Rust: bench/rust/src/bin/text.rs.
+
+flow main n as integer, gives integer:
+    set rows to []
+    for each i from 1 to n:
+        set line to text_of(i)
+        for each j from 1 to 9:
+            set line to line + "," + text_of(rem(i * 7919 + j * 104729, 100003))
+        add line to rows
+    set doc to join(rows, "\n")
+    set total to 0
+    for each line in lines(doc):
+        for each piece in split(line, ","):
+            set v to integer_of(piece)
+            if v is not missing:
+                set total to rem(total + v, 1000000007)
+    set sevens to 0
+    set commas to 0
+    set breaks to 0
+    set others to 0
+    for each c in characters(doc):
+        when c is "7":
+            set sevens to sevens + 1
+        when c is ",":
+            set commas to commas + 1
+        when c is "\n":
+            set breaks to breaks + 1
+        otherwise:
+            set others to others + 1
+    finish with rem(total * 7 + sevens * 1000003 + commas * 1009 + breaks * 13 + others, 1000000007)

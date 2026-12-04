@@ -1,0 +1,19 @@
+# The Rust programs scripts/bench.py times prom against (spec/typed.md
+# §6.19): one per program of bench/programs/ and per kernel of
+# bench/typed/kernels.prom, the same algorithm in safe, idiomatic Rust with
+# the standard library only, printing the same checksum.
+#
+# Not a member of the repository's workspace (its own `[workspace]` below),
+# so `cargo test --workspace` does not build it. The script builds it:
+#     cargo build --release --manifest-path bench/rust/Cargo.toml
+[package]
+name = "prom-bench-rust"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT OR Apache-2.0"
+
+[workspace]
+
+[profile.release]
+lto = true

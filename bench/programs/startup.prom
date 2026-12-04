@@ -1,0 +1,6 @@
+# No work at all: what starting `prom run` costs (loading the project,
+# checking it, the engine's set-up, the cache of machine code), against
+# starting a Rust program. Rust: bench/rust/src/bin/startup.rs.
+
+flow main n as integer, gives integer:
+    finish with n

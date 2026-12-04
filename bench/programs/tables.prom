@@ -1,0 +1,19 @@
+# Tables with text keys: count `n` words (5,003 different ones), look `n`
+# words up, remove some, then walk the keys in order. Rust:
+# bench/rust/src/bin/tables.rs.
+
+flow main n as integer, gives integer:
+    set counts to table of integer
+    for each i from 1 to n:
+        set k to "w" + text_of(rem(i * 7919, 5003))
+        set counts[k] to value_or(counts[k], 0) + 1
+    set total to 0
+    for each i from 1 to n:
+        set k to "w" + text_of(rem(i * 31, 6007))
+        if counts has k:
+            set total to total + value_or(counts[k], 0)
+    for each i from 1 to 1000:
+        remove "w" + text_of(i * 3) from counts
+    for each k in keys(counts):
+        set total to rem(total * 31 + length(k) + value_or(counts[k], 0), 1000000007)
+    finish with total

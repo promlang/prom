@@ -2,7 +2,8 @@
 # spec/typed.md §8). Not part of any test of the language: the ignored
 # benchmark tests/typed_proto.rs runs them on the virtual machine and on the
 # native engine, and compares them with hand-written Rust in the shape that
-# typed native code would have, and with plain Rust.
+# typed native code would have, and with plain Rust. scripts/bench.py runs
+# them on every engine too, against bench/rust/src/bin/{scan,descend,names}.rs.
 #
 # Each kernel looks like a piece of the selfhost workload (selfhost/*.prom):
 # records read field by field and built, a state record threaded through a

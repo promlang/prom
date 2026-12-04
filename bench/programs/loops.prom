@@ -1,0 +1,11 @@
+# Integer loops and arithmetic: a linear congruential generator stepped `n`
+# times, folded into a checksum. Nothing but integers in registers.
+# Rust: bench/rust/src/bin/loops.rs. Run by scripts/bench.py.
+
+flow main n as integer, gives integer:
+    set x to 1
+    set acc to 0
+    for each i from 1 to n:
+        set x to rem(x * 1103515245 + 12345, 2147483648)
+        set acc to rem(acc + div(x, 65536) * rem(i, 1000), 1000000007)
+    finish with acc

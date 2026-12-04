@@ -1,0 +1,19 @@
+# `repeat while` and `if`: the total number of Collatz steps of every number
+# from 1 to `n`. Rust: bench/rust/src/bin/collatz.rs.
+
+flow steps_of start as integer, gives integer:
+    set x to start
+    set steps to 0
+    repeat while x is not 1:
+        if rem(x, 2) is 0:
+            set x to div(x, 2)
+        else:
+            set x to 3 * x + 1
+        set steps to steps + 1
+    finish with steps
+
+flow main n as integer, gives integer:
+    set total to 0
+    for each i from 1 to n:
+        set total to total + (run steps_of with start: i)
+    finish with total
