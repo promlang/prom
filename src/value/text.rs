@@ -564,22 +564,31 @@ impl Text {
 /// share and never count: made by `crate::typed::image` when it loads an
 /// image, and kept for the rest of the process once the image is sound
 /// ([`KeptString::keep`]), or freed with the image when it is not.
-pub(crate) struct KeptString(Box<TextData>);
+///
+/// Held as the pointer made from its box, never as the box: views of it
+/// keep that pointer (its provenance), which moving a box would invalidate.
+pub(crate) struct KeptString(std::ptr::NonNull<TextData>);
+
+// SAFETY: the string is never changed but its index of characters, made
+// once (`OnceLock`); the count is immortal.
+unsafe impl Send for KeptString {}
 
 impl KeptString {
     /// `s` as an immortal string (spec/typed.md §4.5).
     pub(crate) fn new(s: String) -> KeptString {
-        KeptString(Box::new(TextData {
+        let data = Box::new(TextData {
             count: AtomicIsize::new(count::IMMORTAL),
             ascii: s.is_ascii(),
             s,
             index: OnceLock::new(),
-        }))
+        });
+        KeptString(std::ptr::NonNull::from(Box::leak(data)))
     }
 
-    /// The word a view of this string holds at [`TEXT_DATA_AT`].
-    pub(crate) fn word(&self) -> usize {
-        (&*self.0 as *const TextData).addr()
+    /// What a view of this string holds at [`TEXT_DATA_AT`], written as a
+    /// pointer.
+    pub(crate) fn data(&self) -> *const u8 {
+        self.0.as_ptr() as *const u8
     }
 
     /// Whether `head`, the first 16 bytes of a text, is a view of this
@@ -590,7 +599,8 @@ impl KeptString {
             u32::from_ne_bytes(head[4 * i..4 * i + 4].try_into().expect("four bytes")) as usize
         };
         let (start, end, char_start, char_end) = (at(0), at(1), at(2), at(3));
-        let d = &self.0;
+        // SAFETY: made in `new`, freed only by `drop`.
+        let d = unsafe { self.0.as_ref() };
         if start > end || end > d.s.len() || char_start > char_end {
             return false;
         }
@@ -610,6 +620,14 @@ impl KeptString {
     pub(crate) fn keep(self) {
         static KEPT: std::sync::Mutex<Vec<KeptString>> = std::sync::Mutex::new(vec![]);
         KEPT.lock().unwrap_or_else(|e| e.into_inner()).push(self);
+    }
+}
+
+impl Drop for KeptString {
+    fn drop(&mut self) {
+        // A string not kept: no view of it was handed out.
+        // SAFETY: made by `Box::leak` in `new`, dropped once.
+        drop(unsafe { Box::from_raw(self.0.as_ptr()) });
     }
 }
 

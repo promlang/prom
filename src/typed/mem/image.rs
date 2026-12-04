@@ -502,20 +502,20 @@ pub fn load(l: &Layouts, t: TypeId, fp: u64, bytes: &[u8]) -> Option<Loaded> {
         return None;
     }
     let mut root = vec![0u64; root_words.max(1)].into_boxed_slice();
-    let mut arena = vec![0u64; arena_words].into_boxed_slice();
+    // Held as a raw pointer from here on, never as the box: the blocks'
+    // addresses written into the value keep its provenance, which moving
+    // the box would invalidate.
+    let arena = Arena(Box::into_raw(vec![0u64; arena_words].into_boxed_slice()));
+    let base = arena.0 as *mut u8;
     // SAFETY: the bytes are there (checked above), the room too.
     unsafe {
         ptr::copy_nonoverlapping(rest.as_ptr(), root.as_mut_ptr() as *mut u8, root_words * 8);
-        ptr::copy_nonoverlapping(
-            rest.as_ptr().add(root_words * 8),
-            arena.as_mut_ptr() as *mut u8,
-            arena_words * 8,
-        );
+        ptr::copy_nonoverlapping(rest.as_ptr().add(root_words * 8), base, arena_words * 8);
     }
     let len = arena_words * 8;
     let mut f = Fix {
         l,
-        base: arena.as_mut_ptr() as *mut u8,
+        base,
         len,
         owner: vec![FREE; arena_words],
         strings: &strings,
@@ -525,6 +525,8 @@ pub fn load(l: &Layouts, t: TypeId, fp: u64, bytes: &[u8]) -> Option<Loaded> {
     // part of it before it is read as such.
     let sound = unsafe { f.value(t, root.as_mut_ptr() as *mut u8, len) };
     if !sound {
+        // SAFETY: made by `Box::into_raw` above; nothing points into it.
+        drop(unsafe { Box::from_raw(arena.0) });
         return None;
     }
     // The blocks and strings the value holds live as long as the process.
@@ -535,9 +537,14 @@ pub fn load(l: &Layouts, t: TypeId, fp: u64, bytes: &[u8]) -> Option<Loaded> {
     Some(Loaded { ty: t, root })
 }
 
-/// The blocks of every image loaded, kept for the rest of the process
-/// (moving a box does not move what it holds).
-static KEPT: std::sync::Mutex<Vec<Box<[u64]>>> = std::sync::Mutex::new(vec![]);
+/// The blocks of an image, as the pointer its box was turned into.
+struct Arena(*mut [u64]);
+
+// SAFETY: immortal blocks, never changed once loaded.
+unsafe impl Send for Arena {}
+
+/// The blocks of every image loaded, kept for the rest of the process.
+static KEPT: std::sync::Mutex<Vec<Arena>> = std::sync::Mutex::new(vec![]);
 
 /// What [`Fix::owner`] says of a word of the image.
 const FREE: u32 = 0;
@@ -762,7 +769,7 @@ impl Fix<'_> {
             }
             match self.strings.get((data >> 2) as usize) {
                 Some(s) if s.fits(&head) => {
-                    (p.add(TEXT_DATA_AT) as *mut usize).write(s.word());
+                    wr_ptr(p.add(TEXT_DATA_AT), s.data() as *mut u8);
                     true
                 }
                 _ => false,
