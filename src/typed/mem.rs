@@ -322,8 +322,10 @@ unsafe fn free_block_in(cache: reuse::Here, block: *mut u8, size: usize) {
 /// head of its list (`heads[c]`, linked through the blocks' first words,
 /// `lens[c]` of them) and given back to it while it holds fewer than
 /// `most`; anything else goes through the kernel.
+#[cfg(prom_native)]
 pub(crate) struct Arena;
 
+#[cfg(prom_native)]
 impl Arena {
     pub(crate) const HEADS: usize = reuse::HEADS;
     pub(crate) const TAILS: usize = reuse::TAILS;
@@ -564,6 +566,7 @@ mod reuse {
     #[derive(Clone, Copy)]
     pub(in crate::typed) struct Here(*mut Cache);
 
+    #[cfg(prom_native)]
     impl Here {
         /// The arena's address for native code: null when there is none or
         /// it is off (then native code leaves every block to the kernel).
@@ -590,13 +593,18 @@ mod reuse {
     /// Where native code finds a list's first block, its last, and how
     /// many it holds: the offset of size class 0 in the arena, 8 bytes a
     /// class.
+    #[cfg(prom_native)]
     pub(in crate::typed) const HEADS: usize = std::mem::offset_of!(Cache, heads);
+    #[cfg(prom_native)]
     pub(in crate::typed) const TAILS: usize = std::mem::offset_of!(Cache, tails);
+    #[cfg(prom_native)]
     pub(in crate::typed) const LENS: usize = std::mem::offset_of!(Cache, lens);
     /// The most blocks a list holds before it goes to the pool.
+    #[cfg(prom_native)]
     pub(in crate::typed) const MOST: usize = KEEP;
 
     /// [`class`] for native code.
+    #[cfg(prom_native)]
     pub(in crate::typed) fn class_of(size: usize) -> Option<usize> {
         class(size)
     }

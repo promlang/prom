@@ -2210,3 +2210,59 @@ pub(crate) fn ahead_of_time(rt: &Runtime, isa: &dyn TargetIsa) -> Ahead {
     }
     (out, why.into_iter().collect())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The frames of compiled flows (spec/typed.md §6.20): pushed and let
+    /// go in turn, none crossing a megabyte, each written whole, the stack
+    /// moving to the next chunk (made larger for a frame larger than a
+    /// chunk) and back. Pure Rust: run under Miri too (`cargo +nightly miri
+    /// test --lib tvm::tnative::tests`).
+    #[test]
+    fn frames_never_cross_a_megabyte() {
+        let mut st = NStack::default();
+        let sizes: &[usize] = if cfg!(miri) {
+            &[24, 300_000, 400_000, 500_000, 16, CHUNK + 8, 8]
+        } else {
+            &[
+                24,
+                300_000,
+                400_000,
+                500_000,
+                16,
+                CHUNK + 8,
+                8,
+                700_000,
+                900_000,
+            ]
+        };
+        let mut held = vec![];
+        for &n in sizes {
+            let fr = st.push(n);
+            assert!(!fr.is_null());
+            let inside = st.chunks.iter().any(|&(p, size)| {
+                p <= fr && fr.addr() + n < p.addr() + size && st.cur.addr() == fr.addr() + n
+            });
+            assert!(inside, "a frame of {n} bytes in one chunk");
+            // SAFETY: the frame's bytes are the stack's, nothing else's.
+            unsafe {
+                std::ptr::write_bytes(fr, 0xab, n);
+            }
+            held.push(fr);
+        }
+        for (&fr, &n) in held.iter().zip(sizes).rev() {
+            // SAFETY: as above: written whole, still there.
+            assert_eq!(unsafe { fr.add(n - 1).read() }, 0xab);
+            st.cur = fr;
+        }
+        assert_eq!(st.cur, held[0]);
+        // Pushed again: the same chunks, none made.
+        let chunks = st.chunks.len();
+        for &n in sizes {
+            st.push(n);
+        }
+        assert_eq!(st.chunks.len(), chunks);
+    }
+}

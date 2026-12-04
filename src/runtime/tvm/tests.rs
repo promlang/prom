@@ -798,6 +798,21 @@ fn miri_flows_run_typed() {
             )],
         ),
         ("made_left_out", vec![("n", int(1))]),
+        (
+            "list_sort",
+            vec![
+                ("items", Value::list(vec![int(3), int(-1), int(3), int(0)])),
+                (
+                    "words",
+                    Value::list(vec![
+                        text("pear"),
+                        text("a text longer than fourteen"),
+                        text("é"),
+                        text("pear"),
+                    ]),
+                ),
+            ],
+        ),
     ];
     for (flow, inputs) in cases {
         let inputs: Vec<(String, Value)> = inputs
