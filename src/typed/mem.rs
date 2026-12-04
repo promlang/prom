@@ -781,35 +781,87 @@ impl Layouts {
     unsafe fn drop_ptrs(&self, here: reuse::Here, ptrs: &[Ptr], p: *mut u8) {
         for q in ptrs {
             // SAFETY: `ptrs` are those of the value at `p`.
-            unsafe {
-                match *q {
-                    Ptr::Text(at) => {
-                        if text_shared(p.add(at)) {
-                            ptr::drop_in_place(p.add(at) as *mut Text);
+            unsafe { self.drop_ptr(here, q, p) }
+        }
+    }
+
+    /// Drops pointer `q` of the value at `p`. Inlined into the loops that
+    /// drop a value's pointers, so that dropping a list's items is one
+    /// loop, with no call for each item.
+    #[inline(always)]
+    unsafe fn drop_ptr(&self, here: reuse::Here, q: &Ptr, p: *mut u8) {
+        // SAFETY: `q` is a pointer of the value at `p`.
+        unsafe {
+            match *q {
+                Ptr::Text(at) => {
+                    if text_shared(p.add(at)) {
+                        ptr::drop_in_place(p.add(at) as *mut Text);
+                    }
+                }
+                Ptr::Dyn(at) => ptr::drop_in_place(p.add(at) as *mut Value),
+                Ptr::Block(at, t) => {
+                    let b = rd_ptr(p.add(at));
+                    if !b.is_null() && release(b) {
+                        self.free_block_in(here, t, b);
+                    }
+                }
+                Ptr::Choice(at) => {
+                    let b = rd_ptr(p.add(at));
+                    if !b.is_null() && b.addr() & 1 == 0 && release(b) {
+                        drop(unboxed::<Text>(b));
+                    }
+                }
+                Ptr::Extra(at) => {
+                    let b = rd_ptr(p.add(at));
+                    if !b.is_null() && release(b) {
+                        drop(unboxed::<Extra>(b));
+                    }
+                }
+                Ptr::Guarded { flag, at, inner } => {
+                    if *p.add(flag) == 0 {
+                        self.drop_ptrs(here, &self.get(inner).pointers, p.add(at));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Drops `n` values, `stride` bytes apart from `p`, whose pointers are
+    /// `ptrs`: the items of a list or a table. One loop for the common
+    /// shapes (one or two pointers: a list of texts, of records with a
+    /// text and their `extra` word, ...), each pointer's case found once
+    /// for every item.
+    #[inline]
+    unsafe fn drop_items(&self, here: reuse::Here, ptrs: &[Ptr], p: *mut u8, n: usize, stride: usize) {
+        // SAFETY (each): item `i` of the values at `p` has pointers `ptrs`.
+        unsafe {
+            match ptrs {
+                [] => {}
+                [Ptr::Text(at)] => {
+                    for i in 0..n {
+                        let t = p.add(i * stride + at);
+                        if text_shared(t) {
+                            ptr::drop_in_place(t as *mut Text);
                         }
                     }
-                    Ptr::Dyn(at) => ptr::drop_in_place(p.add(at) as *mut Value),
-                    Ptr::Block(at, t) => {
-                        let b = rd_ptr(p.add(at));
-                        if !b.is_null() && release(b) {
-                            self.free_block_in(here, t, b);
-                        }
+                }
+                [q] => {
+                    for i in 0..n {
+                        self.drop_ptr(here, q, p.add(i * stride));
                     }
-                    Ptr::Choice(at) => {
-                        let b = rd_ptr(p.add(at));
-                        if !b.is_null() && b.addr() & 1 == 0 && release(b) {
-                            drop(unboxed::<Text>(b));
-                        }
+                }
+                [q, r] => {
+                    for i in 0..n {
+                        let v = p.add(i * stride);
+                        self.drop_ptr(here, q, v);
+                        self.drop_ptr(here, r, v);
                     }
-                    Ptr::Extra(at) => {
-                        let b = rd_ptr(p.add(at));
-                        if !b.is_null() && release(b) {
-                            drop(unboxed::<Extra>(b));
-                        }
-                    }
-                    Ptr::Guarded { flag, at, inner } => {
-                        if *p.add(flag) == 0 {
-                            self.drop_ptrs(here, &self.get(inner).pointers, p.add(at));
+                }
+                _ => {
+                    for i in 0..n {
+                        let v = p.add(i * stride);
+                        for q in ptrs {
+                            self.drop_ptr(here, q, v);
                         }
                     }
                 }
@@ -829,17 +881,15 @@ impl Layouts {
         unsafe {
             match &self.get(t).kind {
                 Kind::Record { body, .. } => {
-                    self.drop_ptrs(here, &body.pointers, b.add(HEAD));
+                    for q in &body.pointers {
+                        self.drop_ptr(here, q, b.add(HEAD));
+                    }
                     free_block_in(here, b, HEAD + body.size);
                 }
                 Kind::List { item } => {
                     let (len, cap) = list_len_cap(b);
                     let il = self.get(*item);
-                    if !il.pointers.is_empty() {
-                        for i in 0..len {
-                            self.drop_ptrs(here, &il.pointers, b.add(LIST_ITEMS + i * il.size));
-                        }
-                    }
+                    self.drop_items(here, &il.pointers, b.add(LIST_ITEMS), len, il.size);
                     free_block_in(here, b, LIST_ITEMS + cap * il.size);
                 }
                 Kind::Table { item } => {
