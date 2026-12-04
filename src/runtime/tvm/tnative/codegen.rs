@@ -6,8 +6,11 @@
 //! are kept in machine registers instead (Cranelift variables, made SSA by
 //! `cranelift-frontend`): they are written to the frame only before a
 //! function of the kernel reads them there (an instruction run by the typed
-//! engine, an unwind), and read back from it after one writes them. Every
-//! other register is read and written in the frame, at fixed offsets.
+//! engine, an unwind), and read back from it after one writes them. So are
+//! texts and records kept in place of up to 80 bytes, a variable for each 8
+//! bytes, where most of what reads them is compiled here ([`held_in_words`],
+//! spec/typed.md §6.18). Every other register is read and written in the
+//! frame, at fixed offsets.
 //!
 //! The code holds no address of the process that made it: the flow's
 //! constants that are not plain bytes, the flows it runs and the kernel are
@@ -21,9 +24,7 @@ use super::{
     K, KERNEL_SIGS, Pool, STACK_CUR, STACK_END, fail, ptr,
 };
 use crate::runtime::MAX_DEPTH;
-use crate::runtime::tir::{
-    BlockId, Case, CmpOp, Conv, EXTRA, Inst, IntOp, KFn, Konst, Reg, Term,
-};
+use crate::runtime::tir::{BlockId, Case, CmpOp, Conv, EXTRA, Inst, IntOp, KFn, Konst, Reg, Term};
 use crate::typed::layout::{Body, NUMBER_FRACTION, NUMBER_WHOLE};
 use crate::typed::{HEAD, LIST_CAP, LIST_ITEMS, LIST_LEN, VARIANT_FIELDS};
 use crate::typed::{Kind, Layouts, Niche, Ptr};
@@ -848,7 +849,7 @@ impl<'g, 'b> Gen<'g, 'b> {
         }
     }
 
-    /// Stores `n` zero bytes at `a + off`.
+    /// Stores `n` zero bytes at `at`.
     fn zero_at(&mut self, at: Loc, n: usize) {
         self.store_words(at, &vec![0; n.div_ceil(8)], n);
     }
@@ -2392,14 +2393,15 @@ fn in_words(l: &Layouts, t: TypeId) -> bool {
         k => k,
     };
     let fits = lay.size > 8 && lay.size <= WORDS_MAX;
-    let shape = match kind {
-        Kind::Text => true,
-        Kind::Optional {
-            niche: Niche::Text, ..
-        } => true,
-        Kind::Record { boxed: false, .. } => RECORDS,
-        _ => false,
-    };
+    let shape = matches!(
+        kind,
+        Kind::Text
+            | Kind::Optional {
+                niche: Niche::Text,
+                ..
+            }
+            | Kind::Record { boxed: false, .. }
+    );
     fn no_dyn(l: &Layouts, ptrs: &[Ptr]) -> bool {
         ptrs.iter().all(|p| match *p {
             Ptr::Dyn(_) => false,
@@ -2410,29 +2412,30 @@ fn in_words(l: &Layouts, t: TypeId) -> bool {
     fits && shape && no_dyn(l, &lay.pointers)
 }
 
-const RECORDS: bool = true;
-
 /// Which registers of `fl` are held in machine words (a Cranelift variable
-/// for each 8 bytes) rather than in the frame: texts and optional texts
-/// whose address nothing needs on the way through the flow. The frame
-/// is what the kernel's functions, the typed engine (an instruction not
-/// compiled), the unwinds and the ends of the flow read and write; a
-/// register held in words is written there just before one of them reads
-/// it, and read back after one writes it ([`Gen::spill`], [`Gen::reload`]).
-/// That is always right; this choice is only of where it pays: a register
-/// that an instruction always hands to the kernel or the typed engine
-/// stays in the frame, as it would be written there each time anyway.
-/// One that only reaches them on a rare path (a shared text compared by
-/// the kernel, a failure) is held in words, and written to the frame on
-/// that path.
+/// for each 8 bytes) rather than in the frame ([`in_words`]; spec/typed.md
+/// §6.18). The frame is what the kernel's functions, the typed engine (an
+/// instruction not compiled), the unwinds and the ends of the flow read
+/// and write; a register held in words is written there just before one
+/// of them reads it, and read back after one writes it ([`Gen::spill`],
+/// [`Gen::reload`]). That is right whichever registers are chosen; the
+/// choice is only of where it pays:
+///
+/// - a register more of whose instructions hand it to the kernel or the
+///   typed engine than not stays in the frame, where it would be written
+///   each time anyway; one that reaches them only on a rare path (a shared
+///   text compared by the kernel, a message made on a failure) is held in
+///   words, and written to the frame on that path;
+/// - an input the flow never writes stays in the frame, where its caller
+///   wrote it: read there where it is used, rather than held through the
+///   whole flow.
 fn held_in_words(fl: &Flow, l: &Layouts) -> Vec<bool> {
     let tir = &fl.tir;
     let kind = |r: Reg| &l.get(fl.slots[r as usize].ty).kind;
     let mut held: Vec<bool> = fl.slots.iter().map(|s| in_words(l, s.ty)).collect();
-    if std::env::var_os("PROM_T19_ALL").is_some() {
-        return held;
-    }
-    let pinned = std::cell::RefCell::new(vec![]);
+    // For each register, the instructions that hand it to the kernel or
+    // the typed engine, and the others.
+    let uses = std::cell::RefCell::new(vec![(0u32, 0u32); held.len()]);
     for i in tir.blocks.iter().flat_map(|b| b.code.iter()) {
         // The instructions compiled to code that reads and writes the
         // registers' bytes itself (a function of the kernel only on a
@@ -2471,38 +2474,37 @@ fn held_in_words(fl: &Flow, l: &Layouts) -> Vec<bool> {
             ),
             _ => false,
         };
-        if !native {
-            tir.defs_uses(
-                i,
-                &mut |r| pinned.borrow_mut().push(r),
-                &mut |r| pinned.borrow_mut().push(r),
-            );
+        let count = |r: Reg| {
+            let u = &mut uses.borrow_mut()[r as usize];
+            match native {
+                true => u.1 += 1,
+                false => u.0 += 1,
+            }
+        };
+        tir.defs_uses(i, &mut { count }, &mut { count });
+    }
+    for (r, (frame, words)) in uses.into_inner().into_iter().enumerate() {
+        if frame > words {
+            held[r] = false;
         }
     }
-    for r in pinned.into_inner() {
-        held[r as usize] = false;
-    }
-    // An input the flow never writes stays where its caller wrote it, in
-    // the frame: read there when it is used, not held through the flow.
-    if READ_ONLY_INPUTS {
-        let written = std::cell::RefCell::new(vec![false; held.len()]);
-        for i in tir.blocks.iter().flat_map(|b| b.code.iter()) {
-            tir.defs_uses(i, &mut |_| {}, &mut |r| written.borrow_mut()[r as usize] = true);
-            if let Inst::Lift { src, .. } | Inst::With { src, .. } = *i {
-                written.borrow_mut()[src as usize] = true;
-            }
+    let written = std::cell::RefCell::new(vec![false; held.len()]);
+    for i in tir.blocks.iter().flat_map(|b| b.code.iter()) {
+        tir.defs_uses(i, &mut |_| {}, &mut |r| {
+            written.borrow_mut()[r as usize] = true
+        });
+        if let Inst::Lift { src, .. } | Inst::With { src, .. } = *i {
+            written.borrow_mut()[src as usize] = true;
         }
-        let written = written.into_inner();
-        for &r in &tir.inputs {
-            if !written[r as usize] {
-                held[r as usize] = false;
-            }
+    }
+    let written = written.into_inner();
+    for &r in &tir.inputs {
+        if !written[r as usize] {
+            held[r as usize] = false;
         }
     }
     held
 }
-
-const READ_ONLY_INPUTS: bool = true;
 
 /// For each register of `fl`, the words of the constant text kept in place
 /// that is all it is ever written (not an input, one `Const` and no other
