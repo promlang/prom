@@ -1,0 +1,137 @@
+# Integers compared as the language compares them: as numbers, so two
+# integers past 2^53 that round to the same number are the same. The typed
+# engines compare as integers where one side is known to be strictly
+# between -2^53 and 2^53 (a constant, a length or count, sums of them;
+# spec/typed.md §6.17), and as numbers elsewhere: every engine must give
+# the same answers, at the edges too.
+
+# 2^53 - 1, 2^53 and 2^53 + 1 against constants on both sides of 2^53.
+flow near_the_edge n as integer, gives list of yes/no:
+    set out to []
+    add n is 9007199254740991 to out
+    add n is 9007199254740992 to out
+    add n is 9007199254740993 to out
+    add n < 9007199254740991 to out
+    add n <= 9007199254740992 to out
+    add n > 9007199254740991 to out
+    add n >= 9007199254740993 to out
+    add n is not 9007199254740992 to out
+    add n + 1 is 9007199254740992 to out
+    add n + 2 is 9007199254740992 to out
+    add n + 2 > 9007199254740991 to out
+    add n - 1 < 9007199254740990 to out
+    add 5 < n to out
+    add 0 is n - n to out
+    finish with out
+
+# The same below zero.
+flow below_zero n as integer, gives list of yes/no:
+    set out to []
+    add n is -9007199254740991 to out
+    add n is -9007199254740992 to out
+    add n is -9007199254740993 to out
+    add n < -9007199254740991 to out
+    add n < -9007199254740992 to out
+    add n >= -9007199254740992 to out
+    add n - 1 is -9007199254740992 to out
+    add n - 2 is -9007199254740992 to out
+    add n > -5 to out
+    add -1 > n to out
+    finish with out
+
+# Lengths and counts (bounded) against integers that are not.
+flow lengths t as text and n as integer, gives list of yes/no:
+    set out to []
+    set size to length(t)
+    add size < n to out
+    add size is n to out
+    add size > n to out
+    add count([1, 2, 3]) + size >= n to out
+    add n - n is size - size to out
+    set i to 0
+    repeat while i < size:
+        set i to i + 1
+    add i is n to out
+    add i * 3 <= n to out
+    finish with out
+
+# Two integers past 2^53, neither bounded: compared as numbers.
+flow both_large a as integer and b as integer, gives list of yes/no:
+    set out to []
+    add a is b to out
+    add a < b to out
+    add a >= b to out
+    add a + 0 is b + 0 to out
+    finish with out
+
+# An integer and a number.
+flow mixed n as integer, gives list of yes/no:
+    set out to []
+    add n is 9007199254740992.0 to out
+    add n < 9007199254740992.0 to out
+    add n > 9007199254740991.5 to out
+    add length("abc") < 3.5 to out
+    add length("abc") is 3.0 to out
+    finish with out
+
+# A counter grown through a loop, compared with what it may pass.
+flow counted n as integer, gives integer:
+    set k to 0
+    set steps to 0
+    repeat while k < n and steps < 5:
+        set k to k + 9007199254740991
+        set steps to steps + 1
+    finish with steps
+
+test "2^53 - 1" for near_the_edge:
+    n: 9007199254740991
+    expect result: [yes, no, no, no, yes, no, no, yes, yes, yes, yes, no, yes, yes]
+
+test "2^53" for near_the_edge:
+    n: 9007199254740992
+    expect result: [no, yes, yes, no, yes, yes, yes, no, yes, no, yes, no, yes, yes]
+
+test "2^53 + 1" for near_the_edge:
+    n: 9007199254740993
+    expect result: [no, yes, yes, no, yes, yes, yes, no, no, no, yes, no, yes, yes]
+
+test "-(2^53 - 1)" for below_zero:
+    n: -9007199254740991
+    expect result: [yes, no, no, no, no, yes, yes, yes, no, yes]
+
+test "-(2^53 + 1)" for below_zero:
+    n: -9007199254740993
+    expect result: [no, yes, yes, yes, no, yes, no, no, no, yes]
+
+test "a short text and 2^53 + 1" for lengths:
+    t: "abc"
+    n: 9007199254740993
+    expect result: [yes, no, no, no, yes, no, yes]
+
+test "a short text and its length" for lengths:
+    t: "abc"
+    n: 3
+    expect result: [no, yes, no, yes, yes, yes, no]
+
+test "a short text and -(2^53 + 1)" for lengths:
+    t: "abc"
+    n: -9007199254740993
+    expect result: [no, no, yes, yes, yes, no, no]
+
+test "2^53 + 1 and 2^53" for both_large:
+    a: 9007199254740993
+    b: 9007199254740992
+    expect result: [yes, no, yes, yes]
+
+test "2^53 + 2 and 2^53" for both_large:
+    a: 9007199254740994
+    b: 9007199254740992
+    expect result: [no, no, yes, no]
+
+test "an integer and numbers" for mixed:
+    n: 9007199254740993
+    expect result: [yes, no, no, yes, yes]
+
+test "a counter past 2^53" for counted:
+    n: 9007199254740993
+    expect result: 2

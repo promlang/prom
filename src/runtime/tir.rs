@@ -30,6 +30,7 @@
 
 mod balance;
 mod bridge;
+mod exact;
 mod inline;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod keep;
@@ -2206,6 +2207,9 @@ impl<'p> Runtime<'p, '_> {
             })
             .collect();
         inline::inline_all(&mut tirs, &fit, layouts);
+        for t in &mut tirs {
+            exact::exact(t);
+        }
         let sigs = own::own_all(&mut tirs, layouts);
         if let Err(e) = Runtime::verify_owned(&tirs, &sigs, types, layouts, Some(p)) {
             panic!("{e}");
