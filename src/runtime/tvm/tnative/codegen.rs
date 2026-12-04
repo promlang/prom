@@ -25,7 +25,7 @@ use crate::runtime::tir::{
     BlockId, Case, CmpOp, Conv, EXTRA, Inst, IntOp, KFn, Konst, Reg, Term, WHOLE,
 };
 use crate::typed::layout::{Body, NUMBER_FRACTION, NUMBER_WHOLE};
-use crate::typed::{HEAD, LIST_ITEMS, LIST_LEN, VARIANT_FIELDS};
+use crate::typed::{HEAD, LIST_CAP, LIST_ITEMS, LIST_LEN, VARIANT_FIELDS};
 use crate::typed::{Kind, Layouts, Niche, Ptr};
 use crate::types::TypeId;
 use crate::value::{TEXT_DATA_AT, Text, Value};
@@ -665,6 +665,27 @@ impl<'g, 'b> Gen<'g, 'b> {
         }
     }
 
+    /// Stores `n` zero bytes at `a + off`.
+    fn zero_at(&mut self, a: V, off: i32, n: usize) {
+        let z = self.iconst(0);
+        let mut k = 0;
+        while k < n {
+            let (ty, w) = match n - k {
+                r if r >= 8 => (I64, 8),
+                r if r >= 4 => (types::I32, 4),
+                r if r >= 2 => (types::I16, 2),
+                _ => (I8, 1),
+            };
+            let zv = if ty == I64 {
+                z
+            } else {
+                self.b.ins().ireduce(ty, z)
+            };
+            self.b.ins().store(mem(), zv, a, off + k as i32);
+            k += w;
+        }
+    }
+
     /// Runs what `f` emits when `cond` (an integer) is not zero.
     fn when(&mut self, cond: V, f: impl FnOnce(&mut Self)) {
         let then = self.b.create_block();
@@ -780,6 +801,15 @@ impl<'g, 'b> Gen<'g, 'b> {
                 };
                 let ok = self.b.ins().icmp_imm_s(IntCC::Equal, over, 0);
                 let z = self.iconst(0);
+                self.check(ok, fail::TOO_LARGE, z, z);
+                self.set(dst, r);
+            }
+            Inst::Neg { dst, a } if matches!(self.kind(a), Kind::Integer) => {
+                // The least integer has no opposite: too large.
+                let x = self.get(a);
+                let z = self.iconst(0);
+                let (r, over) = self.b.ins().ssub_overflow(z, x);
+                let ok = self.b.ins().icmp_imm_s(IntCC::Equal, over, 0);
                 self.check(ok, fail::TOO_LARGE, z, z);
                 self.set(dst, r);
             }
@@ -938,12 +968,24 @@ impl<'g, 'b> Gen<'g, 'b> {
                 }
             }
             Inst::Lift { dst, src, field } => {
-                let Kind::Record { body, .. } = self.kind(src) else {
+                let Kind::Record { body, boxed } = self.kind(src) else {
                     unreachable!("a record")
                 };
                 let f = &body.fields[field as usize];
-                let (fty, off) = (f.ty, (HEAD + f.offset) as i32);
                 let n = self.size(dst);
+                if !*boxed {
+                    // Kept in place: the register alone holds it, so the
+                    // field is handed over and left zero.
+                    let off = f.offset as i32;
+                    self.spill(src);
+                    let s = self.addr(src);
+                    self.transfer(Loc::Reg(dst), Loc::At(s, off), n);
+                    self.zero_at(s, off, n);
+                    self.reload(src);
+                    self.counts.inline += 1;
+                    return;
+                }
+                let (fty, off) = (f.ty, (HEAD + f.offset) as i32);
                 let b = self.get(src);
                 self.transfer(Loc::Reg(dst), Loc::At(b, off), n);
                 // Held once: the field handed over, left zero; else copied.
@@ -954,23 +996,7 @@ impl<'g, 'b> Gen<'g, 'b> {
                 let done = self.b.create_block();
                 self.b.ins().brif(once, take, &[], copy, &[]);
                 self.b.switch_to_block(take);
-                let z = self.iconst(0);
-                let mut k = 0;
-                while k < n {
-                    let (ty, w) = match n - k {
-                        r if r >= 8 => (I64, 8),
-                        r if r >= 4 => (types::I32, 4),
-                        r if r >= 2 => (types::I16, 2),
-                        _ => (I8, 1),
-                    };
-                    let zv = if ty == I64 {
-                        z
-                    } else {
-                        self.b.ins().ireduce(ty, z)
-                    };
-                    self.b.ins().store(mem(), zv, b, off + k as i32);
-                    k += w;
-                }
+                self.zero_at(b, off, n);
                 self.b.ins().jump(done, &[]);
                 self.b.switch_to_block(copy);
                 self.count(fty, Loc::Reg(dst), true);
@@ -1015,6 +1041,31 @@ impl<'g, 'b> Gen<'g, 'b> {
                 }
                 _ => return self.slow(i),
             },
+            Inst::List { dst, items } => {
+                // A new block of the items, moved in (the empty list is the
+                // context's).
+                let Kind::List { item } = self.kind(dst) else {
+                    unreachable!("a list")
+                };
+                let size = self.l.get(*item).size;
+                let items = &self.fl.tir.lists[items as usize];
+                if items.is_empty() {
+                    let v = self.b.ins().load(I64, mem(), self.ctx, CTX_EMPTY_LIST);
+                    self.set(dst, v);
+                } else {
+                    let n = items.len();
+                    let words = self.iconst((LIST_ITEMS + n * size) as i64);
+                    let b = self.call_kernel(K::NewBlock, &[words]).expect("a block");
+                    let len = self.iconst(n as i64);
+                    self.b.ins().store(mem(), len, b, LIST_LEN as i32);
+                    self.b.ins().store(mem(), len, b, LIST_CAP as i32);
+                    for (k, &r) in items.iter().enumerate() {
+                        let at = (LIST_ITEMS + k * size) as i32;
+                        self.transfer(Loc::At(b, at), Loc::Reg(r), size);
+                    }
+                    self.set(dst, b);
+                }
+            }
             Inst::Push { list, val, .. } => self.push(i, list, val),
             Inst::Kernel { f, dst, args } => {
                 let a = &self.fl.tir.lists[args as usize];

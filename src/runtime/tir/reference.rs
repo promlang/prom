@@ -404,10 +404,14 @@ impl<'t> Interp<'t> {
                 Inst::Lift { dst, src, field } => {
                     let f = &self.body(tir.ty(src)).fields[field as usize];
                     let (off, fty) = (f.offset, f.ty);
+                    let boxed = matches!(
+                        self.layouts.get(tir.ty(src)).kind,
+                        Kind::Record { boxed: true, .. }
+                    );
                     let body = self.body_at(tir, frame, src);
                     let s = body.add(off);
                     self.bytes(tir, frame, dst, s);
-                    if Layouts::held_once(body.sub(8)) {
+                    if !boxed || Layouts::held_once(body.sub(8)) {
                         std::ptr::write_bytes(s, 0, self.size(fty));
                     } else {
                         l.dup_at(fty, frame.at(tir, dst));

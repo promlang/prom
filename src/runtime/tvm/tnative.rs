@@ -715,6 +715,16 @@ impl<'p> Runtime<'p, '_> {
                 }
                 Ok(())
             }
+            // The commonest ones straight to their functions, not through
+            // the whole of `t_inst`.
+            Inst::Kernel { f, dst, args } => self.t_kernel(prog, fl, fr, f, dst, args),
+            Inst::TableSet {
+                table,
+                key,
+                val,
+                name,
+                once,
+            } => self.t_table_set(prog, fl, fr, table, key, val, name, once),
             _ => self.t_inst(prog, fl, fr, i),
         }
     }

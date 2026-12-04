@@ -77,13 +77,18 @@ impl<'p> Runtime<'p, '_> {
                 // `split`, `lines`, `trim` and `join` on typed texts: what
                 // `text_builtin` does on `Value`s, without them.
                 KFn::Split if !fl.text(fr, a[1]).is_empty() => {
-                    let (t, sep) = (fl.text(fr, a[0]), fl.text(fr, a[1]));
-                    let parts = t.pieces(t.split(sep.as_str()));
-                    (out as *mut *mut u8).write(texts_block(parts));
+                    let (t, sep) = (fl.text(fr, a[0]), fl.text(fr, a[1]).as_str());
+                    // A separator of one character (most are) is looked
+                    // for as one: the same pieces, found sooner.
+                    let block = match sep.as_bytes() {
+                        &[b] if b.is_ascii() => texts_block_of(t.split_byte(b, false)),
+                        _ => texts_block(t.pieces(t.split(sep))),
+                    };
+                    (out as *mut *mut u8).write(block);
                 }
                 KFn::Lines => {
                     let t = fl.text(fr, a[0]);
-                    (out as *mut *mut u8).write(texts_block(t.pieces(t.lines())));
+                    (out as *mut *mut u8).write(texts_block_of(t.split_byte(b'\n', true)));
                 }
                 KFn::Trim => {
                     let t = fl.text(fr, a[0]);
@@ -97,6 +102,34 @@ impl<'p> Runtime<'p, '_> {
                         .collect::<Vec<&str>>();
                     let joined = items.join(fl.text(fr, a[1]).as_str());
                     std::ptr::write(out as *mut Text, Text::from(joined));
+                }
+                // `integer_of` of a typed text: what `number_of` gives when
+                // it is a whole number, else `missing`.
+                KFn::IntegerOf
+                    if matches!(l.get(fl.ty(a[0])).kind, Kind::Text)
+                        && matches!(
+                            l.get(fl.ty(dst)).kind,
+                            Kind::Optional {
+                                niche: Niche::Flag { .. },
+                                ..
+                            }
+                        ) =>
+                {
+                    let Kind::Optional {
+                        niche: Niche::Flag { flag, at },
+                        ..
+                    } = l.get(fl.ty(dst)).kind
+                    else {
+                        unreachable!("an optional integer")
+                    };
+                    std::ptr::write_bytes(out, 0, l.get(fl.ty(dst)).size);
+                    match integer_of(fl.text(fr, a[0]).as_str()) {
+                        Some(n) => {
+                            (out.add(at) as *mut i64).write_unaligned(n);
+                            *out.add(flag) = 0;
+                        }
+                        None => l.missing_at(fl.ty(dst), out),
+                    }
                 }
                 KFn::CharacterOf
                 | KFn::Lower
@@ -227,8 +260,15 @@ impl<'p> Runtime<'p, '_> {
                     let size = l.get(item).size;
                     let b = block_of(fl.at(fr, a[0]));
                     let v = fl.at(fr, a[1]);
-                    let found =
-                        (0..list_len(b)).any(|k| l.compare(item, b.add(24 + k * size), v, false));
+                    let found = match l.get(item).kind {
+                        // Texts (most lists looked into) compared as texts.
+                        Kind::Text => {
+                            let v = &*(v as *const Text);
+                            (0..list_len(b)).any(|k| (*(b.add(24 + k * 24) as *const Text)).same(v))
+                        }
+                        _ => (0..list_len(b))
+                            .any(|k| l.compare(item, b.add(24 + k * size), v, false)),
+                    };
                     fl.set_bool(fr, dst, found);
                 }
                 KFn::Sum(field) => {
@@ -272,7 +312,11 @@ impl<'p> Runtime<'p, '_> {
 
 /// A new list of the texts `items`, as its block.
 fn texts_block(items: impl Iterator<Item = Text>) -> *mut u8 {
-    let items: Vec<Text> = items.collect();
+    texts_block_of(items.collect())
+}
+
+/// [`texts_block`] of texts already in a `Vec`.
+fn texts_block_of(items: Vec<Text>) -> *mut u8 {
     if items.is_empty() {
         return Layouts::empty_list_block();
     }
@@ -306,5 +350,14 @@ fn text_list(items: &[Value]) -> *mut u8 {
             std::ptr::write(b.add(24 + k * 24) as *mut Text, c.clone());
         }
         b
+    }
+}
+
+/// What `integer_of` gives for text `t` (`number_of`, then a whole number
+/// only), without making a `Value`.
+fn integer_of(t: &str) -> Option<i64> {
+    match crate::runtime::number_of(t) {
+        Some(Value::Int(n)) => Some(n),
+        _ => None,
     }
 }

@@ -75,6 +75,68 @@ flow pieces s as text, gives list of text:
 flow no_separator s as text, gives list of text:
     finish with split(s, "")
 
+# A record kept in place inside a walk, taken out, changed and put back
+# (spec/typed.md §6.13): its table and list are handed over, not copied,
+# unless a walk kept meanwhile holds them too.
+where has:
+    made: table of list of text
+    log: list of text
+    branch: text
+
+deep_walk has:
+    where: where
+    n: integer
+
+flow made w as deep_walk and name as text, gives deep_walk:
+    set where to w.where
+    set made to where.made
+    set made[name] to value_or(made[name], []) + [where.branch]
+    set log to where.log
+    if name is not one of log:
+        add name to log
+    finish with w with where: (where with made: made, log: log), n: w.n + 1
+
+# An input copied whole, then changed: taken, not borrowed.
+flow again w as deep_walk, gives deep_walk:
+    set now to w
+    set now to run made with w: now, name: "again"
+    finish with now
+
+flow deep_walks n as integer, gives list of integer:
+    set w to deep_walk { where: where { made: table of list of text, log: [], branch: "a branch longer than fourteen" }, n: 0 }
+    set kept to []
+    for each i from 1 to n:
+        set w to run made with w: w, name: "name number " + text_of(rem(i, 11))
+        if rem(i, 4) is 0:
+            add w to kept
+            set w to run again with w: w
+    set out to [w.n, count(w.where.log), count(keys(w.where.made))]
+    for each k in kept:
+        add k.n to out
+        add count(k.where.log) to out
+        add count(value_or(k.where.made["name number 1"], [])) to out
+    finish with out
+
+# Tables of a few keys and of many: looked through, then hashed.
+flow tables n as integer, gives list of integer:
+    set t to table of integer
+    set kept to []
+    for each i from 1 to n:
+        set t["key " + text_of(i)] to i
+        set t[text_of(rem(i, 3))] to i
+        if rem(i, 5) is 0:
+            remove "key " + text_of(i - 1) from t
+            add t to kept
+    set out to [count(t), value_or(t["key 1"], -1), value_or(t["key 4"], -1), value_or(t["2"], -1)]
+    for each k in kept:
+        add count(k) to out
+        add value_or(k["key " + text_of(n)], -1) to out
+    add value_or(integer_of("1_024"), -1) to out
+    add value_or(integer_of("-7"), -1) to out
+    add value_or(integer_of("1.5"), -1) to out
+    add value_or(integer_of("x"), -1) to out
+    finish with out
+
 test "a walk changed in place, some kept" for walks:
     n: 40
     expect result: [40, 40, 7, 5, 1, 13, 10, 8, 14, 15, 15, 14, 20, 15, 14, 25, 22, 14, 30, 29, 14, 35, 29, 14, 40, 36, 14]
@@ -102,3 +164,11 @@ test "texts cut into pieces" for pieces:
 test "split needs a separator (fails on purpose)" for no_separator:
     s: "abc"
     expect result: []
+
+test "a record kept in place changed inside a walk, some kept" for deep_walks:
+    n: 20
+    expect result: [25, 12, 12, 4, 4, 1, 9, 9, 1, 14, 12, 2, 19, 12, 2, 24, 12, 2]
+
+test "tables of a few keys and of many" for tables:
+    n: 20
+    expect result: [19, 1, -1, 20, 7, -1, 11, -1, 15, -1, 19, 20, 1024, -7, -1, -1]

@@ -2020,7 +2020,7 @@ fn part_range(from: i64, to: i64) -> (usize, usize) {
 
 /// Reads a number the way prom writes one: `42`, `-1.5`, `1_000_000`.
 /// Anything else (`1e5`, `inf`, spaces) is not a number.
-fn number_of(t: &str) -> Option<Value> {
+pub(crate) fn number_of(t: &str) -> Option<Value> {
     let body = t.strip_prefix('-').unwrap_or(t);
     let (whole, frac) = match body.split_once('.') {
         Some((w, f)) => (w, Some(f)),
@@ -2067,7 +2067,7 @@ fn text_builtin(name: &str, f: TextFn, args: &[&Value]) -> Result<Value, Halt> {
         // `str::lines` splits on `\n` and drops a `\r` before it.
         TextFn::Lines => {
             let t = text(0)?;
-            text_list(t.pieces(t.lines()))
+            text_list(t.split_byte(b'\n', true).into_iter())
         }
         TextFn::StartsWith => Value::Bool(text(0)?.starts_with(text(1)?.as_str())),
         TextFn::EndsWith => Value::Bool(text(0)?.ends_with(text(1)?.as_str())),
@@ -2079,7 +2079,11 @@ fn text_builtin(name: &str, f: TextFn, args: &[&Value]) -> Result<Value, Halt> {
                     "`split` needs a separator that is not empty; use `characters(t)` to split into characters".into(),
                 ));
             }
-            text_list(t.pieces(t.split(sep.as_str())))
+            match sep.as_bytes() {
+                // One ASCII character (most separators): one pass.
+                &[b] if b.is_ascii() => text_list(t.split_byte(b, false).into_iter()),
+                _ => text_list(t.pieces(t.split(sep.as_str()))),
+            }
         }
         TextFn::Join => {
             let Value::List(items) = arg(0) else {

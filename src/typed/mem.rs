@@ -54,8 +54,143 @@ struct Boxed<T> {
 /// A table's block: where each key's item is, and the items in place,
 /// `stride` bytes each (in words, so that they are aligned to 8).
 struct TableData {
-    index: HashMap<Text, u32, TableHasher>,
+    index: TableIndex,
     items: Vec<u64>,
+}
+
+/// Where each key of a table has its item. A table of at most
+/// [`SMALL_TABLE`] keys keeps them in a list, looked through in order: for
+/// so few short keys, comparing them is quicker than hashing one with
+/// SipHash (and no list is long enough for keys made to collide to cost
+/// anything). A larger table hashes its keys ([`TableHasher`]). Nothing
+/// depends on the order of either (the ways through a table's entries sort
+/// them, spec/typed.md §6.13).
+#[derive(Clone)]
+enum TableIndex {
+    Small(Vec<(Text, u32)>),
+    Hashed(HashMap<Text, u32, TableHasher>),
+}
+
+/// The keys of a [`TableIndex`] and the places of their items.
+enum TableIter<'a> {
+    Small(std::slice::Iter<'a, (Text, u32)>),
+    Hashed(std::collections::hash_map::Iter<'a, Text, u32>),
+}
+
+impl<'a> Iterator for TableIter<'a> {
+    type Item = (&'a Text, u32);
+
+    #[inline]
+    fn next(&mut self) -> Option<(&'a Text, u32)> {
+        match self {
+            TableIter::Small(it) => it.next().map(|(k, i)| (k, *i)),
+            TableIter::Hashed(it) => it.next().map(|(k, i)| (k, *i)),
+        }
+    }
+}
+
+/// The most keys a table keeps in a list ([`TableIndex::Small`]).
+const SMALL_TABLE: usize = 8;
+
+impl TableIndex {
+    fn new() -> TableIndex {
+        TableIndex::Small(Vec::new())
+    }
+
+    fn with_capacity(n: usize) -> TableIndex {
+        if n <= SMALL_TABLE {
+            TableIndex::Small(Vec::with_capacity(n))
+        } else {
+            TableIndex::Hashed(HashMap::with_capacity_and_hasher(n, TableHasher::default()))
+        }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            TableIndex::Small(v) => v.len(),
+            TableIndex::Hashed(m) => m.len(),
+        }
+    }
+
+    #[inline]
+    fn get(&self, key: &str) -> Option<u32> {
+        match self {
+            TableIndex::Small(v) => v.iter().find(|(k, _)| k.is(key)).map(|&(_, i)| i),
+            TableIndex::Hashed(m) => m.get(key).copied(),
+        }
+    }
+
+    /// The place of `key`, and whether it was there; a new key gets
+    /// `next`.
+    fn find_or_insert(&mut self, key: &Text, next: u32) -> (u32, bool) {
+        match self {
+            TableIndex::Small(v) => {
+                if let Some(&(_, i)) = v.iter().find(|(k, _)| k.same(key)) {
+                    return (i, true);
+                }
+                if v.len() < SMALL_TABLE {
+                    v.push((key.clone().compact(), next));
+                    return (next, false);
+                }
+                let mut m =
+                    HashMap::with_capacity_and_hasher(2 * SMALL_TABLE, TableHasher::default());
+                m.extend(v.drain(..));
+                m.insert(key.clone().compact(), next);
+                *self = TableIndex::Hashed(m);
+                (next, false)
+            }
+            TableIndex::Hashed(m) => match m.entry(key.clone().compact()) {
+                std::collections::hash_map::Entry::Occupied(e) => (*e.get(), true),
+                std::collections::hash_map::Entry::Vacant(e) => (*e.insert(next), false),
+            },
+        }
+    }
+
+    /// Adds `key` (not there yet) at `i`.
+    fn insert_new(&mut self, key: Text, i: u32) {
+        match self {
+            TableIndex::Small(v) if v.len() < SMALL_TABLE => v.push((key, i)),
+            TableIndex::Small(v) => {
+                let mut m =
+                    HashMap::with_capacity_and_hasher(2 * SMALL_TABLE, TableHasher::default());
+                m.extend(v.drain(..));
+                m.insert(key, i);
+                *self = TableIndex::Hashed(m);
+            }
+            TableIndex::Hashed(m) => {
+                m.insert(key, i);
+            }
+        }
+    }
+
+    fn remove(&mut self, key: &str) {
+        match self {
+            TableIndex::Small(v) => {
+                if let Some(at) = v.iter().position(|(k, _)| k.is(key)) {
+                    v.swap_remove(at);
+                }
+            }
+            TableIndex::Hashed(m) => {
+                m.remove(key);
+            }
+        }
+    }
+
+    /// Each key and the place of its item, in no order.
+    fn iter(&self) -> TableIter<'_> {
+        match self {
+            TableIndex::Small(v) => TableIter::Small(v.iter()),
+            TableIndex::Hashed(m) => TableIter::Hashed(m.iter()),
+        }
+    }
+
+    fn keys(&self) -> impl Iterator<Item = &Text> + '_ {
+        self.iter().map(|(k, _)| k)
+    }
+
+    fn values(&self) -> impl Iterator<Item = u32> + '_ {
+        self.iter().map(|(_, i)| i)
+    }
 }
 
 /// The extra fields of an open record (spec/typed.md §3.5), sorted by
@@ -681,7 +816,7 @@ impl Layouts {
                     let mut table = unboxed::<TableData>(b);
                     let il = self.get(*item);
                     let items = table.data.items.as_mut_ptr() as *mut u8;
-                    for &i in table.data.index.values() {
+                    for i in table.data.index.values() {
                         self.drop_ptrs(&il.pointers, items.add(i as usize * il.size));
                     }
                     drop(table);
@@ -789,7 +924,7 @@ impl Layouts {
                         return;
                     }
                     let items = table.items.as_ptr() as *const u8;
-                    for &i in table.index.values() {
+                    for i in table.index.values() {
                         self.share_ptrs(&il.pointers, items.add(i as usize * il.size));
                     }
                 }
@@ -961,7 +1096,7 @@ impl Layouts {
                         .data
                         .index
                         .iter()
-                        .map(|(k, &i)| {
+                        .map(|(k, i)| {
                             (
                                 k.clone(),
                                 self.to_dyn_in(
@@ -1208,17 +1343,14 @@ impl Layouts {
                     let table = boxed(Box::new(Boxed {
                         count: AtomicIsize::new(1),
                         data: TableData {
-                            index: HashMap::with_capacity_and_hasher(
-                                entries.len(),
-                                TableHasher::default(),
-                            ),
+                            index: TableIndex::with_capacity(entries.len()),
                             items: vec![0u64; words],
                         },
                     }));
                     wr_ptr(dst, table as *mut u8);
                     let items = (*table).data.items.as_mut_ptr() as *mut u8;
                     for (i, (k, x)) in entries.iter().enumerate() {
-                        (*table).data.index.insert(k.clone(), i as u32);
+                        (*table).data.index.insert_new(k.clone(), i as u32);
                         self.adopt_in(*item, x, items.add(i * size), cx.as_deref_mut())?;
                     }
                 }
@@ -1525,8 +1657,8 @@ impl Layouts {
                     let size = self.get(*item).size;
                     let (xi, yi) = (x.items.as_ptr() as *const u8, y.items.as_ptr() as *const u8);
                     x.index.len() == y.index.len()
-                        && x.index.iter().all(|(k, &i)| match y.index.get(k) {
-                            Some(&j) => self.compare(
+                        && x.index.iter().all(|(k, i)| match y.index.get(k.as_str()) {
+                            Some(j) => self.compare(
                                 *item,
                                 xi.add(i as usize * size),
                                 yi.add(j as usize * size),

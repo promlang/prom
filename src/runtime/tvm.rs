@@ -2230,35 +2230,7 @@ impl<'p> Runtime<'p, '_> {
                     val,
                     name,
                     once,
-                } => {
-                    let Kind::Table { item } = l.get(fl.ty(table)).kind else {
-                        unreachable!("a table")
-                    };
-                    let tp = fl.at(fr, table) as *mut *mut u8;
-                    let vp = fl.at(fr, val);
-                    let mut v = vp as *const u8;
-                    if fl.ty(val) != item {
-                        if l.is_missing_at(fl.ty(val), vp) {
-                            // Given the table and the value: drops them.
-                            l.release_block(fl.ty(table), tp.read());
-                            return Err(Halt::Error(format!(
-                                "cannot keep `missing` in table `{}` (key \"{}\"); use `remove` to take a key out",
-                                tir.texts[name as usize].as_str(),
-                                fl.text(fr, key).as_str()
-                            )));
-                        }
-                        if let Kind::Optional {
-                            niche: Niche::Flag { at, .. },
-                            ..
-                        } = l.get(fl.ty(val)).kind
-                        {
-                            v = vp.add(at);
-                        }
-                    }
-                    let b = self.t_unique_table(prog, item, fl.ty(table), tp, once);
-                    let k = fl.text(fr, key).clone().compact();
-                    l.table_set(item, b, &k, v);
-                }
+                } => return self.t_table_set(prog, fl, fr, table, key, val, name, once),
                 Inst::TableRemove { table, key, once } => {
                     let Kind::Table { item } = l.get(fl.ty(table)).kind else {
                         unreachable!("a table")
@@ -2321,11 +2293,18 @@ impl<'p> Runtime<'p, '_> {
                     }
                 }
                 Inst::Lift { dst, src, field } => {
-                    let (body, _) = record_of(l, fl.ty(src));
+                    let (body, boxed) = record_of(l, fl.ty(src));
                     let f = &body.fields[field as usize];
+                    let n = fl.slot(dst).size as usize;
+                    if !boxed {
+                        // Kept in place: the register alone holds it.
+                        let from = fl.at(fr, src).add(f.offset);
+                        copy_bytes(fl.at(fr, dst), from, n);
+                        std::ptr::write_bytes(from, 0, n);
+                        return Ok(());
+                    }
                     let b = block_of(fl.at(fr, src));
                     let from = b.add(8 + f.offset);
-                    let n = fl.slot(dst).size as usize;
                     copy_bytes(fl.at(fr, dst), from, n);
                     if Layouts::held_once(b) {
                         std::ptr::write_bytes(from, 0, n);
@@ -2523,6 +2502,54 @@ impl<'p> Runtime<'p, '_> {
             tp.write(copy);
             copy
         }
+    }
+
+    /// `set table[key] to val` (`val` of the item type, or of it as
+    /// optional: then `missing` fails); the table and the value are given.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn t_table_set(
+        &mut self,
+        prog: &Program,
+        fl: &Flow,
+        fr: *mut u8,
+        table: Reg,
+        key: Reg,
+        val: Reg,
+        name: u32,
+        once: bool,
+    ) -> Result<(), Halt> {
+        let l = &prog.layouts;
+        let Kind::Table { item } = l.get(fl.ty(table)).kind else {
+            unreachable!("a table")
+        };
+        // SAFETY: the TIR is verified: a table, a text and a value of the
+        // item's type (or of it as optional) in their registers.
+        unsafe {
+            let tp = fl.at(fr, table) as *mut *mut u8;
+            let vp = fl.at(fr, val);
+            let mut v = vp as *const u8;
+            if fl.ty(val) != item {
+                if l.is_missing_at(fl.ty(val), vp) {
+                    // Given the table and the value: drops them.
+                    l.release_block(fl.ty(table), tp.read());
+                    return Err(Halt::Error(format!(
+                        "cannot keep `missing` in table `{}` (key \"{}\"); use `remove` to take a key out",
+                        fl.tir.texts[name as usize].as_str(),
+                        fl.text(fr, key).as_str()
+                    )));
+                }
+                if let Kind::Optional {
+                    niche: Niche::Flag { at, .. },
+                    ..
+                } = l.get(fl.ty(val)).kind
+                {
+                    v = vp.add(at);
+                }
+            }
+            let b = self.t_unique_table(prog, item, fl.ty(table), tp, once);
+            l.table_set(item, b, fl.text(fr, key), v);
+        }
+        Ok(())
     }
 
     /// `Record`: the values given are moved into the new record.

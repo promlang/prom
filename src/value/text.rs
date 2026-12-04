@@ -402,6 +402,81 @@ impl Text {
         )
     }
 
+    /// The pieces of the text between the bytes `sep` (an ASCII
+    /// character): what `self.pieces(self.split(sep as char))` gives, or,
+    /// with `lines`, what `self.pieces(self.lines())` gives (`sep` is then
+    /// `\n`: a `\r` before it is left out, and there is no last, empty
+    /// line). One pass over the bytes, the characters counted as it goes.
+    pub fn split_byte(&self, sep: u8, lines: bool) -> Vec<Text> {
+        debug_assert!(sep.is_ascii());
+        let s = self.as_str();
+        let bytes = s.as_bytes();
+        let ascii = self.ascii();
+        let view = self.view();
+        // How many characters `bytes[from..to]` has.
+        let chars = |from: usize, to: usize| {
+            let b = &bytes[from..to];
+            // Most pieces of a text that is not all ASCII are.
+            if ascii || b.is_ascii() {
+                b.len()
+            } else {
+                b.iter().filter(|&&b| (b as i8) >= -0x40).count()
+            }
+        };
+        // At most one piece more than separators.
+        let mut out = Vec::with_capacity(bytes.iter().filter(|&&b| b == sep).count() + 1);
+        // The views made, each holding a count of the string, taken at
+        // once at the end (nothing can drop one before).
+        let mut views = 0;
+        // The byte, and the character, the next piece starts at.
+        let (mut at, mut c) = (0usize, 0usize);
+        loop {
+            let rest = &bytes[at..];
+            // A short rest looked through byte by byte, a long one with
+            // `memchr` (what `str::find` of a character uses).
+            let found = if rest.len() < 32 {
+                rest.iter().position(|&b| b == sep)
+            } else {
+                s[at..].find(sep as char)
+            };
+            if lines && found.is_none() && at == bytes.len() {
+                break;
+            }
+            let end = found.map_or(bytes.len(), |k| at + k);
+            let mut to = end;
+            if lines && found.is_some() && to > at && bytes[to - 1] == b'\r' {
+                to -= 1;
+            }
+            let n = chars(at, to);
+            out.push(match &view {
+                Some(v) if to - at > INLINE => {
+                    views += 1;
+                    Text::view_of(
+                        self.data,
+                        [
+                            v.start + offset(at),
+                            v.start + offset(to),
+                            v.char_start + offset(c),
+                            v.char_start + offset(c + n),
+                        ],
+                    )
+                }
+                _ => Text::inline(&s[at..to], n),
+            });
+            let Some(_) = found else {
+                break;
+            };
+            // The piece, a `\r` left out, and the separator.
+            c += n + (end - to) + 1;
+            at = end + 1;
+        }
+        if views > 0 {
+            // SAFETY: as in `view`; the counts taken are the views'.
+            unsafe { count::retain_n(&(*self.data).count, views) };
+        }
+        out
+    }
+
     /// Views of `pieces`, which must be slices of `self.as_str()` that do not
     /// overlap, in order (as `split` or `lines` give them). The characters
     /// before each piece are counted once, so the whole call takes time

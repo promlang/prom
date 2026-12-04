@@ -2431,6 +2431,53 @@ pub(crate) mod tests {
         assert_eq!(pieces[1].chars_range(1, 2).as_str(), "c");
     }
 
+    /// `split_byte` gives what `pieces` gives for `split` by one ASCII
+    /// character and for `lines`: the same texts, the same characters, and
+    /// parts of them the same.
+    #[test]
+    fn texts_split_by_a_byte_are_their_pieces() {
+        let long = "a long line of text, longer than a text kept in place";
+        let wide = "ünïcödé line, long enough to be a view of the whole €€€";
+        let sources = [
+            String::new(),
+            "\n".into(),
+            "a".into(),
+            "a\n".into(),
+            "a\r\nb\r\n\r\nc\r".into(),
+            "x;y;;z;".into(),
+            format!("{long}\n{wide}\r\n\nshort\n{wide};{long}\n"),
+            format!("{wide}\n{wide}\n€\n"),
+        ];
+        let same = |a: &[Text], b: &[Text]| {
+            assert_eq!(a.len(), b.len());
+            for (x, y) in a.iter().zip(b) {
+                assert_eq!((x.as_str(), x.char_len()), (y.as_str(), y.char_len()));
+                let n = x.char_len();
+                for (from, to) in [(0, n), (1, n), (n / 2, n), (0, n / 2 + 1)] {
+                    assert_eq!(
+                        x.chars_range(from, to).as_str(),
+                        y.chars_range(from, to).as_str()
+                    );
+                }
+            }
+        };
+        for src in &sources {
+            // The whole text, and a view inside a longer one.
+            let whole = Text::from(src.as_str());
+            let padded = Text::from(format!("€{src}€").as_str());
+            let inner = padded.chars_range(1, padded.char_len() - 1);
+            for t in [&whole, &inner] {
+                assert_eq!(t.as_str(), src.as_str());
+                let lines: Vec<Text> = t.pieces(t.lines()).collect();
+                same(&t.split_byte(b'\n', true), &lines);
+                for sep in *b"\n; " {
+                    let split: Vec<Text> = t.pieces(t.split(sep as char)).collect();
+                    same(&t.split_byte(sep, false), &split);
+                }
+            }
+        }
+    }
+
     /// Values are copied around all the time: four words each.
     #[cfg(target_pointer_width = "64")]
     #[test]

@@ -43,6 +43,23 @@ pub unsafe fn retain(c: &AtomicIsize) {
     }
 }
 
+/// `k` more holders of the block whose count is `c` ([`retain`] `k` times).
+///
+/// # Safety
+///
+/// As for [`retain`].
+#[inline]
+pub unsafe fn retain_n(c: &AtomicIsize, k: usize) {
+    let k = k as isize;
+    let n = c.load(Ordering::Relaxed);
+    if n > 0 {
+        // SAFETY: as in `retain`.
+        unsafe { c.as_ptr().write(n + k) };
+    } else if n < 0 {
+        c.fetch_sub(k, Ordering::Relaxed);
+    }
+}
+
 /// One less holder of the block whose count is `c`: whether it was the last
 /// (the block must be freed).
 ///

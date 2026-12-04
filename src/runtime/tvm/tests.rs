@@ -56,6 +56,15 @@ shape is one of:
     dot has:
         line: integer
 
+inner has:
+    made: table of list of text
+    log: list of text
+    tag: text
+
+outer has:
+    inner: inner
+    n: integer
+
 color is one of:
     red
     green
@@ -210,6 +219,34 @@ flow table_has t as table of point and k as text, gives yes/no:
 
 flow table_keys t as table of text, gives list of text:
     finish with keys(t)
+
+flow lift_in_place o as outer and k as text, gives outer:
+    set inner to o.inner
+    set made to inner.made
+    set made[k] to value_or(made[k], []) + [inner.tag]
+    set log to inner.log
+    if k is not one of log:
+        add k to log
+    finish with o with inner: (inner with made: made, log: log), n: o.n + 1
+
+flow table_grow n as integer, gives list of integer:
+    # A few rounds whatever `n` is (the inputs of tests are drawn at random).
+    set m to n
+    if m > 12:
+        set m to 12
+    set t to table of integer
+    for each i from 1 to m:
+        set t["key number " + text_of(i)] to i
+        set t[text_of(i)] to i
+    remove "3" from t
+    set u to t
+    set u["2"] to 20
+    finish with [count(t), value_or(t["2"], -1), value_or(u["2"], -1), value_or(t["key number 7"], -1), value_or(t["3"], -1), count(keys(u))]
+
+flow texts_split t as text, gives list of integer:
+    set parts to split(t, " ")
+    set ls to lines(t)
+    finish with [count(parts), count(ls), value_or(integer_of(first(parts)), -1), length(last(ls)), value_or(integer_of(last(parts)), -1)]
 
 flow record_with p as point and n as integer, gives point:
     set q to p with x: n
@@ -651,6 +688,43 @@ fn miri_flows_run_typed() {
             ],
         ),
         ("calls", vec![("p", point(3, None)), ("n", int(4))]),
+        (
+            "lift_in_place",
+            vec![
+                (
+                    "o",
+                    rec(vec![
+                        (
+                            "inner",
+                            rec(vec![
+                                (
+                                    "made",
+                                    Value::table(
+                                        [(
+                                            "a key longer than fourteen".to_string(),
+                                            Value::list(vec![text("x")]),
+                                        )]
+                                        .into(),
+                                    ),
+                                ),
+                                ("log", Value::list(vec![text("a")])),
+                                ("tag", text("a tag longer than fourteen")),
+                            ]),
+                        ),
+                        ("n", int(1)),
+                    ]),
+                ),
+                ("k", text("a key longer than fourteen")),
+            ],
+        ),
+        ("table_grow", vec![("n", int(9))]),
+        (
+            "texts_split",
+            vec![(
+                "t",
+                text("12 ünï a longer piece of text\r\nthe next line\n\nand 7"),
+            )],
+        ),
         (
             "list_add",
             vec![

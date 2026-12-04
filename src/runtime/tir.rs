@@ -1435,14 +1435,6 @@ impl Verifier<'_> {
                 }
                 Ok(())
             }
-            Inst::Lift { src, .. }
-                if !matches!(
-                    self.layouts.get(self.reg(src)?).kind,
-                    Kind::Record { boxed: true, .. }
-                ) =>
-            {
-                self.fail("a field lifted out of a record that is not boxed")
-            }
             Inst::Field { dst, src, field }
             | Inst::Take { dst, src, field }
             | Inst::Lift { dst, src, field } => {
@@ -1652,9 +1644,13 @@ impl Verifier<'_> {
             Term::Yield { src } => {
                 // Its type is checked against its branch's register.
                 let ty = self.reg(src)?;
+                // Read from a kept program: a branch or register out of
+                // range is refused, not a panic.
                 let ok = t.togethers.iter().flatten().any(|&(r, b)| {
-                    matches!(t.blocks[b as usize].end, Term::Yield { src: s } if s == src)
-                        && t.regs[r as usize].ty == ty
+                    matches!(
+                        t.blocks.get(b as usize).map(|b| &b.end),
+                        Some(Term::Yield { src: s }) if *s == src
+                    ) && t.regs.get(r as usize).is_some_and(|r| r.ty == ty)
                 });
                 self.need(ok, "a value of another type than its branch's")
             }

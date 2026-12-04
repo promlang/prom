@@ -854,3 +854,67 @@ fn a_bad_image_is_not_loaded() {
     }
     assert!(seen > 0, "some changes are values of the type");
 }
+
+/// A table of at most a few keys keeps them in a list, a larger one hashes
+/// them (spec/typed.md §6.13): set, read, set again, remove, copy, give
+/// back and drop the same either way, across the change from one to the
+/// other.
+#[test]
+fn tables_of_a_few_keys_and_of_many() {
+    let mut types = Types::default();
+    let int = types.intern(Type::Integer);
+    let tab = types.intern(Type::Table(int));
+    let l = Layouts::new(&types);
+    let key = |i: usize| {
+        Text::from(if i.is_multiple_of(2) {
+            format!("k{i}")
+        } else {
+            format!("a key longer than fourteen bytes, {i}")
+        })
+    };
+    let item = |b: *mut u8, k: &str| {
+        // SAFETY: a table of integers.
+        unsafe { l.table_item(int, b, k).map(|p| (p as *const i64).read()) }
+    };
+    for n in [0usize, 3, 8, 9, 20] {
+        let want: std::collections::BTreeMap<String, Value> = (0..n)
+            .map(|i| (key(i).as_str().to_string(), Value::Int(10 * i as i64)))
+            .collect();
+        // SAFETY: tables of integers, each value an `i64`.
+        unsafe {
+            let b = Layouts::table_new();
+            for i in 0..n {
+                l.table_set(int, b, &key(i), &(i as i64) as *const i64 as *const u8);
+            }
+            for i in 0..n {
+                let v = 10 * i as i64;
+                l.table_set(int, b, &key(i), &v as *const i64 as *const u8);
+            }
+            assert_eq!(Layouts::table_len(b), n);
+            for i in 0..n {
+                assert_eq!(item(b, key(i).as_str()), Some(10 * i as i64));
+            }
+            assert_eq!(item(b, "not a key"), None);
+            let c = l.table_copy(int, b);
+            let back = l.to_dyn(tab, &c as *const *mut u8 as *const u8);
+            assert!(
+                same_value(&back, &Value::table(want.clone())),
+                "{n}: {back:?}"
+            );
+            let typed = l.adopt(tab, &Value::table(want.clone())).unwrap();
+            assert!(same_value(&typed.to_dyn(), &back));
+            if n > 0 {
+                l.table_remove(int, b, key(0).as_str());
+                l.table_remove(int, b, key(0).as_str());
+                assert_eq!(item(b, key(0).as_str()), None);
+                assert_eq!(Layouts::table_len(b), n - 1);
+                assert_eq!(item(c, key(0).as_str()), Some(0));
+            }
+            let mut keys = Layouts::table_keys(c);
+            keys.sort();
+            assert_eq!(keys, want.keys().cloned().collect::<Vec<_>>());
+            l.release_block(tab, b);
+            l.release_block(tab, c);
+        }
+    }
+}

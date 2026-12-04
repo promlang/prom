@@ -171,7 +171,7 @@ impl Layouts {
         boxed(Box::new(Boxed {
             count: AtomicIsize::new(1),
             data: TableData {
-                index: HashMap::with_hasher(TableHasher::default()),
+                index: TableIndex::new(),
                 items: vec![],
             },
         })) as *mut u8
@@ -193,7 +193,7 @@ impl Layouts {
         let size = self.get(item).size;
         // SAFETY: a table's block.
         let t = unsafe { Self::table(b) };
-        let i = *t.index.get(key)?;
+        let i = t.index.get(key)?;
         // SAFETY: the item's room.
         Some(unsafe { (t.items.as_mut_ptr() as *mut u8).add(i as usize * size) })
     }
@@ -211,11 +211,9 @@ impl Layouts {
                 0 => 0,
                 size => (t.items.len() * 8 / size) as u32,
             };
-            // The key is looked up once (hashed once), new or not.
-            let (i, old) = match t.index.entry(key.clone()) {
-                std::collections::hash_map::Entry::Occupied(e) => (*e.get(), true),
-                std::collections::hash_map::Entry::Vacant(e) => (*e.insert(next), false),
-            };
+            // The key is looked up once (hashed once), new or not; a view
+            // of a longer text is kept as a text of its own.
+            let (i, old) = t.index.find_or_insert(key, next);
             if !old {
                 let words = ((i as usize + 1) * size).div_ceil(8);
                 if t.items.len() < words {
@@ -273,7 +271,7 @@ impl Layouts {
         // SAFETY: the new block holds the same bytes.
         unsafe {
             let items = (*copy).data.items.as_mut_ptr() as *mut u8;
-            for &i in (*copy).data.index.values() {
+            for i in (*copy).data.index.values() {
                 let p = items.add(i as usize * il.size);
                 self.retain_ptrs(&il.pointers, p, p);
             }

@@ -248,7 +248,7 @@ tir flow grow (9 registers, 88 bytes; gives list of text):
     r8 = call grow(r2, r7)
     ret r8
 tir flow keep (9 registers, 88 bytes; gives list of text):
-  r0    @0     input   items        list of text (8) borrowed
+  r0    @0     input   items        list of text (8) owned
   r1    @8     var     cur          list of text (8) owned
   r2    @16    var     out          list of text (8) owned
   r3    @24    temp                 list of text (8) owned
@@ -258,8 +258,7 @@ tir flow keep (9 registers, 88 bytes; gives list of text):
   r7    @72    temp                 integer (8)
   r8    @80    temp                 yes/no (1)
   b0:
-    r1 = copy r0
-    dup r1
+    r1 = move r0
     r2 = const []
     r3 = move r1
     r5 = len r3

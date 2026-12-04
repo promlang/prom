@@ -18,8 +18,9 @@
 //!   borrowed register still live where one of its roots is set again is
 //!   made owned instead. Every other register with pointers is owned.
 //! - **Inputs** are borrowed unless the flow gives them away, sets them,
-//!   or one of the above makes them owned; worked out to a fixed point
-//!   over the flows of the project ([`Signatures`]).
+//!   copies them whole into a register it owns, or one of the above makes
+//!   them owned; worked out to a fixed point over the flows of the project
+//!   ([`Signatures`]).
 //! - **Moves, copies, drops** from liveness over parts: an owned value
 //!   given where it is read for the last time is moved, else copied (a
 //!   `Dup` before); a part that dies is dropped right after its last use,
@@ -1043,10 +1044,46 @@ impl<'t> An<'t> {
                 an.owned[g as usize] = true;
             }
         }
-        if let Some(inputs) = inputs {
-            for (k, &r) in tir.inputs.iter().enumerate() {
-                an.owned[r as usize] |= inputs[k];
+        match inputs {
+            Some(inputs) => {
+                for (k, &r) in tir.inputs.iter().enumerate() {
+                    an.owned[r as usize] |= inputs[k];
+                }
             }
+            // An input whose whole value is copied into a register the
+            // flow owns (`set now to w`, then `now` given away or changed)
+            // is taken, not borrowed: the copy is then a move where the
+            // input is not read again, and a caller done with its value
+            // hands it over instead of the flow copying it (spec/typed.md
+            // §6.13).
+            None => loop {
+                let mut more = false;
+                for b in 0..tir.blocks.len() {
+                    if regions.of_block[b] == u32::MAX {
+                        continue;
+                    }
+                    for fx in &an.fx[b] {
+                        if let Some((
+                            d,
+                            Def::View {
+                                src,
+                                field: WHOLE,
+                                same: true,
+                            },
+                        )) = fx.def
+                            && an.owned[d as usize]
+                            && !an.owned[src as usize]
+                            && tir.inputs.contains(&src)
+                        {
+                            an.owned[src as usize] = true;
+                            more = true;
+                        }
+                    }
+                }
+                if !more {
+                    break;
+                }
+            },
         }
         for (r, o) in an.owned.iter_mut().enumerate() {
             if !slots.counted(r as Reg) {

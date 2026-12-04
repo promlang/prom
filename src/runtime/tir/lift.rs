@@ -1,4 +1,5 @@
-//! Fields lifted out of boxed records held once (spec/typed.md §4.8).
+//! Fields lifted out of boxed records held once, and out of records kept
+//! in place (spec/typed.md §4.8, §6.13).
 //!
 //! The selfhost checker threads its state through flows as boxed records,
 //! and changes one of their lists or tables this way:
@@ -19,6 +20,11 @@
 //! table back in place. As far as counts go, a lift is a field read and a
 //! `Dup` (the verifier checks it so); that nothing sees the field while it
 //! is empty is what this pass makes sure of.
+//!
+//! A record kept in place (`set where to w.where; set made to
+//! where.made; ...; w with where: (where with made: made)`) is lifted from
+//! the same way: its register alone holds it, so its field is always
+//! handed over.
 
 use super::*;
 use std::collections::{HashMap, HashSet};
@@ -36,11 +42,11 @@ pub(super) fn lift(tir: &mut Tir, layouts: &Layouts) {
     if together {
         return;
     }
-    let boxed = |tir: &Tir, r: Reg| {
-        matches!(
-            layouts.get(tir.ty(r)).kind,
-            Kind::Record { boxed: true, .. }
-        ) && tir.regs[r as usize].own == Own::Owned
+    // A boxed record, or one kept in place (which its register alone
+    // holds: its field is always handed over).
+    let record = |tir: &Tir, r: Reg| {
+        matches!(layouts.get(tir.ty(r)).kind, Kind::Record { .. })
+            && tir.regs[r as usize].own == Own::Owned
     };
     // Registers a view of the whole record may be made of (a copy, a
     // conversion that does not move): their fields may be read through it.
@@ -100,7 +106,7 @@ pub(super) fn lift(tir: &mut Tir, layouts: &Layouts) {
                 }
                 _ => continue,
             };
-            if !boxed(tir, src)
+            if !record(tir, src)
                 || viewed[src as usize]
                 || reads.get(&(src, field)) != Some(&1)
                 || !unseen(tir, bi, k + 1, src, field)
