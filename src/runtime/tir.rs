@@ -140,7 +140,7 @@ pub enum Konst {
     Dyn(Value),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum IntOp {
     /// Checked for overflow, as today.
     Add,
@@ -151,7 +151,7 @@ pub enum IntOp {
     Rem,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum NumOp {
     Add,
     Sub,
@@ -159,7 +159,7 @@ pub enum NumOp {
     Div,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CmpOp {
     Eq,
     Ne,
@@ -185,7 +185,7 @@ impl CmpOp {
 
 /// [`Inst::Convert`]: a value of one type given where a wider one is
 /// expected (`Types::fits`). Never fails.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Conv {
     /// `integer` to `number` (whole).
     IntToNum,
@@ -200,7 +200,7 @@ pub enum Conv {
 /// Why a `dyn` value is checked to have a type ([`Inst::FromDyn`]): what
 /// a failure says (today's message for the same check, made by the
 /// engine from the value).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Why {
     /// The checker's type of a value whose operation was not typed (a
     /// checked widening, §2.4). A value of another type fails, naming both.
@@ -223,7 +223,7 @@ pub enum Why {
 /// The built-ins and operations too large to inline, as functions of the
 /// runtime kernel (spec/typed.md §6.1), each at fixed types
 /// ([`kernel_result`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum KFn {
     /// `text + text`.
     Concat,
@@ -266,7 +266,7 @@ pub enum KFn {
 /// The operations on `dyn` values: today's runtime operations, with their
 /// messages. Their values are `dyn`, except the comparisons, which give
 /// yes/no.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DynOp {
     /// `a.name` (the text).
     Field(u32),
@@ -308,7 +308,7 @@ pub enum DynOp {
 
 /// An instruction: does one thing, may fail (a failure ends the flow with
 /// it), never jumps.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Hash)]
 pub enum Inst {
     /// `dst = consts[k]`.
     Const {
@@ -581,7 +581,7 @@ pub enum Inst {
 }
 
 /// How a block ends.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Hash)]
 pub enum Term {
     Jmp(BlockId),
     /// On `cond` (yes/no).
@@ -1082,6 +1082,14 @@ impl Tir {
     }
 
     /// How many copies, drops and moves ownership made ([`OwnCounts`]).
+    /// How much work the passes over this flow take, roughly: its
+    /// instructions, and its registers for each block (what the analyses
+    /// that keep a state per block go through).
+    pub(crate) fn size(&self) -> usize {
+        let code: usize = self.blocks.iter().map(|b| b.code.len() + 1).sum();
+        code + self.blocks.len() * self.regs.len() / 8
+    }
+
     pub fn own_counts(&self) -> OwnCounts {
         own::own_counts(self)
     }
@@ -1232,6 +1240,14 @@ impl Verifier<'_> {
         Err(what.to_string())
     }
 
+    /// [`Verifier::need`], the message made only when it fails.
+    fn need_with(&self, ok: bool, what: impl FnOnce() -> String) -> Result<(), String> {
+        match ok {
+            true => Ok(()),
+            false => Err(what()),
+        }
+    }
+
     fn need(&self, ok: bool, what: &str) -> Result<(), String> {
         match ok {
             true => Ok(()),
@@ -1271,7 +1287,7 @@ impl Verifier<'_> {
                     (Konst::Dyn(_), Type::Dyn) => true,
                     _ => false,
                 };
-                self.need(ok, &format!("constant {c:?} in a register of {ty:?}"))
+                self.need_with(ok, || format!("constant {c:?} in a register of {ty:?}"))
             }
             Inst::Copy { dst, src } | Inst::Move { dst, src } => self.is(src, self.reg(dst)?),
             Inst::Dup { src } | Inst::Drop { src } => self.reg(src).map(|_| ()),
@@ -1292,10 +1308,9 @@ impl Verifier<'_> {
                     Conv::Some => matches!(self.types.get(b), Type::Optional(x) if *x == a),
                     Conv::Widen => a != b && widens(self.types, a, b),
                 };
-                self.need(
-                    ok,
-                    &format!("{how:?} of {} to {}", self.show(a), self.show(b)),
-                )
+                self.need_with(ok, || {
+                    format!("{how:?} of {} to {}", self.show(a), self.show(b))
+                })
             }
             Inst::Narrow { dst, src, why, .. } => {
                 if why != 0 {
@@ -1629,7 +1644,7 @@ impl Verifier<'_> {
                         (Case::Text(_), Type::Text | Type::Choice { .. } | Type::Dyn) => true,
                         _ => false,
                     };
-                    self.need(ok, &format!("case {c:?} on {ty:?}"))?;
+                    self.need_with(ok, || format!("case {c:?} on {ty:?}"))?;
                 }
                 Ok(())
             }
@@ -2050,6 +2065,46 @@ impl<'l> SharedLayouts<'l> {
     }
 }
 
+/// [`par_each`], each thread taking the item of largest `cost` left when
+/// it is done with one, so that the longest items are not left to the end
+/// (where the other threads would wait for them).
+pub(crate) fn par_each_costed<T: Send>(
+    items: &mut [T],
+    cost: &[usize],
+    f: impl Fn(usize, &mut T) + Sync,
+) {
+    let threads = if cfg!(target_arch = "wasm32") {
+        1
+    } else {
+        std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .min(8)
+    };
+    if threads <= 1 || items.len() < 16 {
+        for (k, t) in items.iter_mut().enumerate() {
+            f(k, t);
+        }
+        return;
+    }
+    let mut order: Vec<usize> = (0..items.len()).collect();
+    order.sort_by_key(|&k| std::cmp::Reverse(cost.get(k).copied().unwrap_or(0)));
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let cells: Vec<std::sync::Mutex<&mut T>> =
+        items.iter_mut().map(std::sync::Mutex::new).collect();
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                loop {
+                    let c = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(&k) = order.get(c) else { break };
+                    let mut item = cells[k].lock().unwrap_or_else(|e| e.into_inner());
+                    f(k, &mut item);
+                }
+            });
+        }
+    });
+}
+
 /// Calls `f` on each item of `items` (with its number), on as many threads
 /// as the machine has cores (at most 8; one in WebAssembly), each on a run
 /// of the items in turn.
@@ -2177,25 +2232,11 @@ impl<'p> Runtime<'p, '_> {
         let shared = SharedLayouts(layouts);
         let failed = std::sync::Mutex::new(None);
         let mut each: Vec<&Tir> = tirs.iter().collect();
-        par_each(&mut each, |_, tir| {
+        let cost: Vec<usize> = tirs.iter().map(Tir::size).collect();
+        par_each_costed(&mut each, &cost, |_, tir| {
             let tir: &Tir = tir;
             let layouts = shared.get();
-            let v = Verifier {
-                tir,
-                types,
-                layouts,
-            };
-            let calls =
-                tir.calls
-                    .iter()
-                    .try_for_each(|c| match sigs.owned.get(&(c.module, c.decl)) {
-                        Some(o) if **o != *c.owned => Err(format!(
-                            "the call of `{}` gives its inputs as {:?}, which it takes as {o:?}",
-                            c.flow, c.owned
-                        )),
-                        _ => Ok(()),
-                    });
-            if let Err(e) = v.verify().and(calls) {
+            if let Err(e) = Self::verify_one(tir, sigs, types, layouts) {
                 let mut f = failed.lock().unwrap_or_else(|e| e.into_inner());
                 if f.is_none() {
                     let mut msg = format!(
@@ -2213,6 +2254,32 @@ impl<'p> Runtime<'p, '_> {
             Some(e) => Err(e),
             None => Ok(()),
         }
+    }
+
+    /// Verifies the TIR of one flow, ownership explicit, as
+    /// [`Runtime::verify_owned`] does each.
+    pub(crate) fn verify_one(
+        tir: &Tir,
+        sigs: &Signatures,
+        types: &Types,
+        layouts: &Layouts,
+    ) -> Result<(), String> {
+        let v = Verifier {
+            tir,
+            types,
+            layouts,
+        };
+        let calls = tir
+            .calls
+            .iter()
+            .try_for_each(|c| match sigs.owned.get(&(c.module, c.decl)) {
+                Some(o) if **o != *c.owned => Err(format!(
+                    "the call of `{}` gives its inputs as {:?}, which it takes as {o:?}",
+                    c.flow, c.owned
+                )),
+                _ => Ok(()),
+            });
+        v.verify().and(calls)
     }
 
     /// The TIR of flow `decl` of module `m` with ownership explicit

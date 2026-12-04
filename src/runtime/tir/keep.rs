@@ -196,13 +196,18 @@ pub(crate) fn decode_flows(
     if !r.at_end() {
         return None;
     }
-    // Each flow read on threads, as lowering makes them.
+    // Each flow read on threads, as lowering makes them, and verified as
+    // soon as it is read (as `Runtime::verify_owned` verifies each), the
+    // largest first.
     let ai = rt.ai;
     let mut made: Vec<Option<Tir>> = blobs.iter().map(|_| None).collect();
-    par_each(&mut made, |k, out| {
+    let cost: Vec<usize> = blobs.iter().map(|b| b.len()).collect();
+    let shared = super::SharedLayouts(layouts);
+    par_each_costed(&mut made, &cost, |k, out| {
         let rt = Runtime::new(p, ai);
         let (m, d) = want[k];
-        *out = read_tir(&rt, types, m, d, blobs[k]);
+        *out = read_tir(&rt, types, m, d, blobs[k])
+            .filter(|t| Runtime::verify_one(t, &sigs, types, shared.get()).is_ok());
     });
     let tirs: Vec<Tir> = made.into_iter().collect::<Option<_>>()?;
     // The calls run flows of the project with a value for each input, and
@@ -220,7 +225,6 @@ pub(crate) fn decode_flows(
             }
         }
     }
-    Runtime::verify_owned(&tirs, &sigs, types, layouts, None).ok()?;
     Some(Flows {
         tirs,
         unsound,

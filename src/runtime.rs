@@ -185,6 +185,11 @@ pub struct Shapes {
     /// `typed` until it is stopped.
     #[cfg(prom_native)]
     typed_native: std::sync::OnceLock<Box<tvm::Native>>,
+    /// The machine code of `typed`, read from the cache and loaded while
+    /// `typed` is made, when its types are known before ([`Runtime::prepare`],
+    /// spec/typed.md §6.12): taken by the first that makes `typed_native`.
+    #[cfg(prom_native)]
+    code_ahead: Mutex<Option<std::thread::JoinHandle<Option<tvm::LoadedPack>>>>,
     /// The flows ready for the typed engine (`PROM_ENGINE=vm`).
     typed: std::sync::OnceLock<Box<tvm::Program>>,
     /// The layouts of the types of `checked`: the ones of `typed`, made
@@ -219,7 +224,17 @@ impl Shapes {
     pub(crate) fn clear_types(&mut self) {
         self.checked.take();
         #[cfg(prom_native)]
-        self.typed_native.take();
+        {
+            self.typed_native.take();
+            let ahead = self
+                .code_ahead
+                .get_mut()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
+            if let Some(Ok(Some(code))) = ahead.map(std::thread::JoinHandle::join) {
+                code.free();
+            }
+        }
         self.typed.take();
         self.layouts.take();
         self.kept.take();
@@ -397,6 +412,8 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 self.keep_program();
             }
             Engine::Native => {
+                #[cfg(prom_native)]
+                self.read_code_ahead();
                 let prog = self.typed_program();
                 // Before the machine code is made: a run that ends sooner
                 // would leave the writing to a thread of its own, which the

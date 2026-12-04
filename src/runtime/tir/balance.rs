@@ -10,32 +10,123 @@
 //! ([`Slots`]): it holds nothing to count, it is dead (moved or dropped),
 //! the flow holds `n` counts of it, or it is a view of other parts.
 
-use super::own::{Def, Regions, Slots, effects, konst_kind, may_fail, term_effects};
+use super::own::{Def, Few, Regions, Slots, effects, konst_kind, may_fail, term_effects};
 use super::*;
 use std::collections::HashMap;
 
 /// What a part of a register is, at a point of the flow.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 enum St {
     /// Holds nothing to count: never set, or a value without pointers or
     /// an immortal one. Reading, copying, giving or dropping it does
     /// nothing.
+    #[default]
     Zero,
     /// Moved or dropped, or a view of something dropped: must not be read.
     Dead,
     /// The flow holds this many counts of it.
     Held(u32),
     /// A view of the parts listed (empty: of something that outlives the
-    /// flow, or the branch): valid while they are held.
-    Lent(Vec<u32>),
+    /// flow, or the branch): valid while they are held. The list is kept
+    /// once by the checker (`Checker::lists`); 0 is the empty one.
+    Lent(u32),
 }
 
-type State = Vec<St>;
+/// The state of every part, with the parts held and the views of other
+/// parts as sets of bits, so that what scans them looks at those only.
+#[derive(Clone)]
+struct State {
+    v: Vec<St>,
+    /// The parts `Held`.
+    held: Vec<u64>,
+    /// The parts `Lent` with parts listed.
+    views: Vec<u64>,
+}
+
+impl std::ops::Index<usize> for State {
+    type Output = St;
+    fn index(&self, k: usize) -> &St {
+        &self.v[k]
+    }
+}
+
+/// The states of the parts of a register (most have one or a few).
+type Sts = Few<St, 4>;
+
+/// `n` parts, each `x`.
+fn same(x: St, n: usize) -> Sts {
+    let mut v = Sts::default();
+    v.extend(std::iter::repeat_n(x, n));
+    v
+}
+
+/// The members of a set of bits, in order.
+fn members(bits: &[u64]) -> impl Iterator<Item = usize> + '_ {
+    bits.iter().enumerate().flat_map(|(w, &b)| {
+        let mut b = b;
+        std::iter::from_fn(move || {
+            (b != 0).then(|| {
+                let k = b.trailing_zeros() as usize;
+                b &= b - 1;
+                w * 64 + k
+            })
+        })
+    })
+}
+
+impl State {
+    fn new(v: Vec<St>) -> State {
+        let words = v.len().div_ceil(64);
+        let mut st = State {
+            held: vec![0; words],
+            views: vec![0; words],
+            v: vec![St::Zero; v.len()],
+        };
+        for (k, x) in v.into_iter().enumerate() {
+            st.set(k, x);
+        }
+        st
+    }
+
+    fn set(&mut self, k: usize, x: St) {
+        let (w, bit) = (k / 64, 1u64 << (k % 64));
+        match &x {
+            St::Held(_) => self.held[w] |= bit,
+            _ => self.held[w] &= !bit,
+        }
+        match &x {
+            St::Lent(roots) if *roots != 0 => self.views[w] |= bit,
+            _ => self.views[w] &= !bit,
+        }
+        self.v[k] = x;
+    }
+}
 
 struct Checker<'t> {
     tir: &'t Tir,
     slots: Slots,
     regions: Regions,
+    /// The lists of parts views are of ([`St::Lent`]), each kept once.
+    lists: std::cell::RefCell<Lists>,
+}
+
+/// Lists of parts, each kept once, by number: 0 is the empty list.
+struct Lists {
+    all: Vec<Box<[u32]>>,
+    known: HashMap<Box<[u32]>, u32>,
+    /// The number of the list of each part alone, once made (else
+    /// `u32::MAX`).
+    single: Vec<u32>,
+}
+
+impl Default for Lists {
+    fn default() -> Lists {
+        Lists {
+            all: vec![Box::new([])],
+            known: HashMap::from([(Box::from([]), 0)]),
+            single: vec![],
+        }
+    }
 }
 
 /// Checks the count balance of `tir` (nothing to check before the
@@ -61,13 +152,13 @@ pub(super) fn check(tir: &Tir, layouts: &Layouts) -> Result<(), String> {
             return Err(format!("the call of `{}`: a mode for each input", c.flow));
         }
     }
-    let mut st: State = vec![St::Zero; slots.len()];
+    let mut st = vec![St::Zero; slots.len()];
     for &r in &tir.inputs {
         let info = &tir.regs[r as usize];
         for s in slots.range(r) {
             st[s] = match info.own {
                 Own::Owned => St::Held(1),
-                Own::Borrowed => St::Lent(vec![]),
+                Own::Borrowed => St::Lent(0),
                 Own::Bytes => return Err(format!("input r{r} has pointers but no mode")),
             };
         }
@@ -76,8 +167,9 @@ pub(super) fn check(tir: &Tir, layouts: &Layouts) -> Result<(), String> {
         tir,
         slots,
         regions,
+        lists: Default::default(),
     };
-    c.region(0, st)
+    c.region(0, State::new(st))
 }
 
 impl Checker<'_> {
@@ -122,9 +214,18 @@ impl Checker<'_> {
         }
         let mut ins: Vec<Option<State>> = vec![None; n];
         ins[entry] = Some(init);
-        let mut todo = std::collections::BTreeSet::new();
-        todo.insert((rank[entry], entry));
-        while let Some((_, b)) = todo.pop_first() {
+        // The blocks to run, the first in reverse postorder first, each
+        // once.
+        let mut todo = std::collections::BinaryHeap::new();
+        let mut queued = vec![false; n];
+        let push = |todo: &mut std::collections::BinaryHeap<_>, queued: &mut [bool], b: usize| {
+            if !std::mem::replace(&mut queued[b], true) {
+                todo.push(std::cmp::Reverse((rank[b], b)));
+            }
+        };
+        push(&mut todo, &mut queued, entry);
+        while let Some(std::cmp::Reverse((_, b))) = todo.pop() {
+            queued[b] = false;
             let mut st = ins[b].clone().expect("a state where the block starts");
             let block = &self.tir.blocks[b];
             for (k, i) in block.code.iter().enumerate() {
@@ -140,8 +241,8 @@ impl Checker<'_> {
                 self.give(&mut st, g).map_err(at)?;
             }
             if t.succs.is_empty() {
-                for (s, x) in st.iter().enumerate() {
-                    if matches!(x, St::Held(_)) && self.regions.owns(region, self.slots.of[s].reg) {
+                for s in members(&st.held) {
+                    if self.regions.owns(region, self.slots.of[s].reg) {
                         return Err(at(format!(
                             "{} is still held where the flow ends (a leak)",
                             self.name(s)
@@ -157,12 +258,12 @@ impl Checker<'_> {
                             .join(have, &st)
                             .map_err(|e| format!("block {succ}, from block {b}: {e}"))?
                         {
-                            todo.insert((rank[succ], succ));
+                            push(&mut todo, &mut queued, succ);
                         }
                     }
                     slot @ None => {
                         *slot = Some(st.clone());
-                        todo.insert((rank[succ], succ));
+                        push(&mut todo, &mut queued, succ);
                     }
                 }
             }
@@ -173,20 +274,15 @@ impl Checker<'_> {
     /// Joins `from` into `into`; whether it changed.
     fn join(&self, into: &mut State, from: &State) -> Result<bool, String> {
         let mut changed = false;
-        for (s, (a, b)) in into.iter_mut().zip(from).enumerate() {
+        for s in 0..into.v.len() {
+            let (a, b) = (&into.v[s], &from.v[s]);
             if a == b {
                 continue;
             }
-            let new = match (&*a, b) {
-                (St::Zero, x) | (x, St::Zero) => x.clone(),
+            let new = match (a, b) {
+                (St::Zero, x) | (x, St::Zero) => *x,
                 (St::Dead, St::Lent(_)) | (St::Lent(_), St::Dead) => St::Dead,
-                (St::Lent(x), St::Lent(y)) => {
-                    let mut u = x.clone();
-                    u.extend(y.iter().copied());
-                    u.sort();
-                    u.dedup();
-                    St::Lent(u)
-                }
+                (St::Lent(x), St::Lent(y)) => St::Lent(self.union(*x, *y)),
                 (x, y) => {
                     return Err(format!(
                         "{} is {} on one path and {} on another",
@@ -196,8 +292,8 @@ impl Checker<'_> {
                     ));
                 }
             };
-            if *a != new {
-                *a = new;
+            if into.v[s] != new {
+                into.set(s, new);
                 changed = true;
             }
         }
@@ -205,14 +301,67 @@ impl Checker<'_> {
     }
 
     /// Part `s` is gone: views of it are dead too.
-    fn kill(st: &mut State, s: usize) {
-        for x in st.iter_mut() {
-            if let St::Lent(roots) = x
-                && roots.contains(&(s as u32))
-            {
-                *x = St::Dead;
+    fn kill(&self, st: &mut State, s: usize) {
+        let lists = self.lists.borrow();
+        for w in 0..st.views.len() {
+            let mut bits = st.views[w];
+            while bits != 0 {
+                let k = w * 64 + bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                if matches!(st.v[k], St::Lent(roots) if lists.all[roots as usize].contains(&(s as u32)))
+                {
+                    st.set(k, St::Dead);
+                }
             }
         }
+    }
+
+    /// The number of the list of part `k` alone.
+    fn single(&self, k: usize) -> u32 {
+        if let Some(&n) = self.lists.borrow().single.get(k)
+            && n != u32::MAX
+        {
+            return n;
+        }
+        let n = self.list(vec![k as u32]);
+        let mut lists = self.lists.borrow_mut();
+        if lists.single.len() <= k {
+            lists.single.resize(k + 1, u32::MAX);
+        }
+        lists.single[k] = n;
+        n
+    }
+
+    /// The number of the list `parts` (sorted, each once).
+    fn list(&self, parts: Vec<u32>) -> u32 {
+        let mut lists = self.lists.borrow_mut();
+        if let Some(&k) = lists.known.get(parts.as_slice()) {
+            return k;
+        }
+        let k = lists.all.len() as u32;
+        let parts: Box<[u32]> = parts.into();
+        lists.all.push(parts.clone());
+        lists.known.insert(parts, k);
+        k
+    }
+
+    /// The number of the list of the parts of lists `a` and `b`.
+    fn union(&self, a: u32, b: u32) -> u32 {
+        if a == b || b == 0 {
+            return a;
+        }
+        if a == 0 {
+            return b;
+        }
+        let mut u = {
+            let lists = self.lists.borrow();
+            let mut u = lists.all[a as usize].to_vec();
+            u.extend(lists.all[b as usize].iter().copied());
+            u
+        };
+        u.sort();
+        u.dedup();
+        self.list(u)
     }
 
     fn read(&self, st: &State, r: Reg, field: u32) -> Result<(), String> {
@@ -230,15 +379,15 @@ impl Checker<'_> {
     /// One count of part `s` given away or dropped (`what`); what the
     /// receiver gets.
     fn take(&self, st: &mut State, s: usize, what: &str) -> Result<St, String> {
-        match st[s].clone() {
+        match st[s] {
             St::Zero => Ok(St::Zero),
             St::Held(1) => {
-                st[s] = St::Dead;
-                Self::kill(st, s);
+                st.set(s, St::Dead);
+                self.kill(st, s);
                 Ok(St::Held(1))
             }
             St::Held(n) => {
-                st[s] = St::Held(n - 1);
+                st.set(s, St::Held(n - 1));
                 Ok(St::Held(1))
             }
             St::Lent(_) => Err(format!(
@@ -274,7 +423,7 @@ impl Checker<'_> {
                     return Err("a dup of a value without pointers".into());
                 }
                 for k in s.range(src) {
-                    st[k] = match &st[k] {
+                    let x = match &st[k] {
                         St::Zero => St::Zero,
                         St::Held(n) => St::Held(n + 1),
                         St::Lent(_) => St::Held(1),
@@ -285,6 +434,7 @@ impl Checker<'_> {
                             ));
                         }
                     };
+                    st.set(k, x);
                 }
                 return Ok(());
             }
@@ -319,35 +469,43 @@ impl Checker<'_> {
         if let Some(t) = fx.together {
             for n in 0..self.tir.togethers[t as usize].len() {
                 let br = self.regions.branches[t as usize][n];
-                let init: State = st
-                    .iter()
-                    .enumerate()
-                    .map(|(k, x)| {
-                        if self.regions.owns(br, s.of[k].reg) {
-                            St::Zero
-                        } else {
-                            match x {
-                                St::Held(_) => St::Lent(vec![]),
-                                other => other.clone(),
+                let init =
+                    st.v.iter()
+                        .enumerate()
+                        .map(|(k, x)| {
+                            if self.regions.owns(br, s.of[k].reg) {
+                                St::Zero
+                            } else {
+                                match x {
+                                    St::Held(_) => St::Lent(0),
+                                    other => *other,
+                                }
                             }
-                        }
-                    })
-                    .collect();
-                self.region(br, init)
+                        })
+                        .collect();
+                self.region(br, State::new(init))
                     .map_err(|e| format!("in branch {n} of together {t}: {e}"))?;
             }
         }
         // What was given, before it is taken.
         let zero = |st: &State, r: Reg| s.range(r).all(|k| st[k] == St::Zero);
-        let given_zero: HashMap<Reg, bool> = fx.gives.iter().map(|&g| (g, zero(st, g))).collect();
-        let with_src: Vec<St> = match fx.def {
-            Some((_, Def::With { src, .. })) => s.range(src).map(|k| st[k].clone()).collect(),
-            _ => vec![],
+        let mut given: Few<(Reg, bool), 3> = Few::default();
+        given.extend(fx.gives.iter().map(|&g| (g, zero(st, g))));
+        let given_zero = |r: Reg| {
+            given
+                .iter()
+                .find(|(g, _)| *g == r)
+                .expect("a register given")
+                .1
         };
+        let mut with_src = Sts::default();
+        if let Some((_, Def::With { src, .. })) = fx.def {
+            with_src.extend(s.range(src).map(|k| st[k]));
+        }
         for &g in &fx.gives {
             self.give(st, g)?;
         }
-        let mut produced = vec![];
+        let mut produced = Sts::default();
         if let Some((_, Def::Moved { src, field })) = fx.def {
             if !self.regions.owns(region, src) && s.counted(src) {
                 return Err(format!("moves r{src}, which this branch does not own"));
@@ -359,39 +517,38 @@ impl Checker<'_> {
         self.unwind(region, b, k, i, st)?;
         if let Some((d, def)) = fx.def {
             let dst = s.range(d);
-            let new: Vec<St> = match def {
-                Def::Made => vec![St::Held(1); dst.len()],
+            let new: Sts = match def {
+                Def::Made => same(St::Held(1), dst.len()),
                 Def::Const(c) => {
                     let x = match konst_kind(&self.tir.consts[c as usize]) {
                         Some(true) => St::Zero,
-                        Some(false) => St::Lent(vec![]),
+                        Some(false) => St::Lent(0),
                         None => St::Held(1),
                     };
-                    vec![x; dst.len()]
+                    same(x, dst.len())
                 }
                 Def::Record(rec) => {
                     if s.in_place[d as usize] {
                         let info = &self.tir.records[rec as usize];
-                        s.parts[d as usize]
-                            .iter()
-                            .map(|&f| match f {
-                                EXTRA => St::Zero,
-                                f => match info.values[f as usize] {
-                                    Some(r) if !given_zero[&r] => St::Held(1),
-                                    _ => St::Zero,
-                                },
-                            })
-                            .collect()
+                        let mut v = Sts::default();
+                        v.extend(s.parts[d as usize].iter().map(|&f| match f {
+                            EXTRA => St::Zero,
+                            f => match info.values[f as usize] {
+                                Some(r) if !given_zero(r) => St::Held(1),
+                                _ => St::Zero,
+                            },
+                        }));
+                        v
                     } else {
-                        vec![St::Held(1); dst.len()]
+                        same(St::Held(1), dst.len())
                     }
                 }
                 Def::With { field, val, .. } => {
                     if s.in_place[d as usize] {
-                        let mut v = vec![];
+                        let mut v = Sts::default();
                         for (x, &f) in with_src.iter().zip(s.parts[d as usize].iter()) {
                             v.push(if f == field {
-                                if given_zero[&val] {
+                                if given_zero(val) {
                                     St::Zero
                                 } else {
                                     St::Held(1)
@@ -405,15 +562,15 @@ impl Checker<'_> {
                         }
                         v
                     } else {
-                        vec![St::Held(1); dst.len()]
+                        same(St::Held(1), dst.len())
                     }
                 }
                 Def::View { src, field, .. } => {
-                    let mut from = vec![];
+                    let mut from = Sts::default();
                     for k in s.part(src, field) {
                         from.push(match &st[k] {
-                            St::Held(_) => St::Lent(vec![k as u32]),
-                            other => other.clone(),
+                            St::Held(_) => St::Lent(self.single(k)),
+                            other => *other,
                         });
                     }
                     self.map(src, field, d, from)?
@@ -424,40 +581,35 @@ impl Checker<'_> {
         }
         for &d in &fx.more_defs {
             let n = s.range(d).len();
-            self.write(region, st, d, vec![St::Held(1); n])?;
+            self.write(region, st, d, same(St::Held(1), n))?;
         }
         Ok(())
     }
 
     /// The states of `d`'s parts from those of part `field` of `src`: part
     /// by part for a whole value of the same type, else each the same.
-    fn map(&self, src: Reg, field: u32, d: Reg, from: Vec<St>) -> Result<Vec<St>, String> {
+    fn map(&self, src: Reg, field: u32, d: Reg, from: Sts) -> Result<Sts, String> {
         let n = self.slots.range(d).len();
         if from.len() == n && field == WHOLE && self.tir.ty(src) == self.tir.ty(d) {
             return Ok(from);
         }
         let mut one = St::Zero;
-        for x in from {
+        for &x in from.iter() {
             one = match (one, x) {
                 (St::Zero, x) | (x, St::Zero) => x,
                 (St::Dead, _) | (_, St::Dead) => St::Dead,
                 (St::Held(_), St::Held(_)) => St::Held(1),
-                (St::Lent(mut a), St::Lent(b)) => {
-                    a.extend(b);
-                    a.sort();
-                    a.dedup();
-                    St::Lent(a)
-                }
+                (St::Lent(a), St::Lent(b)) => St::Lent(self.union(a, b)),
                 (a, b) => return Err(format!("parts both {} and {}", show(&a), show(&b))),
             };
         }
         if one == St::Dead {
             return Err(format!("a view of r{src}, which was moved or dropped"));
         }
-        Ok(vec![one; n])
+        Ok(same(one, n))
     }
 
-    fn write(&self, region: u32, st: &mut State, d: Reg, new: Vec<St>) -> Result<(), String> {
+    fn write(&self, region: u32, st: &mut State, d: Reg, new: Sts) -> Result<(), String> {
         let range = self.slots.range(d);
         if range.is_empty() {
             return Ok(());
@@ -465,14 +617,14 @@ impl Checker<'_> {
         if !self.regions.owns(region, d) {
             return Err(format!("writes r{d}, which this branch does not own"));
         }
-        for (k, x) in range.zip(new) {
+        for (k, &x) in range.zip(new.iter()) {
             if let St::Held(_) = st[k] {
                 return Err(format!(
                     "sets {} while it holds a value (a leak)",
                     self.name(k)
                 ));
             }
-            st[k] = x;
+            st.set(k, x);
         }
         Ok(())
     }
@@ -482,7 +634,7 @@ impl Checker<'_> {
     fn unwind(&self, region: u32, b: usize, k: usize, i: &Inst, st: &State) -> Result<(), String> {
         let u = self.tir.blocks[b].unwind[k];
         let parts = &self.tir.unwinds[u as usize];
-        let mut listed = vec![];
+        let mut listed: Few<usize, 8> = Few::default();
         for p in parts.iter() {
             if !self.regions.owns(region, p.reg) {
                 return Err(format!(
@@ -511,11 +663,8 @@ impl Checker<'_> {
             return Err("an unwind on an instruction that cannot fail".into());
         }
         if may_fail(i) {
-            for (s, x) in st.iter().enumerate() {
-                if matches!(x, St::Held(_))
-                    && self.regions.owns(region, self.slots.of[s].reg)
-                    && !listed.contains(&s)
-                {
+            for s in members(&st.held) {
+                if self.regions.owns(region, self.slots.of[s].reg) && !listed.contains(&s) {
                     return Err(format!(
                         "may fail holding {}, which its unwind does not drop",
                         self.name(s)

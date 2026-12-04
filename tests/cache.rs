@@ -381,9 +381,9 @@ fn bad_selfhost_entries_are_misses_on_every_engine() {
             for (e, bytes) in &good {
                 match how {
                     6 => {
-                        // An entry of the version before (`prom-cache 2`).
+                        // An entry of the version before (`prom-cache 3`).
                         let mut b = bytes.clone();
-                        b[11] = b'2';
+                        b[11] = b'3';
                         std::fs::write(e, b).unwrap();
                     }
                     7 => {
@@ -499,7 +499,7 @@ fn bad_typed_program_entries_are_misses() {
             match how {
                 6 => {
                     let mut b = good.clone();
-                    b[11] = b'2';
+                    b[11] = b'3';
                     std::fs::write(&e[0], b).unwrap();
                 }
                 7 => {
@@ -528,6 +528,90 @@ fn bad_typed_program_entries_are_misses() {
             );
             assert_eq!(run(engine), (want.clone(), true), "{engine}, after {how}");
         }
+    }
+    let _ = std::fs::remove_dir_all(&user);
+}
+
+/// The code of the selfhost programs kept whole, in one entry of the
+/// user's cache (spec/typed.md §6.12): written once their code is in place,
+/// then read whole; a missing, cut, changed, old or another build's entry
+/// is a miss (the code of each flow is found as before), the report is the
+/// same as without it, and the entry is written again, the same bytes.
+#[cfg(feature = "native")]
+#[test]
+fn bad_native_code_packs_are_misses() {
+    let dir = support();
+    let user = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("prom-native-pack-{}", std::process::id()));
+    let run = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_prom"))
+            .args(["check", "--selfhost", "--json", "--no-cache", "."])
+            .current_dir(&dir)
+            .env("NO_COLOR", "1")
+            .env("PROM_ENGINE", "native")
+            .env("PROM_NATIVE_BACKGROUND", "0")
+            .env("PROM_CACHE_DIR", &user)
+            .env("PROM_TYPED_STATS", "1")
+            .output()
+            .unwrap();
+        let whole = String::from_utf8_lossy(&out.stderr).contains("the program's code read whole");
+        ((out.stdout, out.status.code()), whole)
+    };
+    let pack = || {
+        let e: Vec<PathBuf> = entries(&user)
+            .into_iter()
+            .filter(|e| {
+                std::fs::read(e)
+                    .is_ok_and(|b| b.windows(23).any(|w| w == b"the code of the program"))
+            })
+            .collect();
+        assert_eq!(e.len(), 1, "one pack");
+        e[0].clone()
+    };
+    let _ = std::fs::remove_dir_all(&user);
+    let want = {
+        let out = Command::new(env!("CARGO_BIN_EXE_prom"))
+            .args(["check", "--selfhost", "--json", "--no-cache", "."])
+            .current_dir(&dir)
+            .env("NO_COLOR", "1")
+            .env("PROM_ENGINE", "vm-dyn")
+            .env("PROM_CACHE_DIR", "")
+            .output()
+            .unwrap();
+        (out.stdout, out.status.code())
+    };
+    assert_eq!(run(), (want.clone(), false), "nothing kept");
+    let e = pack();
+    let good = std::fs::read(&e).unwrap();
+    assert_eq!(run(), (want.clone(), true), "kept");
+    for how in 0..8 {
+        match how {
+            6 => {
+                let mut b = good.clone();
+                b[11] = b'3';
+                std::fs::write(&e, b).unwrap();
+            }
+            7 => {
+                // Another build of prom: another key, in the entry.
+                let mut b = good.clone();
+                let at = b.windows(7).position(|w| w == b"sources").unwrap();
+                b[at] = b'S';
+                std::fs::write(&e, b).unwrap();
+            }
+            _ => corrupt(&e, how),
+        }
+        assert_eq!(run(), (want.clone(), false), "broken with {how}");
+        if how == 4 {
+            std::fs::remove_dir(&e).unwrap();
+            std::fs::write(&e, &good).unwrap();
+            continue;
+        }
+        assert_eq!(
+            std::fs::read(&e).unwrap(),
+            good,
+            "written again after {how}"
+        );
+        assert_eq!(run(), (want.clone(), true), "after {how}");
     }
     let _ = std::fs::remove_dir_all(&user);
 }

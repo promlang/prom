@@ -163,8 +163,8 @@ fn break_entry(path: &std::path::Path, good: &[u8], how: usize) {
             b[at] ^= 0x40;
         }
         3 => b = b"not an entry".to_vec(),
-        // The version before (`prom-cache 2`).
-        4 => b[11] = b'2',
+        // The version before (`prom-cache 3`).
+        4 => b[11] = b'3',
         // Another key (another build of prom).
         5 => {
             let at = b
@@ -500,5 +500,235 @@ flow points_of n as integer, gives both:
             }
         }
         assert_eq!(r.get("n"), Some(&Value::Int(3)));
+    }
+}
+
+/// The fingerprint of a flow's code as it was made before (PROM-69): of
+/// the `Debug` text of what the code generator reads.
+#[cfg(prom_native)]
+fn fingerprint_of_text(prog: &Program, k: usize) -> u128 {
+    use std::fmt::Write;
+    let fl = &prog.flows[k];
+    let t = &fl.tir;
+    let mut h = tnative::Fp::new("typed-native flow");
+    let slots: Vec<(u32, u32, u32)> = fl.slots.iter().map(|s| (s.at, s.size, s.ty.0)).collect();
+    let _ = write!(
+        h,
+        "{slots:?}\n{:?} {} {} {}\n",
+        t.inputs, t.gives.0, t.frame, t.max_repeat
+    );
+    for b in &t.blocks {
+        let _ = write!(h, "{:?}\n{:?}\n{:?}\n", b.code, b.end, b.unwind);
+    }
+    let _ = write!(
+        h,
+        "{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n",
+        t.consts, t.lists, t.records, t.switches, t.unwinds, fl.zero
+    );
+    for (c, &callee) in t.calls.iter().zip(fl.callees.iter()) {
+        let g = &prog.flows[callee as usize];
+        let ins: Vec<(u32, u32)> = g
+            .tir
+            .inputs
+            .iter()
+            .map(|&r| (g.slots[r as usize].at, g.slots[r as usize].size))
+            .collect();
+        let _ = writeln!(h, "{:?} {ins:?}", c.args);
+    }
+    h.finish()
+}
+
+/// Two flows have the same fingerprint (fed by `Hash`) exactly when they
+/// had the same fingerprint of their `Debug` text: the fingerprint tells
+/// apart what it told apart, among the flows of the selfhost programs and
+/// of the typed engine's tests, flows changed in one thing each included.
+#[cfg(prom_native)]
+#[test]
+fn fingerprints_tell_flows_apart_as_their_text_did() {
+    let sh = crate::selfhost::selfhost();
+    let own = project(&source());
+    for p in [&sh.project, &own] {
+        let rt = Runtime::new(p, &NoAi);
+        let prog = rt.typed_program();
+        let mut seen: HashMap<u128, u128> = HashMap::new();
+        let mut text_seen: HashMap<u128, u128> = HashMap::new();
+        let check = |seen: &mut HashMap<u128, u128>,
+                     text_seen: &mut HashMap<u128, u128>,
+                     prog: &Program,
+                     k: usize,
+                     what: &str| {
+            let (fp, text) = (tnative::fingerprint(prog, k), fingerprint_of_text(prog, k));
+            assert_eq!(*seen.entry(fp).or_insert(text), text, "{what}");
+            assert_eq!(*text_seen.entry(text).or_insert(fp), fp, "{what}");
+        };
+        for k in 0..prog.flows.len() {
+            check(&mut seen, &mut text_seen, prog, k, &prog.flows[k].tir.name);
+        }
+        // Each flow changed in one thing at a time: a fingerprint of its
+        // own each time.
+        let mut changed = rt.make_program();
+        let before = seen.len();
+        let n = changed.flows.len();
+        for k in 0..n {
+            let name = changed.flows[k].tir.name.clone();
+            if let Some(s) = changed.flows[k].slots.first_mut() {
+                s.at += 8;
+                check(
+                    &mut seen,
+                    &mut text_seen,
+                    &changed,
+                    k,
+                    &format!("{name}, a slot moved"),
+                );
+                changed.flows[k].slots[0].at -= 8;
+            }
+            changed.flows[k].tir.frame += 8;
+            check(
+                &mut seen,
+                &mut text_seen,
+                &changed,
+                k,
+                &format!("{name}, its frame"),
+            );
+            changed.flows[k].tir.frame -= 8;
+            let z: Vec<(u32, u32)> = changed.flows[k]
+                .zero
+                .iter()
+                .copied()
+                .chain([(0, 1)])
+                .collect();
+            let zero = std::mem::replace(&mut changed.flows[k].zero, z.into());
+            check(
+                &mut seen,
+                &mut text_seen,
+                &changed,
+                k,
+                &format!("{name}, its zeroing"),
+            );
+            changed.flows[k].zero = zero;
+            if let Some(c) = changed.flows[k].tir.consts.first_mut() {
+                let was = std::mem::replace(c, crate::runtime::tir::Konst::Int(-7));
+                check(
+                    &mut seen,
+                    &mut text_seen,
+                    &changed,
+                    k,
+                    &format!("{name}, a constant"),
+                );
+                changed.flows[k].tir.consts[0] = was;
+            }
+        }
+        assert!(
+            seen.len() > before,
+            "the changes made fingerprints of their own"
+        );
+    }
+}
+
+/// A pack (the code of a whole program in one entry) is read back as it
+/// was written; cut anywhere, or of another version, it is not read, and
+/// a byte changed anywhere never makes it panic; it is the code of a
+/// program only when the program's fingerprint and each flow compiled,
+/// its fingerprint and level, are those it was written for.
+#[cfg(prom_native)]
+#[test]
+fn a_pack_is_read_whole_and_only_for_its_program() {
+    use tnative::{
+        FlowCode, compiled_flows, decode_pack, encode_pack, pack_is_for, program_fingerprint,
+    };
+    let p = project(&source());
+    let rt = Runtime::new(&p, &NoAi);
+    let prog = rt.typed_program();
+    let isa = tnative::host_isa(false).unwrap();
+    let fps: FlowCode = (0..prog.flows.len())
+        .map(|k| {
+            let f = &prog.flows[k];
+            tnative::compiles(f).then(|| (tnative::fingerprint(prog, k), tnative::at_speed(f)))
+        })
+        .collect();
+    assert!(fps.iter().flatten().count() > 3);
+    let code: Vec<Option<tnative::Machine>> = (0..prog.flows.len())
+        .map(|k| {
+            fps[k].map(|_| {
+                let mut cx = cranelift_codegen::Context::new();
+                let mut fctx = cranelift_frontend::FunctionBuilderContext::new();
+                tnative::generate(&*isa, prog, k, &mut cx, &mut fctx).unwrap()
+            })
+        })
+        .collect();
+    let program = program_fingerprint(&fps);
+    let refs: Vec<Option<&tnative::Machine>> = code.iter().map(Option::as_ref).collect();
+    let bytes = encode_pack(program, &fps, &refs);
+    let pack = decode_pack(&bytes).expect("read back");
+    assert_eq!(pack.program, program);
+    let flows: Vec<(usize, u128, bool)> = pack
+        .flows
+        .iter()
+        .map(|&(k, fp, speed, _)| (k, fp, speed))
+        .collect();
+    assert_eq!(flows, compiled_flows(&fps));
+    for (k, _, _, m) in &pack.flows {
+        let want = code[*k].as_ref().unwrap();
+        assert_eq!((m.align, &m.bytes), (want.align, &want.bytes));
+    }
+    assert!(pack_is_for(pack.program, &flows, program, &fps));
+    // Another program: its fingerprint, a flow's fingerprint or level, a
+    // flow compiled or not.
+    assert!(!pack_is_for(pack.program, &flows, program ^ 1, &fps));
+    let first = fps.iter().position(Option::is_some).unwrap();
+    let mut other = fps.clone();
+    other[first] = other[first].map(|(fp, speed)| (fp ^ 1, speed));
+    assert!(!pack_is_for(
+        pack.program,
+        &flows,
+        program_fingerprint(&other),
+        &other
+    ));
+    assert!(!pack_is_for(pack.program, &flows, program, &other));
+    let mut other = fps.clone();
+    other[first] = other[first].map(|(fp, speed)| (fp, !speed));
+    assert!(!pack_is_for(pack.program, &flows, program, &other));
+    let mut other = fps.clone();
+    other[first] = None;
+    assert!(!pack_is_for(pack.program, &flows, program, &other));
+    assert_ne!(program_fingerprint(&other), program);
+    // Cut anywhere, lengthened, of another version: not read.
+    for cut in 0..bytes.len() {
+        assert!(decode_pack(&bytes[..cut]).is_none(), "cut at {cut}");
+    }
+    let mut longer = bytes.clone();
+    longer.push(0);
+    assert!(decode_pack(&longer).is_none());
+    let mut version = bytes.clone();
+    version[0] = 2;
+    assert!(decode_pack(&version).is_none());
+    // A byte changed anywhere: read or not, never a panic.
+    for at in 0..bytes.len() {
+        for x in [0x01, 0x80, 0xff] {
+            let mut b = bytes.clone();
+            b[at] ^= x;
+            let _ = decode_pack(&b);
+        }
+    }
+}
+
+/// The frames' zeroing worked out with sets of bits is the one worked out
+/// a register at a time, for every flow of the selfhost programs and of
+/// the typed engine's tests.
+#[test]
+fn zeroing_is_the_same_as_before() {
+    let sh = crate::selfhost::selfhost();
+    let own = project(&source());
+    for p in [&sh.project, &own] {
+        let rt = Runtime::new(p, &NoAi);
+        let prog = rt.typed_program();
+        for f in &prog.flows {
+            assert_eq!(
+                ops::zeroed(&f.tir, &f.slots),
+                ops::zeroed_before(&f.tir, &f.slots),
+                "{}",
+                f.tir.name
+            );
+        }
     }
 }

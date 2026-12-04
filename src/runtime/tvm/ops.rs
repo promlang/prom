@@ -1169,6 +1169,144 @@ pub(super) fn decode(
 pub(super) fn zeroed(tir: &Tir, slots: &[Slot]) -> Box<[(u32, u32)]> {
     let n = tir.regs.len();
     let nb = tir.blocks.len();
+    // A set of registers, a bit each.
+    let nw = n.div_ceil(64).max(1);
+    let has = |set: &[u64], r: Reg| set[r as usize / 64] >> (r % 64) & 1 == 1;
+    let put = |set: &mut [u64], r: Reg| set[r as usize / 64] |= 1 << (r % 64);
+    // What is surely written where each block starts (`reached` false: not
+    // reached yet); the start writes the inputs.
+    let mut entry = vec![0u64; nb * nw];
+    let mut reached = vec![false; nb];
+    for &r in &tir.inputs {
+        put(&mut entry[..nw], r);
+    }
+    reached[0] = true;
+    // Merges `cur` into what block `e` starts with: whether it changed.
+    let merge = |entry: &mut [u64], reached: &mut [bool], e: usize, cur: &[u64]| -> bool {
+        let have = &mut entry[e * nw..(e + 1) * nw];
+        if !std::mem::replace(&mut reached[e], true) {
+            have.copy_from_slice(cur);
+            return true;
+        }
+        let mut changed = false;
+        for (h, c) in have.iter_mut().zip(cur) {
+            let new = *h & *c;
+            changed |= new != *h;
+            *h = new;
+        }
+        changed
+    };
+    // Runs block `b` from what it starts with: what it ends with in `cur`,
+    // the blocks it reaches merged; with `need`, the registers read before
+    // they are surely written marked there.
+    let mut cur = vec![0u64; nw];
+    let run = |b: usize,
+               entry: &mut [u64],
+               reached: &mut [bool],
+               cur: &mut Vec<u64>,
+               mut need: Option<&mut Vec<bool>>,
+               todo: &mut Vec<usize>| {
+        cur.copy_from_slice(&entry[b * nw..(b + 1) * nw]);
+        let block = &tir.blocks[b];
+        let mut note = |cur: &[u64], r: Reg| {
+            if let Some(need) = need.as_deref_mut()
+                && !has(cur, r)
+            {
+                need[r as usize] = true;
+            }
+        };
+        for (k, i) in block.code.iter().enumerate() {
+            let u = block.unwind.get(k).copied().unwrap_or(0);
+            for p in tir.unwinds[u as usize].iter() {
+                note(cur, p.reg);
+            }
+            let mut def = None;
+            tir.defs_uses(i, &mut |r| note(cur, r), &mut |r| def = Some(r));
+            if let Inst::Together { t } = *i {
+                for &(res, e) in tir.togethers[t as usize].iter() {
+                    if merge(entry, reached, e as usize, cur) {
+                        todo.push(e as usize);
+                    }
+                    put(cur, res);
+                }
+            }
+            if let Some(d) = def {
+                put(cur, d);
+            }
+        }
+        tir.term_uses(&block.end, &mut |r| note(cur, r));
+        let mut to = |s: BlockId| {
+            if merge(entry, reached, s as usize, cur) {
+                todo.push(s as usize);
+            }
+        };
+        match block.end {
+            Term::Jmp(t) => to(t),
+            Term::Br { t, f, .. } => {
+                to(t);
+                to(f);
+            }
+            Term::Switch { table, .. } => {
+                let s = &tir.switches[table as usize];
+                for &(_, b) in s.cases.iter() {
+                    to(b);
+                }
+                to(s.default);
+            }
+            _ => {}
+        }
+    };
+    // To a fixed point (the greatest: what is written on every path), then
+    // once more over every block reached to find what is needed.
+    let mut todo: Vec<usize> = (0..nb).rev().collect();
+    let mut queued = vec![true; nb];
+    let mut found = vec![];
+    while let Some(b) = todo.pop() {
+        queued[b] = false;
+        if !reached[b] {
+            continue;
+        }
+        found.clear();
+        run(b, &mut entry, &mut reached, &mut cur, None, &mut found);
+        for &s in found.iter().rev() {
+            if !std::mem::replace(&mut queued[s], true) {
+                todo.push(s);
+            }
+        }
+    }
+    let mut need = vec![false; n];
+    for b in 0..nb {
+        if reached[b] {
+            found.clear();
+            run(
+                b,
+                &mut entry,
+                &mut reached,
+                &mut cur,
+                Some(&mut need),
+                &mut found,
+            );
+            debug_assert!(found.is_empty(), "a fixed point");
+        }
+    }
+    let mut ranges: Vec<(u32, u32)> = vec![];
+    for (r, s) in slots.iter().enumerate() {
+        if !need[r] || s.size == 0 {
+            continue;
+        }
+        let (from, to) = (s.at, s.at + words(s.size as usize) as u32);
+        match ranges.last_mut() {
+            Some((_, end)) if *end == from => *end = to,
+            _ => ranges.push((from, to)),
+        }
+    }
+    ranges.into()
+}
+
+#[cfg(test)]
+pub(super) fn zeroed_before(tir: &Tir, slots: &[Slot]) -> Box<[(u32, u32)]> {
+    let n = tir.regs.len();
+    let nb = tir.blocks.len();
     // What is surely written where each block starts (`None`: not reached
     // yet); the start writes the inputs.
     let mut entry: Vec<Option<Vec<bool>>> = vec![None; nb];

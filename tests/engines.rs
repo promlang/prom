@@ -862,7 +862,10 @@ fn cached_on(engine: &str) {
         n > 0 && hits == 0,
         "cold: {n} compiled, {hits} from the cache"
     );
-    assert_eq!(entries().len(), n);
+    // The typed engine also keeps the code of the whole program in one
+    // entry, its pack (spec/typed.md §6.12).
+    let packs = usize::from(engine == "native");
+    assert_eq!(entries().len(), n + packs);
     let (warm, counts) = run(&[]);
     assert_eq!(warm, want);
     assert_eq!(counts, (n, n), "warm: every flow from the cache");

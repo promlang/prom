@@ -789,7 +789,14 @@ impl<'p> Runtime<'p, '_> {
                 Some(root) => Some(root.to_path_buf()),
                 None => super::super::native::cache_root(),
             };
-            compile_program(prog, background(), root)
+            let ahead = self
+                .p
+                .shapes
+                .code_ahead
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
+            compile_program(prog, background(), root, ahead)
         })
     }
 
@@ -863,7 +870,7 @@ const DEFAULT_OPT: &str = "loops";
 
 /// Whether flow `fl` is compiled at Cranelift's `speed` level: under
 /// `loops`, when some block of it jumps back (a loop).
-fn at_speed(fl: &Flow) -> bool {
+pub(super) fn at_speed(fl: &Flow) -> bool {
     opt_level() == "loops"
         && fl.tir.blocks.iter().enumerate().any(|(b, block)| {
             let back = |t: BlockId| t as usize <= b;
@@ -955,7 +962,7 @@ impl Machine {
 }
 
 /// Whether flow `fl` is compiled: it runs typed, without `together`.
-fn compiles(fl: &Flow) -> bool {
+pub(super) fn compiles(fl: &Flow) -> bool {
     fl.mode == Mode::Typed
 }
 
@@ -1007,13 +1014,13 @@ pub(crate) fn generate(
 }
 
 /// A hasher of 128 bits, fed by `Debug` text.
-struct Fp(
+pub(super) struct Fp(
     std::collections::hash_map::DefaultHasher,
     std::collections::hash_map::DefaultHasher,
 );
 
 impl Fp {
-    fn new(what: &str) -> Fp {
+    pub(super) fn new(what: &str) -> Fp {
         let mut a = std::collections::hash_map::DefaultHasher::new();
         let mut b = std::collections::hash_map::DefaultHasher::new();
         what.hash(&mut a);
@@ -1022,7 +1029,7 @@ impl Fp {
         Fp(a, b)
     }
 
-    fn finish(&self) -> u128 {
+    pub(super) fn finish(&self) -> u128 {
         (u128::from(self.0.finish()) << 64) | u128::from(self.1.finish())
     }
 }
@@ -1035,41 +1042,122 @@ impl std::fmt::Write for Fp {
     }
 }
 
+/// Bytes to hash: what [`Hash`] feeds it, written out as it comes (each
+/// number at its width, each slice after its length, each variant after
+/// its number), so that two values of one type feed the same bytes only
+/// when they are the same.
+#[derive(Default)]
+struct Feed(Vec<u8>);
+
+impl Hasher for Feed {
+    fn write(&mut self, bytes: &[u8]) {
+        self.0.extend_from_slice(bytes);
+    }
+
+    fn finish(&self) -> u64 {
+        unreachable!("hashed by `Feed::fingerprint`")
+    }
+}
+
+impl Feed {
+    fn konst(&mut self, k: &crate::runtime::tir::Konst) {
+        use crate::runtime::tir::Konst;
+        match k {
+            Konst::Int(n) => {
+                0u8.hash(self);
+                n.hash(self);
+            }
+            Konst::Num(x) => {
+                1u8.hash(self);
+                x.to_bits().hash(self);
+            }
+            Konst::Bool(b) => {
+                2u8.hash(self);
+                b.hash(self);
+            }
+            Konst::Text(t) => {
+                3u8.hash(self);
+                t.as_str().hash(self);
+            }
+            Konst::Missing => 4u8.hash(self),
+            Konst::Nothing => 5u8.hash(self),
+            Konst::Option(o) => {
+                6u8.hash(self);
+                o.hash(self);
+            }
+            Konst::EmptyList => 7u8.hash(self),
+            Konst::EmptyTable => 8u8.hash(self),
+            Konst::Dyn(v) => {
+                9u8.hash(self);
+                format!("{v:?}").hash(self);
+            }
+        }
+    }
+
+    /// The bytes fed, hashed to 128 bits (two SipHash-1-3 of them, as
+    /// [`Fp`] does).
+    fn fingerprint(&self, what: &str) -> u128 {
+        let mut h = Fp::new(what);
+        h.0.write(&self.0);
+        h.1.write(&self.0);
+        h.finish()
+    }
+}
+
 /// What the machine code of flow `k` is made from, hashed: what the code
 /// generator reads of its TIR (registers, instructions, constants, records,
 /// switches, unwinds, the inputs of the flows it runs, the registers to
 /// zero). With the same layouts ([`layouts_fingerprint`]) and build of prom,
-/// two flows with the same fingerprint compile to the same code.
+/// two flows with the same fingerprint compile to the same code. Each part
+/// is fed by [`Hash`] (or, for constants, as [`Feed::konst`] writes them),
+/// which writes a value whole and apart from the next.
 pub(crate) fn fingerprint(prog: &Program, k: usize) -> u128 {
-    use std::fmt::Write;
     let fl = &prog.flows[k];
     let t = &fl.tir;
-    let mut h = Fp::new("typed-native flow");
-    let slots: Vec<(u32, u32, u32)> = fl.slots.iter().map(|s| (s.at, s.size, s.ty.0)).collect();
-    let _ = write!(
-        h,
-        "{slots:?}\n{:?} {} {} {}\n",
-        t.inputs, t.gives.0, t.frame, t.max_repeat
-    );
-    for b in &t.blocks {
-        let _ = write!(h, "{:?}\n{:?}\n{:?}\n", b.code, b.end, b.unwind);
+    let mut h = Feed(Vec::with_capacity(4096));
+    let h = &mut h;
+    fl.slots.len().hash(h);
+    for s in fl.slots.iter() {
+        (s.at, s.size, s.ty.0).hash(h);
     }
-    let _ = write!(
-        h,
-        "{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n",
-        t.consts, t.lists, t.records, t.switches, t.unwinds, fl.zero
-    );
+    (&t.inputs, t.gives.0, t.frame, t.max_repeat).hash(h);
+    t.blocks.len().hash(h);
+    for b in &t.blocks {
+        (&b.code, &b.end, &b.unwind).hash(h);
+    }
+    t.consts.len().hash(h);
+    for c in &t.consts {
+        h.konst(c);
+    }
+    t.lists.hash(h);
+    t.records.len().hash(h);
+    for r in &t.records {
+        (r.option, &r.values).hash(h);
+    }
+    t.switches.len().hash(h);
+    for s in &t.switches {
+        s.cases.len().hash(h);
+        for (c, b) in s.cases.iter() {
+            match c {
+                crate::runtime::tir::Case::Option(o) => (0u8, o).hash(h),
+                crate::runtime::tir::Case::Text(x) => (1u8, x.as_str()).hash(h),
+            }
+            b.hash(h);
+        }
+        s.default.hash(h);
+    }
+    t.unwinds.hash(h);
+    fl.zero.hash(h);
+    t.calls.len().min(fl.callees.len()).hash(h);
     for (c, &callee) in t.calls.iter().zip(fl.callees.iter()) {
         let g = &prog.flows[callee as usize];
-        let ins: Vec<(u32, u32)> = g
-            .tir
-            .inputs
-            .iter()
-            .map(|&r| (g.slots[r as usize].at, g.slots[r as usize].size))
-            .collect();
-        let _ = writeln!(h, "{:?} {ins:?}", c.args);
+        c.args.hash(h);
+        g.tir.inputs.len().hash(h);
+        for &r in &g.tir.inputs {
+            (g.slots[r as usize].at, g.slots[r as usize].size).hash(h);
+        }
     }
-    h.finish()
+    h.fingerprint("typed-native flow 2")
 }
 
 /// The layouts of every type of the project, hashed (in the cache's key:
@@ -1132,16 +1220,21 @@ fn background() -> bool {
 /// found in the cache, or in the table of the executable `prom build` made)
 /// and put in place: on a thread of its own when `background`, the program
 /// starting meanwhile on the typed engine; else before this returns.
-fn compile_program(prog: &Program, background: bool, root: Option<PathBuf>) -> Box<Native> {
+fn compile_program(
+    prog: &Program,
+    background: bool,
+    root: Option<PathBuf>,
+    ahead: Option<std::thread::JoinHandle<Option<LoadedPack>>>,
+) -> Box<Native> {
     let native = Box::new(make_native(prog));
-    if let Some(ahead) = AHEAD.get() {
+    if let Some(built) = AHEAD.get() {
         let mut why = vec![];
         let mut found = 0;
         for (k, fl) in prog.flows.iter().enumerate() {
             if !compiles(fl) {
                 continue;
             }
-            match ahead.get(&fingerprint(prog, k)) {
+            match built.get(&fingerprint(prog, k)) {
                 Some(f) => {
                     native.envs[k].install(*f);
                     found += 1;
@@ -1175,110 +1268,307 @@ fn compile_program(prog: &Program, background: bool, root: Option<PathBuf>) -> B
                 // thread: `Native::drop` stops it and waits for it, and the
                 // project drops the program after the compiled program.
                 let (prog, native) = unsafe { (&*(p as *const Program), &*(n as *const Native)) };
-                compile_all(prog, native, root);
+                compile_all(prog, native, root, ahead);
             });
         match worker {
             Ok(w) => *native.worker.lock().unwrap_or_else(|e| e.into_inner()) = Some(w),
-            Err(_) => compile_all(prog, &native, fallback),
+            // The code read ahead, if any, is let go with the thread that
+            // could not start.
+            Err(_) => compile_all(prog, &native, fallback, None),
         }
     } else {
-        compile_all(prog, &native, root);
+        compile_all(prog, &native, root, ahead);
     }
     native
 }
 
+/// What the code of each flow of a program is made from: its fingerprint
+/// ([`fingerprint`]) and whether it is compiled at `speed` ([`at_speed`]);
+/// `None` for a flow that is not compiled.
+pub(super) type FlowCode = Vec<Option<(u128, bool)>>;
+
+/// The text of the entry that keeps the code of a whole program (its
+/// pack): one per key, so one per program for a cache root that keeps one
+/// program (a project's `.prom-cache/`, or the selfhost programs' in the
+/// user's cache); another program's code there is a miss, and is written
+/// over.
+const PACK: &str = "the code of the program";
+
+/// The version of the payload of a pack.
+const PACK_FORMAT: u64 = 1;
+
+/// The fingerprint of a whole program's code: of every flow, whether it is
+/// compiled and what from.
+pub(super) fn program_fingerprint(fps: &FlowCode) -> u128 {
+    let mut h = Feed::default();
+    fps.hash(&mut h);
+    h.fingerprint("typed-native program 1")
+}
+
+/// The flows compiled, in order: each one's number, fingerprint and level.
+pub(super) fn compiled_flows(fps: &FlowCode) -> Vec<(usize, u128, bool)> {
+    fps.iter()
+        .enumerate()
+        .filter_map(|(k, f)| f.map(|(fp, speed)| (k, fp, speed)))
+        .collect()
+}
+
+/// The payload of a pack: the program's fingerprint, then for each flow
+/// compiled, in order, its number, fingerprint, level and code.
+pub(super) fn encode_pack(program: u128, fps: &FlowCode, code: &[Option<&Machine>]) -> Vec<u8> {
+    let mut w = crate::cache::bytes::Writer::default();
+    w.uint(PACK_FORMAT);
+    w.buf.extend_from_slice(&program.to_le_bytes());
+    w.len(fps.iter().flatten().count());
+    for (k, (fp, m)) in fps.iter().zip(code).enumerate() {
+        let (Some((fp, speed)), Some(m)) = (fp, m) else {
+            continue;
+        };
+        w.len(k);
+        w.buf.extend_from_slice(&fp.to_le_bytes());
+        w.u8(u8::from(*speed));
+        let m = m.encode();
+        w.len(m.len());
+        w.buf.extend_from_slice(&m);
+    }
+    w.buf
+}
+
+/// A pack read: the fingerprint of the program it is the code of, and for
+/// each flow compiled, its number, fingerprint, level and code.
+pub(super) struct Pack {
+    pub program: u128,
+    pub flows: Vec<(usize, u128, bool, Machine)>,
+}
+
+/// The pack in `bytes`, if they are one, whole and sound (the flows in
+/// order, each once, each one's code sound).
+pub(super) fn decode_pack(bytes: &[u8]) -> Option<Pack> {
+    let mut r = crate::cache::bytes::Reader::new(bytes);
+    let u128_of = |b: &[u8]| -> Option<u128> { Some(u128::from_le_bytes(b.try_into().ok()?)) };
+    if r.uint()? != PACK_FORMAT {
+        return None;
+    }
+    let program = u128_of(r.bytes(16)?)?;
+    let n = r.len()?;
+    let mut flows: Vec<(usize, u128, bool, Machine)> = Vec::with_capacity(n);
+    for _ in 0..n {
+        let k = r.len()?;
+        if flows.last().is_some_and(|&(last, ..)| last >= k) {
+            return None;
+        }
+        let fp = u128_of(r.bytes(16)?)?;
+        let speed = match r.u8()? {
+            0 => false,
+            1 => true,
+            _ => return None,
+        };
+        let len = r.len()?;
+        flows.push((k, fp, speed, Machine::decode(r.bytes(len)?)?));
+    }
+    r.at_end().then_some(Pack { program, flows })
+}
+
+/// Whether a pack of the program of fingerprint `packed` with the code of
+/// `flows` (each one's number, fingerprint and level) is the code of the
+/// program of fingerprint `program`, whose flows are compiled from `fps`:
+/// the same fingerprint, and the same flows compiled, each from the same.
+pub(super) fn pack_is_for(
+    packed: u128,
+    flows: &[(usize, u128, bool)],
+    program: u128,
+    fps: &FlowCode,
+) -> bool {
+    packed == program && flows == compiled_flows(fps).as_slice()
+}
+
+/// The code of a whole program, read from its pack and loaded, before it
+/// is known whether it is the code of the program made (it is put in place
+/// only when it is: [`compile_all`]).
+pub(crate) struct LoadedPack {
+    /// The layouts its key was made with.
+    layouts: Arc<Layouts>,
+    program: u128,
+    flows: Vec<(usize, u128, bool)>,
+    /// The code of each of `flows`, in `jit`.
+    code: Vec<TFn>,
+    inline: usize,
+    kernel: usize,
+    jit: JITModule,
+}
+
+// SAFETY: the module is only ever used by one thread at a time (the one
+// that loaded it, then the one that puts its code in place or frees it);
+// its code is read-only.
+unsafe impl Send for LoadedPack {}
+
+impl LoadedPack {
+    /// Whether this is the code of the program of layouts `layouts`, of
+    /// fingerprint `program`, whose flows are compiled from `fps`.
+    fn is_for(&self, layouts: &Arc<Layouts>, program: u128, fps: &FlowCode) -> bool {
+        Arc::ptr_eq(&self.layouts, layouts) && pack_is_for(self.program, &self.flows, program, fps)
+    }
+
+    /// Lets the code go: none of it was put in place.
+    pub(crate) fn free(self) {
+        // SAFETY: no function of the module was given out.
+        unsafe { self.jit.free_memory() };
+    }
+}
+
+/// The code of the program whose types have layouts `layouts`, read from
+/// its pack under `root` and loaded for `isa`; `None` when there is none,
+/// for this build, target and layouts (the key), whole and sound.
+fn load_pack(
+    layouts: &Arc<Layouts>,
+    root: &std::path::Path,
+    isa: &OwnedTargetIsa,
+) -> Option<LoadedPack> {
+    let key = cache_key(&**isa, layouts_fingerprint(layouts));
+    let path = entry_path(root, "native", &key, PACK);
+    let pack = decode_pack(&read_entry(&path, &key, PACK)?)?;
+    let mut jit = JITModule::new(JITBuilder::with_isa(isa.clone(), default_libcall_names()));
+    let sig = codegen::flow_signature(isa.default_call_conv());
+    let (mut inline, mut kernel) = (0, 0);
+    let mut ids = Vec::with_capacity(pack.flows.len());
+    for (_, _, _, m) in &pack.flows {
+        let id = jit.declare_anonymous_function(&sig).ok();
+        let id = id.filter(|&id| {
+            jit.define_function_bytes(id, m.align, &m.bytes, &[])
+                .is_ok()
+        });
+        let Some(id) = id else {
+            // SAFETY: no function of the module was given out.
+            unsafe { jit.free_memory() };
+            return None;
+        };
+        ids.push(id);
+        inline += m.inline;
+        kernel += m.kernel;
+    }
+    if jit.finalize_definitions().is_err() {
+        // SAFETY: as above.
+        unsafe { jit.free_memory() };
+        return None;
+    }
+    let code = ids
+        .into_iter()
+        // SAFETY: compiled with the signature of `TFn`.
+        .map(|id| unsafe { std::mem::transmute::<*const u8, TFn>(jit.get_finalized_function(id)) })
+        .collect();
+    Some(LoadedPack {
+        layouts: layouts.clone(),
+        program: pack.program,
+        flows: pack
+            .flows
+            .into_iter()
+            .map(|(k, fp, speed, _)| (k, fp, speed))
+            .collect(),
+        code,
+        inline,
+        kernel,
+        jit,
+    })
+}
+
+/// Reads the code of the program whose types have layouts `layouts` from
+/// its pack under `root` on a thread of its own, while the program is
+/// made ([`Runtime::read_code_ahead`]).
+fn load_pack_ahead(
+    layouts: Arc<Layouts>,
+    root: PathBuf,
+) -> Option<std::thread::JoinHandle<Option<LoadedPack>>> {
+    std::thread::Builder::new()
+        .name("prom-code-ahead".into())
+        .spawn(move || {
+            let isa = host_isa(false).ok()?;
+            load_pack(&layouts, &root, &isa)
+        })
+        .ok()
+}
+
+impl<'p> Runtime<'p, '_> {
+    /// For `native`, before the typed program is made, when it is read from
+    /// where the project keeps it ([`Shapes::keep_program_in`]): reads the
+    /// code of the program from the cache and loads it meanwhile, on a
+    /// thread of its own, for [`Runtime::tn_native`] to put in place if it
+    /// is the code of the program made. Its types' layouts are those of
+    /// the program kept, known before its flows are read.
+    pub(in crate::runtime) fn read_code_ahead(&self) {
+        let shapes = &self.p.shapes;
+        if AHEAD.get().is_some() || shapes.typed.get().is_some() {
+            return;
+        }
+        let Some(root) = shapes
+            .code_cache()
+            .map(std::path::Path::to_path_buf)
+            .or_else(super::super::native::cache_root)
+        else {
+            return;
+        };
+        let Some(kept) = self.kept_program() else {
+            return;
+        };
+        let mut ahead = shapes.code_ahead.lock().unwrap_or_else(|e| e.into_inner());
+        if ahead.is_none() {
+            *ahead = load_pack_ahead(kept.layouts.clone(), root);
+        }
+    }
+}
+
 /// Compiles every flow of `prog` that runs typed (or finds its code in the
-/// cache), loads the code, and puts it in place in `native`.
-fn compile_all(prog: &Program, native: &Native, root: Option<PathBuf>) {
+/// cache), loads the code, and puts it in place in `native`. The cache is
+/// looked in for the whole program's code first (one entry, its pack: read
+/// ahead, else now), then for each flow's; when the pack is not there, it
+/// is written once every flow's code is in place.
+fn compile_all(
+    prog: &Program,
+    native: &Native,
+    root: Option<PathBuf>,
+    ahead: Option<std::thread::JoinHandle<Option<LoadedPack>>>,
+) {
     let started = Instant::now();
     let n = prog.flows.len();
     let (mut compiled, mut cached, mut inline, mut kernel) = (0, 0, 0, 0);
     let mut why: Vec<String> = vec![];
+    let mut whole = false;
     match host_isa(false) {
         Ok(isa) => {
-            let key = root
-                .as_ref()
-                .map(|_| cache_key(&*isa, layouts_fingerprint(&prog.layouts)));
-            let mut made: Vec<Option<(Result<Machine, String>, bool)>> =
-                (0..n).map(|_| None).collect();
-            let shared = Shared(prog, native);
-            let isa_shared = SharedIsa(&*isa);
-            super::super::tir::par_each(&mut made, |k, out| {
-                let (prog, native) = (shared.0, shared.1);
-                if !compiles(&prog.flows[k]) || native.stop.load(Ordering::Relaxed) {
-                    return;
+            let mut fps: FlowCode = vec![None; n];
+            super::super::tir::par_each(&mut fps, |k, out| {
+                let fl = &prog.flows[k];
+                if compiles(fl) {
+                    *out = Some((fingerprint(prog, k), at_speed(fl)));
                 }
-                let isa = isa_shared.0;
-                let entry = root.as_ref().zip(key.as_ref()).map(|(root, key)| {
-                    // The level it is compiled at is part of its name.
-                    let speed = if at_speed(&prog.flows[k]) {
-                        "-speed"
-                    } else {
-                        ""
-                    };
-                    let fp = format!("{:032x}{speed}", fingerprint(prog, k));
-                    (entry_path(root, "native", key, &fp), fp, key)
-                });
-                if let Some(m) = entry
-                    .as_ref()
-                    .and_then(|(path, fp, key)| read_entry(path, key, fp))
-                    .and_then(|bytes| Machine::decode(&bytes))
-                {
-                    *out = Some((Ok(m), true));
-                    return;
-                }
-                let mut cx = Context::new();
-                let mut fctx = FunctionBuilderContext::new();
-                let m = generate(isa, prog, k, &mut cx, &mut fctx);
-                if let (Ok(m), Some((path, fp, key))) = (&m, &entry) {
-                    write_entry(path, key, fp, &m.encode());
-                }
-                *out = Some((m, false));
             });
-            if native.stop.load(Ordering::Relaxed) {
-                return;
-            }
-            let mut jit =
-                JITModule::new(JITBuilder::with_isa(isa.clone(), default_libcall_names()));
-            let sig = codegen::flow_signature(isa.default_call_conv());
-            let mut ids = vec![None; n];
-            for (k, m) in made.iter().enumerate() {
-                match m {
-                    Some((Ok(m), from_cache)) => {
-                        let id = jit.declare_anonymous_function(&sig).ok();
-                        let defined = id.and_then(|id| {
-                            jit.define_function_bytes(id, m.align, &m.bytes, &[])
-                                .ok()
-                                .map(|_| id)
-                        });
-                        match defined {
-                            Some(id) => {
-                                ids[k] = Some(id);
-                                compiled += 1;
-                                cached += usize::from(*from_cache);
-                                inline += m.inline;
-                                kernel += m.kernel;
-                            }
-                            None => why.push("the code could not be loaded".into()),
-                        }
+            let program = program_fingerprint(&fps);
+            let loaded = match ahead {
+                Some(h) => h.join().ok().flatten(),
+                None => root
+                    .as_ref()
+                    .and_then(|r| load_pack(&prog.layouts, r, &isa)),
+            };
+            match loaded {
+                Some(l) if l.is_for(&prog.layouts, program, &fps) => {
+                    for (&(k, ..), &f) in l.flows.iter().zip(&l.code) {
+                        native.envs[k].install(f);
                     }
-                    Some((Err(e), _)) => why.push(e.clone()),
-                    None => {}
+                    compiled = l.flows.len();
+                    cached = compiled;
+                    (inline, kernel) = (l.inline, l.kernel);
+                    *native.module.lock().unwrap_or_else(|e| e.into_inner()) = Some(l.jit);
+                    native.ready.store(true, Ordering::Release);
+                    whole = true;
+                }
+                other => {
+                    if let Some(l) = other {
+                        l.free();
+                    }
+                    let flows = compile_flows(prog, native, root.as_ref(), &isa, &fps, program);
+                    (compiled, cached, inline, kernel) = flows.0;
+                    why = flows.1;
                 }
             }
-            if jit.finalize_definitions().is_ok() {
-                for (k, id) in ids.iter().enumerate() {
-                    if let Some(id) = id {
-                        let p = jit.get_finalized_function(*id);
-                        // SAFETY: compiled with the signature of `TFn`.
-                        native.envs[k].install(unsafe { std::mem::transmute::<*const u8, TFn>(p) });
-                    }
-                }
-            } else {
-                compiled = 0;
-                why.push("the code could not be loaded".into());
-            }
-            *native.module.lock().unwrap_or_else(|e| e.into_inner()) = Some(jit);
         }
         Err(e) => why.push(format!("no code generator for this machine: {e}")),
     }
@@ -1295,13 +1585,136 @@ fn compile_all(prog: &Program, native: &Native, root: Option<PathBuf>) {
     );
     if std::env::var_os("PROM_TYPED_STATS").is_some() {
         eprintln!(
-            "typed-native: {compiled} of {n} flows compiled ({cached} from the cache) in {} us",
+            "typed-native: {compiled} of {n} flows compiled ({cached} from the cache{}) in {} us",
+            if whole {
+                ", the program's code read whole"
+            } else {
+                ""
+            },
             started.elapsed().as_micros()
         );
         for w in &why {
             eprintln!("typed-native:   not compiled: {w}");
         }
     }
+}
+
+/// How many flows were compiled, how many of those were found in the
+/// cache, and how many instructions their code makes inline and through the
+/// kernel; and why the others were not.
+type Compiled = ((usize, usize, usize, usize), Vec<String>);
+
+/// [`compile_all`] when the pack is not the program's: the code of each
+/// flow found in the cache or compiled (and kept there), loaded and put in
+/// place; then the pack written, when every flow compiled has its code.
+fn compile_flows(
+    prog: &Program,
+    native: &Native,
+    root: Option<&PathBuf>,
+    isa: &OwnedTargetIsa,
+    fps: &FlowCode,
+    program: u128,
+) -> Compiled {
+    let n = prog.flows.len();
+    let (mut compiled, mut cached, mut inline, mut kernel) = (0, 0, 0, 0);
+    let mut why: Vec<String> = vec![];
+    let key = root.map(|_| cache_key(&**isa, layouts_fingerprint(&prog.layouts)));
+    let mut made: Vec<Option<(Result<Machine, String>, bool)>> = (0..n).map(|_| None).collect();
+    let shared = Shared(prog, native);
+    let isa_shared = SharedIsa(&**isa);
+    super::super::tir::par_each(&mut made, |k, out| {
+        let (prog, native) = (shared.0, shared.1);
+        let Some((fp, speed)) = fps[k] else {
+            return;
+        };
+        if native.stop.load(Ordering::Relaxed) {
+            return;
+        }
+        let isa = isa_shared.0;
+        let entry = root.zip(key.as_ref()).map(|(root, key)| {
+            // The level it is compiled at is part of its name.
+            let fp = format!("{fp:032x}{}", if speed { "-speed" } else { "" });
+            (entry_path(root, "native", key, &fp), fp, key)
+        });
+        if let Some(m) = entry
+            .as_ref()
+            .and_then(|(path, fp, key)| read_entry(path, key, fp))
+            .and_then(|bytes| Machine::decode(&bytes))
+        {
+            *out = Some((Ok(m), true));
+            return;
+        }
+        let mut cx = Context::new();
+        let mut fctx = FunctionBuilderContext::new();
+        let m = generate(isa, prog, k, &mut cx, &mut fctx);
+        if let (Ok(m), Some((path, fp, key))) = (&m, &entry) {
+            write_entry(path, key, fp, &m.encode());
+        }
+        *out = Some((m, false));
+    });
+    if native.stop.load(Ordering::Relaxed) {
+        return ((0, 0, 0, 0), why);
+    }
+    let mut jit = JITModule::new(JITBuilder::with_isa(isa.clone(), default_libcall_names()));
+    let sig = codegen::flow_signature(isa.default_call_conv());
+    let mut ids = vec![None; n];
+    for (k, m) in made.iter().enumerate() {
+        match m {
+            Some((Ok(m), from_cache)) => {
+                let id = jit.declare_anonymous_function(&sig).ok();
+                let defined = id.and_then(|id| {
+                    jit.define_function_bytes(id, m.align, &m.bytes, &[])
+                        .ok()
+                        .map(|_| id)
+                });
+                match defined {
+                    Some(id) => {
+                        ids[k] = Some(id);
+                        compiled += 1;
+                        cached += usize::from(*from_cache);
+                        inline += m.inline;
+                        kernel += m.kernel;
+                    }
+                    None => why.push("the code could not be loaded".into()),
+                }
+            }
+            Some((Err(e), _)) => why.push(e.clone()),
+            None => {}
+        }
+    }
+    let loaded = jit.finalize_definitions().is_ok();
+    if loaded {
+        for (k, id) in ids.iter().enumerate() {
+            if let Some(id) = id {
+                let p = jit.get_finalized_function(*id);
+                // SAFETY: compiled with the signature of `TFn`.
+                native.envs[k].install(unsafe { std::mem::transmute::<*const u8, TFn>(p) });
+            }
+        }
+    } else {
+        compiled = 0;
+        why.push("the code could not be loaded".into());
+    }
+    *native.module.lock().unwrap_or_else(|e| e.into_inner()) = Some(jit);
+    native.ready.store(true, Ordering::Release);
+    // The pack, when every flow compiled has its code: written once the
+    // code is in place, so that the run does not wait for it.
+    let code: Vec<Option<&Machine>> = made
+        .iter()
+        .map(|m| match m {
+            Some((Ok(m), _)) => Some(m),
+            _ => None,
+        })
+        .collect();
+    let whole = fps
+        .iter()
+        .zip(&code)
+        .all(|(f, m)| f.is_some() == m.is_some());
+    if let (Some(root), Some(key), true, true) = (root, &key, whole, loaded) {
+        let path = entry_path(root, "native", key, PACK);
+        write_entry(&path, key, PACK, &encode_pack(program, fps, &code));
+    }
+    ((compiled, cached, inline, kernel), why)
 }
 
 /// The program and its compiled program, lent to the threads that compile

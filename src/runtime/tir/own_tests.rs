@@ -547,6 +547,75 @@ fn the_verifier_refuses_a_wrong_unwind() {
     );
 }
 
+/// The TIR of `tir` changed in one count at a time: each drop and each
+/// copy taken out, each made twice, each move made a copy.
+fn mutants(tir: &Tir) -> Vec<(String, Tir)> {
+    let mut out = vec![];
+    for (b, block) in tir.blocks.iter().enumerate() {
+        for (k, i) in block.code.iter().enumerate() {
+            let at = (0, b, k);
+            let one = || vec![tir.clone()];
+            match *i {
+                Inst::Drop { .. } | Inst::DropField { .. } | Inst::Dup { .. } => {
+                    let mut t = one();
+                    remove(&mut t, at);
+                    out.push((format!("{i:?} at {b}.{k} taken out"), t.remove(0)));
+                    let mut t = one();
+                    insert(&mut t, at, *i);
+                    out.push((format!("{i:?} at {b}.{k} made twice"), t.remove(0)));
+                }
+                Inst::Move { dst, src } => {
+                    let mut t = one();
+                    t[0].blocks[b].code[k] = Inst::Copy { dst, src };
+                    out.push((format!("{i:?} at {b}.{k} made a copy"), t.remove(0)));
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// The count balance refuses TIR changed in one count, on the fixture's
+/// flows and the selfhost programs'. (When PROM-70 made it keep its states
+/// in sets of bits, it gave the same verdict and message as the checker
+/// before on each of these, 7,526 in a release build, all but one
+/// refused.)
+#[test]
+fn the_count_balance_refuses_one_count_changed() {
+    let mut checked = 0;
+    let mut refused = 0;
+    let mut each = |tirs: &[Tir], layouts: &Layouts, limit: usize| {
+        for tir in tirs.iter().take(limit) {
+            assert_eq!(
+                balance::check(tir, layouts),
+                Ok(()),
+                "{} as the pass made it",
+                tir.name
+            );
+            for (_, t) in mutants(tir) {
+                checked += 1;
+                refused += usize::from(balance::check(&t, layouts).is_err());
+            }
+        }
+    };
+    with_fixture(|_, layouts, tirs| each(&tirs, layouts, usize::MAX));
+    let sh = crate::selfhost::selfhost();
+    let rt = Runtime::new(&sh.project, &NoAi);
+    let layouts = Layouts::new(rt.checked_types());
+    let (tirs, _) = rt.tir_owned_all(&layouts);
+    let limit = if cfg!(debug_assertions) {
+        40
+    } else {
+        usize::MAX
+    };
+    each(&tirs, &layouts, limit);
+    assert!(
+        refused * 100 >= checked * 99,
+        "{refused} of {checked} refused"
+    );
+}
+
 #[test]
 fn the_interpreter_sees_leaks_and_double_frees() {
     // A drop taken out: the run ends with a block left.

@@ -47,7 +47,7 @@ mod ops;
 mod tnative;
 mod widen;
 #[cfg(prom_native)]
-pub(crate) use tnative::{Native, TFn, ahead_of_time, host_isa, set_ahead_of_time};
+pub(crate) use tnative::{LoadedPack, Native, TFn, ahead_of_time, host_isa, set_ahead_of_time};
 
 /// Whether the typed native engine (`PROM_ENGINE=native`) compiles a
 /// project's flows on a thread of its own while the program starts on the
@@ -1072,7 +1072,8 @@ impl<'p> Runtime<'p, '_> {
             .map(|f| f.tir.inputs.iter().map(|&r| f.slots[r as usize]).collect())
             .collect();
         let shared = super::tir::SharedLayouts(&layouts);
-        super::tir::par_each(&mut flows, |_, f| {
+        let cost: Vec<usize> = flows.iter().map(|f| f.tir.size()).collect();
+        super::tir::par_each_costed(&mut flows, &cost, |_, f| {
             let callees: Vec<(u32, Vec<Slot>)> = f
                 .callees
                 .iter()

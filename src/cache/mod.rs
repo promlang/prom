@@ -509,8 +509,10 @@ pub(crate) fn entry_path(root: &Path, kind: &str, key: &str, text: &str) -> Path
 /// The first line of every entry: the version of the format of entries.
 /// An entry of another version is a miss, and is written again:
 /// `prom-cache 1` (its checksum was FNV-1a), `prom-cache 2` (before
-/// `.prom-cache/selfhost-typed/`, spec/typed.md §6.11).
-const MAGIC: &[u8] = b"prom-cache 3\n";
+/// `.prom-cache/selfhost-typed/`, spec/typed.md §6.11), `prom-cache 3`
+/// (before the code of a whole program was kept in one entry, and each
+/// flow's code was found by a fingerprint of its `Debug` text, §6.12).
+const MAGIC: &[u8] = b"prom-cache 4\n";
 
 /// An entry: the magic line, the key, the source text, a checksum of the
 /// payload ([`bytes::sum`]), then the payload.
@@ -611,8 +613,8 @@ mod tests {
     }
 
     /// An entry of a version before (`prom-cache 1`, whose checksum was
-    /// FNV-1a, and `prom-cache 2`) is not read, even for the same key and
-    /// text.
+    /// FNV-1a, `prom-cache 2` and `prom-cache 3`) is not read, even for the
+    /// same key and text.
     #[test]
     fn an_entry_of_another_version_is_not_read() {
         let e = entry_bytes("k", "text", b"payload");
@@ -627,9 +629,11 @@ mod tests {
             .extend_from_slice(&fnv(FNV_START, b"payload").to_le_bytes());
         w.buf.extend_from_slice(b"payload");
         assert_eq!(entry_payload(&w.buf, "k", "text"), None);
-        let mut two = b"prom-cache 2\n".to_vec();
-        two.extend_from_slice(&e[MAGIC.len()..]);
-        assert_eq!(entry_payload(&two, "k", "text"), None);
+        for before in [b"prom-cache 2\n", b"prom-cache 3\n"] {
+            let mut old = before.to_vec();
+            old.extend_from_slice(&e[MAGIC.len()..]);
+            assert_eq!(entry_payload(&old, "k", "text"), None);
+        }
     }
 
     /// An entry of `.prom-cache/selfhost/` whose payload is cut or changed
