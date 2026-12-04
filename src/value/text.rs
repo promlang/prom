@@ -1024,4 +1024,55 @@ mod tests {
             t.push_str(" and more");
         }
     }
+
+    /// A text appended to when handed over gives what `push_str` of a copy
+    /// gives: in place when its string is held once, into a new one when
+    /// another text holds it, and when what is appended is a view of the
+    /// same string (it may move as it grows).
+    #[test]
+    fn texts_handed_over_are_appended_to() {
+        let mut t = Text::from("a text longer than a text kept in place");
+        let mut want = t.as_str().to_string();
+        for k in 0..40 {
+            let more = match k % 4 {
+                0 => Text::from(","),
+                1 => Text::from("é and a piece longer than fourteen"),
+                // A view of the very string appended to.
+                2 => t.split_byte(b' ', false).swap_remove(1),
+                _ => t.clone(),
+            };
+            want.push_str(more.as_str());
+            let held = (k % 5 == 0).then(|| t.clone());
+            t = t.concat_taken(&more);
+            assert_eq!(t.as_str(), want);
+            assert_eq!(t.char_len(), want.chars().count());
+            if let Some(h) = held {
+                assert!(want.starts_with(h.as_str()));
+            }
+            if want.len() > 4000 {
+                t = Text::from("x");
+                want = "x".into();
+            }
+        }
+        let short = Text::from("ab").concat_taken(&Text::from("cd"));
+        assert_eq!((short.as_str(), short.is_inline()), ("abcd", true));
+    }
+
+    /// Whole numbers are written as `Display` writes them, kept in place
+    /// when 14 characters or fewer.
+    #[test]
+    fn whole_numbers_are_written_as_display_writes_them() {
+        let mut ns = vec![0, 1, -1, 9, -9, 10, i64::MAX, i64::MIN, i64::MIN + 1];
+        for k in 0..19 {
+            let p = 10i64.pow(k);
+            ns.extend([p, p - 1, -p, 1 - p, p + 1]);
+        }
+        for n in ns {
+            let t = Text::of_int(n);
+            let want = n.to_string();
+            assert_eq!(t.as_str(), want);
+            assert_eq!(t.is_inline(), want.len() <= INLINE, "{n}");
+            assert!(t.same(&Text::from(want.as_str())), "{n}");
+        }
+    }
 }

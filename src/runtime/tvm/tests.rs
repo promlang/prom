@@ -950,3 +950,57 @@ fn values_shared_by_branches_that_run_at_once() {
     }
     count_blocks(false);
 }
+
+/// `integer_of`'s quick way (a sign and at most 18 digits) gives what the
+/// general number reader gives, whole numbers only, on every text near it.
+#[test]
+fn integers_read_quickly_are_those_numbers_read() {
+    let mut texts: Vec<String> = [
+        "",
+        "-",
+        "+",
+        "0",
+        "-0",
+        "00",
+        "007",
+        "-007",
+        "1_000",
+        "1.5",
+        "1.",
+        ".5",
+        "-.5",
+        "+5",
+        " 5",
+        "5 ",
+        "12a",
+        "a12",
+        "٣",
+        "1e5",
+        "--1",
+        "9223372036854775807",
+        "-9223372036854775808",
+        "9223372036854775808",
+        "-9223372036854775809",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    for k in 1..=21 {
+        let nines = "9".repeat(k);
+        let ones = "1".repeat(k);
+        texts.extend([
+            nines.clone(),
+            format!("-{nines}"),
+            ones.clone(),
+            format!("-{ones}"),
+        ]);
+        texts.push(format!("{}0", "1".repeat(k)));
+    }
+    for t in texts {
+        let want = match crate::runtime::number_of(&t) {
+            Some(Value::Int(n)) => Some(n),
+            _ => None,
+        };
+        assert_eq!(super::kernel::integer_of(&t), want, "{t:?}");
+    }
+}
