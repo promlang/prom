@@ -119,6 +119,36 @@ flow fused t as text and n as integer and p as point, gives list of integer:
     add k to out
     finish with out
 
+flow superops n as integer and c as color and s as shape and p as point, gives list of integer:
+    set out to []
+    for each i from n - 2 to n + 3:
+        add div(i, 4) to out
+        add rem(i, 4) to out
+        add div(i, 7) to out
+        add rem(i, 7) to out
+        add i * 3 to out
+        add 0 - i to out
+    when c is red:
+        add 1 to out
+    when c is green:
+        add 2 to out
+    otherwise:
+        add 3 to out
+    when s is circle:
+        add s.radius to out
+    when s is dot:
+        add s.line to out
+    otherwise:
+        add 0 to out
+    if p.label is missing:
+        add 5 to out
+    if not (p.x > 3):
+        add 6 to out
+    set q to p with x: n, y: rem(n, 9)
+    set r to q with label: "made"
+    add r.x - r.y to out
+    finish with out
+
 flow num_ops a as number and b as number, gives list of number:
     finish with [a + b, a - b, a * b, -a]
 
@@ -502,6 +532,16 @@ fn edges_give_what_the_virtual_machine_gives() {
                 .collect(),
         )
     };
+    // A shape of option `o`, with its fields.
+    let shape = |o: &str| {
+        let mut f = vec![("kind", Value::Choice(o.into())), ("line", int(3))];
+        match o {
+            "circle" => f.push(("radius", int(4))),
+            "square" => f.push(("side", int(5))),
+            _ => {}
+        }
+        Value::record(f.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
+    };
     let cases: Vec<(&str, Vec<(&str, Value)>)> = vec![
         ("int_add", vec![("a", int(i64::MAX)), ("b", int(1))]),
         ("int_sub", vec![("a", int(i64::MIN)), ("b", int(1))]),
@@ -525,6 +565,35 @@ fn edges_give_what_the_virtual_machine_gives() {
         ("int_div", vec![("a", int(i64::MIN)), ("b", int(-1))]),
         ("int_rem", vec![("a", int(7)), ("b", int(-2))]),
         ("int_rem", vec![("a", int(-7)), ("b", int(2))]),
+        ("int_rem", vec![("a", int(i64::MIN)), ("b", int(-1))]),
+        ("int_rem", vec![("a", int(7)), ("b", int(0))]),
+        (
+            "superops",
+            vec![
+                ("n", int(-9)),
+                ("c", Value::Choice("green".into())),
+                ("s", shape("dot")),
+                ("p", point(2, 0)),
+            ],
+        ),
+        (
+            "superops",
+            vec![
+                ("n", int(i64::MAX - 3)),
+                ("c", Value::Choice("red".into())),
+                ("s", shape("circle")),
+                ("p", point(9, 0)),
+            ],
+        ),
+        (
+            "superops",
+            vec![
+                ("n", int(i64::MIN + 2)),
+                ("c", Value::Choice("blue".into())),
+                ("s", shape("square")),
+                ("p", point(9, 0)),
+            ],
+        ),
         (
             "int_cmp",
             vec![("a", int(i64::MAX)), ("b", int(i64::MAX - 1))],
@@ -762,7 +831,16 @@ fn miri_flows_run_typed() {
         ),
         ("structural_list", vec![("t", text("x")), ("n", int(1))]),
         ("wide_with", vec![("w", wide), ("t", text("t"))]),
-        ("shape_area", vec![("s", circle)]),
+        ("shape_area", vec![("s", circle.clone())]),
+        (
+            "superops",
+            vec![
+                ("n", int(-9)),
+                ("c", Value::Choice("green".into())),
+                ("s", circle),
+                ("p", point(2, Some("l"))),
+            ],
+        ),
         (
             "text_part",
             vec![

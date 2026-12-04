@@ -141,7 +141,19 @@ impl Flow {
                     )
                 })
                 .collect();
-            ops::decode(&self.tir, &prog.layouts, &self.slots, &callees)
+            let code = ops::decode(&self.tir, &prog.layouts, &self.slots, &callees);
+            // A debugging aid, as `PROM_TIR_DUMP`: the operations of the
+            // flows named, as the typed engine first makes them.
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Ok(names) = std::env::var("PROM_OPS_DUMP")
+                && names.split(',').any(|n| n == self.tir.name)
+            {
+                eprintln!("ops flow {}:", self.tir.name);
+                for (i, op) in code.ops.iter().enumerate() {
+                    eprintln!("  {i:4} {op:?}");
+                }
+            }
+            code
         })
     }
 
@@ -280,13 +292,16 @@ const KEPT_TEXT: &str = "typed program";
 
 /// The engine's stack of frames: chunks of words that never move, so that
 /// the address of a frame stays good while flows it runs push theirs.
-#[derive(Default)]
 pub(crate) struct Stack {
     /// Each chunk's words and how many: reached only through these
     /// pointers (frames below the top keep theirs while others are made).
     chunks: Vec<(*mut u64, usize)>,
     chunk: usize,
     top: usize,
+    /// `chunks[chunk]` (null and 0 before the first frame), so that a
+    /// frame that fits is one comparison away.
+    cur: *mut u64,
+    cur_len: usize,
     /// The values that crossed between typed memory and `Value`s in this
     /// run, so that one that crosses again is not converted again.
     cx: crate::typed::Crossings,
@@ -390,7 +405,8 @@ struct Saved {
     fr: *mut u8,
     /// The operation after the `Call`.
     pc: u32,
-    call: u32,
+    /// Where what the callee gives goes: the `Call`'s register, in `fr`.
+    out: *mut u8,
     /// Where the stack was before the callee's frame.
     mark: Mark,
 }
@@ -404,7 +420,28 @@ struct Mark {
 
 const CHUNK_WORDS: usize = 1 << 16;
 
+impl Default for Stack {
+    fn default() -> Stack {
+        Stack {
+            chunks: vec![],
+            chunk: 0,
+            top: 0,
+            cur: std::ptr::null_mut(),
+            cur_len: 0,
+            cx: Default::default(),
+            layouts: None,
+            saved: vec![],
+            #[cfg(prom_native)]
+            native: Default::default(),
+            given: None,
+            take: None,
+            taken: None,
+        }
+    }
+}
+
 impl Stack {
+    #[inline(always)]
     fn mark(&self) -> Mark {
         Mark {
             chunk: self.chunk,
@@ -417,8 +454,34 @@ impl Stack {
     /// of every type that dropping frees nothing for). The others are
     /// written before they are read (the verifier proves it): in debug
     /// builds they are filled with a pattern no value has instead.
-    #[inline]
+    #[inline(always)]
     fn push(&mut self, words: usize, zero: &[(u32, u32)]) -> *mut u8 {
+        if self.top + words > self.cur_len {
+            self.next_chunk(words);
+        }
+        // SAFETY: `words` words of the chunk from `top` are free.
+        unsafe {
+            let frame = self.cur.add(self.top);
+            if cfg!(debug_assertions) {
+                std::ptr::write_bytes(frame, 0xAB, words);
+            }
+            for &(from, to) in zero {
+                let (at, n) = (from as usize / 8, (to - from) as usize / 8);
+                match n {
+                    1 => frame.add(at).write(0),
+                    _ => std::ptr::write_bytes(frame.add(at), 0, n),
+                }
+            }
+            self.top += words;
+            frame as *mut u8
+        }
+    }
+
+    /// Room for a frame of `words` words: the next chunk, made (or made
+    /// larger) if it must be.
+    #[cold]
+    #[inline(never)]
+    fn next_chunk(&mut self, words: usize) {
         let new_chunk = |n: usize| {
             let n = CHUNK_WORDS.max(n);
             (
@@ -442,23 +505,15 @@ impl Stack {
                 self.chunks[self.chunk] = new_chunk(words);
             }
         }
-        // SAFETY: `words` words of the chunk from `top` are free.
-        unsafe {
-            let frame = self.chunks[self.chunk].0.add(self.top);
-            if cfg!(debug_assertions) {
-                std::ptr::write_bytes(frame, 0xAB, words);
-            }
-            for &(from, to) in zero {
-                std::ptr::write_bytes(frame.add(from as usize / 8), 0, (to - from) as usize / 8);
-            }
-            self.top += words;
-            frame as *mut u8
-        }
+        (self.cur, self.cur_len) = self.chunks[self.chunk];
     }
 
-    #[inline]
+    #[inline(always)]
     fn pop(&mut self, m: Mark) {
-        self.chunk = m.chunk;
+        if m.chunk != self.chunk {
+            self.chunk = m.chunk;
+            (self.cur, self.cur_len) = self.chunks[m.chunk];
+        }
         self.top = m.top;
     }
 }
@@ -591,31 +646,113 @@ unsafe fn t_record_plan(l: &Layouts, plan: &ops::RecordPlan, fr: *mut u8) {
     }
 }
 
+/// Runs `Inst::With`s by their plan (`Op::With`): the record moved from
+/// `src` to `dst` (a block held more than once copied), each field given
+/// its value.
+///
+/// # Safety
+///
+/// `plan` is that of the flow whose frame is `fr`; the record and the
+/// values are there to be given.
+#[inline(always)]
+unsafe fn t_with_plan(l: &Layouts, plan: &ops::WithPlan, fr: *mut u8) {
+    // SAFETY: as the caller promises.
+    unsafe {
+        let size = plan.size as usize;
+        let base = if plan.boxed {
+            let b = block_of(fr.add(plan.src as usize));
+            let b = if Layouts::held_once(b) {
+                b
+            } else {
+                with_copy(l, plan.ty, b)
+            };
+            (fr.add(plan.dst as usize) as *mut *mut u8).write(b);
+            b.add(8)
+        } else {
+            if plan.dst != plan.src {
+                copy_bytes(fr.add(plan.dst as usize), fr.add(plan.src as usize), size);
+            }
+            fr.add(plan.dst as usize)
+        };
+        for f in plan.fields.iter() {
+            let (to, from) = (base.add(f.off as usize), fr.add(f.val as usize));
+            match f.drop {
+                false => copy_bytes(to, from, f.size as usize),
+                true => with_drop(l, f, to, from),
+            }
+            if let Some(bit) = f.bit {
+                Layouts::put_bit(base.add(plan.absent as usize), bit, false);
+            }
+        }
+    }
+}
+
+/// A copy of the boxed record `b` of type `ty` in a block of its own
+/// (`b` held more than once: one count of it let go).
+#[inline(never)]
+unsafe fn with_copy(l: &Layouts, ty: TypeId, b: *mut u8) -> *mut u8 {
+    let (body, _) = record_of(l, ty);
+    // SAFETY: a block of a record of `ty`.
+    unsafe {
+        let copy = Layouts::new_block(8 + body.size);
+        l.copy_body(body, b.add(8), copy.add(8));
+        l.release_block(ty, b);
+        copy
+    }
+}
+
+/// A field that holds pointers given the value at `from`: the value kept
+/// aside first (it may be a view inside the old one), the old one dropped.
+#[inline(never)]
+unsafe fn with_drop(l: &Layouts, f: &ops::WithField, to: *mut u8, from: *const u8) {
+    let size = f.size as usize;
+    let mut tmp = [0u64; 32];
+    let mut big = vec![];
+    let keep: *mut u8 = if size <= 256 {
+        tmp.as_mut_ptr() as *mut u8
+    } else {
+        big = vec![0u64; size.div_ceil(8)];
+        big.as_mut_ptr() as *mut u8
+    };
+    // SAFETY: a field of `size` bytes at `to`, a value of its type at
+    // `from`.
+    unsafe {
+        std::ptr::copy_nonoverlapping(from, keep, size);
+        l.drop_value(f.ty, to);
+        std::ptr::copy_nonoverlapping(keep, to, size);
+    }
+    drop(big);
+}
+
 /// Copies `size` bytes (a register's value) from `src` to `dst`; the two
 /// may be the same.
 #[inline(always)]
 unsafe fn copy_bytes(dst: *mut u8, src: *const u8, size: usize) {
     // SAFETY: as the caller promises: both hold `size` bytes, aligned to 8
     // when `size` is a multiple of 8.
+    // Tests in turn, not a `match` (which would be a table of places, a
+    // jump the processor often guesses wrong in the engine's loop).
     unsafe {
-        match size {
-            0 => {}
-            1 => *dst = *src,
-            8 => (dst as *mut W).write((src as *const W).read()),
-            16 => {
-                let (a, b) = ((src as *const W).read(), (src as *const W).add(1).read());
-                (dst as *mut W).write(a);
-                (dst as *mut W).add(1).write(b);
+        let (s, d) = (src as *const W, dst as *mut W);
+        if size == 8 {
+            d.write(s.read());
+        } else if size == 24 {
+            let (a, b, c) = (s.read(), s.add(1).read(), s.add(2).read());
+            d.write(a);
+            d.add(1).write(b);
+            d.add(2).write(c);
+        } else if size.is_multiple_of(8) && size <= 64 {
+            let mut k = 0;
+            while k < size {
+                // One word at a time (not a call of `memmove`).
+                std::hint::black_box(());
+                d.add(k / 8).write(s.add(k / 8).read());
+                k += 8;
             }
-            24 => {
-                let s = src as *const W;
-                let (a, b, c) = (s.read(), s.add(1).read(), s.add(2).read());
-                let d = dst as *mut W;
-                d.write(a);
-                d.add(1).write(b);
-                d.add(2).write(c);
-            }
-            _ => std::ptr::copy(src, dst, size),
+        } else if size == 1 {
+            *dst = *src;
+        } else {
+            std::ptr::copy(src, dst, size);
         }
     }
 }
@@ -1519,6 +1656,9 @@ impl<'p> Runtime<'p, '_> {
     fn t_exec(&mut self, prog: &'p Program, fl: &'p Flow, fr: *mut u8, entry: BlockId) -> Out {
         let (mut fl, mut fr) = (fl, fr);
         let mut code = fl.code(prog);
+        // The operations, held here: the frame's words are written through
+        // raw pointers, which could otherwise be `code`'s.
+        let mut ops: *const Op = code.ops.as_ptr();
         let l = &prog.layouts;
         let base = self.tvm.saved.len();
         let mut pc = code.starts[entry as usize] as usize;
@@ -1562,7 +1702,7 @@ impl<'p> Runtime<'p, '_> {
             debug_assert!(pc < code.ops.len());
             // SAFETY: every jump goes to an operation of the flow, and every
             // block ends with one that jumps, returns or fails.
-            let op = unsafe { *code.ops.get_unchecked(pc) };
+            let op = unsafe { *ops.add(pc) };
             pc += 1;
             // SAFETY (each arm): the TIR is verified, so each operand holds a
             // value of its type where it is read, and the counts balance
@@ -1666,7 +1806,6 @@ impl<'p> Runtime<'p, '_> {
                     Op::BrICmp {
                         op,
                         exact,
-                        dst,
                         a,
                         b,
                         t,
@@ -1676,9 +1815,29 @@ impl<'p> Runtime<'p, '_> {
                             true => cmp_i64(op, int(fr, a), int(fr, b)),
                             false => cmp_f64(op, int(fr, a) as f64, int(fr, b) as f64),
                         };
-                        wr(fr, dst, u64::from(c));
                         pc = if c { t } else { f } as usize;
                         continue;
+                    }
+                    Op::ForStep {
+                        i,
+                        n,
+                        k,
+                        body,
+                        exit,
+                    } => {
+                        let (x, n) = (int(fr, i), int(fr, n));
+                        if x == n {
+                            pc = exit as usize;
+                            continue;
+                        }
+                        match x.checked_add(i64::from(k)) {
+                            Some(x) => {
+                                wr(fr, i, x as u64);
+                                pc = if x <= n { body } else { exit } as usize;
+                                continue;
+                            }
+                            None => Halt::Error("number too large".into()),
+                        }
                     }
                     Op::IAddK { dst, a, k } => match int(fr, a).checked_add(i64::from(k)) {
                         Some(v) => {
@@ -1694,18 +1853,63 @@ impl<'p> Runtime<'p, '_> {
                         }
                         None => Halt::Error("number too large".into()),
                     },
-                    Op::BrICmpK {
-                        op,
-                        exact,
-                        a,
-                        k,
-                        t,
-                        f,
-                    } => {
-                        let c = match exact {
-                            true => cmp_i64(op, int(fr, a), i64::from(k)),
-                            false => cmp_f64(op, int(fr, a) as f64, f64::from(k)),
-                        };
+                    Op::IMulK { dst, a, k } => match int(fr, a).checked_mul(k) {
+                        Some(v) => {
+                            wr(fr, dst, v as u64);
+                            continue;
+                        }
+                        None => Halt::Error("number too large".into()),
+                    },
+                    Op::IDiv { dst, a, b } => {
+                        let (x, y) = (int(fr, a), int(fr, b));
+                        if y != 0 && !(y == -1 && x == i64::MIN) {
+                            let q = x / y;
+                            let q = if x % y != 0 && ((x < 0) != (y < 0)) {
+                                q - 1
+                            } else {
+                                q
+                            };
+                            wr(fr, dst, q as u64);
+                            continue;
+                        }
+                        div_rem_failure("div", y)
+                    }
+                    Op::IRem { dst, a, b } => {
+                        let (x, y) = (int(fr, a), int(fr, b));
+                        if y != 0 && !(y == -1 && x == i64::MIN) {
+                            let r = x % y;
+                            let r = if r != 0 && ((r < 0) != (y < 0)) {
+                                r + y
+                            } else {
+                                r
+                            };
+                            wr(fr, dst, r as u64);
+                            continue;
+                        }
+                        div_rem_failure("rem", y)
+                    }
+                    Op::IDivK { dst, a, k } => {
+                        // Above zero (`ops::decode` makes no other): never
+                        // fails, and rounding down is Euclid's.
+                        std::hint::assert_unchecked(k > 0);
+                        wr(fr, dst, int(fr, a).div_euclid(k) as u64);
+                        continue;
+                    }
+                    Op::IRemK { dst, a, k } => {
+                        std::hint::assert_unchecked(k > 0);
+                        wr(fr, dst, int(fr, a).rem_euclid(k) as u64);
+                        continue;
+                    }
+                    Op::IShrK { dst, a, s } => {
+                        wr(fr, dst, (int(fr, a) >> s) as u64);
+                        continue;
+                    }
+                    Op::IAndK { dst, a, m } => {
+                        wr(fr, dst, (int(fr, a) & m) as u64);
+                        continue;
+                    }
+                    Op::BrICmpK { op, a, k, t, f } => {
+                        let c = cmp_i64(op, int(fr, a), i64::from(k));
                         pc = if c { t } else { f } as usize;
                         continue;
                     }
@@ -1729,6 +1933,23 @@ impl<'p> Runtime<'p, '_> {
                         };
                         let c = text_eq(fr.add(a as usize), y) != ne;
                         pc = if c { t } else { f } as usize;
+                        continue;
+                    }
+                    Op::BrWord { src, w, t, f } => {
+                        pc = if rd(fr, src) == w { t } else { f } as usize;
+                        continue;
+                    }
+                    Op::BrByte { src, b, t, f } => {
+                        pc = if byte(fr, src) == b { t } else { f } as usize;
+                        continue;
+                    }
+                    Op::BrVariant { src, o, t, f } => {
+                        let b = rdp(fr, src) as *const u64;
+                        pc = if b.add(1).read() == u64::from(o) {
+                            t
+                        } else {
+                            f
+                        } as usize;
                         continue;
                     }
                     Op::BrCharTest { x, f, t, no } => {
@@ -1903,8 +2124,10 @@ impl<'p> Runtime<'p, '_> {
                         continue;
                     }
                     Op::Call { call } => {
-                        let plan = &code.plans[call as usize];
-                        let callee = &prog.flows[plan.callee as usize];
+                        debug_assert!((call as usize) < code.plans.len());
+                        let plan = code.plans.get_unchecked(call as usize);
+                        debug_assert!((plan.callee as usize) < prog.flows.len());
+                        let callee = prog.flows.get_unchecked(plan.callee as usize);
                         // `native`: the callee may be compiled by now
                         // (`t_call` runs its code).
                         if !callee.runs_typed()
@@ -1929,13 +2152,14 @@ impl<'p> Runtime<'p, '_> {
                                 fl: fl as *const Flow,
                                 fr,
                                 pc: pc as u32,
-                                call,
+                                out: fr.add(plan.out as usize),
                                 mark,
                             });
                             self.depth += 1;
                             fl = callee;
                             fr = nf;
                             code = fl.code(prog);
+                            ops = code.ops.as_ptr();
                             pc = code.starts[0] as usize;
                             continue;
                         }
@@ -1965,30 +2189,137 @@ impl<'p> Runtime<'p, '_> {
                         pc = code.starts[b as usize] as usize;
                         continue;
                     }
+                    Op::Narrow {
+                        kind,
+                        b,
+                        dst,
+                        src,
+                        size,
+                        i,
+                        off,
+                    } => {
+                        let missing = match kind {
+                            0 => rd(fr, src + off) == 0,
+                            1 => rd(fr, src + off) == 1,
+                            _ => byte(fr, src + off) == b,
+                        };
+                        if !missing {
+                            copy_bytes(fr.add(dst as usize), fr.add(src as usize), size as usize);
+                            continue;
+                        }
+                        match self.t_inst(prog, fl, fr, code.insts.get_unchecked(i as usize)) {
+                            Ok(()) => continue,
+                            Err(h) => h,
+                        }
+                    }
+                    Op::OptField8 {
+                        dst,
+                        src,
+                        off,
+                        o,
+                        i,
+                    } => {
+                        let b = rdp(fr, src);
+                        if (b.add(8) as *const u64).read() == u64::from(o) {
+                            wrw(fr, dst, (b.add(off as usize) as *const W).read());
+                            continue;
+                        }
+                        match self.t_inst(prog, fl, fr, code.insts.get_unchecked(i as usize)) {
+                            Ok(()) => continue,
+                            Err(h) => h,
+                        }
+                    }
+                    Op::TableGet {
+                        dst,
+                        table,
+                        key,
+                        tty,
+                        dty,
+                    } => {
+                        table_get(
+                            l,
+                            tty,
+                            dty,
+                            rdp(fr, table),
+                            &*(fr.add(key as usize) as *const Text),
+                            fr.add(dst as usize),
+                        );
+                        continue;
+                    }
+                    Op::TableHas {
+                        dst,
+                        table,
+                        key,
+                        item,
+                    } => {
+                        let k = &*(fr.add(key as usize) as *const Text);
+                        let v = l.table_item(item, rdp(fr, table), k.as_str()).is_some();
+                        wr(fr, dst, u64::from(v));
+                        continue;
+                    }
+                    Op::SwitchOption { src, tab, variant } => {
+                        let o = match variant {
+                            true => (rdp(fr, src) as *const u64).add(1).read(),
+                            // An option's word is odd (a text's is not).
+                            false => match rd(fr, src) {
+                                w if w & 1 == 1 => w >> 1,
+                                _ => u64::MAX,
+                            },
+                        };
+                        let tab = code.jumps.get_unchecked(tab as usize);
+                        // The last place: the default.
+                        let k = (o as usize).min(tab.len() - 1);
+                        pc = *tab.get_unchecked(k) as usize;
+                        continue;
+                    }
+                    Op::With { plan } => {
+                        t_with_plan(l, code.withs.get_unchecked(plan as usize), fr);
+                        continue;
+                    }
+                    Op::Push {
+                        list,
+                        val,
+                        size,
+                        ty,
+                    } => {
+                        let b = rdp(fr, list);
+                        let size = size as usize;
+                        if b != Layouts::empty_list_block() && Layouts::held_once(b) {
+                            let (len, cap) = Layouts::list_len_cap(b);
+                            if len < cap {
+                                copy_bytes(b.add(24 + len * size), fr.add(val as usize), size);
+                                (b.add(8) as *mut usize).write(len + 1);
+                                continue;
+                            }
+                        }
+                        push_item(
+                            l,
+                            ty,
+                            fr.add(list as usize) as *mut *mut u8,
+                            fr.add(val as usize),
+                        );
+                        continue;
+                    }
                     Op::Switch { src, table } => {
                         let b = self.t_switch(prog, fl, fr, src, table);
                         pc = code.starts[b as usize] as usize;
                         continue;
                     }
-                    Op::Ret { src } => {
+                    Op::Ret { src, at, size } => {
                         if self.tvm.saved.len() == base {
                             return Ok(src);
                         }
                         // Back to the flow that ran this one.
-                        let back = self.tvm.saved.pop().expect("a flow to go back to");
+                        let back = self.tvm.saved.pop().unwrap_unchecked();
                         self.depth -= 1;
                         // SAFETY: a flow of the program, which outlives the run.
                         let caller: &'p Flow = &*back.fl;
-                        let dst = caller.code(prog).plans[back.call as usize].dst;
-                        copy_bytes(
-                            caller.at(back.fr, dst),
-                            fl.at(fr, src),
-                            fl.slot(src).size as usize,
-                        );
+                        copy_bytes(back.out, fr.add(at as usize), size as usize);
                         self.tvm.pop(back.mark);
                         fl = caller;
                         fr = back.fr;
                         code = fl.code(prog);
+                        ops = code.ops.as_ptr();
                         pc = back.pc as usize;
                         continue;
                     }
@@ -3190,19 +3521,28 @@ unsafe fn text_eq(x: *const u8, y: *const u8) -> bool {
 }
 
 /// The failure of integer arithmetic past the integers.
+/// How `div` or `rem` by `y` fails: by zero, or the least integer by -1.
+#[cold]
+#[inline(never)]
+fn div_rem_failure(name: &str, y: i64) -> Halt {
+    match y {
+        0 => Halt::Error(format!("`{name}`: division by zero")),
+        _ => Halt::Error("number too large".into()),
+    }
+}
+
 fn too_large() -> Halt {
     Halt::Error("number too large".into())
 }
 
+/// For each comparison, whether it holds when the first is less (bit 0),
+/// the same (bit 1), greater (bit 2): a comparison without a branch.
+const CMP_HOLDS: [u8; 6] = [0b010, 0b101, 0b001, 0b011, 0b100, 0b110];
+
+#[inline(always)]
 fn cmp_i64(op: CmpOp, x: i64, y: i64) -> bool {
-    match op {
-        CmpOp::Eq => x == y,
-        CmpOp::Ne => x != y,
-        CmpOp::Lt => x < y,
-        CmpOp::Le => x <= y,
-        CmpOp::Gt => x > y,
-        CmpOp::Ge => x >= y,
-    }
+    let ord = u32::from(x > y) + u32::from(x >= y);
+    (CMP_HOLDS[op as usize] >> ord) & 1 != 0
 }
 
 fn cmp_f64(op: CmpOp, x: f64, y: f64) -> bool {
