@@ -54,7 +54,7 @@ blocks has:
 
 # What reading one line in structure mode gives back.
 line_read has:
-    tokens: list of token
+    tokens: list of token  "the tokens of the file so far: those given, then this line's"
     depth: integer   "how many brackets are still open at the end of the line"
     ended: yes/no    "the line ended a statement (it gave a newline token)"
     carried: token   "a text left open by a `\\` at the very end of the line; its kind is \"nothing\" when there is none"
@@ -92,7 +92,7 @@ flow lexed_of source as text, gives lexed:
     set levels to [0]          # how far each open block is indented
     set depth to 0             # how many brackets are open
     set carried to { kind: "nothing", text: "", line: 0, col: 0 }
-    set statement to []        # the tokens of the statement being read
+    set statement to 0         # how many tokens come before the statement being read
     set problems to []
     set line_number to 1
 
@@ -125,20 +125,19 @@ flow lexed_of source as text, gives lexed:
                     set problems to problems + change.problems
 
         if not skip:
+            if depth is 0 and carried.kind is "nothing":
+                set statement to count(tokens)
             set read to run read_line with has_newline: line_number < line_count
-            for each t in read.tokens:
-                add t to tokens
-                add t to statement
+            set tokens to read.tokens
             set depth to read.depth
             set carried to read.carried
             set problems to problems + read.problems
             if read.ended:
-                if run is_prompt_header with header: statement:
+                if run is_prompt_header with from: statement:
                     set block to run read_prompt with level: last(levels)
                     for each t in block.tokens:
                         add t to tokens
                     set line_number to block.last_line
-                set statement to []
         set line_number to line_number + 1
 
     # The end of the file: close the last line and every open block.
@@ -221,8 +220,9 @@ flow open_blocks levels as list of integer and width as integer and line_number 
 
 # ----- one line of code -----
 
-flow read_line line as text and line_number as integer and start as integer and depth as integer and carried as token and has_newline as yes/no, gives line_read:
-    set found to []
+# The tokens of the line are added to `tokens`, the file's so far.
+flow read_line line as text and line_number as integer and start as integer and depth as integer and carried as token and has_newline as yes/no and tokens as list of token, gives line_read:
+    set found to tokens
     set problems to []
     set brackets to depth
     set size to length(line)
@@ -471,12 +471,12 @@ flow symbol_at pair as text, gives text:
 # ----- prompt blocks -----
 
 # A statement that starts with `ask` and ends with `:` is followed by a
-# prompt block.
-flow is_prompt_header header as list of token, gives yes/no:
-    set size to count(header)
-    if size < 2:
+# prompt block. The statement is the tokens after the first `from`.
+flow is_prompt_header tokens as list of token and from as integer, gives yes/no:
+    set size to count(tokens)
+    if size - from < 2:
         finish with no
-    finish with header[1].kind is "keyword" and header[1].text is "ask" and header[size - 1].text is ":" and header[size - 1].kind is "symbol" and last(header).kind is "newline"
+    finish with tokens[from + 1].kind is "keyword" and tokens[from + 1].text is "ask" and tokens[size - 1].text is ":" and tokens[size - 1].kind is "symbol" and last(tokens).kind is "newline"
 
 # The lines after the header, read as they are: one prompt token, then a
 # newline token at the end of its last line.

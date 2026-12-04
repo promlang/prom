@@ -26,12 +26,20 @@
 #
 # Try it:  prom run selfhost/parser.prom --flow tree_of "set x to 1"
 
-# The tokens of the part of the file being parsed.
+# The tokens of the part of the file being parsed: tokens `first + 1` to
+# `first + size - 1` of the file, then its end of file (token `size` of the
+# part, whatever follows the part in the file).
 cursor has:
-    codes: list of text    "for each token, what it is: a keyword, a symbol or a word the parser looks for (`to`, `with`, ...) as written; otherwise name, text, integer, number, prompt, newline, indent, dedent or eof"
-    tokens: list of lexer.token  "the tokens; the last one is always eof"
+    codes: list of text    "for each token of the file, what it is: a keyword, a symbol or a word the parser looks for (`to`, `with`, ...) as written; otherwise name, text, integer, number, prompt, newline, indent, dedent or eof"
+    tokens: list of lexer.token  "the tokens of the file; the last one is always eof"
     source_lines: list of text  "the lines of the file, to find where a token ends"
-    size: integer  "how many tokens there are"
+    first: integer  "how many tokens of the file come before the part"
+    size: integer  "how many tokens the part has, its end of file included"
+
+# A part of the file: `size` tokens after the first `first`.
+chunk has:
+    first: integer
+    size: integer
 
 # Where the parser is.
 spot has:
@@ -104,60 +112,69 @@ flow read_of source as text, gives file_read:
     set problems to lexed.problems
     set source_lines to lines(source)
     set chunks to run chunks_of
+    set codes to []
+    for each t in tokens:
+        add (run code_of with t: t) to codes
     set declarations to []
-    set waiting to []          # chunks that must be read together with the next one
+    set waiting to 0           # tokens of chunks that must be read together with the next one
     set total to count(chunks)
     set position to 0
     # The file ends where its end of file token is: after its last character.
     set ending to last(tokens)
     for each chunk in chunks:
         set position to position + 1
-        set window to waiting + chunk
-        set cur to run cursor_of with tokens: window
+        set cur to cursor:
+            codes: codes
+            tokens: tokens
+            source_lines: source_lines
+            first: chunk.first - waiting
+            size: waiting + chunk.size + 1
         set indented_next to no
         if position < total:
-            set indented_next to chunks[position + 1][1].kind is one of "indent", "prompt"
+            set indented_next to tokens[chunks[position + 1].first + 1].kind is one of "indent", "prompt"
         set read to run declarations_in with last: position is total
         if read.ok:
             for each d in value_or(read.declarations, []):
                 add d to declarations
             set problems to problems + read.next.errors
-            set waiting to []
+            set waiting to 0
         else:
-            set waiting to window
+            set waiting to waiting + chunk.size
     finish with file_read:
         tokens: tokens
         tree: { kind: "file", line: 1, col: 1, end_line: ending.line, end_col: ending.col, declarations: declarations }
         problems: problems
 
 # The file is read in chunks, each a line at the top level with the blocks
-# under it: one declaration, or what the parser skips after an error. Each
-# chunk is small, so passing its tokens from flow to flow stays cheap.
+# under it: one declaration, or what the parser skips after an error. A
+# chunk is where its tokens are in the file's: every token but the end of
+# file is in one chunk, in order.
 #
 # A chunk ends where the Rust parser, after an error, stops skipping
 # (`recover_line`): at the end of the line, past the blocks and prompt under
 # it. When a declaration runs past the end of its chunk with an error (a
 # `flow f:` line with no block under it), the Rust parser would go on to skip
 # the next line; then the chunk is read again together with the next one.
-flow chunks_of tokens as list of lexer.token, gives list of list of lexer.token:
+flow chunks_of tokens as list of lexer.token, gives list of chunk:
     set chunks to []
-    set current to []
+    set first to 0             # the tokens before the current chunk
+    set current to 0           # the tokens in it
     set mode to "start"        # start, line, after, prompt or block
     set back to "start"        # the mode to go back to after a block
     set depth to 0             # how deep inside a block
     for each t in tokens:
         # Most tokens are inside a line or a block, and only go with it.
         if mode is "block" and t.kind is not one of "indent", "dedent", "eof":
-            add t to current
+            set current to current + 1
         else if mode is "line" and t.kind is not one of "dedent", "newline", "eof":
-            add t to current
+            set current to current + 1
         else:
             set placed to t.kind is "eof"
             repeat while not placed:
                 set placed to yes
                 set ends_chunk to no
                 if mode is "start":
-                    add t to current
+                    set current to current + 1
                     if t.kind is "newline" or t.kind is "dedent":
                         set ends_chunk to yes
                     else if t.kind is "indent":
@@ -171,17 +188,17 @@ flow chunks_of tokens as list of lexer.token, gives list of list of lexer.token:
                         set ends_chunk to yes
                         set placed to no
                     else:
-                        add t to current
+                        set current to current + 1
                         if t.kind is "newline":
                             set mode to "after"
                 else if mode is "after":
                     if t.kind is "indent":
-                        add t to current
+                        set current to current + 1
                         set mode to "block"
                         set back to "after"
                         set depth to 1
                     else if t.kind is "prompt":
-                        add t to current
+                        set current to current + 1
                         set mode to "prompt"
                     else:
                         set ends_chunk to yes
@@ -189,11 +206,11 @@ flow chunks_of tokens as list of lexer.token, gives list of list of lexer.token:
                 else if mode is "prompt":
                     set mode to "after"
                     if t.kind is "newline":
-                        add t to current
+                        set current to current + 1
                     else:
                         set placed to no
                 else:
-                    add t to current
+                    set current to current + 1
                     if t.kind is "indent":
                         set depth to depth + 1
                     else if t.kind is "dedent":
@@ -202,11 +219,12 @@ flow chunks_of tokens as list of lexer.token, gives list of list of lexer.token:
                             set mode to back
                             set ends_chunk to back is "start"
                 if ends_chunk:
-                    add current to chunks
-                    set current to []
+                    add { first: first, size: current } to chunks
+                    set first to first + current
+                    set current to 0
                     set mode to "start"
-    if count(current) > 0:
-        add current to chunks
+    if current > 0:
+        add { first: first, size: current } to chunks
     finish with chunks
 
 # The declarations in a list of chunks, with an end of file after them.
@@ -244,20 +262,6 @@ flow declarations_in cur as cursor and last as yes/no and indented_next as yes/n
 
 
 # ----- tokens -----
-
-# The tokens of a chunk, in a cursor, with an end of file after them: the
-# file's own (`ending`). `source_lines` are the lines of the file, to
-# measure tokens.
-flow cursor_of tokens as list of lexer.token and source_lines as list of text and ending as lexer.token, gives cursor:
-    set codes to []
-    for each t in tokens:
-        add (run code_of with t: t) to codes
-    add "eof" to codes
-    finish with cursor:
-        codes: codes
-        tokens: tokens + [ending]
-        source_lines: source_lines
-        size: count(tokens) + 1
 
 # Where a token ends: the line and column just after its last character.
 # Names, numbers and texts can be written longer than their `text` (a name
@@ -323,10 +327,10 @@ flow code_of t as lexer.token, gives text:
 # What the token at `at` is (see `code_of`). Past the end, it is the end.
 flow peek cur as cursor and at as integer, gives text:
     if at >= cur.size:
-        finish with cur.codes[cur.size]
+        finish with "eof"
     if at < 1:
         finish with ""
-    finish with cur.codes[at]
+    finish with cur.codes[cur.first + at]
 
 # Whether a token is a name: a word the parser looks for is a name too.
 flow is_name code as text, gives yes/no:
@@ -335,22 +339,28 @@ flow is_name code as text, gives yes/no:
 # The text of the token at `at`: a name, the value of a text, the digits of
 # a number, a whole prompt.
 flow text_at cur as cursor and at as integer, gives text:
-    if at < 1 or at > cur.size:
+    if at < 1 or at >= cur.size:
         finish with ""
-    finish with cur.tokens[at].text
+    finish with cur.tokens[cur.first + at].text
 
 # The line and column of the token at `at`.
 flow place_of cur as cursor and at as integer, gives place:
     if at < 1 or at > cur.size:
         finish with { line: 0, col: 0 }
-    set t to cur.tokens[at]
+    if at is cur.size:
+        set ending to last(cur.tokens)
+        finish with { line: ending.line, col: ending.col }
+    set t to cur.tokens[cur.first + at]
     finish with { line: t.line, col: t.col }
 
 # The line and column just after the token at `at`.
 flow end_of cur as cursor and at as integer, gives place:
     if at < 1 or at > cur.size:
         finish with { line: 0, col: 0 }
-    set t to cur.tokens[at]
+    if at is cur.size:
+        set ending to last(cur.tokens)
+        finish with { line: ending.line, col: ending.col }
+    set t to cur.tokens[cur.first + at]
     # Keywords, symbols and most layout tokens need no look at the source.
     if t.kind is "keyword" or t.kind is "symbol":
         finish with { line: t.line, col: t.col + length(t.text) }
