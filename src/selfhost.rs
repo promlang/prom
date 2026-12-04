@@ -84,6 +84,17 @@ pub fn selfhost() -> &'static Selfhost {
 }
 
 fn load_selfhost(cache: &ParseCache) -> Selfhost {
+    let dir = cache::user_dir();
+    // The typed program kept in the user's cache needs no tree to be
+    // read: it is read while the trees are made, and checked against
+    // them once they are (spec/typed.md §6.14).
+    #[cfg(not(target_arch = "wasm32"))]
+    let ahead = match &dir {
+        Some(d) if Engine::default_engine().takes_typed() => {
+            crate::runtime::KeptAhead::start(d.clone(), program_key())
+        }
+        _ => None,
+    };
     let (project, problems) = project::from_memory_cached(SOURCES, cache, Path::new(""));
     let at = |rel: &str| {
         project
@@ -101,9 +112,13 @@ fn load_selfhost(cache: &ParseCache) -> Selfhost {
     // spec/typed.md §6.10), found by the build of prom (its sources, the
     // selfhost programs among them, and how it was compiled) and the
     // selfhost sources.
-    if let Some(dir) = cache::user_dir() {
+    if let Some(dir) = dir {
         project.shapes.keep_code_in(dir.clone());
         project.shapes.keep_program_in(dir, program_key());
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(ahead) = ahead {
+        project.shapes.read_program_ahead(ahead);
     }
     Selfhost {
         project,
@@ -143,16 +158,16 @@ pub fn on_large_stack<T: Send>(f: impl FnOnce() -> T + Send) -> T {
 }
 
 /// A hash of the selfhost sources built into prom: part of the key of what
-/// `prom check --selfhost` keeps in `.prom-cache/selfhost/`.
+/// `prom check --selfhost` keeps in `.prom-cache/selfhost/`. It is
+/// [`cache::hash128`] of each path and text of [`SOURCES`], as `u64`,
+/// worked out by `build.rs` from the same files (`PROM_SELFHOST_SOURCES_HASH`)
+/// rather than over 400 KB at the start of every `--selfhost` run.
 pub fn sources_hash() -> u64 {
-    static HASH: OnceLock<u64> = OnceLock::new();
-    *HASH.get_or_init(|| {
-        let parts: Vec<&[u8]> = SOURCES
-            .iter()
-            .flat_map(|(path, text)| [path.as_bytes(), text.as_bytes()])
-            .collect();
-        cache::hash128(&parts) as u64
-    })
+    const HASH: u64 = match u64::from_str_radix(env!("PROM_SELFHOST_SOURCES_HASH"), 16) {
+        Ok(h) => h,
+        Err(_) => panic!("PROM_SELFHOST_SOURCES_HASH is a hexadecimal number"),
+    };
+    HASH
 }
 
 /// The key of the selfhost programs' typed program in the user's cache.
@@ -1018,10 +1033,28 @@ mod tests {
         let files = SOURCES.iter().filter(|(p, _)| p.ends_with(".prom")).count();
         assert_eq!(cache.stats(), (files, 0), "a file was read again");
         for m in &project.modules {
-            let (tree, diags) = cache::parse(m.file, &project.sources.get(m.file).text);
+            let text = &project.sources.get(m.file).text;
+            let (tree, diags) = cache::parse(m.file, text);
             assert!(diags.is_empty());
             assert!(cache::same_tree(m.file, &tree, &m.ast), "{}", m.rel);
+            // Its parts, most files have several, decoded one after the
+            // other give the same tree.
+            let parts = cache.prebuilt_parts(text).expect("built into prom");
+            assert!(parts.len() > 1 || text.len() < 20_000, "{}", m.rel);
+            let (one, _) = cache.parse(Path::new(""), m.file, text);
+            assert!(cache::same_tree(m.file, &tree, &one), "{}", m.rel);
         }
+        assert_eq!(cache.stats(), (2 * files, 0), "a file was read again");
+    }
+
+    /// The hash `build.rs` worked out is the hash of [`SOURCES`].
+    #[test]
+    fn the_sources_hash_is_the_sources() {
+        let parts: Vec<&[u8]> = SOURCES
+            .iter()
+            .flat_map(|(path, text)| [path.as_bytes(), text.as_bytes()])
+            .collect();
+        assert_eq!(sources_hash(), cache::hash128(&parts) as u64);
     }
 
     /// A text the trees were not read from is read by the parser.

@@ -131,10 +131,12 @@ impl Bits {
 /// register with pointers, or one per field with pointers and one for the
 /// `extra` word of a record kept in place.
 pub(super) struct Slots {
+    /// Where the slots of each register start, and, last, where the slots
+    /// of the last one end.
     base: Vec<u32>,
-    /// The parts of each register: none (no pointers), `[WHOLE]`, or field
-    /// numbers then [`EXTRA`].
-    pub parts: Vec<Box<[u32]>>,
+    /// The field of each slot (as in `of`), so that the parts of a
+    /// register are a slice of it ([`Slots::parts`]).
+    fields: Vec<u32>,
     /// Whether each register is a record kept in place.
     pub in_place: Vec<bool>,
     /// The part of each slot.
@@ -143,45 +145,51 @@ pub(super) struct Slots {
 
 impl Slots {
     pub fn new(tir: &Tir, layouts: &Layouts) -> Slots {
+        let n = tir.regs.len();
         let mut s = Slots {
-            base: vec![],
-            parts: vec![],
-            in_place: vec![],
-            of: vec![],
+            base: Vec::with_capacity(n + 1),
+            fields: Vec::with_capacity(n),
+            in_place: Vec::with_capacity(n),
+            of: Vec::with_capacity(n),
         };
+        // The parts of each register: none (no pointers), `[WHOLE]`, or
+        // field numbers then [`EXTRA`].
         for (r, info) in tir.regs.iter().enumerate() {
-            let l = layouts.get(info.ty);
-            let (parts, in_place): (Vec<u32>, bool) = if l.pointers.is_empty() {
-                (vec![], false)
-            } else {
-                match &l.kind {
-                    Kind::Record { body, boxed: false } => {
-                        let mut v: Vec<u32> = body
-                            .fields
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, f)| !layouts.get(f.ty).pointers.is_empty())
-                            .map(|(k, _)| k as u32)
-                            .collect();
-                        if body.pointers.iter().any(|p| matches!(p, Ptr::Extra(_))) {
-                            v.push(EXTRA);
-                        }
-                        (v, true)
-                    }
-                    _ => (vec![WHOLE], false),
-                }
-            };
             s.base.push(s.of.len() as u32);
-            for &f in &parts {
+            let mut part = |field: u32| {
+                s.fields.push(field);
                 s.of.push(Part {
                     reg: r as Reg,
-                    field: f,
+                    field,
                 });
+            };
+            let l = layouts.get(info.ty);
+            let mut in_place = false;
+            if !l.pointers.is_empty() {
+                match &l.kind {
+                    Kind::Record { body, boxed: false } => {
+                        for (k, f) in body.fields.iter().enumerate() {
+                            if !layouts.get(f.ty).pointers.is_empty() {
+                                part(k as u32);
+                            }
+                        }
+                        if body.pointers.iter().any(|p| matches!(p, Ptr::Extra(_))) {
+                            part(EXTRA);
+                        }
+                        in_place = true;
+                    }
+                    _ => part(WHOLE),
+                }
             }
-            s.parts.push(parts.into());
             s.in_place.push(in_place);
         }
+        s.base.push(s.of.len() as u32);
         s
+    }
+
+    /// The parts of register `r`, in the order of its slots.
+    pub fn parts(&self, r: Reg) -> &[u32] {
+        &self.fields[self.range(r)]
     }
 
     pub fn len(&self) -> usize {
@@ -189,13 +197,12 @@ impl Slots {
     }
 
     pub fn counted(&self, r: Reg) -> bool {
-        !self.parts[r as usize].is_empty()
+        !self.range(r).is_empty()
     }
 
     /// The slots of register `r`.
     pub fn range(&self, r: Reg) -> Range<usize> {
-        let b = self.base[r as usize] as usize;
-        b..b + self.parts[r as usize].len()
+        self.base[r as usize] as usize..self.base[r as usize + 1] as usize
     }
 
     /// The slots of part `field` of `r`: all of them for [`WHOLE`], none
@@ -205,7 +212,7 @@ impl Slots {
             return self.range(r);
         }
         let b = self.base[r as usize] as usize;
-        match self.parts[r as usize].iter().position(|&f| f == field) {
+        match self.parts(r).iter().position(|&f| f == field) {
             Some(k) => b + k..b + k + 1,
             None => b..b,
         }
@@ -727,22 +734,7 @@ impl Regions {
                 continue;
             }
             for i in &block.code {
-                let mut defs = vec![];
-                let mut c = *i;
-                if let Some(d) = lower_dst(&mut c) {
-                    defs.push(d);
-                }
-                match *i {
-                    Inst::Push { list, .. } => defs.push(list),
-                    Inst::TableSet { table, .. } | Inst::TableRemove { table, .. } => {
-                        defs.push(table)
-                    }
-                    Inst::Together { t } => {
-                        defs.extend(tir.togethers[t as usize].iter().map(|(r, _)| *r))
-                    }
-                    _ => {}
-                }
-                for d in defs {
+                let mut def = |d: Reg| {
                     let have = &mut g.of_reg[d as usize];
                     if *have != u32::MAX && *have != region {
                         return Err(format!(
@@ -750,6 +742,21 @@ impl Regions {
                         ));
                     }
                     *have = region;
+                    Ok(())
+                };
+                let mut c = *i;
+                if let Some(d) = lower_dst(&mut c) {
+                    def(d)?;
+                }
+                match *i {
+                    Inst::Push { list, .. } => def(list)?,
+                    Inst::TableSet { table, .. } | Inst::TableRemove { table, .. } => def(table)?,
+                    Inst::Together { t } => {
+                        for &(r, _) in tir.togethers[t as usize].iter() {
+                            def(r)?;
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
@@ -767,8 +774,10 @@ impl Regions {
 
 /// The register an instruction writes, if any ([`super::lower`]'s view).
 fn lower_dst(i: &mut Inst) -> Option<Reg> {
-    let mut regs = vec![];
-    inst_regs(i, &mut |r| regs.push(*r));
+    let mut first = None;
+    inst_regs(i, &mut |r| {
+        first.get_or_insert(*r);
+    });
     match i {
         Inst::Push { .. }
         | Inst::TableSet { .. }
@@ -778,7 +787,7 @@ fn lower_dst(i: &mut Inst) -> Option<Reg> {
         | Inst::Dup { .. }
         | Inst::Drop { .. }
         | Inst::DropField { .. } => None,
-        _ => regs.first().copied(),
+        _ => first,
     }
 }
 
@@ -1366,7 +1375,8 @@ impl<'t> An<'t> {
                 Def::Record(rec) => {
                     if s.in_place[d as usize] {
                         let info = &self.tir.records[rec as usize];
-                        let v: Vec<bool> = s.parts[d as usize]
+                        let v: Vec<bool> = s
+                            .parts(d)
                             .iter()
                             .map(|&f| match f {
                                 EXTRA => true,
@@ -1388,7 +1398,7 @@ impl<'t> An<'t> {
                         let vz = all(z, val);
                         let v: Vec<bool> = s
                             .range(src)
-                            .zip(s.parts[d as usize].iter())
+                            .zip(s.parts(d).iter())
                             .map(|(k, &f)| if f == field { vz } else { z.get(k) })
                             .collect();
                         for (k, v) in dst.zip(v) {

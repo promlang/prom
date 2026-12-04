@@ -168,10 +168,12 @@ impl ParseCache {
             Mode::Disk => self.on_disk(root, file, text),
             Mode::Unread => (Arc::new(File::default()), vec![]),
             Mode::Prebuilt(trees) => {
-                if let Some((ast, diags)) =
-                    prebuilt_tree(trees, text).and_then(|t| ast_codec::decode(file, t))
-                {
+                let parts = prebuilt_parts(trees, text).unwrap_or_default();
+                let decoded: Option<Vec<_>> =
+                    parts.iter().map(|p| ast_codec::decode(file, p)).collect();
+                if let Some(decoded) = decoded.filter(|d| !d.is_empty()) {
                     self.hits.fetch_add(1, Ordering::Relaxed);
+                    let (ast, diags) = joined(decoded);
                     return (Arc::new(ast), diags);
                 }
                 self.misses.fetch_add(1, Ordering::Relaxed);
@@ -179,6 +181,28 @@ impl ParseCache {
                 (Arc::new(ast), diags)
             }
         }
+    }
+
+    /// For a cache of trees built into prom ([`ParseCache::prebuilt`]):
+    /// the parts of the tree of `text` ([`ast_codec::encode_parts`]), to
+    /// be decoded on threads ([`ast_codec::decode`]) and joined
+    /// ([`ParseCache::joined`]); `None` when it has none (then
+    /// [`ParseCache::parse`] reads the text).
+    pub fn prebuilt_parts(&self, text: &str) -> Option<Vec<&'static [u8]>> {
+        match self.mode {
+            Mode::Prebuilt(trees) => prebuilt_parts(trees, text).filter(|p| !p.is_empty()),
+            _ => None,
+        }
+    }
+
+    /// The tree and syntax errors of a file of [`ParseCache::prebuilt_parts`]
+    /// from its parts decoded, in order: a hit. `None` when one was not
+    /// whole (then [`ParseCache::parse`] reads the text).
+    pub fn joined(&self, parts: Vec<Option<(File, Vec<Diagnostic>)>>) -> Option<Parsed> {
+        let parts: Vec<_> = parts.into_iter().collect::<Option<_>>()?;
+        self.hits.fetch_add(1, Ordering::Relaxed);
+        let (ast, diags) = joined(parts);
+        Some((Arc::new(ast), diags))
     }
 
     fn in_memory(&self, file: FileId, text: &str) -> Parsed {
@@ -242,20 +266,42 @@ impl ParseCache {
     }
 }
 
-/// The bytes of the tree of `text` in `trees` (see `build.rs`: the number
-/// of files, then each text and its tree), if it has one.
-fn prebuilt_tree<'a>(trees: &'a [u8], text: &str) -> Option<&'a [u8]> {
+/// The parts of the tree of `text` in `trees` (see `build.rs`: the number
+/// of files, then each text, the number of its parts and each part), if
+/// it has one.
+fn prebuilt_parts<'a>(trees: &'a [u8], text: &str) -> Option<Vec<&'a [u8]>> {
     let mut r = bytes::Reader::new(trees);
     for _ in 0..r.len()? {
         let n = r.len()?;
         let same = r.bytes(n)? == text.as_bytes();
-        let n = r.len()?;
-        let tree = r.bytes(n)?;
+        let mut parts = vec![];
+        for _ in 0..r.len()? {
+            let n = r.len()?;
+            parts.push(r.bytes(n)?);
+        }
         if same {
-            return Some(tree);
+            return Some(parts);
         }
     }
     None
+}
+
+/// The file of `parts` decoded in order ([`ast_codec::encode_parts`]):
+/// their declarations one after the other, and their syntax errors.
+fn joined(parts: Vec<(File, Vec<Diagnostic>)>) -> (File, Vec<Diagnostic>) {
+    let mut file = File::default();
+    let mut diags = vec![];
+    for (f, mut d) in parts {
+        file.decls.extend(f.decls);
+        diags.append(&mut d);
+    }
+    (file, diags)
+}
+
+/// A part of a tree built into prom ([`ParseCache::prebuilt_parts`]),
+/// decoded with every span in `file`.
+pub fn decode_part(file: FileId, part: &[u8]) -> Option<(File, Vec<Diagnostic>)> {
+    ast_codec::decode(file, part)
 }
 
 /// Whether two trees of the file `file` are the same, span for span: their

@@ -758,11 +758,18 @@ impl Fix<'_> {
             let head: [u8; 16] = *(p as *const [u8; 16]);
             if data == 0 {
                 let n = head[0] as usize;
-                if n > INLINE || head[2 + n..].iter().any(|&b| b != 0) {
+                // The bytes after the text are zero (read as one number:
+                // byte `i` is bits `8 i` to `8 i + 7`).
+                let after = u128::from_le_bytes(head).checked_shr(8 * (2 + n as u32));
+                if n > INLINE || after.is_some_and(|w| w != 0) {
                     return false;
                 }
-                return std::str::from_utf8(&head[2..2 + n])
-                    .is_ok_and(|s| s.chars().count() == head[1] as usize);
+                let s = &head[2..2 + n];
+                // Most are ASCII: a character a byte.
+                if s.is_ascii() {
+                    return head[1] as usize == n;
+                }
+                return std::str::from_utf8(s).is_ok_and(|s| s.chars().count() == head[1] as usize);
             }
             if data & 3 != SHARED {
                 return false;
@@ -803,7 +810,9 @@ impl Fix<'_> {
             _ => return Claim::Bad,
         }
         let rest = &mut self.owner[first..first + words];
-        if rest.iter().any(|&o| o != FREE) {
+        // No word taken (`FREE` is 0): or-ed together, which is quicker
+        // than stopping at the first.
+        if rest.iter().fold(FREE, |a, &o| a | o) != FREE {
             return Claim::Bad;
         }
         rest.fill(INSIDE);

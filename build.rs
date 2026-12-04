@@ -87,6 +87,7 @@ fn main() {
     println!("cargo:rustc-env=PROM_SOURCE_HASH={h:016x}");
 
     prebuild_selfhost(&root, &files);
+    selfhost_sources_hash(&root);
 
     // `PROM_NATIVE_BUILD`: what else machine code compiled by this build
     // depends on besides the sources: the locked versions of the crates
@@ -133,9 +134,11 @@ fn main() {
 }
 
 /// `selfhost.ast` in `OUT_DIR`: for each `.prom` file at the top of
-/// `selfhost/`, its text and the bytes of its tree and syntax errors
-/// (`ast_codec::encode`), as `cache::bytes` writes them: the number of
-/// files, then each text and each tree, as a length and the bytes.
+/// `selfhost/`, its text and the bytes of its tree and syntax errors in
+/// parts of about 16 KB (`ast_codec::encode_parts`), decoded on threads
+/// at the start of a `--selfhost` run; as `cache::bytes` writes them: the
+/// number of files, then each text, the number of its parts and each part,
+/// as a length and the bytes.
 fn prebuild_selfhost(root: &Path, files: &[PathBuf]) {
     let mut entries = vec![];
     for f in files {
@@ -153,19 +156,56 @@ fn prebuild_selfhost(root: &Path, files: &[PathBuf]) {
         diags.append(&mut more);
         // `None` (a span in another file) never happens; such a file is
         // left out, and read at run time as before.
-        if let Some(bytes) = ast_codec::encode(file, &tree, &diags) {
-            entries.push((text, bytes));
+        if let Some(parts) = ast_codec::encode_parts(file, &tree, &diags, 16 << 10) {
+            entries.push((text, parts));
         }
     }
     let mut w = bytes::Writer::default();
     w.len(entries.len());
-    for (text, tree) in &entries {
+    for (text, parts) in &entries {
         w.str(text);
-        w.len(tree.len());
-        w.buf.extend_from_slice(tree);
+        w.len(parts.len());
+        for part in parts {
+            w.len(part.len());
+            w.buf.extend_from_slice(part);
+        }
     }
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("set by cargo"));
     std::fs::write(out.join("selfhost.ast"), &w.buf).expect("cannot write selfhost.ast");
+}
+
+/// `PROM_SELFHOST_SOURCES_HASH`: what `selfhost::sources_hash` would work
+/// out at run time from the files it embeds (`SOURCES` in
+/// `src/selfhost.rs`, these files in this order), worked out once here:
+/// two chains of FNV-1a over each path and text, each after its length
+/// (`cache::hash128`), of which the key keeps the second. The test
+/// `the_sources_hash_is_the_sources` checks the two agree.
+fn selfhost_sources_hash(root: &Path) {
+    let dir = root.join("selfhost");
+    let mut names: Vec<String> = std::fs::read_dir(&dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".prom"))
+        .collect();
+    names.sort();
+    names.insert(0, "prom.toml".to_string());
+    let mut h: u64 = 0x6c62_272e_07bb_0142;
+    let mut eat = |bytes: &[u8]| {
+        for &b in bytes {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    for name in &names {
+        let text = std::fs::read(dir.join(name)).unwrap_or_default();
+        for part in [name.as_bytes(), &text] {
+            eat(&(part.len() as u64).to_le_bytes());
+            eat(part);
+        }
+    }
+    println!("cargo:rustc-env=PROM_SELFHOST_SOURCES_HASH={h:016x}");
 }
 
 fn collect(dir: &Path, out: &mut Vec<PathBuf>) {

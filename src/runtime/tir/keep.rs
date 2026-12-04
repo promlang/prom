@@ -96,7 +96,16 @@ pub(crate) fn encode(types: &Types, flows: &[(&Tir, bool)], sigs: &Signatures) -
 /// `bytes` ([`decode_flows`]); `None` when it is not one. Read first, and
 /// alone: values can be made typed with its layouts while the flows are
 /// read.
+#[cfg(test)]
 pub(crate) fn decode_types(p: &Project, bytes: &[u8]) -> Option<(Types, usize)> {
+    let (types, at) = decode_types_alone(bytes)?;
+    types_declared(p, &types).then_some((types, at))
+}
+
+/// [`decode_types`] without the project: the table read, not yet checked
+/// against the declarations ([`types_declared`]). The selfhost programs'
+/// is read so while their trees are being made (`crate::selfhost`).
+pub(crate) fn decode_types_alone(bytes: &[u8]) -> Option<(Types, usize)> {
     let mut r = Reader::new(bytes);
     if r.uint()? != FORMAT {
         return None;
@@ -120,8 +129,13 @@ pub(crate) fn decode_types(p: &Project, bytes: &[u8]) -> Option<(Types, usize)> 
         variants.push((t, o.into_boxed_slice()));
     }
     let types = Types::from_table(table, fields, variants)?;
-    // Every record and choice the table names is declared where it says,
-    // and every record type has its fields.
+    let at = bytes.len() - r.rest().len();
+    Some((types, at))
+}
+
+/// Whether every record and choice the table `types` names is declared
+/// where it says in `p`, and every record type has its fields.
+pub(crate) fn types_declared(p: &Project, types: &Types) -> bool {
     for i in 0..types.len() {
         let id = TypeId(i as u32);
         let declared = match types.get(id) {
@@ -141,10 +155,10 @@ pub(crate) fn decode_types(p: &Project, bytes: &[u8]) -> Option<(Types, usize)> 
             _ => true,
         };
         if !declared {
-            return None;
+            return false;
         }
     }
-    Some((types, bytes.len() - r.rest().len()))
+    true
 }
 
 /// The flows of a typed program ([`encode`]): `bytes` from where
@@ -363,11 +377,20 @@ fn regs(w: &mut Writer, regs: &[Reg]) {
 }
 
 fn read_regs(r: &mut Reader) -> Option<Box<[Reg]>> {
-    let mut out = vec![];
-    for _ in 0..r.len()? {
+    let n = r.len()?;
+    let mut out = Vec::with_capacity(room(n));
+    for _ in 0..n {
         out.push(r.u32()?);
     }
     Some(out.into())
+}
+
+/// The room to make for `n` items read: `n`, which [`Reader::len`] keeps
+/// below the bytes left, but not so much that bytes made up could make
+/// the reader take far more memory than they hold before they are found
+/// short.
+fn room(n: usize) -> usize {
+    n.min(1 << 12)
 }
 
 /// `None` when the TIR holds what is not kept (questions).
@@ -511,8 +534,9 @@ fn tir(w: &mut Writer, t: &Tir) -> Option<()> {
 fn read_tir(rt: &Runtime, types: &Types, module: usize, decl: usize, bytes: &[u8]) -> Option<Tir> {
     let r = &mut Reader::new(bytes);
     let name = r.string()?;
-    let mut regs_ = vec![];
-    for _ in 0..r.len()? {
+    let n = r.len()?;
+    let mut regs_ = Vec::with_capacity(room(n));
+    for _ in 0..n {
         let ty = TypeId(r.u32()?);
         let at = r.u32()?;
         let role = match r.u8()? {
@@ -545,15 +569,18 @@ fn read_tir(rt: &Runtime, types: &Types, module: usize, decl: usize, bytes: &[u8
     let frame = r.u32()?;
     let inputs = read_regs(r)?.into_vec();
     let gives = TypeId(r.u32()?);
-    let mut blocks = vec![];
-    for _ in 0..r.len()? {
-        let mut code = vec![];
-        for _ in 0..r.len()? {
+    let n = r.len()?;
+    let mut blocks = Vec::with_capacity(room(n));
+    for _ in 0..n {
+        let n = r.len()?;
+        let mut code = Vec::with_capacity(room(n));
+        for _ in 0..n {
             code.push(read_inst(r)?);
         }
         let end = read_term(r)?;
-        let mut unwind = vec![];
-        for _ in 0..r.len()? {
+        let n = r.len()?;
+        let mut unwind = Vec::with_capacity(room(n));
+        for _ in 0..n {
             unwind.push(r.u32()?);
         }
         blocks.push(Block { code, end, unwind });

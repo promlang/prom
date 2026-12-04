@@ -43,6 +43,8 @@ pub use native::{
     NativeObject, NativeStats, native_object, native_stats, set_native_cache, use_native_code,
     use_typed_native_code,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use tvm::KeptAhead;
 pub use tvm::compile_in_background;
 pub use tvm::count_blocks;
 #[cfg(not(target_arch = "wasm32"))]
@@ -176,7 +178,7 @@ struct Frame<'c, 'p> {
 /// lowering uses ([`Runtime::checked_types`]).
 #[derive(Default)]
 pub struct Shapes {
-    shapes: Mutex<HashMap<usize, Shape>>,
+    shapes: std::sync::RwLock<HashMap<usize, Shape>>,
     ir: vm::IrCache,
     types: std::sync::OnceLock<HashMap<String, Vec<(usize, usize)>>>,
     checked: std::sync::OnceLock<crate::types::Types>,
@@ -210,6 +212,10 @@ pub struct Shapes {
     /// none (no cache, a miss). Read once, when the typed engines first
     /// need the program's types ([`Runtime::program_types`]).
     kept: std::sync::OnceLock<Option<tvm::KeptProgram>>,
+    /// That program, being read since before the project was made
+    /// ([`Shapes::read_program_ahead`]): taken by `kept`.
+    #[cfg(not(target_arch = "wasm32"))]
+    kept_ahead: Mutex<Option<tvm::KeptAhead>>,
     /// What writing the typed program to `program_cache` needs besides the
     /// program, when it was made here rather than read
     /// ([`Runtime::keep_program`]).
@@ -263,6 +269,14 @@ impl Shapes {
         let _ = self.program_cache.set((root, key));
     }
 
+    /// The typed program read ahead for this project ([`tvm::KeptAhead`]):
+    /// used when the project keeps its program where and with the key it
+    /// was read for, and read again otherwise.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn read_program_ahead(&self, ahead: tvm::KeptAhead) {
+        *self.kept_ahead.lock().unwrap_or_else(|e| e.into_inner()) = Some(ahead);
+    }
+
     /// Where the code of this project's flows is kept, if it is kept apart
     /// ([`Shapes::keep_code_in`]).
     pub(crate) fn code_cache(&self) -> Option<&std::path::Path> {
@@ -270,7 +284,7 @@ impl Shapes {
     }
 
     fn get(&self, at: usize) -> Option<Shape> {
-        let shapes = self.shapes.lock().unwrap_or_else(|e| e.into_inner());
+        let shapes = self.shapes.read().unwrap_or_else(|e| e.into_inner());
         shapes.get(&at).map(|s| match s {
             Shape::Record(f, id) => Shape::Record(f.clone(), *id),
             Shape::Variant(o, id) => Shape::Variant(o.clone(), *id),
@@ -278,7 +292,7 @@ impl Shapes {
     }
 
     fn insert(&self, at: usize, shape: Shape) {
-        let mut shapes = self.shapes.lock().unwrap_or_else(|e| e.into_inner());
+        let mut shapes = self.shapes.write().unwrap_or_else(|e| e.into_inner());
         shapes.entry(at).or_insert(shape);
     }
 }
@@ -408,8 +422,10 @@ impl<'p, 'a> Runtime<'p, 'a> {
     pub fn prepare(&self) {
         match self.engine {
             Engine::Vm => {
-                self.typed_program();
+                let prog = self.typed_program();
                 self.keep_program();
+                // The run may start now: what it runs is made meanwhile.
+                Runtime::ops_ahead(prog);
             }
             Engine::Native => {
                 #[cfg(prom_native)]

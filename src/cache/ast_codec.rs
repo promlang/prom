@@ -26,6 +26,55 @@ pub fn encode(file: FileId, ast: &File, diags: &[Diagnostic]) -> Option<Vec<u8>>
     e.ok.then_some(e.w.buf)
 }
 
+/// [`encode`] cut into parts of whole declarations, each about `size`
+/// bytes or more: each part is the encoding of a file of those
+/// declarations, the last one with `diags`. Decoded one by one ([`decode`],
+/// on as many threads as there are parts) and their declarations put one
+/// after the other, they are the file; `build.rs` writes the selfhost
+/// programs' trees so (`crate::cache::ParseCache::prebuilt`).
+#[allow(dead_code)] // by `build.rs`
+pub fn encode_parts(
+    file: FileId,
+    ast: &File,
+    diags: &[Diagnostic],
+    size: usize,
+) -> Option<Vec<Vec<u8>>> {
+    let mut decls = vec![];
+    for d in &ast.decls {
+        let mut e = Enc {
+            w: Writer::default(),
+            file,
+            ok: true,
+        };
+        e.decl(d);
+        decls.push(e.ok.then_some(e.w.buf)?);
+    }
+    let part = |decls: &[Vec<u8>], diags: &[Diagnostic]| {
+        let mut e = Enc {
+            w: Writer::default(),
+            file,
+            ok: true,
+        };
+        e.w.len(decls.len());
+        for d in decls {
+            e.w.buf.extend_from_slice(d);
+        }
+        e.seq(diags, Enc::diag);
+        e.ok.then_some(e.w.buf)
+    };
+    let mut parts = vec![];
+    let (mut from, mut bytes) = (0, 0);
+    for (k, d) in decls.iter().enumerate() {
+        bytes += d.len();
+        if bytes >= size && k + 1 < decls.len() {
+            parts.push(part(&decls[from..=k], &[])?);
+            (from, bytes) = (k + 1, 0);
+        }
+    }
+    parts.push(part(&decls[from..], diags)?);
+    Some(parts)
+}
+
 /// The other way round from [`encode`], with every span in `file`.
 pub fn decode(file: FileId, bytes: &[u8]) -> Option<(File, Vec<Diagnostic>)> {
     let mut d = Dec {

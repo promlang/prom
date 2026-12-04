@@ -195,7 +195,7 @@ impl<'g, 'b> Gen<'g, 'b> {
         self.b.ins().store(mem(), d1, depth_at, 0);
         // The registers some path reads before it writes them: zeroed.
         let zero = self.b.ins().iconst(I64, 0);
-        for &(from, to) in self.fl.zero.iter() {
+        for &(from, to) in self.fl.zero().iter() {
             for at in (from..to).step_by(8) {
                 self.b.ins().store(mem(), zero, self.fr, at as i32);
             }
@@ -206,7 +206,7 @@ impl<'g, 'b> Gen<'g, 'b> {
             };
             let zeroed = self
                 .fl
-                .zero
+                .zero()
                 .iter()
                 .any(|&(from, to)| from <= s.at && s.at < to);
             if zeroed {

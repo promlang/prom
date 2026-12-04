@@ -110,13 +110,7 @@ impl TextData {
         if self.ascii {
             return c;
         }
-        self.index.get_or_init(|| {
-            self.s
-                .char_indices()
-                .map(|(i, _)| i)
-                .chain(std::iter::once(self.s.len()))
-                .collect()
-        })[c]
+        self.index.get_or_init(|| char_starts(&self.s))[c]
     }
 
     /// How many characters the string has (for one that is not all ASCII:
@@ -128,6 +122,24 @@ impl TextData {
         self.byte_of(0);
         self.index.get().map_or(0, |i| i.len() - 1)
     }
+}
+
+/// The byte offset of each character of `s`, then its length: what
+/// `char_indices` gives, found as the bytes that do not continue a
+/// character, the room made once (the characters are counted first).
+fn char_starts(s: &str) -> Box<[usize]> {
+    let starts = |b: &u8| (*b as i8) >= -0x40;
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.iter().filter(|b| starts(b)).count() + 1);
+    out.extend(
+        bytes
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| starts(b))
+            .map(|(i, _)| i),
+    );
+    out.push(bytes.len());
+    out.into_boxed_slice()
 }
 
 /// How many characters `s` has.
@@ -804,5 +816,24 @@ impl fmt::Debug for Text {
 impl fmt::Display for Text {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.write_str(self.as_str())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::char_starts;
+
+    /// The index of a string's characters is what `char_indices` gives,
+    /// then the length.
+    #[test]
+    fn char_starts_are_char_indices() {
+        for s in ["", "a", "abc", "ü", "añb€c", "€€€ 𝄞 x", "\u{301}e\u{301}"] {
+            let want: Vec<usize> = s
+                .char_indices()
+                .map(|(i, _)| i)
+                .chain([s.len()])
+                .collect();
+            assert_eq!(*char_starts(s), *want, "{s:?}");
+        }
     }
 }

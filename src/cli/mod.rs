@@ -532,24 +532,26 @@ fn print_summary(p: &Project, modules: &[SummaryRow], cwd: &Path, color: bool) {
     } else {
         "no prom.toml, built-in models"
     };
-    println!("{}", dim(&format!("project {root} ({config})")));
+    // Written out once: standard output writes each line as it ends, and
+    // a large project has hundreds.
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    let _ = writeln!(out, "{}", dim(&format!("project {root} ({config})")));
     for m in modules {
-        println!("{}", m.module);
+        let _ = writeln!(out, "{}", m.module);
         for f in &m.flows {
             let kind = if f.uses_ai { "ai" } else { "fixed" };
-            let mut line = format!("  flow {:<12} {:<6}", f.name, kind);
+            let _ = write!(out, "  flow {:<12} {:<6}", f.name, kind);
             if !f.steps.is_empty() {
-                line.push_str(&format!(" asks: {}", f.steps.join(", ")));
+                let _ = write!(out, " asks: {}", f.steps.join(", "));
             }
             if f.tests > 0 {
-                line.push_str(&format!(
-                    "  tests: {} ({} offline)",
-                    f.tests, f.offline_tests
-                ));
+                let _ = write!(out, "  tests: {} ({} offline)", f.tests, f.offline_tests);
             }
-            println!("{line}");
+            out.push('\n');
         }
     }
+    print!("{out}");
 }
 
 fn paint(color: bool, code: &str, s: &str) -> String {

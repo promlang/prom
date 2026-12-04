@@ -107,10 +107,13 @@ pub(crate) struct Flow {
     slots: Box<[Slot]>,
     /// For each call, the flow it runs (its number in [`Program::flows`]).
     callees: Box<[u32]>,
-    /// The operations the engine runs ([`ops`]).
-    code: ops::Code,
-    /// The bytes of a new frame to zero ([`ops::zeroed`]).
-    zero: Box<[(u32, u32)]>,
+    /// The operations the engine runs ([`ops`]), made the first time it
+    /// runs them ([`Flow::code`]): a flow whose machine code is in place
+    /// before it first runs never needs them.
+    code: std::sync::OnceLock<ops::Code>,
+    /// The bytes of a new frame to zero ([`ops::zeroed`]), worked out the
+    /// first time a frame is made on this engine ([`Flow::zero`]).
+    zero: std::sync::OnceLock<Box<[(u32, u32)]>>,
     /// The size of a frame, in words.
     words: usize,
     pub mode: Mode,
@@ -119,6 +122,34 @@ pub(crate) struct Flow {
 impl Flow {
     fn runs_typed(&self) -> bool {
         !matches!(self.mode, Mode::Dynamic(_))
+    }
+
+    /// The operations of the flow, made the first time (`prog` is the
+    /// program it is a flow of: the layouts, and where each flow it runs
+    /// keeps its inputs).
+    #[inline]
+    fn code(&self, prog: &Program) -> &ops::Code {
+        self.code.get_or_init(|| {
+            let callees: Vec<(u32, Vec<Slot>)> = self
+                .callees
+                .iter()
+                .map(|&g| {
+                    let c = &prog.flows[g as usize];
+                    (
+                        g,
+                        c.tir.inputs.iter().map(|&r| c.slots[r as usize]).collect(),
+                    )
+                })
+                .collect();
+            ops::decode(&self.tir, &prog.layouts, &self.slots, &callees)
+        })
+    }
+
+    /// The bytes of a new frame of the flow to zero.
+    #[inline]
+    pub(crate) fn zero(&self) -> &[(u32, u32)] {
+        self.zero
+            .get_or_init(|| ops::zeroed(&self.tir, &self.slots))
     }
 }
 
@@ -178,6 +209,60 @@ pub(crate) struct KeptProgram {
     layouts: Arc<Layouts>,
     #[cfg(not(target_arch = "wasm32"))]
     flows: Mutex<Option<(crate::cache::Payload, usize)>>,
+}
+
+/// The type table of a typed program kept between processes and its
+/// layouts, not yet checked against a project's declarations
+/// (`tir::keep::types_declared`), with the entry's bytes and where its
+/// flows start in them.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct KeptRead {
+    types: crate::types::Types,
+    layouts: Arc<Layouts>,
+    payload: crate::cache::Payload,
+    at: usize,
+}
+
+/// The typed program kept under `root` with `key`, read: its entry whole
+/// and its type table one; its layouts made.
+#[cfg(not(target_arch = "wasm32"))]
+fn read_kept(root: &std::path::Path, key: &str) -> Option<KeptRead> {
+    let path = crate::cache::entry_path(root, "typed", key, KEPT_TEXT);
+    let payload = crate::cache::read_entry(&path, key, KEPT_TEXT)?;
+    let (types, at) = super::tir::keep::decode_types_alone(&payload)?;
+    Some(KeptRead {
+        layouts: Arc::new(Layouts::new(&types)),
+        types,
+        payload,
+        at,
+    })
+}
+
+/// A typed program being read on a thread of its own before the project
+/// it is for is made ([`KeptAhead::start`]), so that its types are ready
+/// when the trees are: the selfhost programs' (`crate::selfhost`).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct KeptAhead {
+    root: std::path::PathBuf,
+    key: String,
+    read: std::thread::JoinHandle<Option<KeptRead>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl KeptAhead {
+    /// Starts reading the typed program kept under `root` with `key`;
+    /// `None` when no thread can be started. Given to the project with
+    /// [`Shapes::read_program_ahead`], it is used only when the project
+    /// keeps its program there with that key ([`Shapes::keep_program_in`]),
+    /// and checked against its declarations then.
+    pub(crate) fn start(root: std::path::PathBuf, key: String) -> Option<KeptAhead> {
+        let (r, k) = (root.clone(), key.clone());
+        let read = std::thread::Builder::new()
+            .name("prom-kept".into())
+            .spawn(move || read_kept(&r, &k))
+            .ok()?;
+        Some(KeptAhead { root, key, read })
+    }
 }
 
 /// What writing a typed program made in this process needs besides it: the
@@ -656,15 +741,27 @@ impl<'p> Runtime<'p, '_> {
     fn read_kept_program(&self) -> Option<KeptProgram> {
         let (root, key) = self.p.shapes.program_cache.get()?;
         let started = std::time::Instant::now();
-        let path = crate::cache::entry_path(root, "typed", key, KEPT_TEXT);
-        let kept = crate::cache::read_entry(&path, key, KEPT_TEXT).and_then(|payload| {
-            let (types, at) = super::tir::keep::decode_types(self.p, &payload)?;
-            Some(KeptProgram {
-                layouts: Arc::new(Layouts::new(&types)),
-                types,
-                flows: Mutex::new(Some((payload, at))),
-            })
-        });
+        // Read ahead for this very entry, or read here.
+        let ahead = self
+            .p
+            .shapes
+            .kept_ahead
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+            .filter(|a| a.root == *root && a.key == *key)
+            .and_then(|a| a.read.join().ok());
+        let read = match ahead {
+            Some(read) => read,
+            None => read_kept(root, key),
+        };
+        let kept = read
+            .filter(|r| super::tir::keep::types_declared(self.p, &r.types))
+            .map(|r| KeptProgram {
+                types: r.types,
+                layouts: r.layouts,
+                flows: Mutex::new(Some((r.payload, r.at))),
+            });
         if std::env::var_os("PROM_TYPED_STATS").is_some() {
             eprintln!(
                 "typed: the types kept with the program in {}: {} in {} us",
@@ -849,6 +946,38 @@ impl<'p> Runtime<'p, '_> {
         let mut cx = prog.crossings.lock().unwrap_or_else(|e| e.into_inner());
         // SAFETY: made with the program's layouts.
         unsafe { cx.keep_made(&prog.layouts, made) };
+    }
+
+    /// The operations of every flow of `prog` and the bytes of its frames
+    /// to zero ([`Flow::code`], [`Flow::zero`]), made on threads, the
+    /// longest flows first: `Runtime::prepare` makes them meanwhile for the
+    /// virtual machine, whose runs would otherwise make each the first time
+    /// it runs (a run that comes to one being made waits for it).
+    pub(super) fn ops_ahead(prog: &Program) {
+        let mut order: Vec<usize> = (0..prog.flows.len()).collect();
+        order.sort_by_key(|&k| std::cmp::Reverse(prog.flows[k].tir.size()));
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let work = || {
+            while let Some(&k) = order.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+            {
+                let f = &prog.flows[k];
+                if f.runs_typed() {
+                    f.code(prog);
+                    f.zero();
+                }
+            }
+        };
+        let threads = std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .min(8);
+        std::thread::scope(|scope| {
+            for _ in 1..threads {
+                let _ = std::thread::Builder::new()
+                    .name("prom-ops".into())
+                    .spawn_scoped(scope, work);
+            }
+            work();
+        });
     }
 
     /// The flows of the project ready for the typed engine, made the first
@@ -1060,28 +1189,12 @@ impl<'p> Runtime<'p, '_> {
                     tir,
                     slots,
                     callees,
-                    code: ops::Code::default(),
-                    zero: Box::new([]),
+                    code: std::sync::OnceLock::new(),
+                    zero: std::sync::OnceLock::new(),
                     mode,
                 }
             })
             .collect();
-        // Where each flow's inputs are in its frame, for the calls of it.
-        let inputs: Vec<Vec<Slot>> = flows
-            .iter()
-            .map(|f| f.tir.inputs.iter().map(|&r| f.slots[r as usize]).collect())
-            .collect();
-        let shared = super::tir::SharedLayouts(&layouts);
-        let cost: Vec<usize> = flows.iter().map(|f| f.tir.size()).collect();
-        super::tir::par_each_costed(&mut flows, &cost, |_, f| {
-            let callees: Vec<(u32, Vec<Slot>)> = f
-                .callees
-                .iter()
-                .map(|&g| (g, inputs[g as usize].clone()))
-                .collect();
-            f.code = ops::decode(&f.tir, shared.get(), &f.slots, &callees);
-            f.zero = ops::zeroed(&f.tir, &f.slots);
-        });
         // A flow that runs one whose types may not hold may not hold either.
         loop {
             let mut changed = false;
@@ -1214,7 +1327,7 @@ impl<'p> Runtime<'p, '_> {
             }
         }
         let mark = self.tvm.mark();
-        let fr = self.tvm.push(fl.words, &fl.zero);
+        let fr = self.tvm.push(fl.words, fl.zero());
         // The values given are found among the crossings, not kept there.
         self.tvm.cx.set_found_only(true);
         for (k, ((name, ty, schema), v)) in bridge.inputs.iter().zip(&inputs).enumerate() {
@@ -1336,7 +1449,7 @@ impl<'p> Runtime<'p, '_> {
     /// it went through.
     fn t_exec(&mut self, prog: &'p Program, fl: &'p Flow, fr: *mut u8, entry: BlockId) -> Out {
         let (mut fl, mut fr) = (fl, fr);
-        let mut code = &fl.code;
+        let mut code = fl.code(prog);
         let l = &prog.layouts;
         let base = self.tvm.saved.len();
         let mut pc = code.starts[entry as usize] as usize;
@@ -1735,7 +1848,7 @@ impl<'p> Runtime<'p, '_> {
                             }
                         } else {
                             let mark = self.tvm.mark();
-                            let nf = self.tvm.push(callee.words, &callee.zero);
+                            let nf = self.tvm.push(callee.words, callee.zero());
                             for &(from, to, size) in plan.args.iter() {
                                 copy_bytes(
                                     nf.add(to as usize),
@@ -1753,7 +1866,7 @@ impl<'p> Runtime<'p, '_> {
                             self.depth += 1;
                             fl = callee;
                             fr = nf;
-                            code = &fl.code;
+                            code = fl.code(prog);
                             pc = code.starts[0] as usize;
                             continue;
                         }
@@ -1784,7 +1897,7 @@ impl<'p> Runtime<'p, '_> {
                         self.depth -= 1;
                         // SAFETY: a flow of the program, which outlives the run.
                         let caller: &'p Flow = &*back.fl;
-                        let dst = caller.code.plans[back.call as usize].dst;
+                        let dst = caller.code(prog).plans[back.call as usize].dst;
                         copy_bytes(
                             caller.at(back.fr, dst),
                             fl.at(fr, src),
@@ -1793,7 +1906,7 @@ impl<'p> Runtime<'p, '_> {
                         self.tvm.pop(back.mark);
                         fl = caller;
                         fr = back.fr;
-                        code = &fl.code;
+                        code = fl.code(prog);
                         pc = back.pc as usize;
                         continue;
                     }
@@ -1819,7 +1932,7 @@ impl<'p> Runtime<'p, '_> {
                 self.tvm.pop(back.mark);
                 // SAFETY: a flow of the program, which outlives the run.
                 let caller: &'p Flow = unsafe { &*back.fl };
-                let u = caller.code.unwind[back.pc as usize - 1];
+                let u = caller.code(prog).unwind[back.pc as usize - 1];
                 for p in caller.tir.unwinds[u as usize].iter() {
                     self.t_drop_part(prog, caller, back.fr, *p);
                 }
@@ -2689,7 +2802,7 @@ impl<'p> Runtime<'p, '_> {
         fr: *mut u8,
         call: u32,
     ) -> Result<(), Halt> {
-        let plan = &fl.code.plans[call as usize];
+        let plan = &fl.code(prog).plans[call as usize];
         let callee = &prog.flows[plan.callee as usize];
         let out = fl.at(fr, plan.dst);
         if !callee.runs_typed() {
@@ -2708,7 +2821,7 @@ impl<'p> Runtime<'p, '_> {
             return Err(too_deep());
         }
         let mark = self.tvm.mark();
-        let nf = self.tvm.push(callee.words, &callee.zero);
+        let nf = self.tvm.push(callee.words, callee.zero());
         for &(from, to, size) in plan.args.iter() {
             // SAFETY: an input's register, of the type of the value given.
             unsafe { copy_bytes(nf.add(to as usize), fr.add(from as usize), size as usize) };

@@ -86,7 +86,7 @@ fn flows(p: &Project) -> Vec<String> {
                 "{:?} {:?} {:?} {fp:x}\n{}",
                 f.tir,
                 f.mode,
-                f.zero,
+                f.zero(),
                 f.tir.dump(prog.types(&rt), &prog.layouts, p)
             )
         })
@@ -523,7 +523,12 @@ fn fingerprint_of_text(prog: &Program, k: usize) -> u128 {
     let _ = write!(
         h,
         "{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n",
-        t.consts, t.lists, t.records, t.switches, t.unwinds, fl.zero
+        t.consts,
+        t.lists,
+        t.records,
+        t.switches,
+        t.unwinds,
+        fl.zero()
     );
     for (c, &callee) in t.calls.iter().zip(fl.callees.iter()) {
         let g = &prog.flows[callee as usize];
@@ -592,12 +597,15 @@ fn fingerprints_tell_flows_apart_as_their_text_did() {
             );
             changed.flows[k].tir.frame -= 8;
             let z: Vec<(u32, u32)> = changed.flows[k]
-                .zero
+                .zero()
                 .iter()
                 .copied()
                 .chain([(0, 1)])
                 .collect();
-            let zero = std::mem::replace(&mut changed.flows[k].zero, z.into());
+            let zero = std::mem::replace(
+                &mut changed.flows[k].zero,
+                std::sync::OnceLock::from(Box::from(z)),
+            );
             check(
                 &mut seen,
                 &mut text_seen,

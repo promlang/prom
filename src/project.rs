@@ -492,52 +492,107 @@ pub fn from_memory_with_entry(files: &[(&str, &str)], entry: &str) -> (Project, 
     from_memory_parts(files, &ParseCache::off(), Path::new(""), Some(entry))
 }
 
-/// The tree and syntax errors of each of `files`, in order, from `cache`:
-/// on a thread each when there are several and they are long (more than
-/// 64 KB in all), where there are threads.
-fn parse_all(
+/// The tree and syntax errors of each of `files` (its id and its text), in
+/// order, from `cache`; and what `meanwhile` gives, run on this thread
+/// while the files are read. When they are several and long (more than 64
+/// KB in all), where there are threads, they are read on up to 8 threads,
+/// the longest work first: a file's tree built into prom
+/// ([`ParseCache::prebuilt_parts`]) decoded part by part, any other file
+/// read whole.
+fn parse_all<R>(
     cache: &ParseCache,
     root: &Path,
-    sources: &SourceMap,
-    files: &[FileId],
-) -> Vec<crate::cache::Parsed> {
-    let long = files
-        .iter()
-        .map(|f| sources.get(*f).text.len())
-        .sum::<usize>()
-        > 64 << 10;
+    files: &[(FileId, &str)],
+    meanwhile: impl FnOnce() -> R,
+) -> (Vec<crate::cache::Parsed>, R) {
+    let long = files.iter().map(|(_, t)| t.len()).sum::<usize>() > 64 << 10;
     if cfg!(target_arch = "wasm32") || files.len() < 2 || !long {
-        return files
+        let r = meanwhile();
+        let parsed = files
             .iter()
-            .map(|&f| cache.parse(root, f, &sources.get(f).text))
+            .map(|&(f, t)| cache.parse(root, f, t))
             .collect();
+        return (parsed, r);
     }
-    std::thread::scope(|scope| {
-        let workers: Vec<_> = files
-            .iter()
-            .map(|&f| {
-                let run = move || cache.parse(root, f, &sources.get(f).text);
-                (
-                    f,
-                    std::thread::Builder::new()
-                        .name("prom-parse".into())
-                        .stack_size(64 << 20)
-                        .spawn_scoped(scope, run),
-                )
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    type Decoded = Option<(File, Vec<Diagnostic>)>;
+    let parts: Vec<Option<Vec<&'static [u8]>>> =
+        files.iter().map(|(_, t)| cache.prebuilt_parts(t)).collect();
+    let decoded: Vec<Vec<OnceLock<Decoded>>> = parts
+        .iter()
+        .map(|p| p.iter().flatten().map(|_| OnceLock::new()).collect())
+        .collect();
+    let whole: Vec<OnceLock<crate::cache::Parsed>> =
+        files.iter().map(|_| OnceLock::new()).collect();
+    // Each piece of work: a part of file `i` (`Some(k)`), or file `i`
+    // read whole; with its length.
+    let mut work: Vec<(usize, Option<usize>, usize)> = vec![];
+    for (i, p) in parts.iter().enumerate() {
+        match p {
+            Some(p) => work.extend(p.iter().enumerate().map(|(k, b)| (i, Some(k), b.len()))),
+            None => work.push((i, None, files[i].1.len())),
+        }
+    }
+    work.sort_by_key(|w| std::cmp::Reverse(w.2));
+    let next = AtomicUsize::new(0);
+    let run = || {
+        while let Some(&(i, part, _)) = work.get(next.fetch_add(1, Ordering::Relaxed)) {
+            let (f, text) = files[i];
+            match (part, &parts[i]) {
+                (Some(k), Some(p)) => {
+                    let _ = decoded[i][k].set(crate::cache::decode_part(f, p[k]));
+                }
+                _ => {
+                    let _ = whole[i].set(cache.parse(root, f, text));
+                }
+            }
+        }
+    };
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(8)
+        .min(work.len());
+    let r = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads)
+            .map(|_| {
+                std::thread::Builder::new()
+                    .name("prom-parse".into())
+                    // Reading and decoding recurse as deep as the tree.
+                    .stack_size(64 << 20)
+                    .spawn_scoped(scope, run)
             })
             .collect();
-        workers
-            .into_iter()
-            .map(|(f, w)| match w {
-                Ok(w) => match w.join() {
-                    Ok(p) => p,
-                    Err(e) => std::panic::resume_unwind(e),
-                },
-                // No thread: read here.
-                Err(_) => cache.parse(root, f, &sources.get(f).text),
-            })
-            .collect()
-    })
+        let r = meanwhile();
+        // A thread that could not be started: its work is done by the
+        // others, or below.
+        for w in workers.into_iter().flatten() {
+            if let Err(e) = w.join() {
+                std::panic::resume_unwind(e);
+            }
+        }
+        r
+    });
+    // What no thread did (none could be started) is done here.
+    run();
+    let parsed = files
+        .iter()
+        .zip(decoded.into_iter().zip(whole))
+        .enumerate()
+        .map(|(i, (&(f, text), (decoded, whole)))| {
+            let done = match &parts[i] {
+                Some(_) => {
+                    let d = decoded.into_iter().map(|d| d.into_inner().flatten());
+                    cache.joined(d.collect())
+                }
+                None => whole.into_inner(),
+            };
+            // A part that was not whole (never, for trees built into prom):
+            // the text is read.
+            done.unwrap_or_else(|| cache.parse(root, f, text))
+        })
+        .collect();
+    (parsed, r)
 }
 
 fn from_memory_parts(
@@ -565,31 +620,43 @@ fn from_memory_parts(
             .map(|(p, _)| *p)
     });
 
-    // Each file is added in order, then the `.prom` files are read, on
-    // threads when they are many and long (the selfhost programs, whose
-    // trees are decoded from those built into prom).
-    let files: Vec<(&str, PathBuf, Option<FileId>)> = sorted
+    // Each file gets its id in order; the `.prom` files are read (on
+    // threads when they are many and long: the selfhost programs, whose
+    // trees are decoded from those built into prom) while the files are
+    // added, with those ids.
+    let mut next = sources.files().count() as u32;
+    type Listed<'f> = (&'f str, PathBuf, Option<(FileId, &'f str)>);
+    let files: Vec<Listed> = sorted
         .into_iter()
         .map(|(path, text)| {
             let rel_path = PathBuf::from(path);
             let file = match rel_path.extension().and_then(|e| e.to_str()) {
                 Some("prom" | "md" | "txt") => {
-                    Some(sources.add(rel_path.clone(), text.to_string()))
+                    next += 1;
+                    Some((FileId(next - 1), *text))
                 }
                 _ => None,
             };
             (*path, rel_path, file)
         })
         .collect();
-    let prom: Vec<FileId> = files
+    let prom: Vec<(FileId, &str)> = files
         .iter()
         .filter(|(_, p, _)| p.extension().is_some_and(|e| e == "prom"))
         .filter_map(|(.., f)| *f)
         .collect();
-    let mut parsed = parse_all(cache, cache_root, &sources, &prom).into_iter();
+    let (parsed, ()) = parse_all(cache, cache_root, &prom, || {
+        for (_, rel_path, file) in &files {
+            if let Some((id, text)) = file {
+                let added = sources.add(rel_path.clone(), text.to_string());
+                debug_assert_eq!(added, *id, "files are added in order");
+            }
+        }
+    });
+    let mut parsed = parsed.into_iter();
     let (mut modules, mut knowledge, mut entry) = (vec![], vec![], None);
     for (path, rel_path, file) in files {
-        let Some(file) = file else { continue };
+        let Some((file, _)) = file else { continue };
         match rel_path.extension().and_then(|e| e.to_str()) {
             Some("prom") => {
                 check_file_name(file, &rel_path, &mut diags);

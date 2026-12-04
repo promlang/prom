@@ -32,21 +32,55 @@ enum St {
     Lent(u32),
 }
 
-/// The state of every part, with the parts held and the views of other
-/// parts as sets of bits, so that what scans them looks at those only.
-#[derive(Clone)]
+impl St {
+    /// `self` as one word (the tag in the two low bits, the number above
+    /// them), so that two states are compared as words.
+    fn code(self) -> u64 {
+        match self {
+            St::Zero => 0,
+            St::Dead => 1,
+            St::Held(n) => (u64::from(n) << 2) | 2,
+            St::Lent(l) => (u64::from(l) << 2) | 3,
+        }
+    }
+
+    /// The state of [`St::code`] `c`.
+    fn of(c: u64) -> St {
+        match c & 3 {
+            0 => St::Zero,
+            1 => St::Dead,
+            2 => St::Held((c >> 2) as u32),
+            _ => St::Lent((c >> 2) as u32),
+        }
+    }
+}
+
+/// The state of every part ([`St::code`]), with the parts held and the
+/// views of other parts as sets of bits, so that what scans them looks at
+/// those only.
 struct State {
-    v: Vec<St>,
+    v: Vec<u64>,
     /// The parts `Held`.
     held: Vec<u64>,
     /// The parts `Lent` with parts listed.
     views: Vec<u64>,
 }
 
-impl std::ops::Index<usize> for State {
-    type Output = St;
-    fn index(&self, k: usize) -> &St {
-        &self.v[k]
+impl Clone for State {
+    fn clone(&self) -> State {
+        State {
+            v: self.v.clone(),
+            held: self.held.clone(),
+            views: self.views.clone(),
+        }
+    }
+
+    /// Reuses `self`'s room: a block's state is made from where it
+    /// starts once for each time the block is run.
+    fn clone_from(&mut self, from: &State) {
+        self.v.clone_from(&from.v);
+        self.held.clone_from(&from.held);
+        self.views.clone_from(&from.views);
     }
 }
 
@@ -80,7 +114,7 @@ impl State {
         let mut st = State {
             held: vec![0; words],
             views: vec![0; words],
-            v: vec![St::Zero; v.len()],
+            v: vec![St::Zero.code(); v.len()],
         };
         for (k, x) in v.into_iter().enumerate() {
             st.set(k, x);
@@ -98,7 +132,12 @@ impl State {
             St::Lent(roots) if *roots != 0 => self.views[w] |= bit,
             _ => self.views[w] &= !bit,
         }
-        self.v[k] = x;
+        self.v[k] = x.code();
+    }
+
+    /// The state of part `k`.
+    fn at(&self, k: usize) -> St {
+        St::of(self.v[k])
     }
 }
 
@@ -224,9 +263,14 @@ impl Checker<'_> {
             }
         };
         push(&mut todo, &mut queued, entry);
+        let mut st = State {
+            v: vec![],
+            held: vec![],
+            views: vec![],
+        };
         while let Some(std::cmp::Reverse((_, b))) = todo.pop() {
             queued[b] = false;
-            let mut st = ins[b].clone().expect("a state where the block starts");
+            st.clone_from(ins[b].as_ref().expect("a state where the block starts"));
             let block = &self.tir.blocks[b];
             for (k, i) in block.code.iter().enumerate() {
                 self.step(region, b, k, i, &mut st)
@@ -273,12 +317,15 @@ impl Checker<'_> {
 
     /// Joins `from` into `into`; whether it changed.
     fn join(&self, into: &mut State, from: &State) -> Result<bool, String> {
+        if into.v == from.v {
+            return Ok(false);
+        }
         let mut changed = false;
         for s in 0..into.v.len() {
-            let (a, b) = (&into.v[s], &from.v[s]);
-            if a == b {
+            if into.v[s] == from.v[s] {
                 continue;
             }
+            let (a, b) = (&into.at(s), &from.at(s));
             let new = match (a, b) {
                 (St::Zero, x) | (x, St::Zero) => *x,
                 (St::Dead, St::Lent(_)) | (St::Lent(_), St::Dead) => St::Dead,
@@ -292,7 +339,7 @@ impl Checker<'_> {
                     ));
                 }
             };
-            if into.v[s] != new {
+            if into.v[s] != new.code() {
                 into.set(s, new);
                 changed = true;
             }
@@ -308,7 +355,7 @@ impl Checker<'_> {
             while bits != 0 {
                 let k = w * 64 + bits.trailing_zeros() as usize;
                 bits &= bits - 1;
-                if matches!(st.v[k], St::Lent(roots) if lists.all[roots as usize].contains(&(s as u32)))
+                if matches!(st.at(k), St::Lent(roots) if lists.all[roots as usize].contains(&(s as u32)))
                 {
                     st.set(k, St::Dead);
                 }
@@ -366,7 +413,7 @@ impl Checker<'_> {
 
     fn read(&self, st: &State, r: Reg, field: u32) -> Result<(), String> {
         for s in self.slots.part(r, field) {
-            if st[s] == St::Dead {
+            if st.at(s) == St::Dead {
                 return Err(format!(
                     "reads {} after it was moved or dropped",
                     self.name(s)
@@ -379,7 +426,7 @@ impl Checker<'_> {
     /// One count of part `s` given away or dropped (`what`); what the
     /// receiver gets.
     fn take(&self, st: &mut State, s: usize, what: &str) -> Result<St, String> {
-        match st[s] {
+        match st.at(s) {
             St::Zero => Ok(St::Zero),
             St::Held(1) => {
                 st.set(s, St::Dead);
@@ -423,7 +470,7 @@ impl Checker<'_> {
                     return Err("a dup of a value without pointers".into());
                 }
                 for k in s.range(src) {
-                    let x = match &st[k] {
+                    let x = match &st.at(k) {
                         St::Zero => St::Zero,
                         St::Held(n) => St::Held(n + 1),
                         St::Lent(_) => St::Held(1),
@@ -471,6 +518,7 @@ impl Checker<'_> {
                 let br = self.regions.branches[t as usize][n];
                 let init =
                     st.v.iter()
+                        .map(|&x| St::of(x))
                         .enumerate()
                         .map(|(k, x)| {
                             if self.regions.owns(br, s.of[k].reg) {
@@ -478,7 +526,7 @@ impl Checker<'_> {
                             } else {
                                 match x {
                                     St::Held(_) => St::Lent(0),
-                                    other => *other,
+                                    other => other,
                                 }
                             }
                         })
@@ -488,7 +536,7 @@ impl Checker<'_> {
             }
         }
         // What was given, before it is taken.
-        let zero = |st: &State, r: Reg| s.range(r).all(|k| st[k] == St::Zero);
+        let zero = |st: &State, r: Reg| s.range(r).all(|k| st.at(k) == St::Zero);
         let mut given: Few<(Reg, bool), 3> = Few::default();
         given.extend(fx.gives.iter().map(|&g| (g, zero(st, g))));
         let given_zero = |r: Reg| {
@@ -500,7 +548,7 @@ impl Checker<'_> {
         };
         let mut with_src = Sts::default();
         if let Some((_, Def::With { src, .. })) = fx.def {
-            with_src.extend(s.range(src).map(|k| st[k]));
+            with_src.extend(s.range(src).map(|k| st.at(k)));
         }
         for &g in &fx.gives {
             self.give(st, g)?;
@@ -531,7 +579,7 @@ impl Checker<'_> {
                     if s.in_place[d as usize] {
                         let info = &self.tir.records[rec as usize];
                         let mut v = Sts::default();
-                        v.extend(s.parts[d as usize].iter().map(|&f| match f {
+                        v.extend(s.parts(d).iter().map(|&f| match f {
                             EXTRA => St::Zero,
                             f => match info.values[f as usize] {
                                 Some(r) if !given_zero(r) => St::Held(1),
@@ -546,7 +594,7 @@ impl Checker<'_> {
                 Def::With { field, val, .. } => {
                     if s.in_place[d as usize] {
                         let mut v = Sts::default();
-                        for (x, &f) in with_src.iter().zip(s.parts[d as usize].iter()) {
+                        for (x, &f) in with_src.iter().zip(s.parts(d).iter()) {
                             v.push(if f == field {
                                 if given_zero(val) {
                                     St::Zero
@@ -568,7 +616,7 @@ impl Checker<'_> {
                 Def::View { src, field, .. } => {
                     let mut from = Sts::default();
                     for k in s.part(src, field) {
-                        from.push(match &st[k] {
+                        from.push(match &st.at(k) {
                             St::Held(_) => St::Lent(self.single(k)),
                             other => *other,
                         });
@@ -618,7 +666,7 @@ impl Checker<'_> {
             return Err(format!("writes r{d}, which this branch does not own"));
         }
         for (k, &x) in range.zip(new.iter()) {
-            if let St::Held(_) = st[k] {
+            if let St::Held(_) = st.at(k) {
                 return Err(format!(
                     "sets {} while it holds a value (a leak)",
                     self.name(k)
@@ -647,13 +695,13 @@ impl Checker<'_> {
                 return Err(format!("unwinds r{}, which has no pointers", p.reg));
             }
             for s in range {
-                match st[s] {
+                match st.at(s) {
                     St::Zero | St::Held(1) => listed.push(s),
                     _ => {
                         return Err(format!(
                             "unwinds {}, which is {} there",
                             self.name(s),
-                            show(&st[s])
+                            show(&st.at(s))
                         ));
                     }
                 }

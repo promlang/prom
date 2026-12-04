@@ -777,7 +777,7 @@ impl<'p> Runtime<'p, '_> {
             drop_taken_inputs(l, fl, fr);
             return Err(too_deep());
         }
-        for &(from, to) in fl.zero.iter() {
+        for &(from, to) in fl.zero().iter() {
             // SAFETY: inside the frame.
             unsafe { std::ptr::write_bytes(fr.add(from as usize), 0, (to - from) as usize) };
         }
@@ -1157,7 +1157,7 @@ pub(crate) fn fingerprint(prog: &Program, k: usize) -> u128 {
         s.default.hash(h);
     }
     t.unwinds.hash(h);
-    fl.zero.hash(h);
+    fl.zero().hash(h);
     t.calls.len().min(fl.callees.len()).hash(h);
     for (c, &callee) in t.calls.iter().zip(fl.callees.iter()) {
         let g = &prog.flows[callee as usize];
