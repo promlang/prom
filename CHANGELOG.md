@@ -29,7 +29,9 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   43.1 → 40.4 ms and 108.5 → 106.0 ms; warm, without a user cache and on
   a small project the same within the noise. Small blocks are no longer
   given back to the system once freed (they are kept for blocks of their
-  size). The lexer's and parser's own code is still the largest part of
+  size), but memory stays bounded by the most held at once: each thread
+  keeps at most 64 free blocks of a size and hands the rest to the other
+  threads. The lexer's and parser's own code is still the largest part of
   the run.
 
 - `prom check --selfhost` after an edit is faster again (PROM-75, M9 T17;

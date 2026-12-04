@@ -285,6 +285,13 @@ unsafe fn alloc_block(size: usize) -> *mut u8 {
     block
 }
 
+/// How many blocks of `size` bytes the arena ever carved from its chunks,
+/// on any thread (for the tests).
+#[cfg(test)]
+pub(crate) fn blocks_carved(size: usize) -> usize {
+    reuse::carved(size)
+}
+
 unsafe fn free_block_raw(block: *mut u8, size: usize) {
     // SAFETY: as the caller promises.
     unsafe { free_block_in(reuse::here(), block, size) }
@@ -349,10 +356,16 @@ unsafe fn grow_block_raw(b: *mut u8, old: usize, new: usize) -> *mut u8 {
 /// a block freed is kept on a list of its size, on the thread that frees
 /// it, for the next block of that size made there. A record that dies just
 /// before a record of its size is made (the parser's results, read once by
-/// the caller) gets the same memory back. Chunks are never given back (a
-/// block of one may be held by any thread), so blocks of these sizes never
-/// go back to the allocator; what a thread that ends kept (its lists, and
-/// the room left in its chunk) goes to the other threads.
+/// the caller) gets the same memory back. A thread keeps at most 64 blocks
+/// of a size; past that its list goes, as a batch, to a pool the threads
+/// share, and a thread whose list is empty takes a batch from the pool
+/// before it carves a new block. So a block is carved only when no block
+/// of its size is free but on other threads' lists: the blocks ever carved
+/// are at most the most held at once, and 64 of each size for each thread
+/// (blocks made on one thread and freed on another come back). Chunks are
+/// never given back (a block of one may be held by any thread), so blocks
+/// of these sizes never go back to the allocator; what a thread that ends
+/// kept (its lists, and the room left in its chunk) goes to the pool.
 ///
 /// Off with `PROM_BLOCK_CACHE=0`, so that tools that find a use of freed
 /// memory see each block made and freed by the allocator (AddressSanitizer),
@@ -372,13 +385,17 @@ mod reuse {
     /// word (where the count was).
     type Lists = [*mut u8; CLASSES + 1];
 
+    /// The most blocks of a size a thread keeps on its own list: past it,
+    /// the list goes to the shared pool as a batch, for any thread.
+    const KEEP: usize = 64;
+
     /// A thread's arena: its lists, and the room left in its chunk, from
     /// `bump` to `end` (zeroed: never handed out).
     struct Cache {
         heads: Lists,
         /// The last block of each list (when it is not empty), and how many
-        /// it holds: so that a thread that ends hands its lists over at
-        /// once, without walking them.
+        /// it holds: so that a list is handed over at once, without walking
+        /// it.
         tails: Lists,
         lens: [usize; CLASSES + 1],
         bump: *mut u8,
@@ -386,14 +403,22 @@ mod reuse {
         on: bool,
     }
 
-    /// What the threads share: the lists and the room left in chunks by
-    /// the threads that ended, for the others to take; the arena of code
-    /// that runs on a thread whose own is gone (while it ends); and every
-    /// chunk made, kept for the whole process.
+    /// Blocks of one size linked through their first word, from `head` to
+    /// `tail`, `len` of them.
+    #[derive(Clone, Copy)]
+    struct Batch {
+        head: *mut u8,
+        tail: *mut u8,
+        len: usize,
+    }
+
+    /// What the threads share: the pool of blocks freed, in batches of each
+    /// size (what a thread's list held past [`KEEP`], what a thread that
+    /// ended kept); the room left in chunks by the threads that ended; the
+    /// arena of code that runs on a thread whose own is gone (while it
+    /// ends); and every chunk made, kept for the whole process.
     struct Shared {
-        heads: Lists,
-        tails: Lists,
-        lens: [usize; CLASSES + 1],
+        batches: [Vec<Batch>; CLASSES + 1],
         spare: Vec<(*mut u8, *mut u8)>,
         bump: *mut u8,
         end: *mut u8,
@@ -405,21 +430,49 @@ mod reuse {
     unsafe impl Send for Shared {}
 
     static SHARED: Mutex<Shared> = Mutex::new(Shared {
-        heads: [std::ptr::null_mut(); CLASSES + 1],
-        tails: [std::ptr::null_mut(); CLASSES + 1],
-        lens: [0; CLASSES + 1],
+        batches: [const { Vec::new() }; CLASSES + 1],
         spare: vec![],
         bump: std::ptr::null_mut(),
         end: std::ptr::null_mut(),
         chunks: vec![],
     });
 
-    /// How many blocks the lists of `SHARED` hold: looked at without the
-    /// lock, before a thread carves a new block.
-    static SHARED_BLOCKS: AtomicUsize = AtomicUsize::new(0);
+    /// How many batches the pool holds: looked at without the lock, before
+    /// a thread whose list is empty carves a new block.
+    static SHARED_BATCHES: AtomicUsize = AtomicUsize::new(0);
+
+    /// How many blocks of each size were ever carved from chunks (for the
+    /// tests: memory stays bounded by the most blocks held at once).
+    static CARVED: [AtomicUsize; CLASSES + 1] = [const { AtomicUsize::new(0) }; CLASSES + 1];
 
     fn shared() -> std::sync::MutexGuard<'static, Shared> {
         SHARED.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    impl Shared {
+        fn push(&mut self, c: usize, batch: Batch) {
+            self.batches[c].push(batch);
+            SHARED_BATCHES.fetch_add(1, Ordering::Relaxed);
+        }
+
+        fn pop(&mut self, c: usize) -> Option<Batch> {
+            let batch = self.batches[c].pop()?;
+            SHARED_BATCHES.fetch_sub(1, Ordering::Relaxed);
+            Some(batch)
+        }
+    }
+
+    impl Cache {
+        /// List `c`, emptied, as a batch (none when it is empty).
+        fn take_list(&mut self, c: usize) -> Option<Batch> {
+            let head = std::mem::replace(&mut self.heads[c], std::ptr::null_mut());
+            let len = std::mem::take(&mut self.lens[c]);
+            (!head.is_null()).then_some(Batch {
+                head,
+                tail: self.tails[c],
+                len,
+            })
+        }
     }
 
     impl Drop for Cache {
@@ -429,22 +482,11 @@ mod reuse {
             }
             // The thread ends: what it kept goes to the others.
             let mut s = shared();
-            let mut moved = 0;
-            for (c, head) in self.heads.iter_mut().enumerate() {
-                let first = std::mem::replace(head, std::ptr::null_mut());
-                if first.is_null() {
-                    continue;
+            for c in 0..=CLASSES {
+                if let Some(batch) = self.take_list(c) {
+                    s.push(c, batch);
                 }
-                // SAFETY: the last block of the list, which links none.
-                unsafe { (self.tails[c] as *mut *mut u8).write(s.heads[c]) };
-                if s.heads[c].is_null() {
-                    s.tails[c] = self.tails[c];
-                }
-                s.heads[c] = first;
-                s.lens[c] += self.lens[c];
-                moved += self.lens[c];
             }
-            SHARED_BLOCKS.fetch_add(moved, Ordering::Relaxed);
             if self.bump < self.end {
                 s.spare.push((self.bump, self.end));
             }
@@ -503,6 +545,13 @@ mod reuse {
         class(size).is_some() && wanted()
     }
 
+    /// How many blocks of `size` bytes were ever carved from chunks, on any
+    /// thread.
+    #[cfg(test)]
+    pub(super) fn carved(size: usize) -> usize {
+        class(size).map_or(0, |c| CARVED[c].load(Ordering::Relaxed))
+    }
+
     /// Room for at least `n` bytes, zeroed: room a thread that ended left,
     /// or a new chunk, kept for the whole process.
     fn room(s: &mut Shared, n: usize) -> (*mut u8, *mut u8) {
@@ -522,9 +571,10 @@ mod reuse {
         (chunk, unsafe { chunk.add(CHUNK) })
     }
 
-    /// Carves `n` bytes from the room from `bump` to `end`, made again
-    /// first when there are not that many left.
-    fn carve(bump: &mut *mut u8, end: &mut *mut u8, n: usize, s: &mut Shared) -> *mut u8 {
+    /// Carves a block of size class `c` from the room from `bump` to `end`,
+    /// made again first when there is not enough left.
+    fn carve(bump: &mut *mut u8, end: &mut *mut u8, c: usize, s: &mut Shared) -> *mut u8 {
+        let n = c * 8;
         if end.addr() - bump.addr() < n {
             let old = (*bump, *end);
             (*bump, *end) = room(s, n);
@@ -535,6 +585,7 @@ mod reuse {
         let b = *bump;
         // SAFETY: within the room, `n` bytes of it left.
         *bump = unsafe { b.add(n) };
+        CARVED[c].fetch_add(1, Ordering::Relaxed);
         b
     }
 
@@ -574,52 +625,53 @@ mod reuse {
             return None;
         }
         // SAFETY: the lists link blocks nothing holds.
-        if let Some(b) = unsafe { pop(&mut cache.heads, c) } {
-            cache.lens[c] -= 1;
-            if zero {
-                // SAFETY: a block of `size` bytes.
-                unsafe { std::ptr::write_bytes(b, 0, size) };
+        let b = match unsafe { pop(&mut cache.heads, c) } {
+            Some(b) => {
+                cache.lens[c] -= 1;
+                b
             }
-            return Some(b);
+            // SAFETY: as the caller promises.
+            None => match unsafe { take_new(cache, c) } {
+                (b, true) => return Some(b),
+                (b, false) => b,
+            },
+        };
+        if zero {
+            // SAFETY: a block of `size` bytes.
+            unsafe { std::ptr::write_bytes(b, 0, size) };
         }
-        // SAFETY: as the caller promises.
-        Some(unsafe { take_new(cache, c, size, zero) })
+        Some(b)
     }
 
     /// A block of size class `c` for a thread whose list of them is empty:
-    /// the list a thread that ended left, or carved from the room left.
+    /// a batch of the pool becomes its list, else a block is carved from
+    /// the room left. Whether the block is new (and so zeroed).
     ///
     /// # Safety
     /// As [`take`].
     #[inline(never)]
-    unsafe fn take_new(cache: &mut Cache, c: usize, size: usize, zero: bool) -> *mut u8 {
-        let n = c * 8;
-        if SHARED_BLOCKS.load(Ordering::Relaxed) > 0 {
-            let mut s = shared();
-            let first = std::mem::replace(&mut s.heads[c], std::ptr::null_mut());
-            if !first.is_null() {
-                let (count, last) = (std::mem::take(&mut s.lens[c]), s.tails[c]);
-                SHARED_BLOCKS.fetch_sub(count, Ordering::Relaxed);
-                drop(s);
-                cache.heads[c] = first;
-                cache.tails[c] = last;
-                cache.lens[c] = count - 1;
-                // SAFETY: as above.
+    unsafe fn take_new(cache: &mut Cache, c: usize) -> (*mut u8, bool) {
+        if SHARED_BATCHES.load(Ordering::Relaxed) > 0 {
+            let batch = shared().pop(c);
+            if let Some(batch) = batch {
+                cache.heads[c] = batch.head;
+                cache.tails[c] = batch.tail;
+                cache.lens[c] = batch.len - 1;
+                // SAFETY: a batch links blocks nothing holds.
                 let b = unsafe { pop(&mut cache.heads, c) }.expect("a block");
-                if zero {
-                    // SAFETY: a block of `size` bytes.
-                    unsafe { std::ptr::write_bytes(b, 0, size) };
-                }
-                return b;
+                return (b, false);
             }
         }
+        let n = c * 8;
         if cache.end.addr() - cache.bump.addr() >= n {
             let b = cache.bump;
             // SAFETY: within the room, `n` bytes of it left.
             cache.bump = unsafe { b.add(n) };
-            return b;
+            CARVED[c].fetch_add(1, Ordering::Relaxed);
+            return (b, true);
         }
-        carve(&mut cache.bump, &mut cache.end, n, &mut shared())
+        let b = carve(&mut cache.bump, &mut cache.end, c, &mut shared());
+        (b, true)
     }
 
     /// [`take`] on a thread whose arena is gone (it is ending): from the
@@ -633,10 +685,14 @@ mod reuse {
             return None;
         }
         let mut s = shared();
-        // SAFETY: the shared lists link blocks nothing holds.
-        if let Some(b) = unsafe { pop(&mut s.heads, c) } {
-            s.lens[c] -= 1;
-            SHARED_BLOCKS.fetch_sub(1, Ordering::Relaxed);
+        if let Some(mut batch) = s.pop(c) {
+            let b = batch.head;
+            // SAFETY: a batch links blocks nothing holds.
+            batch.head = unsafe { (b as *mut *mut u8).read() };
+            batch.len -= 1;
+            if batch.len > 0 {
+                s.push(c, batch);
+            }
             if zero {
                 // SAFETY: a block of `size` bytes.
                 unsafe { std::ptr::write_bytes(b, 0, size) };
@@ -645,7 +701,7 @@ mod reuse {
         }
         let s = &mut *s;
         let (mut bump, mut end) = (s.bump, s.end);
-        let b = carve(&mut bump, &mut end, c * 8, s);
+        let b = carve(&mut bump, &mut end, c, s);
         (s.bump, s.end) = (bump, end);
         Some(b)
     }
@@ -653,7 +709,8 @@ mod reuse {
     /// Keeps block `b` of `size` bytes, which nothing holds, for the next
     /// block of its size; whether it was kept (else the caller frees it:
     /// it is the allocator's). A block of a size the arena makes is always
-    /// kept when it is on.
+    /// kept when it is on: on the thread's list, which past [`KEEP`]
+    /// blocks goes to the pool first.
     ///
     /// # Safety
     /// `b` was made by `alloc_block(size)` (or grown to `size`) and nothing
@@ -667,21 +724,25 @@ mod reuse {
             if !wanted() {
                 return false;
             }
-            let mut s = shared();
             // SAFETY: the block is at least a word long; nothing holds it.
-            unsafe { (b as *mut *mut u8).write(s.heads[c]) };
-            if s.heads[c].is_null() {
-                s.tails[c] = b;
-            }
-            s.heads[c] = b;
-            s.lens[c] += 1;
-            SHARED_BLOCKS.fetch_add(1, Ordering::Relaxed);
+            unsafe { (b as *mut *mut u8).write(std::ptr::null_mut()) };
+            shared().push(
+                c,
+                Batch {
+                    head: b,
+                    tail: b,
+                    len: 1,
+                },
+            );
             return true;
         }
         // SAFETY: as in `take`: this thread's arena, the thread running.
         let cache = unsafe { &mut *here.0 };
         if !cache.on {
             return false;
+        }
+        if cache.lens[c] >= KEEP {
+            give_batch(cache, c);
         }
         // SAFETY: the block is at least a word long; nothing holds it.
         unsafe { (b as *mut *mut u8).write(cache.heads[c]) };
@@ -691,6 +752,14 @@ mod reuse {
         cache.heads[c] = b;
         cache.lens[c] += 1;
         true
+    }
+
+    /// The thread's list `c`, full, handed to the pool as a batch.
+    #[cold]
+    fn give_batch(cache: &mut Cache, c: usize) {
+        if let Some(batch) = cache.take_list(c) {
+            shared().push(c, batch);
+        }
     }
 }
 

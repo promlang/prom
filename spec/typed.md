@@ -3540,13 +3540,23 @@ process, `loop_check`, `native`; best of 21 of the command, alternated):
   words (a whole number of them) are carved one after the other from
   chunks of 256 KiB that the thread making them takes, zeroed, from the
   allocator; a block freed goes on a list of its size, on the thread that
-  frees it, for the next block of that size made there, with no bound now
-  (§4.8 kept 64 and gave the others back). Chunks are never given back: a
-  block of one may be held by any thread. A thread that ends hands its
-  lists (their last block and length are kept, so this is at once) and
-  the room left in its chunk to the others, which take a list whole when
-  their own of that size is empty; code that runs on a thread whose arena
-  is gone uses a shared one, under a lock. A block of these sizes grown
+  frees it, for the next block of that size made there. A thread keeps at
+  most 64 blocks of a size: past that, its list goes as a batch to a pool
+  the threads share (under a lock, once every 64 blocks), and a thread
+  whose list is empty takes a batch from the pool before it carves a new
+  block. A thread that ends hands its lists to the pool the same way
+  (their last block and length are kept, so this is at once) and the room
+  left in its chunk to the others; code that runs on a thread whose arena
+  is gone uses the pool and a shared room, under the lock. Small blocks
+  are never given back to the system (chunks are not: a block of one may
+  be held by any thread), but memory stays bounded by the peak: a block
+  is carved only when no block of its size is free but on other threads'
+  lists, so the blocks ever carved of a size are at most the most held at
+  once and 64 for each thread. Blocks made on one thread and freed on
+  another (`prom serve`, the threads that read the kept program) come
+  back through the pool rather than piling up on the thread that frees
+  them; a first version without the bound let them, and cost about the
+  same (below). A block of these sizes grown
   is moved to a new one (it never goes to `realloc`). `PROM_BLOCK_CACHE=0`
   still turns it off (every block from the allocator and back), and so
   does Miri unless `PROM_BLOCK_CACHE=1`. In the command, `calloc` for
@@ -3587,10 +3597,10 @@ process, `loop_check`, `native`; best of 21 of the command, alternated):
   field into a register before it is compared with a constant.
 
 **Risks.** The arena never gives small blocks back to the system: a
-process keeps the most it ever held of each size, and blocks freed on
-another thread than the one that made them stay with that thread until
-it ends. A long `prom serve` that makes many small blocks once keeps
-their memory. The 16 bytes read for a part of a text rely on the string's
+process keeps the most it ever held of each size (and up to 64 free
+blocks of each size on each thread). A long `prom serve` that once makes
+many small blocks keeps their memory, though it does not grow past that
+peak. The 16 bytes read for a part of a text rely on the string's
 length kept next to it (`TEXT_SIZE_AT`), which `Text::push_str`, the only
 code that changes a shared string, sets.
 
@@ -3603,7 +3613,10 @@ same part put together a character at a time, and names cut out of
 lines, on every engine (`tests/engines.rs`); `typed::tests::
 blocks_go_from_thread_to_thread_in_the_arena` (blocks made on a thread
 and freed on another, a thread's lists taken by the next, a block grown
-on another thread), under Miri with `PROM_BLOCK_CACHE=1`, Stacked and Tree
+on another thread) and `blocks_made_here_and_freed_there_stay_bounded`
+(a thread making 500 blocks a round and another freeing them, 200
+rounds: at most the 500 and 64 for each thread's list are carved; without
+the bound, 100,000 were), under Miri with `PROM_BLOCK_CACHE=1`, Stacked and Tree
 Borrows, as `typed::` is under Miri without it and with it; the ownership
 dumps (`tests/fixtures/typed/own.dump`, their comparisons now exact); the
 whole suite; `--selfhost=compare`, `check` and `test --offline`, `native`
@@ -3641,7 +3654,14 @@ about 1.5 ms on `vm`; cold 2.7 and 2.5 ms; in the process 2 ms (8%) on
 `native`. Earlier series on a less loaded machine (load average about 10,
 the steps' table above) measured 35.2-35.8 → 33.6-34.1 ms on `native` and
 101.5-101.9 → 99.4-100.8 ms on `vm`. Warm, without a user cache and on a
-small project the check is the same within the noise. This is less than
+small project the check is the same within the noise. The bound on each
+thread's lists (above) was measured against the first version without
+it, alternated: `--no-cache` 33.4 → 33.8 and 33.4 → 33.7 ms on `native`
+(medians 34.7 → 35.0 and 35.2 → 35.5), 97.7 → 99.7 and 100.0 → 100.5 ms on
+`vm`, cold 40.7 → 41.6 ms, warm 19.6 → 20.2 ms; in the process 22.3-22.7
+ms both ways on `native` and 88.6-88.9 → 87.9-88.0 ms on `vm`: up to about
+1% on the command, within the noise in the process; the numbers above
+are with it. This is less than
 T17 gained: what is left of the run is spread thin over the lexer's and
 the parser's code, where removing loads and stores from the frame did not
 pay (above), and the Rust front end (about 18 ms) is still about 1.85

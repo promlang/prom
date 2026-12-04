@@ -793,6 +793,53 @@ fn blocks_go_from_thread_to_thread_in_the_arena() {
     }
 }
 
+/// Blocks made on one thread and freed on another, round after round, come
+/// back through the arena's shared pool: the blocks carved stay bounded by
+/// the most held at once and the lists of the two threads, however many
+/// rounds run (spec/typed.md §6.17). Runs under Miri too, with
+/// `PROM_BLOCK_CACHE=1`.
+#[test]
+fn blocks_made_here_and_freed_there_stay_bounded() {
+    struct Blocks(Vec<*mut u8>);
+    // SAFETY: blocks nothing else holds, handed from a thread to another.
+    unsafe impl Send for Blocks {}
+    // A size no other test makes: 37 words.
+    const SIZE: usize = 37 * 8;
+    let (per_round, rounds) = if cfg!(miri) { (100, 12) } else { (500, 200) };
+    let before = mem::blocks_carved(SIZE);
+    let (to_free, freeing) = std::sync::mpsc::sync_channel::<Blocks>(0);
+    let (to_make, made) = std::sync::mpsc::sync_channel::<()>(0);
+    let consumer = std::thread::spawn(move || {
+        while let Ok(blocks) = freeing.recv() {
+            for b in blocks.0 {
+                // SAFETY: made with this size, held by nothing else.
+                unsafe { Layouts::free_raw(b, SIZE) };
+            }
+            if to_make.send(()).is_err() {
+                break;
+            }
+        }
+    });
+    let producer = std::thread::spawn(move || {
+        for _ in 0..rounds {
+            // SAFETY: new blocks of the size asked.
+            let blocks = (0..per_round)
+                .map(|_| unsafe { Layouts::new_block(SIZE) })
+                .collect();
+            to_free.send(Blocks(blocks)).expect("the consumer runs");
+            made.recv().expect("the consumer freed them");
+        }
+    });
+    producer.join().expect("the producer");
+    consumer.join().expect("the consumer");
+    let carved = mem::blocks_carved(SIZE) - before;
+    // At most the blocks held at once, and 64 on each thread's list.
+    assert!(
+        carved <= per_round + 2 * 64,
+        "{carved} blocks carved for {rounds} rounds of {per_round}"
+    );
+}
+
 /// A value written as an image (spec/typed.md §6.11) and loaded back is
 /// the value, for every type an image holds; one holding a `dyn` value or
 /// a table is not written. An image is loaded only with layouts of its
