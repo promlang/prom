@@ -265,9 +265,9 @@ fn raw_layout(size: usize) -> std::alloc::Layout {
 
 /// A new block of `size` bytes (the count included), zeroed, counted once.
 unsafe fn alloc_block(size: usize) -> *mut u8 {
-    // SAFETY: a block taken from the cache is one of `size` bytes nothing
-    // holds (spec/typed.md §4.8).
-    let block = match unsafe { reuse::take(size) } {
+    // SAFETY: a block taken from the arena is one of `size` bytes nothing
+    // holds (spec/typed.md §4.8, §6.17).
+    let block = match unsafe { reuse::take(size, true) } {
         Some(b) => b,
         None => {
             let layout = raw_layout(size);
@@ -290,7 +290,7 @@ unsafe fn free_block_raw(block: *mut u8, size: usize) {
     unsafe { free_block_in(reuse::here(), block, size) }
 }
 
-/// [`free_block_raw`] with the thread's cache of blocks found already
+/// [`free_block_raw`] with the thread's arena found already
 /// ([`reuse::here`]): a structure freed whole looks for it once, not once
 /// for each of its blocks.
 unsafe fn free_block_in(cache: reuse::Here, block: *mut u8, size: usize) {
@@ -306,7 +306,33 @@ unsafe fn free_block_in(cache: reuse::Here, block: *mut u8, size: usize) {
 /// Block `b` of `old` bytes made `new` bytes long, its bytes kept.
 unsafe fn grow_block_raw(b: *mut u8, old: usize, new: usize) -> *mut u8 {
     track::freed(b);
-    // SAFETY: made by `alloc_block(old)`; the new size is not zero.
+    if reuse::kept(old) {
+        // A block of the arena (or kept by it) is never given back to the
+        // allocator: moved to a new block, and kept for the next of its
+        // size.
+        // SAFETY: `b` holds `old` bytes, the new block at least as many
+        // (it is larger); nothing holds `b` once they are copied.
+        let nb = unsafe {
+            let nb = match reuse::take(new, false) {
+                Some(nb) => nb,
+                None => {
+                    let nb = std::alloc::alloc(raw_layout(new));
+                    if nb.is_null() {
+                        std::alloc::handle_alloc_error(raw_layout(new));
+                    }
+                    nb
+                }
+            };
+            ptr::copy_nonoverlapping(b, nb, old.min(new));
+            let kept = reuse::give(reuse::here(), b, old);
+            debug_assert!(kept, "a block of the arena is kept");
+            nb
+        };
+        track::made(nb);
+        return nb;
+    }
+    // SAFETY: made by `alloc_block(old)` (by the allocator: the arena
+    // makes no block of its size); the new size is not zero.
     let nb = unsafe { std::alloc::realloc(b, raw_layout(old), new.max(HEAD)) };
     if nb.is_null() {
         std::alloc::handle_alloc_error(raw_layout(new));
@@ -315,46 +341,116 @@ unsafe fn grow_block_raw(b: *mut u8, old: usize, new: usize) -> *mut u8 {
     nb
 }
 
-/// Blocks freed, kept for the next block of the same size made on the same
-/// thread (spec/typed.md §4.8): the dynamic form of reuse. A record that
-/// dies just before a record of its size is made (the parser's `parsed`,
-/// made by nearly every flow it runs and read once by the caller) gets the
-/// same memory back without going through the allocator.
+/// The arena of small blocks (spec/typed.md §4.8, §6.17): the dynamic form
+/// of reuse, and the allocator of the blocks that are not large.
+///
+/// Blocks of up to 64 words (a whole number of them) are carved from
+/// chunks of 256 KiB, one after the other, by the thread that makes them;
+/// a block freed is kept on a list of its size, on the thread that frees
+/// it, for the next block of that size made there. A record that dies just
+/// before a record of its size is made (the parser's results, read once by
+/// the caller) gets the same memory back. Chunks are never given back (a
+/// block of one may be held by any thread), so blocks of these sizes never
+/// go back to the allocator; what a thread that ends kept (its lists, and
+/// the room left in its chunk) goes to the other threads.
+///
+/// Off with `PROM_BLOCK_CACHE=0`, so that tools that find a use of freed
+/// memory see each block made and freed by the allocator (AddressSanitizer),
+/// and under Miri unless `PROM_BLOCK_CACHE=1` (which runs the arena itself
+/// there): every block then comes from the allocator and goes back to it.
 mod reuse {
     use std::cell::UnsafeCell;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
-    /// Blocks of up to `CLASSES` words are kept, `KEEP` of each size at most.
+    /// Blocks of up to `CLASSES` words are made by the arena.
     const CLASSES: usize = 64;
-    const KEEP: u32 = 64;
+    /// The size of a chunk blocks are carved from.
+    const CHUNK: usize = 256 << 10;
 
+    /// For each size in words, a list of blocks linked through their first
+    /// word (where the count was).
+    type Lists = [*mut u8; CLASSES + 1];
+
+    /// A thread's arena: its lists, and the room left in its chunk, from
+    /// `bump` to `end` (zeroed: never handed out).
     struct Cache {
-        /// For each size in words, a list of blocks linked through their
-        /// first word (where the count was).
-        heads: [*mut u8; CLASSES + 1],
-        lens: [u32; CLASSES + 1],
+        heads: Lists,
+        bump: *mut u8,
+        end: *mut u8,
         on: bool,
+    }
+
+    /// What the threads share: the lists and the room left in chunks by
+    /// the threads that ended, for the others to take; the arena of code
+    /// that runs on a thread whose own is gone (while it ends); and every
+    /// chunk made, kept for the whole process.
+    struct Shared {
+        heads: Lists,
+        spare: Vec<(*mut u8, *mut u8)>,
+        bump: *mut u8,
+        end: *mut u8,
+        chunks: Vec<*mut u8>,
+    }
+
+    // SAFETY: the blocks and the room it points to are nothing's while it
+    // has them; it is used under its lock.
+    unsafe impl Send for Shared {}
+
+    static SHARED: Mutex<Shared> = Mutex::new(Shared {
+        heads: [std::ptr::null_mut(); CLASSES + 1],
+        spare: vec![],
+        bump: std::ptr::null_mut(),
+        end: std::ptr::null_mut(),
+        chunks: vec![],
+    });
+
+    /// How many blocks the lists of `SHARED` hold: looked at without the
+    /// lock, before a thread carves a new block.
+    static SHARED_BLOCKS: AtomicUsize = AtomicUsize::new(0);
+
+    fn shared() -> std::sync::MutexGuard<'static, Shared> {
+        SHARED.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     impl Drop for Cache {
         fn drop(&mut self) {
-            for (words, head) in self.heads.iter_mut().enumerate() {
-                let mut b = std::mem::replace(head, std::ptr::null_mut());
-                while !b.is_null() {
-                    // SAFETY: a block of the cache, `words` words long,
-                    // its first word the next one.
-                    unsafe {
-                        let next = (b as *mut *mut u8).read();
-                        std::alloc::dealloc(b, super::raw_layout(words * 8));
-                        b = next;
-                    }
+            if !self.on {
+                return;
+            }
+            // The thread ends: what it kept goes to the others.
+            let mut s = shared();
+            let mut moved = 0;
+            for (c, head) in self.heads.iter_mut().enumerate() {
+                let first = std::mem::replace(head, std::ptr::null_mut());
+                if first.is_null() {
+                    continue;
                 }
+                // SAFETY: blocks of a list, each linking the next.
+                unsafe {
+                    let mut last = first;
+                    moved += 1;
+                    loop {
+                        let next = (last as *mut *mut u8).read();
+                        if next.is_null() {
+                            break;
+                        }
+                        last = next;
+                        moved += 1;
+                    }
+                    (last as *mut *mut u8).write(s.heads[c]);
+                }
+                s.heads[c] = first;
+            }
+            SHARED_BLOCKS.fetch_add(moved, Ordering::Relaxed);
+            if self.bump < self.end {
+                s.spare.push((self.bump, self.end));
             }
         }
     }
 
-    /// Off with `PROM_BLOCK_CACHE=0`, so that tools that find a use of
-    /// freed memory see each block freed (AddressSanitizer), and under Miri
-    /// unless `PROM_BLOCK_CACHE=1` (which runs the cache itself there).
+    /// Off with `PROM_BLOCK_CACHE=0`, and under Miri unless
+    /// `PROM_BLOCK_CACHE=1` (see the module's docs).
     fn wanted() -> bool {
         static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         *ON.get_or_init(|| match std::env::var("PROM_BLOCK_CACHE").as_deref() {
@@ -367,17 +463,18 @@ mod reuse {
     thread_local! {
         static CACHE: UnsafeCell<Cache> = UnsafeCell::new(Cache {
             heads: [std::ptr::null_mut(); CLASSES + 1],
-            lens: [0; CLASSES + 1],
+            bump: std::ptr::null_mut(),
+            end: std::ptr::null_mut(),
             on: wanted(),
         });
     }
 
-    /// The cache of the thread that found it, or none (null) when the
+    /// The arena of the thread that found it, or none (null) when the
     /// thread is ending. Only used on that thread, and while it runs.
     #[derive(Clone, Copy)]
     pub(in crate::typed) struct Here(*mut Cache);
 
-    /// This thread's cache.
+    /// This thread's arena.
     #[inline]
     pub(in crate::typed) fn here() -> Here {
         Here(
@@ -387,65 +484,202 @@ mod reuse {
         )
     }
 
-    /// The size class of a block of `size` bytes, when blocks of it are
-    /// kept: blocks are made in whole words (`raw_layout`).
+    /// The size class of a block of `size` bytes, when the arena makes
+    /// blocks of it: blocks are made in whole words (`raw_layout`).
     #[inline]
     fn class(size: usize) -> Option<usize> {
         let words = size.max(super::HEAD).div_ceil(8);
         (size.is_multiple_of(8) && words <= CLASSES).then_some(words)
     }
 
-    /// A zeroed block of `size` bytes from the cache, if it has one.
+    /// Whether a block of `size` bytes is the arena's: never given back to
+    /// the allocator.
+    #[inline]
+    pub(super) fn kept(size: usize) -> bool {
+        class(size).is_some() && wanted()
+    }
+
+    /// Room for at least `n` bytes, zeroed: room a thread that ended left,
+    /// or a new chunk, kept for the whole process.
+    fn room(s: &mut Shared, n: usize) -> (*mut u8, *mut u8) {
+        while let Some((from, to)) = s.spare.pop() {
+            if to.addr() - from.addr() >= n {
+                return (from, to);
+            }
+        }
+        let layout = std::alloc::Layout::from_size_align(CHUNK, 8).expect("a chunk");
+        // SAFETY: not of size zero.
+        let chunk = unsafe { std::alloc::alloc_zeroed(layout) };
+        if chunk.is_null() {
+            std::alloc::handle_alloc_error(layout);
+        }
+        s.chunks.push(chunk);
+        // SAFETY: the end of the chunk.
+        (chunk, unsafe { chunk.add(CHUNK) })
+    }
+
+    /// Carves `n` bytes from the room from `bump` to `end`, made again
+    /// first when there are not that many left.
+    fn carve(bump: &mut *mut u8, end: &mut *mut u8, n: usize, s: &mut Shared) -> *mut u8 {
+        if end.addr() - bump.addr() < n {
+            let old = (*bump, *end);
+            (*bump, *end) = room(s, n);
+            if old.0 < old.1 {
+                s.spare.push(old);
+            }
+        }
+        let b = *bump;
+        // SAFETY: within the room, `n` bytes of it left.
+        *bump = unsafe { b.add(n) };
+        b
+    }
+
+    /// Takes the first block of list `c` of `heads`.
+    ///
+    /// # Safety
+    /// The lists link blocks of their sizes that nothing holds.
+    #[inline]
+    unsafe fn pop(heads: &mut Lists, c: usize) -> Option<*mut u8> {
+        let b = heads[c];
+        if b.is_null() {
+            return None;
+        }
+        // SAFETY: as the caller promises.
+        heads[c] = unsafe { (b as *mut *mut u8).read() };
+        Some(b)
+    }
+
+    /// A block of `size` bytes from the arena, when it makes blocks of this
+    /// size (else none, and the caller makes it): zeroed with `zero`, else
+    /// as it was left (but for its first word), or zeroed when new.
     ///
     /// # Safety
     /// The block given is the caller's, as from the allocator.
     #[inline]
-    pub(super) unsafe fn take(size: usize) -> Option<*mut u8> {
+    pub(super) unsafe fn take(size: usize, zero: bool) -> Option<*mut u8> {
         let c = class(size)?;
         let Here(cache) = here();
         if cache.is_null() {
-            return None;
+            // SAFETY: as the caller promises.
+            return unsafe { take_shared(c, size, zero) };
         }
-        // SAFETY: the cache is this thread's, and no reference to it
+        // SAFETY: the arena is this thread's, and no reference to it
         // outlives this call.
         let cache = unsafe { &mut *cache };
-        let b = cache.heads[c];
-        if b.is_null() {
+        if !cache.on {
             return None;
         }
-        // SAFETY: a block of the cache: its first word links the next; it
-        // is `size` bytes long.
-        unsafe {
-            cache.heads[c] = (b as *mut *mut u8).read();
-            cache.lens[c] -= 1;
-            std::ptr::write_bytes(b, 0, size);
+        // SAFETY: the lists link blocks nothing holds.
+        if let Some(b) = unsafe { pop(&mut cache.heads, c) } {
+            if zero {
+                // SAFETY: a block of `size` bytes.
+                unsafe { std::ptr::write_bytes(b, 0, size) };
+            }
+            return Some(b);
         }
+        // SAFETY: as the caller promises.
+        Some(unsafe { take_new(cache, c, size, zero) })
+    }
+
+    /// A block of size class `c` for a thread whose list of them is empty:
+    /// the list a thread that ended left, or carved from the room left.
+    ///
+    /// # Safety
+    /// As [`take`].
+    #[inline(never)]
+    unsafe fn take_new(cache: &mut Cache, c: usize, size: usize, zero: bool) -> *mut u8 {
+        let n = c * 8;
+        if SHARED_BLOCKS.load(Ordering::Relaxed) > 0 {
+            let mut s = shared();
+            let first = std::mem::replace(&mut s.heads[c], std::ptr::null_mut());
+            if !first.is_null() {
+                let mut count = 0;
+                let mut b = first;
+                while !b.is_null() {
+                    count += 1;
+                    // SAFETY: the shared lists link blocks nothing holds.
+                    b = unsafe { (b as *mut *mut u8).read() };
+                }
+                SHARED_BLOCKS.fetch_sub(count, Ordering::Relaxed);
+                drop(s);
+                cache.heads[c] = first;
+                // SAFETY: as above.
+                let b = unsafe { pop(&mut cache.heads, c) }.expect("a block");
+                if zero {
+                    // SAFETY: a block of `size` bytes.
+                    unsafe { std::ptr::write_bytes(b, 0, size) };
+                }
+                return b;
+            }
+        }
+        if cache.end.addr() - cache.bump.addr() >= n {
+            let b = cache.bump;
+            // SAFETY: within the room, `n` bytes of it left.
+            cache.bump = unsafe { b.add(n) };
+            return b;
+        }
+        carve(&mut cache.bump, &mut cache.end, n, &mut shared())
+    }
+
+    /// [`take`] on a thread whose arena is gone (it is ending): from the
+    /// shared one.
+    ///
+    /// # Safety
+    /// As [`take`].
+    #[cold]
+    unsafe fn take_shared(c: usize, size: usize, zero: bool) -> Option<*mut u8> {
+        if !wanted() {
+            return None;
+        }
+        let mut s = shared();
+        // SAFETY: the shared lists link blocks nothing holds.
+        if let Some(b) = unsafe { pop(&mut s.heads, c) } {
+            SHARED_BLOCKS.fetch_sub(1, Ordering::Relaxed);
+            if zero {
+                // SAFETY: a block of `size` bytes.
+                unsafe { std::ptr::write_bytes(b, 0, size) };
+            }
+            return Some(b);
+        }
+        let s = &mut *s;
+        let (mut bump, mut end) = (s.bump, s.end);
+        let b = carve(&mut bump, &mut end, c * 8, s);
+        (s.bump, s.end) = (bump, end);
         Some(b)
     }
 
     /// Keeps block `b` of `size` bytes, which nothing holds, for the next
-    /// block of its size; whether it was kept (else the caller frees it).
+    /// block of its size; whether it was kept (else the caller frees it:
+    /// it is the allocator's). A block of a size the arena makes is always
+    /// kept when it is on.
     ///
     /// # Safety
-    /// `b` was made by `alloc_block(size)` and nothing holds it; `here` was
-    /// found on this thread ([`here`]).
+    /// `b` was made by `alloc_block(size)` (or grown to `size`) and nothing
+    /// holds it; `here` was found on this thread ([`here`]).
     #[inline]
     pub(super) unsafe fn give(here: Here, b: *mut u8, size: usize) -> bool {
         let Some(c) = class(size) else {
             return false;
         };
         if here.0.is_null() {
-            return false;
+            if !wanted() {
+                return false;
+            }
+            let mut s = shared();
+            // SAFETY: the block is at least a word long; nothing holds it.
+            unsafe { (b as *mut *mut u8).write(s.heads[c]) };
+            s.heads[c] = b;
+            SHARED_BLOCKS.fetch_add(1, Ordering::Relaxed);
+            return true;
         }
-        // SAFETY: as in `take`: this thread's cache, the thread running.
+        // SAFETY: as in `take`: this thread's arena, the thread running.
         let cache = unsafe { &mut *here.0 };
-        if !cache.on || cache.lens[c] >= KEEP {
+        if !cache.on {
             return false;
         }
         // SAFETY: the block is at least a word long; nothing holds it.
         unsafe { (b as *mut *mut u8).write(cache.heads[c]) };
         cache.heads[c] = b;
-        cache.lens[c] += 1;
         true
     }
 }

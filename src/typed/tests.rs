@@ -721,6 +721,78 @@ fn blocks_freed_are_made_again_zeroed() {
     }
 }
 
+/// The arena of small blocks (spec/typed.md §6.17) across threads: blocks
+/// made on one thread are freed on another; the blocks a thread kept when
+/// it ends, and the room left in its chunk, are made again by others,
+/// zeroed and counted once; a block of the arena grown on another thread
+/// keeps its bytes. Runs under Miri too, with `PROM_BLOCK_CACHE=1`.
+#[test]
+fn blocks_go_from_thread_to_thread_in_the_arena() {
+    struct Blocks(Vec<(*mut u8, usize)>);
+    // SAFETY: blocks nothing else holds, handed from a thread to another.
+    unsafe impl Send for Blocks {}
+    let sizes = [8usize, 16, 72, 248, 512, 520];
+    let make = move || {
+        Blocks(
+            sizes
+                .iter()
+                .map(|&size| {
+                    // SAFETY: a new block, written within it.
+                    unsafe {
+                        let b = Layouts::new_block(size);
+                        assert_eq!((b as *const isize).read(), 1, "counted once");
+                        for at in 8..size {
+                            assert_eq!(*b.add(at), 0, "zeroed at {at} of {size}");
+                        }
+                        std::ptr::write_bytes(b.add(8), 0x5A, size - 8);
+                        (b, size)
+                    }
+                })
+                .collect(),
+        )
+    };
+    let free = |blocks: Blocks| {
+        for (b, size) in blocks.0 {
+            // SAFETY: made with this size, held by nothing else.
+            unsafe { Layouts::free_raw(b, size) };
+        }
+    };
+    for _ in 0..3 {
+        // Made on a thread, freed on this one.
+        let made = std::thread::spawn(make).join().expect("made");
+        free(made);
+        // Made and freed on a thread that ends; made again on another.
+        std::thread::spawn(move || free(make()))
+            .join()
+            .expect("freed");
+        let again = std::thread::spawn(make).join().expect("made again");
+        free(again);
+    }
+    // A block grown on a thread other than the one that made it.
+    let made = std::thread::spawn(move || {
+        // SAFETY: a new block, written within it.
+        unsafe {
+            let b = Layouts::new_block(24 + 4 * 8);
+            for k in 0..4u64 {
+                (b.add(24 + 8 * k as usize) as *mut u64).write(k + 7);
+            }
+            Blocks(vec![(b, 24 + 4 * 8)])
+        }
+    })
+    .join()
+    .expect("made");
+    let (b, size) = made.0[0];
+    // SAFETY: the block made above, grown, its bytes kept, freed with its
+    // new size.
+    unsafe {
+        let g = Layouts::grow_block(b, size, 24 + 32 * 8);
+        for k in 0..4u64 {
+            assert_eq!((g.add(24 + 8 * k as usize) as *const u64).read(), k + 7);
+        }
+        Layouts::free_raw(g, 24 + 32 * 8);
+    }
+}
+
 /// A value written as an image (spec/typed.md §6.11) and loaded back is
 /// the value, for every type an image holds; one holding a `dyn` value or
 /// a table is not written. An image is loaded only with layouts of its
