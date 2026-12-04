@@ -8,6 +8,32 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Changed
 
+- The lexer and parser written in prom read a file faster, which is what
+  `prom check --selfhost` does for every file after an edit (PROM-73, M9
+  T16; spec/typed.md §6.15). Profiled first, with the flows' machine code
+  named (`PROM_PERF_MAP=1`, new, for `samply` and `perf`): every token was
+  copied into five lists (the line's, the statement's, the file's, the
+  chunk's and the cursor's); each character went to the kernel; a line
+  not all ASCII indexed the characters of its whole file; switches on
+  texts compared every case; text literals were joined a character at a
+  time. Built: the parser reads each chunk in place in the file's tokens
+  and the lexer adds tokens to the file's list in place; one character of
+  an ASCII text, `normalize` of a short one, and a switch on texts by its
+  first word are made by the native code; texts are compared with
+  constants by their words; a long line not all ASCII is a string of its
+  own; `split` and `lines` look for the separator eight bytes at a time;
+  names, numbers and text literals are read in the line; freeing a
+  structure finds the cache of blocks once. The tokens, trees and errors
+  are the same; no format changed (`prom-cache 4`). Measured (Apple M1
+  Max, a shared machine): `prom check --selfhost --no-cache selfhost`
+  54.3 → 44.2 ms on `native` and 134.3 → 127.7 ms on `vm`, cold 63.6 →
+  52.4 ms, the lexer and parser in the process about 30 → 18.5 ms; warm
+  and small projects within 1-2 ms. Tried and dropped: a sorted table of
+  cases for switches in the typed VM (the VM's loop slower), Cranelift at
+  `speed` for every flow (no faster). A test that needs blocks counted
+  (`the_interpreter_sees_leaks_and_double_frees`) runs only in debug
+  builds, where they are (it failed under `cargo test --release`).
+
 - `prom check --selfhost` starts the checker's run sooner (PROM-72, M9
   T15; spec/typed.md §6.14). Profiled first, the whole command: the run
   started 10 ms after `main`, behind the selfhost programs' trees, the

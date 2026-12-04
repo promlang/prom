@@ -3048,6 +3048,222 @@ about 5 ms after `main` (the kept flows read and verified, or the images
 loaded, whichever is last), and the process takes about 2.3 ms to start
 and end.
 
+### 6.15. The prom lexer and parser faster, as built (PROM-73)
+
+PROM-73 shortens the part of a check that a user meets after editing a
+file: the project's cache misses (`prom check --selfhost --no-cache`), the
+prom lexer and parser read every file again, and after PROM-72 (§6.14)
+they were about 34 ms of the run's 43 (51 ms the command, 125 on `vm`).
+The code is in `selfhost/lexer.prom` and `selfhost/parser.prom` (the
+programs), `src/runtime/tvm/tnative/codegen.rs` (the code generator),
+`src/value/text.rs` (texts), `src/typed/mem.rs` (blocks freed),
+`src/runtime/tvm/tnative.rs` (`PROM_PERF_MAP`) and
+`tests/selfhost_bench.rs` (`loop_check`).
+
+**Profiled first.** A sampling profiler (`samply`, 4,000 samples a second)
+on a process that ran the check of `prom check --selfhost --no-cache
+selfhost` 150 times (`loop_check`: `Session::once().check`, the user's
+cache of machine code filled), the machine code of each flow named by the
+map `PROM_PERF_MAP=1` writes (below), its hottest flows disassembled from
+their code. The run was 41.1 ms in the process (best of 100), and of it:
+
+- The lexer (`lexed_of` and below) 34%, the parser (the rest of
+  `read_of`) 40%: about 14 and 16 ms. Of those 74%, the generated code
+  was 48%, freeing 15% (`drop_ptrs`, `free_block`), `malloc`, `free` and
+  the cache of blocks 12.5%, `part` of a text 10%, copies (`memmove`) 4%,
+  `add` to a list past its room 2.5% (`realloc` copying lists of tokens),
+  `split` and `lines` 2.5%.
+- Every token was copied into five lists: the line's (`read_line`), the
+  statement's and the file's (`lexed_of`), the chunk's (`chunks_of`) and
+  the cursor's (`cursor_of`: `tokens + [ending]` copies the chunk, which
+  the list of chunks holds too), each copy counting its texts, and each
+  list dropped in turn; `cursor_of` and `chunks_of` alone were 9% of the
+  run, and made the codes of a chunk's tokens again for each chunk read
+  again after an error.
+- `part(line, col, col)`, the lexer's way through a line, went to the
+  kernel for each character (`k_part_text` 5%); a line not all ASCII
+  made the index of the characters of the whole file it is a view of
+  (1.2%), to read one character.
+- Each name and number was read from `part(line, col, size)`, a view of
+  the rest of the line, counted up and down; `normalize` of each name went
+  through the slow path; a text literal was joined a character at a time
+  (`out + c`), a new string once longer than 14 bytes.
+- A switch on texts compared every case in turn: `is_keyword` has 30
+  cases and `code_of` 23, for every name of the file. A text compared
+  with a constant (`k is "newline"`) read back the constant the code had
+  just written into the frame.
+- Every block made or freed looked for the thread's cache of blocks
+  (`tlv_get_addr` alone 1.5 to 2%).
+
+What was built, each step measured with `--no-cache` against the step
+before (best of 21, alternated; a machine shared with other work, so only
+the steps of one series are compared):
+
+| Step | before | after |
+|---|---|---|
+| the parser reads a chunk in place in the file's tokens | 52.1 ms | 49.2 ms |
+| the lexer adds tokens to the file's list in place | 49.4 | 46.1 |
+| one character of an ASCII text read by the generated code; a long line not all ASCII a string of its own | 45.6 | 42.5 |
+| a switch on texts by the first word | 44.1 | 43.5 |
+| `normalize` of a short ASCII text inline; `split` eight bytes at a time; the cache of blocks found once per structure freed; parts of short texts | 42.8 | 42.1 |
+| names and numbers read in the line | 42.3 | 42.0 |
+| a text literal taken whole up to its first quote or escape | 41.9 | 40.5 |
+| a text compared with a constant by the constant's words | 40.8 | 40.0 |
+
+- **Chunks in place** (`parser.prom`). A cursor is the file's tokens and
+  their codes, made once (`code_of` of each token), with where the part
+  being read starts (`first`) and its size; a chunk is where its tokens
+  are, `first` and `size`, not a list of them. The tokens of a chunk are
+  consecutive in the file (every token but the end of file is in one
+  chunk, in order), so the chunks read together after an error are too:
+  their cursor starts at the first and covers all. Token `size` of a part
+  is the file's end of file, whatever follows the part (`peek`,
+  `text_at`, `place_of` and `end_of` say so), as the copy with `[ending]`
+  did.
+- **Tokens added in place** (`lexer.prom`). `read_line` is given the
+  file's tokens and adds the line's to them; the list is taken (§6.13),
+  not copied, and handed back in `line_read`, whose field is lifted. The
+  statement being read is where it starts in that list; `is_prompt_header`
+  reads it there.
+- **One character in the generated code.** `part(t, i, i)` of a text kept
+  in place, all ASCII, takes its byte at `i + 1`; of a view all ASCII, the
+  byte of the string it shares, whose first byte's address a shared string
+  now keeps right after its count (`TextData::bytes`, at
+  `TEXT_BYTES_AT`, set again when the string grows in place); the
+  character is a text kept in place, as `chars_range` makes it. Anything
+  else (not ASCII, out of range, a longer part) goes to the kernel.
+- **Long lines not ASCII on their own** (`Text::split_byte`). A piece
+  longer than 14 bytes that is not all ASCII is a string of its own, so a
+  place in it is found with the index of its own characters, not of the
+  whole text's. Most lines of a file are ASCII and stay views.
+- **A switch on texts by its first word.** With more than four cases kept
+  in place, the generated code finds the first word (the lengths and the
+  first six bytes) with a search Cranelift builds (a tree of
+  comparisons), then compares the second word of the few cases that share
+  it.
+- **`normalize` of a short ASCII text** is a copy in the generated code
+  (an ASCII text is its own normal form, as the kernel already said).
+- **`split` and `lines`** look for the separator eight bytes at a time
+  (the lowest byte equal found exactly), not with `memchr`, which a line
+  of a few dozen bytes is too short for.
+- **The cache of blocks found once** per structure freed (`reuse::here`,
+  passed down `drop_ptrs` and `free_block_in`), not once per block; the
+  items of a list without pointers are not walked.
+- **A part of a short ASCII text** is cut from its bytes (`chars_range`),
+  not by the general way.
+- **Names and numbers read in the line** (`name_at`, `number_at` take the
+  line and the column), not from a view of the rest of the line.
+- **A text literal taken whole** (`read_text`): up to the first `"` or
+  `\` it is as written, so that part is one `part` of the line, and only
+  what follows an escape is joined a character at a time.
+- **A constant compared by its words.** A register only ever written by
+  one constant text kept in place, and never read before it, is compared
+  by the generated code with the constant's two words as immediates.
+
+The tokens, trees and errors are the same, byte for byte: the prom lexer
+and parser against the Rust ones on every `.prom` file of the repository
+and on 3,000 broken inputs each (`tests/selfhost.rs`,
+`tests/selfhost_parser.rs`, `tests/selfhost_tree.rs`).
+
+**The run of the lexer and parser** (in the process, best of 100 runs of
+the check, three series alternated with `origin/main`, split by the
+profile): the run 41.1 → 29.2 ms, of it the lexer about 14.0 → 5.8 ms and
+the parser about 16.3 → 12.7 ms. On `vm` the run is 117.9 → 109.5 ms
+(best of 30, two series).
+
+**Tried and dropped.**
+
+- The same switch by a sorted table in the typed VM (`t_switch`, cases
+  of a switch on texts found by a binary search): its own time went from
+  7.6% to 5.5% of a `vm` run, but the VM's loop around it got slower and
+  the check 4 ms slower, in three builds (the table kept with the flow,
+  or with its operations); left out.
+- Cranelift at `speed` for every flow (`PROM_NATIVE_OPT=speed`): the run
+  the same in the process (28.3 ms), so the level per flow stays.
+- `token_end` comparing a text token's three parts rather than joining
+  quotes around its text: the same within the noise; left as it was.
+
+**What the profile showed that was not changed.**
+
+- The generated code is now two thirds of reading a file, spread over the
+  parser's flows: each makes a `parsed` record (a block of 18 fields, 12
+  of them optional lists) that its caller reads once, and copies it with
+  `with`; registers are spilled around the calls. Fewer, smaller results
+  in the parser would be the next step, a change of its shape.
+- Freeing is still 13% of reading and `malloc` 9%: the `parsed` records
+  and their lists, and at the end of the check all the files' tokens and
+  trees (about 5% of the run), dropped by the checker's own `Drop`s.
+- Each file is split into lines three times (the lexer's `split`, the
+  parser's `lines`, the checker's `lines` in `walk`): about 3.8% of the
+  run. Handing the lines on would change `file_read`, which the cache
+  keeps.
+- An integer comparison that is not known exact (`col <= size` in
+  `read_line`, TIR's `icmp` without `exact`) is made in `f64`, two
+  conversions per comparison.
+- On `vm`, the loop is 54% of the run and the slow path 12%, most of it
+  making records (`t_record` looks up each field's layout and writes each
+  absent optional field one by one); a plan made once per record would
+  help there.
+- The cache of blocks is still found once per block made (about 1.8%).
+
+**Tested.** `tests/engines.rs` on every engine with the new
+`tests/fixtures/offline/characters.prom`: one character of texts kept in
+place and of views, ASCII and not, in range and not; a text grown in
+place and read as it grows; `normalize` of ASCII and other texts; texts
+against `when` and `is one of` with many cases, not ASCII ones and long
+ones among them; long lines not ASCII split and read. `value::text::tests`
+(the separator found wherever it is; parts of short texts the same as the
+general way; a shared string's bytes where generated code reads them, also
+after it grows) and `value::tests::texts_split_by_a_byte_are_their_pieces`
+under Miri, Stacked and Tree Borrows, as are `typed::` and the cache of
+blocks with `PROM_BLOCK_CACHE=1`; the whole suite; `--selfhost=compare`,
+`check` and `test --offline`, with `native` and `vm` on every example and
+`selfhost/`, cold, warm, with and without `--no-cache` (160 runs, all the
+same); `scripts/native-smoke.sh`; `scripts/bench-selfhost.py`.
+
+`runtime::tir::own_tests::the_interpreter_sees_leaks_and_double_frees`
+failed under `cargo test --release`, on `origin/main` too: blocks are
+counted only in debug builds (`typed::track`), so a release build has no
+leak to see. It now runs only in debug builds.
+
+**Profiling.** `PROM_PERF_MAP=1` appends the address, size and name
+(`prom:<flow>#<module>`) of each flow's machine code to
+`/tmp/perf-<pid>.map`, which `samply` and `perf` read for code made at run
+time; `loop_check` (`tests/selfhost_bench.rs`) runs the check of
+`PROM_BENCH_TARGET` `PROM_BENCH_RUNS` times in one process for them to
+sample.
+
+**Version.** No format changed: kept programs, packs, images and the parse
+cache are written as before (the selfhost programs changed, so their kept
+program and code have new keys). The cache stays `prom-cache 4`.
+
+**Measured** (Apple M1 Max, release build, wall time, `origin/main` and
+this branch alternated; best of 21 for `--no-cache` on `native`, 15 on
+`vm` and cold, 31 for the warm checks and `examples/support`, 9 without a
+user cache; the machine was shared with other work, its load average
+between 12 and 15, so only the bests are compared):
+
+| `prom check --selfhost` | before | after |
+|---|---|---|
+| `selfhost`, `--no-cache`, user cache filled, `native` / `vm` | 54.3 / 134.3 ms | 44.2 / 127.7 ms |
+| the same, a second series | 55.9 / 140.6 ms | 44.7 / 127.9 ms |
+| cold, `native` / `vm` | 63.6 / 139.1 ms | 52.4 / 130.2 ms |
+| no user cache, `native` / `vm` | 137.0 / 169.3 ms | 122.1 / 156.4 ms |
+| warm, `native` / `vm` | 25.4 / 34.9 ms | 24.4 / 34.1 ms |
+| warm, `native`, a second series (best of 41) | 23.1 ms | 21.2 ms |
+| `examples/support`, warm, `native` / `vm` | 11.0 / 10.7 ms | 10.7 / 10.9 ms |
+| `examples/support`, `--no-cache`, `native` | 11.2 ms | 11.3 ms |
+| `prom check --no-cache selfhost` (the Rust front end) | 19.7 ms | 18.8 ms |
+
+With `--no-cache` the check is 10-11 ms (19-20%) faster on `native` and
+7-13 ms (5-9%) on `vm`; cold, 11 and 9 ms; without a user cache, where the
+program is also made and compiled, 15 and 13 ms. The warm check reads no
+file and gains 1-2 ms (the checker's comparisons with constants); a small
+project the same within the noise (±0.3 ms either way). No check measured
+got slower. Against the Rust front end (about 14.4 ms as a command on a
+quiet machine, 18.8 here), the check after an edit is now about 2.4 times
+as slow, its lexer and parser about 18.5 ms of the run's 29.
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged
@@ -3201,3 +3417,4 @@ cargo test --release --test typed_proto -- --ignored --nocapture --test-threads=
 | T12 | The selfhost cache typed | `.prom-cache/selfhost-typed/`: what the prom parser gives kept as typed images, loaded in place and given to the run typed, the run's reads taken typed; the selfhost programs loaded on threads (§6.11). | T10 | Images load back as the values; bad images are not loaded and never panic; values given and taken typed are the values given and given back on every engine; `--selfhost=compare` cold and warm | Warm selfhost check 33.9 → 30.6 ms, cold 86.1 → 67.7 ms (measured) |
 | T13 | The kept program ready sooner | The count balance and the frames' zeroing without allocating, kept flows verified as each is read, the largest first; fingerprints fed by `Hash`; the code of a whole program in one entry, read ahead (§6.12). | T12 | Fingerprints tell flows apart as before; packs bad or of another program are misses and never panic; the count balance as before on flows with one count changed; `--selfhost=compare` cold and warm | Warm selfhost check 30.7 → 26.5 ms, `vm` 40.3 → 37.0 ms (measured) |
 | T14 | The checker's run shorter | Inputs copied whole taken; lifts from records kept in place; tables of a few keys not hashed; `split` and `lines` in one pass, `integer_of` and `is one of` typed, kernel functions and `set t[k]` straight from the slow path; the checker keeps what a walk knows, not the walk (§6.13). | T13 | The same results on every engine (walks and tables changed and kept, texts split); Miri on the new code; `--selfhost=compare` cold and warm | Checker's run 12.3 → 9.6 ms, warm selfhost check 26.7 → 24.1 ms, `vm` 38.0 → 35.3 ms (measured) |
+| T16 | The prom lexer and parser faster | The parser reads chunks in place in the file's tokens and the lexer adds tokens to the file's list in place; one character of an ASCII text, `normalize` of a short one and a switch on texts by its first word in native code; texts compared with constants by their words; long lines not ASCII strings of their own; `split` eight bytes at a time; names, numbers and text literals read in the line (§6.15). | T15 | The prom lexer and parser the same as the Rust ones, on broken inputs too; the same results on every engine (characters of texts of every kind, switches of many cases); Miri on the new code; `--selfhost=compare` cold and warm | `--no-cache` selfhost check 54.3 → 44.2 ms, `vm` 134.3 → 127.7 ms; the lexer and parser in the process about 30 → 18.5 ms (measured) |
