@@ -547,3 +547,48 @@ fn compiling() {
         );
     }
 }
+
+/// The check of `PROM_BENCH_TARGET` (`selfhost/` by default) run
+/// `PROM_BENCH_RUNS` times in one process (`Session::once`, as `prom check
+/// --selfhost --no-cache`), for a sampling profiler; with
+/// `PROM_BENCH_READ=1`, only the lexer and parser (`read_of` of each file).
+/// `PROM_PERF_MAP=1` names the flows' machine code for the profiler.
+///
+/// ```sh
+/// PROM_PERF_MAP=1 samply record target/release/deps/selfhost_bench-<hash> loop_check --ignored
+/// ```
+#[test]
+#[ignore = "a benchmark; run it with --release -- --ignored --nocapture"]
+fn loop_check() {
+    use prom::selfhost::{Session, selfhost};
+    native_cache();
+    let runs: usize = std::env::var("PROM_BENCH_RUNS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(200);
+    let target = std::env::var_os("PROM_BENCH_TARGET")
+        .map_or_else(|| root().join("selfhost"), PathBuf::from);
+    let (p, earlier, _) = project::load_apart_cached(&target, &prom::cache::ParseCache::off());
+    let sh = selfhost();
+    let sources: Vec<String> = p
+        .modules
+        .iter()
+        .map(|m| p.sources.get(m.file).text.clone())
+        .collect();
+    let only_read = std::env::var_os("PROM_BENCH_READ").is_some();
+    let mut best = Duration::MAX;
+    for _ in 0..runs {
+        let started = Instant::now();
+        if only_read {
+            let session = Session::new();
+            for src in &sources {
+                let source = vec![("source", Value::text(src.as_str()))];
+                session.run(sh.parser, "read_of", source).expect("read_of");
+            }
+        } else {
+            Session::once().check(&p, &earlier, ".").expect("check");
+        }
+        best = best.min(started.elapsed());
+    }
+    eprintln!("best of {runs}: {:.2} ms", best.as_secs_f64() * 1000.0);
+}

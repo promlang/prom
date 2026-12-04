@@ -1526,6 +1526,35 @@ impl<'p> Runtime<'p, '_> {
     }
 }
 
+/// With `PROM_PERF_MAP` set, appends the address of each flow's machine
+/// code, with its name and module, to `/tmp/perf-<pid>.map` (the format
+/// sampling profilers such as `samply` and `perf` read for code made at
+/// run time), so that a profile names the flows. Each flow is taken to end
+/// where the next one starts (the last, 4 KiB after its start). For
+/// profiling prom itself; see `loop_check` in `tests/selfhost_bench.rs`.
+fn perf_map(prog: &Program, code: impl Iterator<Item = (usize, *const u8)>) {
+    if std::env::var_os("PROM_PERF_MAP").is_none() {
+        return;
+    }
+    let mut at: Vec<(usize, usize)> = code.map(|(k, p)| (p.addr(), k)).collect();
+    at.sort_unstable();
+    let mut out = String::new();
+    for (i, &(p, k)) in at.iter().enumerate() {
+        let size = at.get(i + 1).map_or(4096, |n| n.0 - p);
+        let t = &prog.flows[k].tir;
+        out.push_str(&format!("{p:x} {size:x} prom:{}#{}\n", t.name, t.module));
+    }
+    use std::io::Write;
+    let path = format!("/tmp/perf-{}.map", std::process::id());
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = f.write_all(out.as_bytes());
+    }
+}
+
 /// Compiles every flow of `prog` that runs typed (or finds its code in the
 /// cache), loads the code, and puts it in place in `native`. The cache is
 /// looked in for the whole program's code first (one entry, its pack: read
@@ -1563,6 +1592,13 @@ fn compile_all(
                     for (&(k, ..), &f) in l.flows.iter().zip(&l.code) {
                         native.envs[k].install(f);
                     }
+                    perf_map(
+                        prog,
+                        l.flows
+                            .iter()
+                            .zip(&l.code)
+                            .map(|(&(k, ..), &f)| (k, f as *const u8)),
+                    );
                     compiled = l.flows.len();
                     cached = compiled;
                     (inline, kernel) = (l.inline, l.kernel);
@@ -1701,6 +1737,12 @@ fn compile_flows(
                 native.envs[k].install(unsafe { std::mem::transmute::<*const u8, TFn>(p) });
             }
         }
+        perf_map(
+            prog,
+            ids.iter()
+                .enumerate()
+                .filter_map(|(k, id)| Some((k, jit.get_finalized_function((*id)?)))),
+        );
     } else {
         compiled = 0;
         why.push("the code could not be loaded".into());

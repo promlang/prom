@@ -56,8 +56,9 @@ pub const INLINE: usize = 14;
 pub const TEXT_DATA_AT: usize = 16;
 
 /// Where the address of a shared string's first byte is, in the string
-/// (what a [`Text`] that is a view holds at [`TEXT_DATA_AT`]).
-pub const TEXT_BYTES_AT: usize = 8;
+/// (what a [`Text`] that is a view holds at [`TEXT_DATA_AT`]): just after
+/// its count.
+pub const TEXT_BYTES_AT: usize = std::mem::size_of::<usize>();
 
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<Text>() == 24);
@@ -159,10 +160,10 @@ fn find_byte(bytes: &[u8], sep: u8) -> Option<usize> {
     const ONES: u64 = 0x0101_0101_0101_0101;
     const HIGHS: u64 = 0x8080_8080_8080_8080;
     let pattern = ONES * u64::from(sep);
-    let mut chunks = bytes.chunks_exact(8);
+    let (chunks, rest) = bytes.as_chunks::<8>();
     let mut at = 0;
-    for c in &mut chunks {
-        let x = u64::from_le_bytes(c.try_into().expect("8 bytes")) ^ pattern;
+    for c in chunks {
+        let x = u64::from_le_bytes(*c) ^ pattern;
         // A byte of `x` that is zero sets its high bit here, and the first
         // one (the lowest) is exact: bytes below it borrow nothing.
         let zero = x.wrapping_sub(ONES) & !x & HIGHS;
@@ -171,7 +172,7 @@ fn find_byte(bytes: &[u8], sep: u8) -> Option<usize> {
         }
         at += 8;
     }
-    chunks.remainder().iter().position(|&b| b == sep).map(|k| at + k)
+    rest.iter().position(|&b| b == sep).map(|k| at + k)
 }
 
 /// How many characters `s` has.
@@ -874,11 +875,7 @@ mod tests {
     #[test]
     fn char_starts_are_char_indices() {
         for s in ["", "a", "abc", "ü", "añb€c", "€€€ 𝄞 x", "\u{301}e\u{301}"] {
-            let want: Vec<usize> = s
-                .char_indices()
-                .map(|(i, _)| i)
-                .chain([s.len()])
-                .collect();
+            let want: Vec<usize> = s.char_indices().map(|(i, _)| i).chain([s.len()]).collect();
             assert_eq!(*char_starts(s), *want, "{s:?}");
         }
     }

@@ -380,7 +380,11 @@ mod reuse {
     /// This thread's cache.
     #[inline]
     pub(in crate::typed) fn here() -> Here {
-        Here(CACHE.try_with(UnsafeCell::get).unwrap_or(std::ptr::null_mut()))
+        Here(
+            CACHE
+                .try_with(UnsafeCell::get)
+                .unwrap_or(std::ptr::null_mut()),
+        )
     }
 
     /// The size class of a block of `size` bytes, when blocks of it are
