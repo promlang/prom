@@ -891,7 +891,27 @@ impl fmt::Display for Text {
 
 #[cfg(test)]
 mod tests {
-    use super::{TEXT_BYTES_AT, Text, char_starts, find_byte};
+    use super::{INLINE, TEXT_BYTES_AT, Text, char_starts, find_byte};
+
+    /// Two texts of at most 14 bytes have the same words exactly when they
+    /// are the same, whether kept in place or views of a longer string; a
+    /// longer text has none.
+    #[test]
+    fn short_texts_are_their_words() {
+        let whole = Text::from("alpha bé gamma a piece longer than fourteen bytes");
+        let views = whole.split_byte(b' ', false);
+        let kept: Vec<Text> = views.iter().map(|v| Text::from(v.as_str())).collect();
+        for (v, k) in views.iter().zip(&kept) {
+            assert_eq!(v.short_words(), k.short_words(), "{v:?}");
+            assert_eq!(v.short_words().is_some(), v.len() <= INLINE, "{v:?}");
+            for (w, j) in views.iter().zip(&kept) {
+                if let (Some(a), Some(b)) = (v.short_words(), j.short_words()) {
+                    assert_eq!(a == b, v.same(w), "{v:?} {w:?}");
+                }
+            }
+        }
+        assert_eq!(whole.short_words(), None);
+    }
 
     /// The index of a string's characters is what `char_indices` gives,
     /// then the length.
