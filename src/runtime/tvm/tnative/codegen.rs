@@ -2375,6 +2375,43 @@ fn shift(loc: Loc, d: i32) -> Loc {
     }
 }
 
+/// The most bytes of a register held in machine words.
+const WORDS_MAX: usize = 80;
+
+/// Whether a register of type `t` may be held in machine words: a text, an
+/// optional text, a record kept in place, or an optional one beside its
+/// flag, of more than a word and at most [`WORDS_MAX`] bytes, holding no
+/// `dyn` value (which only the kernel counts).
+fn in_words(l: &Layouts, t: TypeId) -> bool {
+    let lay = l.get(t);
+    let kind = match &lay.kind {
+        Kind::Optional {
+            inner,
+            niche: Niche::Flag { .. },
+        } => &l.get(*inner).kind,
+        k => k,
+    };
+    let fits = lay.size > 8 && lay.size <= WORDS_MAX;
+    let shape = match kind {
+        Kind::Text => true,
+        Kind::Optional {
+            niche: Niche::Text, ..
+        } => true,
+        Kind::Record { boxed: false, .. } => RECORDS,
+        _ => false,
+    };
+    fn no_dyn(l: &Layouts, ptrs: &[Ptr]) -> bool {
+        ptrs.iter().all(|p| match *p {
+            Ptr::Dyn(_) => false,
+            Ptr::Guarded { inner, .. } => no_dyn(l, &l.get(inner).pointers),
+            _ => true,
+        })
+    }
+    fits && shape && no_dyn(l, &lay.pointers)
+}
+
+const RECORDS: bool = true;
+
 /// Which registers of `fl` are held in machine words (a Cranelift variable
 /// for each 8 bytes) rather than in the frame: texts and optional texts
 /// whose address nothing needs on the way through the flow. The frame
@@ -2391,20 +2428,7 @@ fn shift(loc: Loc, d: i32) -> Loc {
 fn held_in_words(fl: &Flow, l: &Layouts) -> Vec<bool> {
     let tir = &fl.tir;
     let kind = |r: Reg| &l.get(fl.slots[r as usize].ty).kind;
-    let mut held: Vec<bool> = fl
-        .slots
-        .iter()
-        .map(|s| {
-            matches!(
-                l.get(s.ty).kind,
-                Kind::Text
-                    | Kind::Optional {
-                        niche: Niche::Text,
-                        ..
-                    }
-            )
-        })
-        .collect();
+    let mut held: Vec<bool> = fl.slots.iter().map(|s| in_words(l, s.ty)).collect();
     if std::env::var_os("PROM_T19_ALL").is_some() {
         return held;
     }
