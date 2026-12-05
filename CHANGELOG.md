@@ -8,6 +8,21 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Changed
 
+- The cold paths of native code (failures, unwinds) now make their own
+  constants (PROM-86, M9 T28; spec/typed.md §6.28). Found first from each
+  flow's code: Cranelift merges equal constants across a flow and places
+  the one a loop uses before that loop, so the 0 every loop's failure
+  paths passed to the kernel was held in a register calls keep from the
+  first loop to the end, and `lists`' last loop kept its sum in the frame
+  since T26. Each constant a cold block stores, passes or jumps with is
+  now made in that block from a word of the context that is always 0.
+  Measured on `scripts/bench.py` (Apple M1 Max, a busy shared machine,
+  best of three alternated series, `native`): `lists` 60.7 → 54.4 ms
+  (back to Rust's time), `records` 38.2 → 32.9 ms (2.7x → 2.35x Rust);
+  `collatz` keeps T27's time; `tables` is 1.5-2% slower (the register
+  freed went to the frame's address, and its second loop's total to the
+  frame); the other programs are the same within the noise. The cache
+  formats changed (`prom-cache 10`): earlier entries are misses.
 - The head of each flow's hottest loop now starts a line of the cache in
   native code on aarch64 (PROM-85, M9 T27; spec/typed.md §6.27). Measured
   first: moving every flow's code by 4 bytes at a time made `collatz` 8%
