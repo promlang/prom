@@ -1296,6 +1296,9 @@ fn isa_at(pic: bool, level: &str) -> Result<OwnedTargetIsa, String> {
         .map_err(|e| e.to_string())
 }
 
+/// The alignment of each flow's code: a line of the cache.
+const CODE_ALIGN: u64 = 64;
+
 /// The machine code of one flow: no relocations, so it is used as it is.
 pub(crate) struct Machine {
     pub align: u64,
@@ -1384,7 +1387,10 @@ pub(crate) fn generate(
         ));
     }
     let m = Machine {
-        align: u64::from(code.buffer.min_alignment),
+        // Each flow starts on a line of the cache (spec/typed.md §6.24): where
+        // its loops fall then depends on its own code alone, not on the size
+        // of the flows loaded before it.
+        align: u64::from(code.buffer.min_alignment).max(CODE_ALIGN),
         bytes: code.code_buffer().to_vec(),
         inline: counts.inline,
         kernel: counts.kernel,
