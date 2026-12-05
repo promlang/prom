@@ -5541,6 +5541,152 @@ every offline fixture on all five engines (the same output);
 fmt; clippy by default, without default features and for the playground
 in WebAssembly.
 
+### 6.27. Loops whose heads start a line of the cache, as built (T27, PROM-85)
+
+T22 to T26 each saw programs of `scripts/bench.py` run 5-10% slower or
+faster on `native` (Apple M1 Max) with loops whose machine code had not
+changed, only moved: after T26, `collatz` 230 → 247 ms and `lists` 56 →
+62 ms. Each flow's code starts on a line of the cache (64 bytes, §6.24);
+the heads of its loops fall wherever its code before them ends, and
+Cranelift (0.138, the latest release; 0.139 is a release candidate) has
+no setting that aligns blocks or loops: its only hook,
+`MachInst::align_basic_block`, is the same for every block of a target,
+and `bb_padding_log2_minus_one` pads every block, for testing. The code
+is in `src/runtime/tvm/tnative/align.rs` (new) and
+`src/runtime/tvm/tnative.rs` (`generate`, `Machine`, the loading of the
+code), with the executables of `prom build` (`src/runtime/native/aot.rs`,
+`src/cli/built.rs`).
+
+**The cause, confirmed first.** A build that put `N` bytes before every
+flow's code (its entry moved by `N`, the code otherwise the same bytes)
+for `N` from 0 to 60 by 4, each `N` with its own cache, run alternated,
+best of 5 (ms, `native`):
+
+| `N` | 0 | 4 | 8 | 12 | 16 | 20 | 24 | 28 | 32 | 36 | 40 | 44 | 48 | 52 | 56 | 60 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `collatz` | 244.8 | 225.7 | 246.8 | 227.8 | 249.1 | 226.6 | 245.0 | 230.7 | 246.8 | 227.6 | 246.9 | 230.9 | 254.9 | 235.8 | 244.2 | 229.2 |
+| `lists` | 60.4 | 59.9 | 60.1 | 61.1 | 60.7 | 60.5 | 60.2 | 60.5 | 60.3 | 60.1 | 60.7 | 61.3 | 60.8 | 60.6 | 61.2 | 61.8 |
+
+`collatz` is 8% faster for every other word: its inner loop (`steps_of`
+put in place in `main`, 36 instructions with the overflow checks of
+`3 * x + 1` and of the count) is fast when its head is at a multiple of
+8 bytes, slow when it is 4 bytes past one; T26's 12 bytes moved it from
+the first case to the second. Every other program of the bench was flat
+across the sixteen values within this machine's noise but `records` (37.5
+against 41 ms at four of them) and `scan` (55 against 60 at most, in a
+sweep the rerun did not repeat: 53.6 to 55.3 at every value of its
+flow's own `N`). `lists` does not move with `N` at all: its slowdown is
+not where its code falls (below).
+
+**What was built.**
+
+- **The head of each flow's hottest loop on a line of the cache.** After
+  Cranelift has made a flow's code, its branches are read (`b`, `b.cond`,
+  `cbz`/`cbnz`, `tbz`/`tbnz`, `br`, `ret`, the traps) into blocks and the
+  jumps between them, the dominators found (Cooper, Harvey and Kennedy),
+  and the natural loops (a jump back to a block that dominates where it
+  comes from, with every block that reaches that jump without the head).
+  A jump back from a cold path into the middle of a loop (a slow path
+  that rejoins it) is not a loop: its target does not dominate it. The
+  loop aligned is the one in the most loops, then the one of the fewest
+  blocks, then the first. As many bytes as put its head on a multiple of
+  64 are put before the code (`brk #0`, never run), and the flow's entry
+  is that many bytes in: `Machine::entry`, in the cache's entries and the
+  packs, added to the code's address where it is loaded, and a fourth
+  word of each entry of the table of flows in executables `prom build`
+  makes (`prom_flows`, read by `prom_rt_main`). The code is the same
+  bytes, so its jumps (all relative) and its lack of relocations are
+  unchanged. A flow without a loop has no padding. Cranelift's own
+  `machine_code_cfg_info` was tried first: it gives each block the jumps
+  of another once some blocks are cold (it numbers the blocks in the
+  order they are emitted, cold ones last, and reads their jumps in the
+  order they were lowered), so the branches are read from the code
+  instead.
+- On x86_64 nothing changes: reading its branches needs a decoder of its
+  instructions, and the cause was measured on aarch64 only (Rosetta's
+  times say nothing about an x86_64 core). Each flow still starts on a
+  line of the cache there.
+- The native code's fingerprint is `typed-native flow 9`; the cache's
+  entries `prom-cache 9`.
+
+**Measured** (Apple M1 Max, release build; `origin/main` at 62ef26e and
+this branch, every program run alternated, one after the other, best of
+5, in three series, the best of the three; other agents were building
+and testing on the machine, its load average 13-22, so only bests are
+compared; ms, `native`; `vm` is not touched):
+
+| program | `native` before | `native` after | each series, before / after |
+|---|---|---|---|
+| startup | 5.0 | 5.0 | 5.4/5.5, 5.7/5.5, 5.0/5.0 |
+| loops | 119.4 | 119.0 | 120.8/119.8, 119.4/119.0, 119.6/119.0 |
+| collatz | 245.3 | 227.8 | 247.8/228.7, 246.0/228.6, 245.3/227.8 |
+| fib | 33.0 | 32.9 | 33.1/33.2, 33.3/33.6, 33.0/32.9 |
+| lists | 59.7 | 59.0 | 60.0/60.1, 60.5/61.0, 59.7/59.0 |
+| records | 37.6 | 37.8 | 39.0/38.5, 38.6/38.4, 37.6/37.8 |
+| tables | 243.1 | 240.5 | 247.5/244.3, 246.0/245.5, 243.1/240.5 |
+| text | 179.7 | 178.4 | 179.9/181.4, 179.7/180.9, 181.3/178.4 |
+| choices | 63.8 | 63.7 | 67.2/67.0, 63.8/63.7, 65.8/66.4 |
+| scan | 55.3 | 56.2 | 57.9/58.4, 55.3/56.2, 58.8/58.6 |
+| descend | 47.5 | 47.8 | 47.5/47.9, 48.0/47.9, 47.6/47.8 |
+| names | 229.3 | 229.6 | 229.7/230.4, 231.1/231.7, 229.3/229.6 |
+
+`collatz` is back to where it was before T26 (229 ms then), 7% faster
+than main in every series; `records` keeps T26's gain (37.8 ms). The
+other rows are the same within the noise. Aligning the head to 32 or 16
+bytes instead of 64 gave the same `collatz` (227.6, 228.4 against 224.3
+ms, one series) and nothing else apart.
+
+**Tried and found to be something else: `lists`.** Its program was cut
+into its parts, each timed against T25's build (ea75546) and main: making
+the list, filtering it, summing it and sorting it take the same time on
+both (13.8/13.6, 18.7/19.2, 42.3/42.1 ms); all of the 6-7 ms is its last
+loop (`total` made again from itself, `sorted[i]` and `ys[m - i + 1]`
+each round). Its code is not the same instructions moved, as §6.26 took
+it to be: on main, `total` lives in the frame (`str` at the end of each
+round, `ldr` at the start of the next: a store and a load on the
+dependency from one round to the next), where on T25 it was in a
+register (`x23`), and the constant 0 was the value in the frame. The
+register allocator made the other choice once `Reserve` added a call
+before the first loop: the 0 the flow's registers are zeroed with at its
+entry (§6.23), merged by Cranelift with every other 0 of the flow, is used
+by the failure paths of every loop and lives in a register the calls keep
+from the entry to the end. Not changed here: the choice is the
+allocator's, and a change that moves it (zeroing at the first use, a 0
+made in each cold path) would be another ticket's, measured on every
+program.
+
+**`descend`**: nothing cheap found beyond §6.24 and §6.26's findings; its
+calls are where they were (entry and exit a third of each parse flow).
+
+**Risks.** A flow whose hottest loop is guessed wrong (the loop in the
+most loops is not always the one run most) gets its padding for another
+loop, which is no worse than before: where the loop falls was chance.
+The padding makes flows with loops up to 60 bytes larger. The entry of a
+flow is no longer the start of its code: everything that takes a flow's
+address (loading from the cache and from packs, the table of
+executables, `PROM_PERF_MAP` and `PROM_NATIVE_DUMP`, which now name and
+write each flow from its entry) adds it. Reading branches relies on the
+code holding no data that looks like a jump into it: Cranelift's jump
+tables (`br_table`, from `Switch`) are words after a `br`, small offsets
+that read as `udf`, and a word read wrongly can only split a block or
+add a loop, never change the code. Other machines may care about other
+alignments; a line of the cache is the strongest of them.
+
+**Tested.** `align.rs`'s tests: loops and their depths from blocks and
+jumps (a cold path back into a loop not a loop, a jump back to a block
+that does not dominate its source not a loop), the branches of aarch64
+code read into blocks and jumps; `a_pack_is_read_whole_and_only_for_its_program`
+compares each flow's entry too. The whole suite; `--selfhost=compare`,
+`check` and `test --offline`, `native` and `vm`, cold, warm and
+`--no-cache`, on every example and `selfhost/`; every offline fixture on
+all five engines (the same output); a `prom build` executable of the
+bench programs (the table's entries with their padding); the bench
+programs' checksums on all five engines (`scripts/bench.py`);
+`scripts/native-smoke.sh`; `scripts/bench-selfhost.py --threshold 1.5`;
+the suite built for x86_64 and run under Rosetta (no padding there);
+fmt; clippy by default, without default features and for the playground
+in WebAssembly.
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged
@@ -5705,3 +5851,4 @@ cargo test --release --test typed_proto -- --ignored --nocapture --test-threads=
 | T24 | Cheaper calls | A small flow that runs itself put in place in itself once, its calls and `deep` made `more` levels below the flow's own on every engine (which also fixes `deep` in flows put in place in flows put in place); frames of up to 4 KB slots of the function's frame on the machine's stack (§6.24). | T22, T23 | The same results on every engine (flows running themselves at the depth limit and one past it, through either run, holding values, failing), on aarch64 and x86_64; Miri on the typed VM; `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `native`: `fib` 2.6x → 1.6x Rust, `descend` 4.3x → 4.2x; `vm`: `fib` 19.0x → 14.7x (measured) |
 | T25 | Choices in place, a run that starts sooner | Choices with fields whose options hold only integers, numbers and yes/no kept in place (the option word, the `extra` word, the fields; the same pointers for every option) on every engine, in the cache's images and their check; a project's typed program kept in its cache, its machine code read ahead, the native stack not zeroed (§6.25). | T22, T24 | The same results on every engine (choices in place in lists, records, optional fields, lists of lists and tables, changed with `with`, compared, as inputs, results and answers), on aarch64 and x86_64; Miri on `typed::` and the typed VM; `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `native`: `choices` 1.8x → 1.4x Rust, `startup` 2.1x → 1.6x; `records` 3.5x → 3.6x, `descend` 4.1x → 4.0x (measured) |
 | T26 | Lists made with their room, loops that step for less | Room made before a loop for the items its body adds to a list at its own level (`Reserve`, at most 16 MiB) on every engine; a loop's counter stepped without an overflow check (`Step`); a copy of a record's `extra` word counted in native code without a call; lists of records and of texts freed four items at a time (§6.26). | T22, T25 | The same results on every engine (lists made again each round, ranges at the integers' ends, lists held twice, filled twice or sometimes, loops that stop early, a list walked and added to), on aarch64 and x86_64; Miri on `typed::` and the typed VM; `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `native`: `records` 3.7x → 2.9x Rust; `descend` 4.3x → 4.5x (within the noise); `collatz` and `lists` 7% and 10% slower from where their unchanged loops fall (measured) |
+| T27 | Loops whose heads start a line of the cache | The head of each flow's hottest loop (read from its aarch64 branches: natural loops, the one in the most loops, then the smallest) put on a multiple of 64 bytes by padding put before the flow's code, its entry moved (`Machine::entry`, the cache's entries, packs and the table of `prom build`'s executables) (§6.27). | T24, T26 | The same results on every engine; the same code bytes after the padding; `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums; x86_64 unchanged | `native`: `collatz` 245 → 228 ms (back to before T26), the other programs the same; `lists`' 10% since T26 found to be a spill of its last loop's total, not placement, and left (measured) |

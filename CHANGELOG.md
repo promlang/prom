@@ -8,6 +8,21 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Changed
 
+- The head of each flow's hottest loop now starts a line of the cache in
+  native code on aarch64 (PROM-85, M9 T27; spec/typed.md §6.27). Measured
+  first: moving every flow's code by 4 bytes at a time made `collatz` 8%
+  faster or slower, with the same instructions. Cranelift has no setting
+  that aligns loops, so the loops are found from the branches of each
+  flow's code, and padding that is never run is put before the code so
+  that the head of the loop in the most loops falls on a multiple of 64
+  bytes. Measured on `scripts/bench.py` (Apple M1 Max, a busy shared
+  machine, best of three alternated series, `native`): `collatz` 245 →
+  228 ms, back to where it was before T26; `records` keeps T26's gain;
+  the other programs are the same within the noise. `lists`, 10% slower
+  since T26, turned out not to be placement: its last loop keeps its
+  total in the frame since T26 (a register allocator's choice), which is
+  left as it is. x86_64 is unchanged. The cache formats changed
+  (`prom-cache 9`): earlier entries are misses.
 - Lists that loops fill are made with their room, and loops step for
   less (PROM-84, M9 T26; spec/typed.md §6.26). Profiled first. Before a
   loop whose body adds to a list on every round (an `add` at the body's
