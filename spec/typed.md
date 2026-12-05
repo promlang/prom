@@ -4879,6 +4879,218 @@ and compiling about 4% (three flows put in place, the loops looked for):
 within this machine's noise for each run, but on the same side in each
 series.
 
+### 6.24. Flows that run themselves, and frames on the machine's stack, as built (T24, PROM-82)
+
+T24 takes the cost of calls on `native` (Apple M1 Max), where §6.23 left
+`fib` 2.7x Rust (56 against 21 ms) and `descend` 4.3x (52 against 12 ms).
+The code is in `src/runtime/tir/inline.rs` (flows put in place),
+`src/runtime/tir.rs` (`CallInfo::more`, `Inst::Deep`), the typed engine's
+calls (`src/runtime/tvm.rs`, `src/runtime/tvm/ops.rs`) and native code
+(`src/runtime/tvm/tnative/codegen.rs`).
+
+**Profiled first** (`samply` at 8,000 samples a second, `PROM_PERF_MAP=1`,
+each flow's code written out with `PROM_NATIVE_DUMP`, disassembled and each
+instruction given its samples; `descend` at ten times its size with
+`max_repeat` raised, `fib` at 37):
+
+- `fib`: 98% of the samples in `fib`'s own code, about 45 machine
+  instructions a call for 3 of work (a compare, two subtractions and an
+  addition, each checked): four pairs of registers saved and restored, the
+  depth compared and one added, the callee's code found through three
+  loads in a row (`env`, its callees, the callee's `Env`), the failure
+  read from the context after each call, `+` checked in four instructions
+  (`adds`, `cset`, `tst`, `b.ne`). The samples sit on the entry (the
+  pairs saved: about a quarter of them), the loads of the callee's code
+  and the failure test after each call. No one part dominates: the call itself
+  does.
+- `descend`: `primary` 28%, `sum` 24%, `product` 23%, `make_cursor` 20%
+  (2.75 million texts of 24 bytes stored into lists, the stores missing the
+  cache: the program's shape, Rust's codes are a byte). In the three
+  flows of the parse, about a third of their samples sit on their entry
+  and exit: six pairs of registers saved and restored, the values given
+  read from the machine stack (seven words of arguments past the eight
+  registers), and the frame made on the engine's stack (§6.20): the
+  stack's top through two dependent loads from the context, compared with
+  the megabyte it may cross, stored, and stored back on the way out. The
+  frame's size (1,168 bytes for `primary`) costs nothing there: it is a
+  constant, and the recursion is a few levels deep.
+
+**What was built.**
+
+- **A small flow that runs itself put in place in itself once**
+  (`tir/inline.rs`). After the flows put in place in their callers (§4.8,
+  §6.23), a flow that runs no flow but itself, and otherwise fits what
+  §4.8 puts in place anywhere (at most 24 instructions, no `with`), gets
+  each of its runs of itself replaced by a copy of its own code. The runs
+  of itself in those copies stay calls. `fib` does two levels of the
+  recursion for each call, and makes about two fifths of its calls
+  (1/φ²).
+- **Calls and `deep` made below the flow's own level.** A call in such a
+  copy is made one level below the flow that holds it: what it runs is two
+  levels deeper, and where flows fail too deep must not move. A call now
+  says how many levels below its flow's own it is made
+  (`CallInfo::more`, 0 for every call lowering makes), and so does `Deep`
+  (`Deep { more }`); a flow put in place adds one to each in its copy,
+  plus the `more` of the call it replaces. The typed engine checks
+  `depth + more` against the limit, runs the callee `1 + more` deeper and
+  restores the depth the call saved (`Saved::levels`); native code compares
+  `level + more` and gives the callee `level + more` as its depth. This
+  also fixes the `deep` of a flow put in place in a flow put in place
+  (`leaf` in `middle` in `chain`): it was checked at the level of the
+  outer flow, one level too high, so a run one level past the limit
+  through it went on on `vm` and `native` and failed on the dynamic
+  engines (`tests/fixtures/offline/recursion.prom`, `chain` at 998).
+- **Frames on the machine's stack.** A flow's frame of up to 4 KB
+  (`codegen::MACHINE_FRAME`) is a slot of its function's own frame,
+  allocated with the rest by the moves of the stack pointer the function
+  makes anyway: no loads of the engine stack's top, no compare with its
+  megabyte, no store on the way in or out. Larger frames are made on the
+  engine's stack as before (five of the 328 selfhost flows). With the depth
+  limit, a run's native frames take at most 4 MB of the machine stack;
+  runs happen on threads of 256 MB (`STACK_BYTES`; 512 MB for the selfhost
+  programs). Cranelift touches the stack a page at a time past 4 KB
+  (`enable_probestack`, inline), as Windows grows a thread's stack only
+  through its guard page.
+- **Each flow's code aligned to 64 bytes** (a line of the cache), not the
+  4 Cranelift asks for. With frames on the machine stack the flows of the
+  bench project got smaller and `collatz`'s `main`, the same bytes, moved
+  20 bytes: its loop ran 11% slower (230 → 257 ms). Where a flow's loops
+  fall now depends on its own code alone, not on the size of the flows
+  loaded before it.
+- The native code's fingerprint is `typed-native flow 6`; kept TIR is
+  format 3 (calls and `deep` with their `more`) and the cache's entries
+  `prom-cache 6`.
+
+As built, two flows of the selfhost programs run themselves and are put in
+place in themselves (`hex`, `path_of`).
+
+Each step measured alone (best of 8 to 15, wall time of the process,
+alternated with the step before; a shared machine, load average 8-18; ms):
+
+| Step | `fib` | `descend` | `collatz` | `fib` on `vm` |
+|---|---|---|---|---|
+| before | 56.6 | 53.1 | 229.9 | 407.4 |
+| a flow that runs itself put in place in itself | 34.4 | 53.1 | 230.0 | 314.9 |
+| frames of up to 4 KB on the machine's stack | 33.8 | 50.7 | 257.3 | — |
+| each flow's code aligned to 64 bytes | 34.0 | 51.2 | 230.5 | — |
+
+**Tried and dropped.**
+
+- A flow running itself through its own `Env` (the callee's code found by
+  one load, not three): 33.9 → 33.6 ms, within the noise. Removed.
+- Cranelift at `speed` for every flow, again: `fib` 34.6 → 49.7 ms,
+  `descend` 55 → 60 ms. Not kept.
+- **The failure in a register, more words given back in registers, and
+  Cranelift's `tail` convention between flows**: not built. What it would
+  take out of `fib` is the load of the failure after each call (one of
+  about 45 instructions, from a line of the context already in the cache)
+  and nothing of `descend`, whose `parsed` is a boxed record (one word,
+  given back in a register already). On the other side: generated code
+  returns two words where Rust reads one only on the conventions it builds
+  for (the first in `x0` or `rax`; Windows x64 gives a 16-byte value back
+  through memory to Rust), so the kernel's entries into flows (`INTERP`,
+  17 arities) and `call_code` would need adapters made by Cranelift, and
+  `tail` on aarch64 gives the arguments from `x2` (two registers fewer
+  before the machine stack).
+- **Smaller frames** (slots only for the registers that need memory,
+  slots of registers whose lifetimes do not meet shared): not built. The
+  size of a frame did not show in any profile: it was the making of the
+  frame that cost, which frames on the machine stack take out.
+- **Fewer registers saved**: Cranelift saves every callee-saved register
+  its allocator gives a value live across a call, at the entry, on every
+  path (it does not wrap the saves around the paths that need them); the
+  flows of the parse hold about a dozen values across their calls.
+
+**What is left.** `fib` (1.6x): each call still saves four pairs of
+registers and checks its depth and its failure; Rust's `fib` is turned by
+LLVM into one call and a loop. `descend` (4.2x): the program's shape
+(texts for codes, a `parsed` block made and freed for each call),
+`make_cursor`'s stores, and six pairs of registers saved per call. `records`
+(3.6x, unchanged by T24): `main`'s loop (§6.23).
+
+**Risks.** A flow that runs itself grows by its size for each run of itself
+(at most 24 instructions each, within the 4,000 of a flow). Every engine
+must count the levels of a call made below its flow's own level the same
+way: the typed engine's inline calls, `t_call` (on the typed engine, in
+native code through `tn_run`, and to the dynamic engine), `Ret` and the
+unwind of failing flows, and native code's calls and `Deep`; the depth a
+native flow writes for the typed engine before `k_slow` is its own level,
+which is right because nothing a flow put in place may hold runs a flow
+through `k_slow`. Frames on the machine stack make native code use more of
+it: up to 4 KB more a level, 4 MB at the depth limit; a thread with a small
+stack that ran native code to the limit would overflow it, and every run
+starts on a thread of 256 MB. The cache's format changed (`prom-cache 6`):
+entries of earlier versions are misses.
+
+**Tested.** `tests/fixtures/offline/recursion.prom` (new) on every engine:
+`fib`; a flow running itself once, a flow running itself twice (deep through
+the first run or the second), a flow holding a list at each level and one
+failing on an overflow at the bottom, each at the depth limit exactly and
+one level past it; flows put in place in a flow put in place in a flow put
+in place in itself, at the limit and past it (the bug above, on `vm` and
+`native` before); the same traces on every engine. `tvm::tests::miri_flows_run_typed` gains
+`deep` and `deep_held` (flows put in place in themselves), under Miri
+(Stacked and Tree Borrows): Stacked Borrows then found two `&mut` of the
+dynamic virtual machine's register stack taken one after the other at a
+call (`vm.rs`, `vm_call`'s frames; reached only by a call the dynamic IR
+does not put in place), now one pointer. The whole suite;
+`tests/engines.rs`, `tests/selfhost.rs`, `tests/selfhost_parser.rs` and
+the typed engine's tests built for x86_64 and run under Rosetta, with
+`scripts/native-smoke.sh` and `scripts/bench.py`'s checksums on `native`
+and `vm` there; `scripts/bench.py` on all five engines (every checksum
+Rust's); `--selfhost=compare`, `check` and `test --offline`, `native` and
+`vm`, cold, warm and `--no-cache`, on every example and `selfhost/` (120
+runs), and on the 59 `.prom` files with characters not ASCII (both
+engines, `--no-cache`, all `same:`); `tests/selfhost_parser.rs` on 3,000
+broken inputs for two seeds, on `native` and `vm`;
+`scripts/native-smoke.sh`; `scripts/bench-selfhost.py --threshold 1.5`
+(0.36 of the baseline); clippy by default, without
+default features and for the playground in WebAssembly.
+
+**Measured** (Apple M1 Max, release build; `origin/main` at d7a1bfb, after
+T22, and this branch, `scripts/bench.py --engines native,vm --runs 5` twice
+each, alternated, best of the ten runs; other agents were building and
+testing on the machine, its load average 6-23, so only bests are compared;
+ms, and the ratio to Rust):
+
+| program | Rust | `native` before | `native` after | `vm` before | `vm` after |
+|---|---|---|---|---|---|
+| startup | 3.5 | 6.6 (1.9x) | 7.5 (2.2x) | 6.6 (1.9x) | 7.0 (2.0x) |
+| loops | 92.6 | 121.4 (1.3x) | 122.1 (1.3x) | 417.9 (4.5x) | 421.0 (4.5x) |
+| collatz | 138.8 | 231.9 (1.7x) | 230.1 (1.7x) | 3,051.6 (22.0x) | 3,006.3 (21.7x) |
+| fib | 21.6 | 57.0 (2.6x) | 35.1 (1.6x) | 409.8 (19.0x) | 317.8 (14.7x) |
+| lists | 56.0 | 56.4 (1.0x) | 57.1 (1.0x) | 240.3 (4.3x) | 235.5 (4.2x) |
+| records | 13.9 | 49.8 (3.6x) | 49.8 (3.6x) | 551.3 (39.7x) | 547.5 (39.4x) |
+| tables | 259.9 | 247.9 (1.0x) | 246.4 (0.9x) | 358.6 (1.4x) | 366.6 (1.4x) |
+| text | 109.1 | 185.5 (1.7x) | 183.3 (1.7x) | 632.5 (5.8x) | 650.2 (6.0x) |
+| choices | 47.5 | 86.4 (1.8x) | 86.5 (1.8x) | 436.0 (9.2x) | 440.6 (9.3x) |
+| scan | 75.8 | 64.6 (0.9x) | 63.0 (0.8x) | 277.6 (3.7x) | 277.1 (3.7x) |
+| descend | 12.6 | 54.3 (4.3x) | 53.3 (4.2x) | 394.5 (31.4x) | 392.3 (31.2x) |
+| names | 170.2 | 232.8 (1.4x) | 232.5 (1.4x) | 372.7 (2.2x) | 370.6 (2.2x) |
+
+`fib` gains on both engines (`vm` too: the flow put in place in itself is
+TIR). `descend` gains 2-5% from the frames, within this machine's noise in
+the series above (55 → 51 ms when timed alone, best of 15, against the step
+before). Timed again, three or four series alternated: `startup` the same
+(6.6 against 6.7 ms); `text` on `vm` 2% slower in every series (632 → 647
+ms), though it runs no flow from another and its code and the typed
+engine's loop are unchanged: where the engine's code lands in the binary,
+as §6.23 found for `lists`. No other row is slower beyond the noise.
+
+| `prom check --selfhost selfhost` (alternated, two series) | before | after |
+|---|---|---|
+| `--no-cache`, user cache filled, `native` (best of 21) | 29.1 ms | 29.0 ms |
+| warm, `native` (best of 21) | 20.7 ms | 21.1 ms |
+| `--no-cache`, no user cache (compiles), `native` (best of 12) | 189.7 ms | 187.2 ms |
+| `--no-cache`, `vm` (best of 9) | 89.1 ms | 89.3 ms |
+| compiling the 328 selfhost flows (best of 9) | 106.5 ms | 105.8 ms |
+
+The selfhost check is the same: two of its flows run themselves, and its
+time is not in calls of the kind T24 made cheaper; warm, the eight series
+of the steps measured apart were all within 19.8 to 20.2 ms. The machine
+was busier than for §6.23 (the check without the user cache took 112 ms
+there).
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged
@@ -5040,3 +5252,4 @@ cargo test --release --test typed_proto -- --ignored --nocapture --test-threads=
 | T21 | Texts built in place, lists and calls that cost less | `for each c in characters(t)` walked without the list; `a + b` appending to `a` in place when `a` dies there; `integer_of` and `text_of` straight to the kernel, `integer_of` read quickly; frames made only on the cold paths that need them; a list's last large block kept for the next list that grows; lists of records and blocks freed with their type looked at once; options without fields made in generated code; the subject a `when` shows given a copy (§6.21). | T20 | The same results on every engine (characters of every kind, texts appended to themselves and their views, numbers at their edges, lists made again, failures holding records), on aarch64 and x86_64; Miri on the spare block and the texts; `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `native`: `text` 4.1x → 1.7x Rust, `records` 8.0x → 5.9x, `choices` 2.7x → 2.3x, `names` 1.6x → 1.4x, `tables` 1.1x → 0.9x; `--no-cache` selfhost check 28.4 → 27.8 ms (measured) |
 | T22 | Flows in place in loops, blocks made and freed for less | A flow of up to 48 instructions, or one that makes records kept in place with `with`, put in place as the only call of a loop; integer constants not held in registers; `add`'s check in two branches; blocks carved from the arena's chunk in native code; records written once, without zeroing; lists of choices freed by option (§6.23). | T21 | The same results on every engine (flows put in place at the depth limit, failing, with extra fields; records made in blocks let go; blocks past a chunk; choices let go), on aarch64 and x86_64; Miri on the drops; `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `native`: `records` 5.9x → 3.7x Rust, `choices` 2.4x → 1.8x, `scan` 1.1x → 0.8x, `descend` 4.6x → 4.3x, `collatz` 1.8x → 1.7x; `vm`: `records` 54x → 40x, `scan` 4.4x → 3.7x (measured) |
 | T23 | The typed virtual machine faster | `div` and `rem` as operations, by constants without checks; the step of a loop over integers one operation; comparisons without a branch; `with`, `add`, fields of options, narrowings and tables in the loop; switches on options by a table and on texts by a hash; tests of `missing` fused with their branch; copies read in place further on; short blocks in place of jumps to them; calls and returns with less to look up (§6.22). | T6 | The same results on every engine (a flow of the new operations on generated values and at their edges, `div` and `rem` at theirs); Miri on the typed VM; `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `vm`: `loops` 16.7x → 4.6x Rust, `collatz` 38.5x → 22.2x, `choices` 18.0x → 9.7x, `records` 82.7x → 55.5x, `lists` 6.8x → 4.2x; `--no-cache` selfhost check on `vm` 99.6 → 85.3 ms (measured) |
+| T24 | Cheaper calls | A small flow that runs itself put in place in itself once, its calls and `deep` made `more` levels below the flow's own on every engine (which also fixes `deep` in flows put in place in flows put in place); frames of up to 4 KB slots of the function's frame on the machine's stack (§6.24). | T22, T23 | The same results on every engine (flows running themselves at the depth limit and one past it, through either run, holding values, failing), on aarch64 and x86_64; Miri on the typed VM; `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `native`: `fib` 2.6x → 1.6x Rust, `descend` 4.3x → 4.2x; `vm`: `fib` 19.0x → 14.7x (measured) |

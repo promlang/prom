@@ -8,6 +8,22 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Changed
 
+- Calls cost less in typed code (PROM-82, M9 T24; spec/typed.md §6.24).
+  Profiled first. A small flow that runs itself (and no other flow) is now
+  put in place in itself once, so `fib` makes about two fifths of its calls;
+  the calls in such a copy are made one level below the flow's own, and
+  every typed engine counts that level, so where flows fail too deep does
+  not move. Native code keeps a flow's frame of up to 4 KB on the
+  machine's stack, so making and letting go of a frame costs nothing
+  beyond the function's own frame. Measured on `scripts/bench.py` (Apple
+  M1 Max, a shared machine, best of 10): `fib` 57 → 35 ms on `native`
+  (2.6x → 1.6x Rust) and 410 → 318 ms on `vm`, `descend` 54 → 53 ms;
+  the selfhost check and compile time unchanged; `text` on `vm` 2% slower
+  with its code unchanged (code placement). Each flow's machine code is
+  now aligned to 64 bytes, so where its loops fall no longer depends on
+  the flows loaded before it.
+  The cache format changed (`prom-cache 6`): earlier entries are misses.
+
 - Records, choices and the loops that make them cost less in typed code
   (PROM-80, M9 T22; spec/typed.md §6.23). Profiled first. A flow of up to
   48 instructions, or one that makes records kept in place with `with`, is
@@ -113,6 +129,15 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   the same within the noise. Compiling the selfhost programs takes about
   10% longer (60 → 67 ms), so a check without a user cache is about 6 ms
   slower (110 → 116 ms). The cache format is unchanged.
+
+### Fixed
+
+- In typed code, a flow put in place inside a flow that was itself put in
+  place checked the depth limit one level too high, so a run one level
+  past the limit through it went on on `vm` and `native` and failed on the
+  dynamic engines (PROM-82). The dynamic virtual machine's call took two
+  mutable borrows of its register stack, which Miri's Stacked Borrows
+  rejects; it now takes one pointer.
 
 ### Added
 
