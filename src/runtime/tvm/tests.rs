@@ -70,6 +70,14 @@ color is one of:
     green
     blue
 
+# Kept in a block (an option holds a text); `shape` is kept in place.
+badge is one of:
+    named has:
+        line: integer
+        name: text
+    plain has:
+        line: integer
+
 flow int_add a as integer and b as integer, gives integer:
     finish with a + b
 
@@ -346,6 +354,25 @@ flow shape_is s as shape, gives list of yes/no:
 
 flow shape_made n as integer, gives list of shape:
     finish with [shape.circle { line: n, radius: 2 }, shape.dot { line: n }]
+
+flow shapes_listed n as integer, gives integer:
+    set all to []
+    for each i from 1 to 3:
+        add shape.circle { line: n, radius: i } to all
+        add shape.dot { line: i } to all
+    set total to 0
+    for each s in all:
+        set total to total + (run shape_area with s: s)
+        if s is all[1]:
+            set total to total + 100
+    finish with total
+
+flow badge_read b as badge, gives integer:
+    set where to b.line
+    when b is named:
+        finish with length(b.name) + where
+    otherwise:
+        finish with where
 
 flow choice_ops c as color, gives text:
     when c is red:
@@ -739,8 +766,9 @@ fn operations_are_small() {
 /// A few flows of each kind on the typed engine, small enough for Miri
 /// (`cargo +nightly miri test --no-default-features --lib
 /// tvm::tests::miri`): records kept in place and boxed, `with` held once
-/// and shared, lists grown, tables, a widened structural record, a choice
-/// with fields, texts long and short, calls and a failure that unwinds,
+/// and shared, lists grown, tables, a widened structural record, choices
+/// with fields in place and in blocks, texts long and short, calls and a
+/// failure that unwinds,
 /// flows that run themselves.
 #[test]
 fn miri_flows_run_typed() {
@@ -842,6 +870,18 @@ fn miri_flows_run_typed() {
         ("structural_list", vec![("t", text("x")), ("n", int(1))]),
         ("wide_with", vec![("w", wide), ("t", text("t"))]),
         ("shape_area", vec![("s", circle.clone())]),
+        ("shapes_listed", vec![("n", int(3))]),
+        (
+            "badge_read",
+            vec![(
+                "b",
+                rec(vec![
+                    ("kind", Value::Choice("named".into())),
+                    ("line", int(1)),
+                    ("name", text("a name longer than fourteen")),
+                ]),
+            )],
+        ),
         (
             "superops",
             vec![
