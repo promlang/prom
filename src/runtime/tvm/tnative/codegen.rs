@@ -1902,13 +1902,14 @@ impl<'g, 'b> Gen<'g, 'b> {
                 let r = self.b.ins().ireduce(I8, r);
                 self.set(dst, r);
             }
-            Inst::Deep => {
+            Inst::Deep { more } => {
                 // As the flow run in place would see it: one deeper (the
-                // depth is this flow's, one more than it was before it).
+                // depth is this flow's, one more than it was before it),
+                // made from `more` levels below this flow's own.
                 let ok = self.b.ins().icmp_imm_s(
                     IntCC::UnsignedLessThanOrEqual,
                     self.level,
-                    MAX_DEPTH as i64 - 1,
+                    MAX_DEPTH as i64 - 1 - i64::from(more),
                 );
                 let z = self.iconst(0);
                 self.check(ok, fail::DEEP, z, z);
@@ -2708,7 +2709,13 @@ impl<'g, 'b> Gen<'g, 'b> {
             true => self.iconst(0),
             false => self.addr_out(dst),
         };
-        let mut args = vec![self.ctx, cenv, self.level, out];
+        // The callee's depth: one more than this flow's, or more for a call
+        // made below its own level (a flow put in place in itself).
+        let level = match c.more {
+            0 => self.level,
+            m => self.b.ins().iadd_imm_s(self.level, i64::from(m)),
+        };
+        let mut args = vec![self.ctx, cenv, level, out];
         let mut over = vec![];
         for (k, &r) in c.args.iter().enumerate() {
             match passes[k] {

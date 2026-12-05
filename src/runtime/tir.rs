@@ -548,8 +548,13 @@ pub enum Inst {
         t: u32,
     },
     /// Where a flow is run in place ([`inline`]): fails as a `run` of it
-    /// would when flows already run each other as deep as they may.
-    Deep,
+    /// would when flows already run each other as deep as they may. In
+    /// code put in place `more` levels below the flow's own (a flow put in
+    /// place in itself, or in a flow put in place in turn), as a `run`
+    /// from that deeper level would (spec/typed.md §6.24).
+    Deep {
+        more: u32,
+    },
     /// One more round of `repeat while`: fails with the text `msg` past
     /// [`Tir::max_repeat`].
     Tick {
@@ -653,6 +658,12 @@ pub struct CallInfo {
     /// The callee's input types and what it gives (its [`Bridge`]).
     pub inputs: Box<[TypeId]>,
     pub gives: TypeId,
+    /// How many levels below the flow's own the call is made: 0, or more
+    /// in a flow put in place in its caller's code where that caller is
+    /// the flow itself ([`inline`], spec/typed.md §6.24). The callee runs
+    /// `1 + more` levels deeper than the flow, and the call fails as one
+    /// made from `more` levels deeper would where flows run too deep.
+    pub more: u32,
 }
 
 /// [`Inst::Ask`]: what the tree says of the question, and the values it
@@ -964,7 +975,7 @@ fn kind_of(i: &Inst) -> String {
         Inst::Ask { .. } => "Ask".into(),
         Inst::Together { .. } => "Together".into(),
         Inst::Tick { .. } => "Tick".into(),
-        Inst::Deep => "Deep".into(),
+        Inst::Deep { .. } => "Deep".into(),
         Inst::Dyn { op, .. } => {
             let op = format!("{op:?}");
             format!("Dyn {}", op.split('(').next().unwrap_or(""))
@@ -1559,6 +1570,10 @@ impl Verifier<'_> {
                     return self.fail("a call out of the table");
                 };
                 self.need(c.args.len() == c.inputs.len(), "a value for each input")?;
+                self.need(
+                    (c.more as usize) < crate::runtime::MAX_DEPTH,
+                    "a call past the depth limit",
+                )?;
                 for (&r, &want) in c.args.iter().zip(c.inputs.iter()) {
                     self.is(r, want)?;
                 }
@@ -1581,7 +1596,10 @@ impl Verifier<'_> {
                 self.text(msg)?;
                 self.is(counter, self.scalar(Type::Integer)?)
             }
-            Inst::Deep => Ok(()),
+            Inst::Deep { more } => self.need(
+                (more as usize) < crate::runtime::MAX_DEPTH,
+                "a `deep` past the depth limit",
+            ),
             Inst::Dyn { op, dst, args } => {
                 for &r in self.list(args)? {
                     self.is_dyn(r)?;
@@ -1970,7 +1988,10 @@ impl Tir {
             Inst::Call { dst, call } => {
                 let c = &self.calls[call as usize];
                 let args: Vec<String> = c.args.iter().map(|r| format!("r{r}")).collect();
-                format!("r{dst} = call {}({})", c.flow, args.join(", "))
+                match c.more {
+                    0 => format!("r{dst} = call {}({})", c.flow, args.join(", ")),
+                    m => format!("r{dst} = call {}({}) +{m}", c.flow, args.join(", ")),
+                }
             }
             Inst::Ask { dst, ask } => {
                 let a = &self.asks[ask as usize];
@@ -1986,7 +2007,8 @@ impl Tir {
                 format!("together {}", b.join(", "))
             }
             Inst::Tick { counter, .. } => format!("tick r{counter}"),
-            Inst::Deep => "deep".into(),
+            Inst::Deep { more: 0 } => "deep".into(),
+            Inst::Deep { more } => format!("deep +{more}"),
             Inst::Dyn { op, dst, args } => {
                 let op = match op {
                     DynOp::Field(k) => format!("field .{}", self.texts[k as usize].as_str()),

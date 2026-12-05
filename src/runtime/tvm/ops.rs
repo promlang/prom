@@ -305,8 +305,11 @@ pub(super) enum Op {
     Call {
         call: u32,
     },
-    /// Fails when flows run each other as deep as they may (`Inst::Deep`).
-    Deep,
+    /// Fails when flows run each other as deep as they may, `more` levels
+    /// below the flow's own (`Inst::Deep`).
+    Deep {
+        more: u32,
+    },
     /// One more round of `repeat while` (the counter at `counter`):
     /// fails with text `msg` past the limit.
     Tick {
@@ -461,6 +464,9 @@ pub(super) struct CallPlan {
     /// For each value given: its offset in the caller's frame, its offset
     /// in the callee's, its size.
     pub args: Box<[(u32, u32, u32)]>,
+    /// How many levels below the flow's own the call is made
+    /// ([`super::super::tir::CallInfo::more`]).
+    pub more: u32,
 }
 
 /// A flow's operations.
@@ -1389,7 +1395,7 @@ pub(super) fn decode(
                     }
                 }
                 Inst::Call { call, .. } => push(&mut ops, &mut unwind, Op::Call { call }),
-                Inst::Deep => push(&mut ops, &mut unwind, Op::Deep),
+                Inst::Deep { more } => push(&mut ops, &mut unwind, Op::Deep { more }),
                 Inst::Tick { counter, msg } => push(
                     &mut ops,
                     &mut unwind,
@@ -2037,6 +2043,7 @@ pub(super) fn decode(
                     .zip(inputs.iter())
                     .map(|(&r, to)| (at(r), to.at, words(to.size as usize) as u32))
                     .collect(),
+                more: c.more,
             }
         })
         .collect();

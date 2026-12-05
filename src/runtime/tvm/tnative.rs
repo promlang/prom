@@ -1527,6 +1527,7 @@ pub(crate) fn fingerprint(prog: &Program, k: usize) -> u128 {
     for (c, &callee) in t.calls.iter().zip(fl.callees.iter()) {
         let g = &prog.flows[callee as usize];
         c.args.hash(h);
+        c.more.hash(h);
         g.tir.inputs.len().hash(h);
         for &r in &g.tir.inputs {
             let s = g.slots[r as usize];
@@ -1534,7 +1535,7 @@ pub(crate) fn fingerprint(prog: &Program, k: usize) -> u128 {
         }
         g.tir.gives.0.hash(h);
     }
-    h.fingerprint("typed-native flow 5")
+    h.fingerprint("typed-native flow 6")
 }
 
 /// The layouts of every type of the project, hashed (in the cache's key:

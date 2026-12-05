@@ -2626,6 +2626,7 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
             owned: Box::new([]),
             inputs: inputs.into(),
             gives,
+            more: 0,
         });
         let dst = self.temp(gives);
         self.emit(Inst::Call {
@@ -2933,7 +2934,7 @@ fn dst_mut(i: &mut Inst) -> Option<&mut Reg> {
         | Inst::TableRemove { .. }
         | Inst::Together { .. }
         | Inst::Tick { .. }
-        | Inst::Deep
+        | Inst::Deep { .. }
         | Inst::Dup { .. }
         | Inst::Drop { .. }
         | Inst::DropField { .. } => None,
@@ -3011,7 +3012,7 @@ pub(super) fn inst_regs(i: &mut Inst, f: &mut impl FnMut(&mut Reg)) {
             f(key);
         }
         Inst::Tick { counter, .. } => f(counter),
-        Inst::Together { .. } | Inst::Deep => {}
+        Inst::Together { .. } | Inst::Deep { .. } => {}
     }
 }
 

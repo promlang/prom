@@ -27,10 +27,11 @@ use std::collections::HashMap;
 /// The version of the format; another one is a miss. (The key of an entry
 /// names the build of prom too: a prom whose TIR changes never reads one
 /// written by another.)
-const FORMAT: u64 = 2;
+const FORMAT: u64 = 3;
 /// The tag of [`Inst::Lift`] (format 2).
 const LIFT: u8 = 39;
-/// The tag of [`Inst::Deep`] (format 2).
+/// The tag of [`Inst::Deep`] (format 2; with how many levels more since
+/// format 3).
 const DEEP: u8 = 40;
 
 /// The flows of a typed program read back ([`decode_flows`]): the TIR of
@@ -470,6 +471,7 @@ fn tir(w: &mut Writer, t: &Tir) -> Option<()> {
             w.uint(i.0.into());
         }
         w.uint(c.gives.0.into());
+        w.uint(c.more.into());
     }
     w.len(t.switches.len());
     for s in &t.switches {
@@ -624,6 +626,7 @@ fn read_tir(rt: &Runtime, types: &Types, module: usize, decl: usize, bytes: &[u8
             ins.push(TypeId(r.u32()?));
         }
         let gives = TypeId(r.u32()?);
+        let more = r.u32()?;
         calls.push(CallInfo {
             module,
             decl,
@@ -632,6 +635,7 @@ fn read_tir(rt: &Runtime, types: &Types, module: usize, decl: usize, bytes: &[u8
             owned: owned.into(),
             inputs: ins.into(),
             gives,
+            more,
         });
     }
     let mut switches = vec![];
@@ -1114,7 +1118,7 @@ fn inst(w: &mut Writer, i: &Inst) {
         Inst::Field { dst, src, field } => put(19, &[dst, src, field]),
         Inst::Take { dst, src, field } => put(20, &[dst, src, field]),
         Inst::Lift { dst, src, field } => put(LIFT, &[dst, src, field]),
-        Inst::Deep => put(DEEP, &[]),
+        Inst::Deep { more } => put(DEEP, &[more]),
         Inst::OptionField {
             dst,
             src,
@@ -1381,7 +1385,7 @@ fn read_inst(r: &mut Reader) -> Option<Inst> {
             src: n()?,
             field: n()?,
         },
-        DEEP => Inst::Deep,
+        DEEP => Inst::Deep { more: n()? },
         LIFT => Inst::Lift {
             dst: n()?,
             src: n()?,

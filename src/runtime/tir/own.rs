@@ -390,7 +390,7 @@ pub(super) fn may_fail(i: &Inst) -> bool {
             | Inst::Ask { .. }
             | Inst::Together { .. }
             | Inst::Tick { .. }
-            | Inst::Deep
+            | Inst::Deep { .. }
             | Inst::Dyn { .. }
     )
 }
@@ -631,7 +631,7 @@ pub(super) fn effects(tir: &Tir, slots: &Slots, i: &Inst) -> Fx {
             }
             fx.def = Some((dst, Def::Made));
         }
-        Inst::Dup { .. } | Inst::Drop { .. } | Inst::DropField { .. } | Inst::Deep => {}
+        Inst::Dup { .. } | Inst::Drop { .. } | Inst::DropField { .. } | Inst::Deep { .. } => {}
     }
     fx
 }

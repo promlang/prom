@@ -699,7 +699,7 @@ impl<'t> Interp<'t> {
                     self.drop_part(tir, frame, Part { reg: src, field })
                 }
                 // It runs no flow from another: never too deep.
-                Inst::Deep => {}
+                Inst::Deep { .. } => {}
                 ref other => panic!("the reference interpreter does not run {other:?}"),
             }
         }

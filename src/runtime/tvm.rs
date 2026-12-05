@@ -411,6 +411,9 @@ struct Saved {
     out: *mut u8,
     /// Where the stack was before the callee's frame.
     mark: Mark,
+    /// How many levels deeper than the caller the callee runs: 1, or more
+    /// for a call made below the caller's own level (`CallPlan::more`).
+    levels: u32,
 }
 
 /// Where the stack was before a frame was pushed ([`Stack::pop`]).
@@ -2050,8 +2053,8 @@ impl<'p> Runtime<'p, '_> {
                         l.drop_value(a, s);
                         continue;
                     }
-                    Op::Deep => {
-                        if self.depth >= MAX_DEPTH {
+                    Op::Deep { more } => {
+                        if self.depth + more as usize >= MAX_DEPTH {
                             too_deep()
                         } else {
                             continue;
@@ -2130,7 +2133,7 @@ impl<'p> Runtime<'p, '_> {
                         // `native`: the callee may be compiled by now
                         // (`t_call` runs its code).
                         if !callee.runs_typed()
-                            || self.depth >= MAX_DEPTH
+                            || self.depth + plan.more as usize >= MAX_DEPTH
                             || self.engine == Engine::Native
                         {
                             match self.t_call(prog, fl, fr, call) {
@@ -2154,8 +2157,9 @@ impl<'p> Runtime<'p, '_> {
                                 pc: pc as u32,
                                 out: fr.add(plan.out as usize),
                                 mark,
+                                levels: 1 + plan.more,
                             });
-                            self.depth += 1;
+                            self.depth += 1 + plan.more as usize;
                             fl = callee;
                             fr = nf;
                             code = fl.code(prog);
@@ -2311,7 +2315,7 @@ impl<'p> Runtime<'p, '_> {
                         }
                         // Back to the flow that ran this one.
                         let back = self.tvm.saved.pop().unwrap_unchecked();
-                        self.depth -= 1;
+                        self.depth -= back.levels as usize;
                         // SAFETY: a flow of the program, which outlives the run.
                         let caller: &'p Flow = &*back.fl;
                         copy_bytes(back.out, fr.add(at as usize), size as usize);
@@ -2343,7 +2347,7 @@ impl<'p> Runtime<'p, '_> {
             // dropping what it held at its `Call`.
             while self.tvm.saved.len() > base {
                 let back = self.tvm.saved.pop().expect("a flow to go back to");
-                self.depth -= 1;
+                self.depth -= back.levels as usize;
                 self.tvm.pop(back.mark);
                 // SAFETY: a flow of the program, which outlives the run.
                 let caller: &'p Flow = unsafe { &*back.fl };
@@ -2815,8 +2819,8 @@ impl<'p> Runtime<'p, '_> {
                     let from = body_at(boxed, fl.at(fr, src)).add(f.offset);
                     copy_bytes(fl.at(fr, dst), from, fl.slot(dst).size as usize);
                 }
-                Inst::Deep => {
-                    if self.depth >= MAX_DEPTH {
+                Inst::Deep { more } => {
+                    if self.depth + more as usize >= MAX_DEPTH {
                         return Err(too_deep());
                     }
                 }
@@ -3220,10 +3224,15 @@ impl<'p> Runtime<'p, '_> {
         let plan = &fl.code(prog).plans[call as usize];
         let callee = &prog.flows[plan.callee as usize];
         let out = fl.at(fr, plan.dst);
+        // A call made below the flow's own level: as from there.
+        let more = plan.more as usize;
         if !callee.runs_typed() {
-            return self.t_call_dyn(prog, fl, fr, call, out);
+            self.depth += more;
+            let res = self.t_call_dyn(prog, fl, fr, call, out);
+            self.depth -= more;
+            return res;
         }
-        if self.depth >= MAX_DEPTH {
+        if self.depth + more >= MAX_DEPTH {
             let l = &prog.layouts;
             let c = &fl.tir.calls[call as usize];
             // Given the inputs the callee takes: drops them.
@@ -3242,13 +3251,15 @@ impl<'p> Runtime<'p, '_> {
             unsafe { copy_bytes(nf.add(to as usize), fr.add(from as usize), size as usize) };
         }
         // Its machine code, when it has some (`native`).
+        self.depth += more;
         if let Some(res) = self.tn_run(prog, callee, nf, out) {
+            self.depth -= more;
             self.tvm.pop(mark);
             return res;
         }
         self.depth += 1;
         let res = self.t_exec(prog, callee, nf, 0);
-        self.depth -= 1;
+        self.depth -= 1 + more;
         let res = res.map(|src| {
             // SAFETY: `Ret` gave its value away: it is the caller's now.
             unsafe { copy_bytes(out, callee.at(nf, src), callee.slot(src).size as usize) }

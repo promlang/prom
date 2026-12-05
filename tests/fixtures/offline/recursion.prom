@@ -1,0 +1,113 @@
+# Flows that run themselves, put in place in themselves once (spec/typed.md
+# §6.24, T24): each run of itself becomes the flow's own code, whose runs of
+# itself are made one level below the flow's. Where flows run each other too
+# deep must not move: each flow is run at the depth limit exactly and one
+# level past it, through either of its runs of itself, and through flows put
+# in place in flows put in place in turn. Every engine must give the same
+# results and the same messages. `tests/engines.rs` runs these tests on each.
+
+# One run of itself: `n + 1` levels.
+flow down n as integer, gives integer:
+    if n < 1:
+        finish with 0
+    finish with (run down with n: n - 1) + 1
+
+# Two runs of itself (as `fib`): deep through the first or the second.
+flow zig n as integer and second as yes/no, gives integer:
+    if n < 1:
+        finish with 0
+    if second:
+        finish with (run zig with n: 0, second: second) + (run zig with n: n - 1, second: second) + 1
+    finish with (run zig with n: n - 1, second: second) + (run zig with n: 0, second: second) + 1
+
+flow fib n as integer, gives integer:
+    if n < 2:
+        finish with n
+    finish with (run fib with n: n - 1) + (run fib with n: n - 2)
+
+# Flows put in place in a flow put in place: `leaf` in `middle`, `middle`
+# in `chain`, `chain` in itself. `leaf` runs two levels below the last
+# `chain`; before T24, where it failed too deep was one level off on the
+# typed engines (the `deep` of `leaf` was checked at `chain`'s level).
+flow leaf x as integer, gives integer:
+    finish with x * 2 + 1
+
+flow middle x as integer, gives integer:
+    finish with (run leaf with x: x + 1) + 1
+
+flow chain n as integer, gives integer:
+    if n < 1:
+        finish with run middle with x: n
+    finish with (run chain with n: n - 1) + 1
+
+# Failing deep inside: what each level holds is let go.
+flow held n as integer, gives list of text:
+    if n < 1:
+        finish with ["end"]
+    set rest to run held with n: n - 1
+    finish with rest + [text_of(n)]
+
+flow held_count n as integer, gives integer:
+    finish with count((run held with n: n))
+
+flow overflow n as integer, gives integer:
+    if n < 1:
+        finish with 9223372036854775807
+    finish with (run overflow with n: n - 1) + 1
+
+test "fib" for fib:
+    n: 20
+    expect result: 6765
+
+test "down, at the limit" for down:
+    n: 999
+    expect result: 999
+
+test "down, one past the limit (fails on purpose)" for down:
+    n: 1000
+    expect result: 1000
+
+test "zig through the first run, at the limit" for zig:
+    n: 999
+    second: no
+    expect result: 999
+
+test "zig through the first run, one past the limit (fails on purpose)" for zig:
+    n: 1000
+    second: no
+    expect result: 1000
+
+test "zig through the second run, at the limit" for zig:
+    n: 999
+    second: yes
+    expect result: 999
+
+test "zig through the second run, one past the limit (fails on purpose)" for zig:
+    n: 1000
+    second: yes
+    expect result: 1000
+
+test "zig, not deep" for zig:
+    n: 30
+    second: yes
+    expect result: 30
+
+test "chain, at the limit" for chain:
+    n: 997
+    expect result: 1001
+
+test "chain, one past the limit (fails on purpose)" for chain:
+    n: 998
+    expect result: 1002
+
+test "held, at the limit" for held_count:
+    n: 998
+    expect result: 999
+
+test "held, one past the limit (fails on purpose)" for held_count:
+    n: 999
+    expect result: 1000
+
+test "an overflow deep inside (fails on purpose)" for overflow:
+    n: 500
+    expect result: 0

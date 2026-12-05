@@ -53,6 +53,12 @@ enum Fits {
 /// now: `fit[k]` says whether flow `k` is sound to run typed (the checker's
 /// types hold in it, its inputs have distinct names).
 fn can_inline(t: &Tir, fit: bool, layouts: &Layouts) -> Fits {
+    can_inline_as(t, fit, layouts, false)
+}
+
+/// As [`can_inline`]; with `itself`, a flow that runs itself (and no other
+/// flow) fits too, to be put in place in itself ([`inline_all`]).
+fn can_inline_as(t: &Tir, fit: bool, layouts: &Layouts, itself: bool) -> Fits {
     if !fit || t.owned || t.reasons.contains_key(R_NEVER) {
         return Fits::No;
     }
@@ -69,6 +75,15 @@ fn can_inline(t: &Tir, fit: bool, layouts: &Layouts) -> Fits {
                     return Fits::No;
                 }
                 with = true;
+            }
+            if let Inst::Call { call, .. } = *i
+                && itself
+            {
+                let c = &t.calls[call as usize];
+                if (c.module, c.decl) != (t.module, t.decl) || c.more != 0 {
+                    return Fits::No;
+                }
+                continue;
             }
             if matches!(
                 i,
@@ -246,6 +261,28 @@ pub(super) fn inline_all(tirs: &mut [Tir], fit: &[bool], layouts: &Layouts) {
             break;
         }
     }
+    // A small flow that runs itself, and no other flow, is put in place in
+    // itself once (T24, spec/typed.md §6.24): each of its runs of itself
+    // becomes its own code, whose runs of itself are made one level below
+    // the flow's (`CallInfo::more`), as is where they fail too deep. About
+    // half the calls of a flow that runs itself twice (`fib`) go.
+    for k in 0..tirs.len() {
+        let t = &tirs[k];
+        let itself = |c: &CallInfo| (c.module, c.decl) == (t.module, t.decl) && c.more == 0;
+        if !t.calls.iter().any(itself)
+            || t.blocks
+                .iter()
+                .any(|b| b.code.iter().any(|i| matches!(i, Inst::Together { .. })))
+            || can_inline_as(t, fit[k], layouts, true) != Fits::Anywhere
+        {
+            continue;
+        }
+        let c = t.clone();
+        let (module, decl) = (c.module, c.decl);
+        inline_into(&mut tirs[k], layouts, &|ci: &CallInfo| {
+            ((ci.module, ci.decl) == (module, decl) && ci.more == 0).then_some((&c, Fits::Anywhere))
+        });
+    }
 }
 
 /// Puts in place, in `t`, each call whose flow `callee` gives; whether it
@@ -317,6 +354,11 @@ fn put_in_place(
     c: &Tir,
 ) {
     let args = t.calls[call as usize].args.clone();
+    // The flow in place runs one level below the call (and the call may be
+    // made below the flow's own level itself): what it runs, and where it
+    // fails too deep, are that much deeper.
+    let at_call = t.calls[call as usize].more;
+    let more = at_call + 1;
     // An input the flow never sets is read where the value given is (the
     // flow in place cannot set the caller's registers): no copy of it.
     let mut set = vec![false; c.regs.len()];
@@ -398,6 +440,12 @@ fn put_in_place(
         option: ri.option,
         values: ri.values.iter().map(|v| v.map(reg)).collect(),
     }));
+    let c0 = t.calls.len() as u32;
+    t.calls.extend(c.calls.iter().map(|ci| CallInfo {
+        args: ci.args.iter().map(|&r| reg(r)).collect(),
+        more: ci.more + more,
+        ..ci.clone()
+    }));
     let b0 = t.blocks.len() as u32;
     let s0 = t.switches.len() as u32;
     t.switches.extend(c.switches.iter().map(|s| SwitchInfo {
@@ -413,7 +461,7 @@ fn put_in_place(
     t.blocks[b].code.pop();
     let end = std::mem::replace(&mut t.blocks[b].end, Term::Jmp(b0));
     // The call, as it starts: too deep fails, then the values given.
-    t.blocks[b].code.push(Inst::Deep);
+    t.blocks[b].code.push(Inst::Deep { more: at_call });
     for (j, &a) in args.iter().enumerate() {
         if !given.contains_key(&c.inputs[j]) {
             t.blocks[b].code.push(Inst::Copy {
@@ -437,6 +485,8 @@ fn put_in_place(
                     Inst::Narrow { why, .. } if *why != 0 => *why += t0,
                     Inst::Tick { msg, .. } => *msg += t0,
                     Inst::TableSet { name, .. } => *name += t0,
+                    Inst::Call { call, .. } => *call += c0,
+                    Inst::Deep { more: m } => *m += more,
                     _ => {}
                 }
                 i
