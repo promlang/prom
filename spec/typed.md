@@ -5679,11 +5679,14 @@ code read into blocks and jumps; `a_pack_is_read_whole_and_only_for_its_program`
 compares each flow's entry too. The whole suite; `--selfhost=compare`,
 `check` and `test --offline`, `native` and `vm`, cold, warm and
 `--no-cache`, on every example and `selfhost/`; every offline fixture on
-all five engines (the same output); a `prom build` executable of the
-bench programs (the table's entries with their padding); the bench
+all five engines (the same output); `tests/engines.rs`' executables made
+by `prom build` for every example and fixture (the table's entries with
+their padding); the bench
 programs' checksums on all five engines (`scripts/bench.py`);
 `scripts/native-smoke.sh`; `scripts/bench-selfhost.py --threshold 1.5`;
-the suite built for x86_64 and run under Rosetta (no padding there);
+`tests/engines.rs`, `tests/selfhost.rs` and `tests/selfhost_parser.rs`
+built for x86_64 and run under Rosetta (no padding there); no Miri run, as
+no memory code of the Rust side changed;
 fmt; clippy by default, without default features and for the playground
 in WebAssembly.
 
