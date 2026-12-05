@@ -1196,6 +1196,9 @@ fn cmd_test(args: &[String]) -> ExitCode {
     println!("{}", paint(color, "2", &format!("prom test ({mode})")));
 
     let reports = testing::run_tests_in(&project, live, |m| only.is_none_or(|e| e == m));
+    // A typed program made by the tests is written to the project's cache,
+    // as after `prom run`.
+    Runtime::new(&project, &ai).keep_program();
     let (mut pass, mut fail, mut skip) = (0, 0, 0);
     for r in &reports {
         match &r.outcome {

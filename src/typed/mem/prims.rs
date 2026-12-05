@@ -317,6 +317,17 @@ impl Layouts {
         unsafe { self.choice_text(options, rd_ptr(p)) }
     }
 
+    /// The text of the answer outside the list of a choice with fields kept
+    /// in place at `p`: in the block its option word is the address of.
+    ///
+    /// # Safety
+    ///
+    /// `p` holds such an answer, which outlives what is given.
+    pub(crate) unsafe fn outside_text_at<'a>(p: *const u8) -> &'a str {
+        // SAFETY: as the caller promises.
+        unsafe { (*(rd_ptr(p) as *const Boxed<Text>)).data.as_str() }
+    }
+
     /// The value of the number at `p`, as `f64` (as today's `==` and `<`
     /// compare numbers).
     pub(crate) unsafe fn number_at(p: *const u8) -> f64 {

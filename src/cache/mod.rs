@@ -560,8 +560,9 @@ pub(crate) fn entry_path(root: &Path, kind: &str, key: &str, text: &str) -> Path
 /// flow's code was found by a fingerprint of its `Debug` text, §6.12),
 /// `prom-cache 4` (before a file read in a run gave the checker its lines,
 /// §6.16), `prom-cache 5` (before calls and `deep` in kept TIR said how
-/// many levels below the flow's own they are, §6.24).
-const MAGIC: &[u8] = b"prom-cache 6\n";
+/// many levels below the flow's own they are, §6.24), `prom-cache 6`
+/// (before choices with fields were kept in place, §6.25).
+const MAGIC: &[u8] = b"prom-cache 7\n";
 
 /// An entry: the magic line, the key, the source text, a checksum of the
 /// payload ([`bytes::sum`]), then the payload.
@@ -662,7 +663,7 @@ mod tests {
     }
 
     /// An entry of a version before (`prom-cache 1`, whose checksum was
-    /// FNV-1a, `prom-cache 2` to `prom-cache 5`) is not read, even for the
+    /// FNV-1a, `prom-cache 2` to `prom-cache 6`) is not read, even for the
     /// same key and text.
     #[test]
     fn an_entry_of_another_version_is_not_read() {
@@ -683,6 +684,7 @@ mod tests {
             b"prom-cache 3\n",
             b"prom-cache 4\n",
             b"prom-cache 5\n",
+            b"prom-cache 6\n",
         ] {
             let mut old = before.to_vec();
             old.extend_from_slice(&e[MAGIC.len()..]);

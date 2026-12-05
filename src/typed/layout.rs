@@ -11,6 +11,19 @@ use std::collections::HashMap;
 /// fields come on top.
 pub const IN_PLACE_BYTES: usize = 64;
 
+/// The most bytes of fields an option of a choice with fields kept in
+/// place may have (spec/typed.md §6.25): the option word, the `extra` word
+/// and the bits of the optional fields come on top, and every value of the
+/// choice takes the room of its largest option.
+pub const VARIANT_IN_PLACE_BYTES: usize = 48;
+
+/// In a choice with fields kept in place: the option word at 0 (as a
+/// choice's: `(n << 1) | 1`, or the address of a counted block holding the
+/// text of an answer outside the list), the `extra` word at
+/// [`VARIANT_EXTRA`], the option's fields from [`VARIANT_IN_PLACE_FIELDS`].
+pub const VARIANT_EXTRA: usize = 8;
+pub const VARIANT_IN_PLACE_FIELDS: usize = 16;
+
 /// The layout of a value of one type.
 #[derive(Debug)]
 pub struct Layout {
@@ -56,7 +69,9 @@ pub enum Kind {
     /// address of a counted block holding them.
     Record { body: Body, boxed: bool },
     /// A choice with fields: the address of a counted block holding the
-    /// option, the `extra` word, then the option's fields.
+    /// option, then the option's fields and its `extra` word; or, kept in
+    /// place ([`Variant::in_place`]), the option word, the `extra` word and
+    /// the option's fields themselves.
     Variant(Variant),
 }
 
@@ -159,6 +174,48 @@ impl Body {
 #[derive(Debug)]
 pub struct Variant {
     pub options: Box<[VariantOption]>,
+    /// Kept in place (spec/typed.md §6.25): in the register, the list item
+    /// or the field that holds it, as a record in place is, when no field
+    /// of any option holds anything counted (integers, numbers, yes/no,
+    /// optional or not) and each option's fields take at most
+    /// [`VARIANT_IN_PLACE_BYTES`]. Its pointers are then the same for every
+    /// option: the option word ([`Ptr::Choice`] at 0) and the `extra` word
+    /// ([`Ptr::Extra`] at [`VARIANT_EXTRA`]). Each option's body is then
+    /// the whole value: its fields from [`VARIANT_IN_PLACE_FIELDS`], its
+    /// bits after them, its size the value's.
+    pub in_place: bool,
+}
+
+impl Variant {
+    /// The body of the value of this choice at `p`, and its option:
+    /// `None` for an answer outside the list.
+    ///
+    /// # Safety
+    ///
+    /// `p` holds a value of the choice.
+    #[inline]
+    pub unsafe fn option_at(&self, p: *const u8) -> (*const u8, Option<usize>) {
+        // SAFETY: as the caller promises: the option word in place, or the
+        // address of the block.
+        unsafe {
+            if self.in_place {
+                let w = (p as *const u64).read();
+                return (p, (w & 1 == 1).then_some((w >> 1) as usize));
+            }
+            let base = (p as *const *const u8).read().add(mem::HEAD);
+            let o = (base as *const u64).read();
+            (base, (o != mem::OUTSIDE).then_some(o as usize))
+        }
+    }
+
+    /// The word a value of option `o` holds where its option is: in the
+    /// block, or in place.
+    pub fn option_word(&self, o: u32) -> u64 {
+        match self.in_place {
+            true => (u64::from(o) << 1) | 1,
+            false => u64::from(o),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -229,6 +286,7 @@ impl Layouts {
             boxed: HashMap::new(),
             cyclic: HashMap::new(),
             size: HashMap::new(),
+            variant_in_place: HashMap::new(),
         };
         let table = (0..types.len())
             .map(|i| b.layout(TypeId(i as u32)))
@@ -255,6 +313,7 @@ pub fn describe(l: &Layout) -> String {
     let how = match &l.kind {
         Kind::Record { boxed: true, .. } => "boxed",
         Kind::Record { boxed: false, .. } => "in place",
+        Kind::Variant(v) if v.in_place => "in place",
         Kind::Optional { niche, .. } => match niche {
             Niche::Same => "same",
             Niche::Null => "null",
@@ -280,6 +339,8 @@ struct Builder<'t> {
     cyclic: HashMap<TypeId, bool>,
     /// The size and alignment of each type, as worked out.
     size: HashMap<TypeId, (usize, usize)>,
+    /// Whether each choice with fields is kept in place.
+    variant_in_place: HashMap<TypeId, bool>,
 }
 
 /// The fields of a record type: name, type, optional.
@@ -301,6 +362,16 @@ fn is_record(types: &Types, t: TypeId) -> bool {
 /// Whether `t` is a choice with fields.
 fn is_variant(types: &Types, t: TypeId) -> bool {
     matches!(types.get(t), Type::Choice { .. }) && types.variant(t).is_some()
+}
+
+/// Whether a value of `t` never holds anything counted: an integer, a
+/// number, yes/no, `missing`, `nothing`, or one of those, optional.
+fn holds_nothing(types: &Types, t: TypeId) -> bool {
+    match types.get(t) {
+        Type::Integer | Type::Number | Type::YesNo | Type::Missing | Type::Nothing => true,
+        Type::Optional(i) => holds_nothing(types, *i),
+        _ => false,
+    }
 }
 
 impl Builder<'_> {
@@ -360,6 +431,36 @@ impl Builder<'_> {
         b
     }
 
+    /// Whether choice with fields `t` is kept in place
+    /// ([`Variant::in_place`]).
+    fn variant_in_place(&mut self, t: TypeId) -> bool {
+        if let Some(&k) = self.variant_in_place.get(&t) {
+            return k;
+        }
+        let options = self
+            .types
+            .variant(t)
+            .map(|o| o.to_vec())
+            .unwrap_or_default();
+        let k = !options.is_empty()
+            && options.iter().all(|(_, fields)| {
+                fields.iter().all(|f| holds_nothing(self.types, f.1))
+                    && self.place(fields, 0).1 <= VARIANT_IN_PLACE_BYTES
+            });
+        self.variant_in_place.insert(t, k);
+        k
+    }
+
+    /// The size of a value of choice with fields `t` kept in place: that
+    /// of its largest option's body.
+    fn variant_size(&mut self, t: TypeId) -> usize {
+        self.option_bodies(t, true)
+            .iter()
+            .map(|b| b.size)
+            .max()
+            .unwrap_or(VARIANT_IN_PLACE_FIELDS)
+    }
+
     /// The size and alignment of a value of `t`.
     fn size(&mut self, t: TypeId) -> (usize, usize) {
         if let Some(&s) = self.size.get(&t) {
@@ -373,6 +474,9 @@ impl Builder<'_> {
             Type::Missing | Type::Nothing => (0, 1),
             Type::Dyn => (std::mem::size_of::<crate::value::Value>(), 8),
             Type::List(_) | Type::Table(_) => (8, 8),
+            Type::Choice { .. } if is_variant(self.types, t) && self.variant_in_place(t) => {
+                (self.variant_size(t), 8)
+            }
             Type::Choice { .. } => (8, 8),
             Type::Record { .. } | Type::Structural(_) => {
                 if self.boxed(t) {
@@ -428,6 +532,13 @@ impl Builder<'_> {
     fn niche(&mut self, t: TypeId) -> Niche {
         match self.types.get(t) {
             Type::Dyn | Type::Missing | Type::Nothing | Type::Optional(_) => Niche::Same,
+            Type::Choice { .. } if is_variant(self.types, t) && self.variant_in_place(t) => {
+                // Kept in place: a flag byte after it, as a record in
+                // place has (its `extra` word is not looked at when it is
+                // `missing`).
+                let (size, _) = self.size(t);
+                Niche::Flag { flag: size, at: 0 }
+            }
             Type::List(_) | Type::Table(_) | Type::Choice { .. } => Niche::Null,
             Type::Text => Niche::Text,
             Type::YesNo => Niche::Byte(YES_NO_MISSING),
@@ -450,7 +561,14 @@ impl Builder<'_> {
             Type::Text => out.push(Ptr::Text(at)),
             Type::Dyn => out.push(Ptr::Dyn(at)),
             Type::List(_) | Type::Table(_) => out.push(Ptr::Block(at, t)),
-            Type::Choice { .. } if is_variant(self.types, t) => out.push(Ptr::Block(at, t)),
+            Type::Choice { .. } if is_variant(self.types, t) => {
+                if self.variant_in_place(t) {
+                    out.push(Ptr::Choice(at));
+                    out.push(Ptr::Extra(at + VARIANT_EXTRA));
+                } else {
+                    out.push(Ptr::Block(at, t));
+                }
+            }
             Type::Choice { .. } => out.push(Ptr::Choice(at)),
             Type::Record { .. } | Type::Structural(_) => {
                 if self.boxed(t) {
@@ -481,16 +599,20 @@ impl Builder<'_> {
     /// The body of record `r`, its fields from `base`.
     fn body(&mut self, r: TypeId, base: usize) -> Body {
         let fields = fields_of(self.types, r);
-        self.body_of(&fields, base, &[])
+        self.body_of(&fields, base, &[], None)
     }
 
     /// The body of `fields`, from `base`; the fields `first` (by number)
-    /// placed first, at the offsets given.
+    /// placed first, at the offsets given. Its `extra` word after the
+    /// fields and the bits after it; or, with `extra_at`, the `extra` word
+    /// there (before the fields: an option of a choice kept in place) and
+    /// the bits right after the fields.
     fn body_of(
         &mut self,
         fields: &[(String, TypeId, bool)],
         base: usize,
         first: &[(usize, usize)],
+        extra_at: Option<usize>,
     ) -> Body {
         let rest: Vec<usize> = (0..fields.len())
             .filter(|i| !first.iter().any(|(j, _)| j == i))
@@ -509,8 +631,10 @@ impl Builder<'_> {
         for (k, &i) in rest.iter().enumerate() {
             offsets[i] = at[k];
         }
-        let extra = round_up(end, 8);
-        let absent = extra + 8;
+        let (extra, absent) = match extra_at {
+            Some(x) => (x, end),
+            None => (round_up(end, 8), round_up(end, 8) + 8),
+        };
         let mut bits = 0u32;
         let mut out = Vec::with_capacity(fields.len());
         let mut pointers = vec![];
@@ -557,6 +681,41 @@ impl Builder<'_> {
     /// with the same type and both optional or not, at the same offset in
     /// each (spec/typed.md §3.7).
     fn variant(&mut self, t: TypeId) -> Variant {
+        let in_place = self.variant_in_place(t);
+        let options = self
+            .types
+            .variant(t)
+            .map(|o| o.to_vec())
+            .unwrap_or_default();
+        let bodies = self.option_bodies(t, in_place);
+        // Kept in place: every option the size of the value, so that making
+        // one writes (or zeroes) every byte of it.
+        let size = bodies.iter().map(|b| b.size).max().unwrap_or(0);
+        let options = options
+            .iter()
+            .zip(bodies)
+            .enumerate()
+            .map(|(k, ((n, fields), mut body))| {
+                let fixed = match in_place {
+                    true => {
+                        body.size = size;
+                        None
+                    }
+                    false => fields.is_empty().then(|| mem::Fixed::option(k, body.size)),
+                };
+                VariantOption {
+                    name: Text::from(n.as_str()),
+                    body,
+                    fixed,
+                }
+            })
+            .collect();
+        Variant { options, in_place }
+    }
+
+    /// The body of each option of choice with fields `t`, in place or in a
+    /// block.
+    fn option_bodies(&mut self, t: TypeId, in_place: bool) -> Vec<Body> {
         let options = self
             .types
             .variant(t)
@@ -574,11 +733,14 @@ impl Builder<'_> {
                 .collect(),
             None => vec![],
         };
-        let (_, shared_at) = self.offsets(&shared, mem::VARIANT_FIELDS);
-        let options = options
+        let fields_at = match in_place {
+            true => VARIANT_IN_PLACE_FIELDS,
+            false => mem::VARIANT_FIELDS,
+        };
+        let (_, shared_at) = self.offsets(&shared, fields_at);
+        options
             .iter()
-            .enumerate()
-            .map(|(k, (n, fields))| {
+            .map(|(_, fields)| {
                 let fields = fields.to_vec();
                 let first: Vec<(usize, usize)> = shared
                     .iter()
@@ -591,16 +753,12 @@ impl Builder<'_> {
                         (j, *at)
                     })
                     .collect();
-                let body = self.body_of(&fields, mem::VARIANT_FIELDS, &first);
-                let fixed = fields.is_empty().then(|| mem::Fixed::option(k, body.size));
-                VariantOption {
-                    name: Text::from(n.as_str()),
-                    body,
-                    fixed,
+                match in_place {
+                    true => self.body_of(&fields, fields_at, &first, Some(VARIANT_EXTRA)),
+                    false => self.body_of(&fields, fields_at, &first, None),
                 }
             })
-            .collect();
-        Variant { options }
+            .collect()
     }
 
     fn layout(&mut self, t: TypeId) -> Layout {

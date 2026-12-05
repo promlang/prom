@@ -214,36 +214,36 @@ tir flow tally (32 registers, 336 bytes; gives integer):
     drop r2
     r31 = iadd r29, r30
     ret r31
-tir flow area (17 registers, 136 bytes; gives integer):
-  r0    @0     input   s            shape (8) borrowed
-  r1    @8     var     sum          integer (8)
-  r2    @16    var     where        integer (8)
-  r3    @24    temp                 integer (8)
-  r4    @32    temp                 integer (8)
-  r5    @40    temp                 integer (8)
-  r6    @48    item    i            integer (8)
-  r7    @56    temp                 integer (8)
-  r8    @64    temp                 yes/no (1)
-  r9    @72    temp                 integer (8)
-  r10   @80    temp                 integer (8)
-  r11   @88    temp                 yes/no (1)
-  r12   @96    temp                 integer (8)
-  r13   @104   temp                 integer (8)
-  r14   @112   temp                 integer (8)
-  r15   @120   temp                 integer (8)
-  r16   @128   temp                 integer (8)
+tir flow area (17 registers, 160 bytes; gives integer):
+  r0    @0     input   s            shape (32) borrowed
+  r1    @32    var     sum          integer (8)
+  r2    @40    var     where        integer (8)
+  r3    @48    temp                 integer (8)
+  r4    @56    temp                 integer (8)
+  r5    @64    temp                 integer (8)
+  r6    @72    item    i            integer (8)
+  r7    @80    temp                 integer (8)
+  r8    @88    temp                 yes/no (1)
+  r9    @96    temp                 integer (8)
+  r10   @104   temp                 integer (8)
+  r11   @112   temp                 yes/no (1)
+  r12   @120   temp                 integer (8)
+  r13   @128   temp                 integer (8)
+  r14   @136   temp                 integer (8)
+  r15   @144   temp                 integer (8)
+  r16   @152   temp                 integer (8)
   b0:
-    r2 = shared_field r0.circle.line@8
+    r2 = shared_field r0.circle.line@16
     switch r0 { circle: b1, square: b2 } else b3
   b1:
     r1 = const 0
     r4 = const 1
-    r5 = option_field r0.circle.radius@16
+    r5 = option_field r0.circle.radius@24
     r7 = const 1
     jmp b4
   b2:
-    r13 = option_field r0.square.side@16
-    r14 = option_field r0.square.side@16
+    r13 = option_field r0.square.side@24
+    r14 = option_field r0.square.side@24
     r15 = imul r13, r14
     r16 = iadd r15, r2
     ret r16

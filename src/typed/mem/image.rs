@@ -126,6 +126,7 @@ pub fn fingerprint(l: &Layouts, t: TypeId) -> u64 {
             }
             Kind::Variant(v) => {
                 f.put(11);
+                f.put(u64::from(v.in_place));
                 f.put(v.options.len() as u64);
                 for o in v.options.iter() {
                     f.text(o.name.as_str());
@@ -329,6 +330,26 @@ impl Enc<'_> {
                     let off = self.block(b, HEAD + body.size, |e, s, d| {
                         e.body(body, s.add(HEAD), d.add(HEAD))
                     });
+                    self.put(dst, off)
+                }
+                Kind::Variant(v) if v.in_place => {
+                    // The option word and the body in place; an answer
+                    // outside the list, the block of its text (as a
+                    // choice's), with no extra fields.
+                    let w = rd_ptr(src);
+                    if w.is_null() {
+                        return false;
+                    }
+                    if w.addr() & 1 == 1 {
+                        return match v.options.get(w.addr() >> 1) {
+                            Some(o) => self.body(&o.body, src, dst),
+                            None => false,
+                        };
+                    }
+                    if !rd_ptr(src.add(crate::typed::layout::VARIANT_EXTRA)).is_null() {
+                        return false;
+                    }
+                    let off = self.block(w, HEAD + 24, |e, s, d| e.text(s.add(HEAD), d.add(HEAD)));
                     self.put(dst, off)
                 }
                 Kind::Variant(v) => {
@@ -682,6 +703,30 @@ impl Fix<'_> {
                             (b as *mut isize).write(IMMORTAL);
                             wr_ptr(p, b);
                             self.body(body, b.add(HEAD), w as usize)
+                        }
+                    }
+                }
+                Kind::Variant(v) if v.in_place => {
+                    let w = (p as *const u64).read();
+                    if w & 1 == 1 {
+                        return match v.options.get((w >> 1) as usize) {
+                            Some(o) => self.body(&o.body, p, limit),
+                            None => false,
+                        };
+                    }
+                    if !rd_ptr(p.add(crate::typed::layout::VARIANT_EXTRA)).is_null() {
+                        return false;
+                    }
+                    match self.claim(w, HEAD + 24, ANSWER, limit) {
+                        Claim::Bad => false,
+                        Claim::Seen(b) => {
+                            wr_ptr(p, b);
+                            true
+                        }
+                        Claim::New(b) => {
+                            (b as *mut isize).write(IMMORTAL);
+                            wr_ptr(p, b);
+                            self.text(b.add(HEAD))
                         }
                     }
                 }

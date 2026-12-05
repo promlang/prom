@@ -1198,10 +1198,11 @@ fn value_addr(v: &Value) -> Option<usize> {
 /// record, a choice with fields).
 unsafe fn crossing_block(kind: &Kind, p: *const u8) -> Option<*mut u8> {
     let b = match kind {
-        Kind::List { .. }
-        | Kind::Table { .. }
-        | Kind::Record { boxed: true, .. }
-        | Kind::Variant(_) => {
+        Kind::List { .. } | Kind::Table { .. } | Kind::Record { boxed: true, .. } => {
+            // SAFETY: the word of a block.
+            unsafe { rd_ptr(p) }
+        }
+        Kind::Variant(v) if !v.in_place => {
             // SAFETY: the word of a block.
             unsafe { rd_ptr(p) }
         }
@@ -1386,6 +1387,20 @@ impl Layouts {
                         let t = p.add(i * stride + at);
                         if text_shared(t) {
                             ptr::drop_in_place(t as *mut Text);
+                        }
+                    }
+                }
+                // Choices with fields kept in place: the option word (an
+                // odd word, unless an answer outside the list) and the
+                // `extra` word (most often null).
+                [Ptr::Choice(c), Ptr::Extra(e)] => {
+                    for i in 0..n {
+                        let v = p.add(i * stride);
+                        if rd_ptr(v.add(*c)).addr() & 1 == 0 {
+                            self.drop_ptr(here, &Ptr::Choice(*c), v);
+                        }
+                        if !rd_ptr(v.add(*e)).is_null() {
+                            self.drop_ptr(here, &Ptr::Extra(*e), v);
                         }
                     }
                 }
@@ -1840,17 +1855,26 @@ impl Layouts {
                     sorted_record(out)
                 }
                 Kind::Variant(v) => {
-                    let base = rd_ptr(p).add(HEAD) as *const u8;
-                    let option = (base as *const u64).read();
+                    let (base, option) = v.option_at(p);
                     let mut out = vec![];
-                    if option == OUTSIDE {
-                        let text = (*(base.add(OUTSIDE_TEXT) as *const Text)).clone();
-                        out.push((name_kind(), Value::Choice(text)));
-                        extra_to_dyn(base.add(OUTSIDE_EXTRA), &mut out);
-                    } else {
-                        let o = &v.options[option as usize];
-                        out.push((name_kind(), Value::Choice(o.name.clone())));
-                        self.body_to_dyn(&o.body, base, &mut out, cx);
+                    match option {
+                        None if v.in_place => {
+                            // The block of the answer's text, then the
+                            // `extra` word.
+                            let text = (*(rd_ptr(base) as *const Boxed<Text>)).data.clone();
+                            out.push((name_kind(), Value::Choice(text)));
+                            extra_to_dyn(base.add(super::layout::VARIANT_EXTRA), &mut out);
+                        }
+                        None => {
+                            let text = (*(base.add(OUTSIDE_TEXT) as *const Text)).clone();
+                            out.push((name_kind(), Value::Choice(text)));
+                            extra_to_dyn(base.add(OUTSIDE_EXTRA), &mut out);
+                        }
+                        Some(option) => {
+                            let o = &v.options[option];
+                            out.push((name_kind(), Value::Choice(o.name.clone())));
+                            self.body_to_dyn(&o.body, base, &mut out, cx);
+                        }
                     }
                     sorted_record(out)
                 }
@@ -2095,6 +2119,28 @@ impl Layouts {
                         }
                     };
                     let rest = r.iter().filter(|(n, _)| n.as_str() != "kind");
+                    if var.in_place {
+                        // In place: the option's word, then its body; an
+                        // answer outside the list is the block of its text
+                        // and the `extra` word.
+                        match var.options.iter().position(|o| o.name == *kind) {
+                            Some(k) => {
+                                wr_ptr(dst, option_word(k));
+                                self.adopt_body(&var.options[k].body, rest, dst, cx)?;
+                            }
+                            None => {
+                                let b = boxed(Box::new(Boxed {
+                                    count: AtomicIsize::new(1),
+                                    data: kind.clone(),
+                                })) as *mut u8;
+                                wr_ptr(dst, b);
+                                let extra: Extra =
+                                    rest.map(|(n, x)| (n.clone(), x.clone())).collect();
+                                write_extra(dst.add(super::layout::VARIANT_EXTRA), extra);
+                            }
+                        }
+                        return Ok(());
+                    }
                     match var.options.iter().position(|o| o.name == *kind) {
                         Some(k) => {
                             let o = &var.options[k];
@@ -2399,6 +2445,29 @@ impl Layouts {
                         (a, b)
                     };
                     self.compare_body(body, x, y, strict)
+                }
+                Kind::Variant(v) if v.in_place => {
+                    let (o, p) = ((a as *const u64).read(), (b as *const u64).read());
+                    match (o & 1, p & 1) {
+                        (1, 1) => {
+                            o == p
+                                && self.compare_body(
+                                    &v.options[(o >> 1) as usize].body,
+                                    a,
+                                    b,
+                                    strict,
+                                )
+                        }
+                        (0, 0) => {
+                            // Answers outside the list: their texts, then
+                            // their extra fields.
+                            let x = &(*(rd_ptr(a) as *const Boxed<Text>)).data;
+                            let y = &(*(rd_ptr(b) as *const Boxed<Text>)).data;
+                            let at = super::layout::VARIANT_EXTRA;
+                            x.as_str() == y.as_str() && compare_extra(a.add(at), b.add(at), strict)
+                        }
+                        _ => false,
+                    }
                 }
                 Kind::Variant(v) => {
                     let (x, y) = (rd_ptr(a), rd_ptr(b));

@@ -1598,7 +1598,8 @@ impl<'g, 'b> Gen<'g, 'b> {
             }
             Inst::IsOption { dst, src, option } => {
                 let v = match self.kind(src) {
-                    Kind::Variant(_) => {
+                    // In place, the option word is a choice's, first.
+                    Kind::Variant(v) if !v.in_place => {
                         let b = self.get(src);
                         let o = self.b.ins().load(I64, mem(), b, VARIANT_FIELDS as i32);
                         self.b.ins().icmp_imm_s(IntCC::Equal, o, i64::from(option))
@@ -1634,6 +1635,14 @@ impl<'g, 'b> Gen<'g, 'b> {
                         let b = self.new_block_as(HEAD + body.size, false);
                         self.record_body(Loc::At(b, HEAD as i32), body, rec, false);
                         self.set(dst, b);
+                    }
+                    // A choice with fields kept in place: its body, every
+                    // byte written, then its option word over the zeros of
+                    // that word.
+                    (Kind::Variant(v), Some(o)) if v.in_place => {
+                        let ob = &v.options[o as usize].body;
+                        self.record_body(Loc::Reg(dst), ob, rec, false);
+                        self.store_words(Loc::Reg(dst), &[v.option_word(o)], 8);
                     }
                     // An option with fields of a choice with fields: a block
                     // of its option's number, then its fields (an option
@@ -1722,6 +1731,22 @@ impl<'g, 'b> Gen<'g, 'b> {
                     unreachable!("a choice with fields")
                 };
                 let f = &v.options[option as usize].body.fields[field as usize];
+                if v.in_place {
+                    // In the register: its option word, then the field.
+                    if check {
+                        let w = self.fload(I64, src, 0);
+                        let ok =
+                            self.b
+                                .ins()
+                                .icmp_imm_s(IntCC::Equal, w, v.option_word(option) as i64);
+                        let r = self.iconst(i64::from(src));
+                        let w = self.iconst((i64::from(option) << 32) | i64::from(field));
+                        self.check(ok, fail::OPTION, r, w);
+                    }
+                    let n = self.size(dst);
+                    self.transfer(Loc::Reg(dst), Loc::In(src, f.offset as i32), n);
+                    return;
+                }
                 let b = self.get(src);
                 if check {
                     let o = self.b.ins().load(I64, mem(), b, VARIANT_FIELDS as i32);
@@ -2894,8 +2919,14 @@ impl<'g, 'b> Gen<'g, 'b> {
         let default = self.blocks[s.default as usize];
         let mut sw = Switch::new();
         let mut seen = std::collections::HashSet::new();
+        let choice_word = match self.kind(src) {
+            Kind::Choice { .. } => true,
+            // In place, the option word is a choice's, first.
+            Kind::Variant(v) => v.in_place,
+            _ => false,
+        };
         match self.kind(src) {
-            Kind::Choice { .. } if options_only => {
+            _ if choice_word && options_only => {
                 for (c, b) in s.cases.iter() {
                     let Case::Option(o) = c else { unreachable!() };
                     let key = (u128::from(*o) << 1) | 1;
@@ -3060,9 +3091,10 @@ fn shift(loc: Loc, d: i32) -> Loc {
 const WORDS_MAX: usize = 80;
 
 /// Whether a register of type `t` may be held in machine words: a text, an
-/// optional text, a record kept in place, or an optional one beside its
-/// flag, of more than a word and at most [`WORDS_MAX`] bytes, holding no
-/// `dyn` value (which only the kernel counts).
+/// optional text, a record or a choice with fields kept in place, or an
+/// optional one beside its flag, of more than a word and at most
+/// [`WORDS_MAX`] bytes, holding no `dyn` value (which only the kernel
+/// counts).
 fn in_words(l: &Layouts, t: TypeId) -> bool {
     let lay = l.get(t);
     let kind = match &lay.kind {
@@ -3081,7 +3113,7 @@ fn in_words(l: &Layouts, t: TypeId) -> bool {
                 ..
             }
             | Kind::Record { boxed: false, .. }
-    );
+    ) || matches!(kind, Kind::Variant(v) if v.in_place);
     fn no_dyn(l: &Layouts, ptrs: &[Ptr]) -> bool {
         ptrs.iter().all(|p| match *p {
             Ptr::Dyn(_) => false,

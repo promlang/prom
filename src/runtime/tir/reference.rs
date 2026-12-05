@@ -244,9 +244,8 @@ impl<'t> Interp<'t> {
                             (Case::Text(t), Kind::Text) => unsafe {
                                 (*(p as *const Text)).as_str() == t.as_str()
                             },
-                            (Case::Option(o), Kind::Variant(_)) => unsafe {
-                                let blk = (p as *const *const u8).read();
-                                (blk.add(8) as *const u64).read() == *o as u64
+                            (Case::Option(o), Kind::Variant(v)) => unsafe {
+                                v.option_at(p).1 == Some(*o as usize)
                             },
                             _ => panic!("the reference interpreter does not switch on {c:?}"),
                         };
@@ -427,13 +426,17 @@ impl<'t> Interp<'t> {
                     let Kind::Variant(v) = &l.get(tir.ty(src)).kind else {
                         panic!("a choice with fields")
                     };
-                    let b = (frame.at(tir, src) as *const *mut u8).read();
-                    assert!(track::is_live(b), "a choice read after it was freed");
-                    if check && (b.add(8) as *const u64).read() != option as u64 {
+                    let p = frame.at(tir, src);
+                    if !v.in_place {
+                        let b = (p as *const *mut u8).read();
+                        assert!(track::is_live(b), "a choice read after it was freed");
+                    }
+                    let (base, o) = v.option_at(p);
+                    if check && o != Some(option as usize) {
                         return fail("not that option");
                     }
                     let off = v.options[option as usize].body.fields[field as usize].offset;
-                    self.bytes(tir, frame, dst, b.add(8).add(off));
+                    self.bytes(tir, frame, dst, base.add(off));
                 }
                 Inst::Convert { dst, src, how, .. } => match how {
                     Conv::IntToNum => {
@@ -516,10 +519,7 @@ impl<'t> Interp<'t> {
                 Inst::IsOption { dst, src, option } => {
                     let p = frame.at(tir, src);
                     let v = match &l.get(tir.ty(src)).kind {
-                        Kind::Variant(_) => {
-                            let b = (p as *const *const u8).read();
-                            (b.add(8) as *const u64).read() == option as u64
-                        }
+                        Kind::Variant(v) => v.option_at(p).1 == Some(option as usize),
                         _ => (p as *const u64).read() == ((option as u64) << 1) | 1,
                     };
                     self.set_bool(tir, frame, dst, v);
@@ -924,6 +924,15 @@ impl<'t> Interp<'t> {
                     let b = Layouts::new_block(8 + body.size);
                     (frame.at(tir, dst) as *mut *mut u8).write(b);
                     (body, b.add(8))
+                }
+                (Kind::Variant(v), Some(o)) if v.in_place => {
+                    // The option word, then its body, every byte of the
+                    // value written.
+                    let ob = &v.options[o as usize].body;
+                    let p = frame.at(tir, dst);
+                    std::ptr::write_bytes(p, 0, ob.size);
+                    (p as *mut u64).write(v.option_word(o));
+                    (ob, p)
                 }
                 (Kind::Variant(v), Some(o)) => {
                     let ob = &v.options[o as usize].body;

@@ -418,6 +418,15 @@ pub(super) enum Op {
         o: u32,
         i: u32,
     },
+    /// [`Op::OptField8`] of a choice with fields kept in place at `src`:
+    /// its option word `w`, the field at `src + off`.
+    OptFieldIn8 {
+        dst: u32,
+        src: u32,
+        off: u32,
+        w: u32,
+        i: u32,
+    },
     /// `table[key]` of a table of type `tty` into `dst` (of type `dty`).
     TableGet {
         dst: u32,
@@ -647,6 +656,9 @@ pub(super) enum RecordHow {
     /// An option without fields of the choice with fields `ty`: its one
     /// block, made with the layouts (`Layouts::option_block`).
     Fixed { ty: TypeId, o: u32 },
+    /// In place in the frame, `size` bytes at `dst`, of a choice with
+    /// fields kept in place: its option word `w` first.
+    InPlaceVariant { w: u64 },
 }
 
 /// `Inst::Record` made ready (spec/typed.md §6.16): where the record goes,
@@ -906,6 +918,7 @@ fn writes(op: &Op) -> Option<(u32, u32)> {
         | Op::IsVariant { dst, .. }
         | Op::CharTest { dst, .. }
         | Op::OptField8 { dst, .. }
+        | Op::OptFieldIn8 { dst, .. }
         | Op::TableHas { dst, .. }
         | Op::TextTest { dst, .. } => (dst, 8),
         Op::Copy16 { dst, .. } => (dst, 16),
@@ -1364,8 +1377,10 @@ pub(super) fn decode(
                     }
                 }
                 Inst::IsOption { dst, src, option } => {
-                    let op = match l.get(ty(src)).kind {
-                        Kind::Variant(_) => Op::IsVariant {
+                    // A choice with fields kept in place has its option
+                    // word where a choice has it.
+                    let op = match &l.get(ty(src)).kind {
+                        Kind::Variant(v) if !v.in_place => Op::IsVariant {
                             dst: at(dst),
                             src: at(src),
                             o: option,
@@ -1476,20 +1491,28 @@ pub(super) fn decode(
                     option,
                     check: false,
                 } => {
-                    // Read in the block, after its option word.
+                    // Read in the block, after its option word; or in place.
                     let Kind::Variant(v) = &l.get(ty(src)).kind else {
                         unreachable!("a choice with fields")
                     };
                     let f = &v.options[option as usize].body.fields[field as usize];
-                    let off = (8 + f.offset) as u32;
                     let n = size(dst);
-                    let (dst, src) = (at(dst), at(src));
-                    let op = match n {
-                        8 => Op::Boxed8 { dst, src, off },
-                        24 => Op::Boxed24 { dst, src, off },
-                        n => Op::BoxedN {
-                            dst,
-                            src,
+                    let off = (8 + f.offset) as u32;
+                    let op = match (v.in_place, n) {
+                        (true, n) => copy_op(at(dst), at(src) + f.offset as u32, n),
+                        (false, 8) => Op::Boxed8 {
+                            dst: at(dst),
+                            src: at(src),
+                            off,
+                        },
+                        (false, 24) => Op::Boxed24 {
+                            dst: at(dst),
+                            src: at(src),
+                            off,
+                        },
+                        (false, n) => Op::BoxedN {
+                            dst: at(dst),
+                            src: at(src),
                             off,
                             size: n as u32,
                         },
@@ -1508,17 +1531,23 @@ pub(super) fn decode(
                     };
                     let f = &v.options[option as usize].body.fields[field as usize];
                     insts.push(*i);
-                    push(
-                        &mut ops,
-                        &mut unwind,
-                        Op::OptField8 {
+                    let op = match v.in_place {
+                        true => Op::OptFieldIn8 {
+                            dst: at(dst),
+                            src: at(src),
+                            off: f.offset as u32,
+                            w: v.option_word(option) as u32,
+                            i: (insts.len() - 1) as u32,
+                        },
+                        false => Op::OptField8 {
                             dst: at(dst),
                             src: at(src),
                             off: (8 + f.offset) as u32,
                             o: option,
                             i: (insts.len() - 1) as u32,
                         },
-                    );
+                    };
+                    push(&mut ops, &mut unwind, op);
                 }
                 Inst::Narrow { dst, src, .. } => {
                     let how = match l.get(ty(src)).kind {
@@ -1862,7 +1891,8 @@ pub(super) fn decode(
                             Op::SwitchOption {
                                 src: at(src),
                                 tab: (jumps.len() - 1) as u32,
-                                variant: matches!(kind, Kind::Variant(_)),
+                                // In place, the option word is a choice's.
+                                variant: matches!(kind, Kind::Variant(v) if !v.in_place),
                             }
                         }
                         _ => Op::Switch { src, table },
@@ -2069,6 +2099,12 @@ fn record_plan(tir: &Tir, l: &Layouts, slots: &[Slot], dst: Reg, rec: u32) -> Re
     let (body, how) = match (&l.get(ty).kind, info.option) {
         (Kind::Record { body, boxed: false }, _) => (body, RecordHow::InPlace),
         (Kind::Record { body, boxed: true }, _) => (body, RecordHow::Boxed),
+        (Kind::Variant(v), Some(o)) if v.in_place => (
+            &v.options[o as usize].body,
+            RecordHow::InPlaceVariant {
+                w: v.option_word(o),
+            },
+        ),
         (Kind::Variant(v), Some(o)) => {
             let ob = &v.options[o as usize].body;
             let how = match ob.fields.is_empty() && l.option_block(ty, o as usize).is_some() {

@@ -2028,6 +2028,7 @@ fn once_flags(tir: &mut Tir, slots: &Slots, layouts: &Layouts) {
         match *i {
             Inst::Record { dst, rec } => match &layouts.get(tir.ty(dst)).kind {
                 Kind::Record { boxed, .. } => *boxed,
+                Kind::Variant(v) if v.in_place => false,
                 Kind::Variant(v) => match tir.records[rec as usize].option {
                     Some(o) => v.options[o as usize].fixed.is_none(),
                     None => false,

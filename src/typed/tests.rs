@@ -123,6 +123,44 @@ fn table() -> Table {
             ("none".into(), vec![].into()),
         ],
     );
+    // A choice with fields kept in place (spec/typed.md §6.25): no option
+    // holds anything counted; a field two options have; an option without
+    // fields; optional fields of each niche.
+    let shape = t.intern(Type::Choice {
+        decl: Some((0, 5)),
+        options: ["circle", "rect", "dot"].map(String::from).into(),
+    });
+    let opt_num = optional(&mut t, "weight", num);
+    let opt_yes = optional(&mut t, "filled", yes);
+    t.set_variant(
+        shape,
+        vec![
+            (
+                "circle".into(),
+                vec![field("r", int), field("z", int), opt_yes.clone()].into(),
+            ),
+            (
+                "rect".into(),
+                vec![
+                    field("w", int),
+                    field("z", int),
+                    field("h", int),
+                    opt_num,
+                    opt_yes,
+                ]
+                .into(),
+            ),
+            ("dot".into(), vec![].into()),
+        ],
+    );
+    // A record holding one in place, and an optional one.
+    let opt_shape = t.intern(Type::Optional(shape));
+    let placed = t.intern(Type::Record { module: 0, decl: 6 });
+    let other = optional(&mut t, "other", shape);
+    t.set_fields(
+        placed,
+        vec![field("at", shape), field("label", text), other],
+    );
     // A structural record holding a record in place, and optional ones.
     let opt_token = t.intern(Type::Optional(token));
     let opt_int = t.intern(Type::Optional(int));
@@ -151,9 +189,14 @@ fn table() -> Table {
         ("structural", structural),
         ("optional token", opt_token),
         ("optional integer", opt_int),
+        ("shape", shape),
+        ("optional shape", opt_shape),
+        ("placed", placed),
     ];
     for n in ["list of", "table of"] {
-        for base in [int, num, text, choice, token, ticket, expr, dyn_, yes] {
+        for base in [
+            int, num, text, choice, token, ticket, expr, dyn_, yes, shape, placed,
+        ] {
             let id = t.intern(if n == "list of" {
                 Type::List(base)
             } else {
@@ -260,6 +303,30 @@ fn layouts_follow_the_rules_of_the_spec() {
         .collect();
     assert_eq!(line.len(), 3);
     assert!(v.options[2].fixed.is_some());
+    // A choice with fields of integers, numbers and yes/no: in place, its
+    // option word and `extra` word its only pointers, a field every option
+    // has at one offset, every option the size of the largest.
+    let Kind::Variant(v) = &l.get(t.id("shape")).kind else {
+        panic!()
+    };
+    assert!(v.in_place && !expr_in_place(&l, t.id("expr")));
+    let shape = l.get(t.id("shape"));
+    assert_eq!(shape.pointers[..], [Ptr::Choice(0), Ptr::Extra(8)]);
+    assert!(v.options.iter().all(|o| o.body.size == shape.size
+        && o.body.extra == layout::VARIANT_EXTRA
+        && o.fixed.is_none()));
+    let z: Vec<usize> = v.options[..2]
+        .iter()
+        .map(|o| o.body.field("z").unwrap().offset)
+        .collect();
+    assert!(z[0] == z[1] && z[0] > layout::VARIANT_IN_PLACE_FIELDS);
+    assert!(matches!(
+        l.get(t.id("optional shape")).kind,
+        Kind::Optional {
+            niche: Niche::Flag { at: 0, .. },
+            ..
+        }
+    ));
     // Lists, tables and choices with fields are a pointer.
     for (n, id) in &t.ids {
         if n.starts_with("list") || n.starts_with("table") {
@@ -269,6 +336,10 @@ fn layouts_follow_the_rules_of_the_spec() {
     }
     // A record of only scalars and short texts still has its extra word.
     assert!(!layout::describe(l.get(t.id("token"))).is_empty());
+}
+
+fn expr_in_place(l: &Layouts, t: TypeId) -> bool {
+    matches!(&l.get(t).kind, Kind::Variant(v) if v.in_place)
 }
 
 /// A field every option has with the same type sits at one offset.

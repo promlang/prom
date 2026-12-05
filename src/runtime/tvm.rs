@@ -638,6 +638,12 @@ unsafe fn t_record_plan(l: &Layouts, plan: &ops::RecordPlan, fr: *mut u8) {
                 (fr.add(plan.dst as usize) as *mut *mut u8).write(b);
                 return;
             }
+            ops::RecordHow::InPlaceVariant { w } => {
+                let p = fr.add(plan.dst as usize);
+                std::ptr::write_bytes(p, 0, size);
+                (p as *mut u64).write(w);
+                p
+            }
         };
         for &(off, src, n) in plan.copies.iter() {
             copy_bytes(base.add(off as usize), fr.add(src as usize), n as usize);
@@ -2233,6 +2239,22 @@ impl<'p> Runtime<'p, '_> {
                             Err(h) => h,
                         }
                     }
+                    Op::OptFieldIn8 {
+                        dst,
+                        src,
+                        off,
+                        w,
+                        i,
+                    } => {
+                        if rd(fr, src) == u64::from(w) {
+                            wrw(fr, dst, (fr.add((src + off) as usize) as *const W).read());
+                            continue;
+                        }
+                        match self.t_inst(prog, fl, fr, code.insts.get_unchecked(i as usize)) {
+                            Ok(()) => continue,
+                            Err(h) => h,
+                        }
+                    }
                     Op::TableGet {
                         dst,
                         table,
@@ -2492,14 +2514,17 @@ impl<'p> Runtime<'p, '_> {
                     }
                 }
                 Kind::Variant(v) => {
-                    let base = block_of(p).add(8);
-                    let o = (base as *const u64).read();
+                    let (base, o) = v.option_at(p);
                     for (c, b) in s.cases.iter() {
                         let hit = match c {
-                            Case::Option(k) => o == *k as u64,
+                            Case::Option(k) => o == Some(*k as usize),
                             Case::Text(t) => {
-                                let name = match v.options.get(o as usize) {
-                                    Some(opt) => opt.name.as_str(),
+                                let name = match o {
+                                    Some(o) => v.options[o].name.as_str(),
+                                    // An answer outside the list: its text
+                                    // in its block (in place), or after the
+                                    // option word.
+                                    None if v.in_place => Layouts::outside_text_at(base),
                                     None => (*(base.add(8) as *const Text)).as_str(),
                                 };
                                 name == t.as_str()
@@ -2667,9 +2692,7 @@ impl<'p> Runtime<'p, '_> {
                 Inst::IsOption { dst, src, option } => {
                     let p = fl.at(fr, src);
                     let v = match &l.get(fl.ty(src)).kind {
-                        Kind::Variant(_) => {
-                            (block_of(p).add(8) as *const u64).read() == option as u64
-                        }
+                        Kind::Variant(v) => v.option_at(p).1 == Some(option as usize),
                         _ => (p as *const u64).read() == ((option as u64) << 1) | 1,
                     };
                     fl.set_bool(fr, dst, v);
@@ -2686,10 +2709,10 @@ impl<'p> Runtime<'p, '_> {
                     let Kind::Variant(v) = &l.get(fl.ty(src)).kind else {
                         unreachable!("a choice with fields")
                     };
-                    let base = block_of(fl.at(fr, src)).add(8);
+                    let (base, at) = v.option_at(fl.at(fr, src));
                     let o = &v.options[option as usize];
                     let f = &o.body.fields[field as usize];
-                    if check && (base as *const u64).read() != option as u64 {
+                    if check && at != Some(option as usize) {
                         return Err(Halt::Error(format!(
                             "cannot read `.{}`: the value is not `{}`",
                             f.name.as_str(),
@@ -2698,7 +2721,7 @@ impl<'p> Runtime<'p, '_> {
                     }
                     copy_bytes(
                         fl.at(fr, dst),
-                        base.add(f.offset),
+                        base.add(f.offset) as *mut u8,
                         fl.slot(dst).size as usize,
                     );
                 }
@@ -3101,6 +3124,15 @@ impl<'p> Runtime<'p, '_> {
                     let b = Layouts::new_block(8 + body.size);
                     (fl.at(fr, dst) as *mut *mut u8).write(b);
                     (body, b.add(8))
+                }
+                (Kind::Variant(v), Some(o)) if v.in_place => {
+                    // The option word, then its body, every byte of the
+                    // value written.
+                    let ob = &v.options[o as usize].body;
+                    let p = fl.at(fr, dst);
+                    std::ptr::write_bytes(p, 0, ob.size);
+                    (p as *mut u64).write(v.option_word(o));
+                    (ob, p)
                 }
                 (Kind::Variant(v), Some(o)) => {
                     let ob = &v.options[o as usize].body;
