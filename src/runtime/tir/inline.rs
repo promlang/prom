@@ -16,6 +16,12 @@
 //! place and dead after is moved, a field read only is a view, and so on,
 //! where the call had to copy and count.
 //!
+//! Where the call is the only one left in a loop of its caller (T22,
+//! §6.23), a flow of up to [`LOOP_BUDGET`] instructions is put in place,
+//! and so is one whose only change in place is `with` on records kept in
+//! place (which makes a new value, never changes one another register
+//! holds).
+//!
 //! The dynamic IR does the same (spec/ir.md §6); TIR did not until T10.
 
 use super::*;

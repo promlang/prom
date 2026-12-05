@@ -8,6 +8,25 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Changed
 
+- Records, choices and the loops that make them cost less in typed code
+  (PROM-80, M9 T22; spec/typed.md §6.23). Profiled first. A flow of up to
+  48 instructions, or one that makes records kept in place with `with`, is
+  now put in place where it is the only flow a loop runs (a `step` that
+  moves a record each turn no longer passes and returns six words through a
+  call). In native code, integer constants are no longer held in registers
+  across a flow; a block is carved from the thread's arena without the
+  kernel when its list is empty; a record or an option with fields is
+  written once instead of zeroed first; and a list of choices with fields
+  is freed with each option's size found once. Measured on
+  `scripts/bench.py` (Apple M1 Max, a shared machine, best of 10, ratio to
+  Rust on `native`): `records` 80 → 49 ms (5.9x → 3.7x), `choices` 111 →
+  85 ms (2.4x → 1.8x), `scan` 79 → 60 ms, `descend` 56 → 52 ms, `collatz`
+  247 → 228 ms; on `vm` `records` 732 → 544 ms and `scan` 324 → 272 ms.
+  `fib` unchanged; `lists` on `vm` 3% slower with its code unchanged (code
+  placement). `prom check --selfhost --no-cache selfhost` the same with the
+  user cache (28.0 → 27.5 ms) and 1-2% slower without it. The cache
+  format is unchanged.
+
 - The typed virtual machine (`PROM_ENGINE=vm`: the browser playground and
   every platform without native code) is faster (PROM-81, M9 T23;
   spec/typed.md §6.22). Profiled first: `div` and `rem` went through the
