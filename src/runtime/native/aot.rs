@@ -68,7 +68,7 @@ pub(crate) fn object(irs: &[&Ir], program: &[u8]) -> Result<NativeObject, String
     let sig = flow_signature(module.isa());
     let mut cx = module.make_context();
     let mut fctx = FunctionBuilderContext::new();
-    let mut table: Vec<(u128, FuncId)> = vec![];
+    let mut table: Vec<(u128, FuncId, u64)> = vec![];
     let mut seen = HashSet::new();
     let mut vm: BTreeMap<String, usize> = BTreeMap::new();
     for ir in irs {
@@ -85,7 +85,7 @@ pub(crate) fn object(irs: &[&Ir], program: &[u8]) -> Result<NativeObject, String
                 module
                     .define_function_bytes(id, m.align, &m.bytes, &m.module_relocs(&kernel))
                     .map_err(err)?;
-                table.push((fp, id));
+                table.push((fp, id, 0));
             }
             Err(why) => *vm.entry(why).or_default() += 1,
         }
@@ -123,7 +123,7 @@ pub(crate) fn typed_object(rt: &Runtime, program: &[u8]) -> Result<NativeObject,
         module
             .define_function_bytes(id, m.align, &m.bytes, &[])
             .map_err(err)?;
-        table.push((fp, id));
+        table.push((fp, id, m.entry as u64));
     }
     let bytes = finish(module, &table, program)?;
     Ok(NativeObject {
@@ -136,31 +136,33 @@ pub(crate) fn typed_object(rt: &Runtime, program: &[u8]) -> Result<NativeObject,
 /// The table of flows, the program and `main`, then the object's bytes.
 fn finish(
     mut module: ObjectModule,
-    table: &[(u128, FuncId)],
+    table: &[(u128, FuncId, u64)],
     program: &[u8],
 ) -> Result<Vec<u8>, String> {
     let ptr = module.isa().pointer_type();
     let mut cx = module.make_context();
     let mut fctx = FunctionBuilderContext::new();
     // The table of flows: each entry its fingerprint (two words, low half
-    // first) and the address of its code.
+    // first), the address of its code and where the flow starts in it
+    // (spec/typed.md §6.27).
     let flows = module
         .declare_data("prom_flows", Linkage::Local, true, false)
         .map_err(err)?;
     let mut d = DataDescription::new();
-    let mut bytes = Vec::with_capacity(table.len() * 24 + 8);
-    for (fp, _) in table {
+    let mut bytes = Vec::with_capacity(table.len() * 32 + 8);
+    for (fp, _, entry) in table {
         bytes.extend_from_slice(&(*fp as u64).to_ne_bytes());
         bytes.extend_from_slice(&((*fp >> 64) as u64).to_ne_bytes());
         bytes.extend_from_slice(&[0; 8]);
+        bytes.extend_from_slice(&entry.to_ne_bytes());
     }
     // Never empty: a symbol of size zero may share its address.
     bytes.extend_from_slice(&[0; 8]);
     d.define(bytes.into_boxed_slice());
     d.set_align(8);
-    for (i, (_, id)) in table.iter().enumerate() {
+    for (i, (_, id, _)) in table.iter().enumerate() {
         let f = module.declare_func_in_data(*id, &mut d);
-        d.write_function_addr((i * 24 + 16) as u32, f);
+        d.write_function_addr((i * 32 + 16) as u32, f);
     }
     module.define_data(flows, &d).map_err(err)?;
 

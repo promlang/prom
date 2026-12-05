@@ -677,7 +677,10 @@ fn a_pack_is_read_whole_and_only_for_its_program() {
     assert_eq!(flows, compiled_flows(&fps));
     for (k, _, _, m) in &pack.flows {
         let want = code[*k].as_ref().unwrap();
-        assert_eq!((m.align, &m.bytes), (want.align, &want.bytes));
+        assert_eq!(
+            (m.align, m.entry, &m.bytes),
+            (want.align, want.entry, &want.bytes)
+        );
     }
     assert!(pack_is_for(pack.program, &flows, program, &fps));
     // Another program: its fingerprint, a flow's fingerprint or level, a

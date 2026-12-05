@@ -56,6 +56,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
+mod align;
 mod codegen;
 
 /// A word kept as it is, pointers with their provenance.
@@ -1322,6 +1323,10 @@ const CODE_ALIGN: u64 = 64;
 pub(crate) struct Machine {
     pub align: u64,
     pub bytes: Vec<u8>,
+    /// Where the flow's code starts in `bytes`: what comes before is
+    /// padding, never run, that puts its hottest loop on a line of the
+    /// cache (spec/typed.md §6.27).
+    pub entry: usize,
     pub inline: usize,
     pub kernel: usize,
 }
@@ -1330,6 +1335,7 @@ impl Machine {
     fn encode(&self) -> Vec<u8> {
         let mut w = crate::cache::bytes::Writer::default();
         w.uint(self.align);
+        w.len(self.entry);
         w.uint(self.inline as u64);
         w.uint(self.kernel as u64);
         w.len(self.bytes.len());
@@ -1340,18 +1346,19 @@ impl Machine {
     fn decode(bytes: &[u8]) -> Option<Machine> {
         let mut r = crate::cache::bytes::Reader::new(bytes);
         let align = r.uint()?;
+        let entry = r.len()?;
         let inline = r.uint()? as usize;
         let kernel = r.uint()? as usize;
         let n = usize::try_from(r.uint()?).ok()?;
         let code = r.bytes(n)?.to_vec();
-        (r.at_end() && align.is_power_of_two() && align <= 4096 && !code.is_empty()).then_some(
-            Machine {
-                align,
-                bytes: code,
-                inline,
-                kernel,
-            },
-        )
+        let sound = align.is_power_of_two() && align <= 4096 && entry < code.len();
+        (r.at_end() && sound).then_some(Machine {
+            align,
+            bytes: code,
+            entry,
+            inline,
+            kernel,
+        })
     }
 }
 
@@ -1405,12 +1412,28 @@ pub(crate) fn generate(
             code.buffer.relocs()[0].kind
         ));
     }
+    // Each flow starts on a line of the cache (spec/typed.md §6.24): where
+    // its loops fall then depends on its own code alone, not on the size of
+    // the flows loaded before it. Its hottest loop's head starts a line too
+    // (§6.27): the code is moved by the padding put before it.
+    let loops = match isa.name() {
+        "aarch64" => {
+            let (starts, edges) = align::aarch64_blocks(code.code_buffer());
+            align::loops(&starts, &edges)
+        }
+        _ => vec![],
+    };
+    let entry = align::hottest(&loops).map_or(0, |l| align::padding(l.head, CODE_ALIGN as u32));
+    let mut bytes = Vec::with_capacity(entry as usize + code.code_buffer().len());
+    for _ in 0..entry / 4 {
+        // `brk #0`: never run.
+        bytes.extend_from_slice(&0xd420_0000u32.to_le_bytes());
+    }
+    bytes.extend_from_slice(code.code_buffer());
     let m = Machine {
-        // Each flow starts on a line of the cache (spec/typed.md §6.24): where
-        // its loops fall then depends on its own code alone, not on the size
-        // of the flows loaded before it.
         align: u64::from(code.buffer.min_alignment).max(CODE_ALIGN),
-        bytes: code.code_buffer().to_vec(),
+        bytes,
+        entry: entry as usize,
         inline: counts.inline,
         kernel: counts.kernel,
     };
@@ -1565,7 +1588,7 @@ pub(crate) fn fingerprint(prog: &Program, k: usize) -> u128 {
         }
         g.tir.gives.0.hash(h);
     }
-    h.fingerprint("typed-native flow 8")
+    h.fingerprint("typed-native flow 9")
 }
 
 /// The layouts of every type of the project, hashed (in the cache's key:
@@ -1850,7 +1873,7 @@ fn load_pack(
             unsafe { jit.free_memory() };
             return None;
         };
-        ids.push(id);
+        ids.push((id, m.entry));
         inline += m.inline;
         kernel += m.kernel;
     }
@@ -1862,7 +1885,9 @@ fn load_pack(
     let code = ids
         .into_iter()
         // SAFETY: compiled with the signature of `TFn`.
-        .map(|id| unsafe { std::mem::transmute::<*const u8, TFn>(jit.get_finalized_function(id)) })
+        .map(|(id, entry)| unsafe {
+            std::mem::transmute::<*const u8, TFn>(jit.get_finalized_function(id).add(entry))
+        })
         .collect();
     Some(LoadedPack {
         layouts: layouts.clone(),
@@ -2127,7 +2152,7 @@ fn compile_flows(
                 });
                 match defined {
                     Some(id) => {
-                        ids[k] = Some(id);
+                        ids[k] = Some((id, m.entry));
                         compiled += 1;
                         cached += usize::from(*from_cache);
                         inline += m.inline;
@@ -2142,9 +2167,11 @@ fn compile_flows(
     }
     let loaded = jit.finalize_definitions().is_ok();
     if loaded {
+        // SAFETY: each entry is within its flow's code.
+        let at = |&(id, entry): &(_, usize)| unsafe { jit.get_finalized_function(id).add(entry) };
         for (k, id) in ids.iter().enumerate() {
             if let Some(id) = id {
-                let p = jit.get_finalized_function(*id);
+                let p = at(id);
                 // SAFETY: compiled with the signature of `TFn`.
                 native.envs[k].install(unsafe { std::mem::transmute::<*const u8, TFn>(p) });
             }
@@ -2153,7 +2180,7 @@ fn compile_flows(
             prog,
             ids.iter()
                 .enumerate()
-                .filter_map(|(k, id)| Some((k, jit.get_finalized_function((*id)?)))),
+                .filter_map(|(k, id)| Some((k, at(id.as_ref()?)))),
         );
     } else {
         compiled = 0;

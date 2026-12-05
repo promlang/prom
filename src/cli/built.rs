@@ -88,6 +88,9 @@ pub struct FlowEntry {
     pub low: u64,
     pub high: u64,
     pub code: *const u8,
+    /// Where the flow starts in `code`: the bytes before are padding
+    /// (spec/typed.md §6.27).
+    pub entry: u64,
 }
 
 /// The entry point of an executable made by `prom build`, called by the
@@ -122,7 +125,10 @@ pub unsafe extern "C" fn prom_rt_main(
     let flows = unsafe { std::slice::from_raw_parts(flows, n as usize) };
     let table: Vec<(u128, *const u8)> = flows
         .iter()
-        .map(|f| ((u128::from(f.high) << 64) | u128::from(f.low), f.code))
+        .map(|f| {
+            let code = f.code.wrapping_add(f.entry as usize);
+            ((u128::from(f.high) << 64) | u128::from(f.low), code)
+        })
         .collect();
     let code = main(&args, program, &table);
     use std::io::Write;

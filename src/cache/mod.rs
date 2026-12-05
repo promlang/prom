@@ -562,8 +562,10 @@ pub(crate) fn entry_path(root: &Path, kind: &str, key: &str, text: &str) -> Path
 /// §6.16), `prom-cache 5` (before calls and `deep` in kept TIR said how
 /// many levels below the flow's own they are, §6.24), `prom-cache 6`
 /// (before choices with fields were kept in place, §6.25), `prom-cache 7`
-/// (before kept TIR had the steps of loops and room made for lists, §6.26).
-const MAGIC: &[u8] = b"prom-cache 8\n";
+/// (before kept TIR had the steps of loops and room made for lists, §6.26),
+/// `prom-cache 8` (before a flow's machine code said where it starts in
+/// its bytes, §6.27).
+const MAGIC: &[u8] = b"prom-cache 9\n";
 
 /// An entry: the magic line, the key, the source text, a checksum of the
 /// payload ([`bytes::sum`]), then the payload.
