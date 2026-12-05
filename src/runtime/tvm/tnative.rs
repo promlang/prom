@@ -1282,6 +1282,11 @@ fn isa_at(pic: bool, level: &str) -> Result<OwnedTargetIsa, String> {
         ("opt_level", level),
         ("enable_verifier", verify),
         ("is_pic", if pic { "true" } else { "false" }),
+        // Frames of flows are on the machine's stack (up to
+        // `codegen::MACHINE_FRAME`): one past a page is touched a page at a
+        // time, as Windows grows a thread's stack.
+        ("enable_probestack", "true"),
+        ("probestack_strategy", "inline"),
     ] {
         flags.set(k, v).map_err(|e| e.to_string())?;
     }

@@ -376,6 +376,12 @@ flow deep n as integer, gives integer:
         finish with 0
     finish with 1 + (run deep with n: n - 1)
 
+flow deep_held n as integer, gives list of text:
+    if n <= 0:
+        finish with ["a text longer than fourteen"]
+    set rest to run deep_held with n: n - 1
+    finish with rest + [text_of(n)]
+
 flow stops t as text, gives text:
     if t is "":
         stop with "empty"
@@ -734,7 +740,8 @@ fn operations_are_small() {
 /// (`cargo +nightly miri test --no-default-features --lib
 /// tvm::tests::miri`): records kept in place and boxed, `with` held once
 /// and shared, lists grown, tables, a widened structural record, a choice
-/// with fields, texts long and short, calls and a failure that unwinds.
+/// with fields, texts long and short, calls and a failure that unwinds,
+/// flows that run themselves.
 #[test]
 fn miri_flows_run_typed() {
     let p = project();
@@ -803,6 +810,9 @@ fn miri_flows_run_typed() {
             ],
         ),
         ("table_grow", vec![("n", int(9))]),
+        // Flows put in place in themselves, their calls one level below.
+        ("deep", vec![("n", int(5))]),
+        ("deep_held", vec![("n", int(4))]),
         (
             "texts_split",
             vec![(

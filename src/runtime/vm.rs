@@ -1905,8 +1905,12 @@ impl<'p, 'a> Runtime<'p, 'a> {
         // straight into the register of its input.
         let nb = self.stack.len();
         push_frame(&mut self.stack, callee.regs as usize);
-        let regs = frame_at(&mut self.stack, base, ir);
+        // Both frames from one pointer to the stack: a second `&mut` of it
+        // would invalidate the first (Stacked Borrows).
         let new = frame_at(&mut self.stack, nb, callee);
+        assert!(base + ir.regs as usize <= nb, "the caller's frame is below");
+        // SAFETY: the caller's frame, in bounds below the callee's.
+        let regs = unsafe { new.sub(nb - base) };
         for (&op, input) in c.args.iter().zip(c.arg_input.iter()) {
             match own_in(regs, ir, op) {
                 // SAFETY: an input's register is in the new frame.

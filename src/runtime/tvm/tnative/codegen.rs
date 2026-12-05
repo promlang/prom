@@ -62,6 +62,11 @@ pub(crate) fn flow_signature(cc: CallConv, arity: usize) -> Signature {
     s
 }
 
+/// The largest frame kept on the machine's stack, a slot of the function's
+/// own frame (spec/typed.md §6.24): larger ones are made on the engine's
+/// stack. With the depth limit, at most this many bytes a level.
+pub(crate) const MACHINE_FRAME: usize = 4096;
+
 /// The largest block made or freed in generated code (zeroed there store by
 /// store): larger ones through the kernel.
 const INLINE_BLOCK: usize = 128;
@@ -195,6 +200,9 @@ pub(super) struct Gen<'g, 'b> {
     /// Whether the flow is compiled without a frame; whether the frame
     /// was asked for even so (it is then compiled again with one).
     frameless: bool,
+    /// Whether the frame is a slot of the function's own frame on the
+    /// machine's stack ([`MACHINE_FRAME`]), else made on the engine's.
+    on_machine: bool,
     pub wanted_frame: bool,
     /// Whether a block being freed here drops what it holds (a block it
     /// holds is then freed by the kernel: the code stays small).
@@ -291,6 +299,7 @@ impl<'g, 'b> Gen<'g, 'b> {
             frame: zero,
             cold_frame: None,
             frameless,
+            on_machine: fl.words * 8 <= MACHINE_FRAME,
             wanted_frame: false,
             freeing: false,
             level: zero,
@@ -322,12 +331,24 @@ impl<'g, 'b> Gen<'g, 'b> {
         self.frame
     }
 
-    /// A frame, on the engine's stack: a bump of its top, made by the
-    /// kernel when the frame would cross into another megabyte (the
-    /// stack's chunks are aligned to one, so the top's own megabyte ends
-    /// its chunk or is all in it). Its blocks cold with `cold`.
+    /// A frame: a slot of the function's own frame on the machine's stack
+    /// (up to [`MACHINE_FRAME`] bytes), else on the engine's stack, a bump
+    /// of its top, made by the kernel when the frame would cross into
+    /// another megabyte (the stack's chunks are aligned to one, so the
+    /// top's own megabyte ends its chunk or is all in it). Its blocks cold
+    /// with `cold`.
     fn make_frame(&mut self, cold: bool) -> V {
         let bytes = (self.fl.words * 8) as i64;
+        if self.on_machine {
+            // A slot of the function's frame: made and let go with it, by
+            // the moves of the stack pointer the function makes anyway.
+            let slot = self.b.create_sized_stack_slot(StackSlotData::new(
+                StackSlotKind::ExplicitSlot,
+                bytes as u32,
+                3,
+            ));
+            return self.b.ins().stack_addr(I64, slot, 0);
+        }
         let stack = self.b.ins().load(I64, mem(), self.ctx, CTX_STACK);
         let top = self.b.ins().load(I64, mem(), stack, STACK_CUR);
         let next = self.b.ins().iadd_imm_s(top, bytes);
@@ -366,6 +387,9 @@ impl<'g, 'b> Gen<'g, 'b> {
         self.cold_frame = Some(fr);
         f(self);
         self.cold_frame = None;
+        if self.on_machine {
+            return;
+        }
         let stack = self.b.ins().load(I64, mem(), self.ctx, CTX_STACK);
         self.b.ins().store(mem(), fr, stack, STACK_CUR);
     }
@@ -378,10 +402,7 @@ impl<'g, 'b> Gen<'g, 'b> {
         let tir = &self.fl.tir;
         let entry = self.b.current_block().expect("the entry");
         let params = self.b.block_params(entry).to_vec();
-        // The frame, on the engine's stack: a bump of its top, made by the
-        // kernel when the frame would cross into another megabyte (the
-        // stack's chunks are aligned to one, so the top's own megabyte
-        // ends its chunk or is all in it).
+        // The frame ([`Gen::make_frame`]).
         if !self.frameless {
             self.frame = self.make_frame(false);
         }
@@ -549,7 +570,7 @@ impl<'g, 'b> Gen<'g, 'b> {
     /// Lets the flow's frame go: the stack's top where it was when the
     /// flow started (the frame's start).
     fn leave(&mut self) {
-        if self.frameless {
+        if self.frameless || self.on_machine {
             return;
         }
         let stack = self.b.ins().load(I64, mem(), self.ctx, CTX_STACK);
