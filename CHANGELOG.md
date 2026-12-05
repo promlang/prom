@@ -6,6 +6,21 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-05
+
+prom is measured against Rust now, not only against itself: twelve small
+programs, each with an idiomatic Rust twin, run on every engine and must
+print Rust's checksum (`scripts/bench.py`, in CI). On Apple M1 Max with
+typed native code, five of them are within 1.3x of Rust or faster (tables
+0.9x, scan 0.8x, lists 1.0x, loops 1.3x, names 1.4x), and the slowest are
+records (3.6x) and descend (4.3x). The typed virtual machine, which runs
+the browser playground, is faster on every program and no longer slower
+than the old one anywhere. One fix matters for programs that recurse to
+the depth limit: on the typed engines a run one level past it could go on
+(see Fixed). The cache format is `prom-cache 6`, so caches are written
+again once. The entries below keep the numbers measured when each step
+landed; `bench/results/0.10.0-darwin-arm64.json` has the whole table.
+
 ### Changed
 
 - Calls cost less in typed code (PROM-82, M9 T24; spec/typed.md §6.24).
