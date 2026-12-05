@@ -81,6 +81,11 @@ pub(crate) struct Ctx {
     /// Not 0 once a flow failed: each caller then drops what it holds and
     /// returns, up to [`Runtime::tn_run`].
     failed: u64,
+    /// Always 0: what the cold paths of generated code make their
+    /// constants from ([`codegen::cold_constants`], spec/typed.md §6.28), a
+    /// value Cranelift cannot see is 0, so that it does not merge them with
+    /// the same constants of the hot paths.
+    zero: u64,
     /// The kernel's functions, by [`K`].
     kernel: [*const u8; NK],
     rt: *mut c_void,
@@ -97,6 +102,7 @@ pub(super) const CTX_DEPTH: i32 = offset_of!(Ctx, depth) as i32;
 pub(super) const CTX_EMPTY_LIST: i32 = offset_of!(Ctx, empty_list) as i32;
 pub(super) const CTX_ARENA: i32 = offset_of!(Ctx, arena) as i32;
 pub(super) const CTX_FAILED: i32 = offset_of!(Ctx, failed) as i32;
+pub(super) const CTX_ZERO: i32 = offset_of!(Ctx, zero) as i32;
 pub(super) const CTX_KERNEL: i32 = offset_of!(Ctx, kernel) as i32;
 
 /// The frames of compiled flows: chunks that never move, each aligned to
@@ -1205,6 +1211,7 @@ impl<'p> Runtime<'p, '_> {
                 empty_list: Layouts::empty_list_block(),
                 arena: crate::typed::Arena::here(),
                 failed: 0,
+                zero: 0,
                 kernel: kernel_table(),
                 rt: rt as *mut c_void,
                 prog,
@@ -1403,6 +1410,18 @@ pub(crate) fn generate(
         }
         frameless = false;
     };
+    // At `speed`, Cranelift merges equal constants across the flow: the
+    // cold paths get their own (spec/typed.md §6.28), once the registers
+    // that are one constant on every path are found to be (its removal of
+    // constant block parameters, which compiling does again).
+    if at_speed(fl) {
+        let fail = |e: cranelift_codegen::CodegenError| format!("cranelift: {e:?}");
+        cx.compute_cfg();
+        cx.compute_domtree();
+        cx.eliminate_unreachable_code(isa).map_err(fail)?;
+        cx.remove_constant_phis(isa).map_err(fail)?;
+        codegen::cold_constants(&mut cx.func);
+    }
     let code = cx
         .compile(isa, &mut ControlPlane::default())
         .map_err(|e| format!("cranelift: {:?}", e.inner))?;
@@ -1588,7 +1607,7 @@ pub(crate) fn fingerprint(prog: &Program, k: usize) -> u128 {
         }
         g.tir.gives.0.hash(h);
     }
-    h.fingerprint("typed-native flow 9")
+    h.fingerprint("typed-native flow 10")
 }
 
 /// The layouts of every type of the project, hashed (in the cache's key:
@@ -2379,5 +2398,110 @@ mod tests {
             st.push(n);
         }
         assert_eq!(st.chunks.len(), chunks);
+    }
+
+    /// The cold blocks of a flow get constants of their own (spec/typed.md
+    /// §6.28): each constant a cold block stores, passes or jumps with is
+    /// made there from the context's word that is always 0; constants of
+    /// hot blocks and what cold blocks only compute with are left alone.
+    #[test]
+    fn cold_blocks_make_their_own_constants() {
+        use cranelift_codegen::ir::{AbiParam, InstBuilder, InstructionData, Opcode, types};
+        use cranelift_frontend::FunctionBuilder;
+        let mut func = cranelift_codegen::ir::Function::new();
+        func.signature.params = vec![AbiParam::new(types::I64); 2];
+        func.signature.returns = vec![AbiParam::new(types::I64)];
+        let mut fctx = FunctionBuilderContext::new();
+        let mut b = FunctionBuilder::new(&mut func, &mut fctx);
+        let (entry, cold, hot, out) = (
+            b.create_block(),
+            b.create_block(),
+            b.create_block(),
+            b.create_block(),
+        );
+        b.append_block_params_for_function_params(entry);
+        b.append_block_param(out, types::I64);
+        b.switch_to_block(entry);
+        let (ctx, x) = (b.block_params(entry)[0], b.block_params(entry)[1]);
+        let zero = b.ins().iconst(types::I64, 0);
+        let five = b.ins().iconst(types::I64, 5);
+        let small = b.ins().iconst(types::I8, 7);
+        b.ins().brif(x, cold, &[], hot, &[]);
+        b.switch_to_block(cold);
+        b.set_cold_block(cold);
+        let m = cranelift_codegen::ir::MemFlagsData::trusted();
+        b.ins().store(m, zero, ctx, 8);
+        b.ins().store(m, five, ctx, 16);
+        b.ins().store(m, small, ctx, 24);
+        let sum = b.ins().iadd(x, five);
+        b.ins().store(m, sum, ctx, 32);
+        b.ins().jump(out, &[zero.into()]);
+        b.switch_to_block(hot);
+        b.ins().store(m, zero, ctx, 8);
+        b.ins().jump(out, &[five.into()]);
+        b.switch_to_block(out);
+        let r = b.block_params(out)[0];
+        b.ins().return_(&[r]);
+        b.seal_all_blocks();
+        b.finalize(host_isa(false).expect("this machine").frontend_config());
+        codegen::cold_constants(&mut func);
+        let flags = cranelift_codegen::settings::Flags::new(cranelift_codegen::settings::builder());
+        cranelift_codegen::verify_function(&func, &flags).expect("a sound function");
+        let made_in = |v, bl| {
+            let d = func
+                .dfg
+                .value_def(func.dfg.resolve_aliases(v))
+                .unwrap_inst();
+            assert_eq!(func.layout.inst_block(d), Some(bl));
+            d
+        };
+        let base = |d| match func.dfg.insts[d] {
+            InstructionData::Load {
+                opcode: Opcode::Load,
+                arg,
+                offset,
+                ..
+            } => {
+                assert_eq!((arg, i32::from(offset)), (ctx, CTX_ZERO));
+                true
+            }
+            InstructionData::Binary {
+                opcode: Opcode::Iadd,
+                args,
+            } => {
+                let inner = func.dfg.value_def(args[0]).unwrap_inst();
+                assert!(matches!(
+                    func.dfg.insts[inner],
+                    InstructionData::Load { .. }
+                ));
+                true
+            }
+            ref other => panic!("made with {other:?}"),
+        };
+        let insts: Vec<_> = func.layout.block_insts(cold).collect();
+        let mut stored = vec![];
+        for &i in &insts {
+            match func.dfg.insts[i].opcode() {
+                Opcode::Store => stored.push(func.dfg.inst_args(i)[0]),
+                Opcode::Iadd if func.dfg.inst_args(i)[0] == x => {
+                    assert_eq!(func.dfg.inst_args(i)[1], five, "computed with: kept")
+                }
+                Opcode::Jump => {
+                    let args: Vec<_> = func.dfg.inst_values(i).collect();
+                    assert!(base(made_in(args[0], cold)));
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(stored.len(), 4);
+        for &v in &stored[..3] {
+            assert!(base(made_in(v, cold)));
+        }
+        assert_eq!(func.dfg.value_type(stored[2]), types::I8);
+        assert_eq!(stored[3], sum);
+        // The hot block's are the constants themselves.
+        let hot_insts: Vec<_> = func.layout.block_insts(hot).collect();
+        assert_eq!(func.dfg.inst_args(hot_insts[0])[0], zero);
+        assert_eq!(func.dfg.inst_values(hot_insts[1]).next(), Some(five));
     }
 }

@@ -20,7 +20,7 @@
 
 use super::super::{Flow, Program, Slot};
 use super::{
-    CHUNK_BITS, CTX_ARENA, CTX_DEPTH, CTX_EMPTY_LIST, CTX_FAILED, CTX_KERNEL, CTX_STACK,
+    CHUNK_BITS, CTX_ARENA, CTX_DEPTH, CTX_EMPTY_LIST, CTX_FAILED, CTX_KERNEL, CTX_STACK, CTX_ZERO,
     ENV_CALLEES, ENV_CODE, ENV_POOL, K, KERNEL_SIGS, Pool, STACK_CUR, fail, ptr,
 };
 use crate::runtime::MAX_DEPTH;
@@ -32,14 +32,94 @@ use crate::typed::{Arena, Kind, Layouts, Niche, Ptr};
 use crate::typed::{HEAD, LIST_CAP, LIST_ITEMS, LIST_LEN, VARIANT_FIELDS};
 use crate::types::TypeId;
 use crate::value::{TEXT_BYTES_AT, TEXT_DATA_AT, TEXT_SIZE_AT, Text, Value};
+use cranelift_codegen::cursor::{Cursor, FuncCursor};
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
-    AbiParam, AtomicRmwOp, Block, InstBuilder, MemFlagsData, SigRef, Signature, StackSlotData,
-    StackSlotKind, Type, Value as V, types,
+    AbiParam, AtomicRmwOp, Block, Function, InstBuilder, InstructionData, MemFlagsData, SigRef,
+    Signature, StackSlotData, StackSlotKind, Type, Value as V, types,
 };
 use cranelift_codegen::isa::CallConv;
 use cranelift_frontend::{FunctionBuilder, Switch, Variable};
 use std::collections::HashMap;
+
+/// Gives the cold blocks of `func` (a flow's function, built) constants of
+/// their own: each integer constant an instruction of a cold block hands
+/// on (a store, a call, a jump, an atomic operation, a return), wherever
+/// it was made, is made again in that block from the context's word that
+/// is always 0 ([`super::CTX_ZERO`]), a load the code generator cannot see
+/// through (spec/typed.md §6.28).
+///
+/// Cranelift merges equal constants across the function, and places the
+/// one a loop uses before the loop, where it is then not made again in
+/// the blocks that need it in a register (a constant placed there loses
+/// its mark of one to make again in each block). The `0` a hot loop
+/// compares with and every loop's failure paths pass to the kernel (the
+/// numbers of a failure, a register not set yet written to the frame for
+/// an unwind) was so one value, held in a register the calls keep from
+/// the first loop to the last failure path: a register the loops' own
+/// values did not get (`lists` kept its sum in the frame).
+pub(crate) fn cold_constants(func: &mut Function) {
+    let entry = func.layout.entry_block().expect("the entry");
+    let ctx = func.dfg.block_params(entry)[0];
+    let blocks: Vec<Block> = func.layout.blocks().collect();
+    let mut made: HashMap<(Type, i64), V> = HashMap::new();
+    for bl in blocks {
+        if !func.layout.is_cold(bl) {
+            continue;
+        }
+        made.clear();
+        let insts: Vec<_> = func.layout.block_insts(bl).collect();
+        for inst in insts {
+            let op = func.dfg.insts[inst].opcode();
+            let hands_on = op.is_branch()
+                || op.is_call()
+                || op.is_return()
+                || op.can_store()
+                || op.other_side_effects();
+            if !hands_on {
+                continue;
+            }
+            let mut again: HashMap<V, V> = HashMap::new();
+            let values: Vec<V> = func.dfg.inst_values(inst).collect();
+            for v in values {
+                let r = func.dfg.resolve_aliases(v);
+                let Some(def) = func.dfg.value_def(r).inst() else {
+                    continue;
+                };
+                let InstructionData::UnaryImm { imm, .. } = func.dfg.insts[def] else {
+                    continue;
+                };
+                let ty = func.dfg.value_type(r);
+                if !ty.is_int() || again.contains_key(&v) {
+                    continue;
+                }
+                let n = imm.bits();
+                let x = match made.get(&(ty, n)) {
+                    Some(&x) => x,
+                    None => {
+                        let mut pos = FuncCursor::new(func).at_inst(inst);
+                        let zero = match made.get(&(ty, 0)) {
+                            Some(&z) => z,
+                            None => pos.ins().load(ty, mem(), ctx, CTX_ZERO),
+                        };
+                        made.insert((ty, 0), zero);
+                        let x = match n {
+                            0 => zero,
+                            _ => pos.ins().iadd_imm_s(zero, n),
+                        };
+                        made.insert((ty, n), x);
+                        x
+                    }
+                };
+                again.insert(v, x);
+            }
+            if !again.is_empty() {
+                func.dfg
+                    .map_inst_values(inst, |v| again.get(&v).copied().unwrap_or(v));
+            }
+        }
+    }
+}
 
 /// Memory generated code touches: frames, blocks, the context. Always
 /// aligned to what is read, and valid.

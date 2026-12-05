@@ -564,8 +564,9 @@ pub(crate) fn entry_path(root: &Path, kind: &str, key: &str, text: &str) -> Path
 /// (before choices with fields were kept in place, §6.25), `prom-cache 7`
 /// (before kept TIR had the steps of loops and room made for lists, §6.26),
 /// `prom-cache 8` (before a flow's machine code said where it starts in
-/// its bytes, §6.27).
-const MAGIC: &[u8] = b"prom-cache 9\n";
+/// its bytes, §6.27), `prom-cache 9` (before the cold paths of flows made
+/// their constants from the context's word that is always 0, §6.28).
+const MAGIC: &[u8] = b"prom-cache 10\n";
 
 /// An entry: the magic line, the key, the source text, a checksum of the
 /// payload ([`bytes::sum`]), then the payload.
@@ -688,6 +689,9 @@ mod tests {
             b"prom-cache 4\n",
             b"prom-cache 5\n",
             b"prom-cache 6\n",
+            b"prom-cache 7\n",
+            b"prom-cache 8\n",
+            b"prom-cache 9\n",
         ] {
             let mut old = before.to_vec();
             old.extend_from_slice(&e[MAGIC.len()..]);
