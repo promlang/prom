@@ -8,6 +8,22 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Changed
 
+- Lists that loops fill are made with their room, and loops step for
+  less (PROM-84, M9 T26; spec/typed.md §6.26). Profiled first. Before a
+  loop whose body adds to a list on every round (an `add` at the body's
+  own level), the typed engines now make room in the list for the loop's
+  items (at most 16 MiB), so the list is not grown and copied item by
+  item; nothing a program can see changes. The step of a loop's counter,
+  which cannot overflow, is no longer checked; a copy of a record's
+  `extra` word is counted in native code without a call; lists of records
+  and of texts are freed four items at a time. Measured on
+  `scripts/bench.py` (Apple M1 Max, a busy shared machine, best of 7
+  alternated, `native`): `records` 51.4 → 40.5 ms (3.7x → 2.9x Rust).
+  `descend` and the other programs are unchanged within the noise, but
+  `collatz` (7%) and `lists` (10%) are slower with the same loop code
+  placed a few bytes earlier (a build where the new instruction does
+  nothing at run time is as slow). The cache formats changed
+  (`prom-cache 8`): earlier entries are misses.
 - Choices with fields are kept in place when their options hold only
   integers, numbers and yes/no, and a run starts sooner (PROM-83, M9 T25;
   spec/typed.md §6.25). Profiled first. A value of such a choice (each

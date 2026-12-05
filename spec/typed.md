@@ -5350,6 +5350,197 @@ broken inputs for two seeds, on `native` and `vm`;
 clippy by default, without default features and for the playground in
 WebAssembly.
 
+### 6.26. Lists made with their room, and loops that step for less, as built (T26, PROM-84)
+
+T26 takes `records` (3.6x Rust on `native` after T25) and, second,
+`descend` (4.0x). The code is in `src/runtime/tir/lower.rs` (what lowering
+makes of loops), `src/runtime/tir.rs` (the new instruction and operation,
+their check), the engines (`src/runtime/tvm.rs`, `src/runtime/tvm/ops.rs`,
+`src/runtime/tvm/tnative.rs`, `src/runtime/tvm/tnative/codegen.rs`,
+`src/runtime/tir/reference.rs`), ownership (`src/runtime/tir/own.rs`),
+the kept TIR (`src/runtime/tir/keep.rs`) and `src/typed/mem.rs`.
+
+**Profiled first** (`samply` at 20,000 samples a second, `PROM_PERF_MAP=1`,
+the flows' machine code written out with `PROM_NATIVE_DUMP` and
+disassembled):
+
+- `records`: `main` 79% of the run's thread (`step` is in it), freeing
+  the old list each round 10% (`free_block_of`), growing `next` 11%
+  (`k_push` → `push_item` → `memmove` 5%: grown from 4 items to 1,024,
+  the spare block of §6.21 taken only at 256). The loop, about 61
+  instructions an item on the way most items take: the step of the
+  loop's index checked for overflow (three instructions), the copy of
+  each item counted (its `extra` word: a test, then a call to the kernel
+  when it is not null), the depth check of the flow put in place (a load,
+  a compare, a branch), the two additions of `step` checked for overflow
+  (four instructions each on aarch64: Cranelift 0.138 fuses `brif` with
+  `sadd_overflow` on x86_64, not on aarch64), `add`'s in-place test (the
+  count, the length, the room), the six words written, and words spilled
+  to the frame and read back every round (the length of `bodies`, its
+  view, the depth): ten values live across the calls of cold paths, in
+  ten registers the calls keep.
+- `descend`: the three flows of the parse 71% (entry and exit as §6.24
+  found), `make_cursor` 15%, freeing the cursor's lists 11% (`free_block_of`
+  over 2.75 million texts, each a word looked at).
+
+**What was built.**
+
+- **Room made for a list a loop fills** (`Inst::Reserve`). Before a loop
+  (`for each x in xs`, `for each i from a to b`, `for each c in
+  characters(t)`) whose body adds to a list at the body's own level (an
+  `add` not under an `if`, a `when` or another loop), lowering makes room
+  in the list for `times` items a round, `times` the number of such
+  `add`s to it: `reserve list, lo, hi xtimes`, `lo` and `hi` the loop's
+  first and last numbers (`1` and the list's length for a list). Only for
+  a list variable that has a value before the loop: never set in the
+  body, without a presence flag (the checker found it set at each `add`,
+  so before the loop, since nothing in the body sets it). Nothing a
+  program can see changes: the empty list becomes a block of that room
+  (the thread's spare block of §6.21 when it fits), a list held once is
+  grown to it, a list held more than once is left as it is (`add` copies
+  it as before). The room is at most 16 MiB of items
+  (`tir::RESERVE_BYTES`), so a loop that stops early (`finish`, `stop`, a
+  failure) has not taken more than that; a loop that adds more grows its
+  list as before. It never fails. Ownership treats it as `add` treats
+  its list (given and made again), so a view of the list taken before
+  (the list a loop walks, when the loop adds to it) is kept alive as for
+  `add`. On every engine: the typed engine through its rare path
+  (`reserve_items`), native code through the kernel (`K::Reserve`), the
+  reference interpreter its own way. `records`' `next` is made with room
+  for its 1,000 items, from the block the last round's list freed; no
+  `memmove`, no `push_item` is left in its profile.
+- **A loop's step not checked** (`IntOp::Step`). The step of a loop's
+  counter (`for each` over a list, over a range, over characters) is
+  `a + b` that cannot overflow: the counter was found below a bound just
+  before (the list's length, the range's end it was not equal to), so
+  lowering makes it a `Step`, which no engine checks (native code: one
+  `add`) and which cannot fail (no unwind). The reference interpreter
+  asserts it never overflows. The typed engine runs it as `IAddK` (its
+  `ForStep` fusion unchanged).
+- **A copy of an `extra` word counted in native code.** A record kept in
+  place copied (`dup`) counted its `extra` word through the kernel (a
+  call on the cold path, but a call: every value live across it in a
+  register calls keep); it is now counted as a block's address is, in
+  the generated code, the shared count through the atomic path. In
+  `records`' loop this takes the six fields of the item out of the
+  registers calls keep.
+- **Lists of records and of texts freed four items at a time.** Freeing
+  a list whose items hold only their `extra` word, or only a text, tests
+  four items' words together (most often all null, or texts kept in
+  place) before looking at each.
+
+The kept TIR's format is 4 (a project's and the selfhost programs'
+typed programs: the new instruction and operation), the cache's entries
+`prom-cache 8`, the native code's fingerprint `typed-native flow 8`.
+
+**Measured** (Apple M1 Max, release build; `origin/main` at ea75546 and
+this branch, each program run alternated, one after the other, best of 7
+on `native` and of 5 on `vm`, after one run that fills the caches; other
+agents were building and testing on the machine, its load average 20-70,
+so only bests are compared; Rust's times are §6.25's, measured on a
+quieter machine; ms):
+
+| program | Rust | `native` before | `native` after | `vm` before | `vm` after |
+|---|---|---|---|---|---|
+| startup | 3.0 | 6.3 | 6.7 | 7.5 | 7.3 |
+| loops | 92.0 | 122.4 | 122.2 | 414.6 | 412.9 |
+| collatz | 137.7 | 229.2 | 246.8 | 3,001.7 | 3,020.4 |
+| fib | 20.6 | 33.1 | 33.5 | 325.1 | 318.3 |
+| lists | 52.9 | 55.6 | 61.6 | 229.3 | 230.3 |
+| records | 14.0 | 51.4 (3.7x) | 40.5 (2.9x) | 561.5 | 545.6 |
+| tables | 262.3 | 246.9 | 247.0 | 393.4 | 413.2 |
+| text | 107.0 | 184.3 | 182.5 | 809.2 | 774.8 |
+| choices | 44.2 | 68.3 | 67.9 | 521.2 | 547.0 |
+| scan | 68.2 | 61.6 | 60.5 | 333.2 | 333.9 |
+| descend | 11.8 | 51.3 (4.3x) | 52.6 (4.5x) | 522.9 | 534.5 |
+| names | 168.3 | 228.0 | 230.8 | 460.7 | 416.3 |
+
+`records` gains a fifth on `native` (timed alone, best of 11: 55.8
+against 42.7 ms): its profile has no `push_item` or `memmove` left, and
+the copy of each item no call. Its loop is still about 55 instructions an
+item against Rust's 20 (the two checked additions, the depth check,
+`add`'s test, and a field of the item and the depth still written to the
+frame each round). On `vm` it is within the noise (546 against 562 ms): the typed
+engine's operations are most of its time. `descend` is unchanged: the
+freeing of its cursor fell from 11% of its samples to 3%, and
+`make_cursor` makes its lists with their room (up to the 16 MiB bound),
+but the run's time is the same within the noise. The other programs on
+`vm` and `native` are the same within the noise of this machine but two
+on `native`:
+
+- **`collatz` 7% slower and `lists` 10% slower, with code no worse.**
+  Their loops' machine code is the same instructions as before (written
+  out and compared), placed 12 bytes (`collatz`, whose outer loop's step
+  lost its check) and 28 bytes (`lists`, whose first loop gained the call
+  that makes its room) earlier in the flow. On `lists`, a build where
+  `reserve` does nothing at run time but stays in the code is as slow as
+  the branch (59.6 against 60.0 ms; without the instruction 54.9, before
+  54.4, best of 15 alternated), so the time is where the loop falls, not
+  what the room costs. A room of 1 MiB or 64 MiB instead of 16 (the list
+  of 3 million items) changes nothing either. Cranelift does not align
+  the heads of loops; §6.23, §6.24 and §6.25 found the same on this
+  machine.
+
+The selfhost check: `scripts/bench-selfhost.py --threshold 1.5` passes
+(0.57 of the baseline, on a machine busy enough that its median was
+twice its best).
+
+**Tried and dropped.**
+
+- **Hoisting the depth check of a flow put in place out of its loop.**
+  The check fails only where the loop runs at least once, and, in the
+  loop, after what comes before it in the first round; moving it before
+  the loop needs a test of the loop's condition and a proof that nothing
+  before it in the round can be seen or fail. It is three instructions of
+  the 55; not built.
+- **Cheaper overflow checks on aarch64.** `sadd_overflow` then `brif` is
+  `adds`, `cset`, `tst`, `b.ne` on aarch64 (Cranelift 0.138 has the fused
+  rule for x86_64 and for `uadd_overflow` and the multiplications only);
+  the other forms of the test (`(a ^ r) & (b ^ r) < 0`) are as long. Left
+  as it is; nothing in `records`' loop proves a range for its fields.
+- **Skipping `add`'s count test on a list known held once.** The `once`
+  ownership gives `add` is not trusted at run time (a block that crossed
+  into a `Value` is held by the crossing too, §6.6): the test stays.
+
+**What is left.** `records` (2.9x): the loop's checked additions, the
+depth check and `add`'s test, more values than the registers calls keep
+(a field and the depth spilled to the frame), and freeing the old list each round
+(the `extra` words). `descend` (4.3x): the shape §6.24 found, entry and
+exit a third of each parse flow. Loop placement: a few percent either way
+on several programs, from code that does not change.
+
+**Risks.** `Reserve` changes no value, but it changes when memory is
+taken: a loop over a range of a billion numbers that stops at its third
+round has taken 16 MiB first. A list a loop fills that is held more than
+once before it is left as it is. `Step` relies on lowering making it only
+where its counter is below a bound; a kept TIR that says `Step` elsewhere
+would wrap instead of failing (kept TIR is trusted as its machine code
+is, §6.10, read by a key naming the build of prom). The cache's formats
+changed: earlier entries are misses.
+
+**Tested.** `tests/fixtures/offline/reserved.prom` (new) on every engine:
+a list made again each round from the last (as `records`), some of its
+records with fields their type does not name; ranges empty, backwards, of
+one number and at both ends of the integers; a list held twice before
+the loop, one with items already, two lists filled by one loop, one
+added to twice a round and one only on some rounds, the characters of a
+text; a loop that stops partway through a range of 10^12 numbers; a list
+walked and added to by its own loop. `tests/fixtures/typed/own.dump` and
+`tir.dump` changed where loops step (`istep`) and lists get their room.
+The whole suite (`tests/engines.rs` runs the fixture on every engine,
+blocks counted); Miri on `typed::` and `tvm::tests::miri`, Stacked and
+Tree Borrows; `tests/engines.rs`, `tests/selfhost.rs`,
+`tests/selfhost_parser.rs` and the typed engine's tests built for x86_64
+and run under Rosetta, with the bench programs' results there on `native`
+and `vm`, the new fixture and `scripts/native-smoke.sh`;
+`scripts/bench.py` on all five engines (every checksum Rust's);
+`--selfhost=compare`, `check` and `test --offline`, `native` and `vm`,
+cold, warm and `--no-cache`, on every example and `selfhost/` (120 runs);
+every offline fixture on all five engines (the same output);
+`scripts/native-smoke.sh`; `scripts/bench-selfhost.py --threshold 1.5`;
+fmt; clippy by default, without default features and for the playground
+in WebAssembly.
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged
@@ -5513,3 +5704,4 @@ cargo test --release --test typed_proto -- --ignored --nocapture --test-threads=
 | T23 | The typed virtual machine faster | `div` and `rem` as operations, by constants without checks; the step of a loop over integers one operation; comparisons without a branch; `with`, `add`, fields of options, narrowings and tables in the loop; switches on options by a table and on texts by a hash; tests of `missing` fused with their branch; copies read in place further on; short blocks in place of jumps to them; calls and returns with less to look up (§6.22). | T6 | The same results on every engine (a flow of the new operations on generated values and at their edges, `div` and `rem` at theirs); Miri on the typed VM; `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `vm`: `loops` 16.7x → 4.6x Rust, `collatz` 38.5x → 22.2x, `choices` 18.0x → 9.7x, `records` 82.7x → 55.5x, `lists` 6.8x → 4.2x; `--no-cache` selfhost check on `vm` 99.6 → 85.3 ms (measured) |
 | T24 | Cheaper calls | A small flow that runs itself put in place in itself once, its calls and `deep` made `more` levels below the flow's own on every engine (which also fixes `deep` in flows put in place in flows put in place); frames of up to 4 KB slots of the function's frame on the machine's stack (§6.24). | T22, T23 | The same results on every engine (flows running themselves at the depth limit and one past it, through either run, holding values, failing), on aarch64 and x86_64; Miri on the typed VM; `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `native`: `fib` 2.6x → 1.6x Rust, `descend` 4.3x → 4.2x; `vm`: `fib` 19.0x → 14.7x (measured) |
 | T25 | Choices in place, a run that starts sooner | Choices with fields whose options hold only integers, numbers and yes/no kept in place (the option word, the `extra` word, the fields; the same pointers for every option) on every engine, in the cache's images and their check; a project's typed program kept in its cache, its machine code read ahead, the native stack not zeroed (§6.25). | T22, T24 | The same results on every engine (choices in place in lists, records, optional fields, lists of lists and tables, changed with `with`, compared, as inputs, results and answers), on aarch64 and x86_64; Miri on `typed::` and the typed VM; `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `native`: `choices` 1.8x → 1.4x Rust, `startup` 2.1x → 1.6x; `records` 3.5x → 3.6x, `descend` 4.1x → 4.0x (measured) |
+| T26 | Lists made with their room, loops that step for less | Room made before a loop for the items its body adds to a list at its own level (`Reserve`, at most 16 MiB) on every engine; a loop's counter stepped without an overflow check (`Step`); a copy of a record's `extra` word counted in native code without a call; lists of records and of texts freed four items at a time (§6.26). | T22, T25 | The same results on every engine (lists made again each round, ranges at the integers' ends, lists held twice, filled twice or sometimes, loops that stop early, a list walked and added to), on aarch64 and x86_64; Miri on `typed::` and the typed VM; `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `native`: `records` 3.7x → 2.9x Rust; `descend` 4.3x → 4.5x (within the noise); `collatz` and `lists` 7% and 10% slower from where their unchanged loops fall (measured) |
