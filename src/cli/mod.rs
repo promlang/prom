@@ -608,7 +608,34 @@ fn load_checked_with(
         return None;
     }
     crate::runtime::set_native_cache(use_cache.then_some(project.root.as_path()));
+    // The typed program (its type table and every flow's TIR) is kept in
+    // the project's cache too, as the selfhost programs keep theirs
+    // (spec/typed.md §6.10, §6.25): a run that finds it does not lower,
+    // own and verify every flow again.
+    if use_cache && !project.in_memory {
+        let key = project_program_key(&project);
+        project.shapes.keep_program_in(project.root.clone(), key);
+    }
     Some((project, calls))
+}
+
+/// The key of a project's typed program in its cache: the build of prom,
+/// how it was compiled (the layouts depend on it), the settings of the
+/// project and every source file, by path, in the order the project has
+/// them (which gives the modules their numbers).
+fn project_program_key(project: &Project) -> String {
+    let config = format!("{:?}", project.config);
+    let mut parts: Vec<&[u8]> = vec![config.as_bytes()];
+    for (_, f) in project.sources.files() {
+        parts.push(f.path.as_os_str().as_encoded_bytes());
+        parts.push(f.text.as_bytes());
+    }
+    format!(
+        "{} typed program {} project {:032x}",
+        crate::cache::build_key(),
+        env!("PROM_NATIVE_BUILD"),
+        crate::cache::hash128(&parts)
+    )
 }
 
 /// The flows each flow of `project` runs or hands over to, as the checker
@@ -928,8 +955,12 @@ pub(crate) fn run_flow(cmd: &str, args: &[String], built: Option<(Project, Strin
     }
 
     rt.record = !no_trace;
+    rt.read_ahead();
     let clock = trace_cli::Clock::start();
     let result = rt.run(m, flow, inputs.clone());
+    // A typed program made by this run is written to the project's cache
+    // (once; nothing when it was read from there).
+    rt.keep_program();
     for t in &rt.trace {
         let tokens = t
             .usage

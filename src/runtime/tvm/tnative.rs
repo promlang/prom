@@ -141,12 +141,16 @@ fn chunk_layout(n: usize) -> std::alloc::Layout {
 }
 
 /// A chunk with room for a frame of `bytes` bytes and the top after it
-/// (strictly before its end), zeroed.
+/// (strictly before its end). Not zeroed: a frame is made ready by what
+/// uses it (generated code as it does a frame on the machine's stack, the
+/// typed engine with [`Flow::zero`]); zeroing a megabyte aligned to one
+/// touched each of its pages, about a tenth of a millisecond of every run
+/// (spec/typed.md §6.25).
 fn new_chunk(bytes: usize) -> (*mut u8, usize) {
     let n = (bytes + 1).next_multiple_of(CHUNK);
     let layout = chunk_layout(n);
     // SAFETY: not of size zero.
-    let p = unsafe { std::alloc::alloc_zeroed(layout) };
+    let p = unsafe { std::alloc::alloc(layout) };
     if p.is_null() {
         std::alloc::handle_alloc_error(layout);
     }

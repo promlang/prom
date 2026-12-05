@@ -419,6 +419,17 @@ impl<'p, 'a> Runtime<'p, 'a> {
     /// keeps its typed program between processes and it was made here
     /// rather than read, it is then written there
     /// ([`Runtime::keep_program`]), while the runs go on.
+    /// For `native`, when the project keeps its typed program between
+    /// processes and it is there: starts reading and loading the program's
+    /// machine code on a thread of its own, while the run reads the flows
+    /// (spec/typed.md §6.25). Nothing otherwise.
+    pub fn read_ahead(&self) {
+        #[cfg(prom_native)]
+        if self.engine == Engine::Native {
+            self.read_code_ahead();
+        }
+    }
+
     pub fn prepare(&self) {
         match self.engine {
             Engine::Vm => {
