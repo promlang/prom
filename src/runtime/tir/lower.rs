@@ -784,6 +784,7 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
                 let end = self.snapshot(end);
                 let item = self.reg(self.b.int, Role::Item, Some(&var.name));
                 let one = self.konst(Konst::Int(1), self.b.int);
+                self.reserve_for(&var.name, body, cur, end);
                 let (head, round, latch, next, exit) = (
                     self.new_block(),
                     self.new_block(),
@@ -830,7 +831,7 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
                 });
                 self.cur = next;
                 self.emit(Inst::Int {
-                    op: IntOp::Add,
+                    op: IntOp::Step,
                     dst: cur,
                     a: cur,
                     b: one,
@@ -950,6 +951,7 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
         self.emit(Inst::Len { dst: n, src: list });
         let at = self.konst(Konst::Int(0), self.b.int);
         let one = self.konst(Konst::Int(1), self.b.int);
+        self.reserve_for(&var.name, body, one, n);
         let (head, round, exit) = (self.new_block(), self.new_block(), self.new_block());
         self.place(head);
         let more = self.temp(self.b.bool_);
@@ -972,7 +974,7 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
             at,
         });
         self.emit(Inst::Int {
-            op: IntOp::Add,
+            op: IntOp::Step,
             dst: at,
             a: at,
             b: one,
@@ -996,6 +998,7 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
         self.emit(Inst::Len { dst: n, src: t });
         let at = self.konst(Konst::Int(0), self.b.int);
         let one = self.konst(Konst::Int(1), self.b.int);
+        self.reserve_for(&var.name, body, one, n);
         let (head, round, exit) = (self.new_block(), self.new_block(), self.new_block());
         self.place(head);
         let more = self.temp(self.b.bool_);
@@ -1013,7 +1016,7 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
         });
         self.cur = round;
         self.emit(Inst::Int {
-            op: IntOp::Add,
+            op: IntOp::Step,
             dst: at,
             a: at,
             b: one,
@@ -1029,6 +1032,60 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
         self.loops.pop();
         self.place(head);
         self.cur = exit;
+    }
+
+    /// Before a loop from `lo` to `hi` (integers) whose item is `item`:
+    /// room ([`Inst::Reserve`]) in each list the loop's `body` adds to on
+    /// every round (an `add` at the body's own level, not under an `if`,
+    /// `when` or another loop; as many items a round as it has such
+    /// `add`s), so that a list made by a loop is not grown
+    /// item by item (spec/typed.md §6.26). Only a list variable that has a
+    /// value before the loop: never set in the body, with no presence flag
+    /// (the checker found it set at each `add`, so before the loop too).
+    fn reserve_for(&mut self, item: &str, body: &'p [Stmt], lo: Reg, hi: Reg) {
+        // Each list, and how many items a round adds to it.
+        let mut lists: Vec<(&'p str, u32)> = vec![];
+        for s in body {
+            if let Stmt::Add { list, .. } = s {
+                match lists.iter_mut().find(|(n, _)| *n == list.name.as_str()) {
+                    Some((_, k)) => *k += 1,
+                    None => lists.push((list.name.as_str(), 1)),
+                }
+            }
+        }
+        if lists.is_empty() {
+            return;
+        }
+        let mut set: Vec<&'p str> = vec![];
+        walk_stmts(
+            body,
+            &mut |s| match s {
+                Stmt::Set { name, .. } => set.push(name.name.as_str()),
+                Stmt::Ask(a) => set.push(a.name.name.as_str()),
+                _ => {}
+            },
+            &mut |_| {},
+        );
+        for (name, times) in lists {
+            if name == item
+                || set.contains(&name)
+                || self.is_item(name)
+                || self.present.contains_key(name)
+            {
+                continue;
+            }
+            let Some(&slot) = self.vars.get(name) else {
+                continue;
+            };
+            if let Type::List(_) = self.tyof(slot) {
+                self.emit(Inst::Reserve {
+                    list: slot,
+                    lo,
+                    hi,
+                    times,
+                });
+            }
+        }
     }
 
     /// Forgets the options known of variables `stmts` set (a loop: its
@@ -2930,6 +2987,7 @@ fn dst_mut(i: &mut Inst) -> Option<&mut Reg> {
         | Inst::Ask { dst, .. }
         | Inst::Dyn { dst, .. } => Some(dst),
         Inst::Push { .. }
+        | Inst::Reserve { .. }
         | Inst::TableSet { .. }
         | Inst::TableRemove { .. }
         | Inst::Together { .. }
@@ -2993,6 +3051,11 @@ pub(super) fn inst_regs(i: &mut Inst, f: &mut impl FnMut(&mut Reg)) {
         Inst::Push { list, val, .. } => {
             f(list);
             f(val);
+        }
+        Inst::Reserve { list, lo, hi, .. } => {
+            f(list);
+            f(lo);
+            f(hi);
         }
         Inst::Dup { src } | Inst::Drop { src } | Inst::DropField { src, .. } => f(src),
         Inst::TableGet { dst, table, key } | Inst::TableHas { dst, table, key } => {

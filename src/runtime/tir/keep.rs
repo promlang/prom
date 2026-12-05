@@ -27,12 +27,14 @@ use std::collections::HashMap;
 /// The version of the format; another one is a miss. (The key of an entry
 /// names the build of prom too: a prom whose TIR changes never reads one
 /// written by another.)
-const FORMAT: u64 = 3;
+const FORMAT: u64 = 4;
 /// The tag of [`Inst::Lift`] (format 2).
 const LIFT: u8 = 39;
 /// The tag of [`Inst::Deep`] (format 2; with how many levels more since
 /// format 3).
 const DEEP: u8 = 40;
+/// The tag of [`Inst::Reserve`] (format 4, which has [`IntOp::Step`] too).
+const RESERVE: u8 = 41;
 
 /// The flows of a typed program read back ([`decode_flows`]): the TIR of
 /// each flow in the order the project declares them, which flows' types may
@@ -1084,6 +1086,7 @@ fn inst(w: &mut Writer, i: &Inst) {
                 IntOp::Mul => 2,
                 IntOp::Div => 3,
                 IntOp::Rem => 4,
+                IntOp::Step => 5,
             };
             put(7, &[op, dst, a, bb]);
         }
@@ -1119,6 +1122,12 @@ fn inst(w: &mut Writer, i: &Inst) {
         Inst::Take { dst, src, field } => put(20, &[dst, src, field]),
         Inst::Lift { dst, src, field } => put(LIFT, &[dst, src, field]),
         Inst::Deep { more } => put(DEEP, &[more]),
+        Inst::Reserve {
+            list,
+            lo,
+            hi,
+            times,
+        } => put(RESERVE, &[list, lo, hi, times]),
         Inst::OptionField {
             dst,
             src,
@@ -1219,6 +1228,7 @@ fn read_inst(r: &mut Reader) -> Option<Inst> {
                 2 => IntOp::Mul,
                 3 => IntOp::Div,
                 4 => IntOp::Rem,
+                5 => IntOp::Step,
                 _ => return None,
             };
             Inst::Int {
@@ -1386,6 +1396,12 @@ fn read_inst(r: &mut Reader) -> Option<Inst> {
             field: n()?,
         },
         DEEP => Inst::Deep { more: n()? },
+        RESERVE => Inst::Reserve {
+            list: n()?,
+            lo: n()?,
+            hi: n()?,
+            times: n()?,
+        },
         LIFT => Inst::Lift {
             dst: n()?,
             src: n()?,

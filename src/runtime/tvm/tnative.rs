@@ -306,9 +306,10 @@ pub(super) enum K {
     TextOfInt,
     IntegerOf,
     OptionBlock,
+    Reserve,
 }
 
-const NK: usize = 28;
+const NK: usize = 29;
 
 /// For each [`K`]: how many words it takes, and whether it gives one.
 pub(super) const KERNEL_SIGS: [(usize, bool); NK] = [
@@ -340,6 +341,7 @@ pub(super) const KERNEL_SIGS: [(usize, bool); NK] = [
     (2, false), // TextOfInt (dst, n)
     (4, false), // IntegerOf (dst, text, flag << 32 | at, size)
     (2, true),  // OptionBlock (ctx, type << 32 | option)
+    (5, false), // Reserve (ctx, list type, list word, lo, hi)
 ];
 
 fn kernel_table() -> [*const u8; NK] {
@@ -372,6 +374,7 @@ fn kernel_table() -> [*const u8; NK] {
         k_text_of_int as *const u8,
         k_integer_of as *const u8,
         k_option_block as *const u8,
+        k_reserve as *const u8,
     ]
 }
 
@@ -748,6 +751,18 @@ unsafe extern "C" fn k_push(ctx: *mut Ctx, t: u64, lp: *mut *mut u8, v: *const u
     let l = &o.prog.layouts;
     // SAFETY: a list of type `t` and a value of its item type, given.
     unsafe { super::push_item(l, TypeId(t as u32), lp, v) }
+}
+
+/// `Reserve` of the list of type `t` whose word is at `lp`, for a loop
+/// from `lo` to `hi` (`reserve_items`); `t` has the items a round in its
+/// high 32 bits.
+unsafe extern "C" fn k_reserve(ctx: *mut Ctx, t: u64, lp: *mut *mut u8, lo: i64, hi: i64) {
+    // SAFETY: as above.
+    let o = unsafe { on(ctx, std::ptr::null()) };
+    let l = &o.prog.layouts;
+    let times = (t >> 32) as u32;
+    // SAFETY: a list of type `t`, given.
+    unsafe { super::reserve_items(l, TypeId(t as u32), lp, lo, hi, times) }
 }
 
 /// `table[key]` into `d` (`super::table_get`): `types` is the table's type,
@@ -1550,7 +1565,7 @@ pub(crate) fn fingerprint(prog: &Program, k: usize) -> u128 {
         }
         g.tir.gives.0.hash(h);
     }
-    h.fingerprint("typed-native flow 7")
+    h.fingerprint("typed-native flow 8")
 }
 
 /// The layouts of every type of the project, hashed (in the cache's key:

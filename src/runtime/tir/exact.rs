@@ -92,7 +92,7 @@ fn bounds(tir: &Tir) -> Vec<u128> {
                 Inst::Len { .. } => LEN_BOUND - 1,
                 Inst::Copy { src, .. } | Inst::Move { src, .. } => of(src),
                 Inst::Int { op, a, b, .. } => match op {
-                    IntOp::Add | IntOp::Sub => of(a).saturating_add(of(b)),
+                    IntOp::Add | IntOp::Sub | IntOp::Step => of(a).saturating_add(of(b)),
                     IntOp::Mul => of(a).saturating_mul(of(b)),
                     // A quotient is no larger than what is divided, a
                     // remainder than what it is divided by.

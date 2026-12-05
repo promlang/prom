@@ -1273,7 +1273,14 @@ impl<'g, 'b> Gen<'g, 'b> {
                     // declare.
                     let x = shift(loc, off as i32);
                     let w = self.word_at(x);
-                    let how = if dup { ptr::DUP_EXTRA } else { ptr::DROP_EXTRA };
+                    // A copy counts its block here, as a block's: no call
+                    // in the way of a loop's registers (spec/typed.md
+                    // §6.26).
+                    if dup {
+                        self.retain(w);
+                        continue;
+                    }
+                    let how = ptr::DROP_EXTRA;
                     self.when(w, |g| {
                         let at = g.address(x);
                         let how = g.iconst(how);
@@ -1428,6 +1435,26 @@ impl<'g, 'b> Gen<'g, 'b> {
                     }
                     _ => self.transfer(Loc::Reg(dst), Loc::Reg(src), n),
                 }
+            }
+            // A loop's step: no overflow to check (lowering makes it only
+            // where the counter is below a bound).
+            Inst::Int {
+                op: IntOp::Step,
+                dst,
+                a,
+                b,
+            } => {
+                let r = match self.const_ints[b as usize] {
+                    Some(c) => {
+                        let x = self.get(a);
+                        self.b.ins().iadd_imm_s(x, c)
+                    }
+                    None => {
+                        let (x, y) = (self.get(a), self.get(b));
+                        self.b.ins().iadd(x, y)
+                    }
+                };
+                self.set(dst, r);
             }
             // `x + c` and `x - c` of a constant: too large exactly when the
             // result is past `x` the wrong way (a compare and a branch the
@@ -1799,6 +1826,20 @@ impl<'g, 'b> Gen<'g, 'b> {
                 }
             }
             Inst::Push { list, val, .. } => self.push(i, list, val),
+            Inst::Reserve {
+                list,
+                lo,
+                hi,
+                times,
+            } => {
+                let t = self.iconst((i64::from(times) << 32) | i64::from(self.ty(list).0));
+                let (lo, hi) = (self.get(lo), self.get(hi));
+                self.spill(list);
+                let lp = self.addr(list);
+                self.call_kernel(K::Reserve, &[self.ctx, t, lp, lo, hi]);
+                self.reload(list);
+                self.counts.kernel += 1;
+            }
             Inst::Kernel { f, dst, args } => {
                 let a = &self.fl.tir.lists[args as usize];
                 match f {
@@ -3165,6 +3206,7 @@ fn held_in_words(fl: &Flow, l: &Layouts) -> Vec<bool> {
             | Inst::OptionField { .. }
             | Inst::List { .. }
             | Inst::Push { .. }
+            | Inst::Reserve { .. }
             | Inst::Index { .. }
             | Inst::ItemAt { .. }
             | Inst::Call { .. }
@@ -3237,6 +3279,7 @@ fn const_regs(fl: &Flow) -> Vec<Option<&Konst>> {
         // written: a `repeat while`'s count of rounds, a list or table.
         if let Inst::Tick { counter: r, .. }
         | Inst::Push { list: r, .. }
+        | Inst::Reserve { list: r, .. }
         | Inst::TableSet { table: r, .. }
         | Inst::TableRemove { table: r, .. } = *i
         {

@@ -150,6 +150,23 @@ pub enum IntOp {
     /// `div` and `rem`: rounded down; dividing by zero fails.
     Div,
     Rem,
+    /// `a + b` that cannot overflow, so is not checked: the step of a
+    /// loop's counter, which lowering makes only where the counter was
+    /// found below a bound just before (spec/typed.md §6.26).
+    Step,
+}
+
+/// The most bytes of items an [`Inst::Reserve`] makes room for: a loop
+/// that adds more grows its list as any `add` does, and one that stops
+/// early has not taken more than this.
+pub const RESERVE_BYTES: usize = 16 << 20;
+
+/// How many items an [`Inst::Reserve`] from `lo` to `hi`, `times` items a
+/// round, makes room for, of items of `size` bytes.
+pub fn reserve_count(lo: i64, hi: i64, times: u32, size: usize) -> usize {
+    let n = (i128::from(hi) - i128::from(lo) + 1).max(0) * i128::from(times);
+    let most = RESERVE_BYTES / size.max(1);
+    n.clamp(0, most as i128) as usize
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -506,6 +523,19 @@ pub enum Inst {
         list: Reg,
         val: Reg,
         once: bool,
+    },
+    /// Room in `list` for `times` items for each round of a loop from `lo`
+    /// to `hi` (none when it has no round; at most [`RESERVE_BYTES`] of
+    /// them): the items such a loop adds to it (spec/typed.md §6.26,
+    /// [`reserve_count`]). Nothing a
+    /// program can see changes: a list held once is grown (moved if it
+    /// must be), the empty list made a block of that room, a list held
+    /// more than once left as it is (an `add` copies it). Never fails.
+    Reserve {
+        list: Reg,
+        lo: Reg,
+        hi: Reg,
+        times: u32,
     },
     /// `table[key]`: `T, optional`.
     TableGet {
@@ -967,6 +997,7 @@ fn kind_of(i: &Inst) -> String {
         Inst::Index { .. } => "Index".into(),
         Inst::ItemAt { .. } => "ItemAt".into(),
         Inst::Push { .. } => "Push".into(),
+        Inst::Reserve { .. } => "Reserve".into(),
         Inst::TableGet { .. } => "TableGet".into(),
         Inst::TableHas { .. } => "TableHas".into(),
         Inst::TableSet { .. } => "TableSet".into(),
@@ -1523,6 +1554,15 @@ impl Verifier<'_> {
                 Type::List(item) => self.is(val, *item),
                 other => Err(format!("`add` to {other:?}")),
             },
+            Inst::Reserve { list, lo, hi, .. } => {
+                let int = self.scalar(Type::Integer)?;
+                self.is(lo, int)?;
+                self.is(hi, int)?;
+                self.need(
+                    matches!(self.get(list)?, Type::List(_)),
+                    "room in a value that is not a list",
+                )
+            }
             Inst::TableGet { dst, table, key } => {
                 self.is(key, self.scalar(Type::Text)?)?;
                 let Type::Table(item) = self.get(table)? else {
@@ -1969,6 +2009,12 @@ impl Tir {
             Inst::Push { list, val, once } => {
                 format!("push{} r{list}, r{val}", if once { " once" } else { "" })
             }
+            Inst::Reserve {
+                list,
+                lo,
+                hi,
+                times,
+            } => format!("reserve r{list}, r{lo}, r{hi} x{times}"),
             Inst::TableGet { dst, table, key } => format!("r{dst} = table_get r{table}[r{key}]"),
             Inst::TableHas { dst, table, key } => format!("r{dst} = table_has r{table}, r{key}"),
             Inst::TableSet {

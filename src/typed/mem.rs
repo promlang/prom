@@ -346,6 +346,29 @@ unsafe fn grow_list_raw(
     (unsafe { grow_block_raw(b, old, new) }, want)
 }
 
+/// A new block for a list of items of `size` bytes with room for `want`
+/// items or more, its head written (counted once, no items): the thread's
+/// spare block when it fits ([`spare`]), else a new one. The block and its
+/// room.
+unsafe fn new_list_raw(size: usize, want: usize) -> (*mut u8, usize) {
+    let bytes = LIST_ITEMS + want * size;
+    let (b, cap) = match spare::take(bytes, size) {
+        Some((nb, n)) => {
+            track::made(nb);
+            (nb, (n - LIST_ITEMS) / size)
+        }
+        // SAFETY: a block of the size asked.
+        None => (unsafe { alloc_block(bytes) }, want),
+    };
+    // SAFETY: the block holds at least a list's head.
+    unsafe {
+        (b as *mut isize).write(1);
+        (b.add(8) as *mut usize).write(0);
+        (b.add(16) as *mut usize).write(cap);
+    }
+    (b, cap)
+}
+
 /// One block of each thread, of a size the arena does not make (a list of
 /// more than 64 words) and at most [`spare::MOST`] bytes, kept when it is
 /// freed rather than given back to the allocator: the largest freed so far
@@ -1383,7 +1406,22 @@ impl Layouts {
             match ptrs {
                 [] => {}
                 [Ptr::Text(at)] => {
-                    for i in 0..n {
+                    // Four at a time: their data words together, most
+                    // often each null (kept in place) or 1 (`missing`).
+                    let mut i = 0;
+                    let data = |i: usize| rd_ptr(p.add(i * stride + at + TEXT_DATA_AT)).addr();
+                    while i + 4 <= n {
+                        if data(i) | data(i + 1) | data(i + 2) | data(i + 3) > 1 {
+                            for k in i..i + 4 {
+                                let t = p.add(k * stride + at);
+                                if text_shared(t) {
+                                    ptr::drop_in_place(t as *mut Text);
+                                }
+                            }
+                        }
+                        i += 4;
+                    }
+                    for i in i..n {
                         let t = p.add(i * stride + at);
                         if text_shared(t) {
                             ptr::drop_in_place(t as *mut Text);
@@ -1407,7 +1445,22 @@ impl Layouts {
                 // Records whose only pointer is their `extra` word, most
                 // often null.
                 [Ptr::Extra(at)] => {
-                    for i in 0..n {
+                    // Four at a time: one test of the four words together,
+                    // most often all null.
+                    let mut i = 0;
+                    while i + 4 <= n {
+                        let w = |k: usize| rd_ptr(p.add((i + k) * stride + at)).addr();
+                        if w(0) | w(1) | w(2) | w(3) != 0 {
+                            for k in 0..4 {
+                                let v = p.add((i + k) * stride);
+                                if !rd_ptr(v.add(*at)).is_null() {
+                                    self.drop_ptr(here, &Ptr::Extra(*at), v);
+                                }
+                            }
+                        }
+                        i += 4;
+                    }
+                    for i in i..n {
                         let v = p.add(i * stride);
                         if !rd_ptr(v.add(*at)).is_null() {
                             self.drop_ptr(here, &Ptr::Extra(*at), v);

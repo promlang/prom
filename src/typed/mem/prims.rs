@@ -96,6 +96,13 @@ impl Layouts {
         unsafe { super::grow_list_raw(b, len, cap, size, want) }
     }
 
+    /// A new list block for items of `size` bytes, with room for `want`
+    /// or more, no items, counted once: the block and its room.
+    pub(crate) unsafe fn new_list(size: usize, want: usize) -> (*mut u8, usize) {
+        // SAFETY: nothing asked of the caller.
+        unsafe { super::new_list_raw(size, want) }
+    }
+
     /// Frees block `b` of `size` bytes without dropping what it holds
     /// (it was moved elsewhere).
     #[cfg(test)]

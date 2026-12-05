@@ -379,7 +379,10 @@ pub(super) fn may_fail(i: &Inst) -> bool {
         i,
         Inst::Narrow { .. }
             | Inst::FromDyn { .. }
-            | Inst::Int { .. }
+            | Inst::Int {
+                op: IntOp::Add | IntOp::Sub | IntOp::Mul | IntOp::Div | IntOp::Rem,
+                ..
+            }
             | Inst::Num { .. }
             | Inst::Neg { .. }
             | Inst::Kernel { .. }
@@ -550,6 +553,15 @@ pub(super) fn effects(tir: &Tir, slots: &Slots, i: &Inst) -> Fx {
         Inst::Push { list: l, val, .. } => {
             fx.gives.push(l);
             fx.gives.push(val);
+            fx.def = Some((l, Def::Made));
+        }
+        // Changes the list in place, as `add` does.
+        Inst::Reserve {
+            list: l, lo, hi, ..
+        } => {
+            fx.reads.push((lo, WHOLE));
+            fx.reads.push((hi, WHOLE));
+            fx.gives.push(l);
             fx.def = Some((l, Def::Made));
         }
         Inst::TableGet { dst, table, key } => {
@@ -749,7 +761,7 @@ impl Regions {
                     def(d)?;
                 }
                 match *i {
-                    Inst::Push { list, .. } => def(list)?,
+                    Inst::Push { list, .. } | Inst::Reserve { list, .. } => def(list)?,
                     Inst::TableSet { table, .. } | Inst::TableRemove { table, .. } => def(table)?,
                     Inst::Together { t } => {
                         for &(r, _) in tir.togethers[t as usize].iter() {
@@ -780,6 +792,7 @@ fn lower_dst(i: &mut Inst) -> Option<Reg> {
     });
     match i {
         Inst::Push { .. }
+        | Inst::Reserve { .. }
         | Inst::TableSet { .. }
         | Inst::TableRemove { .. }
         | Inst::Together { .. }

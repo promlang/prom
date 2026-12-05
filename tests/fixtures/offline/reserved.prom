@@ -1,0 +1,115 @@
+# Lists made by loops (spec/typed.md §6.26, T26): before a loop whose body
+# adds to a list on every round, the typed engines make room in the list
+# for the loop's items; a loop's counter is stepped without a check. None
+# of it can be seen: every engine must give the same results and the same
+# messages. `tests/engines.rs` runs these tests on each.
+
+body has:
+    x: integer
+    y: integer
+    vx: integer
+    bounces: integer
+
+flow step b as body, gives body:
+    set x to b.x + b.vx
+    if x < 0 or x > 100:
+        finish with b with vx: 0 - b.vx, bounces: b.bounces + 1
+    finish with b with x: x
+
+# A list made again each round from the last one, as bench/programs/records
+# does; some of its records have fields their type does not name.
+flow rounds n as integer, gives list of integer:
+    set bodies to []
+    for each i from 1 to 9:
+        add body { x: i * 11, y: i, vx: rem(i, 5) - 2, bounces: 0 } to bodies
+    set a to { x: 50, y: 0, vx: 7, bounces: 0, colour: "red" }
+    set b to { x: 3, y: 1, vx: -9, bounces: 2, size: 4, label: "a label longer than fourteen bytes" }
+    add a to bodies
+    add b to bodies
+    for each round from 1 to n:
+        set next to []
+        for each b in bodies:
+            set moved to run step with b: b
+            add moved to next
+        set bodies to next
+    set out to []
+    for each b in bodies:
+        add b.x * 1000 + b.bounces to out
+    finish with out
+
+# Ranges: empty, backwards, of one, at the edges of the integers.
+flow ranges, gives list of integer:
+    set out to []
+    for each i from 5 to 4:
+        add i to out
+    for each i from 3 to 1:
+        add i to out
+    for each i from 7 to 7:
+        add i to out
+    for each i from 9223372036854775805 to 9223372036854775807:
+        add i - 9223372036854775800 to out
+    for each i from -9223372036854775807 to -9223372036854775806:
+        add i + 9223372036854775800 to out
+    set n to 0
+    for each i from -9223372036854775807 to 9223372036854775807:
+        add i to out
+        set n to n + 1
+        if n is 3:
+            finish with out
+    finish with out
+
+# A list held twice before the loop: the other holder sees none of the
+# items; a list with items already; two lists filled by one loop; a list
+# added to twice a round; a list added to only on some rounds.
+flow holders n as integer, gives list of list of integer:
+    set a to [100]
+    set kept to a
+    set b to []
+    set twice to []
+    set some to []
+    for each i from 1 to n:
+        add i to a
+        add i * i to b
+        add i to twice
+        add 0 - i to twice
+        if rem(i, 3) is 0:
+            add i to some
+    set chars to []
+    for each c in characters("añb"):
+        add c to chars
+    finish with [kept, a, b, twice, some, [count(chars)]]
+
+# A loop that stops partway, its list made with room for every round.
+flow partway n as integer, gives list of integer:
+    set out to []
+    for each i from 1 to n:
+        add i to out
+        if i is 4:
+            stop with "stopped at the fourth"
+    finish with out
+
+# A loop over a list that adds to the list it walks: the walk is over the
+# list as it was.
+flow walked, gives list of integer:
+    set xs to [1, 2, 3]
+    for each x in xs:
+        add x * 10 to xs
+    finish with xs
+
+test "a list made again each round" for rounds:
+    n: 25
+    expect result: [13001, 22000, 58000, 94000, 5000, 41000, 77000, 88001, 51001, 15002, 21005]
+
+test "ranges at their edges" for ranges:
+    expect result: [7, 5, 6, 7, -7, -6, -9223372036854775807, -9223372036854775806, -9223372036854775805]
+
+test "lists held twice, filled twice and sometimes" for holders:
+    n: 6
+    expect result: [[100], [100, 1, 2, 3, 4, 5, 6], [1, 4, 9, 16, 25, 36], [1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6, -6], [3, 6], [3]]
+
+test "a loop that stops partway (fails on purpose)" for partway:
+    n: 1000000000000
+    expect result: []
+
+test "a list walked and added to" for walked:
+    expect result: [1, 2, 3, 10, 20, 30]

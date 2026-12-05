@@ -2644,6 +2644,19 @@ impl<'p> Runtime<'p, '_> {
                     let v = fl.value(fr, src);
                     self.t_from_dyn(prog, fl, fr, dst, why, v)?;
                 }
+                Inst::Reserve {
+                    list,
+                    lo,
+                    hi,
+                    times,
+                } => reserve_items(
+                    l,
+                    fl.ty(list),
+                    fl.at(fr, list) as *mut *mut u8,
+                    fl.int(fr, lo),
+                    fl.int(fr, hi),
+                    times,
+                ),
                 Inst::Int { op, dst, a, b } => {
                     let (x, y) = (fl.int(fr, a), fl.int(fr, b));
                     let name = if op == IntOp::Div { "div" } else { "rem" };
@@ -3643,6 +3656,47 @@ pub(super) unsafe fn push_item(l: &Layouts, ty: TypeId, lp: *mut *mut u8, vp: *c
         copy_bytes(b.add(24 + len * size), vp, size);
         (b.add(8) as *mut usize).write(len + 1);
         lp.write(b);
+    }
+}
+
+/// `Reserve` (spec/typed.md §6.26): room in the list of type `ty` whose
+/// word is at `lp` (given; written back) for the items of a loop from `lo`
+/// to `hi`, `times` items a round ([`super::tir::reserve_count`]). The
+/// empty list becomes a block of that room (the thread's spare block when
+/// it fits); a list held once grows to it; a list held more than once is
+/// left as it is.
+///
+/// # Safety
+/// `lp` holds a list of type `ty`.
+pub(super) unsafe fn reserve_items(
+    l: &Layouts,
+    ty: TypeId,
+    lp: *mut *mut u8,
+    lo: i64,
+    hi: i64,
+    times: u32,
+) {
+    let Kind::List { item } = l.get(ty).kind else {
+        unreachable!("a list")
+    };
+    let size = l.get(item).size;
+    let n = super::tir::reserve_count(lo, hi, times, size);
+    if n == 0 {
+        return;
+    }
+    // SAFETY: as the caller promises.
+    unsafe {
+        let b = lp.read();
+        if b == Layouts::empty_list_block() {
+            lp.write(Layouts::new_list(size, n).0);
+        } else if Layouts::held_once(b) {
+            let (len, cap) = Layouts::list_len_cap(b);
+            if cap - len < n {
+                let (nb, new_cap) = Layouts::grow_list(b, len, cap, size, len + n);
+                Layouts::set_list_len_cap(nb, len, new_cap);
+                lp.write(nb);
+            }
+        }
     }
 }
 

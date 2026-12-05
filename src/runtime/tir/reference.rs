@@ -481,6 +481,10 @@ impl<'t> Interp<'t> {
                     let (x, y) = (self.int(tir, frame, a), self.int(tir, frame, b));
                     let v = match op {
                         IntOp::Add => x.checked_add(y),
+                        IntOp::Step => Some(
+                            x.checked_add(y)
+                                .expect("a loop's step past the largest integer"),
+                        ),
                         IntOp::Sub => x.checked_sub(y),
                         IntOp::Mul => x.checked_mul(y),
                         IntOp::Div => (y != 0).then(|| x.div_euclid(y)),
@@ -584,6 +588,15 @@ impl<'t> Interp<'t> {
                     self.bytes(tir, frame, dst, b.add(24 + k as usize * size));
                 }
                 Inst::Push { list, val, once } => self.push(tir, frame, list, val, once),
+                Inst::Reserve {
+                    list,
+                    lo,
+                    hi,
+                    times,
+                } => {
+                    let (lo, hi) = (self.int(tir, frame, lo), self.int(tir, frame, hi));
+                    self.reserve(tir, frame, list, lo, hi, times);
+                }
                 Inst::TableGet { dst, table, key } => {
                     let Kind::Table { item } = l.get(tir.ty(table)).kind else {
                         panic!("a table")
@@ -1069,6 +1082,45 @@ impl<'t> Interp<'t> {
             std::ptr::copy_nonoverlapping(frame.at(tir, val), b.add(24 + len * size), size);
             Layouts::set_list_len_cap(b, len + 1, Layouts::list_len_cap(b).1);
             lp.write(b);
+        }
+    }
+
+    /// `Reserve`: the empty list made a block of the room, a list held once
+    /// moved to a block with the room, one held more than once left alone.
+    unsafe fn reserve(
+        &self,
+        tir: &Tir,
+        frame: &mut Frame,
+        list: Reg,
+        lo: i64,
+        hi: i64,
+        times: u32,
+    ) {
+        let l = self.layouts;
+        let Kind::List { item } = l.get(tir.ty(list)).kind else {
+            panic!("a list")
+        };
+        let size = self.size(item);
+        let more = reserve_count(lo, hi, times, size);
+        // SAFETY: the list is given; its word is written back.
+        unsafe {
+            let lp = frame.at(tir, list) as *mut *mut u8;
+            let b = lp.read();
+            let empty = b == Layouts::empty_list_block();
+            if more == 0 || (!empty && Layouts::count_of(b) != 1) {
+                return;
+            }
+            let (len, cap) = Layouts::list_len_cap(b);
+            if cap - len >= more {
+                return;
+            }
+            let nb = Layouts::new_block(24 + (len + more) * size);
+            if !empty {
+                std::ptr::copy_nonoverlapping(b.add(24), nb.add(24), len * size);
+                Layouts::free_raw(b, 24 + cap * size);
+            }
+            Layouts::set_list_len_cap(nb, len, len + more);
+            lp.write(nb);
         }
     }
 }

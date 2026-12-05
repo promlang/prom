@@ -87,7 +87,7 @@ tir flow tally (17 registers, 200 bytes; gives integer):
     br r7, b2, b3
   b2:
     r3 = item_at r0, r5
-    r5 = iadd r5, r6                         ; unwind r1
+    r5 = istep r5, r6
     r8 = field r3.name@0
     switch r8 { "skip": b4 } else b5
   b3:
@@ -132,13 +132,14 @@ tir flow early (18 registers, 240 bytes; gives text):
     r5 = len r0
     r6 = const 0
     r7 = const 1
+    reserve r3, r7, r5 x1
     jmp b1
   b1:
     r8 = icmp exact lt r6, r5
     br r8, b2, b3
   b2:
     r4 = item_at r0, r6
-    r6 = iadd r6, r7                         ; unwind r3
+    r6 = istep r6, r7
     r9 = field r4.name@0
     dup r9
     push r3, r9
@@ -264,6 +265,7 @@ tir flow keep (9 registers, 88 bytes; gives list of text):
     r5 = len r3
     r6 = const 0
     r7 = const 1
+    reserve r2, r7, r5 x1
     jmp b1
   b1:
     r8 = icmp exact lt r6, r5
@@ -271,7 +273,7 @@ tir flow keep (9 registers, 88 bytes; gives list of text):
   b2:
     r4 = item_at r3, r6
     dup r4
-    r6 = iadd r6, r7                         ; unwind r2, r3, r4
+    r6 = istep r6, r7
     dup r4
     r1 = list [r4]
     drop r1
@@ -324,7 +326,7 @@ tir flow tally (32 registers, 336 bytes; gives integer):
     br r7, b2, b3
   b2:
     r3 = item_at r0, r5
-    r5 = iadd r5, r6                         ; unwind r2
+    r5 = istep r5, r6
     r8 = table_get r2[r3]
     r10 = is_missing r8
     br r10, b5, b4
@@ -351,7 +353,7 @@ tir flow tally (32 registers, 336 bytes; gives integer):
     br r19, b8, b9
   b8:
     r15 = item_at r14, r17
-    r17 = iadd r17, r18                      ; unwind r2, r14
+    r17 = istep r17, r18
     r20 = table_has r2, r15
     br r20, b11, b7
   b9:

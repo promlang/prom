@@ -1207,7 +1207,7 @@ pub(super) fn decode(
                     // Of a constant: the constant in the operation.
                     let int32 = |r: Reg| regs.int[r as usize].and_then(|k| i32::try_from(k).ok());
                     let konst = match op {
-                        IntOp::Add => int32(b)
+                        IntOp::Add | IntOp::Step => int32(b)
                             .map(|k| (a, b, i64::from(k)))
                             .or(int32(a).map(|k| (b, a, i64::from(k)))),
                         IntOp::Sub => int32(b).map(|k| (a, b, i64::from(k))),
@@ -1219,7 +1219,7 @@ pub(super) fn decode(
                         unconst(&mut ops, &mut unwind, starts[bi], &regs, kr, at(kr));
                         let (dst, a) = (at(dst), at(x));
                         let op = match op {
-                            IntOp::Add => Op::IAddK {
+                            IntOp::Add | IntOp::Step => Op::IAddK {
                                 dst,
                                 a,
                                 k: k as i32,
@@ -1235,7 +1235,7 @@ pub(super) fn decode(
                     } else {
                         let (dst, a, b) = (at(dst), at(a), at(b));
                         let op = match op {
-                            IntOp::Add => Op::IAdd { dst, a, b },
+                            IntOp::Add | IntOp::Step => Op::IAdd { dst, a, b },
                             IntOp::Sub => Op::ISub { dst, a, b },
                             _ => Op::IMul { dst, a, b },
                         };

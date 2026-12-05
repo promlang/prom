@@ -94,6 +94,7 @@ fn can_inline_as(t: &Tir, fit: bool, layouts: &Layouts, itself: bool) -> Fits {
                     | Inst::ToDyn { .. }
                     | Inst::FromDyn { .. }
                     | Inst::Push { .. }
+                    | Inst::Reserve { .. }
                     | Inst::TableSet { .. }
                     | Inst::TableRemove { .. }
             ) {
@@ -368,6 +369,7 @@ fn put_in_place(
                 set[d as usize] = true;
             }
             if let Inst::Push { list: d, .. }
+            | Inst::Reserve { list: d, .. }
             | Inst::TableSet { table: d, .. }
             | Inst::TableRemove { table: d, .. } = *i
             {
