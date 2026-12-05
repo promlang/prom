@@ -604,7 +604,10 @@ offsets. A field every option has, with the same type (`s.line`), is
 placed at the **same offset in every option**, so reading it needs no
 branch. An option without fields, or whose fields are all missing, is a
 static block (no allocation). Options that are small and not recursive
-may later be kept in place like records; it is not needed for M9.
+may later be kept in place like records; it is not needed for M9. As built
+(§6.25), a choice whose options hold only integers, numbers and yes/no
+is kept in place: its option word, its `extra` word, then the option's
+fields.
 
 ### 3.8. `dyn`
 
@@ -5091,6 +5094,262 @@ of the steps measured apart were all within 19.8 to 20.2 ms. The machine
 was busier than for §6.23 (the check without the user cache took 112 ms
 there).
 
+### 6.25. Choices with fields in place, and a run that starts sooner, as built (T25, PROM-83)
+
+T25 takes the rows of `scripts/bench.py` that 0.10.0 left furthest from
+Rust on `native` (Apple M1 Max): `descend` 4.1x (55.5 against 13.7 ms),
+`records` 3.3x (49 against 15), `startup` 2.0x (7.0 against 3.5) and
+`choices` 1.8x (86 against 47). The code is in `src/typed/layout.rs` and
+`src/typed/mem.rs` (a new layout, and what copying, dropping, comparing
+and crossing into `Value` do with it), `src/typed/mem/image.rs` (the
+cache's images), the engines (`src/runtime/tir/reference.rs`,
+`src/runtime/tvm.rs`, `src/runtime/tvm/ops.rs`,
+`src/runtime/tvm/tnative/codegen.rs`), and `src/cli/mod.rs` with
+`src/runtime/tvm/tnative.rs` for the start of a run.
+
+**Profiled first** (`samply` at 8,000 to 20,000 samples a second,
+`PROM_PERF_MAP=1`, each flow's code written out with `PROM_NATIVE_DUMP`,
+disassembled and each instruction given its samples; `startup` over 80
+runs of the process):
+
+- `startup`: of the time the process spends working (not waiting for its
+  run's thread), making the typed program was 54% (lowering, owning and
+  verifying all 14 flows of the bench's project, though one runs: 1.3 ms),
+  loading and checking the project 26% (most of it opening files: each of
+  the 10 sources and its entry in the cache of trees, about 20 µs an
+  open), loading the native code 10%, of which a quarter building
+  Cranelift's description of the machine (`cranelift_native` asks the
+  kernel for the CPU's features) only to make the cache's key, and zeroing
+  the first megabyte of the native engine's stack 2% (a chunk aligned to a
+  megabyte is allocated, then written whole by `alloc_zeroed`, each of its
+  pages touched).
+  **Why it grew** from 6.0 ms (0.9) to 7.0 ms (0.10.0): mostly the
+  machine. Built from the commit 0.9's row was measured at (5631c50) and
+  run alternated with 0.10.0, best of 60 each: 6.07 against 6.24 ms; on
+  the tree interpreter, which runs none of the typed code, 4.83 against
+  4.59. The
+  0.2 ms that is real is the typed program made each run: its TIR took
+  1.15 ms then and 1.3 ms now (the flows put in place in loops and in
+  themselves, T22 and T24, look for loops and calls in every flow).
+- `choices`: `main` 65% of the run's thread, then freeing the 3.75
+  million blocks of the options with fields at the end 14%
+  (`drop_variants`, `reuse::give`), the kernel giving the block of `dot`
+  for each of its 1.25 million values 2.5% (`k_option_block`: the block
+  is the layouts', at an address native code cannot know when it is
+  compiled), carving blocks 1.3%; in `main`, the hottest load is the
+  option word read through each item's pointer (12% of `main`).
+- `records`: `main` 75% (`step` is in it, §6.23), freeing the old list
+  each round 8% (`free_block_of`: each item's `extra` word looked at),
+  growing `next` 8% (`memmove`, `push_item`: grown nine times a round,
+  from 4 items to 1,024). In `main`'s loop (about 70 machine instructions
+  an item),
+  no single instruction dominates: the loads of the item, the overflow
+  checks (four instructions each), a `deep` check of the flow put in place
+  read from the frame each turn, and the stores of the six words.
+- `descend`: as §6.24 found: the three flows of the parse 71%,
+  `make_cursor` 19%, freeing 3%. A third of each parse flow's samples
+  are on its entry and exit (six pairs of registers, seven words of
+  arguments read from the machine stack); `peek`'s `at > cur.size`
+  compares as numbers (two conversions to `f64`); each `parsed` is a block
+  made, written (ten words) and freed.
+
+**What was built.**
+
+- **Choices with fields kept in place** (`layout.rs`, `Variant::in_place`).
+  A choice with fields whose options hold only integers, numbers and
+  yes/no (optional or not), each option's fields at most 48 bytes
+  (`VARIANT_IN_PLACE_BYTES`), is kept where it is, as a record in place
+  is: in its register, a list's item, a record's field. Its value is the
+  option word at 0, as a choice's (`(n << 1) | 1`, or the address of a
+  counted block holding the text of an answer outside the list, §3.10),
+  the `extra` word at 8, then the option's fields from 16, a field every
+  option has at one offset in each, the bits of its optional fields
+  right after its fields; every option is the size of the largest. So its
+  pointers are the same whatever the option, `Ptr::Choice(0)` and
+  `Ptr::Extra(8)`: copying, dropping, sharing between threads, the frames'
+  zeroing and the ownership pass need nothing new, and an option without
+  fields is its word and zeros (no block the layouts keep). `T, optional`
+  of it has a flag byte after it (`Niche::Flag`), as a record in place.
+  What T22 feared, pointers that depend on the option (§6.23), is left
+  out by the bound: a choice whose options hold texts, lists, records or
+  choices stays in a block, as before, which is every choice of the
+  selfhost programs.
+  What reads the option or the fields does it in place: `Variant::option_at`
+  gives the body and the option for the Rust side (the reference
+  interpreter, the typed engine's instructions, `ToDyn`, `compare`), and
+  `Variant::option_word` the word an option has. On the typed engine
+  (§6.22) `is` an option is `IsWord`, the `when` on it the switch of a
+  choice's word, a field read with its option known a copy in the frame,
+  one read after checking the option `OptFieldIn8`, and a record of it
+  made by its plan (`RecordHow::InPlaceVariant`, the body zeroed, the word
+  written). In native code the same, at fixed offsets of the register,
+  which may be held in machine words (§6.18): the option word compared
+  with a constant, the fields moved, the body written once with its word.
+  `FromDyn` writes the word and the body in place (an answer outside the
+  list: the block of its text and the `extra` word), `ToDyn` and
+  `compare` read them there, and a list of them is dropped by a loop that
+  looks only at the two words (most often odd and null).
+  The cache's images (`image.rs`) write and check one as they do a record
+  in place, the option one of the choice's and the `extra` word null, an
+  answer outside the list as a choice's; the layouts' fingerprint has
+  whether it is in place. The cache's entries are `prom-cache 7` and the
+  native code's fingerprint `typed-native flow 7`.
+- **A project's typed program kept in its cache** (`cli/mod.rs`). The
+  typed program of a project (§6.10: the type table and every flow's TIR,
+  ownership explicit and verified) is kept in the project's
+  `.prom-cache/typed/`, as the selfhost programs keep theirs in the
+  user's, keyed by the build of prom, how it was compiled, the project's
+  settings (`prom.toml` as read) and every source file by path, in the
+  project's order (which numbers its modules). Every command that loads a
+  checked project with the cache on (`prom run`, `test`, `serve`,
+  `replay`, `build`) reads it when it is there: its flows are read and
+  verified (0.45 ms for the 14 flows of the bench's project) instead of
+  lowered, owned and verified (1.3 ms). `prom run` and `prom test` write it
+  after a run that made it. A program that asks is not kept (§6.10), so
+  its runs make it as before.
+- **The machine code read ahead.** With the typed program read from the
+  cache, `prom run` on `native` reads and loads the program's code on a
+  thread of its own (`Runtime::read_ahead`, as the selfhost check does,
+  §6.12), while the flows are read: building Cranelift's description of
+  the machine (the CPU's features, from the kernel) and the code's load
+  are off the run's path.
+- **The native engine's stack not zeroed.** Its chunks, a megabyte
+  aligned to a megabyte, are allocated, not zeroed: what uses a frame
+  makes it ready (generated code as on the machine's stack, the typed
+  engine by its frames' zeroing). `alloc_zeroed` of an alignment above
+  the allocator's wrote the whole megabyte, each page touched, on every
+  run.
+
+**Measured** (Apple M1 Max, release build; `origin/main` at be39e4b,
+0.10.0, and this branch, `scripts/bench.py --engines native,vm --runs 5`
+twice each, alternated, best of the ten runs; other agents were building,
+testing and running Miri on the machine, its load average 9-50, so only
+bests are compared; ms, and the ratio to Rust):
+
+| program | Rust | `native` before | `native` after | `vm` before | `vm` after |
+|---|---|---|---|---|---|
+| startup | 3.0 | 6.4 (2.1x) | 4.9 (1.6x) | 5.8 (1.9x) | 4.6 (1.5x) |
+| loops | 92.0 | 120.8 (1.3x) | 119.8 (1.3x) | 418.0 (4.5x) | 417.1 (4.5x) |
+| collatz | 137.7 | 229.2 (1.7x) | 228.0 (1.7x) | 3,018.8 (21.9x) | 3,018.2 (21.9x) |
+| fib | 20.6 | 33.7 (1.6x) | 31.9 (1.5x) | 314.1 (15.2x) | 317.2 (15.4x) |
+| lists | 52.9 | 54.1 (1.0x) | 52.6 (1.0x) | 229.1 (4.3x) | 227.7 (4.3x) |
+| records | 14.0 | 48.4 (3.5x) | 49.8 (3.6x) | 548.3 (39.2x) | 552.1 (39.4x) |
+| tables | 262.3 | 249.9 (1.0x) | 243.3 (0.9x) | 360.7 (1.4x) | 351.5 (1.3x) |
+| text | 107.0 | 179.9 (1.7x) | 178.5 (1.7x) | 633.5 (5.9x) | 630.6 (5.9x) |
+| choices | 44.2 | 81.3 (1.8x) | 62.6 (1.4x) | 431.0 (9.7x) | 420.4 (9.5x) |
+| scan | 68.2 | 53.5 (0.8x) | 55.8 (0.8x) | 266.2 (3.9x) | 266.4 (3.9x) |
+| descend | 11.8 | 48.7 (4.1x) | 47.5 (4.0x) | 386.8 (32.9x) | 386.3 (32.9x) |
+| names | 168.3 | 231.4 (1.4x) | 227.1 (1.3x) | 370.3 (2.2x) | 364.6 (2.2x) |
+
+Every program starts 1.2 to 1.5 ms sooner, which is all of `startup`'s
+gain and most of `descend`'s. `choices` gains the most of the rest: no
+block made or freed for its 3.75 million shapes, no call of the kernel for
+`dot`'s. On `vm` it gains little (431 → 420 ms): most of its time is the
+typed engine's operations, not the blocks. Timed again, alternated, best
+of 15: `scan` the same (56.2 against 55.5 ms) and `descend` faster (48.6
+against 47.4); `records` slower, 48.4 against 50.5 ms (4%), in every
+series, also with `--no-cache` (55.7 against 59.1), with the machine code
+of its loop byte for byte the same (written out and compared) and its
+frames on the machine's stack (the native stack not zeroed is not it: the
+branch with `alloc_zeroed` back gives 49.5 against 49.3). In the profile
+its loop's own samples grow, not the kernel's: where its lists fall in
+memory, as far as this machine tells (§6.23 and §6.24 found the same of
+`lists` and `text` on `vm`).
+
+| `prom check --selfhost selfhost` (alternated) | before | after |
+|---|---|---|
+| `--no-cache`, user cache filled, `native` (best of 21) | 27.1 ms | 27.3 ms |
+| warm, `native` (best of 21) | 18.5 ms | 18.3 ms |
+| `--no-cache`, no user cache (compiles), `native` (best of 12) | 116.4 ms | 117.0 ms |
+| compiling the 328 selfhost flows (best of 12) | 64.9 ms | 65.5 ms |
+| `--no-cache`, `vm` (best of 9) | 82.7 ms | 82.8 ms |
+
+The selfhost check is the same: none of its choices is kept in place
+(each has an option holding a text or a list), and it kept its program
+before. `scripts/bench-selfhost.py --threshold 1.5`: 0.28 of the
+baseline.
+
+**Tried and dropped.**
+
+- **The project's files read on threads** (each source and its entry in
+  the cache of trees, up to four threads, the files numbered ahead): the
+  tree interpreter's start, which reads the same files and runs none of
+  the typed code, was the same or slower (5.27 against 5.50 ms, best of
+  120 alternated). Opening files did not get cheaper side by side; the
+  threads cost what they saved. Removed.
+- **Records in place up to 80 bytes**, again (§6.23 tried it before T24's
+  frames on the machine stack), which keeps `descend`'s `parsed` in the
+  caller's frame, given back through `out` (the "return into a slot the
+  caller gives" the ticket asked about: it is what a record in place
+  already is): `descend` 76 → 83 ms on a busy machine (best of 15
+  alternated). Each `set left to ...` and each `run ... with` then copies
+  the eleven words, where a block is one. Not kept.
+- **Returning more than a word in registers**, or the failure in a second
+  register: not built, for §6.24's reasons (Rust's side of a call reads
+  one word on Windows x64; every entry into a flow would need an adapter),
+  and because nothing in the profiles of `records` (no call left in its
+  loop) or `descend` (`parsed` is one word) passes through such a return.
+
+**What is left.** `records` (3.6x): the loop's code, about 70 instructions
+an item against Rust's 20, then freeing the old list (each item's `extra`
+word looked at) and growing the new one (nine times a round, `memmove`);
+a list made in a loop over another list could start with the other's
+room, which needs a new TIR instruction on every engine. `descend` (4.0x):
+the program's shape (§6.24): texts for codes, a `parsed` block made and
+freed per call, six pairs of registers saved per call. `choices`
+(1.4x): the list of 5 million items of 32 bytes is grown and written
+(Rust's are 24 bytes: no `extra` word), and the loop itself.
+`startup` (1.6x): starting the 9 MB executable (`prom
+--version` alone is 0.3 ms over Rust's do-nothing program), loading and
+checking the bench's project (10 files), reading the typed program and
+the code.
+
+**Risks.** A choice with fields kept in place relies on its pointers
+being the same for every option, which the bound guarantees (no option
+holds anything counted but the `extra` word); a later change that lets
+options hold texts in place must give the layout pointers that depend on
+the option, which nothing here supports. Every engine reads the option
+word of such a choice as a choice's: an even word is an answer outside
+the list, which only an `ask` can give and only the typed unit tests make
+(`Gen`'s answers outside the list; `pretend` refuses them). A project's
+typed program read from its cache is trusted as its machine code already
+is: found by a key naming the build of prom and every source, checked by
+its checksum, its flows verified as they are read. A program written by
+one build and read by another is a miss. A project of many flows gets a
+cache entry the size of its TIR (the bench's project: 10 KB); entries of
+earlier sources are left behind, as the native code's are. The cache's
+format changed (`prom-cache 7`): entries of earlier versions are misses.
+
+**Tested.** `tests/fixtures/offline/placed.prom` (new) on every engine:
+choices kept in place in lists (made, read, compared with `is` against
+another value and an option, kept twice), in records' fields and optional
+fields, changed with `with` (the record's and the choice's own), in lists
+of lists and a table, given as inputs and given back as results (JSON),
+as an `ask`'s answer through `pretend` (an option with fields and one
+without), beside a choice kept in a block; `prom run --input` with a
+value of one with an extra field, on `tree`, `vm` and `native`. The typed
+unit tests gain a choice kept in place (lists and tables of it, an
+optional one, a record holding one and an optional one) in every property
+they check (round trips, `is` against `==`, copies and drops, `from_dyn`
+against `conform`, images written and loaded back), under Miri, Stacked
+and Tree Borrows; `tvm::tests::miri_flows_run_typed` runs a list of them
+made and compared, and a choice kept in a block (the test's `shape` is in
+place now), under Miri, Stacked and Tree Borrows. `tests/fixtures/typed/tir.dump`
+changed where its `shape` is now in place (offsets and the frame). The
+whole suite; `tests/engines.rs`, `tests/selfhost.rs`,
+`tests/selfhost_parser.rs` and the typed engine's tests built for x86_64
+and run under Rosetta, with `scripts/bench.py`'s checksums on `native` and
+`vm`, `tests/fixtures/offline/placed.prom` and `scripts/native-smoke.sh`
+there; `scripts/bench.py` on all five engines (every checksum Rust's);
+`--selfhost=compare`, `check` and `test --offline`, `native` and
+`vm`, cold, warm and `--no-cache`, on every example and `selfhost/` (120
+runs), and on the 60 `.prom` files with characters not ASCII (both
+engines, `--no-cache`, all `same:`); `tests/selfhost_parser.rs` on 3,000
+broken inputs for two seeds, on `native` and `vm`;
+`scripts/native-smoke.sh`; `scripts/bench-selfhost.py --threshold 1.5`;
+clippy by default, without default features and for the playground in
+WebAssembly.
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged
@@ -5253,3 +5512,4 @@ cargo test --release --test typed_proto -- --ignored --nocapture --test-threads=
 | T22 | Flows in place in loops, blocks made and freed for less | A flow of up to 48 instructions, or one that makes records kept in place with `with`, put in place as the only call of a loop; integer constants not held in registers; `add`'s check in two branches; blocks carved from the arena's chunk in native code; records written once, without zeroing; lists of choices freed by option (§6.23). | T21 | The same results on every engine (flows put in place at the depth limit, failing, with extra fields; records made in blocks let go; blocks past a chunk; choices let go), on aarch64 and x86_64; Miri on the drops; `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `native`: `records` 5.9x → 3.7x Rust, `choices` 2.4x → 1.8x, `scan` 1.1x → 0.8x, `descend` 4.6x → 4.3x, `collatz` 1.8x → 1.7x; `vm`: `records` 54x → 40x, `scan` 4.4x → 3.7x (measured) |
 | T23 | The typed virtual machine faster | `div` and `rem` as operations, by constants without checks; the step of a loop over integers one operation; comparisons without a branch; `with`, `add`, fields of options, narrowings and tables in the loop; switches on options by a table and on texts by a hash; tests of `missing` fused with their branch; copies read in place further on; short blocks in place of jumps to them; calls and returns with less to look up (§6.22). | T6 | The same results on every engine (a flow of the new operations on generated values and at their edges, `div` and `rem` at theirs); Miri on the typed VM; `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `vm`: `loops` 16.7x → 4.6x Rust, `collatz` 38.5x → 22.2x, `choices` 18.0x → 9.7x, `records` 82.7x → 55.5x, `lists` 6.8x → 4.2x; `--no-cache` selfhost check on `vm` 99.6 → 85.3 ms (measured) |
 | T24 | Cheaper calls | A small flow that runs itself put in place in itself once, its calls and `deep` made `more` levels below the flow's own on every engine (which also fixes `deep` in flows put in place in flows put in place); frames of up to 4 KB slots of the function's frame on the machine's stack (§6.24). | T22, T23 | The same results on every engine (flows running themselves at the depth limit and one past it, through either run, holding values, failing), on aarch64 and x86_64; Miri on the typed VM; `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `native`: `fib` 2.6x → 1.6x Rust, `descend` 4.3x → 4.2x; `vm`: `fib` 19.0x → 14.7x (measured) |
+| T25 | Choices in place, a run that starts sooner | Choices with fields whose options hold only integers, numbers and yes/no kept in place (the option word, the `extra` word, the fields; the same pointers for every option) on every engine, in the cache's images and their check; a project's typed program kept in its cache, its machine code read ahead, the native stack not zeroed (§6.25). | T22, T24 | The same results on every engine (choices in place in lists, records, optional fields, lists of lists and tables, changed with `with`, compared, as inputs, results and answers), on aarch64 and x86_64; Miri on `typed::` and the typed VM; `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `native`: `choices` 1.8x → 1.4x Rust, `startup` 2.1x → 1.6x; `records` 3.5x → 3.6x, `descend` 4.1x → 4.0x (measured) |

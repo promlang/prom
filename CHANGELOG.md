@@ -6,6 +6,35 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ## [Unreleased]
 
+### Changed
+
+- Choices with fields are kept in place when their options hold only
+  integers, numbers and yes/no, and a run starts sooner (PROM-83, M9 T25;
+  spec/typed.md §6.25). Profiled first. A value of such a choice (each
+  option's fields at most 48 bytes) is now kept where it is, in a list's
+  items, a record's fields or a register, as a record kept in place is:
+  its option word, its `extra` word, then the option's fields. Making one
+  allocates nothing, and a list of them is freed without a block for each
+  item. Every engine, the cache's images and their check, and the
+  conversions to and from JSON handle it; a choice with an option that
+  holds a text, a list or any other value is kept in a block as before.
+  A project's typed program (its type table and every flow's TIR) is now
+  kept in its `.prom-cache/`, as the selfhost programs' already was, so a
+  run no longer lowers, owns and verifies every flow of the project; the
+  machine code is read and loaded on a thread of its own meanwhile; and
+  the native engine's stack is no longer zeroed when it is made. Measured
+  on `scripts/bench.py` (Apple M1 Max, a shared machine, best of 10, ratio
+  to Rust on `native`): `startup` 6.4 → 4.9 ms (2.1x → 1.6x; `vm` 5.8 →
+  4.6 ms), `choices` 81 → 63 ms (1.8x → 1.4x), and every other program
+  about 1.3 ms sooner; `descend` 48.7 → 47.5 ms (4.1x → 4.0x). `records`
+  is 3-4% slower (48.4 → 50.5 ms when timed alone) with the machine code
+  of its loop unchanged (where its lists fall in memory, as far as can be
+  told). The selfhost check and compile time are unchanged. Why `startup`
+  grew from 6.0 ms (0.9) to 7.0 ms (0.10.0): mostly the machine; run side
+  by side, 0.9 starts 0.2 ms sooner, the time the typed program took to
+  make then (now read from the cache instead). The cache format changed
+  (`prom-cache 7`): earlier entries are misses.
+
 ## [0.10.0] - 2026-12-05
 
 prom is measured against Rust now, not only against itself: twelve small
