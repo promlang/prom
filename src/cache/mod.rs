@@ -565,8 +565,10 @@ pub(crate) fn entry_path(root: &Path, kind: &str, key: &str, text: &str) -> Path
 /// (before kept TIR had the steps of loops and room made for lists, §6.26),
 /// `prom-cache 8` (before a flow's machine code said where it starts in
 /// its bytes, §6.27), `prom-cache 9` (before the cold paths of flows made
-/// their constants from the context's word that is always 0, §6.28).
-const MAGIC: &[u8] = b"prom-cache 10\n";
+/// their constants from the context's word that is always 0, §6.28),
+/// `prom-cache 10` (before the frame's addresses and constants were made
+/// where they are used, after Cranelift's optimizations, §6.29).
+const MAGIC: &[u8] = b"prom-cache 11\n";
 
 /// An entry: the magic line, the key, the source text, a checksum of the
 /// payload ([`bytes::sum`]), then the payload.
@@ -683,7 +685,7 @@ mod tests {
             .extend_from_slice(&fnv(FNV_START, b"payload").to_le_bytes());
         w.buf.extend_from_slice(b"payload");
         assert_eq!(entry_payload(&w.buf, "k", "text"), None);
-        for before in [
+        let earlier: [&[u8]; 9] = [
             b"prom-cache 2\n",
             b"prom-cache 3\n",
             b"prom-cache 4\n",
@@ -692,7 +694,9 @@ mod tests {
             b"prom-cache 7\n",
             b"prom-cache 8\n",
             b"prom-cache 9\n",
-        ] {
+            b"prom-cache 10\n",
+        ];
+        for before in earlier {
             let mut old = before.to_vec();
             old.extend_from_slice(&e[MAGIC.len()..]);
             assert_eq!(entry_payload(&old, "k", "text"), None);

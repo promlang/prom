@@ -20,7 +20,7 @@
 
 use super::super::{Flow, Program, Slot};
 use super::{
-    CHUNK_BITS, CTX_ARENA, CTX_DEPTH, CTX_EMPTY_LIST, CTX_FAILED, CTX_KERNEL, CTX_STACK, CTX_ZERO,
+    CHUNK_BITS, CTX_ARENA, CTX_DEPTH, CTX_EMPTY_LIST, CTX_FAILED, CTX_KERNEL, CTX_STACK,
     ENV_CALLEES, ENV_CODE, ENV_POOL, K, KERNEL_SIGS, Pool, STACK_CUR, fail, ptr,
 };
 use crate::runtime::MAX_DEPTH;
@@ -35,79 +35,215 @@ use crate::value::{TEXT_BYTES_AT, TEXT_DATA_AT, TEXT_SIZE_AT, Text, Value};
 use cranelift_codegen::cursor::{Cursor, FuncCursor};
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
-    AbiParam, AtomicRmwOp, Block, Function, InstBuilder, InstructionData, MemFlagsData, SigRef,
-    Signature, StackSlotData, StackSlotKind, Type, Value as V, types,
+    AbiParam, AtomicRmwOp, Block, Function, InstBuilder, InstructionData, MemFlagsData, Opcode,
+    SigRef, Signature, StackSlot, StackSlotData, StackSlotKind, Type, Value as V, types,
 };
 use cranelift_codegen::isa::CallConv;
 use cranelift_frontend::{FunctionBuilder, Switch, Variable};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-/// Gives the cold blocks of `func` (a flow's function, built) constants of
-/// their own: each integer constant an instruction of a cold block hands
-/// on (a store, a call, a jump, an atomic operation, a return), wherever
-/// it was made, is made again in that block from the context's word that
-/// is always 0 ([`super::CTX_ZERO`]), a load the code generator cannot see
-/// through (spec/typed.md §6.28).
+/// Makes again, where they are used, what Cranelift's optimizations
+/// (already run on `func`) made once for a whole flow and would otherwise
+/// be held in a register calls keep (spec/typed.md §6.29):
 ///
-/// Cranelift merges equal constants across the function, and places the
-/// one a loop uses before the loop, where it is then not made again in
-/// the blocks that need it in a register (a constant placed there loses
-/// its mark of one to make again in each block). The `0` a hot loop
-/// compares with and every loop's failure paths pass to the kernel (the
-/// numbers of a failure, a register not set yet written to the frame for
-/// an unwind) was so one value, held in a register the calls keep from
-/// the first loop to the last failure path: a register the loops' own
-/// values did not get (`lists` kept its sum in the frame).
-pub(crate) fn cold_constants(func: &mut Function) {
-    let entry = func.layout.entry_block().expect("the entry");
-    let ctx = func.dfg.block_params(entry)[0];
-    let blocks: Vec<Block> = func.layout.blocks().collect();
-    let mut made: HashMap<(Type, i64), V> = HashMap::new();
-    for bl in blocks {
-        if !func.layout.is_cold(bl) {
-            continue;
+/// - **The addresses in the frame.** A frame on the machine's stack is a
+///   slot of the function's own frame, its address one value (`stack_addr`)
+///   for the whole flow, and so are the addresses of its registers made
+///   from it (`iadd` of a constant): a load or a store takes the slot's
+///   offset in its own address, but the address given to a call (the
+///   kernel reads registers there) or kept is a value, merged by Cranelift
+///   with every other use of it and placed before the first loop. Each such
+///   use is given an address made right before it from the slot (one
+///   addition to the stack pointer); what loads and stores took through an
+///   addition is made from the slot too, so they take it in theirs.
+/// - **Constants.** An integer constant an instruction uses, made in
+///   another block or before a call of the instruction's block, is made
+///   again in the block after the last call before the use. Cranelift
+///   means to make a constant again in each block that uses it, but not
+///   one it placed before a loop (merged with the hot paths' and held, in
+///   cold blocks too: spec/typed.md §6.28), and never after a call in a
+///   block. A use that takes it as an immediate costs nothing more.
+///
+/// Run after `Context::optimize` and before the code is lowered without
+/// optimizing again (which would merge them back).
+pub(crate) fn after_optimizing(func: &mut Function) {
+    frame_addresses(func);
+    local_constants(func);
+}
+
+/// The slot and offset of every value of `func` that is an address in a
+/// slot: a `stack_addr`, or one plus a constant.
+fn slot_addresses(func: &Function) -> HashMap<V, (StackSlot, i64)> {
+    let mut at: HashMap<V, (StackSlot, i64)> = HashMap::new();
+    loop {
+        let before = at.len();
+        for bl in func.layout.blocks() {
+            for inst in func.layout.block_insts(bl) {
+                let found = match func.dfg.insts[inst] {
+                    InstructionData::StackAddr {
+                        opcode: Opcode::StackAddr,
+                        stack_slot,
+                        offset,
+                    } => Some((stack_slot, i64::from(i32::from(offset)))),
+                    InstructionData::Binary {
+                        opcode: Opcode::Iadd,
+                        args,
+                    } => {
+                        let [a, b] = args.map(|v| func.dfg.resolve_aliases(v));
+                        let base = at.get(&a).map(|&p| (p, b)).or(at.get(&b).map(|&p| (p, a)));
+                        base.and_then(|((ss, o), k)| {
+                            iconst_of(func, k).map(|(_, n)| (ss, o.wrapping_add(n)))
+                        })
+                    }
+                    _ => None,
+                };
+                if let Some(p) = found {
+                    at.insert(func.dfg.first_result(inst), p);
+                }
+            }
         }
-        made.clear();
+        if at.len() == before {
+            return at;
+        }
+    }
+}
+
+/// The type and value of `v` when an `iconst` of an integer type makes it.
+fn iconst_of(func: &Function, v: V) -> Option<(Type, i64)> {
+    let v = func.dfg.resolve_aliases(v);
+    let def = func.dfg.value_def(v).inst()?;
+    match func.dfg.insts[def] {
+        InstructionData::UnaryImm {
+            opcode: Opcode::Iconst,
+            imm,
+        } if func.dfg.value_type(v).is_int() => Some((func.dfg.value_type(v), imm.bits())),
+        _ => None,
+    }
+}
+
+/// See [`after_optimizing`]: each address in a slot used other than as a
+/// load's or a store's address, by an instruction other than one making
+/// another, is made right before its use from the slot.
+fn frame_addresses(func: &mut Function) {
+    let at = slot_addresses(func);
+    if at.is_empty() {
+        return;
+    }
+    let blocks: Vec<Block> = func.layout.blocks().collect();
+    for bl in blocks {
         let insts: Vec<_> = func.layout.block_insts(bl).collect();
         for inst in insts {
-            let op = func.dfg.insts[inst].opcode();
-            let hands_on = op.is_branch()
-                || op.is_call()
-                || op.is_return()
-                || op.can_store()
-                || op.other_side_effects();
-            if !hands_on {
+            let results = func.dfg.inst_results(inst);
+            if results.len() == 1 && at.contains_key(&results[0]) {
+                // One made from another: unused once its uses are made anew.
                 continue;
             }
+            // The operand a load or a store takes as its address, which
+            // takes a `stack_addr` in its own (not an addition).
+            let address = match func.dfg.insts[inst] {
+                InstructionData::Load { arg, .. } => Some(arg),
+                InstructionData::Store { args, .. } => Some(args[1]),
+                _ => None,
+            };
             let mut again: HashMap<V, V> = HashMap::new();
             let values: Vec<V> = func.dfg.inst_values(inst).collect();
             for v in values {
                 let r = func.dfg.resolve_aliases(v);
-                let Some(def) = func.dfg.value_def(r).inst() else {
+                let Some(&(ss, off)) = at.get(&r) else {
                     continue;
                 };
-                let InstructionData::UnaryImm { imm, .. } = func.dfg.insts[def] else {
-                    continue;
-                };
-                let ty = func.dfg.value_type(r);
-                if !ty.is_int() || again.contains_key(&v) {
+                if again.contains_key(&v) {
                     continue;
                 }
-                let n = imm.bits();
+                let direct = matches!(
+                    func.dfg
+                        .value_def(r)
+                        .inst()
+                        .map(|d| func.dfg.insts[d].opcode()),
+                    Some(Opcode::StackAddr)
+                );
+                if direct
+                    && address == Some(v)
+                    && func.dfg.inst_values(inst).filter(|&x| x == v).count() == 1
+                {
+                    continue;
+                }
+                let size = i64::from(func.sized_stack_slots[ss].size);
+                if !(0..=size).contains(&off) {
+                    continue;
+                }
+                let mut pos = FuncCursor::new(func).at_inst(inst);
+                let x = pos.ins().stack_addr(I64, ss, off as i32);
+                again.insert(v, x);
+            }
+            if !again.is_empty() {
+                func.dfg
+                    .map_inst_values(inst, |v| again.get(&v).copied().unwrap_or(v));
+            }
+        }
+    }
+    // The addresses no longer used (those the others were made from),
+    // removed: nothing would lower them, but a reader of the function
+    // would see them held.
+    loop {
+        let mut used: HashSet<V> = HashSet::new();
+        for bl in func.layout.blocks() {
+            for inst in func.layout.block_insts(bl) {
+                used.extend(
+                    func.dfg
+                        .inst_values(inst)
+                        .map(|v| func.dfg.resolve_aliases(v)),
+                );
+            }
+        }
+        let mut dead = vec![];
+        for bl in func.layout.blocks() {
+            for inst in func.layout.block_insts(bl) {
+                let r = func.dfg.inst_results(inst);
+                if r.len() == 1 && at.contains_key(&r[0]) && !used.contains(&r[0]) {
+                    dead.push(inst);
+                }
+            }
+        }
+        if dead.is_empty() {
+            return;
+        }
+        for inst in dead {
+            func.layout.remove_inst(inst);
+        }
+    }
+}
+
+/// See [`after_optimizing`]: each integer constant an instruction uses,
+/// made in another block or before a call of its own, is made again in
+/// its block after the last call before it (once there for each value).
+fn local_constants(func: &mut Function) {
+    let blocks: Vec<Block> = func.layout.blocks().collect();
+    let mut made: HashMap<(Type, i64), V> = HashMap::new();
+    // The constants made in the block since its last call.
+    let mut here: HashSet<V> = HashSet::new();
+    for bl in blocks {
+        made.clear();
+        here.clear();
+        let insts: Vec<_> = func.layout.block_insts(bl).collect();
+        for inst in insts {
+            let mut again: HashMap<V, V> = HashMap::new();
+            let values: Vec<V> = func.dfg.inst_values(inst).collect();
+            for v in values {
+                let Some((ty, n)) = iconst_of(func, v) else {
+                    continue;
+                };
+                let r = func.dfg.resolve_aliases(v);
+                if here.contains(&r) || again.contains_key(&v) {
+                    continue;
+                }
                 let x = match made.get(&(ty, n)) {
                     Some(&x) => x,
                     None => {
                         let mut pos = FuncCursor::new(func).at_inst(inst);
-                        let zero = match made.get(&(ty, 0)) {
-                            Some(&z) => z,
-                            None => pos.ins().load(ty, mem(), ctx, CTX_ZERO),
-                        };
-                        made.insert((ty, 0), zero);
-                        let x = match n {
-                            0 => zero,
-                            _ => pos.ins().iadd_imm_s(zero, n),
-                        };
+                        let x = pos.ins().iconst(ty, n);
                         made.insert((ty, n), x);
+                        here.insert(x);
                         x
                     }
                 };
@@ -116,6 +252,12 @@ pub(crate) fn cold_constants(func: &mut Function) {
             if !again.is_empty() {
                 func.dfg
                     .map_inst_values(inst, |v| again.get(&v).copied().unwrap_or(v));
+            }
+            if func.dfg.insts[inst].opcode().is_call() {
+                made.clear();
+                here.clear();
+            } else if func.dfg.insts[inst].opcode() == Opcode::Iconst {
+                here.insert(func.dfg.first_result(inst));
             }
         }
     }

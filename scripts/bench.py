@@ -117,7 +117,7 @@ user_cache = os.path.join(work, "user-cache")
 os.makedirs(user_cache)
 
 base_env = dict(os.environ)
-for k in ["PROM_ENGINE", "PROM_INTERP", "PROM_NATIVE_BACKGROUND", "PROM_PERF_MAP"]:
+for k in ["PROM_ENGINE", "PROM_INTERP", "PROM_NATIVE_BACKGROUND", "PROM_PERF_MAP", "PROM_NATIVE_CLIF"]:
     base_env.pop(k, None)
 base_env["PROM_CACHE_DIR"] = user_cache
 
