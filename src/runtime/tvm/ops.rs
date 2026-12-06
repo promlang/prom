@@ -179,6 +179,36 @@ pub(super) enum Op {
         t: u32,
         f: u32,
     },
+    /// [`Op::BrICmpK`] whose place `t` is a [`Op::Tick`] of the counter at
+    /// `counter` (the round of a `repeat while` starting): the tick made
+    /// here, then on to the place after it.
+    BrICmpKTick {
+        op: CmpOp,
+        a: u32,
+        k: i32,
+        t: u32,
+        f: u32,
+        counter: u32,
+    },
+    /// `IAndK` then [`Op::BrICmpK`] `==` (`eq`) or `!=` on what it gave
+    /// (read nowhere else): `a & m` compared with `k` (`rem(x, 2^n) is
+    /// k`).
+    BrAndK {
+        a: u32,
+        m: u32,
+        k: i32,
+        eq: bool,
+        t: u32,
+        f: u32,
+    },
+    /// `IMulK` then `IAddK` of what it gave (read nowhere else): `a * m +
+    /// c`, checked.
+    IMulAddK {
+        dst: u32,
+        a: u32,
+        m: i32,
+        c: i32,
+    },
     Not {
         dst: u32,
         a: u32,
@@ -387,13 +417,30 @@ pub(super) enum Op {
     With {
         plan: u32,
     },
+    /// [`Op::With`] by plan `plan` of a record kept in place, then
+    /// [`Op::Push`] of it (read nowhere else) to the list at `list` (of
+    /// type `ty`): made in the list's room when there is some.
+    WithPush {
+        plan: u32,
+        list: u32,
+        ty: TypeId,
+    },
+    /// [`Op::Record`] by plan `plan` of a record kept in place, then
+    /// [`Op::Push`] of it as [`Op::WithPush`].
+    RecordPush {
+        plan: u32,
+        list: u32,
+        ty: TypeId,
+    },
     /// `Inst::Push` of a value of `size` bytes at `val` to the list at
-    /// `list` (of type `ty`).
+    /// `list` (of type `ty`); `once` when nothing else reads the value's
+    /// register (for [`Op::WithPush`]).
     Push {
         list: u32,
         val: u32,
         size: u32,
         ty: TypeId,
+        once: bool,
     },
     /// `Inst::Narrow` of a value whose `missing` is told by one word or
     /// byte at `off` in it (`kind` 0: a null word, 1: a word 1, 2: byte
@@ -442,15 +489,20 @@ pub(super) enum Op {
         key: u32,
         item: TypeId,
     },
-    /// `Switch` on register `src` with table `table`.
+    /// `Switch` on register `src` with table `table`; the block it goes
+    /// to starts at [`Code::starts`] `base` + its number (`base` is not 0
+    /// in the lane without `Deep`, [`Code::deep`]).
     Switch {
         src: Reg,
         table: u32,
+        base: u32,
     },
-    /// `Switch` on the text at `src` by [`Code::texts`] `sw`.
+    /// `Switch` on the text at `src` by [`Code::texts`] `sw` (`base` as
+    /// [`Op::Switch`]'s).
     SwitchText {
         src: u32,
         sw: u32,
+        base: u32,
     },
     /// `Ret` or `Yield` of register `src`, at `at`, of `size` bytes.
     Ret {
@@ -484,8 +536,15 @@ pub(super) struct Code {
     pub ops: Box<[Op]>,
     /// For each operation that may fail, its unwind ([`Tir::unwinds`]).
     pub unwind: Box<[u32]>,
-    /// Where each block starts in `ops`.
+    /// Where each block starts in `ops`; with `deep`, then where each
+    /// starts in the second lane.
     pub starts: Box<[u32]>,
+    /// The number of blocks.
+    pub blocks: u32,
+    /// Of a flow with `Deep`s, the most levels one looks below the flow's
+    /// own: `ops` then holds every block twice, the second time (the
+    /// second lane) without them, for a frame none of them can fail in.
+    pub deep: Option<u32>,
     /// The instructions [`Op::Slow`] runs.
     pub insts: Box<[Inst]>,
     pub pool: Box<[W]>,
@@ -499,6 +558,21 @@ pub(super) struct Code {
     pub withs: Box<[WithPlan]>,
     /// The places [`Op::SwitchOption`] goes to.
     pub jumps: Box<[Box<[u32]>]>,
+}
+
+impl Code {
+    /// Where a frame at depth `depth` starts running block `b`: in the
+    /// second lane when no `Deep` can fail at that depth.
+    #[inline(always)]
+    pub fn start(&self, b: BlockId, depth: usize) -> usize {
+        let lane = match self.deep {
+            Some(more) if depth + (more as usize) < MAX_DEPTH => self.blocks as usize,
+            _ => 0,
+        };
+        // SAFETY: `starts` holds a place for each block in each lane.
+        debug_assert!(lane + (b as usize) < self.starts.len());
+        unsafe { *self.starts.get_unchecked(lane + b as usize) as usize }
+    }
 }
 
 /// One or several `Inst::With` in a row on one record (each but the last
@@ -566,7 +640,11 @@ impl TextSwitch {
     pub fn find(&self, w: [u64; 2]) -> Option<BlockId> {
         if self.shift == 0 {
             // A few cases: in turn.
-            return self.short.iter().find(|(k, _)| *k == w).map(|(_, b)| *b);
+            return self
+                .short
+                .iter()
+                .find(|(k, _)| same2(*k, w))
+                .map(|(_, b)| *b);
         }
         let mask = self.short.len() - 1;
         let mut i = self.place(w);
@@ -575,12 +653,19 @@ impl TextSwitch {
             if b == Self::FREE {
                 return None;
             }
-            if k == w {
+            if same2(k, w) {
                 return Some(b);
             }
             i = (i + 1) & mask;
         }
     }
+}
+
+/// Whether two pairs of words are the same (word by word: no call of
+/// `PartialEq` where the code is made small).
+#[inline(always)]
+fn same2(a: [u64; 2], b: [u64; 2]) -> bool {
+    a[0] == b[0] && a[1] == b[1]
 }
 
 /// The switches on texts of at most this many cases look for theirs in
@@ -714,6 +799,9 @@ struct Regs {
     /// How many instructions and terminators read each register, and
     /// unwinds name it.
     uses: Vec<u32>,
+    /// `uses`, without the `With`s that write the register (which count
+    /// as reading it: they may change it in place).
+    reads: Vec<u32>,
     /// The integer of a register of type `integer` written once, by a
     /// constant.
     int: Vec<Option<i64>>,
@@ -731,6 +819,7 @@ impl Regs {
             defs[r as usize] += 1;
         }
         let mut konst: Vec<Option<u32>> = vec![None; n];
+        let mut with_dsts = vec![0u32; n];
         for b in &tir.blocks {
             for i in &b.code {
                 tir.defs_uses(i, &mut |r| uses[r as usize] += 1, &mut |r| {
@@ -738,6 +827,9 @@ impl Regs {
                 });
                 if let Inst::Const { dst, k } = *i {
                     konst[dst as usize] = Some(k);
+                }
+                if let Inst::With { dst, .. } = *i {
+                    with_dsts[dst as usize] += 1;
                 }
                 if let Inst::Together { t } = *i {
                     for &(r, _) in tir.togethers[t as usize].iter() {
@@ -766,7 +858,13 @@ impl Regs {
                 _ => {}
             }
         }
-        Regs { uses, int, text }
+        let reads = uses.iter().zip(&with_dsts).map(|(u, w)| u - w).collect();
+        Regs {
+            uses,
+            reads,
+            int,
+            text,
+        }
     }
 }
 
@@ -904,6 +1002,7 @@ fn writes(op: &Op) -> Option<(u32, u32)> {
         | Op::IRemK { dst, .. }
         | Op::IShrK { dst, .. }
         | Op::IAndK { dst, .. }
+        | Op::IMulAddK { dst, .. }
         | Op::ICmp { dst, .. }
         | Op::ICmpX { dst, .. }
         | Op::Not { dst, .. }
@@ -1100,11 +1199,56 @@ pub(super) fn decode(
                         };
                         push(&mut ops, &mut unwind, op);
                     } else {
-                        push(
-                            &mut ops,
-                            &mut unwind,
-                            copy_op(at(dst), at(src) + f.offset as u32, n),
-                        );
+                        // A field of a record the operation just before
+                        // copied out of a block, read only here: read from
+                        // the block.
+                        let boxed_from = match ops.last() {
+                            _ if ops.len() <= start as usize || regs.uses[src as usize] != 1 => {
+                                None
+                            }
+                            Some(
+                                &(Op::Boxed24 {
+                                    dst: d,
+                                    src: b,
+                                    off,
+                                }
+                                | Op::BoxedN {
+                                    dst: d,
+                                    src: b,
+                                    off,
+                                    ..
+                                }),
+                            ) if d == at(src) => Some((b, off + f.offset as u32)),
+                            _ => None,
+                        };
+                        match boxed_from {
+                            Some((b, off)) => {
+                                *ops.last_mut().expect("the copy") = match n {
+                                    8 => Op::Boxed8 {
+                                        dst: at(dst),
+                                        src: b,
+                                        off,
+                                    },
+                                    24 => Op::Boxed24 {
+                                        dst: at(dst),
+                                        src: b,
+                                        off,
+                                    },
+                                    n => Op::BoxedN {
+                                        dst: at(dst),
+                                        src: b,
+                                        off,
+                                        size: n as u32,
+                                    },
+                                };
+                                *unwind.last_mut().expect("the copy's unwind") = u;
+                            }
+                            None => push(
+                                &mut ops,
+                                &mut unwind,
+                                copy_op(at(dst), at(src) + f.offset as u32, n),
+                            ),
+                        }
                     }
                 }
                 Inst::Const { dst, k: c } => {
@@ -1398,10 +1542,17 @@ pub(super) fn decode(
                     let (s, t) = (at(src), ty(src));
                     let op = match (&*l.get(t).pointers, dup) {
                         ([], _) => None,
-                        ([Ptr::Block(0, _)], true) => Some(Op::DupBlock { src: s }),
-                        ([Ptr::Block(0, bt)], false) => Some(Op::DropBlock { src: s, ty: *bt }),
-                        ([Ptr::Text(0)], true) => Some(Op::DupText { src: s }),
-                        ([Ptr::Text(0)], false) => Some(Op::DropText { src: s }),
+                        // One pointer, at any offset (a record kept in
+                        // place with one text, or only its `extra` word).
+                        ([Ptr::Block(k, _) | Ptr::Extra(k)], true) => {
+                            Some(Op::DupBlock { src: s + *k as u32 })
+                        }
+                        ([Ptr::Block(k, bt)], false) => Some(Op::DropBlock {
+                            src: s + *k as u32,
+                            ty: *bt,
+                        }),
+                        ([Ptr::Text(k)], true) => Some(Op::DupText { src: s + *k as u32 }),
+                        ([Ptr::Text(k)], false) => Some(Op::DropText { src: s + *k as u32 }),
                         (_, true) => Some(Op::Dup { src: s, ty: t }),
                         (_, false) => Some(Op::Drop { src: s, ty: t }),
                     };
@@ -1614,8 +1765,11 @@ pub(super) fn decode(
                     let s = at(src) + f.offset as u32;
                     let op = match &*l.get(f.ty).pointers {
                         [] => None,
-                        [Ptr::Block(0, bt)] => Some(Op::DropBlock { src: s, ty: *bt }),
-                        [Ptr::Text(0)] => Some(Op::DropText { src: s }),
+                        [Ptr::Block(k, bt)] => Some(Op::DropBlock {
+                            src: s + *k as u32,
+                            ty: *bt,
+                        }),
+                        [Ptr::Text(k)] => Some(Op::DropText { src: s + *k as u32 }),
                         _ => Some(Op::Drop { src: s, ty: f.ty }),
                     };
                     if let Some(op) = op {
@@ -1698,6 +1852,7 @@ pub(super) fn decode(
                             val: at(val),
                             size: l.get(item).size as u32,
                             ty: ty(list),
+                            once: regs.reads[val as usize] == 1,
                         },
                     )
                 }
@@ -1860,9 +2015,14 @@ pub(super) fn decode(
                         Op::SwitchText {
                             src: at(src),
                             sw: (texts.len() - 1) as u32,
+                            base: 0,
                         }
                     }
-                    None => Op::Switch { src, table },
+                    None => Op::Switch {
+                        src,
+                        table,
+                        base: 0,
+                    },
                 },
                 kind @ (Kind::Choice { .. } | Kind::Variant(_)) => {
                     let sw = &tir.switches[table as usize];
@@ -1895,10 +2055,18 @@ pub(super) fn decode(
                                 variant: matches!(kind, Kind::Variant(v) if !v.in_place),
                             }
                         }
-                        _ => Op::Switch { src, table },
+                        _ => Op::Switch {
+                            src,
+                            table,
+                            base: 0,
+                        },
                     }
                 }
-                _ => Op::Switch { src, table },
+                _ => Op::Switch {
+                    src,
+                    table,
+                    base: 0,
+                },
             },
             Term::Ret { src } | Term::Yield { src } => Op::Ret {
                 src,
@@ -1964,22 +2132,160 @@ pub(super) fn decode(
         };
         let (mut new_ops, mut new_unwind) = (Vec::with_capacity(ops.len()), vec![]);
         let mut new_starts = vec![0u32; starts.len()];
+        // A `Push` of the record kept in place the operation just before
+        // in the block made (`With`, `Record`), read nowhere else: the
+        // record made in the list's room ([`Op::WithPush`]).
+        let made_in = |last: Option<&Op>, op: &Op| -> Option<Op> {
+            let &Op::Push {
+                list,
+                val,
+                ty,
+                once: true,
+                ..
+            } = op
+            else {
+                return None;
+            };
+            match last {
+                Some(&Op::With { plan })
+                    if withs[plan as usize].dst == val && !withs[plan as usize].boxed =>
+                {
+                    Some(Op::WithPush { plan, list, ty })
+                }
+                Some(&Op::Record { plan })
+                    if records[plan as usize].dst == val
+                        && matches!(
+                            records[plan as usize].how,
+                            RecordHow::InPlace | RecordHow::InPlaceVariant { .. }
+                        ) =>
+                {
+                    Some(Op::RecordPush { plan, list, ty })
+                }
+                _ => None,
+            }
+        };
         for (b, start) in new_starts.iter_mut().enumerate() {
             *start = new_ops.len() as u32;
+            let emit = |new_ops: &mut Vec<Op>, new_unwind: &mut Vec<u32>, p: usize| {
+                let last = new_ops
+                    .len()
+                    .checked_sub(1)
+                    .filter(|&k| k >= *start as usize);
+                if let Some(op) = made_in(last.map(|k| &new_ops[k]), &ops[p]) {
+                    // It fails (it does not) where the record's operation
+                    // does.
+                    *new_ops.last_mut().expect("the record's operation") = op;
+                    return;
+                }
+                // A switch on a choice its block just wrote a constant
+                // to (a flow put in place that gives one): a jump.
+                let op = match (last.map(|k| new_ops[k]), ops[p]) {
+                    (
+                        Some(Op::Word { dst, w }),
+                        Op::SwitchOption {
+                            src,
+                            tab,
+                            variant: false,
+                        },
+                    ) if dst == src && w & 1 == 1 => {
+                        let tab = &jumps[tab as usize];
+                        Op::Jmp {
+                            to: tab[((w >> 1) as usize).min(tab.len() - 1)],
+                        }
+                    }
+                    (_, op) => op,
+                };
+                new_ops.push(op);
+                new_unwind.push(unwind[p]);
+            };
             for p in range(b) {
                 if let Op::Jmp { to } = ops[p] {
                     let r = range(to as usize);
                     if (1..=SHORT_BLOCK).contains(&r.len()) && ends(&ops[r.end - 1]) {
-                        new_ops.extend_from_slice(&ops[r.clone()]);
-                        new_unwind.extend_from_slice(&unwind[r]);
+                        for q in r {
+                            emit(&mut new_ops, &mut new_unwind, q);
+                        }
                         continue;
                     }
                 }
-                new_ops.push(ops[p]);
-                new_unwind.push(unwind[p]);
+                emit(&mut new_ops, &mut new_unwind, p);
             }
         }
         (ops, unwind, starts) = (new_ops, new_unwind, new_starts);
+    }
+    // Integer operations and their branch, in pairs: `IAndK` then a
+    // branch on what it gave, `IMulK` then `IAddK` of what it gave (each
+    // read nowhere else, and failing, if at all, with one unwind).
+    {
+        let once = |at: u32| reg_at.get(&at).is_some_and(|&r| regs.uses[r as usize] == 1);
+        let (mut new_ops, mut new_unwind): (Vec<Op>, Vec<u32>) =
+            (Vec::with_capacity(ops.len()), Vec::with_capacity(ops.len()));
+        let mut new_starts = vec![0u32; starts.len()];
+        for (b, start) in new_starts.iter_mut().enumerate() {
+            *start = new_ops.len() as u32;
+            let end = starts.get(b + 1).map_or(ops.len(), |&e| e as usize);
+            for p in starts[b] as usize..end {
+                let last = (new_ops.len() > *start as usize).then(|| new_ops[new_ops.len() - 1]);
+                let fused = match (last, ops[p]) {
+                    (
+                        Some(Op::IAndK { dst, a, m }),
+                        Op::BrICmpK {
+                            op: op @ (CmpOp::Eq | CmpOp::Ne),
+                            a: x,
+                            k,
+                            t,
+                            f,
+                        },
+                    ) if x == dst && once(dst) && u32::try_from(m).is_ok() => Some(Op::BrAndK {
+                        a,
+                        m: m as u32,
+                        k,
+                        eq: op == CmpOp::Eq,
+                        t,
+                        f,
+                    }),
+                    (Some(Op::IMulK { dst, a, k: m }), Op::IAddK { dst: d, a: x, k: c })
+                        if x == dst
+                            && once(dst)
+                            && i32::try_from(m).is_ok()
+                            && new_unwind.last() == Some(&unwind[p]) =>
+                    {
+                        Some(Op::IMulAddK {
+                            dst: d,
+                            a,
+                            m: m as i32,
+                            c,
+                        })
+                    }
+                    _ => None,
+                };
+                match fused {
+                    Some(op) => *new_ops.last_mut().expect("the first of the pair") = op,
+                    None => {
+                        new_ops.push(ops[p]);
+                        new_unwind.push(unwind[p]);
+                    }
+                }
+            }
+        }
+        (ops, unwind, starts) = (new_ops, new_unwind, new_starts);
+    }
+    // A branch to a block that starts with a `Tick`: the tick made in the
+    // branch (it fails, if at all, as the `Tick` does).
+    for p in 0..ops.len() {
+        if let Op::BrICmpK { op, a, k, t, f } = ops[p]
+            && let Some(&Op::Tick { counter, .. }) = ops.get(starts[t as usize] as usize)
+        {
+            ops[p] = Op::BrICmpKTick {
+                op,
+                a,
+                k,
+                t,
+                f,
+                counter,
+            };
+            unwind[p] = unwind[starts[t as usize] as usize];
+        }
     }
     // The step of a loop over integers: one operation (block numbers for
     // now; places below).
@@ -2022,13 +2328,51 @@ pub(super) fn decode(
             unwind[p] = unwind[s];
         }
     }
-    // Jumps go to the places of their blocks.
-    for tab in jumps.iter_mut() {
+    // A second lane of the same blocks without their `Deep`s, which a frame
+    // runs when none of them can fail there (`Code::start`): the depth does
+    // not change while a frame runs (a call gives it back), so a `Deep`
+    // that passes once passes every time.
+    let blocks = starts.len();
+    let (lane, njumps) = (ops.len(), jumps.len());
+    let deep = ops
+        .iter()
+        .filter_map(|op| match *op {
+            Op::Deep { more } => Some(more),
+            _ => None,
+        })
+        .max();
+    if deep.is_some() {
+        let range = |b: usize| {
+            let end = starts.get(b + 1).map_or(lane, |&e| e as usize);
+            starts[b] as usize..end
+        };
+        let mut second = vec![0u32; blocks];
+        for (b, start) in second.iter_mut().enumerate() {
+            *start = ops.len() as u32;
+            for p in range(b) {
+                let mut op = ops[p];
+                match &mut op {
+                    Op::Deep { .. } => continue,
+                    Op::SwitchOption { tab, .. } => *tab += njumps as u32,
+                    Op::Switch { base, .. } | Op::SwitchText { base, .. } => *base = blocks as u32,
+                    _ => {}
+                }
+                ops.push(op);
+                unwind.push(unwind[p]);
+            }
+        }
+        jumps.extend_from_within(..);
+        starts.extend(second);
+    }
+    // Jumps go to the places of their blocks (in their lane).
+    for (n, tab) in jumps.iter_mut().enumerate() {
+        let base = if n < njumps { 0 } else { blocks };
         for b in tab.iter_mut() {
-            *b = starts[*b as usize];
+            *b = starts[base + *b as usize];
         }
     }
-    for op in ops.iter_mut() {
+    for (p, op) in ops.iter_mut().enumerate() {
+        let starts = &starts[if p < lane { 0 } else { blocks }..];
         match op {
             Op::Jmp { to } => *to = starts[*to as usize],
             Op::Br { t, f, .. }
@@ -2037,6 +2381,8 @@ pub(super) fn decode(
             }
             | Op::BrICmp { t, f, .. }
             | Op::BrICmpK { t, f, .. }
+            | Op::BrICmpKTick { t, f, .. }
+            | Op::BrAndK { t, f, .. }
             | Op::BrTextEq { t, f, .. }
             | Op::BrWord { t, f, .. }
             | Op::BrByte { t, f, .. }
@@ -2081,6 +2427,8 @@ pub(super) fn decode(
         ops: ops.into(),
         unwind: unwind.into(),
         starts: starts.into(),
+        blocks: blocks as u32,
+        deep,
         insts: insts.into(),
         pool: pool.into(),
         plans,

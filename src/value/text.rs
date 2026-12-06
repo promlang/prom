@@ -193,6 +193,21 @@ fn char_count(s: &str) -> usize {
     }
 }
 
+/// The four `u32`s of a text's first 16 bytes (a view's ranges), in
+/// native order.
+#[inline(always)]
+fn head_u32s(head: &[u8; 16]) -> [u32; 4] {
+    // SAFETY: 16 bytes either way, every pattern a value of both.
+    unsafe { std::mem::transmute::<[u8; 16], [u32; 4]>(*head) }
+}
+
+/// The two words of a text's first 16 bytes, in native order.
+#[inline(always)]
+fn head_u64s(head: &[u8; 16]) -> [u64; 2] {
+    // SAFETY: as in `head_u32s`.
+    unsafe { std::mem::transmute::<[u8; 16], [u64; 2]>(*head) }
+}
+
 /// A view of a shared string, as its parts.
 struct View<'a> {
     data: &'a TextData,
@@ -226,10 +241,9 @@ impl Text {
     /// `range[2]..range[3]`.
     #[inline]
     fn view_of(data: *const TextData, range: [u32; 4]) -> Text {
-        let mut head = [0u8; 16];
-        for (i, r) in range.iter().enumerate() {
-            head[4 * i..4 * i + 4].copy_from_slice(&r.to_ne_bytes());
-        }
+        // SAFETY: 16 bytes either way; each `u32` in native order, as
+        // `view` reads them.
+        let head = unsafe { std::mem::transmute::<[u32; 4], [u8; 16]>(range) };
         Text { head, data }
     }
 
@@ -240,17 +254,17 @@ impl Text {
         if self.data.is_null() {
             return None;
         }
-        let at = |i: usize| {
-            u32::from_ne_bytes(self.head[4 * i..4 * i + 4].try_into().expect("four bytes"))
-        };
+        // Read without a closure or slices: functions of their own where
+        // the code is made small (the playground's WebAssembly).
+        let [start, end, char_start, char_end] = head_u32s(&self.head);
         Some(View {
             // SAFETY: a non-null `data` comes from `view_of_new`, and this
             // text holds one count of it.
             data: unsafe { &*self.data },
-            start: at(0),
-            end: at(1),
-            char_start: at(2),
-            char_end: at(3),
+            start,
+            end,
+            char_start,
+            char_end,
         })
     }
 
@@ -338,14 +352,21 @@ impl Text {
         !self.data.is_null()
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn as_str(&self) -> &str {
         match self.view() {
             Some(v) => &v.data.s[v.start as usize..v.end as usize],
             // SAFETY: the bytes were copied from a whole `str`
-            // (`Text::inline`), so they are valid UTF-8.
+            // (`Text::inline`), so they are valid UTF-8; at most `INLINE`
+            // of them, after the two bytes of lengths (read without a
+            // slice of the array: a call of its own where the code is made
+            // small).
             None => unsafe {
-                std::str::from_utf8_unchecked(&self.head[2..2 + self.head[0] as usize])
+                let n = (self.head[0] as usize).min(INLINE);
+                std::str::from_utf8_unchecked(std::slice::from_raw_parts(
+                    self.head.as_ptr().add(2),
+                    n,
+                ))
             },
         }
     }
@@ -362,7 +383,8 @@ impl Text {
     #[inline(always)]
     pub(crate) fn same(&self, other: &Text) -> bool {
         if self.data.is_null() && other.data.is_null() {
-            return self.head == other.head;
+            let (a, b) = (head_u64s(&self.head), head_u64s(&other.head));
+            return a[0] == b[0] && a[1] == b[1];
         }
         same_bytes(self.as_bytes(), other.as_bytes())
     }
@@ -374,11 +396,7 @@ impl Text {
         if !self.data.is_null() {
             return None;
         }
-        let (lo, hi) = self.head.split_at(8);
-        Some([
-            u64::from_ne_bytes(lo.try_into().expect("8 bytes")),
-            u64::from_ne_bytes(hi.try_into().expect("8 bytes")),
-        ])
+        Some(head_u64s(&self.head))
     }
 
     /// Whether the text is kept in the value itself (dropping it frees
@@ -394,25 +412,18 @@ impl Text {
     /// when their words are.
     #[inline]
     pub(crate) fn short_words(&self) -> Option<[u64; 2]> {
-        let words = |h: &[u8; 16]| {
-            let (a, b) = h.split_at(8);
-            [
-                u64::from_ne_bytes(a.try_into().expect("8 bytes")),
-                u64::from_ne_bytes(b.try_into().expect("8 bytes")),
-            ]
-        };
         if self.data.is_null() {
-            return Some(words(&self.head));
+            return Some(head_u64s(&self.head));
         }
         let s = self.as_str();
         if s.len() > INLINE {
             return None;
         }
-        Some(words(&Text::inline(s, self.char_len()).head))
+        Some(head_u64s(&Text::inline(s, self.char_len()).head))
     }
 
     /// How many characters the text has.
-    #[inline]
+    #[inline(always)]
     pub fn char_len(&self) -> usize {
         match self.view() {
             Some(v) => (v.char_end - v.char_start) as usize,

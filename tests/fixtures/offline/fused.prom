@@ -1,0 +1,132 @@
+# The operations the typed virtual machine fuses (spec/typed.md §6.30,
+# T30): the round of a `repeat while` counted in the branch back to it, a
+# bit test (`rem` by a power of two) and its branch, `*` then `+` of
+# constants, records made with `with` or written out right in the list
+# they are added to, a switch on the choice a flow put in place gives, a
+# field of a record kept in place inside a boxed one, and flows run deeper
+# than their `deep` checks need. Every engine must give the same results
+# and the same messages. `tests/engines.rs` runs these tests on each; those
+# that fail do so on purpose.
+
+point has:
+    x: integer
+    y: integer
+    label: text, optional
+
+holder has:
+    name: text
+    at: point
+    more: list of integer
+    tag: text
+    n: integer
+
+size is one of:
+    small
+    medium
+    large
+
+# The steps of Collatz's walk from `n`.
+flow steps_of n as integer, gives integer:
+    set x to n
+    set steps to 0
+    repeat while x is not 1:
+        if rem(x, 2) is 0:
+            set x to div(x, 2)
+        else:
+            set x to 3 * x + 1
+        set steps to steps + 1
+    finish with steps
+
+flow walks n as integer, gives list of integer:
+    set out to []
+    set total to 0
+    for each i from 1 to n:
+        set total to total + (run steps_of with n: i)
+    add total to out
+    for each i from 1 to n:
+        if rem(i, 8) is 3:
+            add i to out
+    finish with out
+
+# `3 * x + 1` past the largest integer.
+flow grown x as integer, gives integer:
+    set held to ["a text longer than fourteen bytes"]
+    finish with 3 * x + 1 + count(held)
+
+flow size_of a as integer, gives size:
+    if a < 10:
+        finish with small
+    if a < 20:
+        finish with medium
+    finish with large
+
+# Records made in the list's room and without room (the first item, a
+# list held twice), a field holding a text given in place.
+flow made n as integer and p as point, gives list of point:
+    set out to []
+    set kept to []
+    for each i from 1 to n:
+        add point { x: i, y: 2 * i } to out
+        add p with x: i, label: "label number " + text_of(i) to kept
+        set s to run size_of with a: i * 3
+        when s is small:
+            add point { x: 0, y: i } to out
+        when s is medium:
+            add point { x: 1, y: i } to out
+        otherwise:
+            add point { x: 2, y: i } to out
+        if i is 2:
+            set twice to out
+            add point { x: 99, y: 99 } to twice
+            add point { x: count(twice), y: 0 } to out
+    finish with out + kept
+
+flow read h as holder, gives list of integer:
+    set out to []
+    for each k from 1 to 3:
+        add h.at.y + k to out
+        add h.at.x + count(h.more) to out
+    if h.at.label is missing:
+        add -1 to out
+    finish with out
+
+# A flow put in place in a loop, run as deep as flows may go.
+flow down n as integer, gives integer:
+    if n <= 0:
+        finish with 0
+    set total to 0
+    for each i from 1 to 2:
+        set total to total + (run step with i: i)
+    finish with total + (run down with n: n - 1)
+
+flow step i as integer, gives integer:
+    finish with i * 3 + 1
+
+test "Collatz's walks" for walks:
+    n: 30
+    expect result: [441, 3, 11, 19, 27]
+
+test "3x + 1 past the largest (fails on purpose)" for grown:
+    x: 3074457345618258602
+    expect result: 0
+
+test "3x + 1 at the largest" for grown:
+    x: 3074457345618258601
+    expect result: 9223372036854775806
+
+test "made in their lists" for made:
+    n: 8
+    p: { x: 5, y: 6 }
+    expect result: [{ x: 1, y: 2 }, { x: 0, y: 1 }, { x: 2, y: 4 }, { x: 0, y: 2 }, { x: 5, y: 0 }, { x: 3, y: 6 }, { x: 0, y: 3 }, { x: 4, y: 8 }, { x: 1, y: 4 }, { x: 5, y: 10 }, { x: 1, y: 5 }, { x: 6, y: 12 }, { x: 1, y: 6 }, { x: 7, y: 14 }, { x: 2, y: 7 }, { x: 8, y: 16 }, { x: 2, y: 8 }, { label: "label number 1", x: 1, y: 6 }, { label: "label number 2", x: 2, y: 6 }, { label: "label number 3", x: 3, y: 6 }, { label: "label number 4", x: 4, y: 6 }, { label: "label number 5", x: 5, y: 6 }, { label: "label number 6", x: 6, y: 6 }, { label: "label number 7", x: 7, y: 6 }, { label: "label number 8", x: 8, y: 6 }]
+
+test "fields read from the block" for read:
+    h: { name: "holder", at: { x: 4, y: 7 }, more: [1, 2, 3], tag: "t", n: 1 }
+    expect result: [8, 7, 9, 7, 10, 7, -1]
+
+test "as deep as flows go" for down:
+    n: 900
+    expect result: 9900
+
+test "deeper than flows go (fails on purpose)" for down:
+    n: 1200
+    expect result: 0

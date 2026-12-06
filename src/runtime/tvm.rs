@@ -474,7 +474,7 @@ impl Stack {
                 let (at, n) = (from as usize / 8, (to - from) as usize / 8);
                 match n {
                     1 => frame.add(at).write(0),
-                    _ => std::ptr::write_bytes(frame.add(at), 0, n),
+                    _ => zero_bytes(frame.add(at) as *mut u8, n * 8),
                 }
             }
             self.top += words;
@@ -617,10 +617,8 @@ unsafe fn t_record_plan(l: &Layouts, plan: &ops::RecordPlan, fr: *mut u8) {
     // fields are written (a new block is).
     unsafe {
         let base = match plan.how {
-            ops::RecordHow::InPlace => {
-                let p = fr.add(plan.dst as usize);
-                std::ptr::write_bytes(p, 0, size);
-                p
+            ops::RecordHow::InPlace | ops::RecordHow::InPlaceVariant { .. } => {
+                return t_record_in(plan, fr, fr.add(plan.dst as usize));
             }
             ops::RecordHow::Boxed => {
                 let b = Layouts::new_block(8 + size);
@@ -638,13 +636,38 @@ unsafe fn t_record_plan(l: &Layouts, plan: &ops::RecordPlan, fr: *mut u8) {
                 (fr.add(plan.dst as usize) as *mut *mut u8).write(b);
                 return;
             }
-            ops::RecordHow::InPlaceVariant { w } => {
-                let p = fr.add(plan.dst as usize);
-                std::ptr::write_bytes(p, 0, size);
-                (p as *mut u64).write(w);
-                p
-            }
         };
+        record_fields(plan, fr, base);
+    }
+}
+
+/// [`t_record_plan`] of a record kept in place, made at `at` (in the frame,
+/// or in a list's room).
+///
+/// # Safety
+///
+/// As [`t_record_plan`]'s; `plan.size` bytes at `at`, aligned to 8.
+#[inline(always)]
+unsafe fn t_record_in(plan: &ops::RecordPlan, fr: *mut u8, at: *mut u8) {
+    // SAFETY: as the caller promises.
+    unsafe {
+        zero_bytes(at, plan.size as usize);
+        if let ops::RecordHow::InPlaceVariant { w } = plan.how {
+            (at as *mut u64).write(w);
+        }
+        record_fields(plan, fr, at);
+    }
+}
+
+/// The fields of a record made by `plan`, written to its body at `base`.
+///
+/// # Safety
+///
+/// As [`t_record_plan`]'s; the body at `base` zeroed.
+#[inline(always)]
+unsafe fn record_fields(plan: &ops::RecordPlan, fr: *mut u8, base: *mut u8) {
+    // SAFETY: as the caller promises.
+    unsafe {
         for &(off, src, n) in plan.copies.iter() {
             copy_bytes(base.add(off as usize), fr.add(src as usize), n as usize);
         }
@@ -682,6 +705,19 @@ unsafe fn t_with_plan(l: &Layouts, plan: &ops::WithPlan, fr: *mut u8) {
             }
             fr.add(plan.dst as usize)
         };
+        with_fields(l, plan, fr, base);
+    }
+}
+
+/// The fields `plan` gives values, written to the record's body at `base`.
+///
+/// # Safety
+///
+/// As [`t_with_plan`]'s; the record's body at `base`.
+#[inline(always)]
+unsafe fn with_fields(l: &Layouts, plan: &ops::WithPlan, fr: *mut u8, base: *mut u8) {
+    // SAFETY: as the caller promises.
+    unsafe {
         for f in plan.fields.iter() {
             let (to, from) = (base.add(f.off as usize), fr.add(f.val as usize));
             match f.drop {
@@ -732,6 +768,53 @@ unsafe fn with_drop(l: &Layouts, f: &ops::WithField, to: *mut u8, from: *const u
     drop(big);
 }
 
+/// The room for one more item of `size` bytes at the end of list block
+/// `b`, its length counted already, when the list is held once and has
+/// room; else `None` (`push_item` then adds it).
+///
+/// # Safety
+///
+/// `b` is the block of a list of items of `size` bytes, held by the
+/// caller; the item must be written to the room before the list is read.
+#[inline(always)]
+unsafe fn list_room(b: *mut u8, size: usize) -> Option<*mut u8> {
+    // SAFETY: as the caller promises.
+    unsafe {
+        if b != Layouts::empty_list_block() && Layouts::held_once(b) {
+            let (len, cap) = Layouts::list_len_cap(b);
+            if len < cap {
+                (b.add(8) as *mut usize).write(len + 1);
+                return Some(b.add(24 + len * size));
+            }
+        }
+        None
+    }
+}
+
+/// Zeroes `size` bytes at `p` (aligned to 8 when `size` is a multiple of
+/// 8): of 8 to 64 bytes in at most two writes, which may overlap, not a
+/// call of `memset`.
+#[inline(always)]
+unsafe fn zero_bytes(p: *mut u8, size: usize) {
+    // SAFETY: as the caller promises.
+    unsafe {
+        if size.is_multiple_of(8) && size.wrapping_sub(8) < 64 {
+            if size <= 16 {
+                (p as *mut u64).write(0);
+                (p.add(size - 8) as *mut u64).write(0);
+            } else if size <= 32 {
+                (p as *mut [u64; 2]).write([0; 2]);
+                (p.add(size - 16) as *mut [u64; 2]).write([0; 2]);
+            } else {
+                (p as *mut [u64; 4]).write([0; 4]);
+                (p.add(size - 32) as *mut [u64; 4]).write([0; 4]);
+            }
+        } else {
+            std::ptr::write_bytes(p, 0, size);
+        }
+    }
+}
+
 /// Copies `size` bytes (a register's value) from `src` to `dst`; the two
 /// may be the same.
 #[inline(always)]
@@ -744,18 +827,20 @@ unsafe fn copy_bytes(dst: *mut u8, src: *const u8, size: usize) {
         let (s, d) = (src as *const W, dst as *mut W);
         if size == 8 {
             d.write(s.read());
-        } else if size == 24 {
-            let (a, b, c) = (s.read(), s.add(1).read(), s.add(2).read());
-            d.write(a);
-            d.add(1).write(b);
-            d.add(2).write(c);
-        } else if size.is_multiple_of(8) && size <= 64 {
-            let mut k = 0;
-            while k < size {
-                // One word at a time (not a call of `memmove`).
-                std::hint::black_box(());
-                d.add(k / 8).write(s.add(k / 8).read());
-                k += 8;
+        } else if size.is_multiple_of(8) && size.wrapping_sub(16) <= 48 {
+            // Of 16 to 64 bytes: the first and the last 16 or 32 bytes,
+            // which may overlap (`dst` is `src` or apart from it, so each
+            // byte gets its value either way): no loop, and no call of
+            // `memmove` (each copy of a size known here is a load and a
+            // store of registers).
+            if size <= 32 {
+                std::ptr::copy(s as *const [W; 2], d as *mut [W; 2], 1);
+                let (s, d) = (s.byte_add(size - 16), d.byte_add(size - 16));
+                std::ptr::copy(s as *const [W; 2], d as *mut [W; 2], 1);
+            } else {
+                std::ptr::copy(s as *const [W; 4], d as *mut [W; 4], 1);
+                let (s, d) = (s.byte_add(size - 32), d.byte_add(size - 32));
+                std::ptr::copy(s as *const [W; 4], d as *mut [W; 4], 1);
             }
         } else if size == 1 {
             *dst = *src;
@@ -1669,7 +1754,7 @@ impl<'p> Runtime<'p, '_> {
         let mut ops: *const Op = code.ops.as_ptr();
         let l = &prog.layouts;
         let base = self.tvm.saved.len();
-        let mut pc = code.starts[entry as usize] as usize;
+        let mut pc = code.start(entry, self.depth);
         #[inline(always)]
         unsafe fn rd(fr: *mut u8, at: u32) -> u64 {
             // SAFETY: a word of the frame.
@@ -1710,14 +1795,16 @@ impl<'p> Runtime<'p, '_> {
             debug_assert!(pc < code.ops.len());
             // SAFETY: every jump goes to an operation of the flow, and every
             // block ends with one that jumps, returns or fails.
-            let op = unsafe { *ops.add(pc) };
+            let op: *const Op = unsafe { ops.add(pc) };
             pc += 1;
             // SAFETY (each arm): the TIR is verified, so each operand holds a
             // value of its type where it is read, and the counts balance
             // (spec/typed.md §2.5, §4.6); the offsets are those of its
-            // registers in the frame.
+            // registers in the frame. Each arm reads the operands it uses
+            // where it uses them (a match on the place, not on a copy of
+            // the whole operation).
             let failed = unsafe {
-                match op {
+                match *op {
                     Op::Copy8 { dst, src } => {
                         wrw(fr, dst, rdw(fr, src));
                         continue;
@@ -1759,7 +1846,7 @@ impl<'p> Runtime<'p, '_> {
                         size,
                     } => {
                         let b = rdp(fr, src).add(off as usize);
-                        std::ptr::copy_nonoverlapping(b, fr.add(dst as usize), size as usize);
+                        copy_bytes(fr.add(dst as usize), b, size as usize);
                         continue;
                     }
                     Op::Word { dst, w } => {
@@ -1771,12 +1858,8 @@ impl<'p> Runtime<'p, '_> {
                         continue;
                     }
                     Op::Words { dst, k, n } => {
-                        let from = code.pool.as_ptr().add(k as usize);
-                        std::ptr::copy_nonoverlapping(
-                            from,
-                            fr.add(dst as usize) as *mut W,
-                            n as usize,
-                        );
+                        let from = code.pool.as_ptr().add(k as usize) as *const u8;
+                        copy_bytes(fr.add(dst as usize), from, n as usize * 8);
                         continue;
                     }
                     Op::IAdd { dst, a, b } => match int(fr, a).checked_add(int(fr, b)) {
@@ -1900,12 +1983,18 @@ impl<'p> Runtime<'p, '_> {
                         // Above zero (`ops::decode` makes no other): never
                         // fails, and rounding down is Euclid's.
                         std::hint::assert_unchecked(k > 0);
-                        wr(fr, dst, int(fr, a).div_euclid(k) as u64);
+                        // `div_euclid` written out (a call of its own where
+                        // the code is made small).
+                        let x = int(fr, a);
+                        let q = x / k;
+                        wr(fr, dst, (if x % k < 0 { q - 1 } else { q }) as u64);
                         continue;
                     }
                     Op::IRemK { dst, a, k } => {
                         std::hint::assert_unchecked(k > 0);
-                        wr(fr, dst, int(fr, a).rem_euclid(k) as u64);
+                        // `rem_euclid` written out, as `div_euclid` above.
+                        let r = int(fr, a) % k;
+                        wr(fr, dst, (if r < 0 { r + k } else { r }) as u64);
                         continue;
                     }
                     Op::IShrK { dst, a, s } => {
@@ -1920,6 +2009,47 @@ impl<'p> Runtime<'p, '_> {
                         let c = cmp_i64(op, int(fr, a), i64::from(k));
                         pc = if c { t } else { f } as usize;
                         continue;
+                    }
+                    Op::BrICmpKTick {
+                        op,
+                        a,
+                        k,
+                        t,
+                        f,
+                        counter,
+                    } => {
+                        if !cmp_i64(op, int(fr, a), i64::from(k)) {
+                            pc = f as usize;
+                            continue;
+                        }
+                        // The `Tick` at `t`, made here.
+                        let n = int(fr, counter) + 1;
+                        wr(fr, counter, n as u64);
+                        if n as u64 <= fl.tir.max_repeat {
+                            pc = t as usize + 1;
+                            continue;
+                        }
+                        let Op::Tick { msg, .. } = *ops.add(t as usize) else {
+                            unreachable!("a tick")
+                        };
+                        Halt::Error(fl.tir.texts[msg as usize].to_string())
+                    }
+                    Op::BrAndK { a, m, k, eq, t, f } => {
+                        let c = (int(fr, a) & i64::from(m) == i64::from(k)) == eq;
+                        pc = if c { t } else { f } as usize;
+                        continue;
+                    }
+                    Op::IMulAddK { dst, a, m, c } => {
+                        match int(fr, a)
+                            .checked_mul(i64::from(m))
+                            .and_then(|x| x.checked_add(i64::from(c)))
+                        {
+                            Some(v) => {
+                                wr(fr, dst, v as u64);
+                                continue;
+                            }
+                            None => Halt::Error("number too large".into()),
+                        }
                     }
                     Op::TextEqK { dst, a, k, ne } => {
                         let y = code.pool.as_ptr().add(k as usize) as *const u8;
@@ -2170,7 +2300,7 @@ impl<'p> Runtime<'p, '_> {
                             fr = nf;
                             code = fl.code(prog);
                             ops = code.ops.as_ptr();
-                            pc = code.starts[0] as usize;
+                            pc = code.start(0, self.depth);
                             continue;
                         }
                     }
@@ -2190,13 +2320,13 @@ impl<'p> Runtime<'p, '_> {
                         pc = if byte(fr, cond) != 0 { t } else { f } as usize;
                         continue;
                     }
-                    Op::SwitchText { src, sw } => {
+                    Op::SwitchText { src, sw, base } => {
                         let b = t_switch_text(
                             &fl.tir,
                             &code.texts[sw as usize],
                             &*(fr.add(src as usize) as *const Text),
                         );
-                        pc = code.starts[b as usize] as usize;
+                        pc = *code.starts.get_unchecked((base + b) as usize) as usize;
                         continue;
                     }
                     Op::Narrow {
@@ -2307,16 +2437,12 @@ impl<'p> Runtime<'p, '_> {
                         val,
                         size,
                         ty,
+                        ..
                     } => {
-                        let b = rdp(fr, list);
                         let size = size as usize;
-                        if b != Layouts::empty_list_block() && Layouts::held_once(b) {
-                            let (len, cap) = Layouts::list_len_cap(b);
-                            if len < cap {
-                                copy_bytes(b.add(24 + len * size), fr.add(val as usize), size);
-                                (b.add(8) as *mut usize).write(len + 1);
-                                continue;
-                            }
+                        if let Some(room) = list_room(rdp(fr, list), size) {
+                            copy_bytes(room, fr.add(val as usize), size);
+                            continue;
                         }
                         push_item(
                             l,
@@ -2326,9 +2452,41 @@ impl<'p> Runtime<'p, '_> {
                         );
                         continue;
                     }
-                    Op::Switch { src, table } => {
+                    Op::WithPush { plan, list, ty } => {
+                        let p = code.withs.get_unchecked(plan as usize);
+                        let size = p.size as usize;
+                        if let Some(room) = list_room(rdp(fr, list), size) {
+                            copy_bytes(room, fr.add(p.src as usize), size);
+                            with_fields(l, p, fr, room);
+                            continue;
+                        }
+                        t_with_plan(l, p, fr);
+                        push_item(
+                            l,
+                            ty,
+                            fr.add(list as usize) as *mut *mut u8,
+                            fr.add(p.dst as usize),
+                        );
+                        continue;
+                    }
+                    Op::RecordPush { plan, list, ty } => {
+                        let p = code.records.get_unchecked(plan as usize);
+                        if let Some(room) = list_room(rdp(fr, list), p.size as usize) {
+                            t_record_in(p, fr, room);
+                            continue;
+                        }
+                        t_record_plan(l, p, fr);
+                        push_item(
+                            l,
+                            ty,
+                            fr.add(list as usize) as *mut *mut u8,
+                            fr.add(p.dst as usize),
+                        );
+                        continue;
+                    }
+                    Op::Switch { src, table, base } => {
                         let b = self.t_switch(prog, fl, fr, src, table);
-                        pc = code.starts[b as usize] as usize;
+                        pc = *code.starts.get_unchecked((base + b) as usize) as usize;
                         continue;
                     }
                     Op::Ret { src, at, size } => {

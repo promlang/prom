@@ -6,6 +6,30 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ## [Unreleased]
 
+### Changed
+
+- The typed virtual machine (`vm`, what the browser playground runs) is
+  faster again (PROM-88, M9 T30; spec/typed.md §6.30). Profiled first:
+  most of each run is the loop's dispatch and the work inside operations
+  that pass values through memory, not the number of operations. Each
+  operation now reads its operands where it uses them (the loop's head
+  is half as long); copies of 16-64 bytes and zeroing are a few register
+  moves, not a loop or a call; records made with `with` or written out
+  are made right in the list they are added to; `rem` by a power of two
+  and its branch, `3 * x + 1`, a `repeat while`'s count of rounds and the
+  branch back to it, and a field of a record copied out of a block are
+  each one operation; a switch on a constant choice is a jump; and each
+  flow with `deep` checks has a second copy of its code without them for
+  frames that cannot fail them. Small text helpers are inlined in the
+  playground's WebAssembly, which is built for size. Measured on the
+  bench programs (Apple M1 Max, a busy shared machine, best of three
+  alternated series, `vm`): `collatz` -35% (22.5x → 14.6x Rust),
+  `descend` -20%, `loops` -17%, `records` -16%, `fib` -13%, `choices`
+  -10%, `scan` -8%, `text` and `tables` -7%, `lists` -5%, `names` -4%;
+  in the playground's WebAssembly (Node) every bench program is 9-42%
+  faster (`text` -42%, `scan` -30%, `descend` -26%), for a file 0.5%
+  larger compressed. `native` is unchanged. No cached format changed.
+
 ## [0.11.0] - 2026-12-06
 
 Typed native code got closer to Rust on the programs that were furthest

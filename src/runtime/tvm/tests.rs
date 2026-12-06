@@ -127,6 +127,75 @@ flow fused t as text and n as integer and p as point, gives list of integer:
     add k to out
     finish with out
 
+# T30 (spec/typed.md §6.30): a field of a record kept in place inside a
+# boxed one, read from the block.
+holder has:
+    name: text
+    at: point
+    more: list of integer
+    tag: text
+    n: integer
+
+size2 is one of:
+    small
+    medium
+    large
+
+flow size2_of a as integer, gives size2:
+    if a < 2:
+        finish with small
+    if a < 4:
+        finish with medium
+    finish with large
+
+# The operations T30 fuses: a `Tick` in the branch back to the round, a bit
+# test and its branch, `*` and `+` of constants, records made in the list
+# they are added to (with and without room, a field holding a text), a
+# switch on a constant choice a flow put in place gives, a field of a
+# record read from a block, a record with one text copied.
+flow t30ops n as integer and p as point and h as holder, gives list of integer:
+    set out to []
+    set x to n
+    set steps to 0
+    repeat while x > 1:
+        if rem(x, 2) is 0:
+            set x to div(x, 2)
+        else:
+            set x to 3 * x + 1
+        set steps to steps + 1
+    add steps to out
+    if rem(n, 8) is 3:
+        add 1 to out
+    set made to []
+    set moved to []
+    for each i from 1 to 5:
+        add point { x: i, y: n } to made
+        add p with x: i, label: "a label longer than fourteen" to moved
+        set s to run size2_of with a: i
+        when s is small:
+            add i to out
+        when s is medium:
+            add 10 * i to out
+        otherwise:
+            add 0 - i to out
+    for each m in made:
+        add m.x + rem(m.y, 1000) to out
+    for each m in moved:
+        add m.x + length(value_or(m.label, "")) to out
+    add h.at.y to out
+    add h.at.x + count(h.more) to out
+    set q to p
+    add q.x to out
+    finish with out
+
+# A `repeat while` past its limit through the fused `Tick`, holding a list.
+flow t30_tick n as integer, gives integer:
+    set held to [n]
+    set x to n
+    repeat while x is not 0:
+        set x to x - 1
+    finish with x + count(held)
+
 flow superops n as integer and c as color and s as shape and p as point, gives list of integer:
     set out to []
     for each i from n - 2 to n + 3:
@@ -565,6 +634,20 @@ fn edges_give_what_the_virtual_machine_gives() {
                 .collect(),
         )
     };
+    let holder = || {
+        Value::record(
+            [
+                ("name", text("holder")),
+                ("at", point(4, 7)),
+                ("more", Value::list(vec![int(1)])),
+                ("tag", text("a tag longer than fourteen")),
+                ("n", int(2)),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect(),
+        )
+    };
     // A shape of option `o`, with its fields.
     let shape = |o: &str| {
         let mut f = vec![("kind", Value::Choice(o.into())), ("line", int(3))];
@@ -630,6 +713,27 @@ fn edges_give_what_the_virtual_machine_gives() {
         (
             "int_cmp",
             vec![("a", int(i64::MAX)), ("b", int(i64::MAX - 1))],
+        ),
+        // T30: the fused `Tick` past the limit (a list held), `3 * x + 1`
+        // at and past the largest integer, bit tests of negatives.
+        ("t30_tick", vec![("n", int(2_000_000))]),
+        ("t30_tick", vec![("n", int(-1))]),
+        ("t30_tick", vec![("n", int(999_999))]),
+        (
+            "t30ops",
+            vec![
+                ("n", int(3074457345618258603)),
+                ("p", point(1, 2)),
+                ("h", holder()),
+            ],
+        ),
+        (
+            "t30ops",
+            vec![("n", int(i64::MIN)), ("p", point(1, 2)), ("h", holder())],
+        ),
+        (
+            "t30ops",
+            vec![("n", int(-3)), ("p", point(-1, 2)), ("h", holder())],
         ),
         ("num_div", vec![("a", Value::Num(1.5)), ("b", int(0))]),
         ("num_ops", vec![("a", Value::Num(2.0)), ("b", int(2))]),
@@ -926,6 +1030,24 @@ fn miri_flows_run_typed() {
             )],
         ),
         ("made_left_out", vec![("n", int(1))]),
+        ("t30_tick", vec![("n", int(3))]),
+        (
+            "t30ops",
+            vec![
+                ("n", int(7)),
+                ("p", point(2, Some("l"))),
+                (
+                    "h",
+                    rec(vec![
+                        ("name", text("a name longer than fourteen")),
+                        ("at", point(4, None)),
+                        ("more", Value::list(vec![int(1), int(2)])),
+                        ("tag", text("t")),
+                        ("n", int(1)),
+                    ]),
+                ),
+            ],
+        ),
         (
             "list_sort",
             vec![

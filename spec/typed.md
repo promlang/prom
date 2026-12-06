@@ -6007,6 +6007,237 @@ scanned (above); no Miri run, as no memory code of the Rust side
 changed; fmt; clippy by default, without default features and for the
 playground in WebAssembly.
 
+### 6.30. The typed virtual machine faster again, as built (T30, PROM-88)
+
+The typed virtual machine (`vm`, §6.6, §6.22) is what the browser
+playground runs (WebAssembly, no native code), so it is the speed most
+people meet first; 0.11 left it at 4-39 times Rust's time
+(`bench/results/0.11.0-darwin-arm64.json`: records 38.8x, descend 28.6x,
+collatz 21.6x, fib 14.0x, choices 9.2x, text 5.9x, loops 4.5x, lists
+4.2x). T30 takes it again. The code is in `src/runtime/tvm.rs` (the loop,
+`t_exec`) and `src/runtime/tvm/ops.rs` (the operations made of each
+flow's TIR), with two small changes in `src/value/text.rs` and
+`src/typed/layout.rs`; TIR, layouts, native code and every cached format
+are unchanged (the operations are made when a flow first runs, never
+kept), so no cache version moves.
+
+**Profiled first** (`samply` at 4,000 samples a second on the release
+build, each sample given to its instruction in `t_exec`; a counter of the
+operations run, of each kind, of each pair and at each place, added for
+the purpose and not kept; `node --cpu-prof` on the playground's
+WebAssembly). What it showed:
+
+- In every program but `text`, `tables` and `names` the loop is all of the
+  run (`t_exec` 45-50% of the samples of a process whose other thread
+  waits). Within it, a third to a half of the samples sit on the
+  dispatch: the load of the operation, of the jump table and the jump.
+  The head of the loop was 14 instructions: the 24-byte operation copied
+  out whole (five loads) and the table's address made again each time.
+- Operations the processor guesses right cost little: taking every
+  `Deep` out of the loop (11.5% of `fib`'s operations, 7.5% of `records'`
+  and `choices'`) gave 0-1% (below). What costs is the work inside
+  operations and values that go through memory from one operation to the
+  next: `collatz`'s round was `Tick`, `IAndK` (written), `BrICmpK` (read
+  back), `IMulK` (written), `IAddK` (read back), ...
+- Copies of a size not known in advance (`ItemAt`, `Push`, the values a
+  call is given, `Ret`, `With`) were a loop of one word at a time:
+  `records`' 48-byte bodies spent a quarter of its samples there. `Words`
+  (a text constant) and `BoxedN` (a field of a block) called `memmove`,
+  and a record's body was zeroed by `memset`: 9% of `descend`.
+- `Dup` and `Drop` of a record kept in place with one pointer not at
+  offset 0 (a `body` and its `extra` word, a `point` and its text) went
+  through the layouts' general code.
+- `records` made each moved body with `with` in the frame and copied it
+  into the list; `scan`'s tokens, made with a record literal, the same.
+- In WebAssembly (`opt-level = "z"`, the playground's profile) small
+  helpers are not inlined: `Text::view`'s closure, slices of the text's
+  16 bytes, `[u64; 2] ==`, `rem_euclid`, `Layouts::get` were calls of
+  their own, a third of `text`'s time.
+
+**What was built.**
+
+- **The operation read where it is used.** `t_exec` matches on the
+  operation in place (`match *op`) instead of a copy: each arm loads the
+  operands it reads, and the head of the loop is 7 instructions with the
+  jump table's address kept in a register.
+- **Copies without loops** (`copy_bytes`, `zero_bytes`): 16 to 64 bytes
+  are the first and the last 16 or 32, two copies of registers that may
+  overlap (the two places are the same or apart, so every byte gets its
+  value either way), written with `ptr::copy` of a size known there so
+  that no value goes through the stack; zeroing the same way. `Words`,
+  `BoxedN`, records' bodies and frames' zeroed ranges use them.
+- **One pointer at any offset.** `Dup`, `Drop` and `DropField` of a value
+  whose only pointer is a block, an `extra` word or a text at offset `k`
+  are `DupBlock`/`DropBlock`/`DupText`/`DropText` at `src + k`.
+- **Records made in the list** (`WithPush`, `RecordPush`): a `Push` of a
+  record kept in place that the operation just before made (`With`, or a
+  `Record` in place), read nowhere else (`Push`'s new `once`: its reads
+  but the `With`s that write it), makes the record in the list's room when
+  it is held once and has room, and as before otherwise. Made in the pass
+  that puts short blocks in place of jumps to them, so a `with` in a flow
+  put in place and the `add` after it in the caller fuse too.
+- **Integer pairs** (a pass over each block's operations): `IAndK` then a
+  branch `==`/`!=` on what it gave, read nowhere else, is `BrAndK`
+  (`rem(x, 2^n) is k`); `IMulK` then `IAddK` of what it gave is
+  `IMulAddK` (`3 * x + 1`), checked as the two are, made only when the two
+  have one unwind.
+- **The round of a `repeat while` counted in the branch back to it**
+  (`BrICmpKTick`): a `BrICmpK` whose place when true starts with `Tick`
+  makes the tick itself and goes on after it; past the limit it fails with
+  the `Tick`'s message (read from the `Tick`, which stays for the other
+  ways into the block) and unwind.
+- **A field of a record copied out of a block, read once**: `Boxed24` or
+  `BoxedN` then a copy of a field of it is that field read from the block
+  (`Boxed8`/`Boxed24`/`BoxedN` at the field's offset).
+- **A switch on a constant**: `SwitchOption` on a choice its block just
+  wrote with `Word` (a flow put in place that gives `small`, then `when` on
+  it) is a jump.
+- **A lane without `Deep`.** A flow with `Deep`s holds every block twice
+  in its operations, the second time without them; a frame runs the
+  second lane when the most levels any `Deep` of the flow looks below it
+  is within the limit at the depth it starts at (`Code::start`). The
+  depth does not change while a frame runs (a call gives it back), so a
+  `Deep` that passes once passes every time. `Switch` and `SwitchText`
+  carry the lane's first block (`base`); `SwitchOption`'s tables are
+  made for each lane; a failure's unwind is found by its place as before.
+- **WebAssembly at `opt-level = "z"`**: `Text`'s first 16 bytes read as
+  `[u32; 4]`/`[u64; 2]` by `transmute` (no closures, no slices), `as_str`
+  and `char_len` always inlined, `Layouts::get` inlined, pairs of words
+  compared word by word, Euclid's division and remainder by a constant
+  written out.
+
+**Tried and dropped.**
+
+- Taking `Deep` out of the loop alone gave `fib` -0.6%, `records` -1.2%,
+  `choices` -0.5%, `descend` +1.2% (noise): the processor guesses those
+  dispatches right. Kept (the second lane costs the memory of a flow's
+  operations once more, for flows with a `Deep` only, and nothing at run
+  time), but it is not where the time went.
+- LLVM's tail duplication of the dispatch (`-tail-dup-pred-size`,
+  `-tail-dup-succ-size` at 1,000): the binary came out of the same size,
+  with the dispatch still in one place. Not portable to WebAssembly
+  either.
+- `rem` fused with its branch was dropped in T23 for `collatz` (10% more
+  cycles); `BrAndK` here takes the result out of memory as well and gives
+  `collatz` -35%, so the earlier loss was the shape of that operation,
+  not the fusion.
+- Copies of 33-64 bytes as two `[W; 4]` values: LLVM put them through the
+  stack (a 32-byte load of two 16-byte stores, which the processor cannot
+  forward); `ptr::copy` of a known size does not.
+- The playground's profile at `opt-level = "s"` (or `prom` alone at 3):
+  measured, not made (below): it is a choice of download size.
+
+**Counted.** Operations run: `fib 20` 95,128 → 84,182 (no `Deep`);
+`collatz` 6.4 → 4 a round of its walk; `records` 13 → 11 a body moved;
+`loops` 8 a round, unchanged but one fewer value through memory.
+
+**Measured** (Apple M1 Max, release build; `origin/main` at 0.11.0 and
+this branch alternated, three series of the best of five, the best series
+taken; other agents were building and benchmarking on the machine, load
+average 7-10, so only bests are compared; Rust's time measured the same
+day, best of 15; ms, and the ratio to Rust):
+
+| program | Rust | `vm` before | `vm` after | change | `native` before | `native` after |
+|---|---|---|---|---|---|---|
+| startup | 4.0 | 5.9 | 5.9 | 0% | 7.0 | 6.7 |
+| loops | 98.1 | 446.6 (4.6x) | 371.5 (3.8x) | -17% | 123.3 | 122.8 |
+| collatz | 140.4 | 3,157.3 (22.5x) | 2,047.5 (14.6x) | -35% | 233.4 | 233.8 |
+| fib | 22.1 | 326.7 (14.8x) | 285.5 (12.9x) | -13% | 35.9 | 36.0 |
+| lists | 58.9 | 234.8 (4.0x) | 224.2 (3.8x) | -5% | 60.0 | 58.4 |
+| records | 14.8 | 569.5 (38.5x) | 475.6 (32.1x) | -16% | 35.6 | 35.7 |
+| tables | 271.7 | 375.1 (1.4x) | 348.0 (1.3x) | -7% | 264.2 | 267.2 |
+| text | 111.4 | 647.6 (5.8x) | 600.1 (5.4x) | -7% | 203.6 | 202.6 |
+| choices | 50.3 | 443.5 (8.8x) | 401.0 (8.0x) | -10% | 81.1 | 79.7 |
+| scan | 83.5 | 288.3 (3.5x) | 265.1 (3.2x) | -8% | 79.5 | 76.8 |
+| descend | 14.1 | 385.0 (27.3x) | 306.3 (21.7x) | -20% | 55.8 | 56.5 |
+| names | 174.0 | 377.9 (2.2x) | 361.4 (2.1x) | -4% | 239.6 | 241.2 |
+
+(`startup` and `lists` from a second run of nine a series, 60 runs each
+for `startup`: the first had them at +9% and +1% from the machine's load.)
+`native` does not use these operations; its times are the same within
+the noise (-3.4% to +1.3%). `prom check --selfhost selfhost` on `vm` (best
+of nine, three series alternated): `--no-cache` 88.4 → 86.2 ms, warm 33.3
+→ 33.3 ms (the selfhost front end's work is mostly the kernel's: texts,
+tables, records made). Each fusion alone, measured on the way (two series
+of three): records made in the list `records` -20%, `scan` -5%; copies
+without loops and the constants of `Words` `descend` -11%, `scan` -4%;
+fields read from a block `descend` -5%, `choices` -5% (with the constant
+switch); `BrAndK`, `IMulAddK` and the tick `collatz` -35%, `loops` -12%;
+the operation read in place -2 to -7% on nine programs and +4-7% on
+`records` (kept: its loop loads the operands of four branches after each
+dispatch now).
+
+**WebAssembly** (the playground's build as `playground/build.sh` makes
+it, `opt-level = "z"` then `wasm-opt -Oz`, run in Node 22 in one process,
+a tenth of each size, best of five after one run, two series):
+
+| program | before | after | change |
+|---|---|---|---|
+| loops | 77.1 | 59.6 | -23% |
+| collatz | 264.5 | 209.0 | -21% |
+| fib | 39.1 | 35.7 | -9% |
+| lists | 34.8 | 31.8 | -9% |
+| records | 68.7 | 62.1 | -10% |
+| tables | 98.8 | 78.8 | -20% |
+| text | 206.6 | 120.3 | -42% |
+| choices | 55.7 | 45.0 | -19% |
+| scan | 51.1 | 35.7 | -30% |
+| descend | 71.8 | 53.3 | -26% |
+| names | 101.0 | 81.9 | -19% |
+
+The `.wasm` file: 1,482,397 → 1,499,991 bytes (+1.2%), 493,755 → 496,336
+compressed with brotli (+0.5%). The same build at `opt-level = "s"` was
+measured too: `tables` 55, `names` 58, `lists` 25, `descend` 42, `text`
+100, `scan` 33, `fib` 32 ms (another 10-30% on the programs whose work is
+in the kernel, Rust's own hashing and sorting), for a file of 1,806,158
+bytes, 559,026 with brotli (+12.6%). Not made: the profile was chosen for
+a small download, and that trade is the project's to make, not this
+ticket's.
+
+**What is left.** The dispatch itself (one `match` the processor guesses
+from history; threaded code needs computed jumps or guaranteed tail
+calls), which keeps branchy code (`collatz`'s `rem` test, `fib`'s
+returns) at 10-20 cycles an operation; calls (`fib`, `descend`: a frame
+pushed, the values given copied, where to come back kept: some 60
+instructions each); records copied into and out of frames (`records`: a
+body read from the list into the frame, then into the next list); and
+blocks made and freed (`descend`'s results).
+
+**Risks.** The new operations repeat what the ones they fuse do; each is
+taken both ways by the tests below, against the dynamic virtual machine.
+`WithPush`/`RecordPush` write the list's new length before the item (the
+item is written before anything reads the list); a record pushed this way
+is never in the frame, which relies on `Push`'s `once` (no other read of
+its register, unwinds included). The lane without `Deep` relies on the
+depth not changing while a frame runs; every path that changes it (`Call`,
+`t_call`, `Ret`, failures) gives it back before the frame's next
+operation. `copy_bytes` of 16-64 bytes relies on its two places being the
+same or apart, as every caller's are.
+
+**Tested.** `runtime::tvm::tests` gains `t30ops` (the fused operations:
+Collatz's walk, a bit test, records made in their lists with and without
+room and with a text field, a switch on a constant choice of a flow put in
+place, fields read from a block, a record with one text copied) and
+`t30_tick` (`repeat while` past its limit through the fused tick, a list
+held), on generated values and at their edges (`3 * x + 1` at and past the
+largest integer, the least integer), against the dynamic virtual machine,
+and under Miri; `tests/fixtures/offline/fused.prom` (the same on every
+engine, through `tests/engines.rs`: Collatz's walks, `3 * x + 1` past the
+largest, records made in their lists, a list held twice, fields of a
+holder, flows put in place at 900 levels and past the limit).
+The whole suite (`cargo build -p prom-rt --release && cargo test
+--workspace`); `tvm::tests::miri` under Miri (Stacked and Tree Borrows,
+`-Zmiri-strict-provenance`, and with `PROM_BLOCK_CACHE=1`
+`-Zmiri-disable-isolation` for the arena), `typed::` under Miri (Stacked
+and Tree Borrows, and with the arena); `--selfhost=compare`, `check` and
+`test --offline`, `native` and `vm`, cold, warm and `--no-cache`, on every
+example and `selfhost/` (120 runs, no difference, the same output on both
+engines); every offline fixture on all five engines (the same output);
+`scripts/bench.py` on all five engines (every checksum Rust's);
+`scripts/native-smoke.sh`; `scripts/bench-selfhost.py --threshold 1.5`
+(0.33 of the baseline); fmt; clippy by default, without default features
+and for the playground in WebAssembly; `playground/build.sh`.
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged
@@ -6174,3 +6405,4 @@ cargo test --release --test typed_proto -- --ignored --nocapture --test-threads=
 | T27 | Loops whose heads start a line of the cache | The head of each flow's hottest loop (read from its aarch64 branches: natural loops, the one in the most loops, then the smallest) put on a multiple of 64 bytes by padding put before the flow's code, its entry moved (`Machine::entry`, the cache's entries, packs and the table of `prom build`'s executables) (§6.27). | T24, T26 | The same results on every engine; the same code bytes after the padding; `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums; x86_64 unchanged | `native`: `collatz` 245 → 228 ms (back to before T26), the other programs the same; `lists`' 10% since T26 found to be a spill of its last loop's total, not placement, and left (measured) |
 | T28 | Cold paths with constants of their own | Each integer constant a cold block of a flow at `speed` stores, passes or jumps with made again in that block from a word of the context that is always 0 (`Ctx::zero`), after the removal of constant block parameters, so that Cranelift does not merge it with a hot loop's constant held in a register across the flow (§6.28). | T27 | The same results on every engine; a unit test of the pass (cold constants made there, hot ones and those computed with left); `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums; x86_64 under Rosetta; every flow at `speed` of the bench programs and the selfhost front end scanned | `native`: `lists` 60.7 → 54.4 ms (1.03x Rust), `records` 38.2 → 32.9 (2.7x → 2.35x); `collatz` kept; `tables` 1.5-2% slower (its second loop's total spilled by the allocator's new choice) (measured) |
 | T29 | The frame's addresses and constants made where they are used | For flows at `speed`, Cranelift's optimizations run first, then each address in the frame's slot used other than as a load's or a store's address made again right before its use from the slot, and each integer constant made again in the block that uses it after the last call before the use; the function lowered at `none`; §6.28's pass and `Ctx::zero` removed (§6.29). | T28 | The same results on every engine; a unit test of the pass (addresses and constants made in their blocks after the last call, loads and stores folding the slot); `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums; x86_64 under Rosetta; every flow at `speed` of the bench programs and the selfhost front end scanned | `native`: `tables` 247.1 → 242.8 ms (back to before T28); `lists`, `records`, `collatz` kept; the stack read and written 13% less in the selfhost front end's code (measured) |
+| T30 | The typed virtual machine faster again | Each operation's operands read where it uses them; copies of 16-64 bytes and zeroing without loops or calls; `Dup`/`Drop` of one pointer at any offset; records made with `with` or written out made in the list they are added to; `rem` by a power of two and its branch, `*` and `+` of constants, a `repeat while`'s tick and its branch back, a field of a record copied out of a block, a switch on a constant, each one operation; a second lane of each flow's code without `Deep`; small helpers of texts inlined for the playground's WebAssembly (§6.30). | T23 | The same results on every engine (the fused operations on generated values and at their edges, past the round limit, at the depth limit); Miri on the typed VM and `typed::`; `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `vm`: `collatz` 22.5x → 14.6x Rust, `descend` 27.3x → 21.7x, `records` 38.5x → 32.1x, `loops` 4.6x → 3.8x, `fib` 14.8x → 12.9x, `choices` 8.8x → 8.0x; the playground's WebAssembly 9-42% faster on every bench program (measured) |

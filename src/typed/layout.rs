@@ -294,6 +294,7 @@ impl Layouts {
         Layouts { table }
     }
 
+    #[inline(always)]
     pub fn get(&self, t: TypeId) -> &Layout {
         &self.table[t.0 as usize]
     }
