@@ -6596,6 +6596,179 @@ features and for the playground in WebAssembly; the playground built.
 x86_64 was not run here (the code uses no instruction of either
 machine; CI runs it).
 
+### 6.33. Ranges, loops and failing paths in native code, as built (T33, PROM-93)
+
+T33 was to make `records` faster on `native` (Apple M1 Max), the bench
+program with the worst ratio to Rust after `descend`: about 32-34 ms
+against 13-15 (2.3-2.4x). Each of its 10,000 rounds runs `step` on 1,000
+records of five integers (a `body`) and adds the result to a new list.
+`step` is already put in place in `main`'s loop (§6.26), so the run is one
+loop of `main`. The code is in `src/runtime/tvm/tnative/codegen.rs`. TIR,
+ownership, the verifier and the typed virtual machine are unchanged.
+
+**Profiled first** (`samply`, `PROM_PERF_MAP=1`, `PROM_NATIVE_CLIF` and
+the disassembly of the code as it ran, each sample given to its
+instruction, minding the code's address base, §6.31; `records` at ten
+times its size). Because wall time on this busy machine moves by 5-10%
+from run to run, every decision below was also taken on the cycles and
+instructions `/usr/bin/time -l` counts for the process, which move by
+under 1%:
+
+- `main` had 87-90% of the samples and the arena's `free_block_of` 7-9%
+  (freeing the round's old list). No kernel call showed in the loop.
+- In `main` no instruction dominated. A body took about 67 instructions
+  and 8.6 cycles (Rust: about 23 and 3.9). At almost eight instructions a
+  cycle, the loop was bound by how fast the core takes in instructions,
+  not by any one of them, so it pays to cut instructions and taken
+  branches.
+- Each body spilled three registers to the frame and read them back.
+  The values were the list being built and the fields of the body, and
+  they were never needed in the frame on the hot path. The cause was the
+  failure paths: an overflow check (`b.x + b.vx`) that fails calls the
+  kernel to say so (`K::Fail`), then unwinds, which needs what the loop
+  holds. A value live across a call, even a call on a cold path, is kept
+  by the register allocator in a register that calls keep, or spilled and
+  reloaded around the loop.
+- `x < 0 or x > 10000` was two comparisons and two branches, each in a
+  block of its own.
+- A round of each loop took two taken branches where one would do. Every
+  loop's head branched into the body when true; Cranelift lays out a
+  branch's second target right after it (unless the first reaches it),
+  so the body sat after the exit and was jumped to.
+- The fast path of `add ... to` (room left, list not shared) was jumped
+  to. The code of each record's `extra` word, null for every `body`, sat
+  inline between the field copies.
+- Overflow checks: on aarch64 Cranelift does not fuse a branch on
+  `sadd_overflow`'s flag with the add (`adds`, `cset`, `tst`, `b.ne`, where
+  `uadd_overflow` and the multiplications' flags do fuse). They are
+  language semantics and stay. A cheaper form tried here gave nothing
+  (below).
+- Each round also checks the depth (`Deep`, §6.24) and the list's
+  capacity. Both are a few instructions that the core runs alongside the
+  rest.
+
+**What was built.**
+
+- **What a failing check unwinds is written to the frame before the
+  failure is told** (`Gen::check`). A failing check of a flow that holds
+  something now writes those registers to the frame first, then calls
+  `K::Fail`, then unwinds from the frame (`K::Unwind`, a cold block per
+  unwind). No held value then lives across a call on the failing path,
+  and the loop keeps them in registers that need no save. Checks whose
+  two numbers are constants (overflow: the failure and no numbers) share
+  one cold block per unwind and failure, so the code does not grow by a
+  spill block per check. A check whose numbers are made at run time (an
+  item's position) has a block of its own. A flow compiled without a
+  frame, or holding nothing, is as before. `records` -5.5% in cycles on
+  its own.
+- **A range tested with one comparison** (`Gen::range_test`). Two exact
+  comparisons of one integer with constants, the second alone in its
+  block with both going to one place (`x < 0 or x > 10000`, `x >= 0 and
+  x <= 9`, either order, strict or not), become `x - lo` compared
+  unsigned with `hi - lo` and one branch. The second block stays for any
+  other way into it. This is done only when the second block holds
+  nothing but its comparison (and maybe the constant), and nothing else
+  reads what it writes.
+- **Loops laid out with their body first** (`loop_heads`, `Gen::term`). A
+  loop's head that goes on into the body when its condition is true
+  branches on the inverted condition to leave the loop. The body is then
+  laid out next, and a round takes one branch, the jump back. Cranelift's
+  optimizations fold the inversion into the comparison, so this is done
+  only for flows Cranelift optimizes (`at_speed`, or
+  `PROM_NATIVE_OPT=speed`). It accounts for `collatz`'s 8%.
+- **`add ... to` with its slow path out of the way** (`Gen::push`). The
+  two checks are inverted (shared, or full) and branch to the slow path,
+  now a cold block. The fast path falls through.
+- **The `extra` word's code out of the way.** The copy and the drop of a
+  record's `extra` word are cold blocks behind their null test.
+
+**Tried and dropped.**
+
+| change (not kept) | measured | why dropped |
+|---|---|---|
+| the spill before `K::Fail` in every failing block, each its own | `records` -5%; `text` +1.8%, `scan` +2.2% (cycles) | the code grew in loops with many checks; replaced by blocks shared per unwind |
+| one shared block per unwind with the failure and its numbers as block parameters, flows holding nothing included | `fib` +12%, `collatz` +8% | the numbers kept live to the shared block cost registers on hot paths |
+| merging block parameters that always hold the same value (Cranelift's `remove_constant_phis` misses them) | `lists` +3%, `scan` +10% | slower |
+| the same, only for parameters equal on every edge | fewer instructions, the same cycles; `lists` slower | no gain |
+| the list's length kept in a variable while adding to it in a loop | `records` about 20% slower | the variable lived across the slow path's call |
+| the range test's branch the other way round | `records` +10 million instructions, the same cycles | no gain |
+| an overflow flag widened before its branch, for a fused test | the same code | Cranelift folds it back |
+
+**Results.** These are wall times, best of three alternated series of
+five runs each, in ms, against main 9bad5c2 on a busy machine. Rust is the
+best of all runs:
+
+| program | Rust | `native` before | after | `vm` before | after |
+|---|---|---|---|---|---|
+| startup | 2.9 | 4.8 | 4.8 | 4.6 | 4.7 |
+| loops | 89.0 | 116.4 | 116.1 | 350.4 | 351.1 |
+| collatz | 133.8 | 221.5 | 203.2 (-8%) | 1889 | 1953 (+3%) |
+| fib | 20.2 | 31.1 | 30.9 | 277.6 | 274.5 |
+| lists | 51.4 | 51.2 | 50.3 | 207.5 | 209.4 |
+| records | 13.1 | 31.9 (2.4x) | 28.5 (2.2x, -11%) | 445.2 | 447.1 |
+| tables | 253.7 | 238.7 | 242.8 | 327.5 | 326.7 |
+| text | 103.6 | 169.8 | 167.8 | 583.5 | 583.1 |
+| choices | 41.7 | 61.0 | 58.2 (-5%) | 374.7 | 367.5 |
+| scan | 66.6 | 50.9 | 51.1 | 235.2 | 236.2 |
+| descend | 11.4 | 39.2 | 37.6 (-4%) | 264.8 | 260.2 |
+| names | 165.2 | 226.0 | 221.9 | 347.0 | 345.6 |
+
+In cycles (best of three series of five runs each), `records` went from
+96.7 to 85.2 million (-12%) and from 702 to 612 million instructions.
+`collatz` went from 703 to 647 million cycles and `text` from 528 to 522.
+`lists` and `scan` stayed the same (152-154 and 149-150). Native
+`tables`' 1.7% is within its noise: its series overlap. `vm`'s `collatz`
+was 2-3% slower in each series although the typed virtual machine's code
+did not change. That comes from where the binary's code falls, as with
+`text` and `fib` in §6.32. `records` is still 2.2x Rust. What is left is
+the overflow checks' unfused flags (three adds a body), freeing the old
+list's blocks (`free_block_of`, 7-9%), the depth and capacity checks,
+and making each record, where Rust updates the record in place.
+
+**Risks.** The range test relies on `int_test` accepting only exact
+integer comparisons (`ICmp` with `exact`, an `Integer` register held in a
+variable): a comparison made as numbers (§6.21) is left alone. It also
+relies on the second block's writes being read nowhere else (counted by
+`reg_uses`). The failing path's new order (spill, tell, unwind) relies on
+`K::Fail` touching neither the frame nor the registers the unwind drops,
+which it does not. It also relies on the unwind reading the same frame
+slots `Gen::unwind_block` fills. Loops are found from TIR's block order
+(a latch is a predecessor at or after the head), which lowering
+guarantees, and a wrong guess only changes the layout. The cache's
+formats changed (`prom-cache 13`, `typed-native flow 13`): entries of
+earlier versions are misses.
+
+**Tested.** `tests/fixtures/offline/ranges.prom` (new) runs on every
+engine. It covers:
+
+- the bodies moved;
+- every form of range (outside, inside, constants on the left, strict,
+  an upper bound alone, a range that is never and one that is always
+  true);
+- counted ranges;
+- overflow failing in a loop that holds a list, a record and a text;
+- an item missing in a loop;
+- records with an `extra` word added to lists;
+- a shared list added to.
+
+Two of its tests fail on purpose, alike on every engine. The checks that
+ran:
+
+- the whole suite, through `scripts/temp-check.sh`;
+- `--selfhost=compare`, for `check` and `test --offline`, on `native` and
+  `vm`, cold, warm and `--no-cache`, on every example and `selfhost/`: 120
+  runs, no difference;
+- every offline fixture on all five engines: 68 comparisons, no
+  difference;
+- `scripts/native-smoke.sh`;
+- `scripts/bench-selfhost.py --threshold 1.5`;
+- `scripts/bench.py` on all five engines, every checksum Rust's;
+- clippy by default, without default features, and for the playground in
+  WebAssembly.
+
+No unsafe Rust changed, so Miri was not run. x86_64 was not run here: the
+code uses Cranelift's portable instructions only, and CI runs it.
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged
@@ -6766,3 +6939,4 @@ cargo test --release --test typed_proto -- --ignored --nocapture --test-threads=
 | T30 | The typed virtual machine faster again | Each operation's operands read where it uses them; copies of 16-64 bytes and zeroing without loops or calls; `Dup`/`Drop` of one pointer at any offset; records made with `with` or written out made in the list they are added to; `rem` by a power of two and its branch, `*` and `+` of constants, a `repeat while`'s tick and its branch back, a field of a record copied out of a block, a switch on a constant, each one operation; a second lane of each flow's code without `Deep`; small helpers of texts inlined for the playground's WebAssembly (§6.30). | T23 | The same results on every engine (the fused operations on generated values and at their edges, past the round limit, at the depth limit); Miri on the typed VM and `typed::`; `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `vm`: `collatz` 22.5x → 14.6x Rust, `descend` 27.3x → 21.7x, `records` 38.5x → 32.1x, `loops` 4.6x → 3.8x, `fib` 14.8x → 12.9x, `choices` 8.8x → 8.0x; the playground's WebAssembly 9-42% faster on every bench program (measured) |
 | T31 | Calls on `native`, measured, not changed | `descend` profiled and its calls taken apart: a call's own work is about 1 ns of 14; 40% fewer calls gave 2%, every check of a call 2.7%; the time is the work on values (`errors` as an integer 6%, `parsed` kept in place 12%). Two prototypes (entries and exits without a chain of stack-pointer moves; float conversions made where used) gave 1-2% and were not kept; the next lever is records holding texts kept in place and cheaper short texts (§6.31). | T29 | The prototypes passed the suite, `--selfhost=compare`, the fixtures on every engine and `scripts/bench.py` checksums before they were withdrawn | None shipped: `descend` stays 3.9x Rust on `native` (measured) |
 | T32 | Records holding texts kept in place | Records of up to 80 bytes of fields kept in place (64 before), so `descend`'s `parsed` (a yes/no, a record of a word and a list, a record of a text and two words) lives in the caller's frame; in native code a word of narrow values put together in a register and stored once (no load waiting for a byte's store), and a record given back by a block's last instruction made in `out`; on the typed VM a field of a field read in one copy, `Dup`/`Drop` of up to three blocks, texts or `extra` words one operation each, `DropExtra`. Short texts left as they are (already kept in the value, compared inline; their cost is 24 bytes in memory), choices holding texts not kept in place (§6.32). | T31 | The same results on every engine (a recursive descent of 73-byte records, records of exactly 80 bytes and one more, in lists, tables, optional fields, changed, compared, as inputs and results, held by a failing flow); Miri on `typed::` and the typed VM, Stacked and Tree Borrows; `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `native`: `descend` 3.8x → 3.3x Rust (-13%); `vm`: `descend` -9%; `vm` `text` 2-3% and `fib` 1% slower from the binary's layout (the VM's code and operations unchanged for them) (measured) |
+| T33 | Ranges, loops and failing paths in native code | `records` on `native` profiled: bound by instruction fetch (about 8 instructions a cycle), three registers spilled a body because held values lived across the failure call on cold paths, two branches a range test, two taken branches a loop round. Built: what a failing check unwinds written to the frame before the failure is told (cold blocks shared per unwind); `x < 0 or x > 10000` tested with one unsigned comparison; loop heads branching out so the body is laid out next; `add`'s slow path and the `extra` word's code cold. Dropped: merging equal block parameters, a list's length kept in a variable, a fused overflow flag (§6.33). | T32 | `tests/fixtures/offline/ranges.prom` alike on every engine (every range form, overflow and missing items failing in loops that hold lists, records and texts, `extra` words, shared lists); `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `native`: `records` 2.4x → 2.2x Rust (-11%; -12% in cycles), `collatz` -8%, `choices` -5%, `descend` -4%, the rest the same; `vm` `collatz` 2-3% slower from the binary's layout (its code unchanged) (measured) |

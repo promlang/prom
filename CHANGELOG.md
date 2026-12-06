@@ -30,6 +30,31 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Changed
 
+- Native code is faster in loops (PROM-93, M9 T33; spec/typed.md
+  §6.33). `bench/programs/records.prom` was profiled first. Its loop was
+  bound by how fast the core takes in instructions. Each record moved
+  wrote three values to memory and read them back, only because the
+  failure paths of its overflow checks called the kernel while those
+  values were still needed. Native code now writes what a failing check
+  must clean up to the frame before it reports the failure. That keeps
+  the loop's values in registers. Native code also now:
+  - tests a range such as `x < 0 or x > 10000` with one comparison;
+  - lays out a loop's body right after its test, so that a round takes
+    one jump, not two;
+  - moves the slow path of `add ... to`, and the code for fields a
+    record's type does not declare, out of the way.
+
+  Overflow checks are unchanged. Measured on an Apple M1 Max (a busy
+  shared machine; best of three alternated series):
+  - `records` on `native` is 11% faster (2.4x → 2.2x Rust; 12% fewer
+    cycles);
+  - `collatz` is 8% faster, `choices` 5% and `descend` 4%;
+  - the other programs are the same;
+  - on `vm`, whose code did not change, `collatz` is 2-3% slower
+    because of where the binary's code falls.
+
+  The cache's formats changed (`prom-cache 13`); entries written by
+  earlier versions are misses.
 - Records of up to 80 bytes of fields, texts among them, are kept in place
   instead of in a block of their own (64 bytes before; PROM-90, M9 T32;
   spec/typed.md §6.32). A recursive descent's result, such as

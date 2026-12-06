@@ -1622,7 +1622,7 @@ pub(crate) fn fingerprint(prog: &Program, k: usize) -> u128 {
         }
         g.tir.gives.0.hash(h);
     }
-    h.fingerprint("typed-native flow 12")
+    h.fingerprint("typed-native flow 13")
 }
 
 /// The layouts of every type of the project, hashed (in the cache's key:

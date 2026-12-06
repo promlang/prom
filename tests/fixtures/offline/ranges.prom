@@ -1,0 +1,217 @@
+# Ranges tested in loops, failures in loops that hold records and lists,
+# and records with fields their type does not declare, in lists (spec/
+# typed.md §6.33, T33): native code tests `x < 0 or x > 10000` with one
+# comparison, writes what a failing loop holds to the frame before it tells
+# the failure, lays out the body of a loop and the fast path of `add` after
+# their branches, and keeps the code of `extra` words out of the way. Every
+# engine must give the same results and the same messages. The tests that
+# fail do so on purpose: `tests/engines.rs` checks that every engine fails
+# them alike, message included.
+
+body has:
+    x: integer
+    y: integer
+    vx: integer
+    vy: integer
+    bounces: integer
+
+flow step b as body, gives body:
+    set x to b.x + b.vx
+    set y to b.y + b.vy
+    if x < 0 or x > 100:
+        finish with b with vx: 0 - b.vx, bounces: b.bounces + 1
+    if y < 0 or y > 50:
+        finish with b with vy: 0 - b.vy, bounces: b.bounces + 1
+    finish with b with x: x, y: y
+
+flow bodies n as integer, gives list of body:
+    set out to []
+    for each i from 1 to n:
+        add body { x: rem(i * 37, 100), y: rem(i * 11, 50), vx: rem(i, 7) - 3, vy: rem(i, 5) - 2, bounces: 0 } to out
+    finish with out
+
+flow moved n as integer and rounds as integer, gives list of integer:
+    set all to run bodies with n: n
+    for each round from 1 to rounds:
+        set next to []
+        for each b in all:
+            add (run step with b: b) to next
+        set all to next
+    set total to 0
+    set bounces to 0
+    for each b in all:
+        set total to rem(total * 31 + b.x * 3 + b.y, 1000000007)
+        set bounces to bounces + b.bounces
+    finish with [total, bounces, count(all)]
+
+# Each kind of range, its ends and the integers' ends: which values of
+# `xs` each test lets through.
+flow outside xs as list of integer, gives list of integer:
+    set out to []
+    for each x in xs:
+        if x < 0 or x > 10000:
+            add x to out
+    finish with out
+
+flow inside xs as list of integer, gives list of integer:
+    set out to []
+    for each x in xs:
+        if x >= -5 and x <= 5:
+            add x to out
+    finish with out
+
+flow flipped xs as list of integer, gives list of integer:
+    set out to []
+    for each x in xs:
+        if 3 > x or 7 < x:
+            add x to out
+    finish with out
+
+flow strict xs as list of integer, gives list of integer:
+    set out to []
+    for each x in xs:
+        if x > -10 and x < 10:
+            add x to out
+    finish with out
+
+flow upper xs as list of integer, gives list of integer:
+    set out to []
+    for each x in xs:
+        if x <= 9223372036854775806 and x >= 9223372036854775800:
+            add x to out
+    finish with out
+
+flow never xs as list of integer, gives list of integer:
+    set out to []
+    for each x in xs:
+        if x > 5 and x < 3:
+            add x to out
+    finish with out
+
+flow always xs as list of integer, gives list of integer:
+    set out to []
+    for each x in xs:
+        if x < 5 or x > 3:
+            add x to out
+    finish with out
+
+flow counted xs as list of integer, gives list of integer:
+    set low to 0
+    set mid to 0
+    set high to 0
+    for each x in xs:
+        if x < 0 or x > 100:
+            set high to high + 1
+        if x >= 10 and x <= 20:
+            set mid to mid + 1
+        if x is 0:
+            set low to low + 1
+    finish with [low, mid, high]
+
+# Failing in a loop that holds a list, a record and a text: past the
+# largest integer (a failure of constant numbers), and an item that is not
+# there (one of numbers made as it runs).
+flow overflow_in_loop n as integer, gives integer:
+    set all to run bodies with n: 20
+    set name to "a text longer than fourteen bytes"
+    set total to 0
+    for each b in all:
+        set c to b with x: b.x + n
+        set total to total + c.x + count(name)
+    finish with total
+
+flow index_in_loop n as integer, gives integer:
+    set all to run bodies with n: 20
+    set xs to [1, 2, 3]
+    set total to 0
+    for each b in all:
+        set total to total + xs[b.bounces + n] + b.x
+    finish with total
+
+# Records given fields their type does not declare: their `extra` words
+# are not null, copied and dropped in loops.
+flow wide n as integer, gives list of integer:
+    set all to []
+    for each i from 1 to n:
+        add { x: i, y: i * 2, vx: 1, vy: -1, bounces: 0, tag: "wide " + text_of(i) } to all
+    for each round from 1 to 3:
+        set next to []
+        for each b in all:
+            add (run step with b: b) to next
+        set all to next
+    set total to 0
+    for each b in all:
+        set total to total + b.x * 3 + b.y
+    finish with [total, count(all)]
+
+# A list held twice while a loop adds to it (copied on the first `add`),
+# and one grown past its room.
+flow shared n as integer, gives list of integer:
+    set a to [1, 2]
+    set b to a
+    for each i from 1 to n:
+        add i to a
+    finish with [count(a), count(b), a[n + 2]]
+
+test "bodies moved and bounced" for moved:
+    n: 50
+    rounds: 60
+    expect result: [755102768, 119, 50]
+
+test "outside 0..10000" for outside:
+    xs: [-9223372036854775807, -1, 0, 1, 9999, 10000, 10001, 9223372036854775807]
+    expect result: [-9223372036854775807, -1, 10001, 9223372036854775807]
+
+test "inside -5..5" for inside:
+    xs: [-9223372036854775807, -6, -5, -4, 0, 4, 5, 6, 9223372036854775807]
+    expect result: [-5, -4, 0, 4, 5]
+
+test "outside 3..7, the constants on the left" for flipped:
+    xs: [-9223372036854775807, 2, 3, 4, 7, 8, 9223372036854775807]
+    expect result: [-9223372036854775807, 2, 8, 9223372036854775807]
+
+test "inside -9..9, strict" for strict:
+    xs: [-11, -10, -9, 0, 9, 10, 11]
+    expect result: [-9, 0, 9]
+
+# Integers are compared as numbers (spec/core.md), so these ends are not
+# told apart from their neighbours: no single comparison of integers here.
+test "near the largest integer" for upper:
+    xs: [9223372036854775799, 9223372036854775800, 9223372036854775806, 9223372036854775807, -9223372036854775807]
+    expect result: [9223372036854775799, 9223372036854775800, 9223372036854775806, 9223372036854775807]
+
+test "an empty range" for never:
+    xs: [2, 3, 4, 5, 6]
+    expect result: []
+
+test "every integer" for always:
+    xs: [-9223372036854775807, 0, 3, 4, 5, 9223372036854775807]
+    expect result: [-9223372036854775807, 0, 3, 4, 5, 9223372036854775807]
+
+test "ranges counted" for counted:
+    xs: [-1, 0, 0, 9, 10, 15, 20, 21, 100, 101]
+    expect result: [2, 3, 2]
+
+test "a loop that holds a list, a record and a text" for overflow_in_loop:
+    n: 1
+    expect result: 1650
+
+test "past the largest integer in a loop (fails on purpose)" for overflow_in_loop:
+    n: 9223372036854775807
+    expect result: 0
+
+test "an item in a loop" for index_in_loop:
+    n: 1
+    expect result: 990
+
+test "no such item in a loop (fails on purpose)" for index_in_loop:
+    n: 4
+    expect result: 0
+
+test "records with fields their type does not declare" for wide:
+    n: 30
+    expect result: [2473, 30]
+
+test "a list held twice, added to" for shared:
+    n: 40
+    expect result: [42, 2, 40]

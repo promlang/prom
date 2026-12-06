@@ -459,9 +459,22 @@ pub(super) struct Gen<'g, 'b> {
     /// integer: arithmetic with it is made for it (`rem(x, 2)` a mask, `x
     /// + 1` checked by a comparison).
     const_ints: Vec<Option<i64>>,
+    /// For each register, how many instructions and ends of blocks read it.
+    uses: Vec<u32>,
+    /// For each block that is the head of a loop and ends in a branch to
+    /// the loop's body on one side only: that side ([`loop_heads`]); none
+    /// when the flow is not optimized by Cranelift, which alone makes the
+    /// inverted branch [`Gen::term`] gives such a head cost nothing.
+    loop_heads: Vec<Option<BlockId>>,
     /// For each unwind (`Tir::unwinds`), its cold block: drops what the
     /// flow holds, then returns the failure.
     unwinds: HashMap<u32, Block>,
+    /// For each unwind, the cold block that drops what the flow holds once
+    /// it is in the frame ([`Gen::spilled_unwind`]).
+    spilled: HashMap<u32, Block>,
+    /// For each unwind, failure and its two constant numbers, the cold
+    /// block of the checks that fail so ([`Gen::check`]).
+    failing: HashMap<(u32, i64, i64, i64), Block>,
     failed: Block,
     sigs: HashMap<u8, SigRef>,
     /// The signatures of flows' code, by arity.
@@ -513,6 +526,11 @@ impl<'g, 'b> Gen<'g, 'b> {
         let blocks = fl.tir.blocks.iter().map(|_| b.create_block()).collect();
         let const_texts = const_texts(fl);
         let const_ints = const_ints(fl);
+        let uses = reg_uses(fl);
+        let loop_heads = match super::at_speed(fl) || super::opt_level() == "speed" {
+            true => loop_heads(fl),
+            false => vec![None; fl.tir.blocks.len()],
+        };
         let zero = b.ins().iconst(I64, 0);
         Gen {
             b,
@@ -539,7 +557,11 @@ impl<'g, 'b> Gen<'g, 'b> {
             words,
             const_texts,
             const_ints,
+            uses,
+            loop_heads,
             unwinds: HashMap::new(),
+            spilled: HashMap::new(),
+            failing: HashMap::new(),
             failed,
             sigs: HashMap::new(),
             flow_sigs: HashMap::new(),
@@ -1177,21 +1199,106 @@ impl<'g, 'b> Gen<'g, 'b> {
             let failed = self.failed;
             self.b.ins().jump(failed, &[]);
         }
+        // The failures of checks of constant numbers ([`Gen::check`]):
+        // what the unwind drops written to the frame, the failure told,
+        // then the unwind.
+        let mut all: Vec<((u32, i64, i64, i64), Block)> =
+            self.failing.iter().map(|(k, b)| (*k, *b)).collect();
+        all.sort_unstable_by_key(|(k, _)| *k);
+        for ((u, what, a, b), bl) in all {
+            self.b.switch_to_block(bl);
+            for r in self.unwind_regs(u) {
+                self.spill(r);
+            }
+            let (w, a, b) = (self.iconst(what), self.iconst(a), self.iconst(b));
+            self.call_kernel(K::Fail, &[self.ctx, self.env, w, a, b]);
+            let bl = self.spilled_unwind(u);
+            self.b.ins().jump(bl, &[]);
+        }
+        // The unwinds whose registers a failed check wrote to the frame
+        // already.
+        let mut all: Vec<(u32, Block)> = self.spilled.iter().map(|(u, b)| (*u, *b)).collect();
+        all.sort_unstable_by_key(|(u, _)| *u);
+        for (u, bl) in all {
+            self.b.switch_to_block(bl);
+            let u = self.iconst(i64::from(u));
+            let fr = self.fr();
+            self.call_kernel(K::Unwind, &[self.ctx, self.env, fr, u]);
+            let failed = self.failed;
+            self.b.ins().jump(failed, &[]);
+        }
+    }
+
+    /// The cold block that drops what unwind `u` says the flow holds, once
+    /// it is in the frame (filled by [`Gen::fill_unwinds`]).
+    fn spilled_unwind(&mut self, u: u32) -> Block {
+        if let Some(b) = self.spilled.get(&u) {
+            return *b;
+        }
+        let bl = self.b.create_block();
+        self.b.set_cold_block(bl);
+        self.spilled.insert(u, bl);
+        bl
     }
 
     /// Goes on when `ok`, else fails with `what` (a [`fail`] code) and
     /// its two numbers.
+    ///
+    /// What the flow holds is written to the frame (for the unwind) before
+    /// the failure is told, not after: a value held in a machine register
+    /// then lives across no call on the failing path, where one that does
+    /// is kept, on the hot path too, in a register calls keep, or spilled
+    /// to the frame and read back around the loop (spec/typed.md §6.33).
+    /// The failures of one unwind with constant numbers share their block;
+    /// one with numbers made at run time (an item's position) has its own.
+    /// A flow compiled without a frame (an unwind then makes one) or
+    /// holding nothing has the failure told first, then the unwind.
     fn check(&mut self, ok: V, what: i64, a: V, b: V) {
         let go = self.b.create_block();
         let bad = self.b.create_block();
         self.b.ins().brif(ok, go, &[], bad, &[]);
         self.b.switch_to_block(bad);
         self.b.set_cold_block(bad);
-        let w = self.iconst(what);
-        self.call_kernel(K::Fail, &[self.ctx, self.env, w, a, b]);
-        let u = self.unwind_block();
-        self.b.ins().jump(u, &[]);
+        let u = self.unwind;
+        let consts = (iconst_of(self.b.func, a), iconst_of(self.b.func, b));
+        if self.frameless || self.fl.tir.unwinds[u as usize].is_empty() {
+            let w = self.iconst(what);
+            self.call_kernel(K::Fail, &[self.ctx, self.env, w, a, b]);
+            let u = self.unwind_block();
+            self.b.ins().jump(u, &[]);
+        } else if let (Some((_, ka)), Some((_, kb))) = consts {
+            let key = (u, what, ka, kb);
+            let bl = match self.failing.get(&key) {
+                Some(b) => *b,
+                None => {
+                    let bl = self.b.create_block();
+                    self.b.set_cold_block(bl);
+                    self.failing.insert(key, bl);
+                    bl
+                }
+            };
+            self.b.ins().jump(bl, &[]);
+        } else {
+            for r in self.unwind_regs(u) {
+                self.spill(r);
+            }
+            let w = self.iconst(what);
+            self.call_kernel(K::Fail, &[self.ctx, self.env, w, a, b]);
+            let bl = self.spilled_unwind(u);
+            self.b.ins().jump(bl, &[]);
+        }
         self.b.switch_to_block(go);
+    }
+
+    /// The registers unwind `u` drops (or a part of them).
+    fn unwind_regs(&self, u: u32) -> Vec<Reg> {
+        let mut regs: Vec<Reg> = self.fl.tir.unwinds[u as usize]
+            .iter()
+            .map(|p| p.reg)
+            .collect();
+        regs.sort_unstable();
+        regs.dedup();
+        regs
     }
 
     /// Goes to the unwind when the status `st` is not 0.
@@ -1214,6 +1321,11 @@ impl<'g, 'b> Gen<'g, 'b> {
 
     /// [`Gen::retain`] of a block that is there: its count is at `p`.
     fn retain_at(&mut self, p: V) {
+        self.retain_at_cold(p, false)
+    }
+
+    /// [`Gen::retain_at`], all of it cold with `cold`.
+    fn retain_at_cold(&mut self, p: V, cold: bool) {
         let local = self.b.create_block();
         let other = self.b.create_block();
         let shared = self.b.create_block();
@@ -1222,6 +1334,9 @@ impl<'g, 'b> Gen<'g, 'b> {
         let pos = self.b.ins().icmp_imm_s(IntCC::SignedGreaterThan, c, 0);
         self.b.ins().brif(pos, local, &[], other, &[]);
         self.b.switch_to_block(local);
+        if cold {
+            self.b.set_cold_block(local);
+        }
         let c1 = self.b.ins().iadd_imm_s(c, 1);
         self.b.ins().store(mem(), c1, p, 0);
         self.b.ins().jump(done, &[]);
@@ -1237,6 +1352,9 @@ impl<'g, 'b> Gen<'g, 'b> {
             .atomic_rmw(I64, mem(), AtomicRmwOp::Add, p, minus);
         self.b.ins().jump(done, &[]);
         self.b.switch_to_block(done);
+        if cold {
+            self.b.set_cold_block(done);
+        }
     }
 
     /// One count less of the block whose address is `p` (maybe null), of a
@@ -1519,12 +1637,15 @@ impl<'g, 'b> Gen<'g, 'b> {
                     // A copy counts its block here, as a block's: no call
                     // in the way of a loop's registers (spec/typed.md
                     // §6.26).
+                    // Both cold: the word is null but for a record given
+                    // fields its type does not declare, and the code that
+                    // follows is the one laid out next (spec/typed.md §6.33).
                     if dup {
-                        self.retain(w);
+                        self.when_cold(w, true, |g| g.retain_at_cold(w, true));
                         continue;
                     }
                     let how = ptr::DROP_EXTRA;
-                    self.when(w, |g| {
+                    self.when_cold(w, true, |g| {
                         let at = g.address(x);
                         let how = g.iconst(how);
                         let z = g.iconst(0);
@@ -1575,10 +1696,18 @@ impl<'g, 'b> Gen<'g, 'b> {
 
     /// Runs what `f` emits when `cond` (an integer) is not zero.
     fn when(&mut self, cond: V, f: impl FnOnce(&mut Self)) {
+        self.when_cold(cond, false, f)
+    }
+
+    /// [`Gen::when`], its code a cold block (or blocks) with `cold`.
+    fn when_cold(&mut self, cond: V, cold: bool, f: impl FnOnce(&mut Self)) {
         let then = self.b.create_block();
         let done = self.b.create_block();
         self.b.ins().brif(cond, then, &[], done, &[]);
         self.b.switch_to_block(then);
+        if cold {
+            self.b.set_cold_block(then);
+        }
         f(self);
         self.b.ins().jump(done, &[]);
         self.b.switch_to_block(done);
@@ -2982,16 +3111,20 @@ impl<'g, 'b> Gen<'g, 'b> {
         let c = self.b.ins().load(I64, mem(), b, 0);
         let len = self.b.ins().load(I64, mem(), b, LIST_LEN as i32);
         let cap = self.b.ins().load(I64, mem(), b, (LIST_LEN + 8) as i32);
-        // Two branches, each fused with its comparison.
-        let once = self.b.ins().icmp_imm_s(IntCC::Equal, c, 1);
+        // Two branches, each fused with its comparison, the slow path the
+        // one taken (and cold) so that the fast one is laid out next.
         let fast = self.b.create_block();
         let slow = self.b.create_block();
         let done = self.b.create_block();
         let has_room = self.b.create_block();
-        self.b.ins().brif(once, has_room, &[], slow, &[]);
+        let shared = self.b.ins().icmp_imm_s(IntCC::NotEqual, c, 1);
+        self.b.ins().brif(shared, slow, &[], has_room, &[]);
         self.b.switch_to_block(has_room);
-        let room = self.b.ins().icmp(IntCC::UnsignedLessThan, len, cap);
-        self.b.ins().brif(room, fast, &[], slow, &[]);
+        let full = self
+            .b
+            .ins()
+            .icmp(IntCC::UnsignedGreaterThanOrEqual, len, cap);
+        self.b.ins().brif(full, slow, &[], fast, &[]);
         self.b.switch_to_block(fast);
         let off = self.b.ins().imul_imm_s(len, size as i64);
         let p = self.b.ins().iadd(b, off);
@@ -3000,6 +3133,7 @@ impl<'g, 'b> Gen<'g, 'b> {
         self.b.ins().store(mem(), len1, b, LIST_LEN as i32);
         self.b.ins().jump(done, &[]);
         self.b.switch_to_block(slow);
+        self.b.set_cold_block(slow);
         let _ = i;
         let t = self.iconst(i64::from(self.ty(list).0));
         let (va, vo) = self.place(Loc::Reg(val));
@@ -3208,7 +3342,37 @@ impl<'g, 'b> Gen<'g, 'b> {
                 self.b.ins().jump(to, &[]);
             }
             Term::Br { cond, t, f } => {
+                if let Some((x, lo, hi, inside, outside)) = self.range_test(bi) {
+                    // One unsigned comparison: `x` in `lo..=hi` exactly
+                    // when `x - lo` (wrapping) is at most `hi - lo`.
+                    let x = self.get(x);
+                    let d = match lo {
+                        0 => x,
+                        _ => self.b.ins().iadd_imm_s(x, lo.wrapping_neg()),
+                    };
+                    let c = self.b.ins().icmp_imm_s(
+                        IntCC::UnsignedLessThanOrEqual,
+                        d,
+                        hi.wrapping_sub(lo),
+                    );
+                    let (t, f) = (self.blocks[inside as usize], self.blocks[outside as usize]);
+                    self.b.ins().brif(c, t, &[], f, &[]);
+                    return;
+                }
                 let c = self.get(cond);
+                if self.loop_heads[bi as usize] == Some(t) {
+                    // The head of a loop going on into its body when true:
+                    // the branch is taken to leave it, so that the body is
+                    // laid out next (Cranelift lays out a branch's second
+                    // target after it, unless the first reaches it), and a
+                    // round takes one branch, the jump back, not two. The
+                    // comparison is inverted by Cranelift's optimizations
+                    // (`speed`), not made again.
+                    let nc = self.b.ins().icmp_imm_s(IntCC::Equal, c, 0);
+                    let (t, f) = (self.blocks[t as usize], self.blocks[f as usize]);
+                    self.b.ins().brif(nc, f, &[], t, &[]);
+                    return;
+                }
                 let (t, f) = (self.blocks[t as usize], self.blocks[f as usize]);
                 self.b.ins().brif(c, t, &[], f, &[]);
             }
@@ -3240,6 +3404,130 @@ impl<'g, 'b> Gen<'g, 'b> {
             }
             Term::Fail { .. } => self.end(bi),
         }
+    }
+
+    /// Two exact comparisons of one integer register with constants, the
+    /// second alone in the block the first goes to on one side, both
+    /// going to one block on that side (`x < 0 or x > 10000`, `x >= 0 and
+    /// x <= 9`): the range of `x` that leads to the other block, when it
+    /// is one interval, for [`Gen::term`] to test with one unsigned
+    /// comparison, skipping the second block on that path. Gives `x`, the
+    /// interval's ends (`lo..=hi`), the block `x` goes to when in it and
+    /// the one when not.
+    fn range_test(&self, bi: BlockId) -> Option<(Reg, i64, i64, BlockId, BlockId)> {
+        let tir = &self.fl.tir;
+        let a = &tir.blocks[bi as usize];
+        let Term::Br { cond, t, f } = a.end else {
+            return None;
+        };
+        let (x, p1) = self.int_test(a.code.last()?, cond)?;
+        // `or`: the second test where the first is false, both true to `t`;
+        // `and`: the second where the first is true, both false to `f`.
+        for or in [true, false] {
+            let next = if or { f } else { t };
+            if next == bi {
+                continue;
+            }
+            let b = &tir.blocks[next as usize];
+            let Term::Br {
+                cond: c2,
+                t: t2,
+                f: f2,
+            } = b.end
+            else {
+                continue;
+            };
+            if (or && t2 != t) || (!or && f2 != f) {
+                continue;
+            }
+            // The second block: its test, after maybe the constant it
+            // compares with, nothing else; what it writes read nowhere
+            // else (it is not run on the path made here).
+            let (k, last) = match b.code.as_slice() {
+                [last] => (None, last),
+                [Inst::Const { dst, .. }, last] => (Some(*dst), last),
+                _ => continue,
+            };
+            let Some((x2, p2)) = self.int_test(last, c2) else {
+                continue;
+            };
+            if x2 != x || Some(x) == k || self.uses[c2 as usize] != 1 {
+                continue;
+            }
+            if let Some(k) = k
+                && (self.uses[k as usize] != 1 || self.const_ints[k as usize].is_none())
+            {
+                continue;
+            }
+            // The interval of `x` that goes to the one side.
+            let (lo, hi) = if or {
+                // To `f2` when both are false.
+                let (l1, h1) = not_interval(p1)?;
+                let (l2, h2) = not_interval(p2)?;
+                (l1.max(l2), h1.min(h2))
+            } else {
+                // To `t2` when both are true.
+                let (l1, h1) = p1;
+                let (l2, h2) = p2;
+                (l1.max(l2), h1.min(h2))
+            };
+            if lo > hi {
+                continue;
+            }
+            return Some(match or {
+                true => (x, lo, hi, f2, t),
+                false => (x, lo, hi, t2, f),
+            });
+        }
+        None
+    }
+
+    /// `i`, when it writes `cond` with an exact comparison of an integer
+    /// register with a constant: the register, and the interval of it
+    /// that makes `cond` true (`None` when that is not one interval:
+    /// `!=`).
+    fn int_test(&self, i: &Inst, cond: Reg) -> Option<(Reg, (i64, i64))> {
+        let Inst::ICmp {
+            op,
+            exact: true,
+            dst,
+            a,
+            b,
+        } = *i
+        else {
+            return None;
+        };
+        if dst != cond || a == dst || b == dst {
+            return None;
+        }
+        let ints = &self.const_ints;
+        let (x, c, op) = match (ints[a as usize], ints[b as usize]) {
+            (None, Some(c)) => (a, c, op),
+            (Some(c), None) => (
+                b,
+                c,
+                match op {
+                    CmpOp::Lt => CmpOp::Gt,
+                    CmpOp::Le => CmpOp::Ge,
+                    CmpOp::Gt => CmpOp::Lt,
+                    CmpOp::Ge => CmpOp::Le,
+                    o => o,
+                },
+            ),
+            _ => return None,
+        };
+        if !matches!(self.kind(x), Kind::Integer) || self.var(x).is_none() {
+            return None;
+        }
+        let r = match op {
+            CmpOp::Eq => (c, c),
+            CmpOp::Ne => return None,
+            CmpOp::Lt => (i64::MIN, c.checked_sub(1)?),
+            CmpOp::Le => (i64::MIN, c),
+            CmpOp::Gt => (c.checked_add(1)?, i64::MAX),
+            CmpOp::Ge => (c, i64::MAX),
+        };
+        Some((x, r))
     }
 
     /// A block that ends the flow with a failure: the kernel makes it
@@ -3614,6 +3902,74 @@ fn const_texts(fl: &Flow) -> Vec<Option<[u64; 2]>> {
         .collect()
 }
 
+/// For each block of the flow that is the head of a loop (a block jumped
+/// back to from a block after it) and ends in a branch with one side in the
+/// loop and the other out of it: the side in the loop.
+fn loop_heads(fl: &Flow) -> Vec<Option<BlockId>> {
+    let tir = &fl.tir;
+    let n = tir.blocks.len();
+    let succs = |b: usize| -> Vec<usize> {
+        match tir.blocks[b].end {
+            Term::Jmp(t) => vec![t as usize],
+            Term::Br { t, f, .. } => vec![t as usize, f as usize],
+            Term::Switch { table, .. } => tir.switches[table as usize]
+                .cases
+                .iter()
+                .map(|c| c.1 as usize)
+                .chain(std::iter::once(
+                    tir.switches[table as usize].default as usize,
+                ))
+                .collect(),
+            _ => vec![],
+        }
+    };
+    let mut preds = vec![vec![]; n];
+    for b in 0..n {
+        for s in succs(b) {
+            preds[s].push(b);
+        }
+    }
+    let mut heads = vec![None; n];
+    for h in 0..n {
+        let Term::Br { t, f, .. } = tir.blocks[h].end else {
+            continue;
+        };
+        let latches: Vec<usize> = preds[h].iter().copied().filter(|&p| p >= h).collect();
+        if latches.is_empty() {
+            continue;
+        }
+        // The loop: the blocks that reach a latch without going through
+        // the head.
+        let mut body = vec![false; n];
+        body[h] = true;
+        let mut work = latches;
+        while let Some(b) = work.pop() {
+            if std::mem::replace(&mut body[b], true) {
+                continue;
+            }
+            work.extend(preds[b].iter().copied());
+        }
+        if body[t as usize] && t as usize != h && !body[f as usize] {
+            heads[h] = Some(t);
+        }
+    }
+    heads
+}
+
+/// For each register of the flow, how many instructions and ends of blocks
+/// read it.
+fn reg_uses(fl: &Flow) -> Vec<u32> {
+    let tir = &fl.tir;
+    let uses = std::cell::RefCell::new(vec![0u32; tir.regs.len()]);
+    for b in &tir.blocks {
+        for i in &b.code {
+            tir.defs_uses(i, &mut |r| uses.borrow_mut()[r as usize] += 1, &mut |_| {});
+        }
+        tir.term_uses(&b.end, &mut |r| uses.borrow_mut()[r as usize] += 1);
+    }
+    uses.into_inner()
+}
+
 /// For each register of `fl`, the integer that is all it is ever written
 /// ([`const_regs`]), else `None` ([`Gen::const_ints`]).
 fn const_ints(fl: &Flow) -> Vec<Option<i64>> {
@@ -3624,6 +3980,16 @@ fn const_ints(fl: &Flow) -> Vec<Option<i64>> {
             _ => None,
         })
         .collect()
+}
+
+/// The complement of the interval `lo..=hi` of integers, when it is one
+/// interval (the interval reaches one end of the integers).
+fn not_interval((lo, hi): (i64, i64)) -> Option<(i64, i64)> {
+    match (lo == i64::MIN, hi == i64::MAX) {
+        (true, false) => Some((hi + 1, i64::MAX)),
+        (false, true) => Some((i64::MIN, lo - 1)),
+        _ => None,
+    }
 }
 
 fn int_cc(op: CmpOp) -> IntCC {
