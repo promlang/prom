@@ -3,10 +3,13 @@
 
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
+
+mod common;
+use common::TempDir;
 
 const WAIT: Duration = Duration::from_secs(20);
 
@@ -154,14 +157,13 @@ impl Client {
 }
 
 /// A fresh folder with these files.
-fn project(name: &str, files: &[(&str, &str)]) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("prom-lsp-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+fn project(name: &str, files: &[(&str, &str)]) -> TempDir {
+    let dir = TempDir::new(&format!("prom-lsp-{name}"));
     for (n, t) in files {
         std::fs::write(dir.join(n), t).unwrap();
     }
-    prom::project::canonicalize(&dir).unwrap()
+    let canonical = prom::project::canonicalize(&dir).unwrap();
+    dir.at(canonical)
 }
 
 /// A `file:` URI as editors write it: `file:///C:/x/y.prom` on Windows.
@@ -374,7 +376,7 @@ fn the_front_end_written_in_prom_answers_the_same() {
 
 /// The support project, in a folder of its own for each test that uses it,
 /// since tests run at the same time.
-fn support() -> (PathBuf, Client, String) {
+fn support() -> (TempDir, Client, String) {
     static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let dir = project(

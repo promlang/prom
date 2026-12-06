@@ -13,23 +13,18 @@ use prom::project::{self, Project};
 use prom::selfhost::{self, Session};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
+
+mod common;
+use common::TempDir;
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
 /// A new, empty folder for one test.
-fn scratch(name: &str) -> PathBuf {
-    static N: AtomicUsize = AtomicUsize::new(0);
-    let dir = std::env::temp_dir().join(format!(
-        "prom-cache-{name}-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::Relaxed)
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn scratch(name: &str) -> TempDir {
+    TempDir::new(&format!("prom-cache-{name}"))
 }
 
 /// Copy a folder, without its hidden files (an old `.prom-cache/`).
@@ -50,10 +45,11 @@ fn copy_dir(from: &Path, to: &Path) {
 }
 
 /// The example `support` in a folder of its own.
-fn support() -> PathBuf {
-    let dir = scratch("support").join("support");
-    copy_dir(&root().join("examples/support"), &dir);
-    dir
+fn support() -> TempDir {
+    let dir = scratch("support");
+    let support = dir.join("support");
+    copy_dir(&root().join("examples/support"), &support);
+    dir.at(support)
 }
 
 /// Everything about a loaded project that comes from its files: the trees
@@ -213,7 +209,8 @@ fn corrupt_entries_are_ignored_and_written_again() {
 #[test]
 fn the_language_server_reads_again_only_the_file_edited() {
     // The server gives the loader canonical paths.
-    let dir = prom::project::canonicalize(&support()).unwrap();
+    let support = support();
+    let dir = prom::project::canonicalize(&support).unwrap();
     let billing = dir.join("billing.prom");
     let text = std::fs::read_to_string(&billing).unwrap();
     let cache = ParseCache::memory();
@@ -292,7 +289,7 @@ const TARGETS: &[&str] = &[
 ];
 
 /// A copy of the examples and `selfhost/`, with no cache in it.
-fn copy_targets(name: &str) -> PathBuf {
+fn copy_targets(name: &str) -> TempDir {
     let dir = scratch(name);
     copy_dir(&root().join("examples"), &dir.join("examples"));
     copy_dir(&root().join("selfhost"), &dir.join("selfhost"));
@@ -459,8 +456,7 @@ fn processes_filling_one_cache_at_once_leave_it_whole() {
 #[test]
 fn bad_typed_program_entries_are_misses() {
     let dir = support();
-    let user = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("prom-typed-program-{}", std::process::id()));
+    let user = TempDir::new_in(Path::new(env!("CARGO_TARGET_TMPDIR")), "prom-typed-program");
     let run = |engine: &str| {
         let out = Command::new(env!("CARGO_BIN_EXE_prom"))
             .args(["check", "--selfhost", "--json", "--no-cache", "."])
@@ -541,8 +537,7 @@ fn bad_typed_program_entries_are_misses() {
 #[test]
 fn bad_native_code_packs_are_misses() {
     let dir = support();
-    let user = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("prom-native-pack-{}", std::process::id()));
+    let user = TempDir::new_in(Path::new(env!("CARGO_TARGET_TMPDIR")), "prom-native-pack");
     let run = || {
         let out = Command::new(env!("CARGO_BIN_EXE_prom"))
             .args(["check", "--selfhost", "--json", "--no-cache", "."])

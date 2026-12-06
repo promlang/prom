@@ -5,6 +5,9 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+mod common;
+use common::TempDir;
+
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
@@ -216,8 +219,7 @@ fn golden_every_node() {
 /// `has_syntax_errors`.
 #[test]
 fn syntax_errors_still_print_the_tree() {
-    let dir = std::env::temp_dir().join(format!("prom-ast-err-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TempDir::new("prom-ast-err");
     let f = dir.join("bad.prom");
     std::fs::write(
         &f,

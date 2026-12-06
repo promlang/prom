@@ -6,15 +6,17 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+mod common;
+use common::TempDir;
+
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
 /// A fresh folder with a copy of an example and a `prom.toml` that sends
 /// every question to the stand-in provider `fake`.
-fn project(name: &str, example: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("prom-trace-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+fn project(name: &str, example: &str) -> TempDir {
+    let dir = TempDir::new(&format!("prom-trace-{name}"));
     std::fs::create_dir_all(dir.join("bin")).unwrap();
     for f in std::fs::read_dir(root().join("examples").join(example)).unwrap() {
         let f = f.unwrap().path();
@@ -90,7 +92,7 @@ const REPLY: &[(&str, &str, f64)] = &[
 ];
 
 /// `prom run` for the reply example; returns the folder and its trace.
-fn recorded_reply(name: &str) -> (PathBuf, PathBuf) {
+fn recorded_reply(name: &str) -> (TempDir, PathBuf) {
     let dir = project(name, "reply");
     provider(&dir, REPLY);
     let (out, stdout, stderr) = prom(&dir, &["run", "reply.prom", "Is size M in stock?"]);

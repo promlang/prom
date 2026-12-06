@@ -26,6 +26,9 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+mod common;
+use common::TempDir;
+
 struct NoAi;
 
 impl Ai for NoAi {
@@ -194,8 +197,7 @@ fn parser_timings() {
     );
 
     // 1,000 runs of a flow given the 3,200 tokens of lexer.prom.
-    let dir = std::env::temp_dir().join(format!("prom-bench-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TempDir::new("prom-bench");
     std::fs::copy(root().join("selfhost/lexer.prom"), dir.join("lexer.prom")).unwrap();
     std::fs::write(dir.join("prom.toml"), "").unwrap();
     std::fs::write(

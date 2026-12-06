@@ -9,6 +9,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+mod common;
+use common::TempDir;
+
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
@@ -22,13 +25,13 @@ fn outcomes(path: &Path) -> Vec<(String, Outcome)> {
         .collect()
 }
 
-fn temp_file(name: &str, text: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("prom-run-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+/// `<name>.prom` with `text`, in a folder of its own (removed when the
+/// test is done with it).
+fn temp_file(name: &str, text: &str) -> TempDir {
+    let dir = TempDir::new(&format!("prom-run-{name}"));
     let f = dir.join(format!("{name}.prom"));
     std::fs::write(&f, text).unwrap();
-    f
+    dir.at(f)
 }
 
 #[test]
@@ -730,12 +733,12 @@ fn read_file_does_not_follow_links_out_of_the_project() {
 ",
     );
     let dir = f.parent().unwrap();
-    let outside = std::env::temp_dir().join(format!("prom-outside-{}.txt", std::process::id()));
+    let elsewhere = TempDir::new("prom-outside");
+    let outside = elsewhere.join("outside.txt");
     std::fs::write(&outside, "secret").unwrap();
     let _ = std::fs::remove_file(dir.join("link.txt"));
     std::os::unix::fs::symlink(&outside, dir.join("link.txt")).unwrap();
     let err = run_flow_at(&f, "f", &[("path", text("link.txt"))]).unwrap_err();
-    let _ = std::fs::remove_file(&outside);
     assert!(
         matches!(&err, Halt::Error(e) if e.contains("outside the project")),
         "{err:?}"

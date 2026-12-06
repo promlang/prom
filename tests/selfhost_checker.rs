@@ -32,6 +32,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+mod common;
+use common::TempDir;
+
 /// Targets on which the two checkers are known to disagree, by name. Each
 /// one is explained in `selfhost/README.md`. The test fails if one of these
 /// starts to match (so the entry can be removed) or if anything else stops
@@ -231,10 +234,7 @@ fn the_prom_checker_matches_the_rust_checker() {
 
 fn compare_all() {
     load_selfhost();
-    let scratch =
-        std::env::temp_dir().join(format!("prom-selfhost-checker-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&scratch);
-    std::fs::create_dir_all(&scratch).unwrap();
+    let scratch = TempDir::new("prom-selfhost-checker");
     let cases = targets(&scratch);
 
     let started = Instant::now();
@@ -414,7 +414,7 @@ fn compare_broken() {
         "tests/fixtures/offline",
         "selfhost",
     ];
-    let scratch = std::env::temp_dir().join(format!("prom-selfhost-broken-{}", std::process::id()));
+    let scratch = TempDir::new("prom-selfhost-broken");
     let mut session = Session::new();
     let mut failures = vec![];
     let mut tally = Tally::default();

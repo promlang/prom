@@ -17,7 +17,8 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - name: clippy without the native engine (the `native` feature off)
         run: cargo clippy --no-default-features --all-targets -- -D warnings
-      - run: cargo test --workspace
+      - name: cargo test, leaving nothing in the temporary folder
+        run: scripts/temp-check.sh --workspace
       - name: prom check examples
         run: |
           cargo run -q -- check examples/support

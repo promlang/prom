@@ -73,6 +73,20 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   faster (`text` -42%, `scan` -30%, `descend` -26%), for a file 0.5%
   larger compressed. `native` is unchanged. No cached format changed.
 
+### Fixed
+
+- `prom build` removes its folder in the system's temporary folder
+  (`prom-build-<pid>`, the object file it links) on every way out; it
+  was left behind when the object file could not be written.
+- Internal: `cargo test --workspace` no longer leaves folders in the
+  system's temporary folder (PROM-92). Every test's scratch folder is
+  removed when the test ends, failed or not (`tests/common/temp.rs`;
+  `PROM_KEEP_TEST_DIRS=1` keeps them); before, each run left 146
+  `prom-*` folders, and one machine had gathered 31,000 of them (9 GB).
+  `scripts/temp-check.sh` runs the tests with an empty temporary folder
+  of their own and fails if anything of prom's is left in it; CI runs
+  it.
+
 ## [0.11.0] - 2026-12-06
 
 Typed native code got closer to Rust on the programs that were furthest

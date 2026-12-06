@@ -1,5 +1,10 @@
 //! What several test files share.
 
+#![allow(dead_code)]
+
+mod temp;
+pub use temp::TempDir;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 

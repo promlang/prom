@@ -7,6 +7,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+mod common;
+use common::TempDir;
+
 const APP: &str = "\
 flow reply message as text, gives text:
 
@@ -18,9 +21,8 @@ flow reply message as text, gives text:
 
 /// A fresh project: `app.prom`, `faq.md`, and a `prom.toml` whose models
 /// ask the stand-in provider `fake`.
-fn project(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("prom-answers-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+fn project(name: &str) -> TempDir {
+    let dir = TempDir::new(&format!("prom-answers-{name}"));
     std::fs::create_dir_all(dir.join("bin")).unwrap();
     std::fs::write(
         dir.join("prom.toml"),

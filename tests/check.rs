@@ -11,6 +11,9 @@ use prom::{check, project};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+mod common;
+use common::TempDir;
+
 const FIXTURE_CONFIG: &str = "[project]\nname = \"fixture\"\n";
 
 fn codes(path: &Path) -> BTreeSet<String> {
@@ -23,10 +26,8 @@ fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-fn temp_project(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("prom-test-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+fn temp_project(name: &str) -> TempDir {
+    let dir = TempDir::new(&format!("prom-test-{name}"));
     std::fs::write(dir.join("prom.toml"), FIXTURE_CONFIG).unwrap();
     dir
 }
@@ -126,9 +127,7 @@ fn file_names_must_be_ascii() {
 #[test]
 fn single_file_runs_without_config() {
     // Like a .php file on cheap hosting: no prom.toml, built-in models.
-    let dir = std::env::temp_dir().join(format!("prom-test-{}-lone", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TempDir::new("prom-test-lone");
     let file = dir.join("lone.prom");
     std::fs::write(&file, "flow f message as text, gives text:\n    ask x, answer is text, using fast:\n        Rewrite it.\n    finish with x\n").unwrap();
     let (p, mut diags) = project::load(&file);

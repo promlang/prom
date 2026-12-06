@@ -113,15 +113,18 @@ pub fn cmd_build(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let dir = std::env::temp_dir().join(format!("prom-build-{}", std::process::id()));
-    let obj = dir.join("program.o");
-    if let Err(e) = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&obj, &object.bytes))
+    // The object file, linked into `out` and then removed with its folder
+    // on every way out of here (an error writing it or linking, a panic).
+    let dir = Scratch(std::env::temp_dir().join(format!("prom-build-{}", std::process::id())));
+    let obj = dir.0.join("program.o");
+    if let Err(e) =
+        std::fs::create_dir_all(&dir.0).and_then(|_| std::fs::write(&obj, &object.bytes))
     {
         eprintln!("prom build: cannot write {}: {e}", obj.display());
         return ExitCode::FAILURE;
     }
     let linked = link(&obj, &rt, &out);
-    let _ = std::fs::remove_dir_all(&dir);
+    drop(dir);
     if let Err(msg) = linked {
         eprintln!("prom build: {msg}");
         return ExitCode::FAILURE;
@@ -146,6 +149,16 @@ pub fn cmd_build(args: &[String]) -> ExitCode {
         }
     );
     ExitCode::SUCCESS
+}
+
+/// A folder of `prom build`'s own under the system's temporary folder,
+/// removed with what is in it when this is dropped.
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 /// The module and the flow to build: `--flow` names it (in the file given,

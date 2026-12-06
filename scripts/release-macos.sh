@@ -18,6 +18,7 @@ for target in aarch64-apple-darwin x86_64-apple-darwin; do
     scripts/package.sh "$version" "$target"
 done
 tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
 gh release download "v$version" --pattern 'prom-*' --dir "$tmp"
 cp dist/prom-"$version"-*-apple-darwin.tar.gz "$tmp"/
 (cd "$tmp" && shasum -a 256 prom-* > SHA256SUMS)

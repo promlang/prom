@@ -252,14 +252,8 @@ pub fn parse_age(text: &str) -> Option<Duration> {
 mod tests {
     use super::*;
 
-    fn temp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!(
-            "prom-answers-{name}-{}-{}",
-            std::process::id(),
-            now()
-        ));
-        let _ = std::fs::remove_dir_all(&d);
-        d
+    fn temp(name: &str) -> crate::test_temp::TempDir {
+        crate::test_temp::TempDir::new(&format!("prom-answers-{name}"))
     }
 
     fn request(input: &str) -> Json {
@@ -274,7 +268,7 @@ mod tests {
     #[test]
     fn hit_miss_and_age() {
         let dir = temp("hit");
-        let c = AnswerCache::in_dir(dir.clone());
+        let c = AnswerCache::in_dir(dir.to_path_buf());
         let k = key("p", &request("a"));
         assert_eq!(c.get(&k), None);
         c.put(&k, &json!({"answer": "x"}));
@@ -295,7 +289,7 @@ mod tests {
         c.put(&e, &json!({"error": "down"}));
         assert_eq!(c.get(&e), None);
         // Too old.
-        let young = AnswerCache::in_dir(dir.clone()).older_than(Duration::from_secs(3600));
+        let young = AnswerCache::in_dir(dir.to_path_buf()).older_than(Duration::from_secs(3600));
         assert!(young.get(&k).is_some());
         let text = std::fs::read_to_string(dir.join(file_name(&k))).unwrap();
         let mut entry: Json = serde_json::from_str(&text).unwrap();
@@ -311,7 +305,7 @@ mod tests {
     fn owner_only() {
         use std::os::unix::fs::PermissionsExt;
         let dir = temp("perm");
-        let c = AnswerCache::in_dir(dir.clone());
+        let c = AnswerCache::in_dir(dir.to_path_buf());
         let k = key("p", &request("a"));
         c.put(&k, &json!({"answer": "x"}));
         let mode = std::fs::metadata(&dir).unwrap().permissions().mode();

@@ -10,15 +10,17 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+mod common;
+use common::TempDir;
+
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
 /// A fresh copy of an example whose questions go to the stand-in provider,
 /// which answers `flow.step` with the JSON given for it after `delay` seconds.
-fn project(name: &str, example: &str, answers: &[(&str, &str, f64)]) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("prom-serve-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+fn project(name: &str, example: &str, answers: &[(&str, &str, f64)]) -> TempDir {
+    let dir = TempDir::new(&format!("prom-serve-{name}"));
     std::fs::create_dir_all(dir.join("bin")).unwrap();
     for f in std::fs::read_dir(root().join("examples").join(example)).unwrap() {
         let f = f.unwrap().path();

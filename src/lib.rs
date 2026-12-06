@@ -1,5 +1,11 @@
 //! The prom compiler and (later) runtime.
 
+/// Folders of a test's own, removed when it is done (shared with `tests/`).
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../tests/common/temp.rs"]
+pub(crate) mod test_temp;
+
 pub mod ast;
 pub mod ast_dump;
 pub mod ast_read;

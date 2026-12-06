@@ -5,19 +5,17 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-#[cfg(unix)]
 mod common;
+use common::TempDir;
 
-fn folder() -> PathBuf {
+fn folder() -> TempDir {
     folder_named("prom-cli")
 }
 
 /// The files of [`folder`] in a folder of their own, so tests running at
 /// the same time do not share one.
-fn folder_named(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+fn folder_named(name: &str) -> TempDir {
+    let dir = TempDir::new(name);
     let files = [
         (
             "main.prom",
@@ -104,9 +102,7 @@ fn a_lone_file_is_checked_with_what_it_uses() {
 /// the two checkers agree.
 #[test]
 fn the_checker_written_in_prom_prints_the_same() {
-    let dir = std::env::temp_dir().join(format!("prom-cli-selfhost-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TempDir::new("prom-cli-selfhost");
     let files = [
         (
             "main.prom",
@@ -219,13 +215,11 @@ fn same_with_each_front_end(dir: &Path, rust: &[&str]) -> String {
 }
 
 /// A copy of the example `name`, in a folder of its own.
-fn example(name: &str) -> PathBuf {
+fn example(name: &str) -> TempDir {
     let from = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("examples")
         .join(name);
-    let dir = std::env::temp_dir().join(format!("prom-cli-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TempDir::new(&format!("prom-cli-{name}"));
     for e in std::fs::read_dir(from).unwrap().flatten() {
         if e.path().is_file() {
             std::fs::copy(e.path(), dir.join(e.file_name())).unwrap();
@@ -270,7 +264,7 @@ fn estimates_with_the_front_end_written_in_prom() {
 
 /// [`folder_named`], with `shout.prom`: a flow that runs another one and
 /// finishes with what it gives.
-fn shouting(name: &str) -> PathBuf {
+fn shouting(name: &str) -> TempDir {
     let dir = folder_named(name);
     std::fs::write(
         dir.join("shout.prom"),

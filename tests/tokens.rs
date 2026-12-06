@@ -3,6 +3,9 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+mod common;
+use common::TempDir;
+
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
@@ -141,8 +144,7 @@ flow chào_khách tên as text, gives text:\n    \
 {"kind":"dedent","text":"","line":10,"col":1}
 {"kind":"eof","text":"","line":10,"col":1}
 "#;
-    let dir = std::env::temp_dir().join(format!("prom-tokens-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TempDir::new("prom-tokens");
     let f = dir.join("sample.prom");
     std::fs::write(&f, src).unwrap();
     let out = dump(&f);
@@ -158,8 +160,7 @@ flow chào_khách tên as text, gives text:\n    \
 /// printed.
 #[test]
 fn errors_still_print_tokens() {
-    let dir = std::env::temp_dir().join(format!("prom-tokens-err-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TempDir::new("prom-tokens-err");
     let f = dir.join("bad.prom");
     std::fs::write(&f, "set x to \"open\n").unwrap();
     let out = dump(&f);

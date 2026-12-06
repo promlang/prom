@@ -40,12 +40,9 @@ use crate::runtime::{Ai, Answer, AskRequest};
 
 /// A folder of its own in the user's cache of the tests (under `target/`,
 /// `.cargo/config.toml`).
-fn folder(name: &str) -> std::path::PathBuf {
-    let dir = crate::cache::user_dir()
-        .unwrap_or_else(std::env::temp_dir)
-        .join(format!("test-typed-program-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    dir
+fn folder(name: &str) -> crate::test_temp::TempDir {
+    let base = crate::cache::user_dir().unwrap_or_else(std::env::temp_dir);
+    crate::test_temp::TempDir::new_in(&base, &format!("test-typed-program-{name}"))
 }
 
 const KEY: &str = "test typed program";
@@ -326,7 +323,7 @@ fn values_made_ahead_of_flows_that_are_not_sound_are_let_go() {
     crate::cache::write_entry(&entry(&dir), KEY, KEPT_TEXT, &bytes);
 
     let p = project(&src);
-    p.shapes.keep_program_in(dir.clone(), KEY.into());
+    p.shapes.keep_program_in(dir.to_path_buf(), KEY.into());
     let mut rt = Runtime::new(&p, &NoAi);
     rt.engine = Engine::Vm;
     let point = Value::record(

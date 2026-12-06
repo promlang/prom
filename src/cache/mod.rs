@@ -743,8 +743,7 @@ mod tests {
     #[test]
     fn a_bad_selfhost_entry_is_a_miss() {
         use crate::value::Value;
-        let dir = std::env::temp_dir().join(format!("prom-selfhost-entry-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::test_temp::TempDir::new("prom-selfhost-entry");
         let c = SelfhostCache::with_key(&dir, "k");
         let v = Value::list(vec![Value::text("a long enough text"), Value::Int(7)]);
         let sources = ["a", "b", "c", "d"];

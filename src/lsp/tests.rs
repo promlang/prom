@@ -596,14 +596,13 @@ fn assert_same(want: &Analysis, got: &Analysis, what: &str) {
 }
 
 /// A folder of its own under the system's temporary folder, with `files`.
-fn scratch(name: &str, files: &[(&str, &str)]) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("prom-lsp-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+fn scratch(name: &str, files: &[(&str, &str)]) -> crate::test_temp::TempDir {
+    let dir = crate::test_temp::TempDir::new(&format!("prom-lsp-{name}"));
     for (n, t) in files {
         std::fs::write(dir.join(n), t).unwrap();
     }
-    canonical(&dir)
+    let canonical = canonical(&dir);
+    dir.at(canonical)
 }
 
 /// `prom lsp --selfhost` sees what `prom lsp` sees: the same problems at

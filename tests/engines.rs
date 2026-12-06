@@ -42,8 +42,8 @@ use prom::selfhost;
 use prom::testing::{self, Outcome};
 use std::path::{Path, PathBuf};
 
-#[cfg(unix)]
 mod common;
+use common::TempDir;
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -300,11 +300,8 @@ fn every_checker_input_agrees() {
 // ----- `prom build` and the cache of native code -----
 
 /// A folder of its own under the system's temporary folder, empty.
-fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("prom-engines-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn scratch(name: &str) -> TempDir {
+    TempDir::new(&format!("prom-engines-{name}"))
 }
 
 /// What a run printed and how it ended.
