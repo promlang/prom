@@ -27,3 +27,5 @@ release with the last one on one machine, not with CI.
 | file | what |
 |---|---|
 | `0.9.0-dev-darwin-arm64.json` | `main` after 0.9.0 (PROM-77, commit 5631c50), Apple M1 Max, a developer machine shared with other work: the first numbers (PROM-62) |
+| `0.10.0-darwin-arm64.json` | the release commit of 0.10.0, Apple M1 Max, a developer machine shared with other work |
+| `0.11.0-darwin-arm64.json` | the release commit of 0.11.0, Apple M1 Max, a developer machine shared with other work (load average 6-9) |

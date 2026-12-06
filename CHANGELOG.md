@@ -6,6 +6,21 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-06
+
+Typed native code got closer to Rust on the programs that were furthest
+from it, and a run starts sooner. On Apple M1 Max, measured the same way
+as 0.10.0 (`bench/results/0.11.0-darwin-arm64.json`): records 3.3x → 2.4x
+Rust, choices 1.8x → 1.4x, descend 4.1x → 3.8x, startup 2.0x → 1.5x
+(7.0 → 5.3 ms), and lists now matches Rust (1.0x); tables (0.9x) and scan
+(0.8x) stay faster than Rust; no program is slower than in 0.10.0 beyond
+the machine's noise.
+Choices whose options hold only integers, numbers and yes/no are kept in
+place, without a block per value; a loop that fills a list makes room
+first; hot loops are aligned in memory on aarch64; and constants and the
+frame's address no longer hold registers that a loop's values need. The
+cache format is `prom-cache 11`, so caches are written again once.
+
 ### Changed
 
 - Native code no longer holds the frame's address, or a constant used
