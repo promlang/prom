@@ -47,6 +47,11 @@ Usage:
                                         .prom-cache/answers/ instead of the AI
            [--answers-older-than <age>] With --reuse-answers: ignore answers saved
                                         longer ago than <age> (30m, 12h, 7d)
+  prom cache size [folder]              Show what .prom-cache/ holds, by kind, and the
+                                        size limit (PROM_CACHE_LIMIT: 100MB by default,
+                                        e.g. 500MB, 2GB or none)
+  prom cache clear [folder]             Delete .prom-cache/ but the reused answers
+           [--all]                      The reused answers too (also --answers)
   prom cache clear-answers [folder]     Delete the reused answers (.prom-cache/answers/)
   prom trace <trace.json>               Show a saved trace: what each question saw,
                                         its answer, tokens and time
@@ -127,6 +132,9 @@ pub fn main() -> ExitCode {
     }
     let code = command(&args);
     print_native_stats();
+    // A sweep of the caches this command wrote to, when one is due.
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::cache::gc::finish();
     code
 }
 
@@ -1317,23 +1325,161 @@ fn report_reuse(providers: &Providers, color: bool) {
     }
 }
 
-/// `prom cache clear-answers [folder]`.
+/// The project root of the folder or file `target` of `prom cache`.
+fn cache_root(target: &str) -> Option<std::path::PathBuf> {
+    let path = Path::new(target);
+    if !path.exists() {
+        eprintln!("prom cache: {target} does not exist");
+        return None;
+    }
+    Some(crate::project::load(path).0.root)
+}
+
+/// A number of bytes as people read it.
+#[cfg(not(target_arch = "wasm32"))]
+fn bytes_shown(n: u64) -> String {
+    const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
+    if n < 1024 {
+        return format!("{n} B");
+    }
+    let mut v = n as f64 / 1024.0;
+    let mut u = 0;
+    while v >= 1024.0 && u + 1 < UNITS.len() {
+        v /= 1024.0;
+        u += 1;
+    }
+    format!("{v:.1} {}", UNITS[u])
+}
+
+/// `prom cache size [folder]`.
+#[cfg(not(target_arch = "wasm32"))]
+fn cache_size(root: &Path) -> ExitCode {
+    use crate::cache::gc;
+    let u = gc::usage(root);
+    let dir = root.join(crate::cache::DIR);
+    println!("{}", shown_path(&dir));
+    let row = |what: &str, files: u64, bytes: u64, note: &str| {
+        println!(
+            "  {what:<16} {:>12} {:>10}{note}",
+            plural(files as usize, "file"),
+            bytes_shown(bytes)
+        );
+    };
+    for (kind, files, bytes) in &u.kinds {
+        row(kind, *files, *bytes, "");
+    }
+    let (builds, files, bytes) = u.other_builds;
+    if builds > 0 {
+        row(
+            "other builds",
+            files,
+            bytes,
+            &format!(
+                "  ({}, removed after an hour unused)",
+                plural(builds as usize, "build")
+            ),
+        );
+    }
+    if u.other.0 > 0 {
+        row(
+            "older layout",
+            u.other.0,
+            u.other.1,
+            "  (removed by the next sweep)",
+        );
+    }
+    if u.answers.0 > 0 {
+        row(
+            "answers",
+            u.answers.0,
+            u.answers.1,
+            "  (yours: kept until prom cache clear-answers)",
+        );
+    }
+    let (limit, bad) = gc::limit();
+    if let Some(bad) = bad {
+        eprintln!(
+            "prom cache: PROM_CACHE_LIMIT={bad} is not a size (like 500MB or 2GB); the default is used"
+        );
+    }
+    let limit = match limit {
+        Some(l) => format!("limit {}", bytes_shown(l)),
+        None => "no limit".to_string(),
+    };
+    println!(
+        "  {:<16} {:>12} {:>10}  ({limit}, answers not counted)",
+        "total",
+        "",
+        bytes_shown(u.total_bytes())
+    );
+    if let Some(user) = crate::cache::user_dir() {
+        let u = gc::usage(&user);
+        if u.total_bytes() > 0 {
+            println!(
+                "the user's cache, for the selfhost programs: {} in {}",
+                bytes_shown(u.total_bytes()),
+                user.join(crate::cache::DIR).display()
+            );
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+/// `prom cache clear [--all] [folder]`.
+#[cfg(not(target_arch = "wasm32"))]
+fn cache_clear(root: &Path, all: bool) -> ExitCode {
+    match crate::cache::gc::clear(root, all) {
+        Ok(n) => {
+            println!(
+                "removed {} from {}{}",
+                bytes_shown(n),
+                shown_path(&root.join(crate::cache::DIR)),
+                if all { "" } else { " (reused answers kept)" }
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("prom cache: cannot remove the cache: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `prom cache size|clear|clear-answers [folder]`.
 fn cmd_cache(args: &[String]) -> ExitCode {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some((cmd, rest)) = args.split_first()
+        && (cmd == "size" || cmd == "clear")
+    {
+        let all = rest.iter().any(|a| a == "--all" || a == "--answers");
+        let rest: Vec<&String> = rest
+            .iter()
+            .filter(|a| !(cmd == "clear" && (*a == "--all" || *a == "--answers")))
+            .collect();
+        if rest.len() > 1 || rest.iter().any(|a| a.starts_with("--")) {
+            eprintln!("prom cache: usage: prom cache {cmd} [folder]");
+            return ExitCode::from(2);
+        }
+        let Some(root) = cache_root(rest.first().map_or(".", |a| a.as_str())) else {
+            return ExitCode::from(2);
+        };
+        return if cmd == "size" {
+            cache_size(&root)
+        } else {
+            cache_clear(&root, all)
+        };
+    }
     match args {
         [cmd, rest @ ..] if cmd == "clear-answers" && rest.len() <= 1 => {
-            let target = rest.first().map_or(".", String::as_str);
-            let path = Path::new(target);
-            if !path.exists() {
-                eprintln!("prom cache: {target} does not exist");
+            let Some(root) = cache_root(rest.first().map_or(".", String::as_str)) else {
                 return ExitCode::from(2);
-            }
-            let (project, _) = crate::project::load(path);
-            match answers::clear(&project.root) {
+            };
+            match answers::clear(&root) {
                 Ok(n) => {
                     println!(
                         "removed {} from {}",
                         plural(n, "saved answer"),
-                        shown_path(&answers::folder(&project.root))
+                        shown_path(&answers::folder(&root))
                     );
                     ExitCode::SUCCESS
                 }
@@ -1344,7 +1490,7 @@ fn cmd_cache(args: &[String]) -> ExitCode {
             }
         }
         _ => {
-            eprintln!("prom cache: usage: prom cache clear-answers [folder]");
+            eprintln!("prom cache: usage: prom cache size|clear|clear-answers [folder]");
             ExitCode::from(2)
         }
     }

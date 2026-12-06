@@ -12,6 +12,12 @@
 //! - Built into the binary ([`ParseCache::prebuilt`]), for the selfhost
 //!   programs: `build.rs` reads them when prom is built.
 //!
+//! Entries on disk are kept in a folder of the build of prom that wrote
+//! them (`.prom-cache/<build>/<kind>/`), which keeps the cache clean and
+//! small: another build's folder, and the entries used least recently
+//! when the cache is over its size limit, are removed now and then, never
+//! in a run that only reads the cache ([`gc`]).
+//!
 //! An entry on disk is found by a hash of its key and of the source text,
 //! and holds both in full: the key is the prom version and a fingerprint of
 //! the sources prom was built from (`build.rs`), and for `--selfhost` a
@@ -28,6 +34,8 @@
 pub mod answers;
 mod ast_codec;
 pub(crate) mod bytes;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod gc;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod value_codec;
 
@@ -543,12 +551,23 @@ pub fn user_dir() -> Option<PathBuf> {
         .map(|d| d.join("prom"))
 }
 
-/// The file of an entry: `.prom-cache/<kind>/<hash>`. The first two digits
-/// of the hash are a folder, so no folder gets too many files.
+/// The file of an entry: `.prom-cache/<build>/<kind>/<hash>`, where
+/// `<build>` is the folder of this build of prom ([`gc::build_name`]). The
+/// first two digits of the hash are a folder, so no folder gets too many
+/// files.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn entry_path(root: &Path, kind: &str, key: &str, text: &str) -> PathBuf {
     let h = hash128(&[kind.as_bytes(), key.as_bytes(), text.as_bytes()]);
     let name = format!("{h:032x}");
-    root.join(DIR).join(kind).join(&name[..2]).join(&name[2..])
+    gc::build_folder(root)
+        .join(kind)
+        .join(&name[..2])
+        .join(&name[2..])
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn entry_path(root: &Path, kind: &str, _: &str, _: &str) -> PathBuf {
+    root.join(DIR).join(kind)
 }
 
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
@@ -614,8 +633,16 @@ impl std::ops::Deref for Payload {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn read_entry(path: &Path, key: &str, text: &str) -> Option<Payload> {
-    let bytes = std::fs::read(path).ok()?;
+    use std::io::Read;
+    let mut f = std::fs::File::open(path).ok()?;
+    let meta = f.metadata().ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).ok()?);
+    f.read_to_end(&mut bytes).ok()?;
     let at = bytes.len() - entry_payload(&bytes, key, text)?.len();
+    gc::used(path, &meta);
     Some(Payload { bytes, at })
 }
 
@@ -640,12 +667,15 @@ pub(crate) fn write_entry(path: &Path, key: &str, text: &str, payload: &[u8]) {
         std::process::id(),
         COUNTER.fetch_add(1, Ordering::Relaxed)
     ));
+    let bytes = entry_bytes(key, text, payload);
     let written = std::fs::File::create(&tmp).and_then(|mut f| {
-        f.write_all(&entry_bytes(key, text, payload))?;
+        f.write_all(&bytes)?;
         f.flush()
     });
     if written.is_err() || std::fs::rename(&tmp, path).is_err() {
         let _ = std::fs::remove_file(&tmp);
+    } else {
+        gc::written(path, bytes.len() as u64);
     }
 }
 

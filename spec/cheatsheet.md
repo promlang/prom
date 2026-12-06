@@ -164,6 +164,8 @@ Never call the AI. See [`core.md` §5.10](core.md).
 | `prom run ... --estimate` | prints the questions the run could ask, estimated tokens and a price range; calls no AI |
 | `prom run ... --reuse-answers` | development only: reuses an earlier answer for exactly the same request (`.prom-cache/answers/`); `--answers-older-than 1d` ignores old ones |
 | `prom test --estimate`, `prom test --reuse-answers` | the same, for the questions of tests without `pretend` |
+| `prom cache size` | shows what `.prom-cache/` holds and its size limit (`PROM_CACHE_LIMIT`, 100MB by default) |
+| `prom cache clear` | deletes `.prom-cache/` but the saved answers (`--all`: those too) |
 | `prom cache clear-answers` | deletes the saved answers |
 | `prom trace <trace.json>` | shows what each question of a run saw, its answer, tokens and time |
 | `prom replay <trace.json>` | runs again with the recorded answers, no AI calls, and compares |

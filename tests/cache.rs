@@ -615,3 +615,268 @@ fn bad_native_code_packs_are_misses() {
     }
     let _ = std::fs::remove_dir_all(&user);
 }
+
+// Keeping the cache clean and small (`src/cache/gc.rs`).
+
+/// Run `prom` in `dir` with more variables: its output, stderr and status.
+fn prom_with(dir: &Path, args: &[&str], vars: &[(&str, &str)]) -> (String, String, Option<i32>) {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_prom"));
+    c.args(args).current_dir(dir).env("NO_COLOR", "1");
+    for (k, v) in vars {
+        c.env(k, v);
+    }
+    let out = c.output().unwrap();
+    (
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+        out.status.code(),
+    )
+}
+
+/// A file of `bytes` bytes at `path` (and its folders), last used `ago`.
+fn fake_entry(path: &Path, bytes: usize, ago: std::time::Duration) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, vec![7u8; bytes]).unwrap();
+    set_used(path, ago);
+}
+
+fn set_used(path: &Path, ago: std::time::Duration) {
+    let f = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+    f.set_modified(std::time::SystemTime::now() - ago).unwrap();
+}
+
+const HOUR: std::time::Duration = std::time::Duration::from_secs(3600);
+const NOW: std::time::Duration = std::time::Duration::ZERO;
+
+/// Another build's folder is removed by the first sweep once it has not
+/// been used for an hour, at once (a folder of entries of that build);
+/// one used recently is kept (two builds used side by side). The layout
+/// before the folders of builds is removed, `answers/` is never touched,
+/// and the result is the same.
+#[test]
+fn a_sweep_removes_other_builds_and_the_layout_before() {
+    let dir = support();
+    let cache = dir.join(".prom-cache");
+    let want = prom(&dir, &["check", "--json", "--no-cache", "."]);
+    let old = cache.join("v0.1.0-0123456789abcdef");
+    let recent = cache.join("v0.2.0-0123456789abcdef");
+    for i in 0..20 {
+        fake_entry(&old.join(format!("ast/{i:02}/e")), 1000, 30 * 24 * HOUR);
+        fake_entry(&recent.join(format!("ast/{i:02}/e")), 1000, HOUR / 6);
+    }
+    fake_entry(&cache.join("ast/00/e"), 1000, NOW);
+    fake_entry(&cache.join("selfhost-typed/00/e"), 1000, NOW);
+    fake_entry(&cache.join("answers/a.json"), 10, 30 * 24 * HOUR);
+
+    assert_eq!(prom(&dir, &["check", "--json", "."]), want, "cold");
+    assert!(!old.exists(), "a build unused for a month is removed");
+    assert!(recent.exists(), "a build used ten minutes ago is kept");
+    assert!(!cache.join("ast").exists() && !cache.join("selfhost-typed").exists());
+    assert!(
+        cache.join("answers/a.json").exists(),
+        "answers are the user's"
+    );
+    assert_eq!(prom(&dir, &["check", "--json", "."]), want, "warm");
+    let c = ParseCache::disk();
+    load(&dir, &c);
+    assert_eq!(c.stats(), (3, 0), "this build's entries are all there");
+}
+
+/// A run that only reads the cache never sweeps it: nothing is removed
+/// and the note of the last sweep is not written again. A read sets an
+/// entry's time of last use when it is old.
+#[test]
+fn a_warm_run_does_not_sweep() {
+    let dir = support();
+    let cache = dir.join(".prom-cache");
+    prom(&dir, &["check", "--json", "."]);
+    assert!(
+        cache.join("sweep").exists(),
+        "the first run that writes sweeps"
+    );
+    std::fs::write(cache.join("sweep"), "1 0\n").unwrap();
+    let old = cache.join("v0.1.0-0123456789abcdef/ast/00/e");
+    fake_entry(&old, 1000, 30 * 24 * HOUR);
+    let build = prom::cache::gc::build_folder(&dir);
+    let mine: Vec<PathBuf> = entries(&dir)
+        .into_iter()
+        .filter(|e| e.starts_with(&build))
+        .collect();
+    assert_eq!(mine.len(), 3);
+    for e in &mine {
+        set_used(e, 24 * HOUR);
+    }
+    prom(&dir, &["check", "--json", "."]);
+    assert!(old.exists(), "no sweep in a warm run");
+    assert_eq!(std::fs::read(cache.join("sweep")).unwrap(), b"1 0\n");
+    for e in &mine {
+        let used = std::fs::metadata(e).unwrap().modified().unwrap();
+        assert!(
+            used.elapsed().unwrap() < HOUR,
+            "a read marks an old entry used"
+        );
+    }
+}
+
+/// Over the size limit (`PROM_CACHE_LIMIT`), a run that writes removes the
+/// entries used least recently, down to four fifths of the limit; the
+/// result is the same, and the entries it just wrote are kept.
+#[test]
+fn over_the_limit_the_least_recently_used_entries_are_removed() {
+    let dir = support();
+    let want = prom(&dir, &["check", "--json", "--no-cache", "."]);
+    let build = prom::cache::gc::build_folder(&dir);
+    let fakes: Vec<PathBuf> = (0..30)
+        .map(|i| build.join(format!("selfhost/{i:02}/e")))
+        .collect();
+    for (i, f) in fakes.iter().enumerate() {
+        // The first ones are the least recently used.
+        fake_entry(f, 10_000, HOUR * (40 - i as u32));
+    }
+    let limit = [("PROM_CACHE_LIMIT", "200KB")];
+    let (out, _, code) = prom_with(&dir, &["check", "--json", "."], &limit);
+    assert_eq!((out.into_bytes(), code), want);
+    let left: Vec<bool> = fakes.iter().map(|f| f.exists()).collect();
+    let kept = left.iter().filter(|&&k| k).count();
+    assert!(kept > 0 && kept < 30, "{left:?}");
+    assert!(
+        left.windows(2).all(|w| w[0] <= w[1]),
+        "the oldest go first: {left:?}"
+    );
+    let size: u64 = entries(&dir)
+        .iter()
+        .filter(|e| e.starts_with(&build))
+        .map(|e| std::fs::metadata(e).unwrap().len())
+        .sum();
+    assert!(size <= 200 * 1024 * 4 / 5, "{size} bytes left");
+    let c = ParseCache::disk();
+    load(&dir, &c);
+    assert_eq!(c.stats(), (3, 0), "what the run wrote is kept");
+    // Under the limit and swept less than an hour ago: no sweep.
+    fake_entry(&build.join("selfhost/zz/e"), 10_000, 400 * HOUR);
+    std::fs::write(dir.join("new.prom"), "flow new:\n  finish\n").unwrap();
+    prom_with(&dir, &["check", "--json", "."], &limit);
+    assert!(build.join("selfhost/zz/e").exists());
+    // A note of the last sweep that cannot be read: a sweep is due.
+    std::fs::write(dir.join(".prom-cache/sweep"), "not a note").unwrap();
+    std::fs::write(dir.join("new.prom"), "flow new2:\n  finish\n").unwrap();
+    prom_with(&dir, &["check", "--json", "."], &[]);
+    assert!(build.join("selfhost/zz/e").exists(), "under the limit");
+    let note = std::fs::read_to_string(dir.join(".prom-cache/sweep")).unwrap();
+    assert_eq!(note.split_whitespace().count(), 3, "{note}");
+}
+
+/// `prom cache size` shows what is kept by kind; `prom cache clear` removes
+/// everything but the answers, `--all` those too.
+#[test]
+fn cache_size_and_clear() {
+    let dir = support();
+    let cache = dir.join(".prom-cache");
+    let (out, _, code) = prom_with(&dir, &["cache", "size"], &[]);
+    assert_eq!(code, Some(0));
+    assert!(out.contains("total") && out.contains("0 B"), "{out}");
+    prom(&dir, &["check", "--selfhost", "."]);
+    prom(&dir, &["check", "."]);
+    fake_entry(&cache.join("answers/a.json"), 10, HOUR);
+    fake_entry(&cache.join("v0.1.0-0123456789abcdef/ast/00/e"), 2048, NOW);
+    let (out, _, code) = prom_with(&dir, &["cache", "size", "."], &[]);
+    assert_eq!(code, Some(0));
+    for want in [
+        "ast",
+        "3 files",
+        "selfhost-typed",
+        "other builds",
+        "2.0 KB",
+        "answers",
+        "limit 100.0 MB",
+    ] {
+        assert!(out.contains(want), "{want} in {out}");
+    }
+    let (out, _, _) = prom_with(&dir, &["cache", "size"], &[("PROM_CACHE_LIMIT", "none")]);
+    assert!(out.contains("no limit"), "{out}");
+    let (_, err, _) = prom_with(&dir, &["cache", "size"], &[("PROM_CACHE_LIMIT", "lots")]);
+    assert!(err.contains("PROM_CACHE_LIMIT"), "{err}");
+
+    let (out, _, code) = prom_with(&dir, &["cache", "clear"], &[]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("answers kept"), "{out}");
+    let left: Vec<_> = std::fs::read_dir(&cache)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["answers"]);
+    let c = ParseCache::disk();
+    load(&dir, &c);
+    assert_eq!(c.stats(), (0, 3), "read again after a clear");
+    let (_, _, code) = prom_with(&dir, &["cache", "clear", "--all", "."], &[]);
+    assert_eq!(code, Some(0));
+    assert!(!cache.exists());
+    let (_, _, code) = prom_with(&dir, &["cache", "clear", "--all"], &[]);
+    assert_eq!(code, Some(0), "nothing to clear");
+    let (_, _, code) = prom_with(&dir, &["cache", "size", "--bad"], &[]);
+    assert_eq!(code, Some(2));
+    let (_, _, code) = prom_with(&dir, &["cache", "clear", "nowhere"], &[]);
+    assert_eq!(code, Some(2));
+    // `clear-answers` still works.
+    fake_entry(&cache.join("answers/a.json"), 10, HOUR);
+    let (out, _, code) = prom_with(&dir, &["cache", "clear-answers"], &[]);
+    assert_eq!(code, Some(0));
+    assert!(out.contains("1 saved answer"), "{out}");
+}
+
+/// Readers and writers of one cache while it is swept down to nothing, at
+/// the same time: every read is a whole entry or a miss, and every tree is
+/// the one read without the cache.
+#[test]
+fn reading_and_writing_while_a_sweep_removes_entries() {
+    use std::sync::atomic::AtomicBool;
+    let dir = support();
+    let want = load(&dir, &ParseCache::off());
+    let cache = dir.join(".prom-cache");
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        let sweeper = s.spawn(|| {
+            let mut n = 0;
+            while !stop.load(Ordering::Relaxed) {
+                prom::cache::gc::sweep(&cache, Some(0));
+                n += 1;
+            }
+            n
+        });
+        let workers: Vec<_> = (0..4)
+            .map(|_| {
+                s.spawn(|| {
+                    for _ in 0..40 {
+                        assert_eq!(load(&dir, &ParseCache::disk()), want);
+                    }
+                })
+            })
+            .collect();
+        for w in workers {
+            w.join().unwrap();
+        }
+        stop.store(true, Ordering::Relaxed);
+        assert!(sweeper.join().unwrap() > 0);
+    });
+    // And processes: checks with a limit of nothing, so each one that
+    // writes sweeps, while the others read.
+    let want = prom(&dir, &["check", "--json", "--no-cache", "."]);
+    for _round in 0..3 {
+        let children: Vec<_> = (0..6)
+            .map(|_| {
+                Command::new(env!("CARGO_BIN_EXE_prom"))
+                    .args(["check", "--json", "."])
+                    .current_dir(&dir)
+                    .env("NO_COLOR", "1")
+                    .env("PROM_CACHE_LIMIT", "0")
+                    .stdout(std::process::Stdio::piped())
+                    .spawn()
+                    .unwrap()
+            })
+            .collect();
+        for c in children {
+            let out = c.wait_with_output().unwrap();
+            assert_eq!((out.stdout, out.status.code()), want);
+        }
+    }
+}

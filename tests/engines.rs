@@ -852,7 +852,7 @@ fn cached_on(engine: &str) {
 
     let entries = || {
         let mut out = vec![];
-        for d in files_in(&dir.join(".prom-cache/native")) {
+        for d in files_in(&prom::cache::gc::build_folder(&dir).join("native")) {
             out.extend(files_in(&d));
         }
         out

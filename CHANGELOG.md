@@ -6,6 +6,28 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ## [Unreleased]
 
+### Added
+
+- `.prom-cache/` cleans itself and stays small (PROM-91; spec/core.md
+  §10, the parse cache). Each build of prom keeps its entries in a
+  folder of its own (`.prom-cache/v<version>-<hash>/<kind>/`). After a
+  command that wrote to the cache, at most once an hour (and on a new
+  build's first write) or when the cache goes over its size limit, a
+  sweep removes other builds' folders
+  unused for an hour, the folders of the layout before, files left half
+  written, and, over the limit, the entries used least recently. The
+  limit is 100 MB per project by default; `PROM_CACHE_LIMIT` sets
+  another (`500MB`, `2GB`, `none`). A run that only reads the cache does
+  no more work than before. `.prom-cache/answers/` is never swept. The
+  user's cache (the selfhost programs' code) is kept the same way: on
+  the machine this was made on it had grown to 660 MB over many builds,
+  and the first sweep left 3 MB. The first sweep of a cache in the
+  layout before removes it whole, which can take a few seconds once.
+- `prom cache size [folder]` shows what the cache holds by kind, other
+  builds, the saved answers and the limit; `prom cache clear [folder]`
+  deletes everything but the saved answers (`--all`: those too).
+  `prom cache clear-answers` is unchanged.
+
 ### Changed
 
 - Records of up to 80 bytes of fields, texts among them, are kept in place
