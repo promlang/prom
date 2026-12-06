@@ -6,6 +6,22 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-06
+
+The typed virtual machine, which the browser playground runs, is faster
+on every bench program, and native code moved closer to Rust where it was
+furthest away. On Apple M1 Max, measured the same way as 0.11.0
+(`bench/results/0.12.0-darwin-arm64.json`): on `vm`, collatz 21.6x →
+14.3x Rust, descend 28.6x → 22.1x, records 38.8x → 34.4x, loops 4.5x →
+3.9x; on `native`, descend 3.8x → 3.2x, records 2.4x → 2.2x, collatz 1.6x
+→ 1.5x, choices 66.8 → 58.2 ms; no program is slower than in 0.11.0
+beyond the machine's noise.
+`.prom-cache/` now cleans itself: each prom build writes into its own
+folder, other builds' folders and old entries are removed, and a project's
+cache stays under 100 MB by default (`PROM_CACHE_LIMIT`). `prom cache
+size` and `prom cache clear` show and empty it. The cache format changed,
+so caches are written again once and the old ones are removed.
+
 ### Added
 
 - `.prom-cache/` cleans itself and stays small (PROM-91; spec/core.md

@@ -1,0 +1,878 @@
+{
+  "format": "prom-bench 1",
+  "label": "prom 0.12.0, Apple M1 Max (shared machine, load ~3)",
+  "prom": "prom 0.12.0",
+  "commit": "6c6d72b",
+  "date": "2026-12-06T14:58:25Z",
+  "machine": {
+    "os": "Darwin",
+    "arch": "arm64",
+    "cpu": "Apple M1 Max",
+    "cpus": 10
+  },
+  "runs": 5,
+  "budget_s": 4.0,
+  "timing": "wall time of the process, best of `runs` after one uncounted run",
+  "engines": [
+    "native",
+    "vm",
+    "vm-dyn",
+    "native-dyn",
+    "tree"
+  ],
+  "benchmarks": [
+    {
+      "name": "startup",
+      "file": "programs/startup.prom",
+      "flow": "main",
+      "n": 1,
+      "rust": {
+        "ms": 3.61,
+        "checksum": "1"
+      },
+      "engines": {
+        "native": {
+          "n": 1,
+          "scaled": false,
+          "first_ms": 31.2,
+          "checksum": "1",
+          "agrees": true,
+          "ms": 5.08,
+          "ratio": 1.41
+        },
+        "vm": {
+          "n": 1,
+          "scaled": false,
+          "first_ms": 5.1,
+          "checksum": "1",
+          "agrees": true,
+          "ms": 4.92,
+          "ratio": 1.36
+        },
+        "vm-dyn": {
+          "n": 1,
+          "scaled": false,
+          "first_ms": 5.5,
+          "checksum": "1",
+          "agrees": true,
+          "ms": 5.1,
+          "ratio": 1.41
+        },
+        "native-dyn": {
+          "n": 1,
+          "scaled": false,
+          "first_ms": 5.8,
+          "checksum": "1",
+          "agrees": true,
+          "ms": 4.7,
+          "ratio": 1.3
+        },
+        "tree": {
+          "n": 1,
+          "scaled": false,
+          "first_ms": 4.3,
+          "checksum": "1",
+          "agrees": true,
+          "ms": 4.24,
+          "ratio": 1.18
+        }
+      }
+    },
+    {
+      "name": "loops",
+      "file": "programs/loops.prom",
+      "flow": "main",
+      "n": 25000000,
+      "rust": {
+        "ms": 91.08,
+        "checksum": "737178647"
+      },
+      "engines": {
+        "native": {
+          "n": 25000000,
+          "scaled": false,
+          "first_ms": 118.5,
+          "checksum": "737178647",
+          "agrees": true,
+          "ms": 117.74,
+          "ratio": 1.29
+        },
+        "vm": {
+          "n": 25000000,
+          "scaled": false,
+          "first_ms": 368.4,
+          "checksum": "737178647",
+          "agrees": true,
+          "ms": 354.66,
+          "ratio": 3.89
+        },
+        "vm-dyn": {
+          "n": 25000000,
+          "scaled": false,
+          "first_ms": 1295.7,
+          "checksum": "737178647",
+          "agrees": true,
+          "ms": 1282.01,
+          "ratio": 14.07
+        },
+        "native-dyn": {
+          "n": 25000000,
+          "scaled": false,
+          "first_ms": 362.1,
+          "checksum": "737178647",
+          "agrees": true,
+          "ms": 356.12,
+          "ratio": 3.91
+        },
+        "tree": {
+          "n": 25000000,
+          "scaled": false,
+          "first_ms": 2992.3,
+          "checksum": "737178647",
+          "agrees": true,
+          "ms": 2989.57,
+          "ratio": 32.82
+        }
+      }
+    },
+    {
+      "name": "collatz",
+      "file": "programs/collatz.prom",
+      "flow": "main",
+      "n": 1000000,
+      "rust": {
+        "ms": 136.2,
+        "checksum": "131434424"
+      },
+      "engines": {
+        "native": {
+          "n": 1000000,
+          "scaled": false,
+          "first_ms": 207.5,
+          "checksum": "131434424",
+          "agrees": true,
+          "ms": 207.65,
+          "ratio": 1.52
+        },
+        "vm": {
+          "n": 1000000,
+          "scaled": false,
+          "first_ms": 1947.7,
+          "checksum": "131434424",
+          "agrees": true,
+          "ms": 1942.49,
+          "ratio": 14.26
+        },
+        "vm-dyn": {
+          "n": 100000,
+          "scaled": true,
+          "full_size_ms": 5949.7,
+          "first_ms": 488.0,
+          "checksum": "10753840",
+          "agrees": true,
+          "ms": 4893.68,
+          "ratio": 35.93
+        },
+        "native-dyn": {
+          "n": 1000000,
+          "scaled": false,
+          "first_ms": 1676.5,
+          "checksum": "131434424",
+          "agrees": true,
+          "ms": 1672.41,
+          "ratio": 12.28
+        },
+        "tree": {
+          "n": 100000,
+          "scaled": true,
+          "full_size_ms": 9452.9,
+          "first_ms": 779.7,
+          "checksum": "10753840",
+          "agrees": true,
+          "ms": 7748.1,
+          "ratio": 56.89
+        }
+      }
+    },
+    {
+      "name": "fib",
+      "file": "programs/fib.prom",
+      "flow": "main",
+      "n": 34,
+      "rust": {
+        "ms": 20.57,
+        "checksum": "5702887"
+      },
+      "engines": {
+        "native": {
+          "n": 34,
+          "scaled": false,
+          "first_ms": 31.7,
+          "checksum": "5702887",
+          "agrees": true,
+          "ms": 31.4,
+          "ratio": 1.53
+        },
+        "vm": {
+          "n": 34,
+          "scaled": false,
+          "first_ms": 280.9,
+          "checksum": "5702887",
+          "agrees": true,
+          "ms": 278.53,
+          "ratio": 13.54
+        },
+        "vm-dyn": {
+          "n": 34,
+          "scaled": false,
+          "first_ms": 880.5,
+          "checksum": "5702887",
+          "agrees": true,
+          "ms": 901.78,
+          "ratio": 43.83
+        },
+        "native-dyn": {
+          "n": 34,
+          "scaled": false,
+          "first_ms": 854.0,
+          "checksum": "5702887",
+          "agrees": true,
+          "ms": 853.53,
+          "ratio": 41.49
+        },
+        "tree": {
+          "n": 34,
+          "scaled": false,
+          "first_ms": 1691.3,
+          "checksum": "5702887",
+          "agrees": true,
+          "ms": 1685.05,
+          "ratio": 81.9
+        }
+      }
+    },
+    {
+      "name": "lists",
+      "file": "programs/lists.prom",
+      "flow": "main",
+      "n": 3000000,
+      "rust": {
+        "ms": 51.89,
+        "checksum": "38356846"
+      },
+      "engines": {
+        "native": {
+          "n": 3000000,
+          "scaled": false,
+          "first_ms": 50.8,
+          "checksum": "38356846",
+          "agrees": true,
+          "ms": 50.48,
+          "ratio": 0.97
+        },
+        "vm": {
+          "n": 3000000,
+          "scaled": false,
+          "first_ms": 211.3,
+          "checksum": "38356846",
+          "agrees": true,
+          "ms": 211.02,
+          "ratio": 4.07
+        },
+        "vm-dyn": {
+          "n": 3000000,
+          "scaled": false,
+          "first_ms": 496.5,
+          "checksum": "38356846",
+          "agrees": true,
+          "ms": 495.22,
+          "ratio": 9.54
+        },
+        "native-dyn": {
+          "n": 3000000,
+          "scaled": false,
+          "first_ms": 374.8,
+          "checksum": "38356846",
+          "agrees": true,
+          "ms": 371.45,
+          "ratio": 7.16
+        },
+        "tree": {
+          "n": 3000000,
+          "scaled": false,
+          "first_ms": 713.7,
+          "checksum": "38356846",
+          "agrees": true,
+          "ms": 711.61,
+          "ratio": 13.71
+        }
+      }
+    },
+    {
+      "name": "records",
+      "file": "programs/records.prom",
+      "flow": "main",
+      "n": 10000,
+      "rust": {
+        "ms": 13.06,
+        "checksum": "872691541"
+      },
+      "engines": {
+        "native": {
+          "n": 10000,
+          "scaled": false,
+          "first_ms": 28.4,
+          "checksum": "872691541",
+          "agrees": true,
+          "ms": 28.16,
+          "ratio": 2.16
+        },
+        "vm": {
+          "n": 10000,
+          "scaled": false,
+          "first_ms": 450.1,
+          "checksum": "872691541",
+          "agrees": true,
+          "ms": 449.77,
+          "ratio": 34.43
+        },
+        "vm-dyn": {
+          "n": 10000,
+          "scaled": false,
+          "first_ms": 1769.7,
+          "checksum": "872691541",
+          "agrees": true,
+          "ms": 1777.15,
+          "ratio": 136.05
+        },
+        "native-dyn": {
+          "n": 10000,
+          "scaled": false,
+          "first_ms": 1770.9,
+          "checksum": "872691541",
+          "agrees": true,
+          "ms": 1767.56,
+          "ratio": 135.32
+        },
+        "tree": {
+          "n": 10000,
+          "scaled": false,
+          "first_ms": 2912.9,
+          "checksum": "872691541",
+          "agrees": true,
+          "ms": 2890.11,
+          "ratio": 221.26
+        }
+      }
+    },
+    {
+      "name": "tables",
+      "file": "programs/tables.prom",
+      "flow": "main",
+      "n": 2000000,
+      "rust": {
+        "ms": 256.33,
+        "checksum": "145611780"
+      },
+      "engines": {
+        "native": {
+          "n": 2000000,
+          "scaled": false,
+          "first_ms": 242.8,
+          "checksum": "145611780",
+          "agrees": true,
+          "ms": 243.95,
+          "ratio": 0.95
+        },
+        "vm": {
+          "n": 2000000,
+          "scaled": false,
+          "first_ms": 326.9,
+          "checksum": "145611780",
+          "agrees": true,
+          "ms": 327.17,
+          "ratio": 1.28
+        },
+        "vm-dyn": {
+          "n": 2000000,
+          "scaled": false,
+          "first_ms": 633.0,
+          "checksum": "145611780",
+          "agrees": true,
+          "ms": 636.46,
+          "ratio": 2.48
+        },
+        "native-dyn": {
+          "n": 2000000,
+          "scaled": false,
+          "first_ms": 631.9,
+          "checksum": "145611780",
+          "agrees": true,
+          "ms": 629.53,
+          "ratio": 2.46
+        },
+        "tree": {
+          "n": 2000000,
+          "scaled": false,
+          "first_ms": 750.8,
+          "checksum": "145611780",
+          "agrees": true,
+          "ms": 747.29,
+          "ratio": 2.92
+        }
+      }
+    },
+    {
+      "name": "text",
+      "file": "programs/text.prom",
+      "flow": "main",
+      "n": 200000,
+      "rust": {
+        "ms": 104.46,
+        "checksum": "820327730"
+      },
+      "engines": {
+        "native": {
+          "n": 200000,
+          "scaled": false,
+          "first_ms": 168.4,
+          "checksum": "820327730",
+          "agrees": true,
+          "ms": 168.01,
+          "ratio": 1.61
+        },
+        "vm": {
+          "n": 200000,
+          "scaled": false,
+          "first_ms": 590.7,
+          "checksum": "820327730",
+          "agrees": true,
+          "ms": 589.52,
+          "ratio": 5.64
+        },
+        "vm-dyn": {
+          "n": 200000,
+          "scaled": false,
+          "first_ms": 789.0,
+          "checksum": "820327730",
+          "agrees": true,
+          "ms": 788.56,
+          "ratio": 7.55
+        },
+        "native-dyn": {
+          "n": 200000,
+          "scaled": false,
+          "first_ms": 691.1,
+          "checksum": "820327730",
+          "agrees": true,
+          "ms": 682.57,
+          "ratio": 6.53
+        },
+        "tree": {
+          "n": 200000,
+          "scaled": false,
+          "first_ms": 1002.1,
+          "checksum": "820327730",
+          "agrees": true,
+          "ms": 996.75,
+          "ratio": 9.54
+        }
+      }
+    },
+    {
+      "name": "choices",
+      "file": "programs/choices.prom",
+      "flow": "main",
+      "n": 5000000,
+      "rust": {
+        "ms": 42.65,
+        "checksum": "858549644"
+      },
+      "engines": {
+        "native": {
+          "n": 5000000,
+          "scaled": false,
+          "first_ms": 59.8,
+          "checksum": "858549644",
+          "agrees": true,
+          "ms": 58.16,
+          "ratio": 1.36
+        },
+        "vm": {
+          "n": 5000000,
+          "scaled": false,
+          "first_ms": 378.5,
+          "checksum": "858549644",
+          "agrees": true,
+          "ms": 375.77,
+          "ratio": 8.81
+        },
+        "vm-dyn": {
+          "n": 5000000,
+          "scaled": false,
+          "first_ms": 1233.9,
+          "checksum": "858549644",
+          "agrees": true,
+          "ms": 1217.25,
+          "ratio": 28.54
+        },
+        "native-dyn": {
+          "n": 5000000,
+          "scaled": false,
+          "first_ms": 1010.7,
+          "checksum": "858549644",
+          "agrees": true,
+          "ms": 1007.75,
+          "ratio": 23.63
+        },
+        "tree": {
+          "n": 5000000,
+          "scaled": false,
+          "first_ms": 2151.0,
+          "checksum": "858549644",
+          "agrees": true,
+          "ms": 2143.41,
+          "ratio": 50.25
+        }
+      }
+    },
+    {
+      "name": "scan",
+      "file": "typed/kernels.prom",
+      "flow": "scan",
+      "n": 3000000,
+      "rust": {
+        "ms": 67.5,
+        "checksum": "642942214230"
+      },
+      "engines": {
+        "native": {
+          "n": 3000000,
+          "scaled": false,
+          "first_ms": 64.7,
+          "checksum": "642942214230",
+          "agrees": true,
+          "ms": 51.0,
+          "ratio": 0.76
+        },
+        "vm": {
+          "n": 3000000,
+          "scaled": false,
+          "first_ms": 243.0,
+          "checksum": "642942214230",
+          "agrees": true,
+          "ms": 240.8,
+          "ratio": 3.57
+        },
+        "vm-dyn": {
+          "n": 3000000,
+          "scaled": false,
+          "first_ms": 826.9,
+          "checksum": "642942214230",
+          "agrees": true,
+          "ms": 822.82,
+          "ratio": 12.19
+        },
+        "native-dyn": {
+          "n": 3000000,
+          "scaled": false,
+          "first_ms": 845.4,
+          "checksum": "642942214230",
+          "agrees": true,
+          "ms": 838.71,
+          "ratio": 12.43
+        },
+        "tree": {
+          "n": 3000000,
+          "scaled": false,
+          "first_ms": 1387.8,
+          "checksum": "642942214230",
+          "agrees": true,
+          "ms": 1358.19,
+          "ratio": 20.12
+        }
+      }
+    },
+    {
+      "name": "descend",
+      "file": "typed/kernels.prom",
+      "flow": "descend",
+      "n": 250000,
+      "rust": {
+        "ms": 11.97,
+        "checksum": "906230"
+      },
+      "engines": {
+        "native": {
+          "n": 250000,
+          "scaled": false,
+          "first_ms": 38.2,
+          "checksum": "906230",
+          "agrees": true,
+          "ms": 38.06,
+          "ratio": 3.18
+        },
+        "vm": {
+          "n": 250000,
+          "scaled": false,
+          "first_ms": 265.3,
+          "checksum": "906230",
+          "agrees": true,
+          "ms": 264.45,
+          "ratio": 22.1
+        },
+        "vm-dyn": {
+          "n": 250000,
+          "scaled": false,
+          "first_ms": 810.2,
+          "checksum": "906230",
+          "agrees": true,
+          "ms": 812.55,
+          "ratio": 67.91
+        },
+        "native-dyn": {
+          "n": 250000,
+          "scaled": false,
+          "first_ms": 918.3,
+          "checksum": "906230",
+          "agrees": true,
+          "ms": 861.33,
+          "ratio": 71.99
+        },
+        "tree": {
+          "n": 250000,
+          "scaled": false,
+          "first_ms": 1504.4,
+          "checksum": "906230",
+          "agrees": true,
+          "ms": 1480.13,
+          "ratio": 123.7
+        }
+      }
+    },
+    {
+      "name": "names",
+      "file": "typed/kernels.prom",
+      "flow": "names",
+      "n": 2000000,
+      "rust": {
+        "ms": 166.95,
+        "checksum": "6666800000"
+      },
+      "engines": {
+        "native": {
+          "n": 2000000,
+          "scaled": false,
+          "first_ms": 226.4,
+          "checksum": "6666800000",
+          "agrees": true,
+          "ms": 225.18,
+          "ratio": 1.35
+        },
+        "vm": {
+          "n": 2000000,
+          "scaled": false,
+          "first_ms": 348.3,
+          "checksum": "6666800000",
+          "agrees": true,
+          "ms": 348.95,
+          "ratio": 2.09
+        },
+        "vm-dyn": {
+          "n": 2000000,
+          "scaled": false,
+          "first_ms": 633.0,
+          "checksum": "6666800000",
+          "agrees": true,
+          "ms": 624.94,
+          "ratio": 3.74
+        },
+        "native-dyn": {
+          "n": 2000000,
+          "scaled": false,
+          "first_ms": 612.1,
+          "checksum": "6666800000",
+          "agrees": true,
+          "ms": 609.37,
+          "ratio": 3.65
+        },
+        "tree": {
+          "n": 2000000,
+          "scaled": false,
+          "first_ms": 686.4,
+          "checksum": "6666800000",
+          "agrees": true,
+          "ms": 685.22,
+          "ratio": 4.1
+        }
+      }
+    }
+  ],
+  "selfhost": {
+    "command": "prom check --selfhost --no-cache selfhost",
+    "engines": {
+      "native": {
+        "first_ms": 163.7,
+        "ms": 27.28,
+        "ratio": 1.57
+      },
+      "vm": {
+        "first_ms": 80.6,
+        "ms": 79.69,
+        "ratio": 4.57
+      },
+      "vm-dyn": {
+        "first_ms": 675.7,
+        "ms": 689.26,
+        "ratio": 39.57
+      },
+      "native-dyn": {
+        "first_ms": 928.6,
+        "ms": 684.0,
+        "ratio": 39.27
+      },
+      "tree": {
+        "first_ms": 773.5,
+        "ms": 785.25,
+        "ratio": 45.08
+      }
+    },
+    "rust_front_end_ms": 17.42,
+    "phases": {
+      "columns": [
+        "lexer",
+        "parser",
+        "checker",
+        "in-process",
+        "command"
+      ],
+      "unit": "ms (processor time; command: wall time)",
+      "engines": {
+        "native": {
+          "selfhost/": [
+            14.5,
+            13.4,
+            14.0,
+            18.7,
+            25.8
+          ],
+          "selfhost/ rust": [
+            2.4,
+            3.5,
+            4.6,
+            10.4,
+            16.1
+          ],
+          "examples/": [
+            1.1,
+            0.6,
+            1.5,
+            2.0,
+            82.4
+          ],
+          "examples/ rust": [
+            0.1,
+            0.1,
+            0.1,
+            0.8,
+            23.7
+          ]
+        },
+        "vm": {
+          "selfhost/": [
+            32.2,
+            37.1,
+            26.7,
+            70.0,
+            77.3
+          ],
+          "selfhost/ rust": [
+            2.3,
+            3.4,
+            4.6,
+            10.4,
+            15.6
+          ],
+          "examples/": [
+            1.8,
+            1.3,
+            1.9,
+            4.0,
+            77.6
+          ],
+          "examples/ rust": [
+            0.1,
+            0.1,
+            0.1,
+            0.8,
+            23.2
+          ]
+        },
+        "vm-dyn": {
+          "selfhost/": [
+            493.6,
+            95.0,
+            29.9,
+            624.6,
+            638.2
+          ],
+          "selfhost/ rust": [
+            2.3,
+            3.4,
+            4.5,
+            10.3,
+            15.5
+          ],
+          "examples/": [
+            2.8,
+            2.4,
+            2.4,
+            7.6,
+            169.0
+          ],
+          "examples/ rust": [
+            0.1,
+            0.1,
+            0.1,
+            0.8,
+            23.8
+          ]
+        },
+        "native-dyn": {
+          "selfhost/": [
+            503.8,
+            92.5,
+            33.7,
+            614.0,
+            665.4
+          ],
+          "selfhost/ rust": [
+            2.4,
+            3.6,
+            4.7,
+            10.6,
+            15.6
+          ],
+          "examples/": [
+            2.7,
+            2.8,
+            3.0,
+            8.6,
+            245.0
+          ],
+          "examples/ rust": [
+            0.1,
+            0.1,
+            0.1,
+            0.9,
+            25.1
+          ]
+        },
+        "tree": {
+          "skipped": "too slow to be useful"
+        }
+      }
+    }
+  },
+  "disagreements": []
+}
