@@ -5839,6 +5839,174 @@ a cold block hands on (none left); no Miri run, as no memory code of the
 Rust side changed; fmt; clippy by default, without default features and
 for the playground in WebAssembly.
 
+### 6.29. The frame's addresses and constants made where they are used, as built (T29, PROM-87)
+
+§6.28 left two values that a flow at `speed` holds in a register calls
+keep for no gain: the frame's address, and a constant used before and
+after a call of one block. T29 makes both again where they are used, and
+with the same pass replaces §6.28's. The code is in
+`src/runtime/tvm/tnative/codegen.rs` (`after_optimizing`, new) and
+`src/runtime/tvm/tnative.rs` (`generate`).
+
+**The cause, confirmed first** (each flow's CLIF after Cranelift's
+optimizations and its machine code with registers allocated, written out
+with the new `PROM_NATIVE_CLIF=<folder>`; `tables` at `n` = 2,000,000). A
+frame on the machine's stack is a slot of the function's frame; its
+address is one `stack_addr` made at the flow's entry. A load or a store
+takes the slot's offset in its own address (aarch64 and x86_64 both fold
+a `stack_addr` there), but the address of a register given to the
+kernel, or one made from the frame's by an addition, needs it in a
+register. In `tables`' `main`, `x27` held it (`mov x27, sp`) from the
+entry to the end of the flow, and `total` in the second loop lived at
+`[sp, #704]`: a store each round and a load in the next. Making the
+address again in the code generator would not help: `stack_addr` is pure
+and has no inputs, so Cranelift's e-graph merges every copy into one and
+places it before the first loop.
+
+**What was built.**
+
+- **A pass after Cranelift's optimizations** (`codegen::after_optimizing`).
+  For a flow at `speed`, `generate` now runs Cranelift's optimizations
+  itself (`Context::optimize`, at `speed`), changes the function, and
+  compiles it at the `none` level, which lowers it as it is (the
+  e-graph does not run again; the removal of unreachable code and of
+  constant block parameters does, as at every level). The pass:
+  - makes each address in a slot (a `stack_addr`, or one plus a
+    constant) that is used other than as a load's or a store's address
+    again right before its use, from the slot (`add xN, sp, #k` on
+    aarch64), and gives a load or a store whose address was made by an
+    addition a `stack_addr` with the offset, which it folds; the
+    additions left unused are removed;
+  - makes each integer constant an instruction uses, if it was made in
+    another block or before a call of the instruction's block, again in
+    the block after the last call before it (once there for each value).
+    Cranelift means to make a constant again in each block that uses it,
+    but not one placed before a loop (§6.28), and never after a call in
+    one block. A use that takes the constant as an immediate costs
+    nothing more; one that needs it in a register gets a `mov` (up to
+    four for a 64-bit constant) where a register held it.
+- **§6.28's pass removed.** The constants of cold blocks are made there
+  by this pass too, as plain constants: no load of the context's word
+  that is always 0 (`Ctx::zero`, removed with `CTX_ZERO`), as nothing
+  merges them any more.
+- `PROM_NATIVE_CLIF=<folder>` writes each flow compiled (not found in the
+  cache) as Cranelift lowers it (`<flow>#<module>.clif`, its first line
+  saying whether it was at `speed`) and its machine code with registers
+  allocated (`<flow>#<module>.s`).
+- The native code's fingerprint is `typed-native flow 11`; the cache's
+  entries `prom-cache 11`.
+
+After it, `tables`' `main` keeps `total` in a register in its second
+loop (`x23`), its frame is 16 bytes smaller (704 bytes), and each address
+given to the kernel is an addition to the stack pointer right before the
+call. Reads and writes of the stack in the machine code (`[sp, ...]`,
+the saving of registers included) fall in `tables`' `main` from 78 to
+61, `text`'s from 231 to 173, `choices`' from 80 to 52, `records`' from
+139 to 120, `lists`' stay 36; over the selfhost front end's 324 flows
+from 116,967 to 102,105 (−13%), its code 4% shorter (lines of the
+disassembly); 180 flows have fewer, 4 more (`reads_of` 62 → 96, a value
+the allocator now reloads). Every flow at `speed` of the bench programs
+(17) and of the selfhost front end (211) was scanned: no address in a
+slot is used other than as a load's or a store's address outside the
+block that makes it or after a call there, and no constant is used in
+another block or after a call of its own.
+
+**Measured** (Apple M1 Max, release build; `origin/main` at a5be0df and
+this branch, every program run alternated, one after the other, best of
+5, in three series, the best of the three; other agents were building
+and testing on the machine, its load average 6-8; Rust's times are
+§6.28's; ms, `native`; `vm` is not touched):
+
+| program | Rust | `native` before | `native` after | each series, before / after |
+|---|---|---|---|---|
+| startup | 3.0 | 5.1 | 4.9 | 5.1/5.1, 5.1/4.9, 5.1/5.1 |
+| loops | 92.0 | 119.1 | 119.5 | 119.4/119.7, 119.1/119.5, 119.5/119.7 |
+| collatz | 137.7 | 228.0 | 228.5 | 228.1/228.9, 228.0/228.5, 228.6/228.9 |
+| fib | 20.6 | 32.6 | 32.5 | 32.6/32.8, 32.8/32.5, 32.7/32.6 |
+| lists | 52.9 | 52.9 | 52.5 | 53.4/53.1, 53.4/52.9, 52.9/52.5 |
+| records | 14.0 | 33.0 | 32.9 | 33.0/32.9, 33.0/33.1, 33.1/33.0 |
+| tables | 262.3 | 247.1 | 242.8 | 249.4/242.9, 247.5/242.8, 247.1/245.6 |
+| text | 107.0 | 179.6 | 178.4 | 179.7/179.4, 180.0/179.6, 179.6/178.4 |
+| choices | 44.2 | 63.2 | 62.9 | 63.9/62.9, 63.3/63.7, 63.2/64.0 |
+| scan | 68.2 | 54.4 | 54.5 | 55.1/54.5, 54.6/54.9, 54.4/54.8 |
+| descend | 11.8 | 47.2 | 46.9 | 47.3/46.9, 47.3/47.4, 47.2/46.9 |
+| names | 168.3 | 230.0 | 230.6 | 230.0/230.6, 230.8/231.2, 230.9/230.7 |
+
+`tables` is 1.7% faster in every series (247.1 → 242.8 ms), a second
+run of three series gave the same (247.9 → 243.6, each series faster):
+back to its time before T28 (7c0666f against this branch, alternated:
+242.9 against 244.1 ms, the same within the noise). Its loops call the
+kernel several times a round, so a store and a load less a round is a
+small part of each. `lists` (52.5 ms), `records` (32.9) and `collatz`
+(228) keep T28's and T27's times; the other rows are the same within the
+noise. Two earlier runs at load averages of 13-22 gave the same picture,
+with `tables` 0.3-1% faster in wall time and 1.3-2.5% in processor time
+(each series). Compiling is not slower: `prom check --selfhost
+--no-cache selfhost` with an empty user cache (every flow compiled),
+alternated, best of 7, 148.1 → 144.7 ms; with the cache, 28.3 → 28.1 ms.
+
+**Tried and dropped.**
+
+- **Only the frame's addresses**, §6.28's pass kept: `tables` the same,
+  but the cold blocks' loads of the context's word stay, and the
+  selfhost front end and `text` read and write the stack more (`text`'s
+  `main` 197 against 173 places, `records`' 130 against 120).
+- **Constants made again only for what hands them on** (a store, a
+  call, a jump, a return) after a call or in a cold block, as §6.28
+  chose: `records`' `step` got a register calls keep more (`x27`) and
+  five more places that read or write the stack, as the 0 it subtracts
+  from (`0 - b.vx`, a computation, not handed on) was left where the
+  e-graph placed it, before the branch, and held. Every use is made
+  again now.
+- **The frame's address loaded from the frame** (stored there at the
+  entry; a load cannot be merged as a pure instruction is): a load at
+  each use where an addition to the stack pointer does, and Cranelift's
+  forwarding of a stored value to a later load would give back the held
+  value where no call or store comes between. Not built: the pass after
+  the optimizations needs neither.
+
+**What is left.**
+
+- A frame of more than 4,096 bytes is on the engine's stack (§6.24): its
+  address is a value read once at the entry and still held for the whole
+  flow (no flow of the bench programs has one).
+- The pass relies on `Context::compile` at the `none` level not merging
+  instructions again (it runs no e-graph there in Cranelift 0.138); a
+  later Cranelift that does would undo it without failing a test but the
+  scan above (`PROM_NATIVE_CLIF`).
+
+**Risks.** A constant a hot block uses after a call, or made in another
+block, is now made where it is used: one instruction (up to four for a
+64-bit constant) each time the block runs, where a register held it
+(none of the bench programs' loops is slower). Flows at `speed` are
+compiled in two steps (optimized, then lowered), with the function's
+analyses run twice; compiling is not measurably slower. The context lost
+a word: generated code and the runtime agree on its offsets
+(`offset_of!`). A flow whose register pressure was settled one way is
+settled another (`reads_of` above). The cache's formats changed: earlier
+entries are misses.
+
+**Tested.** `frame_addresses_and_constants_are_made_where_used` (new, in
+`src/runtime/tvm/tnative.rs`, replacing §6.28's test): a function with a
+frame slot whose address and an address made from it are stored, stored
+through, passed to calls in a hot block and in the entry, and constants
+used before and after a call, in a cold block and in a hot one; after the
+pass, verified: each address given on is made in its block after the
+last call before it, each load's and store's address is a slot's, each
+constant is made in its block after the last call before its use (4, 3
+and 8 of them), and it compiles. The whole suite; `--selfhost=compare`,
+`check` and `test --offline`, `native` and `vm`, cold, warm and
+`--no-cache`, on every example and `selfhost/` (120 runs); every offline
+fixture on all five engines (the same output); the bench programs'
+checksums on all five engines (`scripts/bench.py`, every one Rust's);
+`scripts/native-smoke.sh`; `scripts/bench-selfhost.py --threshold 1.5`
+(0.28 of the baseline); `tests/engines.rs`, `tests/selfhost.rs` and `tests/selfhost_parser.rs`
+built for x86_64 and run under Rosetta (the pass runs there too); every
+flow at `speed` of the bench programs and of the selfhost front end
+scanned (above); no Miri run, as no memory code of the Rust side
+changed; fmt; clippy by default, without default features and for the
+playground in WebAssembly.
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged
@@ -6005,3 +6173,4 @@ cargo test --release --test typed_proto -- --ignored --nocapture --test-threads=
 | T26 | Lists made with their room, loops that step for less | Room made before a loop for the items its body adds to a list at its own level (`Reserve`, at most 16 MiB) on every engine; a loop's counter stepped without an overflow check (`Step`); a copy of a record's `extra` word counted in native code without a call; lists of records and of texts freed four items at a time (§6.26). | T22, T25 | The same results on every engine (lists made again each round, ranges at the integers' ends, lists held twice, filled twice or sometimes, loops that stop early, a list walked and added to), on aarch64 and x86_64; Miri on `typed::` and the typed VM; `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `native`: `records` 3.7x → 2.9x Rust; `descend` 4.3x → 4.5x (within the noise); `collatz` and `lists` 7% and 10% slower from where their unchanged loops fall (measured) |
 | T27 | Loops whose heads start a line of the cache | The head of each flow's hottest loop (read from its aarch64 branches: natural loops, the one in the most loops, then the smallest) put on a multiple of 64 bytes by padding put before the flow's code, its entry moved (`Machine::entry`, the cache's entries, packs and the table of `prom build`'s executables) (§6.27). | T24, T26 | The same results on every engine; the same code bytes after the padding; `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums; x86_64 unchanged | `native`: `collatz` 245 → 228 ms (back to before T26), the other programs the same; `lists`' 10% since T26 found to be a spill of its last loop's total, not placement, and left (measured) |
 | T28 | Cold paths with constants of their own | Each integer constant a cold block of a flow at `speed` stores, passes or jumps with made again in that block from a word of the context that is always 0 (`Ctx::zero`), after the removal of constant block parameters, so that Cranelift does not merge it with a hot loop's constant held in a register across the flow (§6.28). | T27 | The same results on every engine; a unit test of the pass (cold constants made there, hot ones and those computed with left); `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums; x86_64 under Rosetta; every flow at `speed` of the bench programs and the selfhost front end scanned | `native`: `lists` 60.7 → 54.4 ms (1.03x Rust), `records` 38.2 → 32.9 (2.7x → 2.35x); `collatz` kept; `tables` 1.5-2% slower (its second loop's total spilled by the allocator's new choice) (measured) |
+| T29 | The frame's addresses and constants made where they are used | For flows at `speed`, Cranelift's optimizations run first, then each address in the frame's slot used other than as a load's or a store's address made again right before its use from the slot, and each integer constant made again in the block that uses it after the last call before the use; the function lowered at `none`; §6.28's pass and `Ctx::zero` removed (§6.29). | T28 | The same results on every engine; a unit test of the pass (addresses and constants made in their blocks after the last call, loads and stores folding the slot); `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums; x86_64 under Rosetta; every flow at `speed` of the bench programs and the selfhost front end scanned | `native`: `tables` 247.1 → 242.8 ms (back to before T28); `lists`, `records`, `collatz` kept; the stack read and written 13% less in the selfhost front end's code (measured) |

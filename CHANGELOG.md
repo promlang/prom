@@ -8,6 +8,25 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Changed
 
+- Native code no longer holds the frame's address, or a constant used
+  after a call, in a register for a whole flow (PROM-87, M9 T29;
+  spec/typed.md §6.29). Found first from each flow's code (the new
+  `PROM_NATIVE_CLIF=<folder>` writes each flow's CLIF and its machine
+  code with registers allocated): the address of a flow's frame was one
+  value, held from the entry to the end, and `tables`' second loop kept
+  its total in the frame since T28. Flows with loops are now optimized by
+  Cranelift first, then each address in the frame given to a call is made
+  right before it from the stack pointer, and each constant is made in
+  the block that uses it after the last call before the use; the
+  function is then compiled without optimizing again, which would merge
+  them back. This replaces T28's pass for the cold paths, and the
+  context's word that is always 0 is gone. Measured on the bench programs
+  (Apple M1 Max, a busy shared machine, best of three alternated series,
+  `native`): `tables` 247.1 → 242.8 ms, back to its time before T28;
+  `lists`, `records` and `collatz` keep their times; the other programs
+  are the same within the noise; the selfhost front end's code reads and
+  writes the stack 13% less. The cache formats changed (`prom-cache 11`):
+  earlier entries are misses.
 - The cold paths of native code (failures, unwinds) now make their own
   constants (PROM-86, M9 T28; spec/typed.md §6.28). Found first from each
   flow's code: Cranelift merges equal constants across a flow and places
