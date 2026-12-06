@@ -6238,6 +6238,153 @@ engines); every offline fixture on all five engines (the same output);
 (0.33 of the baseline); fmt; clippy by default, without default features
 and for the playground in WebAssembly; `playground/build.sh`.
 
+### 6.31. Calls on `native`, measured, not changed (T31, PROM-89)
+
+T31 was to make flow calls cheaper on `native` (Apple M1 Max), where
+`descend` had the worst ratio to Rust of the bench programs (about 46-48
+ms against 12-13.5, 3.6-3.9x; `records` 2.3x, `collatz` 1.6x, `fib` 1.5x,
+`loops` 1.3x). It measured where a call's time goes and found that the
+call itself costs little. Two prototypes that took out what the profile
+did point at gained 1-2% on `descend` and were not kept. No code changed.
+This section records the measurements, so that the next ticket starts
+from them.
+
+**Profiled first** (`samply` at 8,000 samples a second, `PROM_PERF_MAP=1`
+and `PROM_NATIVE_DUMP`, each sample given to its instruction of the code as
+it ran; `descend` at ten times its size with `max_repeat` raised, 25
+million calls):
+
+- `sum` had 25% of the samples, `primary` 25%, `product` 24% and
+  `make_cursor` 21%. `make_cursor` stores 2.75 million texts of 24 bytes
+  into lists: that is the program's shape.
+- In the three flows of the parse, the samples sit on loads:
+  - the items of `codes` and `values` (a text of three words, an
+    integer): 12-13% of each flow;
+  - the values given on the machine stack at the entry. Of the seven words
+    of arguments, four go in registers after the four words every flow's
+    code takes first (the context, the `Env`, the depth and `out`); the
+    spot's three words go on the stack;
+  - the registers spilled before a call;
+  - the frame pointer's pair, popped at each exit.
+- Two costs were specific (below): the chain of moves of the stack
+  pointer at each entry and exit, and a float conversion kept in a 16-byte
+  slot.
+
+**Measured: what a call costs.** These builds took out or changed one part
+of a call, or of the program. They are not sound and were for measuring
+only. Each build ran in its own project folder. The table gives `descend`,
+best of three series of five runs, in ms (or at ten times its size where
+noted):
+
+| change (not kept) | `descend` | gain |
+|---|---|---|
+| none (main) | 47.3; 458 at ten times | |
+| no depth check at the entry, no failure read after a call, no `deep` | 446 at ten times | 2.7% |
+| any one of those three alone | 46.8-48.0 | within the noise |
+| flows that run flows put in place as the only call of a loop (`primary` in `product`, then that in `sum`): 40% fewer calls run | 449 at ten times | 2%; on `vm` 300 → 285 ms, 5% |
+| the arguments given in the reverse order (the spot in registers, the cursor on the stack) | 47.7 against 48.0 | within the noise |
+| no count of the blocks on the arena's lists | 47.6 against 47.3 | none |
+| 16 more stores at each entry | +10% | for scale |
+| the same program with `errors` an integer (no list) | | 6% |
+| the same program with `expr` without `kind`: `parsed` then fits in 64 bytes and is kept in place | | 12% |
+| the same program with `codes` as integers | | 13%, mostly `make_cursor` |
+
+A call's own work takes about 1 ns, three cycles of this machine, out of
+the 14 ns each call of the parse takes. That work is saving registers,
+passing the arguments, checking the depth and the failure, finding the
+callee through its `Env`, and returning. A machine this wide runs it
+alongside the rest of the call. The time goes on what each call does with
+the program's values:
+
+- a `parsed` block made, written, read and freed;
+- a spot record and its list given and dropped;
+- texts read and compared.
+
+The program in Rust keeps all of this in registers, and its codes are
+bytes.
+
+**The two specific costs, prototyped.**
+
+- **The chain of moves of the stack pointer.** Cranelift 0.138 saves the
+  registers calls keep with pushes, each of which moves the stack pointer
+  (`stp x27, x28, [sp, #-16]!`, five or six of them in the parse's flows).
+  It then makes the rest of the frame with `sub sp`. Each exit gives the
+  frame back and pops the registers the same way. That is a chain of six
+  or seven dependent moves before the first load of a value given on the
+  stack, and again before the return. A prototype rewrote the entry and
+  exits after Cranelift, in the same number of instructions: one `sub`,
+  the registers stored and loaded at offsets from the frame pointer, and
+  one `mov sp, x29`. It found Cranelift's exact shape in 317 of the
+  selfhost front end's 326 flows. Alone it made `descend` about 1.5%
+  faster (458 → 455 ms at ten times its size, in noisy series).
+- **A float conversion kept in a 16-byte slot.** `at > cur.size` compares
+  integers as floats (they may not be exact). Cranelift made `cur.size`'s
+  conversion once, at the entry. The register allocator then kept it
+  across the calls in a 16-byte slot: stored on every path through the
+  entry and read again after each call. This was 6-8% of `primary`'s and
+  `product`'s samples. A prototype made the conversion again where it is
+  used after a call, as §6.29 does for constants.
+- **Both together** made `descend` faster in every series: 46.1 → 45.5 ms
+  (3.91x → 3.86x Rust), 46.8 → 45.9 in four more series, and 435 → 428 ms
+  at ten times its size. Every other bench program on `native` was the
+  same within the noise.
+- On `vm`, whose code was unchanged, the binary's new layout made
+  `descend` 2.4% slower and `collatz` 1.6% faster. A build that differed
+  only in how the passes were written moved the slowdown to `records` and
+  `text`.
+
+**Why the code was not kept.** A 1-2% gain on one program does not pay for
+what it costs:
+
+- rewriting Cranelift's machine code after the fact, tied to the exact
+  shape 0.138 emits its entries and exits in (a later Cranelift would
+  silently skip the rewrite);
+- unwind information that is no longer exact inside the entries and exits;
+- a change of the cache's formats.
+
+The conversion pass alone is small and sound, but its share of the gain
+is within the noise of a single series. It can be taken up again if a
+program shows a float kept across calls in a hot loop.
+
+**Pitfalls met while measuring.**
+
+- **The address base of code made at run time.** The profile gives these
+  addresses from the first flow's entry, not from the start of the folder
+  of code. Read from the wrong base, each sample fell on an instruction 60
+  bytes before its own, and the first experiments were chosen from that
+  reading. Checking the profile's own symbol table (`nativeSymbols`)
+  against `PROM_PERF_MAP` gives the right base.
+- **The project's own `.prom-cache/` mixes builds.** The compiled code of
+  a project is kept in its folder as well as in `PROM_CACHE_DIR`. Builds
+  run in the same folder, even with different user caches, load each
+  other's code unless a cache version changes. The first round of
+  experiments did this and showed nothing. A/B runs of different builds
+  need a copy of the project for each build.
+
+**Recommended next step.** On `native`, the cost is the work each call
+does on values, not the call sequence:
+
+- a boxed record of 88 bytes holding a text (`parsed`, with `expr.kind`),
+  made, written, read and freed on every call;
+- texts used as codes, three words to load and compare where Rust reads a
+  byte.
+
+The levers are therefore:
+
+- keep records that hold a text in place. That means a larger limit than
+  64 bytes, or results built in the caller's frame;
+- make short texts cheaper to hold, copy, compare and drop.
+
+Both change layouts for every engine and should be measured on every
+program, `records`, `scan` and the selfhost front end first.
+
+**Tested.** Nothing shipped. The prototypes passed the whole suite,
+`--selfhost=compare` (`check` and `test --offline`, `native` and `vm`,
+cold, warm and `--no-cache`, every example and `selfhost/`), every offline
+fixture on all five engines, `scripts/native-smoke.sh`,
+`scripts/bench-selfhost.py --threshold 1.5` and `scripts/bench.py`'s
+checksums before they were withdrawn.
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged
@@ -6406,3 +6553,4 @@ cargo test --release --test typed_proto -- --ignored --nocapture --test-threads=
 | T28 | Cold paths with constants of their own | Each integer constant a cold block of a flow at `speed` stores, passes or jumps with made again in that block from a word of the context that is always 0 (`Ctx::zero`), after the removal of constant block parameters, so that Cranelift does not merge it with a hot loop's constant held in a register across the flow (§6.28). | T27 | The same results on every engine; a unit test of the pass (cold constants made there, hot ones and those computed with left); `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums; x86_64 under Rosetta; every flow at `speed` of the bench programs and the selfhost front end scanned | `native`: `lists` 60.7 → 54.4 ms (1.03x Rust), `records` 38.2 → 32.9 (2.7x → 2.35x); `collatz` kept; `tables` 1.5-2% slower (its second loop's total spilled by the allocator's new choice) (measured) |
 | T29 | The frame's addresses and constants made where they are used | For flows at `speed`, Cranelift's optimizations run first, then each address in the frame's slot used other than as a load's or a store's address made again right before its use from the slot, and each integer constant made again in the block that uses it after the last call before the use; the function lowered at `none`; §6.28's pass and `Ctx::zero` removed (§6.29). | T28 | The same results on every engine; a unit test of the pass (addresses and constants made in their blocks after the last call, loads and stores folding the slot); `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums; x86_64 under Rosetta; every flow at `speed` of the bench programs and the selfhost front end scanned | `native`: `tables` 247.1 → 242.8 ms (back to before T28); `lists`, `records`, `collatz` kept; the stack read and written 13% less in the selfhost front end's code (measured) |
 | T30 | The typed virtual machine faster again | Each operation's operands read where it uses them; copies of 16-64 bytes and zeroing without loops or calls; `Dup`/`Drop` of one pointer at any offset; records made with `with` or written out made in the list they are added to; `rem` by a power of two and its branch, `*` and `+` of constants, a `repeat while`'s tick and its branch back, a field of a record copied out of a block, a switch on a constant, each one operation; a second lane of each flow's code without `Deep`; small helpers of texts inlined for the playground's WebAssembly (§6.30). | T23 | The same results on every engine (the fused operations on generated values and at their edges, past the round limit, at the depth limit); Miri on the typed VM and `typed::`; `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `vm`: `collatz` 22.5x → 14.6x Rust, `descend` 27.3x → 21.7x, `records` 38.5x → 32.1x, `loops` 4.6x → 3.8x, `fib` 14.8x → 12.9x, `choices` 8.8x → 8.0x; the playground's WebAssembly 9-42% faster on every bench program (measured) |
+| T31 | Calls on `native`, measured, not changed | `descend` profiled and its calls taken apart: a call's own work is about 1 ns of 14; 40% fewer calls gave 2%, every check of a call 2.7%; the time is the work on values (`errors` as an integer 6%, `parsed` kept in place 12%). Two prototypes (entries and exits without a chain of stack-pointer moves; float conversions made where used) gave 1-2% and were not kept; the next lever is records holding texts kept in place and cheaper short texts (§6.31). | T29 | The prototypes passed the suite, `--selfhost=compare`, the fixtures on every engine and `scripts/bench.py` checksums before they were withdrawn | None shipped: `descend` stays 3.9x Rust on `native` (measured) |
