@@ -693,7 +693,8 @@ was decided on the way, where the sections above left it open:
   8 words (64 bytes), the `extra` word and the bits on top: `token` (two
   texts, two integers) is 72 bytes in place. Over the 36 programs of the
   repository, 646 record types are in place and 483 boxed. A boxed record
-  is a block: the count, then the same body.
+  is a block: the count, then the same body. (Since T32 the limit is 10
+  words, 80 bytes: §6.32.)
 - **Lists** (§3.6): a block of the count, the length, the room, then the
   items in place, each the size of its layout (which is a multiple of its
   alignment). The empty list is one static block whose count is
@@ -6385,6 +6386,216 @@ fixture on all five engines, `scripts/native-smoke.sh`,
 `scripts/bench-selfhost.py --threshold 1.5` and `scripts/bench.py`'s
 checksums before they were withdrawn.
 
+### 6.32. Records holding texts kept in place, as built (T32, PROM-90)
+
+T32 takes the lever §6.31 left: `descend` on `native` was 3.8-3.9x Rust
+(about 46-48 ms against 12), its time on the work each call does with
+values, above all a boxed record of 88 bytes holding a text (`parsed`)
+made and freed on every call, and texts used as codes. The aim was the
+program as written, not a rewritten benchmark. The code is in
+`src/typed/layout.rs` (the limit), `src/runtime/tvm/tnative/codegen.rs`
+(native code), `src/runtime/tvm/ops.rs` and `src/runtime/tvm.rs` (the
+typed virtual machine). TIR, ownership and the verifier are unchanged:
+records holding texts were already kept in place up to 64 bytes of fields
+(`token`, two texts and two integers, §3.10), each field's ownership
+followed on its own (`DropField`, `Part`, §4.6), so a larger limit needs
+no new rule.
+
+**Profiled first** (`samply` at 8,000 samples a second, `PROM_PERF_MAP=1`
+and `PROM_NATIVE_DUMP`, each sample given to its instruction; `descend`
+at twenty times its size, 5 million groups, `max_repeat` raised):
+
+- `primary` 26% of the run's thread, `sum` 26%, `product` 24%,
+  `make_cursor` 21%; no call of the kernel shows.
+- In the three flows of the parse no instruction dominates: the loads of
+  `codes`' items (three words each, about 10% of each flow), the stores
+  of the 11 words of each `parsed` block, the arena's free list, the
+  entry and the exit.
+- `make_cursor`'s samples are on the stores of its 2.75 million texts of
+  24 bytes into `codes` (and their integers into `values`): memory, not
+  code.
+- **Short texts are already cheap to handle.** A text of at most 14 bytes
+  is kept in the value (§3.10): `"int"` is never allocated, `c is "int"`
+  is two words compared with constants inline (§6.21), and copying or
+  dropping it is one load of its data word and a branch. What a code
+  costs against Rust's byte is its size: 24 bytes an item, 66 MB of
+  `codes` at the bench's size against Rust's 2.75 MB.
+
+**Why records of 80 bytes were slower before.** §6.23 and §6.25 tried
+keeping records of up to 80 bytes of fields in place and found `descend`
+the same or 10% slower; the 88-byte record "copied through `out`" was
+blamed. Built again on 0.11 (`IN_PLACE_BYTES` 80 alone), `descend` was
+11% slower on `native` (46.6 → 51.8 ms) and 8% on `vm` (295 → 319 ms).
+Its profile put 16% of all samples on one load in `primary`: the record
+was made in the frame by storing a word of zeros, then the `ok` byte
+over it, then copied word by word to `out`; the load of the word that
+holds the byte came a few instructions after the byte's store, and a
+load that covers a narrower store still on its way to the cache waits
+for it (store-to-load forwarding fails on Apple's cores, and on most
+others). A second load of the same kind, in another path of `primary`,
+had 4%. The copy to `out` itself (11 loads, 11 stores) was the rest.
+
+**What was built.**
+
+- **Records of up to 80 bytes of fields kept in place**
+  (`IN_PLACE_BYTES`, 64 before): `parsed` (a yes/no, `spot` of an
+  integer and a list, `expr` of a text and two integers, each with its
+  `extra` word: 73 bytes) is now in the caller's frame, given back
+  through `out`, its text and its list counted field by field as any
+  record kept in place.
+- **Words of narrow values written once** (native code,
+  `Gen::record_body`). A word of a record that holds values narrower than
+  a word (a yes/no, an optional yes/no, the bytes a field left out has)
+  is put together in a machine register (its constant bytes, then each
+  value shifted into place) and stored once, instead of a word then the
+  bytes over it. No load then waits for a byte's store.
+- **A record given back at once made where the caller asked for it**
+  (native code). When a block's last instruction makes a record kept in
+  place and the block gives that register back (`r = record {..}` then
+  `ret r`), the record is written straight to `out`, not to the frame
+  and then copied. Every value the record is made of is read before
+  anything is written (as before), so one may even live in the caller's
+  room.
+- **The typed virtual machine** (§6.22, §6.30) had the same records
+  copied more: `left.next.at` became a copy of the 24-byte `spot` and
+  then of the integer, `left.node.value` of the 48-byte `expr` then the
+  integer, and dropping a `spot` or an `expr`, and the `extra` word of a
+  record changed field by field, went through the layouts' general code
+  or the slow path. Now a field of a field copied just before and read
+  only there is copied from where it is (one operation); `Dup` and
+  `Drop` of a value with up to three blocks, texts or `extra` words (and
+  `DropField` of such a field) are one operation per pointer
+  (`DupBlock`, `DropBlock`, `DupText`, `DropText`, and a new
+  `DropExtra`, whose rare non-null case is a call out of the loop).
+- Cached formats: the layouts changed and native code is generated
+  differently, so the cache's entries are `prom-cache 12` and the native
+  code's fingerprint `typed-native flow 12`; kept TIR's format (4) is
+  unchanged (its entries name the build of prom).
+
+**Measured** (Apple M1 Max, release builds of `origin/main` at cbba23f
+and of this branch, `scripts/bench.py --engines native,vm --runs 5
+--no-selfhost --no-build`, the two alternated three times, best of the
+fifteen runs of each; each run of `bench.py` copies the programs and uses
+a user cache of its own, so no build loads the other's code; the machine
+was shared with other agents building, testing and running Miri; ms, and
+the ratio to Rust):
+
+| program | Rust | `native` before | `native` after | `vm` before | `vm` after |
+|---|---|---|---|---|---|
+| startup | 3.0 | 5.0 (1.7x) | 5.4 (1.8x) | 4.8 (1.6x) | 5.1 (1.7x) |
+| loops | 91.0 | 118.3 (1.3x) | 118.1 (1.3x) | 356.6 (3.9x) | 356.5 (3.9x) |
+| collatz | 136.9 | 226.0 (1.7x) | 225.9 (1.7x) | 1,950.7 (14.2x) | 1,933.2 (14.1x) |
+| fib | 20.7 | 32.0 (1.5x) | 31.9 (1.5x) | 277.2 (13.4x) | 279.4 (13.5x) |
+| lists | 53.6 | 52.3 (1.0x) | 53.0 (1.0x) | 214.5 (4.0x) | 214.0 (4.0x) |
+| records | 13.5 | 32.4 (2.4x) | 32.4 (2.4x) | 454.4 (33.7x) | 452.6 (33.5x) |
+| tables | 256.4 | 243.1 (0.9x) | 240.7 (0.9x) | 330.6 (1.3x) | 328.8 (1.3x) |
+| text | 105.8 | 173.2 (1.6x) | 175.6 (1.7x) | 581.6 (5.5x) | 598.0 (5.7x) |
+| choices | 45.5 | 65.6 (1.4x) | 65.4 (1.4x) | 386.1 (8.5x) | 381.5 (8.4x) |
+| scan | 73.4 | 58.8 (0.8x) | 57.9 (0.8x) | 249.8 (3.4x) | 245.3 (3.3x) |
+| descend | 12.2 | 46.9 (3.8x) | 40.8 (3.3x) | 295.9 (24.3x) | 269.4 (22.1x) |
+| names | 166.4 | 228.9 (1.4x) | 225.7 (1.4x) | 348.4 (2.1x) | 347.2 (2.1x) |
+
+`descend` is 13% faster on `native` (3.8x → 3.3x Rust; 14% in an
+earlier round of the same three series) and 9% faster on `vm` (10%).
+`scan` is the same or a little faster on `native` (1.5% here, 7% in the
+earlier round, its main's runs the noisiest): its `end_of` gives back a
+record made by its last instruction, now made in `out`. The other
+programs on `native` are the same within the noise; `text` is 1-1.5%
+slower in both rounds, at the edge of it. `startup` is 0.1 ms slower
+timed alone, alternated, best of 100 (4.8 against 4.9 ms on `native`, 4.7
+against 4.8 on `vm`); the table's 0.4 ms is its row, first of each round,
+on a busy machine. On `vm`, `text` is 2-3% slower and `fib` about 1%
+slower in every series, though neither has a record whose layout changed
+and their operations are byte for byte the same (written out with
+`PROM_OPS_DUMP` and compared): a build of this branch with
+`src/runtime/tvm.rs` and `src/runtime/tvm/ops.rs` exactly as on main was
+as slow (`text` 596 ms against main's 579 and this branch's 594), so it
+is where the binary's code falls after the other changes, as §6.31 found
+of `descend` and `collatz`. It is reported, not chased.
+
+| `prom check --selfhost --no-cache selfhost` (alternated, best of 21 and 15) | before | after |
+|---|---|---|
+| `native`, user cache filled | 27.3 ms | 27.5 ms |
+| `vm` | 79.5 ms | 80.2 ms |
+
+The selfhost front end is the same: its records between 64 and 80 bytes
+of fields are now in place, which neither helps nor costs it.
+`scripts/bench-selfhost.py --threshold 1.5`: 0.29 of the baseline.
+
+**Tried and dropped.**
+
+- **Records of 80 bytes in place without the two changes of native
+  code** (above): 11% slower on `native`, 8% on `vm`. Not kept alone.
+- **Short texts made cheaper.** Not built: the profile does not support
+  it. Short texts are already kept in the value, compared inline and
+  copied and dropped for a load and a branch; what `descend` pays for its
+  codes is 24 bytes an item in memory. A smaller text (16 bytes, say)
+  would change the layout every engine, the kernel, the cache's images
+  and `prom build`'s runtime read, and would keep fewer bytes in the value
+  (6 or 7 instead of 14), so more of the texts of `text`, `names`, `scan`
+  and `tables` would be allocated. §6.31's measure, the same program with
+  integers for codes, bounds what it could give: 13%, mostly
+  `make_cursor`.
+- **Choices with fields whose options hold texts kept in place.** Not
+  built: their pointers would depend on the option (§6.25's risk), a
+  change of every copy, drop and image, and no bench program or profile
+  of the selfhost front end shows a choice with fields where it would
+  pay; `descend` has none.
+- **The result variable made in `out`** (`left` of `product` and `sum`,
+  given back at every exit, copied there: 11 loads and 11 stores per
+  call). Not built: a register would have to live in the caller's memory
+  for the whole flow, which every read, write, spill and unwind of the
+  code generator assumes is the frame, and the caller's room must then
+  never be one the flow reads its inputs from.
+
+**What is left.** `descend` (3.3x): the codes' 24 bytes an item
+(`make_cursor` about a quarter of the run), the copies of `left` to `out`
+at each exit, the float conversions of `at > cur.size` (§6.31), and the
+entries and exits. `records` (2.4x) and `choices` (1.4x): as §6.25-§6.26
+left them.
+
+**Risks.** A record of up to 80 bytes of fields is now copied where a
+block was shared: a `set` of a whole record, a list's item (a list of
+`parsed` is 88 bytes an item, not 8), `with` on a record held twice. A
+program that keeps many such records in lists, or passes them around
+whole without reading them, may be slower than with a block; the bench
+programs and the selfhost front end are not. Frames grow (`primary` of
+`descend` from 1,168 to 1,568 bytes; still on the machine's stack,
+§6.24). The record made in `out` relies on every value being read before
+anything is written, which `record_body` does by construction, and on
+the record being the flow's result type exactly. A word put together in a
+register relies on the bytes a given value covers being zero in the
+record's constant bytes, which holds because only a field left out has
+bytes there. The cache's formats changed (`prom-cache 12`, `typed-native
+flow 12`): entries of earlier versions are misses.
+
+**Tested.** `tests/fixtures/offline/held.prom` (new) on every engine: a
+recursive descent giving back `parsed` from every call, failing at each
+kind of error; records of 73 bytes in lists and a table, compared with
+`is`, changed with `with` (a field holding a text longer than 14 bytes, a
+nested record holding a list); a record of exactly 80 bytes with an
+optional text left out, given and `missing`; one a byte over (boxed);
+one in an optional field; a flow failing while it holds two of them;
+records given as inputs and given back as results (JSON). The typed unit
+tests gain `parsed`, an 80-byte and an 81-byte record, an optional
+`parsed`, and lists and tables of them, in every property they check
+(layouts, round trips, `is` against `==`, copies and drops, `from_dyn`
+against `conform`, images), under Miri with Stacked and Tree Borrows;
+`tvm::tests::miri_flows_run_typed` runs a recursive descent of 73-byte
+records holding a text and a list (made in `out`, changed with `with`, a
+flow ending early with one held), under Miri with Stacked and Tree
+Borrows. `tests/fixtures/typed/own.prom`'s `big` gains a field to stay
+boxed (what its tests are about). The whole suite; `--selfhost=compare`,
+`check` and `test --offline`, `native` and `vm`, cold, warm and
+`--no-cache`, on every example and `selfhost/` (120 runs, no
+difference); every offline fixture on all five engines (64 comparisons
+with the tree interpreter, no difference); `scripts/native-smoke.sh`;
+`scripts/bench-selfhost.py --threshold 1.5`; `scripts/bench.py` on all
+five engines, every checksum Rust's; clippy by default, without default
+features and for the playground in WebAssembly; the playground built.
+x86_64 was not run here (the code uses no instruction of either
+machine; CI runs it).
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged
@@ -6554,3 +6765,4 @@ cargo test --release --test typed_proto -- --ignored --nocapture --test-threads=
 | T29 | The frame's addresses and constants made where they are used | For flows at `speed`, Cranelift's optimizations run first, then each address in the frame's slot used other than as a load's or a store's address made again right before its use from the slot, and each integer constant made again in the block that uses it after the last call before the use; the function lowered at `none`; §6.28's pass and `Ctx::zero` removed (§6.29). | T28 | The same results on every engine; a unit test of the pass (addresses and constants made in their blocks after the last call, loads and stores folding the slot); `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums; x86_64 under Rosetta; every flow at `speed` of the bench programs and the selfhost front end scanned | `native`: `tables` 247.1 → 242.8 ms (back to before T28); `lists`, `records`, `collatz` kept; the stack read and written 13% less in the selfhost front end's code (measured) |
 | T30 | The typed virtual machine faster again | Each operation's operands read where it uses them; copies of 16-64 bytes and zeroing without loops or calls; `Dup`/`Drop` of one pointer at any offset; records made with `with` or written out made in the list they are added to; `rem` by a power of two and its branch, `*` and `+` of constants, a `repeat while`'s tick and its branch back, a field of a record copied out of a block, a switch on a constant, each one operation; a second lane of each flow's code without `Deep`; small helpers of texts inlined for the playground's WebAssembly (§6.30). | T23 | The same results on every engine (the fused operations on generated values and at their edges, past the round limit, at the depth limit); Miri on the typed VM and `typed::`; `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `vm`: `collatz` 22.5x → 14.6x Rust, `descend` 27.3x → 21.7x, `records` 38.5x → 32.1x, `loops` 4.6x → 3.8x, `fib` 14.8x → 12.9x, `choices` 8.8x → 8.0x; the playground's WebAssembly 9-42% faster on every bench program (measured) |
 | T31 | Calls on `native`, measured, not changed | `descend` profiled and its calls taken apart: a call's own work is about 1 ns of 14; 40% fewer calls gave 2%, every check of a call 2.7%; the time is the work on values (`errors` as an integer 6%, `parsed` kept in place 12%). Two prototypes (entries and exits without a chain of stack-pointer moves; float conversions made where used) gave 1-2% and were not kept; the next lever is records holding texts kept in place and cheaper short texts (§6.31). | T29 | The prototypes passed the suite, `--selfhost=compare`, the fixtures on every engine and `scripts/bench.py` checksums before they were withdrawn | None shipped: `descend` stays 3.9x Rust on `native` (measured) |
+| T32 | Records holding texts kept in place | Records of up to 80 bytes of fields kept in place (64 before), so `descend`'s `parsed` (a yes/no, a record of a word and a list, a record of a text and two words) lives in the caller's frame; in native code a word of narrow values put together in a register and stored once (no load waiting for a byte's store), and a record given back by a block's last instruction made in `out`; on the typed VM a field of a field read in one copy, `Dup`/`Drop` of up to three blocks, texts or `extra` words one operation each, `DropExtra`. Short texts left as they are (already kept in the value, compared inline; their cost is 24 bytes in memory), choices holding texts not kept in place (§6.32). | T31 | The same results on every engine (a recursive descent of 73-byte records, records of exactly 80 bytes and one more, in lists, tables, optional fields, changed, compared, as inputs and results, held by a failing flow); Miri on `typed::` and the typed VM, Stacked and Tree Borrows; `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `native`: `descend` 3.8x → 3.3x Rust (-13%); `vm`: `descend` -9%; `vm` `text` 2-3% and `fib` 1% slower from the binary's layout (the VM's code and operations unchanged for them) (measured) |

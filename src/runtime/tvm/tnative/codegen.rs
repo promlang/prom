@@ -430,6 +430,13 @@ pub(super) struct Gen<'g, 'b> {
     /// holds is then freed by the kernel: the code stays small).
     freeing: bool,
     out: V,
+    /// The record kept in place made by the last instruction of a block
+    /// that gives it back (`r = record {..}` then `ret r`): it is made
+    /// where the caller asked for the result (`out`), not in the frame and
+    /// then copied there. Set to the register while that instruction is
+    /// compiled; [`Gen::built_out`] then says it was made there.
+    ret_out: Option<Reg>,
+    built_out: bool,
     /// The depth of flows running each other where the flow was run, and
     /// the flow's own (one more): given in a machine register, written to
     /// the runtime only before the typed engine runs something.
@@ -518,6 +525,8 @@ impl<'g, 'b> Gen<'g, 'b> {
             env: p[1],
             depth: p[2],
             out: p[3],
+            ret_out: None,
+            built_out: false,
             frame: zero,
             cold_frame: None,
             frameless,
@@ -756,8 +765,20 @@ impl<'g, 'b> Gen<'g, 'b> {
             self.b.switch_to_block(bl);
             let block = &tir.blocks[bi];
             let mut taken = false;
+            self.built_out = false;
             for (k, i) in block.code.iter().enumerate() {
                 self.unwind = block.unwind.get(k).copied().unwrap_or(0);
+                self.ret_out = match (i, &block.end) {
+                    (Inst::Record { dst, .. }, Term::Ret { src })
+                        if k + 1 == block.code.len()
+                            && dst == src
+                            && self.ty(*dst) == tir.gives
+                            && !gives_word(self.l, self.fl) =>
+                    {
+                        Some(*dst)
+                    }
+                    _ => None,
+                };
                 if std::mem::take(&mut taken) {
                     // The drop of what the concatenation before took.
                     self.at += 1;
@@ -1877,7 +1898,16 @@ impl<'g, 'b> Gen<'g, 'b> {
                 let info = &self.fl.tir.records[rec as usize];
                 match (self.kind(dst), info.option) {
                     (Kind::Record { body, boxed: false }, _) => {
-                        self.record_body(Loc::Reg(dst), body, rec, false);
+                        // Given back at once: made where the caller asked
+                        // for it (every value read before anything is
+                        // written, so one may be in that room).
+                        if self.ret_out == Some(dst) {
+                            let out = self.out;
+                            self.record_body(Loc::At(out, 0), body, rec, false);
+                            self.built_out = true;
+                        } else {
+                            self.record_body(Loc::Reg(dst), body, rec, false);
+                        }
                     }
                     (Kind::Record { body, boxed: true }, _) => {
                         // Every byte of the body written: not zeroed first.
@@ -2513,8 +2543,48 @@ impl<'g, 'b> Gen<'g, 'b> {
                 covered[from..from + n].fill(1);
             }
         }
+        // A word that holds values narrower than itself (a yes/no, the
+        // bytes of a field left out) is put together in a machine register
+        // and written once: written as a word, then a byte over it, it
+        // would be read back whole when the record is copied (given back,
+        // put in a list) before the byte reached the cache, and a load
+        // that covers a narrower store still on its way waits for it
+        // (spec/typed.md §6.32).
+        let mut narrow: Vec<Vec<(usize, V)>> = vec![vec![]; room.len()];
+        let mut whole_words = vec![false; room.len()];
+        for (off, bytes) in &parts {
+            for (k, x) in bytes {
+                let from = (*off + *k) as usize;
+                if self.b.func.dfg.value_type(*x) == I64 {
+                    whole_words[from / 8] = true;
+                } else {
+                    narrow[from / 8].push((from % 8, *x));
+                }
+            }
+        }
+        let merged: Vec<bool> = (0..room.len())
+            .map(|k| {
+                !whole_words[k]
+                    && !narrow[k].is_empty()
+                    && size - k * 8 >= 8
+                    && (o as usize).is_multiple_of(8)
+            })
+            .collect();
         for (k, w) in room.iter().enumerate() {
             let n = (size - k * 8).min(8);
+            if merged[k] {
+                let mut word = self.b.ins().iconst(I64, *w as i64);
+                for &(sh, x) in &narrow[k] {
+                    let x = self.b.ins().uextend(I64, x);
+                    let x = match sh {
+                        0 => x,
+                        _ => self.b.ins().ishl_imm_u(x, (sh * 8) as i64),
+                    };
+                    word = self.b.ins().bor(word, x);
+                }
+                self.write(shift(at, (k * 8) as i32), &[(0, word)]);
+                continue;
+            }
             let whole = covered[k * 8..k * 8 + n].iter().all(|&c| c == 1);
             if whole || (zeroed && *w == 0) {
                 continue;
@@ -2522,7 +2592,11 @@ impl<'g, 'b> Gen<'g, 'b> {
             self.store_words(shift(at, (k * 8) as i32), &[*w], n);
         }
         for (off, bytes) in parts {
-            self.write(shift(at, off), &bytes);
+            let rest: Vec<(i32, V)> = bytes
+                .into_iter()
+                .filter(|(k, _)| !merged[(off + *k) as usize / 8])
+                .collect();
+            self.write(shift(at, off), &rest);
         }
     }
 
@@ -3149,9 +3223,11 @@ impl<'g, 'b> Gen<'g, 'b> {
                         }
                     }
                     false => {
-                        let n = self.l.get(tir.gives).size;
-                        let out = self.out;
-                        self.transfer(Loc::At(out, 0), Loc::Reg(src), n);
+                        if !std::mem::take(&mut self.built_out) {
+                            let n = self.l.get(tir.gives).size;
+                            let out = self.out;
+                            self.transfer(Loc::At(out, 0), Loc::Reg(src), n);
+                        }
                         self.iconst(0)
                     }
                 };

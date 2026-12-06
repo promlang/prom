@@ -493,6 +493,41 @@ flow together_ask t as text, gives text:
         finish with "calm " + text_of(size)
     when how is upset:
         finish with "upset"
+
+pspot has:
+    at: integer
+    errors: list of text
+
+pnode has:
+    kind: text
+    at: integer
+    value: integer
+
+parsed has:
+    ok: yes/no
+    next: pspot
+    node: pnode
+
+flow held_primary codes as list of text and s as pspot, gives parsed:
+    if s.at > count(codes):
+        finish with { ok: no, next: { at: s.at, errors: s.errors + ["the end, too soon for a value"] }, node: { kind: "none", at: s.at, value: 0 } }
+    set c to codes[s.at]
+    if c is "*":
+        finish with { ok: no, next: { at: s.at, errors: s.errors + ["expected a value, found *"] }, node: { kind: "none", at: s.at, value: 0 } }
+    finish with { ok: yes, next: { at: s.at + 1, errors: s.errors }, node: { kind: "a number written out long", at: s.at, value: length(c) } }
+
+flow held_parse codes as list of text, gives list of text:
+    set left to run held_primary with s: { at: 1, errors: [] }
+    set first to left
+    set all to [left]
+    repeat while left.ok and left.next.at <= count(codes) and codes[left.next.at] is "*":
+        set right to run held_primary with s: { at: left.next.at + 1, errors: left.next.errors }
+        if not right.ok:
+            finish with right.next.errors
+        set left to { ok: yes, next: right.next, node: { kind: "mul", at: left.node.at, value: left.node.value * right.node.value } }
+        add left to all
+        set first to first with node: { kind: "changed, a kind longer than fourteen", at: 0, value: count(all) }
+    finish with [left.node.kind, text_of(left.node.value), first.node.kind, text_of(count(all)), all[1].node.kind]
 "#;
 
 fn project() -> Project {
@@ -1047,6 +1082,26 @@ fn miri_flows_run_typed() {
                     ]),
                 ),
             ],
+        ),
+        // Records of 73 bytes holding a text and a list kept in place
+        // (spec/typed.md §6.32): made where the caller asked for them,
+        // changed in a list, given back early.
+        (
+            "held_parse",
+            vec![(
+                "codes",
+                Value::list(vec![
+                    text("22"),
+                    text("*"),
+                    text("4444"),
+                    text("*"),
+                    text("1"),
+                ]),
+            )],
+        ),
+        (
+            "held_parse",
+            vec![("codes", Value::list(vec![text("22"), text("*"), text("*")]))],
         ),
         (
             "list_sort",

@@ -118,6 +118,7 @@ fn big(a: &str, s: &str, d: &[&str]) -> Value {
         ("b", text(s)),
         ("c", text(s)),
         ("d", texts(d)),
+        ("e", texts(&[])),
     ])
 }
 

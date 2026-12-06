@@ -327,6 +327,11 @@ pub(super) enum Op {
     DropText {
         src: u32,
     },
+    /// The `extra` word at `src` dropped (null but for a record given
+    /// fields its type does not declare).
+    DropExtra {
+        src: u32,
+    },
     Drop {
         src: u32,
         ty: TypeId,
@@ -792,6 +797,36 @@ fn copy_op(dst: u32, src: u32, size: usize) -> Op {
     }
 }
 
+/// The operations that copy (`dup`) or drop the value of type `t` at
+/// `s` whose pointers are `ptrs`: one for each pointer when there are a
+/// few blocks, texts and `extra` words (a record kept in place: `spot`'s
+/// list and `extra` word), else one that walks the layout's pointers.
+fn count_ops(ptrs: &[Ptr], s: u32, t: TypeId, dup: bool) -> Vec<Op> {
+    let simple = ptrs.len() <= 3
+        && ptrs
+            .iter()
+            .all(|p| matches!(p, Ptr::Block(..) | Ptr::Text(_) | Ptr::Extra(_)));
+    if !simple {
+        return vec![match dup {
+            true => Op::Dup { src: s, ty: t },
+            false => Op::Drop { src: s, ty: t },
+        }];
+    }
+    ptrs.iter()
+        .map(|p| match (*p, dup) {
+            (Ptr::Block(k, _) | Ptr::Extra(k), true) => Op::DupBlock { src: s + k as u32 },
+            (Ptr::Block(k, bt), false) => Op::DropBlock {
+                src: s + k as u32,
+                ty: bt,
+            },
+            (Ptr::Extra(k), false) => Op::DropExtra { src: s + k as u32 },
+            (Ptr::Text(k), true) => Op::DupText { src: s + k as u32 },
+            (Ptr::Text(k), false) => Op::DropText { src: s + k as u32 },
+            _ => unreachable!("a block, a text or an `extra` word"),
+        })
+        .collect()
+}
+
 /// What the operations made of a flow's TIR need to know of its registers
 /// to fuse operations: how many times each is read, and the constant a
 /// register written only once, by a constant, always holds.
@@ -1221,6 +1256,31 @@ pub(super) fn decode(
                             ) if d == at(src) => Some((b, off + f.offset as u32)),
                             _ => None,
                         };
+                        // A field of a record kept in place that the
+                        // operation just before copied out of another,
+                        // read only here (`left.next.at`): read from the
+                        // other (spec/typed.md §6.32).
+                        let copied_from = match ops.last() {
+                            _ if boxed_from.is_some()
+                                || n == 0
+                                || ops.len() <= start as usize
+                                || regs.uses[src as usize] != 1 =>
+                            {
+                                None
+                            }
+                            Some(
+                                &(Op::Copy16 { dst: d, src: s }
+                                | Op::Copy24 { dst: d, src: s }
+                                | Op::CopyN { dst: d, src: s, .. }),
+                            ) if d == at(src) => Some(s + f.offset as u32),
+                            _ => None,
+                        };
+                        if let Some(s) = copied_from {
+                            *ops.last_mut().expect("the copy") = copy_op(at(dst), s, n);
+                            *unwind.last_mut().expect("the copy's unwind") = u;
+                            k += 1;
+                            continue;
+                        }
                         match boxed_from {
                             Some((b, off)) => {
                                 *ops.last_mut().expect("the copy") = match n {
@@ -1540,23 +1600,7 @@ pub(super) fn decode(
                 Inst::Dup { src } | Inst::Drop { src } => {
                     let dup = matches!(i, Inst::Dup { .. });
                     let (s, t) = (at(src), ty(src));
-                    let op = match (&*l.get(t).pointers, dup) {
-                        ([], _) => None,
-                        // One pointer, at any offset (a record kept in
-                        // place with one text, or only its `extra` word).
-                        ([Ptr::Block(k, _) | Ptr::Extra(k)], true) => {
-                            Some(Op::DupBlock { src: s + *k as u32 })
-                        }
-                        ([Ptr::Block(k, bt)], false) => Some(Op::DropBlock {
-                            src: s + *k as u32,
-                            ty: *bt,
-                        }),
-                        ([Ptr::Text(k)], true) => Some(Op::DupText { src: s + *k as u32 }),
-                        ([Ptr::Text(k)], false) => Some(Op::DropText { src: s + *k as u32 }),
-                        (_, true) => Some(Op::Dup { src: s, ty: t }),
-                        (_, false) => Some(Op::Drop { src: s, ty: t }),
-                    };
-                    if let Some(op) = op {
+                    for op in count_ops(&l.get(t).pointers, s, t, dup) {
                         push(&mut ops, &mut unwind, op);
                     }
                 }
@@ -1757,22 +1801,20 @@ pub(super) fn decode(
                         },
                     )
                 }
-                Inst::DropField { src, field } if field != crate::runtime::tir::EXTRA => {
+                Inst::DropField { src, field } if field == crate::runtime::tir::EXTRA => {
+                    let Kind::Record { body, .. } = &l.get(ty(src)).kind else {
+                        unreachable!("a record")
+                    };
+                    let s = at(src) + body.extra as u32;
+                    push(&mut ops, &mut unwind, Op::DropExtra { src: s });
+                }
+                Inst::DropField { src, field } => {
                     let Kind::Record { body, .. } = &l.get(ty(src)).kind else {
                         unreachable!("a record")
                     };
                     let f = &body.fields[field as usize];
                     let s = at(src) + f.offset as u32;
-                    let op = match &*l.get(f.ty).pointers {
-                        [] => None,
-                        [Ptr::Block(k, bt)] => Some(Op::DropBlock {
-                            src: s + *k as u32,
-                            ty: *bt,
-                        }),
-                        [Ptr::Text(k)] => Some(Op::DropText { src: s + *k as u32 }),
-                        _ => Some(Op::Drop { src: s, ty: f.ty }),
-                    };
-                    if let Some(op) = op {
+                    for op in count_ops(&l.get(f.ty).pointers, s, f.ty, false) {
                         push(&mut ops, &mut unwind, op);
                     }
                 }

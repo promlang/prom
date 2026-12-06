@@ -6,10 +6,12 @@ use crate::types::{Type, TypeId, Types};
 use crate::value::{Name, Text, name};
 use std::collections::HashMap;
 
-/// The most bytes of fields a record kept in place may have (8 words,
-/// spec/typed.md §3.5); its `extra` word and the bits of its optional
-/// fields come on top.
-pub const IN_PLACE_BYTES: usize = 64;
+/// The most bytes of fields a record kept in place may have (10 words,
+/// spec/typed.md §3.5, §6.32: 8 until T32, so that a record of a yes/no,
+/// a record of two words and one of a text and two words, each with its
+/// `extra` word, is kept in place); its `extra` word and the bits of its
+/// optional fields come on top.
+pub const IN_PLACE_BYTES: usize = 80;
 
 /// The most bytes of fields an option of a choice with fields kept in
 /// place may have (spec/typed.md §6.25): the option word, the `extra` word

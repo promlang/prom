@@ -8,6 +8,27 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Changed
 
+- Records of up to 80 bytes of fields, texts among them, are kept in place
+  instead of in a block of their own (64 bytes before; PROM-90, M9 T32;
+  spec/typed.md §6.32). A recursive descent's result, such as
+  `bench/typed/kernels.prom`'s `parsed` (a yes/no, a position with a list
+  of errors, and a node with a text), is no longer made and freed on
+  every call. Earlier tries at this limit were slower; profiling found
+  why: in native code a record was written as a word then a byte over it
+  and copied at once, and the copy's load waited for the byte's store.
+  Native code now puts such a word together in a register and stores it
+  once, and makes a record that a flow gives back right away where the
+  caller asked for it; the typed virtual machine reads a field of a field
+  in one copy and drops records field by field without its general path.
+  Measured (Apple M1 Max, a busy shared machine, best of three
+  alternated series): `descend` 13% faster on `native` (3.8x → 3.3x Rust)
+  and 9% on `vm`; the other programs the same, except on `vm`, where
+  `text` is 2-3% slower and `fib` about 1% slower although their
+  operations did not change (where the binary's code falls), and
+  `startup` about 0.1 ms slower. Short texts are left as they are: they
+  are already kept in the value and compared inline, and what they cost
+  in `descend` is their 24 bytes in memory. The cache's formats changed
+  (`prom-cache 12`); entries written by earlier versions are misses.
 - The typed virtual machine (`vm`, what the browser playground runs) is
   faster again (PROM-88, M9 T30; spec/typed.md §6.30). Profiled first:
   most of each run is the loop's dispatch and the work inside operations

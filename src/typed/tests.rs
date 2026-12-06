@@ -173,7 +173,53 @@ fn table() -> Table {
         ]
         .into(),
     ));
+    // Records of up to 80 bytes of fields holding texts, kept in place
+    // (spec/typed.md §6.32): `parsed` of bench/typed/kernels.prom (a
+    // yes/no, a record of a word and a list, a record of a text and two
+    // words, each with its `extra` word: 73 bytes), one of exactly 80
+    // bytes with an optional text, and one a byte over: boxed.
+    let texts = t.intern(Type::List(text));
+    let pspot = t.intern(Type::Record { module: 0, decl: 7 });
+    t.set_fields(pspot, vec![field("at", int), field("errors", texts)]);
+    let pnode = t.intern(Type::Record { module: 0, decl: 8 });
+    t.set_fields(
+        pnode,
+        vec![field("kind", text), field("at", int), field("value", int)],
+    );
+    let parsed = t.intern(Type::Record { module: 0, decl: 9 });
+    t.set_fields(
+        parsed,
+        vec![field("ok", yes), field("next", pspot), field("node", pnode)],
+    );
+    let edge = t.intern(Type::Record {
+        module: 0,
+        decl: 10,
+    });
+    let fields = vec![
+        field("a", text),
+        field("b", text),
+        optional(&mut t, "c", text),
+        field("d", int),
+    ];
+    t.set_fields(edge, fields);
+    let over = t.intern(Type::Record {
+        module: 0,
+        decl: 11,
+    });
+    let fields = vec![
+        field("a", text),
+        field("b", text),
+        optional(&mut t, "c", text),
+        field("d", int),
+        field("e", yes),
+    ];
+    t.set_fields(over, fields);
+    let opt_parsed = t.intern(Type::Optional(parsed));
     let mut ids = vec![
+        ("parsed", parsed),
+        ("edge", edge),
+        ("over", over),
+        ("optional parsed", opt_parsed),
         ("integer", int),
         ("number", num),
         ("yes/no", yes),
@@ -195,7 +241,7 @@ fn table() -> Table {
     ];
     for n in ["list of", "table of"] {
         for base in [
-            int, num, text, choice, token, ticket, expr, dyn_, yes, shape, placed,
+            int, num, text, choice, token, ticket, expr, dyn_, yes, shape, placed, parsed, edge,
         ] {
             let id = t.intern(if n == "list of" {
                 Type::List(base)
@@ -229,7 +275,7 @@ fn layouts_follow_the_rules_of_the_spec() {
         panic!()
     };
     assert!(!boxed);
-    assert_eq!(body.field_bytes, IN_PLACE_BYTES);
+    assert_eq!(body.field_bytes, 64);
     assert_eq!((body.extra, body.size), (64, 72));
     assert_eq!(size("token"), 72);
     // Ordered by alignment, then as declared.
@@ -242,8 +288,28 @@ fn layouts_follow_the_rules_of_the_spec() {
         .map(|&i| body.fields[i as usize].name.as_str())
         .collect();
     assert_eq!(names, ["col", "kind", "line", "text"]);
-    // stmt holds itself: boxed; big is too large: boxed.
-    for n in ["stmt", "big"] {
+    // parsed: 73 bytes of fields, kept in place (spec/typed.md §6.32),
+    // its text's pointers and its records' `extra` words flattened into
+    // its own map; edge: exactly the limit; over: a byte more, boxed.
+    let Kind::Record { body, boxed } = &l.get(t.id("parsed")).kind else {
+        panic!()
+    };
+    assert!(!boxed);
+    assert_eq!(body.field_bytes, 73);
+    assert_eq!(size("parsed"), 88);
+    let ptrs = &l.get(t.id("parsed")).pointers;
+    assert_eq!(ptrs.iter().filter(|p| matches!(p, Ptr::Text(_))).count(), 1);
+    assert_eq!(
+        ptrs.iter().filter(|p| matches!(p, Ptr::Extra(_))).count(),
+        3
+    );
+    let Kind::Record { body, boxed } = &l.get(t.id("edge")).kind else {
+        panic!()
+    };
+    assert!(!boxed);
+    assert_eq!(body.field_bytes, IN_PLACE_BYTES);
+    // stmt holds itself: boxed; big and over are too large: boxed.
+    for n in ["stmt", "big", "over"] {
         assert!(matches!(
             l.get(t.id(n)).kind,
             Kind::Record { boxed: true, .. }

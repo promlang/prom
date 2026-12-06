@@ -567,8 +567,10 @@ pub(crate) fn entry_path(root: &Path, kind: &str, key: &str, text: &str) -> Path
 /// its bytes, §6.27), `prom-cache 9` (before the cold paths of flows made
 /// their constants from the context's word that is always 0, §6.28),
 /// `prom-cache 10` (before the frame's addresses and constants were made
-/// where they are used, after Cranelift's optimizations, §6.29).
-const MAGIC: &[u8] = b"prom-cache 11\n";
+/// where they are used, after Cranelift's optimizations, §6.29),
+/// `prom-cache 11` (before records of up to 80 bytes of fields were kept
+/// in place, §6.32).
+const MAGIC: &[u8] = b"prom-cache 12\n";
 
 /// An entry: the magic line, the key, the source text, a checksum of the
 /// payload ([`bytes::sum`]), then the payload.

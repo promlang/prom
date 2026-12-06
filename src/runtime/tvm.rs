@@ -582,6 +582,19 @@ fn too_deep() -> Halt {
 /// A word copied as it is, pointers with their provenance.
 type W = std::mem::MaybeUninit<u64>;
 
+/// `Op::DropExtra` of an `extra` word that is not null: out of the loop,
+/// as it almost never is.
+///
+/// # Safety
+///
+/// An `extra` word at `p`, held by the frame.
+#[cold]
+#[inline(never)]
+unsafe fn drop_extra_cold(l: &Layouts, p: *mut u8) {
+    // SAFETY: as the caller promises.
+    unsafe { l.drop_extra_at(p) }
+}
+
 /// The block a switch on text `x` goes to (`Op::SwitchText`): a case of
 /// at most `INLINE` bytes found by its words, a longer one compared in
 /// turn.
@@ -2171,6 +2184,14 @@ impl<'p> Runtime<'p, '_> {
                     Op::DropText { src } => {
                         if rd(fr, src + DATA) > 1 {
                             std::ptr::drop_in_place(fr.add(src as usize) as *mut Text);
+                        }
+                        continue;
+                    }
+                    Op::DropExtra { src } => {
+                        // Null but for a record given fields its type does
+                        // not declare: those dropped out of the loop.
+                        if !rdp(fr, src).is_null() {
+                            drop_extra_cold(l, fr.add(src as usize));
                         }
                         continue;
                     }

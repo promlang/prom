@@ -192,38 +192,42 @@ tir flow both (9 registers, 88 bytes; gives integer):
   b2:
     dup r1
     yield r1
-tir flow with_once (5 registers, 72 bytes; gives big):
+tir flow with_once (6 registers, 80 bytes; gives big):
   r0    @0     input   s            text (24) owned
   r1    @24    var     x            big (8) owned
   r2    @32    var     y            big (8) owned
   r3    @40    temp                 list of text (8) owned
-  r4    @48    temp                 text (24) owned
+  r4    @48    temp                 list of text (8) owned
+  r5    @56    temp                 text (24) owned
   b0:
     r3 = const []
+    r4 = const []
     dup r0
     dup r0
-    r1 = record { a: r0, b: r0, c: r0, d: r3 }
-    r4 = const "new"
-    r2 = r1 with once a@0: r4
+    r1 = record { a: r0, b: r0, c: r0, d: r3, e: r4 }
+    r5 = const "new"
+    r2 = r1 with once a@0: r5
     ret r2
-tir flow with_shared (6 registers, 80 bytes; gives list of big):
+tir flow with_shared (7 registers, 88 bytes; gives list of big):
   r0    @0     input   s            text (24) owned
   r1    @24    var     x            big (8) owned
   r2    @32    var     y            big (8) owned
   r3    @40    temp                 list of text (8) owned
-  r4    @48    temp                 text (24) owned
-  r5    @72    temp                 list of big (8) owned
+  r4    @48    temp                 list of text (8) owned
+  r5    @56    temp                 text (24) owned
+  r6    @80    temp                 list of big (8) owned
   b0:
     dup r0
     r3 = list [r0]
+    r4 = const []
     dup r0
     dup r0
-    r1 = record { a: r0, b: r0, c: r0, d: r3 }
-    r4 = const "new"
+    r1 = record { a: r0, b: r0, c: r0, d: r3, e: r4 }
+    r5 = const "new"
     dup r1
-    r2 = r1 with a@0: r4
-    r5 = list [r1, r2]
-    ret r5
+    r2 = r1 with a@0: r5
+    r6 = list [r1, r2]
+    ret r6
 tir flow grow (9 registers, 88 bytes; gives list of text):
   r0    @0     input   l            list of text (8) owned
   r1    @8     input   n            integer (8)

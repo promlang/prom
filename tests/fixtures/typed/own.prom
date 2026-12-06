@@ -10,12 +10,13 @@ item has:
     name: text
     tags: list of text
 
-# Boxed: its fields take more than 64 bytes.
+# Boxed: its fields take more than 80 bytes.
 big has:
     a: text
     b: text
     c: text
     d: list of text
+    e: list of text
 
 # Stores its inputs: takes both.
 flow make_item name as text and tags as list of text, gives item:
@@ -72,13 +73,13 @@ flow both a as list of text, gives integer:
 
 # `with` on a boxed record made by the flow and moved: held once.
 flow with_once s as text, gives big:
-    set x to big { a: s, b: s, c: s, d: [] }
+    set x to big { a: s, b: s, c: s, d: [], e: [] }
     set y to x with a: "new"
     finish with y
 
 # `with` on a boxed record still needed: copied, so tested.
 flow with_shared s as text, gives list of big:
-    set x to big { a: s, b: s, c: s, d: [s] }
+    set x to big { a: s, b: s, c: s, d: [s], e: [] }
     set y to x with a: "new"
     finish with [x, y]
 
