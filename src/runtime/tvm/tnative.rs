@@ -308,9 +308,10 @@ pub(super) enum K {
     IntegerOf,
     OptionBlock,
     Reserve,
+    Room,
 }
 
-const NK: usize = 29;
+const NK: usize = 30;
 
 /// For each [`K`]: how many words it takes, and whether it gives one.
 pub(super) const KERNEL_SIGS: [(usize, bool); NK] = [
@@ -343,6 +344,7 @@ pub(super) const KERNEL_SIGS: [(usize, bool); NK] = [
     (4, false), // IntegerOf (dst, text, flag << 32 | at, size)
     (2, true),  // OptionBlock (ctx, type << 32 | option)
     (5, false), // Reserve (ctx, list type, list word, lo, hi)
+    (4, false), // Room (ctx, list type, list word, items)
 ];
 
 fn kernel_table() -> [*const u8; NK] {
@@ -376,6 +378,7 @@ fn kernel_table() -> [*const u8; NK] {
         k_integer_of as *const u8,
         k_option_block as *const u8,
         k_reserve as *const u8,
+        k_room as *const u8,
     ]
 }
 
@@ -764,6 +767,16 @@ unsafe extern "C" fn k_reserve(ctx: *mut Ctx, t: u64, lp: *mut *mut u8, lo: i64,
     let times = (t >> 32) as u32;
     // SAFETY: a list of type `t`, given.
     unsafe { super::reserve_items(l, TypeId(t as u32), lp, lo, hi, times) }
+}
+
+/// Room for `n` more items in the list of type `t` whose word is at `lp`,
+/// held once (`room_items`): before the `add`s of a run made at once.
+unsafe extern "C" fn k_room(ctx: *mut Ctx, t: u64, lp: *mut *mut u8, n: u64) {
+    // SAFETY: as above.
+    let o = unsafe { on(ctx, std::ptr::null()) };
+    let l = &o.prog.layouts;
+    // SAFETY: a list of type `t`, given.
+    unsafe { super::room_items(l, TypeId(t as u32), lp, n as usize) }
 }
 
 /// `table[key]` into `d` (`super::table_get`): `types` is the table's type,
@@ -1622,7 +1635,7 @@ pub(crate) fn fingerprint(prog: &Program, k: usize) -> u128 {
         }
         g.tir.gives.0.hash(h);
     }
-    h.fingerprint("typed-native flow 13")
+    h.fingerprint("typed-native flow 14")
 }
 
 /// The layouts of every type of the project, hashed (in the cache's key:

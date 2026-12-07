@@ -3838,6 +3838,50 @@ pub(super) unsafe fn push_item(l: &Layouts, ty: TypeId, lp: *mut *mut u8, vp: *c
     }
 }
 
+/// Room in the list of type `ty` whose word is at `lp` (given; written
+/// back) for `n` more items, the list then held once (spec/typed.md §6.34):
+/// as [`push_item`] leaves it before an item is written, for `n` of them at
+/// once. A list held once without that room grows (to twice its room, or
+/// what is asked); the empty list, or one held more than once, becomes a
+/// block of its own with its items copied.
+///
+/// # Safety
+/// `lp` holds a list of type `ty`.
+#[cfg(prom_native)]
+pub(super) unsafe fn room_items(l: &Layouts, ty: TypeId, lp: *mut *mut u8, n: usize) {
+    let Kind::List { item } = l.get(ty).kind else {
+        unreachable!("a list")
+    };
+    let size = l.get(item).size;
+    // SAFETY: as the caller promises.
+    unsafe {
+        let b = lp.read();
+        let empty = b == Layouts::empty_list_block();
+        let held_once = !empty && Layouts::held_once(b);
+        let (len, cap) = Layouts::list_len_cap(b);
+        let want = len + n;
+        let b = if held_once && want <= cap {
+            b
+        } else if held_once {
+            let (nb, new_cap) = Layouts::grow_list(b, len, cap, size, (cap * 2).max(want));
+            Layouts::set_list_len_cap(nb, len, new_cap);
+            nb
+        } else {
+            let new_cap = (len * 2).max(want).max(4);
+            let nb = Layouts::new_block(24 + new_cap * size);
+            for k in 0..len {
+                l.copy(item, b.add(24 + k * size), nb.add(24 + k * size));
+            }
+            if !empty {
+                l.release_block(ty, b);
+            }
+            Layouts::set_list_len_cap(nb, len, new_cap);
+            nb
+        };
+        lp.write(b);
+    }
+}
+
 /// `Reserve` (spec/typed.md §6.26): room in the list of type `ty` whose
 /// word is at `lp` (given; written back) for the items of a loop from `lo`
 /// to `hi`, `times` items a round ([`super::tir::reserve_count`]). The

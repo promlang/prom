@@ -6769,6 +6769,203 @@ ran:
 No unsafe Rust changed, so Miri was not run. x86_64 was not run here: the
 code uses Cranelift's portable instructions only, and CI runs it.
 
+### 6.34. Results kept where the caller wants them, and records read where they are, as built (T34, PROM-94)
+
+T34 was to make `descend` faster on `native` (Apple M1 Max). It was the
+bench program with the worst ratio to Rust: about 37 ms against 11.4
+(3.2x). It parses a list of 250,000 tokens (`make_cursor`) with a
+recursive descent (`sum`, `product`, `primary`, `peek`), each level giving
+back a `parsed`: 88 bytes, kept in the caller's frame since §6.32. The
+code is in `src/runtime/tvm/tnative/codegen.rs`, with one kernel function
+added in `src/runtime/tvm/tnative.rs` and `src/runtime/tvm.rs`. TIR,
+ownership, the verifier and the typed virtual machine are unchanged.
+
+**Profiled first** (`samply` with `PROM_PERF_MAP=1`, the code's
+disassembly with each sample given to its instruction, `PROM_TIR_DUMP`,
+and, for every decision, the cycles and instructions `/usr/bin/time -l`
+counts for the process, which move by under 1% where wall time moves by
+5-10%). At the bench's size the run took about 124 million cycles; Rust's
+takes about 32 million, of which about 6 million start the process:
+
+- About 10 million cycles start prom and load the cached code (a flow
+  that does nothing, at `n` 1).
+- `make_cursor` took about 37 million. Of those, about 22 million were
+  page faults: its two lists hold 2.5 million items, texts of 24 bytes
+  and integers, about 94 MB touched for the first time (about 5,900
+  pages of 16 KB at about 1.15 µs each, measured alone). Rust's tokens
+  are a byte each. The rest was the `add`s, two checks each.
+- The parse took 65-67 million: about 175 instructions a call to
+  `primary`, at close to 7 instructions a cycle, bound again by how fast
+  the core takes in instructions (§6.33).
+- In the parse, no single instruction dominated. What stood out: each
+  flow's entry and exit (saving and restoring registers, about a quarter
+  of `primary`'s samples, §6.31); `parsed` built in the callee's frame
+  and copied, 11 words, into `out` at each `finish with`; the `spot`
+  given to each call copied word by word into the callee's frame; the
+  `cursor` (32 bytes) given to every call in four words and stored to the
+  frame; each text comparison (`peek(...) is "*"`) making a yes/no that
+  was tested again; each integer comparison made as numbers
+  (`at > cur.size`, §6.21), its float register spilled around calls.
+- The arena's `free_block_of` had about 3% of the samples.
+
+**What was built.**
+
+- **The result kept where the caller asked for it** (`home_reg`,
+  `Gen::base`). A flow whose result is not a word (a record of more than
+  a word, say) now keeps the register it gives back most often in `out`,
+  the room its caller gave for the result, instead of in its frame.
+  `finish with` that register copies nothing. A `finish with` another
+  register copies it into `out` as before. When a kernel function reads
+  the frame (an instruction run by the typed engine, a failure's unwind,
+  the end of a flow run in place), the register is copied to its frame
+  slot first and, after an instruction the typed engine ran, back.
+  Flows that give a word, that run `together`, or that `yield` are left
+  as they were. This is sound because nothing reads `out` but the flow
+  until it ends: the caller's register given as `out` holds nothing while
+  the call runs, an input that is that same register is copied to the
+  frame before anything is written (below), and a flow that fails leaves
+  `out` to nobody. `descend` -6% in cycles on its own.
+- **Records of four words or more given by their address, and read
+  there** (`by_address`, `read_in_place`). A record kept in place of 32
+  bytes or more (`descend`'s `cursor`) is now given to a flow by its
+  address, even when it would fit in the words left for inputs, as
+  records over 80 bytes already were. A flow that only reads such an
+  input (borrowed, never written) reads it in the caller's register,
+  without copying it to its own frame. If the caller gave the same
+  register as the input and as `out`, the input is copied to the frame
+  first, on a cold path. How an input is given still depends on its type
+  alone, so code compiled apart agrees (§6.24). `descend` -3.4% in
+  cycles on top of the above.
+- **A text comparison compiled with its branch** (`Gen::text_branch`). A
+  block that ends with `a is b` (or `is not`) on texts, read only by the
+  block's branch, now branches from each path of the comparison (both
+  short: the words compared; a constant: its words; else the kernel)
+  straight to where it goes, instead of making a yes/no that the branch
+  tests again. -1.3%.
+- **Runs of `add`s to one list with their room made once** (`push_runs`,
+  `Gen::room`, `K::Room`). In a block, `add`s to one list with nothing
+  between them that reads or writes the list (other instructions and
+  `add`s to other lists may come between) are a run. The first checks
+  once that the list is held once and has room for the whole run, and
+  otherwise calls the kernel to make it so (`room_items`: the list grown
+  or copied as `add`'s slow path does, for all the items at once); every
+  `add` of the run then writes its item and the length. Each `add` still
+  sets the length as it goes, so a failure in the middle unwinds the list
+  as far as it got. The list's count is read whatever TIR's `once`
+  says, as `add` does (a block that crossed into a dynamic value is held
+  by the crossing too). `make_cursor`'s ten `add`s a
+  round to each list became one check each: `descend` -6% in
+  instructions, -1.5% in cycles.
+
+**Tried and dropped.**
+
+| change (not kept) | measured (`descend`, cycles) | why dropped |
+|---|---|---|
+| integer comparisons made exactly when the left side is within ±(2^53-1), else as numbers on a cold path, merged in one yes/no | +2.6%, 18 million more instructions | the merge added instructions and the float conversion was still made early and spilled |
+| the same, each path branching straight to where it goes (as the text comparison) | the same cycles, 11 million more instructions | no gain |
+| inlining flows that run flows (`product` into `sum`) | +10%, 22 million more instructions | the bigger flow spilled more; T31 measured `primary` into `product` at 2% |
+| a bigger stack reserved for flows (`RESERVE_BYTES` 1 GB) | +4-5%; `make_cursor` alone +10% | more pages touched |
+
+`at > cur.size` made with a constant instead of the cursor's size gave
+about 2.8%: that is all an exact comparison could win there, and it
+cannot be proved exact without knowing the list's length is below 2^53.
+
+**Not built, and why.**
+
+- Records whose type says they hold no other fields (closed records):
+  without their `extra` word, `parsed` would be 64 bytes and its nested
+  records shorter. This needs the checker to know a type is never given
+  fields it does not declare, the whole program considered, and a change
+  of layout on every engine. It is the next lever for `descend`.
+- Shorter texts. A token is a text of 24 bytes; the page faults of
+  `make_cursor` (about 22 million cycles, a fifth of the run) come from
+  them. Kept as they are, as §6.32 decided.
+- Cheaper entries and exits: §6.31 measured them at 1-2%.
+
+**Results.** These are wall times, best of three alternated series of
+five runs each, in ms, against main d017461 on a busy machine. Rust is the
+best of all runs:
+
+| program | Rust | `native` before | after | `vm` before | after |
+|---|---|---|---|---|---|
+| startup | 2.8 | 5.4 | 4.9 | 5.2 | 4.7 |
+| loops | 89.0 | 115.7 | 118.1 | 354.0 | 356.3 |
+| collatz | 133.5 | 203.3 | 206.8 | 1949 | 1953 |
+| fib | 20.4 | 31.5 | 31.4 | 277.5 | 277.8 |
+| lists | 51.8 | 51.0 | 50.9 | 212.2 | 213.5 |
+| records | 13.2 | 29.2 | 28.5 (-2%) | 450.8 | 451.4 |
+| tables | 256.5 | 245.8 | 244.6 | 330.9 | 328.4 |
+| text | 105.0 | 168.3 | 165.8 (-1.5%) | 588.3 | 588.5 |
+| choices | 41.8 | 58.6 | 58.5 | 372.8 | 368.5 |
+| scan | 67.9 | 51.5 | 51.2 | 240.3 | 241.4 |
+| descend | 11.7 | 38.3 (3.3x) | 34.5 (2.9x, -10%) | 264.4 | 265.1 |
+| names | 165.9 | 225.0 | 227.5 | 348.9 | 352.1 |
+
+`descend`, `records`, `choices`, `fib` and `text` are the best of three
+alternated series; the other programs ran one series each. The
+differences of one series (native `loops` +2.1%, `collatz` +1.7%, `names`
++1.1%, `startup` -9.5%) are within their noise: counted in cycles, two
+runs each, `loops` (363 million), `collatz` (646) and `names` (704-705)
+are the same on both binaries, to 0.2%.
+
+In cycles (best of several runs), `descend` went from about 116 to 101
+million (-13%) and from 620 to 531 million instructions. It is
+2.9x Rust on `native`, above the 2.5x aimed at: what is left is
+structural for now. Startup and loading the code (about 10 million
+cycles against Rust's 6), `make_cursor`'s page faults (about 22
+million), and the per-call work on 88-byte records with `extra` words,
+which closed records would shrink.
+
+**Risks.** Keeping the result in `out` relies on nothing reading `out`
+while the flow runs. The caller's register is written only by the call,
+an input given at the same address is copied first, and every path that
+hands the frame to a kernel function copies the register there
+(`Gen::spill_frame`); a new such path must do the same. Inputs read in
+place rely on the caller not running while the callee does and on the
+input never being written (counted from TIR: no instruction defines it,
+and no `with` or lift takes it). Giving records of 32 bytes or more by
+address changes how flows call each other: code compiled before is not
+used (the cache's formats changed, `prom-cache 14`, `typed-native flow
+14`, and entries of earlier versions are misses). Runs of `add`s rely on
+nothing between two `add`s of a run changing the list's block or length:
+any instruction that reads or writes the list's register ends the run,
+and no other register holds the list's block while it is held once.
+
+**Tested.** `tests/fixtures/offline/descent.prom` (new) runs on every
+engine. It covers:
+
+- a recursive descent that gives `parsed` back from every kind of place:
+  a sum of products, a value missing, a `)` missing, a parse that stops
+  early, nesting 200 levels deep and past the depth limit (failing);
+- a result changed in a loop, given back early, made in another
+  register, and held by a flow that fails (an overflow);
+- a record given back in the register it was given in (input and `out`
+  the same);
+- a record of four words given by address, passed on, and changed by the
+  flow it is given to;
+- texts compared with their branches: short and long, constants on
+  either side, `is` and `is not`;
+- runs of `add`s: to one list and two in turn, to a list held twice, past
+  the list's room, of long texts and of lists, and failing in the middle
+  of a run.
+
+Three of its tests fail on purpose, alike on every engine. The checks that
+ran:
+
+- the whole suite, through `scripts/temp-check.sh`;
+- `--selfhost=compare`, for `check` and `test --offline`, on `native` and
+  `vm`, cold, warm and `--no-cache`, on every example, offline fixture
+  and `selfhost/`: SHC_RUNS runs, no difference;
+- every offline fixture on all five engines (`tests/engines.rs`);
+- `scripts/native-smoke.sh`;
+- `scripts/bench.py` on all five engines, every checksum Rust's;
+- clippy by default, without default features, and for the playground in
+  WebAssembly;
+- Miri on the typed VM (`tvm::tests::miri`), Stacked and Tree Borrows.
+  The new kernel function (`room_items`) is native code's only and is not
+  built without the `native` feature, so Miri does not run it; it does
+  what `push_item` does, for several items.
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged
@@ -6940,3 +7137,4 @@ cargo test --release --test typed_proto -- --ignored --nocapture --test-threads=
 | T31 | Calls on `native`, measured, not changed | `descend` profiled and its calls taken apart: a call's own work is about 1 ns of 14; 40% fewer calls gave 2%, every check of a call 2.7%; the time is the work on values (`errors` as an integer 6%, `parsed` kept in place 12%). Two prototypes (entries and exits without a chain of stack-pointer moves; float conversions made where used) gave 1-2% and were not kept; the next lever is records holding texts kept in place and cheaper short texts (§6.31). | T29 | The prototypes passed the suite, `--selfhost=compare`, the fixtures on every engine and `scripts/bench.py` checksums before they were withdrawn | None shipped: `descend` stays 3.9x Rust on `native` (measured) |
 | T32 | Records holding texts kept in place | Records of up to 80 bytes of fields kept in place (64 before), so `descend`'s `parsed` (a yes/no, a record of a word and a list, a record of a text and two words) lives in the caller's frame; in native code a word of narrow values put together in a register and stored once (no load waiting for a byte's store), and a record given back by a block's last instruction made in `out`; on the typed VM a field of a field read in one copy, `Dup`/`Drop` of up to three blocks, texts or `extra` words one operation each, `DropExtra`. Short texts left as they are (already kept in the value, compared inline; their cost is 24 bytes in memory), choices holding texts not kept in place (§6.32). | T31 | The same results on every engine (a recursive descent of 73-byte records, records of exactly 80 bytes and one more, in lists, tables, optional fields, changed, compared, as inputs and results, held by a failing flow); Miri on `typed::` and the typed VM, Stacked and Tree Borrows; `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `native`: `descend` 3.8x → 3.3x Rust (-13%); `vm`: `descend` -9%; `vm` `text` 2-3% and `fib` 1% slower from the binary's layout (the VM's code and operations unchanged for them) (measured) |
 | T33 | Ranges, loops and failing paths in native code | `records` on `native` profiled: bound by instruction fetch (about 8 instructions a cycle), three registers spilled a body because held values lived across the failure call on cold paths, two branches a range test, two taken branches a loop round. Built: what a failing check unwinds written to the frame before the failure is told (cold blocks shared per unwind); `x < 0 or x > 10000` tested with one unsigned comparison; loop heads branching out so the body is laid out next; `add`'s slow path and the `extra` word's code cold. Dropped: merging equal block parameters, a list's length kept in a variable, a fused overflow flag (§6.33). | T32 | `tests/fixtures/offline/ranges.prom` alike on every engine (every range form, overflow and missing items failing in loops that hold lists, records and texts, `extra` words, shared lists); `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `native`: `records` 2.4x → 2.2x Rust (-11%; -12% in cycles), `collatz` -8%, `choices` -5%, `descend` -4%, the rest the same; `vm` `collatz` 2-3% slower from the binary's layout (its code unchanged) (measured) |
+| T34 | Results kept where the caller wants them, and records read where they are | `descend` on `native` profiled: about 10 million cycles of 124 start prom, 22 million are `make_cursor`'s page faults (texts of 24 bytes), the parse runs about 175 instructions a call at 7 a cycle. Built: the register a flow gives back most kept in `out` (no copy at `finish with`); records of 32 bytes or more given by address, and read in the caller's register when only read; a text comparison compiled with its branch; runs of `add`s to one list with their room made once (`K::Room`). Dropped: integer comparisons made exactly when they can be (merged or branching), inlining flows that run flows, a bigger stack reserve. Next: records without an `extra` word (§6.34). | T33 | `tests/fixtures/offline/descent.prom` alike on every engine (a recursive descent failing every way and past the depth limit, results changed in loops and held by a failing flow, a record both input and `out`, records of four words by address, texts compared, runs of `add`s shared, grown and failing); Miri on the typed VM, Stacked and Tree Borrows; `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `native`: `descend` 3.3x → 2.9x Rust (-10%; -13% in cycles, -14% in instructions), `records` -2%, `text` -1.5%, the rest the same (measured) |

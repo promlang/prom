@@ -338,7 +338,7 @@ pub(crate) fn passes(l: &Layouts, fl: &Flow) -> (Vec<Pass>, usize) {
             Pass::Word
         } else {
             let words = (s.size as usize).div_ceil(8);
-            if in_words(l, s.ty) && words - 1 <= spare {
+            if in_words(l, s.ty) && words - 1 <= spare && !by_address(l, s.ty) {
                 spare -= words - 1;
                 Pass::Words(words as u8)
             } else {
@@ -353,6 +353,42 @@ pub(crate) fn passes(l: &Layouts, fl: &Flow) -> (Vec<Pass>, usize) {
         out.push(p);
     }
     (out, arity + usize::from(over))
+}
+
+/// Whether a value of type `t`, which fits in machine words, is given to a
+/// flow by its address all the same (spec/typed.md §6.34): a record of four
+/// words or more, which a flow mostly reads a field or two of, or hands on
+/// to the flows it runs. Only the type decides (see [`passes`]).
+fn by_address(l: &Layouts, t: TypeId) -> bool {
+    let lay = l.get(t);
+    matches!(lay.kind, Kind::Record { boxed: false, .. }) && lay.size >= 32
+}
+
+/// For each register of `fl`, whether it is an input given by its address
+/// ([`Pass::At`]) that the flow reads where it is, not copied to its
+/// frame: borrowed and never written. The caller does not run while the
+/// flow does, and its register is not `out` (checked when the flow starts:
+/// a register given both ways is copied).
+fn read_in_place(fl: &Flow, l: &Layouts) -> Vec<bool> {
+    let tir = &fl.tir;
+    let mut out = vec![false; fl.slots.len()];
+    let (passes, _) = passes(l, fl);
+    let held = held_in_words(fl, l);
+    let written = std::cell::RefCell::new(vec![false; fl.slots.len()]);
+    for i in tir.blocks.iter().flat_map(|b| b.code.iter()) {
+        tir.defs_uses(i, &mut |_| {}, &mut |r| {
+            written.borrow_mut()[r as usize] = true
+        });
+        if let Inst::Lift { src, .. } | Inst::With { src, .. } = *i {
+            written.borrow_mut()[src as usize] = true;
+        }
+    }
+    let written = written.into_inner();
+    for (&r, p) in tir.inputs.iter().zip(passes) {
+        let r = r as usize;
+        out[r] = p == Pass::At && tir.regs[r].own == Own::Borrowed && !written[r] && !held[r];
+    }
+    out
 }
 
 /// Whether `fl` may need no frame: every register held in machine
@@ -437,6 +473,29 @@ pub(super) struct Gen<'g, 'b> {
     /// compiled; [`Gen::built_out`] then says it was made there.
     ret_out: Option<Reg>,
     built_out: bool,
+    /// The register kept where the caller asked for the result (`out`),
+    /// not in the frame ([`home_reg`]): the flow's result, built, changed
+    /// and given back there, so that `finish with` it copies nothing. It is
+    /// copied to its slot of the frame only for a function of the kernel
+    /// that reads the frame ([`Gen::put_in_frame`]), and back after one that
+    /// writes it ([`Gen::take_from_frame`]).
+    home: Option<Reg>,
+    /// For each input given by its address that the flow reads where it
+    /// is (borrowed, never written: [`read_in_place`]), that address (or,
+    /// when it is `out`, the input's slot of the frame, where it was
+    /// copied).
+    bases: Vec<Option<V>>,
+    /// The comparison of two texts that ends the block being compiled and
+    /// that its branch alone reads (`a`, `b`, whether it is `is not`):
+    /// compiled with the branch, which it goes to straight from each of
+    /// its paths ([`Gen::text_branch`]).
+    fused: Option<(Reg, Reg, bool)>,
+    /// For each instruction of the block being compiled: an `add` that
+    /// starts a run of `n` (2 or more) to one list ([`push_runs`]), `n`;
+    /// one of such a run after its first, [`IN_RUN`]; else 0.
+    runs: Vec<u32>,
+    /// The position of the instruction being compiled in its block.
+    in_block: usize,
     /// The depth of flows running each other where the flow was run, and
     /// the flow's own (one more): given in a machine register, written to
     /// the runtime only before the typed engine runs something.
@@ -545,6 +604,11 @@ impl<'g, 'b> Gen<'g, 'b> {
             out: p[3],
             ret_out: None,
             built_out: false,
+            home: home_reg(fl, l),
+            bases: vec![None; fl.slots.len()],
+            fused: None,
+            runs: vec![],
+            in_block: 0,
             frame: zero,
             cold_frame: None,
             frameless,
@@ -662,6 +726,7 @@ impl<'g, 'b> Gen<'g, 'b> {
         // The inputs, from the arguments.
         let (passes, arity) = passes(self.l, self.fl);
         let args = &params[4..4 + arity];
+        let in_place = read_in_place(self.fl, self.l);
         let mut k = 0;
         for (i, &r) in tir.inputs.iter().enumerate() {
             let size = self.size(r);
@@ -712,6 +777,23 @@ impl<'g, 'b> Gen<'g, 'b> {
                     };
                     let fr = self.fr();
                     let at = self.slot(r).at as i32;
+                    if in_place[r as usize] {
+                        // Read where it is, unless that is `out` (the
+                        // caller's register given both ways): then copied.
+                        let same = self.b.ins().icmp(IntCC::Equal, from, self.out);
+                        let copy = self.b.create_block();
+                        let go = self.b.create_block();
+                        self.b.ins().brif(same, copy, &[], go, &[]);
+                        self.b.switch_to_block(copy);
+                        self.b.set_cold_block(copy);
+                        self.transfer(Loc::At(fr, at), Loc::At(from, 0), size);
+                        self.b.ins().jump(go, &[]);
+                        self.b.switch_to_block(go);
+                        let mine = self.b.ins().iadd_imm_s(fr, i64::from(at));
+                        let a = self.b.ins().select(same, mine, from);
+                        self.bases[r as usize] = Some(a);
+                        continue;
+                    }
                     let ps = pieces(at, 0, size);
                     let parts = self.read(Loc::At(from, 0), &ps);
                     self.write(Loc::At(fr, at), &parts);
@@ -769,13 +851,13 @@ impl<'g, 'b> Gen<'g, 'b> {
                     self.b.def_var(v, zero);
                 }
             } else {
-                let fr = self.fr();
-                for (o, ty) in pieces(s.at as i32, 0, s.size as usize) {
+                let (fr, at) = self.base(r as Reg);
+                for (o, ty) in pieces(at, 0, s.size as usize) {
                     let z = match ty == I64 {
                         true => zero,
                         false => self.b.ins().iconst(ty, 0),
                     };
-                    self.b.ins().store(mem(), z, fr, s.at as i32 + o);
+                    self.b.ins().store(mem(), z, fr, at + o);
                 }
             }
         }
@@ -788,7 +870,10 @@ impl<'g, 'b> Gen<'g, 'b> {
             let block = &tir.blocks[bi];
             let mut taken = false;
             self.built_out = false;
+            self.fused = self.text_test(bi as BlockId);
+            self.runs = push_runs(self.fl, bi as BlockId);
             for (k, i) in block.code.iter().enumerate() {
+                self.in_block = k;
                 self.unwind = block.unwind.get(k).copied().unwrap_or(0);
                 self.ret_out = match (i, &block.end) {
                     (Inst::Record { dst, .. }, Term::Ret { src })
@@ -803,6 +888,11 @@ impl<'g, 'b> Gen<'g, 'b> {
                 };
                 if std::mem::take(&mut taken) {
                     // The drop of what the concatenation before took.
+                    self.at += 1;
+                    continue;
+                }
+                if self.fused.is_some() && k + 1 == block.code.len() {
+                    // Compiled with the branch ([`Gen::text_test`]).
                     self.at += 1;
                     continue;
                 }
@@ -926,9 +1016,8 @@ impl<'g, 'b> Gen<'g, 'b> {
             return self.b.use_var(v);
         }
         debug_assert!(self.var(r).is_none(), "a part of a machine register");
-        let at = self.slot(r).at as i32 + off;
-        let fr = self.fr();
-        self.b.ins().load(ty, mem(), fr, at)
+        let (fr, at) = self.base(r);
+        self.b.ins().load(ty, mem(), fr, at + off)
     }
 
     /// A store of `x` at `off` in register `r` (as [`Gen::fload`]).
@@ -943,9 +1032,8 @@ impl<'g, 'b> Gen<'g, 'b> {
             return self.b.def_var(v, x);
         }
         debug_assert!(self.var(r).is_none(), "a part of a machine register");
-        let at = self.slot(r).at as i32 + off;
-        let fr = self.fr();
-        self.b.ins().store(mem(), x, fr, at);
+        let (fr, at) = self.base(r);
+        self.b.ins().store(mem(), x, fr, at + off);
     }
 
     /// The address of register `r` in the frame, for a register that is
@@ -953,26 +1041,77 @@ impl<'g, 'b> Gen<'g, 'b> {
     /// read it there) or [`Gen::addr_out`] (to write it there).
     fn addr(&mut self, r: Reg) -> V {
         debug_assert!(!self.split(r), "the address of a register in words");
-        let at = self.slot(r).at;
+        let (fr, at) = self.base(r);
+        self.at_offset(fr, at)
+    }
+
+    /// Where register `r` is read and written in memory: its slot of the
+    /// frame, or `out` for the register kept there ([`Gen::home`]).
+    fn base(&mut self, r: Reg) -> (V, i32) {
+        if self.home == Some(r) {
+            return (self.out, 0);
+        }
+        if let Some(a) = self.bases[r as usize] {
+            return (a, 0);
+        }
+        let at = self.slot(r).at as i32;
+        (self.fr(), at)
+    }
+
+    /// `a + off` (`a` itself for 0).
+    fn at_offset(&mut self, a: V, off: i32) -> V {
+        match off {
+            0 => a,
+            _ => self.b.ins().iadd_imm_s(a, i64::from(off)),
+        }
+    }
+
+    /// Copies the register kept in `out` ([`Gen::home`]) to its slot of the
+    /// frame, where a function of the kernel reads it (an unwind, the
+    /// typed engine); nothing for any other register.
+    fn put_in_frame(&mut self, r: Reg) {
+        let from = match (self.home == Some(r), self.bases[r as usize]) {
+            (true, _) => self.out,
+            (false, Some(a)) => a,
+            (false, None) => return,
+        };
+        let at = self.slot(r).at as i32;
         let fr = self.fr();
-        self.b.ins().iadd_imm_s(fr, i64::from(at))
+        self.transfer(Loc::At(fr, at), Loc::At(from, 0), self.size(r));
+    }
+
+    /// Copies the register kept in `out` back from its slot of the frame,
+    /// after a function of the kernel wrote it there.
+    fn take_from_frame(&mut self, r: Reg) {
+        if self.home != Some(r) {
+            return;
+        }
+        let at = self.slot(r).at as i32;
+        let fr = self.fr();
+        let out = self.out;
+        self.transfer(Loc::At(out, 0), Loc::At(fr, at), self.size(r));
+    }
+
+    /// [`Gen::spill`], and [`Gen::put_in_frame`]: register `r` in the frame for
+    /// a function of the kernel that reads it there.
+    fn spill_frame(&mut self, r: Reg) {
+        self.spill(r);
+        self.put_in_frame(r);
     }
 
     /// The address of register `r` in the frame, to be read there: written
     /// there first when it is held in machine registers.
     fn addr_in(&mut self, r: Reg) -> V {
         self.spill(r);
-        let at = self.slot(r).at;
-        let fr = self.fr();
-        self.b.ins().iadd_imm_s(fr, i64::from(at))
+        let (fr, at) = self.base(r);
+        self.at_offset(fr, at)
     }
 
     /// The address of register `r` in the frame, to be written there: the
     /// caller reads it back ([`Gen::reload`]) once it is.
     fn addr_out(&mut self, r: Reg) -> V {
-        let at = self.slot(r).at;
-        let fr = self.fr();
-        self.b.ins().iadd_imm_s(fr, i64::from(at))
+        let (fr, at) = self.base(r);
+        self.at_offset(fr, at)
     }
 
     /// The value of a register of one word or one byte.
@@ -1068,11 +1207,12 @@ impl<'g, 'b> Gen<'g, 'b> {
         match loc {
             Loc::Reg(r) => {
                 self.spill(r);
-                (self.fr(), self.slot(r).at as i32)
+                self.base(r)
             }
             Loc::In(r, off) => {
                 self.spill(r);
-                (self.fr(), self.slot(r).at as i32 + off)
+                let (fr, at) = self.base(r);
+                (fr, at + off)
             }
             Loc::At(a, off) => (a, off),
         }
@@ -1189,7 +1329,7 @@ impl<'g, 'b> Gen<'g, 'b> {
                 regs.dedup();
                 self.with_cold_frame(|g| {
                     for r in regs {
-                        g.spill(r);
+                        g.spill_frame(r);
                     }
                     let u = g.iconst(i64::from(u));
                     let fr = g.fr();
@@ -1208,7 +1348,7 @@ impl<'g, 'b> Gen<'g, 'b> {
         for ((u, what, a, b), bl) in all {
             self.b.switch_to_block(bl);
             for r in self.unwind_regs(u) {
-                self.spill(r);
+                self.spill_frame(r);
             }
             let (w, a, b) = (self.iconst(what), self.iconst(a), self.iconst(b));
             self.call_kernel(K::Fail, &[self.ctx, self.env, w, a, b]);
@@ -1280,7 +1420,7 @@ impl<'g, 'b> Gen<'g, 'b> {
             self.b.ins().jump(bl, &[]);
         } else {
             for r in self.unwind_regs(u) {
-                self.spill(r);
+                self.spill_frame(r);
             }
             let w = self.iconst(what);
             self.call_kernel(K::Fail, &[self.ctx, self.env, w, a, b]);
@@ -1729,7 +1869,7 @@ impl<'g, 'b> Gen<'g, 'b> {
         regs.sort_unstable();
         regs.dedup();
         for &r in &regs {
-            self.spill(r);
+            self.spill_frame(r);
         }
         let at = self.iconst(i64::from(self.at));
         // What the typed engine runs reads the depth there.
@@ -1741,6 +1881,7 @@ impl<'g, 'b> Gen<'g, 'b> {
         self.on_status(st);
         for &r in &regs {
             self.reload(r);
+            self.take_from_frame(r);
         }
         self.counts.kernel += 1;
     }
@@ -2206,7 +2347,14 @@ impl<'g, 'b> Gen<'g, 'b> {
                     self.set(dst, b);
                 }
             }
-            Inst::Push { list, val, .. } => self.push(i, list, val),
+            Inst::Push { list, val, .. } => match self.runs[self.in_block] {
+                0 => self.push(i, list, val),
+                IN_RUN => self.push_in_run(list, val),
+                n => {
+                    self.room(list, n);
+                    self.push_in_run(list, val);
+                }
+            },
             Inst::Reserve {
                 list,
                 lo,
@@ -2571,6 +2719,74 @@ impl<'g, 'b> Gen<'g, 'b> {
         self.b.ins().jump(done, &[r.into()]);
         self.b.switch_to_block(done);
         self.b.block_params(done)[0]
+    }
+
+    /// The comparison of two texts that ends block `bi`, when its branch
+    /// alone reads it, the block is not the head of a loop laid out by
+    /// [`Gen::term`], and it is not part of a range test: its texts and
+    /// whether it is `is not`.
+    fn text_test(&self, bi: BlockId) -> Option<(Reg, Reg, bool)> {
+        let block = &self.fl.tir.blocks[bi as usize];
+        let Term::Br { cond, .. } = block.end else {
+            return None;
+        };
+        let Some(&Inst::Eq { dst, a, b, ne }) = block.code.last() else {
+            return None;
+        };
+        let fits = dst == cond
+            && self.uses[dst as usize] == 1
+            && a != dst
+            && b != dst
+            && matches!(self.kind(a), Kind::Text)
+            && self.loop_heads[bi as usize].is_none();
+        fits.then_some((a, b, ne))
+    }
+
+    /// Goes to `t` when texts `a` and `b` are the same, else to `f`: as
+    /// [`Gen::text_eq`], each of its paths branching there itself, with no
+    /// yes/no made and tested again where they meet.
+    fn text_branch(&mut self, a: Reg, b: Reg, t: Block, f: Block) {
+        let known = |g: &Self, r: Reg| g.const_texts[r as usize];
+        let short = self.b.create_block();
+        let long = self.b.create_block();
+        match (known(self, a), known(self, b)) {
+            (Some(_), _) | (_, Some(_)) => {
+                let (x, words) = match (known(self, a), known(self, b)) {
+                    (_, Some(w)) => (a, w),
+                    (Some(w), None) => (b, w),
+                    (None, None) => unreachable!("one is known"),
+                };
+                let dx = self.fload(I64, x, TEXT_DATA_AT as i32);
+                self.b.ins().brif(dx, long, &[], short, &[]);
+                self.b.switch_to_block(short);
+                let x0 = self.fload(I64, x, 0);
+                let x1 = self.fload(I64, x, 8);
+                let x0 = self.b.ins().bxor_imm_s(x0, words[0] as i64);
+                let x1 = self.b.ins().bxor_imm_s(x1, words[1] as i64);
+                let x = self.b.ins().bor(x0, x1);
+                self.b.ins().brif(x, f, &[], t, &[]);
+            }
+            (None, None) => {
+                let da = self.fload(I64, a, TEXT_DATA_AT as i32);
+                let db = self.fload(I64, b, TEXT_DATA_AT as i32);
+                let both = self.b.ins().bor(da, db);
+                self.b.ins().brif(both, long, &[], short, &[]);
+                self.b.switch_to_block(short);
+                let a0 = self.fload(I64, a, 0);
+                let b0 = self.fload(I64, b, 0);
+                let a1 = self.fload(I64, a, 8);
+                let b1 = self.fload(I64, b, 8);
+                let x0 = self.b.ins().bxor(a0, b0);
+                let x1 = self.b.ins().bxor(a1, b1);
+                let x = self.b.ins().bor(x0, x1);
+                self.b.ins().brif(x, f, &[], t, &[]);
+            }
+        }
+        self.b.switch_to_block(long);
+        let (pa, pb) = (self.addr_in(a), self.addr_in(b));
+        let r = self.call_kernel(K::TextEq, &[pa, pb]).expect("a result");
+        let r = self.b.ins().ireduce(I8, r);
+        self.b.ins().brif(r, t, &[], f, &[]);
     }
 
     /// [`Gen::text_eq`] of two registers neither of which is known.
@@ -3108,15 +3324,16 @@ impl<'g, 'b> Gen<'g, 'b> {
         };
         let size = self.l.get(*item).size;
         let b = self.get(list);
-        let c = self.b.ins().load(I64, mem(), b, 0);
         let len = self.b.ins().load(I64, mem(), b, LIST_LEN as i32);
         let cap = self.b.ins().load(I64, mem(), b, (LIST_LEN + 8) as i32);
         // Two branches, each fused with its comparison, the slow path the
-        // one taken (and cold) so that the fast one is laid out next.
+        // one taken (and cold) so that the fast one is laid out next. The
+        // count is read whatever TIR's `once` says (`push_item`).
         let fast = self.b.create_block();
         let slow = self.b.create_block();
         let done = self.b.create_block();
         let has_room = self.b.create_block();
+        let c = self.b.ins().load(I64, mem(), b, 0);
         let shared = self.b.ins().icmp_imm_s(IntCC::NotEqual, c, 1);
         self.b.ins().brif(shared, slow, &[], has_room, &[]);
         self.b.switch_to_block(has_room);
@@ -3145,6 +3362,55 @@ impl<'g, 'b> Gen<'g, 'b> {
         self.counts.kernel += 1;
         self.b.ins().jump(done, &[]);
         self.b.switch_to_block(done);
+    }
+
+    /// Room for the `n` `add`s of a run to `list` ([`push_runs`]): the list
+    /// held once with room for `n` more items, else
+    /// made so by the kernel ([`K::Room`]), on a cold path. The `add`s are
+    /// then [`Gen::push_in_run`]s.
+    fn room(&mut self, list: Reg, n: u32) {
+        let b = self.get(list);
+        let len = self.b.ins().load(I64, mem(), b, LIST_LEN as i32);
+        let cap = self.b.ins().load(I64, mem(), b, (LIST_LEN + 8) as i32);
+        let left = self.b.ins().isub(cap, len);
+        let short = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::UnsignedLessThan, left, i64::from(n));
+        let slow = self.b.create_block();
+        let done = self.b.create_block();
+        let c = self.b.ins().load(I64, mem(), b, 0);
+        let shared = self.b.ins().icmp_imm_s(IntCC::NotEqual, c, 1);
+        let short = self.b.ins().bor(short, shared);
+        self.b.ins().brif(short, slow, &[], done, &[]);
+        self.b.switch_to_block(slow);
+        self.b.set_cold_block(slow);
+        let t = self.iconst(i64::from(self.ty(list).0));
+        let n = self.iconst(i64::from(n));
+        self.spill(list);
+        let lp = self.addr(list);
+        self.call_kernel(K::Room, &[self.ctx, t, lp, n]);
+        self.reload(list);
+        self.counts.kernel += 1;
+        self.b.ins().jump(done, &[]);
+        self.b.switch_to_block(done);
+    }
+
+    /// `add val to list` in a run whose room was made ([`Gen::room`]): the
+    /// item written after the others, the length one more.
+    fn push_in_run(&mut self, list: Reg, val: Reg) {
+        let Kind::List { item } = self.kind(list) else {
+            unreachable!("a list")
+        };
+        let size = self.l.get(*item).size;
+        let b = self.get(list);
+        let len = self.b.ins().load(I64, mem(), b, LIST_LEN as i32);
+        let off = self.b.ins().imul_imm_s(len, size as i64);
+        let p = self.b.ins().iadd(b, off);
+        self.transfer(Loc::At(p, LIST_ITEMS as i32), Loc::Reg(val), size);
+        let len1 = self.b.ins().iadd_imm_s(len, 1);
+        self.b.ins().store(mem(), len1, b, LIST_LEN as i32);
+        self.counts.inline += 1;
     }
 
     /// `dst = src with field: val` on a boxed record: in place when its block
@@ -3359,6 +3625,12 @@ impl<'g, 'b> Gen<'g, 'b> {
                     self.b.ins().brif(c, t, &[], f, &[]);
                     return;
                 }
+                if let Some((a, b, ne)) = self.fused.take() {
+                    let (t, f) = (self.blocks[t as usize], self.blocks[f as usize]);
+                    let (t, f) = if ne { (f, t) } else { (t, f) };
+                    self.text_branch(a, b, t, f);
+                    return;
+                }
                 let c = self.get(cond);
                 if self.loop_heads[bi as usize] == Some(t) {
                     // The head of a loop going on into its body when true:
@@ -3387,7 +3659,10 @@ impl<'g, 'b> Gen<'g, 'b> {
                         }
                     }
                     false => {
-                        if !std::mem::take(&mut self.built_out) {
+                        // Made in `out` already: the record given back by
+                        // the block's last instruction, or the register
+                        // kept there.
+                        if !std::mem::take(&mut self.built_out) && self.home != Some(src) {
                             let n = self.l.get(tir.gives).size;
                             let out = self.out;
                             self.transfer(Loc::At(out, 0), Loc::Reg(src), n);
@@ -3399,7 +3674,7 @@ impl<'g, 'b> Gen<'g, 'b> {
                 self.b.ins().return_(&[v]);
             }
             Term::Stop { src } | Term::NoMatch { src } => {
-                self.spill(src);
+                self.spill_frame(src);
                 self.end(bi)
             }
             Term::Fail { .. } => self.end(bi),
@@ -3660,7 +3935,7 @@ impl<'g, 'b> Gen<'g, 'b> {
         let mut sw = Switch::new();
         {
             {
-                self.spill(src);
+                self.spill_frame(src);
                 let r = self.iconst(i64::from(src));
                 let t = self.iconst(i64::from(table));
                 let fr = self.fr();
@@ -3847,6 +4122,105 @@ fn held_in_words(fl: &Flow, l: &Layouts) -> Vec<bool> {
         }
     }
     held
+}
+
+/// The register of `fl` kept where the caller asked for the result
+/// (`out`) instead of in the frame (spec/typed.md §6.34): of the type the
+/// flow gives, in memory (not an input, not a word, not held in machine
+/// words), given back by the most `finish with`s, at least one; none for a
+/// flow whose result is a word, or that runs `together` (its branches give
+/// their values apart).
+///
+/// This is sound because nothing reads `out` but the flow, until it ends:
+/// the caller's register given as `out` holds nothing while the call runs
+/// (it is being written), the inputs given at an address are copied to
+/// the frame when the flow starts, before anything is written, and a flow
+/// that fails leaves `out` to nobody (the caller unwinds without its
+/// register). A `finish with` another register writes over it: by then it
+/// holds nothing (the flow gives one value and drops the rest), and the
+/// value given is read whole before it is written.
+pub(crate) fn home_reg(fl: &Flow, l: &Layouts) -> Option<Reg> {
+    let tir = &fl.tir;
+    if gives_word(l, fl) {
+        return None;
+    }
+    let held = held_in_words(fl, l);
+    let mut rets = vec![0u32; fl.slots.len()];
+    for b in &tir.blocks {
+        match b.end {
+            Term::Ret { src } => rets[src as usize] += 1,
+            Term::Yield { .. } => return None,
+            _ => {}
+        }
+        if b.code.iter().any(|i| matches!(i, Inst::Together { .. })) {
+            return None;
+        }
+    }
+    let gives = l.get(tir.gives).size;
+    (0..fl.slots.len())
+        .filter(|&r| {
+            let s = fl.slots[r];
+            rets[r] > 0
+                && s.ty == tir.gives
+                && s.size as usize == gives
+                && !matches!(s.size, 1 | 8)
+                && !held[r]
+                && !tir.inputs.contains(&(r as Reg))
+        })
+        .max_by_key(|&r| (rets[r], std::cmp::Reverse(r)))
+        .map(|r| r as Reg)
+}
+
+/// [`push_runs`]: an `add` of a run after its first.
+const IN_RUN: u32 = u32::MAX;
+
+/// For each instruction of block `bi` of `fl`: the `add`s to one list in a
+/// run (spec/typed.md §6.34), the first of each run of two or more marked
+/// with the run's length, the others with [`IN_RUN`]; 0 for the rest. A
+/// run is the `add`s to one list with nothing between them reading or
+/// writing that list (other instructions, and `add`s to other lists, may
+/// come between): its room is made once, at its first, and none of them
+/// looks at the list's count or room again. Nothing between them changes
+/// the list's block or its count, and each `add` sets the length as it
+/// goes, so a failure between two of them unwinds the list as it is.
+fn push_runs(fl: &Flow, bi: BlockId) -> Vec<u32> {
+    let tir = &fl.tir;
+    let code = &tir.blocks[bi as usize].code;
+    let mut out = vec![0u32; code.len()];
+    // The run going on of each list: the positions of its `add`s.
+    let mut open: HashMap<Reg, Vec<usize>> = HashMap::new();
+    let close = |out: &mut Vec<u32>, run: Vec<usize>| {
+        if run.len() >= 2 {
+            out[run[0]] = run.len() as u32;
+            for &k in &run[1..] {
+                out[k] = IN_RUN;
+            }
+        }
+    };
+    for (k, i) in code.iter().enumerate() {
+        let own = match *i {
+            Inst::Push { list, .. } => Some(list),
+            _ => None,
+        };
+        let regs = std::cell::RefCell::new(vec![]);
+        tir.defs_uses(i, &mut |r| regs.borrow_mut().push(r), &mut |r| {
+            regs.borrow_mut().push(r)
+        });
+        for r in regs.into_inner() {
+            if Some(r) != own
+                && let Some(run) = open.remove(&r)
+            {
+                close(&mut out, run);
+            }
+        }
+        if let Some(list) = own {
+            open.entry(list).or_default().push(k);
+        }
+    }
+    for (_, run) in open {
+        close(&mut out, run);
+    }
+    out
 }
 
 /// For each register of `fl`, the constant that is all it is ever written

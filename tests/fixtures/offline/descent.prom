@@ -1,0 +1,279 @@
+# A recursive descent shaped like bench/typed/kernels.prom's `descend`, and
+# the paths of native code it takes (spec/typed.md §6.34, T34): the
+# result a flow gives kept where its caller asked for it, records of four
+# words or more given by their address and read there, comparisons of texts
+# compiled with their branches, and runs of `add`s to one list with their
+# room made once. Every engine must give the same results and the same
+# messages. The tests that fail do so on purpose: `tests/engines.rs` checks
+# that every engine fails them alike, message included.
+
+cursor has:
+    codes: list of text
+    values: list of integer
+    size: integer
+
+spot has:
+    at: integer
+    errors: list of text
+
+expr has:
+    kind: text
+    at: integer
+    value: integer
+
+parsed has:
+    ok: yes/no
+    next: spot
+    node: expr
+
+# The tokens of a text of digits, `+`, `*`, `(`, `)` and spaces, a run of
+# `add`s to two lists for each token.
+flow tokens source as text, gives cursor:
+    set codes to []
+    set values to []
+    for each c in characters(source):
+        if c is "+" or c is "*" or c is "(" or c is ")":
+            add c to codes
+            add 0 to values
+        else if c is not " ":
+            add "int" to codes
+            add value_or(integer_of(c), -1) to values
+    finish with { codes: codes, values: values, size: count(codes) }
+
+flow peek cur as cursor and at as integer, gives text:
+    if at > cur.size:
+        finish with "eof"
+    finish with cur.codes[at]
+
+flow primary cur as cursor and s as spot, gives parsed:
+    set c to run peek with at: s.at
+    if c is "int":
+        finish with { ok: yes, next: { at: s.at + 1, errors: s.errors }, node: { kind: "int", at: s.at, value: cur.values[s.at] } }
+    if c is "(":
+        set inner to run sum with s: { at: s.at + 1, errors: s.errors }
+        if not inner.ok:
+            finish with inner
+        if (run peek with at: inner.next.at) is not ")":
+            finish with { ok: no, next: { at: inner.next.at, errors: inner.next.errors + ["expected ) at " + text_of(inner.next.at)] }, node: inner.node }
+        finish with { ok: yes, next: { at: inner.next.at + 1, errors: inner.next.errors }, node: inner.node }
+    finish with { ok: no, next: { at: s.at, errors: s.errors + ["expected a value at " + text_of(s.at)] }, node: { kind: "none", at: s.at, value: 0 } }
+
+flow product cur as cursor and s as spot, gives parsed:
+    set left to run primary
+    if not left.ok:
+        finish with left
+    set going to yes
+    repeat while going:
+        if (run peek with at: left.next.at) is "*":
+            set right to run primary with s: { at: left.next.at + 1, errors: left.next.errors }
+            if not right.ok:
+                finish with right
+            set left to { ok: yes, next: right.next, node: { kind: "mul", at: left.node.at, value: left.node.value * right.node.value } }
+        else:
+            set going to no
+    finish with left
+
+flow sum cur as cursor and s as spot, gives parsed:
+    set left to run product
+    if not left.ok:
+        finish with left
+    set going to yes
+    repeat while going:
+        if (run peek with at: left.next.at) is "+":
+            set right to run product with s: { at: left.next.at + 1, errors: left.next.errors }
+            if not right.ok:
+                finish with right
+            set left to { ok: yes, next: right.next, node: { kind: "add", at: left.node.at, value: left.node.value + right.node.value } }
+        else:
+            set going to no
+    finish with left
+
+# The value, or the errors and where the parse stopped.
+flow parse source as text, gives text:
+    set cur to run tokens with source: source
+    set p to run sum with s: { at: 1, errors: [] }
+    if not p.ok:
+        finish with "error: " + join(p.next.errors, "; ") + " (at " + text_of(p.next.at) + ")"
+    if p.next.at <= cur.size:
+        finish with "stopped at " + text_of(p.next.at) + " of " + text_of(cur.size) + ": " + text_of(p.node.value)
+    finish with p.node.kind + " " + text_of(p.node.value)
+
+# `n` groups of `(` before a 1 and as many `)` after: three flows a level.
+flow nested n as integer, gives text:
+    set open to ""
+    set close to ""
+    for each i from 1 to n:
+        set open to open + "("
+        set close to close + ")"
+    finish with run parse with source: open + "1" + close
+
+# The record a flow gives, changed in a loop and given back from several
+# places, also through a flow that fails while it holds it (past 50 steps
+# it goes on past the largest integer).
+flow climb cur as cursor and s as spot and limit as integer, gives parsed:
+    set best to { ok: yes, next: s, node: { kind: "start", at: s.at, value: 0 } }
+    for each i from 1 to limit:
+        set best to best with node: { kind: "step", at: i, value: best.node.value * 3 + cur.values[rem(i, cur.size) + 1] }
+        if best.node.value > 1000000 and limit < 50:
+            finish with best with ok: no
+    if limit is 0:
+        finish with { ok: no, next: s, node: { kind: "none", at: 0, value: 0 } }
+    finish with best
+
+flow climbed source as text and limit as integer, gives list of text:
+    set cur to run tokens with source: source
+    set p to run climb with s: { at: 1, errors: [] }
+    finish with [p.node.kind, text_of(p.node.value), text_of(p.ok)]
+
+# A record given back in the register it was given in (the caller's room
+# both the flow's input and where it gives its result).
+flow again s as spot and cur as cursor, gives spot:
+    finish with { at: s.at + count(cur.codes), errors: s.errors + [text_of(cur.size)] }
+
+flow round_trip n as integer, gives list of text:
+    set cur to run tokens with source: "1 + 2 * (3 + 4)"
+    set s to { at: n, errors: ["start"] }
+    set s to run again with s: s
+    set s to run again with s: s
+    set other to cur with size: 99
+    set s to run again with s: s, cur: other
+    finish with [text_of(s.at)] + s.errors
+
+# A record of four words given by its address and passed on, given to a
+# flow that changes it (copied there), and compared after.
+flow grown cur as cursor, gives cursor:
+    set codes to cur.codes
+    add "extra code, longer than fourteen bytes" to codes
+    finish with cur with size: cur.size + 100, codes: codes
+
+flow passed source as text, gives list of integer:
+    set cur to run tokens with source: source
+    set g to run grown with cur: cur
+    set h to run grown with cur: g
+    finish with [cur.size, g.size, h.size, count(cur.codes), count(g.codes), count(h.codes), count(h.values)]
+
+# Texts compared with their branches: kept in place and not, a constant
+# on either side, `is` and `is not`.
+flow sorted words as list of text and key as text, gives list of integer:
+    set same to 0
+    set other to 0
+    set long to 0
+    for each w in words:
+        if w is key:
+            set same to same + 1
+        if key is not w:
+            set other to other + 1
+        if w is "a word longer than fourteen bytes":
+            set long to long + 1
+        if "int" is w:
+            set long to long + 100
+    finish with [same, other, long]
+
+# Runs of `add`s: to one list and to two in turn, to a list held twice
+# (copied at the run's first), past the list's room, of long texts, and
+# failing in the middle of a run (the list unwound as far as it got).
+flow runs n as integer, gives list of integer:
+    set a to []
+    set b to ["seven"]
+    set kept to b
+    set c to [[1], [2, 3]]
+    for each i from 1 to n:
+        add i to a
+        add "a text longer than fourteen bytes " + text_of(i) to b
+        add i * 2 to a
+        add "short" to b
+        add [i] to c
+        add i * 3 to a
+    set inner to [0]
+    add 1 to inner
+    add inner to c
+    add 2 to inner
+    add inner to c
+    set total to 0
+    for each x in c:
+        set total to total + count(x)
+    finish with [count(a), a[count(a)], count(b), count(kept), count(c), total]
+
+flow run_fails n as integer, gives integer:
+    set a to [1, 2, 3]
+    set names to ["one", "two"]
+    add 4 to a
+    add "three, a text longer than fourteen bytes" to names
+    add n + 1 to a
+    add "four, a text longer than fourteen bytes" to names
+    add n * 2 to a
+    finish with count(a) + count(names)
+
+test "a sum of products" for parse:
+    source: "1 + 2 * 3 + (4 + 5) * (6 * (7 + 8))"
+    expect result: "add 817"
+
+test "a value missing" for parse:
+    source: "1 + * 2"
+    expect result: "error: expected a value at 3 (at 3)"
+
+test "a ) missing" for parse:
+    source: "2 * (3 + 4"
+    expect result: "error: expected ) at 7 (at 7)"
+
+test "stopped before the end" for parse:
+    source: "2 * 3 ) + 1"
+    expect result: "stopped at 4 of 6: 6"
+
+test "nested deep" for nested:
+    n: 200
+    expect result: "int 1"
+
+test "nested too deep (fails on purpose)" for nested:
+    n: 400
+    expect result: "int 1"
+
+test "a result changed in a loop" for climbed:
+    source: "1 2 3 4 5 6 7 8 9"
+    limit: 8
+    expect result: ["step", "8196", "yes"]
+
+test "a result given back early" for climbed:
+    source: "1 2 3 4 5 6 7 8 9"
+    limit: 20
+    expect result: ["step", "1991807", "no"]
+
+test "a result made in another register" for climbed:
+    source: "1"
+    limit: 0
+    expect result: ["none", "0", "no"]
+
+test "a result past the largest integer (fails on purpose)" for climbed:
+    source: "9 9 9 9 9 9 9 9 9"
+    limit: 60
+    expect result: ["step", "0", "no"]
+
+test "a record given back where it was given" for round_trip:
+    n: 5
+    expect result: ["32", "start", "9", "9", "99"]
+
+test "a record given by its address, changed" for passed:
+    source: "1 + 2"
+    expect result: [3, 103, 203, 3, 4, 5, 3]
+
+test "texts compared" for sorted:
+    words: ["int", "a word longer than fourteen bytes", "int", "x", "a word longer than fourteen bytes", ""]
+    key: "int"
+    expect result: [2, 4, 202]
+
+test "long texts compared" for sorted:
+    words: ["a word longer than fourteen bytes", "a word longer than fourteen bytez", "int"]
+    key: "a word longer than fourteen bytes"
+    expect result: [1, 2, 101]
+
+test "runs of adds" for runs:
+    n: 40
+    expect result: [120, 120, 81, 1, 44, 48]
+
+test "a run of adds" for run_fails:
+    n: 1
+    expect result: 10
+
+test "a run of adds failing in the middle (fails on purpose)" for run_fails:
+    n: 9223372036854775807
+    expect result: 0
