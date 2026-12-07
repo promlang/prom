@@ -2401,6 +2401,8 @@ impl<'g, 'b> Gen<'g, 'b> {
                         self.b.ins().jump(done, &[]);
                         self.b.switch_to_block(done);
                     }
+                    KFn::ListConcat => self.list_concat(i, dst, a[0], a[1]),
+                    KFn::First | KFn::Last => self.end_item(i, f, dst, a[0]),
                     KFn::IsLetter | KFn::IsNumeric | KFn::IsMark => {
                         let v = self.char_test(f, a[0]);
                         self.set(dst, v);
@@ -2831,12 +2833,73 @@ impl<'g, 'b> Gen<'g, 'b> {
         let n = self.fload(I8, t, 1);
         let n = self.b.ins().uextend(I64, n);
         self.b.ins().jump(done, &[n.into()]);
+        // A view: `char_end - char_start`, the two `u32`s of its second
+        // word (`Text::char_len`).
         self.b.switch_to_block(long);
-        let a = self.addr_in(t);
-        let n = self.call_kernel(K::TextLen, &[a]).expect("a result");
+        let w1 = self.fload(I64, t, 8);
+        let cs = self.b.ins().band_imm_s(w1, 0xffff_ffff);
+        let ce = self.b.ins().ushr_imm_u(w1, 32);
+        let n = self.b.ins().isub(ce, cs);
         self.b.ins().jump(done, &[n.into()]);
         self.b.switch_to_block(done);
         self.b.block_params(done)[0]
+    }
+
+    /// `x + y` of two lists into `dst`. When one of them is empty (the
+    /// lexer's `problems + read.problems`, once a line), the other one,
+    /// shared, as the kernel gives it (lists never change while held
+    /// twice): one more count of its block. Else the kernel.
+    fn list_concat(&mut self, i: &Inst, dst: Reg, x: Reg, y: Reg) {
+        let (bx, by) = (self.get(x), self.get(y));
+        let nx = self.b.ins().load(I64, mem(), bx, LIST_LEN as i32);
+        let ny = self.b.ins().load(I64, mem(), by, LIST_LEN as i32);
+        let take = self.b.create_block();
+        let other = self.b.create_block();
+        let slow = self.b.create_block();
+        let done = self.b.create_block();
+        self.b.append_block_param(take, I64);
+        // `y` empty: `x`; else `x` empty: `y`.
+        self.b.ins().brif(ny, other, &[], take, &[bx.into()]);
+        self.b.switch_to_block(other);
+        self.b.ins().brif(nx, slow, &[], take, &[by.into()]);
+        self.b.switch_to_block(take);
+        let b = self.b.block_params(take)[0];
+        self.retain_at(b);
+        self.set(dst, b);
+        self.b.ins().jump(done, &[]);
+        self.b.switch_to_block(slow);
+        self.b.set_cold_block(slow);
+        self.slow(i);
+        self.b.ins().jump(done, &[]);
+        self.b.switch_to_block(done);
+        self.counts.inline += 1;
+    }
+
+    /// `first(list)` or `last(list)` (`f`) into `dst`: the item copied and
+    /// counted once more, as the kernel does; an empty list fails in the
+    /// kernel.
+    fn end_item(&mut self, i: &Inst, f: KFn, dst: Reg, list: Reg) {
+        let b = self.get(list);
+        let n = self.b.ins().load(I64, mem(), b, LIST_LEN as i32);
+        let some = self.b.create_block();
+        let slow = self.b.create_block();
+        let done = self.b.create_block();
+        self.b.ins().brif(n, some, &[], slow, &[]);
+        self.b.switch_to_block(some);
+        let k = match f {
+            KFn::First => self.iconst(0),
+            _ => self.b.ins().iadd_imm_s(n, -1),
+        };
+        self.item(dst, b, k);
+        let t = self.ty(dst);
+        self.count(t, Loc::Reg(dst), true);
+        self.b.ins().jump(done, &[]);
+        self.b.switch_to_block(slow);
+        self.b.set_cold_block(slow);
+        self.slow(i);
+        self.b.ins().jump(done, &[]);
+        self.b.switch_to_block(done);
+        self.counts.inline += 1;
     }
 
     /// Item `k` (from 0) of the list whose block is `b`, into `dst`.

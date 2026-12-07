@@ -8,6 +8,32 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Changed
 
+- The prom lexer is faster as `prom::selfhost::Session` runs it (PROM-100,
+  M9 T40; spec/typed.md §6.40). Profiled first: of the lexer's 14.4 ms on
+  `native`, about two thirds were not the lexer but making its tokens
+  `Value`s for Rust (each record's fields put in a list, sorted, then
+  copied into the record, one allocation each), and every run's tokens
+  stayed alive in the program's crossings, so memory grew by about 26 MB
+  a run of the lexer. Now:
+  - a record without extra fields is made a `Value` field by field, in
+    the order of its names, straight into the record;
+  - at the start of a run, what the crossings keep that nothing else
+    holds any more is let go (a long `prom lsp --selfhost` session or a
+    loop of reads no longer grows);
+  - each thread keeps up to 2 MiB of the blocks of records it let go
+    (32 blocks of each size before), and a thread that ends leaves them to
+    the next one;
+  - native code reads `first` and `last` of a list, `x + y` of lists one
+    of which is empty, and the length of a long text, without calling the
+    kernel.
+
+  Measured on an Apple M1 Max (best of three alternated series): the
+  lexer phase of `selfhost/` on `native` 14.2 → 6.9 ms (6.0x → 3.0x
+  Rust), the checker -3%, `prom check --selfhost` -2% to -3%; on `vm`
+  the lexer -21%. A process that runs the lexer 100 times stays at 47 MB
+  (2.67 GB before). The other programs are within the machine's noise.
+  The cache's formats changed, so caches are written again once.
+
 - Calls are cheaper on the typed virtual machine (PROM-99, M9 T39;
   spec/typed.md §6.39). Profiled first: a `Call` ran about 110
   instructions and a `Ret` about 40, finding the callee through the

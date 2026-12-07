@@ -1306,6 +1306,72 @@ fn miri_flows_run_typed() {
     }
 }
 
+/// Lists of records given back by runs of one runtime, each run on a
+/// thread of its own (spec/typed.md §6.40): the records made `Value`s
+/// field by field (an optional field there and left out), a list given
+/// back and dropped before the next run (its crossing let go at the start
+/// of that run), one kept and given back again (its crossing kept), the
+/// record blocks of an ended run's thread taken by the next. Small enough
+/// for Miri.
+#[test]
+fn miri_crossings_let_go() {
+    let p = project();
+    let ai = FirstOption;
+    let mut rt = Runtime::new(&p, &ai);
+    rt.engine = Engine::Vm;
+    rt.in_order = true;
+    let f = rt.flow(0, "list_add").expect("a flow");
+    let point = |x: i64, label: Option<&str>| {
+        let mut f = vec![
+            ("x".to_string(), Value::Int(x)),
+            ("y".into(), Value::Int(2)),
+        ];
+        if let Some(l) = label {
+            f.push(("label".into(), Value::text(l)));
+        }
+        Value::record(f.into_iter().collect())
+    };
+    let inputs = |items: Value| -> HashMap<String, Value> {
+        [
+            ("items".to_string(), items),
+            (
+                "p".to_string(),
+                point(5, Some("a label longer than fourteen")),
+            ),
+        ]
+        .into()
+    };
+    let mut kept = Value::list(vec![point(1, None)]);
+    for i in 0..4 {
+        // Dropped at once: nothing but the crossing holds it.
+        let dropped = rt.run(0, f, inputs(Value::list(vec![point(i, None)])));
+        let dropped = dropped.expect("a list");
+        let Value::List(items) = &dropped else {
+            panic!("{dropped:?}")
+        };
+        assert_eq!(items.len(), 3);
+        drop(dropped);
+        // Kept, then given again.
+        kept = rt.run(0, f, inputs(kept)).expect("a list");
+    }
+    let Value::List(items) = &kept else {
+        panic!("{kept:?}")
+    };
+    assert_eq!(items.len(), 9);
+    let Value::Record(last) = &items[8] else {
+        panic!("{kept:?}")
+    };
+    assert_eq!(last.get("x"), Some(&Value::Int(1)));
+    assert_eq!(
+        last.get("label"),
+        Some(&Value::text("a label longer than fourteen"))
+    );
+    let Value::Record(first) = &items[0] else {
+        panic!("{kept:?}")
+    };
+    assert_eq!(first.get("label"), None);
+}
+
 /// Values shared by the branches of `together` that run at the same time
 /// (spec/typed.md §4.5): lists, records, tables, choices with fields and
 /// long texts that every branch reads, copies into values of its own, and

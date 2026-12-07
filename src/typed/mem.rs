@@ -1589,6 +1589,34 @@ impl Crossings {
         self.blocks.clear();
     }
 
+    /// Lets go the entries whose `Value` nothing else holds any more (one
+    /// a run gave that its caller has dropped since): no one can give it
+    /// back, so it is never found again, and keeping it would keep the
+    /// value alive twice, typed and as a `Value`, until the table is full
+    /// (spec/typed.md §6.40). An entry whose `Value` only another such
+    /// entry's holds goes in the same call.
+    pub fn prune(&mut self, l: &Layouts) {
+        loop {
+            let before = self.values.len();
+            let blocks = &mut self.blocks;
+            self.values.retain(|&(_, t), (v, b)| {
+                if !v.held_once() {
+                    return true;
+                }
+                if let Some(a) = value_addr(v) {
+                    blocks.remove(&(a, t));
+                }
+                // SAFETY: the entry held one count of the block, of type
+                // `t`; its `Value` is dropped with it.
+                unsafe { l.release_block(TypeId(t), *b) };
+                false
+            });
+            if self.values.len() == before {
+                return;
+            }
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.values.is_empty()
     }
@@ -2312,9 +2340,7 @@ impl Layouts {
                     } else {
                         p
                     };
-                    let mut out = Vec::with_capacity(body.fields.len());
-                    self.body_to_dyn(body, base, &mut out, cx);
-                    sorted_record(out)
+                    self.record_to_dyn(body, base, cx)
                 }
                 Kind::Variant(v) => {
                     let (base, option) = v.option_at(p);
@@ -2355,6 +2381,59 @@ impl Layouts {
         // SAFETY: an even word that is not null is the block of an answer
         // outside the list, which lives while the choice does.
         Some(unsafe { &(*(w as *const Boxed<Text>)).data })
+    }
+
+    /// The `Value` of the record whose body (of layout `body`) is at
+    /// `base`. Without extra fields, its fields are written straight into
+    /// the record, in the order of their names (`by_name`): no list of
+    /// them to make, sort and copy (spec/typed.md §6.40).
+    ///
+    /// # Safety
+    ///
+    /// A body of `body`'s layout at `base`.
+    unsafe fn record_to_dyn(
+        &self,
+        body: &super::layout::Body,
+        base: *const u8,
+        mut cx: Option<&mut Crossings>,
+    ) -> Value {
+        // SAFETY: a body of `body`'s layout at `base`.
+        unsafe {
+            if body.extra.is_some_and(|x| !rd_ptr(base.add(x)).is_null()) {
+                let mut out = Vec::with_capacity(body.fields.len() + 1);
+                self.body_to_dyn(body, base, &mut out, cx);
+                return sorted_record(out);
+            }
+            let mut r = crate::value::Record::with_capacity(body.fields.len());
+            for &i in body.by_name.iter() {
+                let f = &body.fields[i as usize];
+                if f.bit.is_some_and(|b| bit(base.add(body.absent), b)) {
+                    continue;
+                }
+                let v = self.field_to_dyn(f.ty, base.add(f.offset), cx.as_deref_mut());
+                r.push_last(f.name.clone(), v);
+            }
+            Value::Record(r)
+        }
+    }
+
+    /// [`Layouts::to_dyn_in`] of a field: integers, yes/no and texts made
+    /// here, without looking for a crossing (they are never one).
+    ///
+    /// # Safety
+    ///
+    /// As [`Layouts::to_dyn_in`].
+    #[inline(always)]
+    unsafe fn field_to_dyn(&self, t: TypeId, p: *const u8, cx: Option<&mut Crossings>) -> Value {
+        // SAFETY: as the caller promises.
+        unsafe {
+            match &self.get(t).kind {
+                Kind::Integer => Value::Int((p as *const i64).read()),
+                Kind::YesNo => Value::Bool(*p != 0),
+                Kind::Text => Value::Text((*(p as *const Text)).clone()),
+                _ => self.to_dyn_in(t, p, cx),
+            }
+        }
     }
 
     unsafe fn body_to_dyn(

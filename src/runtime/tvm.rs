@@ -1673,6 +1673,10 @@ impl<'p> Runtime<'p, '_> {
             std::mem::swap(&mut self.tvm.cx, &mut kept);
             if count {
                 self.tvm.cx.clear(&prog.layouts);
+            } else {
+                // What the callers have let go of since goes now, while
+                // this thread's caches can take its blocks again.
+                self.tvm.cx.prune(&prog.layouts);
             }
         }
         if count {

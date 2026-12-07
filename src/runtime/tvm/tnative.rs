@@ -294,7 +294,6 @@ pub(super) enum K {
     Free,
     TextDrop,
     TextEq,
-    TextLen,
     Ptr,
     PartText,
     CharTest,
@@ -316,7 +315,7 @@ pub(super) enum K {
     Room,
 }
 
-const NK: usize = 30;
+const NK: usize = 29;
 
 /// For each [`K`]: how many words it takes, and whether it gives one.
 pub(super) const KERNEL_SIGS: [(usize, bool); NK] = [
@@ -330,7 +329,6 @@ pub(super) const KERNEL_SIGS: [(usize, bool); NK] = [
     (3, false), // Free (ctx, type, block)
     (1, false), // TextDrop (text)
     (2, true),  // TextEq (a, b)
-    (1, true),  // TextLen (text)
     (4, false), // Ptr (ctx, how, word, type)
     (4, false), // PartText (dst, text, from, to)
     (2, true),  // CharTest (text, f)
@@ -364,7 +362,6 @@ fn kernel_table() -> [*const u8; NK] {
         k_free as *const u8,
         k_text_drop as *const u8,
         k_text_eq as *const u8,
-        k_text_len as *const u8,
         k_ptr as *const u8,
         k_part_text as *const u8,
         k_char_test as *const u8,
@@ -618,11 +615,6 @@ unsafe extern "C" fn k_text_drop(p: *mut Text) {
 unsafe extern "C" fn k_text_eq(a: *const Text, b: *const Text) -> i64 {
     // SAFETY: two texts of the frame.
     i64::from(unsafe { (*a).same(&*b) })
-}
-
-unsafe extern "C" fn k_text_len(p: *const Text) -> i64 {
-    // SAFETY: a text of the frame.
-    unsafe { (*p).char_len() as i64 }
 }
 
 /// [`K::Ptr`]: what generated code does not count itself.
@@ -1640,7 +1632,7 @@ pub(crate) fn fingerprint(prog: &Program, k: usize) -> u128 {
         }
         g.tir.gives.0.hash(h);
     }
-    h.fingerprint("typed-native flow 16")
+    h.fingerprint("typed-native flow 17")
 }
 
 /// The layouts of every type of the project, hashed (in the cache's key:

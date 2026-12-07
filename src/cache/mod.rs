@@ -658,8 +658,9 @@ pub(crate) fn entry_path(root: &Path, kind: &str, _: &str, _: &str) -> PathBuf {
 /// comparison and loops laid out with their body first, §6.33),
 /// `prom-cache 14` (before closed record types lost their `extra` word,
 /// §6.35), `prom-cache 15` (before a program's code said which kept TIR it
-/// is the code of, §6.36).
-const MAGIC: &[u8] = b"prom-cache 16\n";
+/// is the code of, §6.36), `prom-cache 16` (before `first`, `last` and
+/// `+` of lists with an empty one were made in native code, §6.40).
+const MAGIC: &[u8] = b"prom-cache 17\n";
 
 /// An entry: the magic line, the key, the source text, a checksum of the
 /// payload ([`bytes::sum`]), then the payload.

@@ -7815,6 +7815,182 @@ that ran:
   playground in WebAssembly;
 - Miri on the typed VM (`tvm::tests::miri`), Stacked and Tree Borrows.
 
+### 6.40. The lexer's tokens given back for less, as built (T40, PROM-100)
+
+T40 was to make the prom lexer faster on `native`: in the 0.13.0 numbers
+(`scripts/bench.py --phases`, the `phases` test of
+`tests/selfhost_bench.rs`) it took 14.4 ms on `selfhost/` against the Rust
+lexer's 2.4 (6x), the parser 12.9 against 3.4 and the checker 14.2 against
+4.6. Apple M1 Max; profiles taken with `samply` at 8 kHz on
+`loop_check` with `PROM_BENCH_LEX=1` (new: `lexed_of` of each file of
+`selfhost/`, as the `phases` test times it, 300 times in one process),
+the flows' machine code named by `PROM_PERF_MAP=1`, the hottest ones
+disassembled from `PROM_NATIVE_DUMP`; page faults and memory read from
+`/usr/bin/time -l`.
+
+**Profiled first.** The `lexer` column times `Session::run` of
+`lexer.lexed_of`, which gives its tokens and problems back to Rust as
+`Value`s; `prom check --selfhost` never does that (the lexer, parser and
+checker run as one flow, §6.13), but `prom lsp --selfhost`, the
+selfhost cache of `Value`s and every `Session::read` do. Of the run's
+thread:
+
+- **Making the tokens `Value`s was 64% of the run**, the lexer itself
+  36% (5.1 ms of the loop's 14.3). Each token record was made by putting
+  its fields in a `Vec`, sorting it by name (an insertion sort comparing
+  texts: 4.5%), then moving them into the record: two allocations a
+  token, one of them `malloc` on a thread whose cache of record blocks
+  (32 of each size) was always empty, 13% of the run in `malloc` alone.
+- **Every run's tokens stayed alive.** The program's crossings (§6.11)
+  keep each list a run gives back, typed and as a `Value`, so that it is
+  found if it crosses again; they let go only past 131,072 entries. A
+  caller that drops what it was given (the bench, or an editor reading a
+  file again on each change) left it there: the process grew by 26 MB a
+  run of the lexer (2.67 GB after 100 runs, 164,980 page faults), and
+  each run made its tokens in fresh pages (the growth of the file's list
+  of tokens, `realloc` into new pages, was 10% of the lexer).
+- **The lexer's own time** was spread over `read_line` (29%) and
+  `name_at` (24%, about 27 cycles a character of a name: the loop's
+  values hoisted out by Cranelift and spilled, the loop's bound stored
+  and loaded again each round), then `lexed_of`, `shape_of` and `split`.
+  Three operations went to the kernel through the slow path on each
+  line: `problems + read.problems` (`list_concat`, almost always of an
+  empty list), `last(levels)` (twice), and `length(line)` of a line that
+  is a view (`K::TextLen`).
+- Each run starts a thread of its own (`Runtime::run`): about 30 µs, and
+  thread-local caches that start empty.
+
+**Built**, each step measured on the loop (best of 50 to 60, wall time;
+a machine shared with other work, so only the steps of one series are
+compared):
+
+| Step | before | after |
+|---|---|---|
+| a record without extra fields made a `Value` field by field, in the order of its names (`Layouts::record_to_dyn`) | 14.3 ms | 9.0 ms |
+| crossings nothing else holds let go at the start of a run (`Crossings::prune`) | 8.75 | 8.4 |
+| record blocks kept up to 2 MiB a thread | 8.3 | 7.8 |
+| a thread's record blocks left to the next one | 7.8 | 7.5 |
+| `first`, `last` and `+` of lists with an empty one in native code | 7.5 | 7.02 |
+| the length of a view in native code | 7.02 | 6.88 |
+
+- **Records made in place** (`src/typed/mem.rs`). A record whose `extra`
+  word is null (or that has none, a closed record: §6.35) is made straight into a
+  `value::Record` of room for its fields, written in `by_name` order,
+  which is the order of their names a record keeps; integers, yes/no and
+  texts are made without looking for a crossing (they are never one). A
+  record with extra fields is made as before (its fields, the extra ones,
+  sorted).
+- **Crossings let go of what nobody holds** (`Crossings::prune`, called by
+  `Runtime::typed_run` when the program's crossings are taken at the start of
+  an outer run, unless blocks are counted). An entry whose `Value` is held
+  by the entry alone (`Value::held_once`: its list, table or record held
+  once) can never be given back, so it goes: its block's count and its
+  `Value` are let go, on the run's thread, whose caches take the blocks
+  again. An entry held only by another one goes in the same call. Over
+  100 runs of the lexer: 2.67 GB → 47 MB, 164,980 → 5,015 page faults.
+- **Record blocks kept by bytes** (`src/value.rs`, `blocks`): a thread
+  keeps blocks of records of up to 12 fields, at most 2 MiB of them in all
+  (enough for a file's tokens, let go by the next run before it makes the
+  next file's), not 32 of each size.
+- **Left to the next thread.** A thread that ends gives what it kept to a
+  stash of at most four sets; the next thread that runs out of blocks
+  takes one set, once, joined to its own lists in constant time (the last
+  block of each list is kept). The rest goes back to the allocator as
+  before.
+- **Lists in native code** (`src/runtime/tvm/tnative/codegen.rs`). `x + y`
+  where `y` (or else `x`) is empty is the other list, one more count of its
+  block, as the kernel gives it (lists never change while held twice);
+  otherwise the kernel. `first(l)` and `last(l)` copy the item and count
+  it once more; an empty list goes to the kernel, which fails as before.
+- **The length of a view** is its `char_end - char_start`, read from its
+  second word in the generated code; `K::TextLen` is gone.
+
+**Dropped.**
+
+| attempt | measured | why dropped |
+|---|---|---|
+| 8,192 blocks of each size kept (a count, not bytes) | 7.84 / 7.81 ms, as the 2 MiB of bytes | as fast, but up to about 5 MB a size |
+| the stash joined by walking the lists to their ends | 7.65 ms; the walk 5.9% of the run | the last block of each list kept instead (7.5) |
+| runs on the caller's thread (a switch made for the measuring only) | 8.32 → 7.75-7.91 ms | not built: a thread kept for runs would keep a deep run's stack (256 MB reserved) touched, and its thread-local state, from run to run |
+| Cranelift at `none` or `speed` for every flow (`PROM_NATIVE_OPT`) | 7.94 / 7.87 ms against 7.89 | the same |
+| `name_at`'s loop rewritten in the generated code | not built | its cost is the register allocation of a loop whose values Cranelift hoisted (spills, a store and load of the bound each round), a change of the code generator as a whole |
+
+**Measured** against `origin/main` (41b30cc), three alternated rounds of
+`scripts/bench.py --engines vm,native --runs 5` and of `--phases` (best
+of each), Apple M1 Max, load 5 to 11:
+
+| phase (`selfhost/`, processor time) | Rust | `native` before | after | `vm` before | after |
+|---|---|---|---|---|---|
+| lexer | 2.3 | 14.2 ms (6.0x) | 6.9 (3.0x, -51%) | 25.0 | 19.8 (-21%) |
+| parser | 3.4 | 13.3 | 13.2 | 27.8 | 28.8 (+4%) |
+| checker | 4.5 | 14.3 | 13.9 (-3%) | 22.5 | 22.6 |
+| in-process | 10.3 | 16.1 | 15.4 (-4%) | 50.1 | 53.2 (+6%) |
+| command (wall) | 15.7 | 24.2 | 23.4 (-3%) | 58.9 | 58.4 |
+
+The programs: `prom check --selfhost` -2.0% on `native` and -0.8% on
+`vm`; every other program within 1.1% on `vm`, and on `native` within
+0.8% but `choices` +2.3%, `descend` +1.5% and `scan` +5.5% (40.8 against
+43.1 ms; three more alternated series of `scan`, `choices` and `descend`
+alone: `scan` 39.7 against 40.9, the others even). Their flows' machine
+code is the same size as before (only the kernel's numbers in it
+changed), and they make no `Value`s, so these are the machine's noise.
+The `vm` parser and in-process rows move with the layout of the test
+binary, not with the work: a build of the same code with two reads of
+the environment added in `value.rs` measured 18.3, 27.9, 22.5 and 50.4 ms
+on `vm`, and the `vm` command, which runs the same flows, is even.
+
+**Risks.** `Crossings::prune` lets go of entries that the next run of
+another runtime could not find anyway (it needs the `Value`, which only
+the entry held); it releases typed blocks made by earlier runs on other
+threads, as `Crossings::clear` did at the end of a run for what other
+runtimes kept, with the table taken out of the program (no other run reads
+it meanwhile). `held_once` reads a count: a count of 1 means no other
+holder exists to make another one. The stash moves blocks no one uses
+between threads under a mutex; each thread keeps up to 2 MiB of freed
+record blocks until it ends, and the stash up to four such sets (8 MiB)
+for the life of the process. A list shared by `x + []` is held twice, so
+an `add` to either copies it first, as for a list the kernel shared; the
+new fixture adds to both sides after each kind of join.
+
+**What is left.** The lexer's own code is now about 4.2 ms of the loop's
+6.9 (`name_at` 1.4, `read_line` 1.4): the register allocation of loops
+whose invariants Cranelift hoists, and a switch on a character as a tree
+of comparisons. Making `Value`s is still about 1.5 ms (writing 216 bytes
+a token into a new record) and letting them go 0.5; a thread-local lookup
+for each record block taken or given is 3%; a thread a run.
+
+**Version.** The machine code changed: `typed-native flow 17`,
+`prom-cache 17`, and the kernel's table one function shorter.
+
+**Tested.** `tests/fixtures/offline/crossing.prom` (new) runs alike on
+every engine (and as on `origin/main`): a file read into records of
+texts, integers and optional fields, given back whole, empty and with a
+line longer than a view's 14 bytes and not ASCII; `+` of lists of
+integers and of texts with the left, the right, both or neither empty,
+both sides added to after; notes joined over a thousand lines; `first`
+and `last` of lists of integers, texts and records; `last` and `first` of
+an empty list failing while texts and lists are held; lengths of views
+ASCII and not and of empty texts; records with a field their type does
+not declare given back. The checks that ran:
+
+- the whole suite, through `scripts/temp-check.sh`;
+- `--selfhost=compare`, for `check` and `test --offline`, on `vm` and
+  `native`, cold, warm and `--no-cache`, on `selfhost/`, every example
+  and every offline fixture (408 runs): no difference;
+- every offline fixture on all five engines: the same output;
+- `scripts/native-smoke.sh`;
+- `scripts/bench.py --runs 1` on all programs and all five engines, every
+  checksum Rust's;
+- fmt; clippy by default, without default features, and for the
+  playground in WebAssembly;
+- Miri, Stacked and Tree Borrows, on `tvm::tests::miri` (with the new
+  `miri_crossings_let_go`: one runtime's runs giving back lists of
+  records, some dropped before the next run and let go by it, one kept
+  and given again, each run's thread leaving its blocks to the next) and
+  on the typed tests of values given back and taken, copies and blocks
+  (`values_round_trip`, `from_dyn_checks`, `the_edges_of_equality`,
+  `copies_share`, `blocks_`).
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged
@@ -7992,3 +8168,4 @@ cargo test --release --test typed_proto -- --ignored --nocapture --test-threads=
 | T37 | The typed VM joins more operations | `records` on `vm` profiled: 10 operations a round, dispatch about 46% of the time, the record's copies 15%; `descend`: records made field by field 16-17%, then calls. Built: one test of a range for two branches on one integer (`BrIRangeK`), the loop over a list's items with its item read and place counted (`BrItemAt`), the round of `repeat while` on a yes/no counted in its branch (`BrTick`), an item of a list of texts compared where it is (`BrIndexTextEqK`), short blocks taken in after fall-throughs and branches on constants, copies forwarded past counts and into records' fields, records kept in place made with merged copies and only the words no copy writes zeroed. Dropped: record plans as whole-word moves, a record made in the loop of operations in WebAssembly, cheaper calls (§6.37). | T36 | `tests/fixtures/offline/joined.prom` alike on every engine (ranges at the edges, records moved and made from their own fields, texts compared in their list, failing on purpose); `t37ops` and `t37_tick` against the dynamic VM; Miri on the typed VM, Stacked and Tree Borrows; `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `vm`: `records` 34x → 19x Rust (-45%), `descend` 21x → 17x (-19%), `lists` -12%, `choices` -10%, `scan` -6%, `text` -3%, the rest the same; `native` the same; the playground: `records` -39%, `descend` -14% (measured) |
 | T38 | The typed VM without waiting on its branches | `collatz`, `fib` and `text` on `vm` profiled: every branch of the loop chose its place by value, so each next operation waited for the test (a round of a loop one chain through the frame); `collatz`'s two ways guessed wrong half the time; `text`'s `line + more` copied `line` each time, its characters cut and switched on by calls. Built: branches as branches; a branch whose two ways each set one integer then go on alike one operation, both worked out, one kept (`Select`); switch places and a call's first place by branches, returns with the caller's operations kept; `a + b` with `a` handed over (`ConcatTake`); one ASCII character read in place (`CharAt`); short texts switched on in the loop. Dropped: callees' frames in the call plans, `Select` going on where the test went (§6.38). | T37 | `tests/fixtures/offline/chosen.prom` alike on every engine (ways at and past the integers' edges, taken and not, failing on purpose; texts appended to, held, not ASCII; characters and switches of every short length; choices; the depth limit); `t38ops` against the dynamic VM; Miri on the typed VM, Stacked and Tree Borrows; `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `vm`: `collatz` 14.3x → 7.9x Rust (-45%), `records` -36%, `choices` -34%, `text` -31%, `scan` -31%, `lists` -29%, `fib` -25%, `descend` -11%, `names` -9%, `loops` -7%; `native` the same; the playground: `records` -37%, `collatz` -33%, `text` -32%, `choices` -24%, `fib` -19% (measured) |
 | T39 | Cheaper calls on the typed VM | `fib`, `descend` and the selfhost check on `vm` profiled: a `Call` ran about 110 instructions and a `Ret` about 40 (`fib`: 264 a frame); the callee found through the program's flows, two `OnceLock`s read, the caller's place pushed on a `Vec` and read back through its length and address. Built: a call of the flow itself keeps its operations (`CallOwn`); the caller's place written just before the callee's frame and read by `Ret` from its own frame (no `Vec`); `Ret` copies its value first; a plan holds its callee's address and the operations their bytes to zero. Dropped: the place in variables of the loop or at a fixed place, the depth worked out once a call, `Call` and `CallOwn` as one operation, inputs written straight into the callee's frame (§6.39). | T38 | `tests/fixtures/offline/linked.prom` alike on every engine (flows running themselves and each other with records, texts, lists and yes/no given and given back, a record of ten integers, failures at the bottom holding values, runs from loops and `together`, at the depth limit and past it); `t39`, `t39_deep` against the dynamic VM and under Miri, Stacked and Tree Borrows; `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `vm`: `fib` 10.2x → 8.5x Rust (-17%), two flows running each other -11%, `descend` -2%, `records` -2%, the selfhost check -1%; `native` the same; the playground: `fib` -24%, two flows running each other -15%, `descend` -2%, `records` +3% (measured) |
+| T40 | The lexer's tokens given back for less | The `lexer` phase on `native` profiled: 64% of it made the tokens `Value`s (each record's fields in a `Vec`, sorted, then moved; `malloc` 13%), and the program's crossings kept every run's tokens (26 MB a run); the lexer itself 36% (`read_line`, `name_at`), with `+` of an empty list, `last` and the length of a view through the kernel each line. Built: records without extra fields made a `Value` field by field in name order; crossings nothing else holds let go at the start of a run; record blocks kept up to 2 MiB a thread and left to the next thread; `first`, `last`, `+` with an empty list and the length of a view in native code. Dropped: blocks kept by count, the stash joined by walking, runs on the caller's thread, Cranelift levels, `name_at`'s loop by hand (§6.40). | T39 | `tests/fixtures/offline/crossing.prom` alike on every engine (records given back with optional and extra fields, lists joined with either side empty and added to after, `first`/`last` of integers, texts and records and of an empty list failing while values are held, lengths of views); `--selfhost=compare` cold, warm and without the cache; Miri on `tvm::tests::miri` (new: `miri_crossings_let_go`) and the typed tests of values and blocks, Stacked and Tree Borrows; `scripts/bench.py` checksums | `native` lexer phase 14.2 → 6.9 ms (6.0x → 3.0x Rust, -51%), checker -3%, the selfhost command -3%; `vm` lexer -21%; the programs within noise (measured) |

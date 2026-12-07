@@ -616,7 +616,8 @@ fn compiling() {
 /// The check of `PROM_BENCH_TARGET` (`selfhost/` by default) run
 /// `PROM_BENCH_RUNS` times in one process (`Session::once`, as `prom check
 /// --selfhost --no-cache`), for a sampling profiler; with
-/// `PROM_BENCH_READ=1`, only the lexer and parser (`read_of` of each file).
+/// `PROM_BENCH_READ=1`, only the lexer and parser (`read_of` of each file);
+/// with `PROM_BENCH_LEX=1`, only the lexer (`lexed_of` of each file).
 /// `PROM_PERF_MAP=1` names the flows' machine code for the profiler (and
 /// `PROM_NATIVE_DUMP=<folder>` writes it out, for a disassembler).
 ///
@@ -642,10 +643,17 @@ fn loop_check() {
         .map(|m| p.sources.get(m.file).text.clone())
         .collect();
     let only_read = std::env::var_os("PROM_BENCH_READ").is_some();
+    let only_lex = std::env::var_os("PROM_BENCH_LEX").is_some();
     let mut best = Duration::MAX;
     for _ in 0..runs {
         let started = Instant::now();
-        if only_read {
+        if only_lex {
+            let session = Session::new();
+            for src in &sources {
+                let source = vec![("source", Value::text(src.as_str()))];
+                session.run(sh.lexer, "lexed_of", source).expect("lexed_of");
+            }
+        } else if only_read {
             let session = Session::new();
             for src in &sources {
                 let source = vec![("source", Value::text(src.as_str()))];

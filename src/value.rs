@@ -919,31 +919,48 @@ impl Record {
 /// size on the same thread: a program makes and drops many small records,
 /// and taking a block from here is much cheaper than from the allocator.
 ///
-/// Each thread keeps at most [`blocks::KEEP`] blocks of each size up to
-/// [`blocks::SIZES`] fields (about 130 KB in all), and gives them back to
-/// the allocator when it ends. A block is any block of that size: one
-/// made on another thread is kept by the thread that lets it go.
+/// Each thread keeps blocks of records of up to [`blocks::SIZES`] fields,
+/// at most [`blocks::KEEP_BYTES`] of them in all (enough for the tokens of
+/// a file the lexer gave as `Value`s, let go before the next file's are
+/// made: spec/typed.md §6.40). A block is any block of that size: one made
+/// on another thread is kept by the thread that lets it go. A thread that
+/// ends leaves what it kept to the next thread that runs out of blocks
+/// (each run of the typed engines is a thread of its own), up to
+/// [`blocks::STASHED`] sets of them; the rest goes back to the allocator.
 mod blocks {
     use super::{Record, RecordHead};
     use std::cell::Cell;
     use std::ptr::null_mut;
+    use std::sync::Mutex;
 
     /// The largest record, in fields, whose block is kept.
     pub(super) const SIZES: usize = 12;
-    /// How many blocks of each size a thread keeps at most.
-    pub(super) const KEEP: u16 = 32;
+    /// How many bytes of blocks a thread keeps at most, of all sizes.
+    pub(super) const KEEP_BYTES: usize = 2 << 20;
+    /// How many sets of blocks threads that ended leave at most.
+    pub(super) const STASHED: usize = 4;
 
-    /// The blocks kept, one list for each size, linked through their first
-    /// word.
-    struct Kept {
-        first: [Cell<*mut RecordHead>; SIZES + 1],
-        count: [Cell<u16>; SIZES + 1],
+    /// The bytes of a block for `cap` fields.
+    #[inline(always)]
+    fn bytes(cap: usize) -> usize {
+        super::RECORD_FIELDS + cap * std::mem::size_of::<(super::Name, super::Value)>()
     }
 
-    impl Drop for Kept {
-        fn drop(&mut self) {
-            for (cap, first) in self.first.iter().enumerate() {
-                let mut at = first.replace(null_mut());
+    /// Lists of blocks, one for each size, linked through their first
+    /// word, their last blocks, and their bytes.
+    struct Lists {
+        first: [*mut RecordHead; SIZES + 1],
+        last: [*mut RecordHead; SIZES + 1],
+        bytes: usize,
+    }
+
+    // SAFETY: blocks nothing uses, owned by the lists alone.
+    unsafe impl Send for Lists {}
+
+    impl Lists {
+        /// Gives every block back to the allocator.
+        fn free(self) {
+            for (cap, mut at) in self.first.into_iter().enumerate() {
                 while !at.is_null() {
                     // SAFETY: a kept block: its first word links the next,
                     // and it was allocated for `cap` fields.
@@ -953,8 +970,67 @@ mod blocks {
                         at = next;
                     }
                 }
-                self.count[cap].set(0);
             }
+        }
+    }
+
+    /// What threads that ended kept, for the next ones.
+    static STASH: Mutex<Vec<Lists>> = Mutex::new(Vec::new());
+
+    /// The blocks a thread keeps.
+    struct Kept {
+        first: [Cell<*mut RecordHead>; SIZES + 1],
+        /// The last block of each list (null when it is empty).
+        last: [Cell<*mut RecordHead>; SIZES + 1],
+        /// The bytes of all the blocks kept.
+        bytes: Cell<usize>,
+        /// Whether this thread took a set of [`STASH`] already (once).
+        took: Cell<bool>,
+    }
+
+    impl Drop for Kept {
+        fn drop(&mut self) {
+            let lists = Lists {
+                first: std::array::from_fn(|cap| self.first[cap].replace(null_mut())),
+                last: std::array::from_fn(|cap| self.last[cap].replace(null_mut())),
+                bytes: self.bytes.replace(0),
+            };
+            if lists.bytes == 0 {
+                return;
+            }
+            if let Ok(mut stash) = STASH.lock()
+                && stash.len() < STASHED
+            {
+                stash.push(lists);
+                return;
+            }
+            lists.free();
+        }
+    }
+
+    impl Kept {
+        /// Takes a set of blocks left by a thread that ended, the first
+        /// time this thread runs out of blocks: whether it took one.
+        #[cold]
+        fn take_stashed(&self) -> bool {
+            self.took.set(true);
+            let Some(lists) = STASH.lock().ok().and_then(|mut s| s.pop()) else {
+                return false;
+            };
+            for (cap, (theirs, last)) in lists.first.into_iter().zip(lists.last).enumerate() {
+                if theirs.is_null() {
+                    continue;
+                }
+                // Their list, then this thread's.
+                // SAFETY: `last` is their last kept block, linked to none.
+                unsafe { *(last as *mut *mut RecordHead) = self.first[cap].get() };
+                if self.first[cap].get().is_null() {
+                    self.last[cap].set(last);
+                }
+                self.first[cap].set(theirs);
+            }
+            self.bytes.set(self.bytes.get() + lists.bytes);
+            true
         }
     }
 
@@ -962,7 +1038,9 @@ mod blocks {
         static KEPT: Kept = const {
             Kept {
                 first: [const { Cell::new(null_mut()) }; SIZES + 1],
-                count: [const { Cell::new(0) }; SIZES + 1],
+                last: [const { Cell::new(null_mut()) }; SIZES + 1],
+                bytes: Cell::new(0),
+                took: Cell::new(false),
             }
         };
     }
@@ -974,12 +1052,23 @@ mod blocks {
             return null_mut();
         }
         KEPT.try_with(|k| {
-            let at = k.first[cap].get();
-            if !at.is_null() {
-                // SAFETY: a kept block links the next one in its first word.
-                k.first[cap].set(unsafe { *(at as *mut *mut RecordHead) });
-                k.count[cap].set(k.count[cap].get() - 1);
+            let mut at = k.first[cap].get();
+            if at.is_null() {
+                if k.took.get() || !k.take_stashed() {
+                    return at;
+                }
+                at = k.first[cap].get();
+                if at.is_null() {
+                    return at;
+                }
             }
+            // SAFETY: a kept block links the next one in its first word.
+            let next = unsafe { *(at as *mut *mut RecordHead) };
+            k.first[cap].set(next);
+            if next.is_null() {
+                k.last[cap].set(null_mut());
+            }
+            k.bytes.set(k.bytes.get() - bytes(cap));
             at
         })
         .unwrap_or(null_mut())
@@ -993,14 +1082,17 @@ mod blocks {
             return false;
         }
         KEPT.try_with(|k| {
-            let n = k.count[cap].get();
-            if n >= KEEP {
+            let n = k.bytes.get() + bytes(cap);
+            if n > KEEP_BYTES {
                 return false;
             }
             // SAFETY: the block is not used: its first word links the list.
             unsafe { *(at as *mut *mut RecordHead) = k.first[cap].get() };
+            if k.first[cap].get().is_null() {
+                k.last[cap].set(at);
+            }
             k.first[cap].set(at);
-            k.count[cap].set(n + 1);
+            k.bytes.set(n);
             true
         })
         .unwrap_or(false)
@@ -1274,6 +1366,17 @@ impl Value {
             Value::Record(r) => r.set_shape(key),
             Value::Table(t) => t.set_shape(key),
             _ => {}
+        }
+    }
+
+    /// Whether this value is a list, table or record whose payload no
+    /// other value holds.
+    pub(crate) fn held_once(&self) -> bool {
+        match self {
+            Value::List(a) => Arc::strong_count(a) == 1,
+            Value::Table(a) => Arc::strong_count(a) == 1,
+            Value::Record(r) => r.is_unique(),
+            _ => false,
         }
     }
 
