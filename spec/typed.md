@@ -7991,6 +7991,198 @@ not declare given back. The checks that ran:
   (`values_round_trip`, `from_dyn_checks`, `the_edges_of_equality`,
   `copies_share`, `blocks_`).
 
+### 6.41. The parser's tree given back for less, as built (T41, PROM-101)
+
+T41 was to make the prom parser faster on `native`: after T40, the
+`parser` column of `scripts/bench.py --phases` (the time of
+`parser.read_of` of each file of `selfhost/`, less the lexer's) was
+13.2 ms against the Rust parser's 3.4 (3.9x). Apple M1 Max; profiles
+taken with `samply` at 8 kHz on `loop_check` with `PROM_BENCH_READ=1`
+(`read_of` of each file, as the `phases` test times it, 300 times in one
+process; the mode was there already), the flows named by
+`PROM_PERF_MAP=1`, the hottest ones disassembled from `PROM_NATIVE_DUMP`.
+The loop of reads took 19.6 ms, the loop of the lexer alone
+(`PROM_BENCH_LEX=1`) 6.9.
+
+**Profiled first.** `read_of` gives the file's tokens, its tree, its
+problems and its lines back to Rust as `Value`s, as `prom lsp --selfhost`,
+the selfhost cache and every `Session::read` take them. Of the run's
+thread:
+
+- **Making the result `Value`s was 46% of the run** (9.1 ms of the
+  19.6), the parser itself 23% (4.5 ms), the lexer 20%. The tree is
+  almost all choices with fields (the nodes of `values.expr`,
+  `statements.statement`, `checker.declaration`, ...), about 30,000
+  records of about seven fields a file set, and each was made as records
+  were before T40: its answer and fields put in a `Vec` grown from empty,
+  sorted by name with an insertion sort, then copied into the record
+  (`Record::from_sorted` 6.3%, the sort 4.1%, the `Vec`'s growth 2.0%);
+  §6.40 had made records without extra fields straight, not choices.
+- **Then the typed tree was let go, walked a second time**: after
+  `to_dyn_in`, `drop_value` of the run's result went through every block
+  again to free it (`free_block_of` 6.5%, `drop_variants` 4.4%), each
+  text counted once more by the first walk and once less by the second.
+- The lookups of each block in the crossings (`to_dyn_in`) cost nothing
+  measurable (taking them out: 14.94 / 14.87 ms against 14.95).
+- **The parser's own time** is spread over its flows: `read_of` (the
+  loop making `codes`) 11% of it, `primary` 8%, `end_of` 6%, `chunks_of`
+  6%, `postfix` 5%; its kernels a few percent each (`lines` 6%, freeing
+  temporaries 5%, joining texts 5%). Its machine code compares texts in
+  place and switches on them by their words; no flow and no operation
+  stands out.
+
+**Built**, each step measured on the loop of reads (best of 60, wall
+time; a machine shared with other work, so only the steps of one series
+are compared):
+
+| Step | before | after |
+|---|---|---|
+| a choice with fields without extra fields made a `Value` field by field, its answer among them where its name goes (`VariantOption::kind_at`, `Layouts::fields_to_dyn`) | 19.59 ms | 15.43 |
+| what a run gives back taken apart as it is made a `Value` (`Layouts::take_dyn_in`) | 15.45 | 14.96 |
+| the thread's arena found once for the whole result, not once a block | 14.96 | 14.85 |
+| fields of integers, yes/no and texts made from the field alone (`Field::direct`) | 14.85 | 14.72 |
+| fields written straight into the record's room, counted once at the end (`Record::room`, `Record::set_len`) | 14.72 | 14.50 |
+
+The lexer's loop went from 6.9 to 6.8 ms with the last two (its tokens
+are records made the same way).
+
+- **Choices made in place** (`src/typed/mem.rs`, `src/typed/layout.rs`).
+  Each option of a choice with fields knows how many of its fields'
+  names come before `kind` (`kind_at`, found when the layouts are made;
+  none for an option with a field of that name). A value of an option
+  whose `extra` word is null is made straight into a `value::Record` of
+  room for its fields and answer: the fields in the order of their names,
+  the answer written when its place comes. Records without extra fields
+  are made by the same code (§6.40). Answers outside the list and values
+  with extra fields are made as before.
+- **What a run gives back is taken apart** (`Layouts::take_dyn_in`,
+  called by `t_enter` for the result of an outer run instead of
+  `to_dyn_in` then `drop_value`). The walk that makes the `Value` frees
+  the typed value as it goes: a block held by the result alone (a count
+  of 1: not shared between threads, not immortal) that no crossing has or
+  keeps (§6.11, §6.40) has its fields read and its texts moved, not
+  counted again, then is freed at once, its parts already gone; a field
+  left out is dropped. A record kept in place, an optional value and a
+  choice kept in place are taken the same way. Anything else (a block
+  held twice, one a crossing has or keeps, a table, a value with extra
+  fields, an answer outside the list) is converted, then let go, as
+  before. The `here` of the thread's arena is found once.
+- **Fields known from the field.** Each field of a body says whether its
+  type is an integer, yes/no or a text (`Field::direct`), so making its
+  `Value` reads no layout.
+- **Fields written in place.** `Record::room` gives the room of a new
+  record, its fields written there in order; `Record::set_len` counts
+  them once at the end. A failure between the two leaves the fields
+  written uncounted: never dropped, never read.
+
+**Dropped.**
+
+| attempt | measured | why dropped |
+|---|---|---|
+| the crossings not looked in for blocks inside the result | 14.94 / 14.87 ms against 14.95 | the same |
+| record blocks of `Value`s made from the typed engine's arena (the blocks the walk frees, of the same sizes) | not built | `malloc` is about 6% of the loop, but a `Record` would have to say which allocator made it everywhere it is freed or grown (`realloc`), and the arena never gives memory back to the system |
+| the thread-local lookup of `Record::with_capacity` done once a result | not built | 1.5% of the loop; every function that makes a `Value` would take the thread's blocks as an argument |
+
+**Measured** against `origin/main` (0d6a624), three alternated rounds of
+`scripts/bench.py --engines vm,native --runs 5` and of `--phases` (best
+of each), Apple M1 Max:
+
+| phase (`selfhost/`, processor time) | Rust | `native` before | after | `vm` before | after |
+|---|---|---|---|---|---|
+| lexer | 2.4 | 6.9 ms | 6.8 | 18.1 | 18.1 |
+| parser | 3.3 | 12.7 | 8.0 (2.4x, -37%) | 27.8 | 22.4 (-19%) |
+| checker | 4.5 | 14.1 | 13.9 | 22.5 | 22.4 |
+| in-process | 10.3 | 15.4 | 15.5 | 50.0 | 50.3 |
+| command (wall) | 15.6 | 23.5 | 23.8 | 58.3 | 58.5 |
+
+The `native` columns are the best of six rounds (one `native` round of
+`main` measured the parser at 16.6 ms, the others 12.7 to 13.3); the
+in-process and command rows do not make the tree a `Value` (§6.13) and
+move within the machine's noise (`scripts/bench.py`'s own row of `prom
+check --selfhost`: 25.8 → 24.8 ms on `native`, 60.3 → 59.9 on `vm`).
+
+The programs, best of three rounds (wall time, ms):
+
+| program | Rust | `vm` before | after | `native` before | after |
+|---|---|---|---|---|---|
+| startup | 2.8 | 4.4 | 4.5 | 4.5 | 4.7 |
+| loops | 90.3 | 330.1 | 333.6 | 116.7 | 117.0 |
+| collatz | 135.6 | 1061.3 | 1065.2 | 207.1 | 206.4 |
+| fib | 20.4 | 172.5 | 175.0 | 31.4 | 30.9 |
+| lists | 52.2 | 132.0 | 131.8 | 49.8 | 49.6 |
+| records | 13.3 | 155.6 | 155.6 | 23.5 | 23.2 |
+| tables | 253.3 | 326.4 | 322.5 | 246.2 | 240.8 |
+| text | 105.4 | 398.1 | 394.1 | 171.3 | 168.6 |
+| choices | 42.5 | 224.5 | 224.3 | 58.5 | 58.7 |
+| scan | 68.1 | 147.6 | 148.6 | 40.2 | 40.2 |
+| descend | 11.7 | 178.1 | 177.9 | 32.8 | 32.4 |
+| names | 166.7 | 313.5 | 313.1 | 224.7 | 224.8 |
+
+`startup` (+4% on `native`) and `fib` on `vm` (+1.4%) were run again,
+alternated, three times with `--runs 9`: `startup` 4.3-4.7 ms before
+against 4.4-4.5 after on `vm` and 4.5-4.7 against 4.6 on `native`, the
+same; `fib` on `vm` 172.2-174.6 against 174.7-176.0. None of these
+programs gives back more than a number, and none of the code they run
+changed: the code of the typed VM is the same, so `fib`'s 1.4% is the
+layout of the binary, as in §6.40.
+
+**Risks.** `take_dyn_in` frees blocks while it reads them: it takes a
+block only when its count is 1 on this thread, so no other holder can
+read it afterwards; a count of -1 (shared) or 0 (immortal: the empty
+list, an option without fields) is never taken. A block a crossing
+keeps (lists and tables at the top of the result or right inside it) or
+has is converted and let go as before, so the crossings' entries stay
+whole. Texts are moved out of the typed memory, which is forgotten after:
+the caller frees nothing again (`t_enter` drops nothing of the result).
+`Record::room` writes fields before the record counts them: a panic in
+between leaks them, never drops them twice. A choice option with a
+field named `kind` is made as before. The `Value`s made are the same,
+field for field and in the same order, as `same_value` checks
+(`miri_given_back_taken`).
+
+**What is left.** The parser's own code is about 4.5 ms of the loop's
+14.5, spread over its flows; making the tree `Value`s is about 2.5 ms
+(30,000 records, a `malloc` each, about 80 ns a record), the tokens'
+about 2; each run's thread starts empty.
+
+**Version.** No format changed: the machine code is the same, and the
+`Value`s given back are the same, so the caches are kept.
+
+**Tested.** `tests/fixtures/offline/taken.prom` (new) runs alike on
+every engine (and as on `origin/main`): a tree of choices with fields
+300 levels deep, held once and given back two records deep, held twice
+(the same nodes in the tree and in lists, a list in two fields, a leaf
+in two lists); options with fields named before `kind`, right before
+it, after it, all before, all after, none; optional fields there and
+left out; texts empty, short, long and not ASCII; choices kept in place,
+alone, in a list and optional; an answer given and given back; records
+with a field their type does not declare. The checks that ran:
+
+- the whole suite, through `scripts/temp-check.sh` (the engines'
+  test counts the blocks of every run of the typed VM and native code);
+- `--selfhost=compare`, for `check` and `test --offline`, on `vm` and
+  `native`, cold, warm and `--no-cache`, on `selfhost/`, every example
+  and every offline fixture (420 runs): no difference;
+- `taken.prom` on all five engines and on `origin/main`: the same
+  output;
+- `scripts/native-smoke.sh`;
+- `scripts/bench.py --runs 1` on all programs and all five engines, every
+  checksum Rust's;
+- fmt; clippy by default, without default features, and for the
+  playground in WebAssembly;
+- Miri, Stacked and Tree Borrows, on `tvm::tests::miri` (with the new
+  `miri_given_back_taken`: a tree of choices with fields given back at
+  three depths, against the dynamic VM, blocks counted) and on the typed
+  tests of values and blocks (`values_round_trip`, `from_dyn_checks`,
+  `the_edges_of_equality`, `copies_share`, `blocks_`).
+
+**Found.** A record literal giving a text where a field's type is a
+choice without fields (`tint: "green"` for `tint: colour`) is accepted by
+the checker and runs on `tree` and `vm-dyn`, but fails on the typed
+engines (`a value of another type than the checker's: expected an
+answer, got text`), on `origin/main` too. Left for a ticket of its own;
+`taken.prom` gives the answer as an input instead.
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged
@@ -8169,3 +8361,4 @@ cargo test --release --test typed_proto -- --ignored --nocapture --test-threads=
 | T38 | The typed VM without waiting on its branches | `collatz`, `fib` and `text` on `vm` profiled: every branch of the loop chose its place by value, so each next operation waited for the test (a round of a loop one chain through the frame); `collatz`'s two ways guessed wrong half the time; `text`'s `line + more` copied `line` each time, its characters cut and switched on by calls. Built: branches as branches; a branch whose two ways each set one integer then go on alike one operation, both worked out, one kept (`Select`); switch places and a call's first place by branches, returns with the caller's operations kept; `a + b` with `a` handed over (`ConcatTake`); one ASCII character read in place (`CharAt`); short texts switched on in the loop. Dropped: callees' frames in the call plans, `Select` going on where the test went (§6.38). | T37 | `tests/fixtures/offline/chosen.prom` alike on every engine (ways at and past the integers' edges, taken and not, failing on purpose; texts appended to, held, not ASCII; characters and switches of every short length; choices; the depth limit); `t38ops` against the dynamic VM; Miri on the typed VM, Stacked and Tree Borrows; `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `vm`: `collatz` 14.3x → 7.9x Rust (-45%), `records` -36%, `choices` -34%, `text` -31%, `scan` -31%, `lists` -29%, `fib` -25%, `descend` -11%, `names` -9%, `loops` -7%; `native` the same; the playground: `records` -37%, `collatz` -33%, `text` -32%, `choices` -24%, `fib` -19% (measured) |
 | T39 | Cheaper calls on the typed VM | `fib`, `descend` and the selfhost check on `vm` profiled: a `Call` ran about 110 instructions and a `Ret` about 40 (`fib`: 264 a frame); the callee found through the program's flows, two `OnceLock`s read, the caller's place pushed on a `Vec` and read back through its length and address. Built: a call of the flow itself keeps its operations (`CallOwn`); the caller's place written just before the callee's frame and read by `Ret` from its own frame (no `Vec`); `Ret` copies its value first; a plan holds its callee's address and the operations their bytes to zero. Dropped: the place in variables of the loop or at a fixed place, the depth worked out once a call, `Call` and `CallOwn` as one operation, inputs written straight into the callee's frame (§6.39). | T38 | `tests/fixtures/offline/linked.prom` alike on every engine (flows running themselves and each other with records, texts, lists and yes/no given and given back, a record of ten integers, failures at the bottom holding values, runs from loops and `together`, at the depth limit and past it); `t39`, `t39_deep` against the dynamic VM and under Miri, Stacked and Tree Borrows; `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `vm`: `fib` 10.2x → 8.5x Rust (-17%), two flows running each other -11%, `descend` -2%, `records` -2%, the selfhost check -1%; `native` the same; the playground: `fib` -24%, two flows running each other -15%, `descend` -2%, `records` +3% (measured) |
 | T40 | The lexer's tokens given back for less | The `lexer` phase on `native` profiled: 64% of it made the tokens `Value`s (each record's fields in a `Vec`, sorted, then moved; `malloc` 13%), and the program's crossings kept every run's tokens (26 MB a run); the lexer itself 36% (`read_line`, `name_at`), with `+` of an empty list, `last` and the length of a view through the kernel each line. Built: records without extra fields made a `Value` field by field in name order; crossings nothing else holds let go at the start of a run; record blocks kept up to 2 MiB a thread and left to the next thread; `first`, `last`, `+` with an empty list and the length of a view in native code. Dropped: blocks kept by count, the stash joined by walking, runs on the caller's thread, Cranelift levels, `name_at`'s loop by hand (§6.40). | T39 | `tests/fixtures/offline/crossing.prom` alike on every engine (records given back with optional and extra fields, lists joined with either side empty and added to after, `first`/`last` of integers, texts and records and of an empty list failing while values are held, lengths of views); `--selfhost=compare` cold, warm and without the cache; Miri on `tvm::tests::miri` (new: `miri_crossings_let_go`) and the typed tests of values and blocks, Stacked and Tree Borrows; `scripts/bench.py` checksums | `native` lexer phase 14.2 → 6.9 ms (6.0x → 3.0x Rust, -51%), checker -3%, the selfhost command -3%; `vm` lexer -21%; the programs within noise (measured) |
+| T41 | The parser's tree given back for less | The `parser` phase on `native` profiled: 46% of `read_of` made its result `Value`s, mostly the tree's choices with fields, each put in a `Vec`, sorted and copied (as records were before T40), then the typed tree walked again to be freed; the parser itself 23%, spread over its flows. Built: a choice with fields without extra fields made a `Value` field by field, its answer where its name goes; what a run gives back taken apart as it is made a `Value` (blocks held once read, texts moved, each freed at once); fields of integers, yes/no and texts known from the field; fields written into the record's room and counted once. Dropped: no lookup in the crossings deep in the result, `Value` records from the typed arena, the thread's record blocks found once a result (§6.41). | T40 | `tests/fixtures/offline/taken.prom` alike on every engine (a tree of choices with fields 300 levels deep held once, held twice and two records deep, `kind` before, between and after the fields, optional fields, texts of every size, choices in place, an answer, extra fields); `--selfhost=compare` cold, warm and without the cache; Miri on `tvm::tests::miri` (new: `miri_given_back_taken`) and the typed tests of values and blocks, Stacked and Tree Borrows; `scripts/bench.py` checksums | `native` parser phase 12.7 → 8.0 ms (3.8x → 2.4x Rust, -37%), lexer -1%; `vm` parser -19%; the checker, the selfhost command and the programs within noise (measured) |

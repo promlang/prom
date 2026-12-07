@@ -1852,9 +1852,7 @@ impl<'p> Runtime<'p, '_> {
                         items,
                     });
                 }
-                let v = l.to_dyn_in(ty, p, Some(&mut self.tvm.cx));
-                l.drop_value(ty, p);
-                v
+                l.take_dyn_in(ty, p, Some(&mut self.tvm.cx))
             }
         });
         drop(big);

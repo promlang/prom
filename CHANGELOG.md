@@ -34,6 +34,29 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   (2.67 GB before). The other programs are within the machine's noise.
   The cache's formats changed, so caches are written again once.
 
+- The prom parser is faster as `prom::selfhost::Session` runs it
+  (PROM-101, M9 T41; spec/typed.md §6.41). Profiled first: of what
+  `parser.read_of` took on `native`, nearly half was making its result
+  `Value`s for Rust, and most of that was the tree's nodes, choices with
+  fields, each made by putting its answer and fields in a list, sorting
+  it and copying it into the record; then the typed tree was walked a
+  second time to free it. Now:
+  - a choice with fields is made a `Value` field by field, its answer
+    `kind` written among its fields where its name goes, straight into
+    the record;
+  - what a run gives back is taken apart as it is made a `Value`: each
+    block held only by the result is read, its texts moved rather than
+    counted again, and freed at once, in one walk;
+  - fields of integers, yes/no and texts are made without looking at
+    their type, and written straight into the record's room.
+
+  Measured on an Apple M1 Max (best of three alternated series):
+  the parser phase of `selfhost/` on `native` 12.7 → 8.0 ms (3.8x →
+  2.4x Rust), on `vm` 27.8 → 22.4 ms; the lexer phase -1%. The other
+  programs and `prom check --selfhost`, which never makes the tree a
+  `Value`, are within the machine's noise.
+  No cache format changed.
+
 - Calls are cheaper on the typed virtual machine (PROM-99, M9 T39;
   spec/typed.md §6.39). Profiled first: a `Call` ran about 110
   instructions and a `Ret` about 40, finding the callee through the

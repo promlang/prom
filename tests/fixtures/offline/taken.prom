@@ -1,0 +1,231 @@
+# What a run gives back, taken apart as it is made a `Value` (spec/typed.md
+# §6.41, T41): a tree of choices with fields, as the parser's, each node
+# made a record with its answer, `kind`, among its fields in the order of
+# their names (fields named before `kind`, right before it, after it, all
+# before or all after, none); blocks held once taken and freed as they are
+# read, blocks held twice (a node in the tree and in a list, a list in two
+# fields) read and let go; texts short and long, not ASCII, moved; optional
+# fields and values left out or there; empty lists; choices kept in place;
+# an answer given and given back; records with fields their type does not
+# declare; a tree 300 levels deep. Every engine gives the same results.
+# The tests that fail on purpose show what was given, in the order of the
+# fields.
+
+node is one of:
+    leaf has:
+        text: text
+        at: integer
+    branch has:
+        kids: list of node
+        label: text
+        weight: integer, optional
+    first has:
+        a: integer
+        b: yes/no
+    last has:
+        zz: text
+        zy: list of text
+    mark
+
+spot is one of:
+    here has:
+        line: integer
+        col: integer
+    nowhere
+
+colour is one of:
+    red
+    green
+    blue
+
+forest has:
+    root: node
+    all: list of node
+    again: list of node
+    names: list of text
+    note: text, optional
+    where: spot
+    maybe: spot, optional
+    tint: colour
+
+shelf has:
+    spots: list of spot
+    nodes: list of node
+    words: list of text
+
+pack has:
+    top: node
+    inner: shelf
+
+tag has:
+    name: text
+    weight: integer
+
+held has:
+    tags: list of tag
+    count: integer
+
+# A tree `depth` levels deep, each branch holding a leaf, a branch and the
+# others; the long texts are shared strings, the short ones kept in place.
+flow grown depth as integer, gives node:
+    set n to node.leaf { text: "ä leaf at the bottom, longer than fourteen bytes", at: depth }
+    for each i from 1 to depth:
+        set kids to [node.leaf { text: "l" + text_of(i), at: i }, n]
+        if rem(i, 3) is 0:
+            add node.first { a: i, b: rem(i, 2) is 0 } to kids
+        if rem(i, 4) is 0:
+            add node.last { zz: "zz" + text_of(i), zy: [] } to kids
+        if rem(i, 5) is 0:
+            add node.mark to kids
+        if rem(i, 2) is 0:
+            set n to node.branch { kids: kids, label: "level " + text_of(i) + ", ü", weight: i * 10 }
+        else:
+            set n to node.branch { kids: kids, label: "b" + text_of(i) }
+    finish with n
+
+# A forest: its root, the same nodes again in lists (held twice), the
+# names of its leaves.
+flow planted depth as integer and with_note as yes/no and tint as colour, gives forest:
+    set root to run grown with depth: depth
+    set all to []
+    set names to []
+    set at to root
+    set going to yes
+    repeat while going:
+        add at to all
+        set going to no
+        when at is branch:
+            set names to names + [at.label]
+            set next to node.mark
+            for each k in at.kids:
+                when k is leaf:
+                    add k.text to names
+                when k is branch:
+                    set next to k
+                    set going to yes
+                otherwise:
+                    set going to going
+            set at to next
+        otherwise:
+            set going to no
+    set f to forest:
+        root: root
+        all: all
+        again: all
+        names: names
+        where: spot.here { line: depth, col: 7 }
+        tint: tint
+    if with_note:
+        set f to f with note: "a note, ö", maybe: spot.nowhere
+    finish with f
+
+# The same forest, then only parts of it: a list of nodes made once and
+# held nowhere else, nodes of every option.
+flow scattered n as integer, gives list of node:
+    set out to []
+    for each i from 1 to n:
+        set k to rem(i, 5)
+        if k is 0:
+            add node.leaf { text: "", at: -i } to out
+        else if k is 1:
+            add node.branch { kids: [], label: "é", weight: i } to out
+        else if k is 2:
+            add node.first { a: i, b: yes } to out
+        else if k is 3:
+            add node.last { zz: "ẑ" + text_of(i) + " and a text long enough to be shared", zy: ["x", "a longer text, again past fourteen bytes"] } to out
+        else:
+            add node.mark to out
+    finish with out
+
+# Spots kept in place, in a list and alone; one missing.
+flow spots n as integer, gives list of spot:
+    set out to []
+    for each i from 1 to n:
+        if rem(i, 3) is 0:
+            add spot.nowhere to out
+        else:
+            add spot.here { line: i, col: i * 2 } to out
+    finish with out
+
+flow one_spot n as integer, gives spot, optional:
+    if n > 0:
+        finish with spot.here { line: n, col: 1 }
+    finish with missing
+
+# Records with a field their type does not declare, and without.
+flow tagged n as integer, gives held:
+    set out to []
+    set wide to { name: "wide", weight: n, colour: "red" }
+    add wide to out
+    add { name: "narrow, and a name long enough to be shared", weight: n + 1 } to out
+    add wide to out
+    finish with held { tags: out, count: count(out) }
+
+# A tree held nowhere else, and lists two records deep: taken apart as
+# they are given back; one leaf held twice in them.
+flow packed depth as integer, gives pack:
+    set twice to node.leaf { text: "held twice, and long enough to be shared", at: 0 }
+    set nodes to run scattered with n: 6
+    add twice to nodes
+    add node.branch { kids: [twice, twice], label: "" } to nodes
+    set words to ["a", "", "ü", "a word long enough to be a shared string"]
+    finish with pack:
+        top: run grown with depth: depth
+        inner: shelf { spots: (run spots with n: 4), nodes: nodes, words: words }
+
+# How many nodes and how much of their text a forest holds, read again
+# after it was given back (it must be whole).
+flow weighed depth as integer and t as colour, gives integer:
+    set f to run planted with depth: depth, with_note: yes, tint: t
+    set total to 0
+    for each n in f.all:
+        when n is branch:
+            set total to total + count(n.kids) + length(n.label)
+        otherwise:
+            set total to total + 1
+    finish with total * 1000 + count(f.names) + count(f.again)
+
+test "a forest three levels deep (fails on purpose: the result shows it)" for planted:
+    depth: 3
+    with_note: yes
+    tint: green
+    expect result: { root: { kind: mark }, all: [], again: [], names: [], where: { kind: nowhere }, tint: red }
+
+test "a forest without its note (fails on purpose: the result shows it)" for planted:
+    depth: 2
+    with_note: no
+    tint: blue
+    expect result: { root: { kind: mark }, all: [], again: [], names: [], where: { kind: nowhere }, tint: red }
+
+test "a deep forest" for weighed:
+    depth: 300
+    t: red
+    expect result: 3127901
+
+test "nodes of every option (fails on purpose: the result shows it)" for scattered:
+    n: 6
+    expect result: []
+
+test "a tree held once, and lists two records deep (fails on purpose: the result shows it)" for packed:
+    depth: 4
+    expect result: { top: { kind: mark }, inner: { spots: [], nodes: [], words: [] } }
+
+test "many nodes" for scattered:
+    n: 0
+    expect result: []
+
+test "spots kept in place" for spots:
+    n: 4
+    expect result: [{ kind: here, line: 1, col: 2 }, { kind: here, line: 2, col: 4 }, { kind: nowhere }, { kind: here, line: 4, col: 8 }]
+
+test "a spot" for one_spot:
+    n: 3
+    expect result: { kind: here, line: 3, col: 1 }
+
+test "no spot" for one_spot:
+    n: 0
+    expect result: missing
+
+test "records with a field their type does not declare (fails on purpose: the result shows it)" for tagged:
+    n: 4
+    expect result: { tags: [], count: 0 }

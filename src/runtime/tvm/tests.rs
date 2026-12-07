@@ -1372,6 +1372,63 @@ fn miri_crossings_let_go() {
     assert_eq!(first.get("label"), None);
 }
 
+/// A tree of choices with fields given back by a run (spec/typed.md
+/// §6.41): its blocks held once taken apart as they are made `Value`s
+/// (texts moved, each block freed as it is read), a leaf held twice read
+/// and let go, lists two records deep, an option without fields, optional
+/// fields there and left out, each node's `kind` among its fields in the
+/// order of their names. The same as the virtual machine, no block left.
+/// Small enough for Miri.
+const TAKEN: &str = r#"
+node is one of:
+    leaf has:
+        text: text
+        at: integer
+    branch has:
+        kids: list of node
+        label: text
+        weight: integer, optional
+    first has:
+        a: integer
+    mark
+
+shelf has:
+    nodes: list of node
+    words: list of text
+
+pack has:
+    top: node
+    inner: shelf
+
+flow packed depth as integer, gives pack:
+    set twice to node.leaf { text: "a leaf held twice, longer than fourteen", at: 0 }
+    set n to node.leaf { text: "ü", at: depth }
+    for each i from 1 to depth:
+        set kids to [node.first { a: i }, n, twice]
+        if rem(i, 2) is 0:
+            add node.mark to kids
+            set n to node.branch { kids: kids, label: "level " + text_of(i), weight: i }
+        else:
+            set n to node.branch { kids: kids, label: "b" }
+    set nodes to [twice, node.mark, node.branch { kids: [], label: "" }]
+    finish with pack:
+        top: n
+        inner: shelf { nodes: nodes, words: ["a", "a word longer than fourteen bytes"] }
+"#;
+
+#[test]
+fn miri_given_back_taken() {
+    let (p, diags) = from_memory(&[("main.prom", TAKEN)]);
+    assert!(diags.is_empty(), "{diags:?}");
+    count_blocks(true);
+    for depth in [0, 1, 3] {
+        let inputs = [("depth".to_string(), Value::Int(depth))];
+        let want = run(&p, Engine::VmDyn, "packed", &inputs, true);
+        let got = run(&p, Engine::Vm, "packed", &inputs, true);
+        assert!(same(&want, &got), "{depth}: {want:?} / {got:?}");
+    }
+}
+
 /// Values shared by the branches of `together` that run at the same time
 /// (spec/typed.md §4.5): lists, records, tables, choices with fields and
 /// long texts that every branch reads, copies into values of its own, and

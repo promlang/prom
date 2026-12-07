@@ -15,7 +15,7 @@
 //! `FromDyn` fills zeroed memory, links each block in as soon as it is
 //! made, and on a failure the caller drops what is there.
 
-use super::layout::{Kind, Layouts, Niche, Ptr, Variant};
+use super::layout::{Direct, Kind, Layouts, Niche, Ptr, Variant};
 use crate::types::TypeId;
 use crate::value::count;
 use crate::value::{Entries, Name, TEXT_DATA_AT, TableHasher, Text, Value, name_kind};
@@ -1671,6 +1671,18 @@ unsafe fn crossing_block(kind: &Kind, p: *const u8) -> Option<*mut u8> {
     (!b.is_null() && b != empty_list()).then_some(b)
 }
 
+/// Whether `b` is a block (not null) held by one holder alone, on this
+/// thread (a count of 1: not shared between threads, not immortal).
+///
+/// # Safety
+///
+/// `b` is null or a live block.
+#[inline]
+unsafe fn held_alone(b: *mut u8) -> bool {
+    // SAFETY: every block starts with its count.
+    !b.is_null() && count::get(unsafe { &*(b as *const AtomicIsize) }) == 1
+}
+
 #[inline]
 unsafe fn rd_ptr(p: *const u8) -> *mut u8 {
     // SAFETY: the caller gives the address of a pointer word.
@@ -1695,6 +1707,19 @@ unsafe fn text_shared(p: *const u8) -> bool {
 /// The word of option `n` of a choice.
 fn option_word(n: usize) -> *mut u8 {
     ptr::without_provenance_mut((n << 1) | 1)
+}
+
+/// Whether the body (of layout `body`) at `base` holds fields its type does
+/// not declare: its `extra` word is there and not null.
+///
+/// # Safety
+///
+/// A body of `body`'s layout at `base`.
+#[inline]
+unsafe fn has_extra(body: &super::layout::Body, base: *const u8) -> bool {
+    // SAFETY: the `extra` word of the body, when it has one.
+    body.extra
+        .is_some_and(|x| unsafe { !rd_ptr(base.add(x)).is_null() })
 }
 
 /// The record a value of a choice with fields is, as today: its `kind`
@@ -2270,6 +2295,225 @@ impl Layouts {
         v
     }
 
+    /// [`Layouts::to_dyn_in`] of a value given away: its `Value`, the value
+    /// at `p` dropped as by [`Layouts::drop_value`]. One walk does both:
+    /// a block held only by this value, which no crossing keeps, has its
+    /// parts taken (texts moved, not counted again and let go) as its
+    /// `Value` is made, then is freed, its parts already gone; other
+    /// blocks are converted, then let go (spec/typed.md §6.41).
+    ///
+    /// # Safety
+    ///
+    /// As [`Layouts::to_dyn_in`]; the value at `p` is the caller's, and is
+    /// to be forgotten after.
+    pub(crate) unsafe fn take_dyn_in(
+        &self,
+        t: TypeId,
+        p: *mut u8,
+        cx: Option<&mut Crossings>,
+    ) -> Value {
+        // SAFETY: as the caller promises.
+        unsafe { self.take_in(reuse::here(), t, p, cx) }
+    }
+
+    /// [`Layouts::take_dyn_in`] with this thread's arena found.
+    ///
+    /// # Safety
+    ///
+    /// As [`Layouts::take_dyn_in`].
+    unsafe fn take_in(
+        &self,
+        here: reuse::Here,
+        t: TypeId,
+        p: *mut u8,
+        mut cx: Option<&mut Crossings>,
+    ) -> Value {
+        let kind = &self.get(t).kind;
+        // A block that crossed before, or one that is kept now: as before.
+        if let Some(c) = cx.as_deref_mut()
+            && (c.keeps(kind)
+                || unsafe { crossing_block(kind, p) }
+                    .is_some_and(|b| c.values.contains_key(&(b.addr(), t.0))))
+        {
+            // SAFETY: as the caller promises.
+            unsafe {
+                let v = self.to_dyn_in(t, p, Some(c));
+                self.drop_ptrs(here, &self.get(t).pointers, p);
+                return v;
+            }
+        }
+        if let Some(c) = cx.as_deref_mut() {
+            c.depth += 1;
+        }
+        // SAFETY: as the caller promises.
+        let v = unsafe { self.take_dyn_new(here, t, kind, p, cx.as_deref_mut()) };
+        if let Some(c) = cx {
+            c.depth -= 1;
+        }
+        v
+    }
+
+    /// [`Layouts::take_dyn_in`] of a value no crossing has or keeps.
+    ///
+    /// # Safety
+    ///
+    /// As [`Layouts::take_dyn_in`]; `kind` is `t`'s.
+    unsafe fn take_dyn_new(
+        &self,
+        here: reuse::Here,
+        t: TypeId,
+        kind: &Kind,
+        p: *mut u8,
+        mut cx: Option<&mut Crossings>,
+    ) -> Value {
+        // SAFETY: as the caller promises.
+        unsafe {
+            match kind {
+                Kind::Text => return Value::Text(ptr::read(p as *const Text)),
+                Kind::Dyn => return ptr::read(p as *const Value),
+                Kind::Optional { inner, niche } => {
+                    if !self.is_missing(t, p) {
+                        let at = match niche {
+                            Niche::Flag { at, .. } => *at,
+                            _ => 0,
+                        };
+                        return self.take_in(here, *inner, p.add(at), cx);
+                    }
+                }
+                Kind::Record { body, boxed: false } if !has_extra(body, p) => {
+                    return self.take_fields(here, body, p, None, cx);
+                }
+                Kind::Record { body, boxed: true } => {
+                    let b = rd_ptr(p);
+                    if held_alone(b) && !has_extra(body, b.add(HEAD)) {
+                        let v = self.take_fields(here, body, b.add(HEAD), None, cx);
+                        free_block_in(here, b, HEAD + body.size);
+                        return v;
+                    }
+                }
+                Kind::Variant(v) if v.in_place => {
+                    if let (base, Some(option)) = v.option_at(p)
+                        && let Some(at) = v.options[option].kind_at
+                        && !has_extra(&v.options[option].body, base)
+                    {
+                        let o = &v.options[option];
+                        return self.take_fields(
+                            here,
+                            &o.body,
+                            base.cast_mut(),
+                            Some((at as usize, &o.name)),
+                            cx,
+                        );
+                    }
+                }
+                Kind::Variant(v) => {
+                    let b = rd_ptr(p);
+                    if held_alone(b)
+                        && let (base, Some(option)) = v.option_at(p)
+                        && let Some(at) = v.options[option].kind_at
+                        && !has_extra(&v.options[option].body, base)
+                    {
+                        let o = &v.options[option];
+                        let out = self.take_fields(
+                            here,
+                            &o.body,
+                            base.cast_mut(),
+                            Some((at as usize, &o.name)),
+                            cx,
+                        );
+                        free_block_in(here, b, HEAD + o.body.size);
+                        return out;
+                    }
+                }
+                Kind::List { item } => {
+                    let b = rd_ptr(p);
+                    if b != empty_list() && held_alone(b) {
+                        let (len, cap) = list_len_cap(b);
+                        let size = self.get(*item).size;
+                        let items: Vec<Value> = (0..len)
+                            .map(|i| {
+                                self.take_in(
+                                    here,
+                                    *item,
+                                    b.add(LIST_ITEMS + i * size),
+                                    cx.as_deref_mut(),
+                                )
+                            })
+                            .collect();
+                        free_block_in(here, b, LIST_ITEMS + cap * size);
+                        return Value::list(items);
+                    }
+                }
+                _ => {}
+            }
+            // Anything else: converted, then let go.
+            let v = self.to_dyn_new(t, p, cx);
+            self.drop_ptrs(here, &self.get(t).pointers, p);
+            v
+        }
+    }
+
+    /// [`Layouts::fields_to_dyn`] of a body given away: each field's
+    /// `Value` taken ([`Layouts::take_dyn_in`]), a field left out dropped.
+    ///
+    /// # Safety
+    ///
+    /// As [`Layouts::fields_to_dyn`]; the body is the caller's, and is to
+    /// be forgotten after (its block freed, if it has one).
+    unsafe fn take_fields(
+        &self,
+        here: reuse::Here,
+        body: &super::layout::Body,
+        base: *mut u8,
+        kind: Option<(usize, &Text)>,
+        mut cx: Option<&mut Crossings>,
+    ) -> Value {
+        let cap = body.fields.len() + kind.is_some() as usize;
+        let mut r = crate::value::Record::with_capacity(cap);
+        let room = r.room();
+        let mut n = 0;
+        let (kind_at, answer) = match kind {
+            Some((at, answer)) => (at, Some(answer)),
+            None => (usize::MAX, None),
+        };
+        // SAFETY: a body of `body`'s layout at `base`, the caller's; the
+        // record has room for each field and the answer, written once each
+        // in the order of their names, and counted at the end.
+        unsafe {
+            for (k, &i) in body.by_name.iter().enumerate() {
+                if k == kind_at
+                    && let Some(a) = answer
+                {
+                    room.add(n).write((name_kind(), Value::Choice(a.clone())));
+                    n += 1;
+                }
+                let f = &body.fields[i as usize];
+                let at = base.add(f.offset);
+                if f.bit.is_some_and(|b| bit(base.add(body.absent), b)) {
+                    self.drop_ptrs(here, &self.get(f.ty).pointers, at);
+                    continue;
+                }
+                let v = match f.direct {
+                    Direct::Integer => Value::Int((at as *const i64).read()),
+                    Direct::YesNo => Value::Bool(*at != 0),
+                    Direct::Text => Value::Text(ptr::read(at as *const Text)),
+                    Direct::No => self.take_in(here, f.ty, at, cx.as_deref_mut()),
+                };
+                room.add(n).write((f.name.clone(), v));
+                n += 1;
+            }
+            if kind_at >= body.by_name.len()
+                && let Some(a) = answer
+            {
+                room.add(n).write((name_kind(), Value::Choice(a.clone())));
+                n += 1;
+            }
+            debug_assert!(n <= cap);
+            r.set_len(n);
+        }
+        Value::Record(r)
+    }
+
     unsafe fn to_dyn_new(&self, t: TypeId, p: *const u8, mut cx: Option<&mut Crossings>) -> Value {
         // SAFETY: as the caller promises.
         unsafe {
@@ -2358,6 +2602,14 @@ impl Layouts {
                             out.push((name_kind(), Value::Choice(text)));
                             extra_to_dyn(base.add(OUTSIDE_EXTRA), &mut out);
                         }
+                        Some(option)
+                            if v.options[option].kind_at.is_some()
+                                && !has_extra(&v.options[option].body, base) =>
+                        {
+                            let o = &v.options[option];
+                            let kind = (o.kind_at.unwrap_or(0) as usize, &o.name);
+                            return self.fields_to_dyn(&o.body, base, Some(kind), cx);
+                        }
                         Some(option) => {
                             let o = &v.options[option];
                             out.push((name_kind(), Value::Choice(o.name.clone())));
@@ -2395,45 +2647,80 @@ impl Layouts {
         &self,
         body: &super::layout::Body,
         base: *const u8,
-        mut cx: Option<&mut Crossings>,
+        cx: Option<&mut Crossings>,
     ) -> Value {
         // SAFETY: a body of `body`'s layout at `base`.
         unsafe {
-            if body.extra.is_some_and(|x| !rd_ptr(base.add(x)).is_null()) {
+            if has_extra(body, base) {
                 let mut out = Vec::with_capacity(body.fields.len() + 1);
                 self.body_to_dyn(body, base, &mut out, cx);
                 return sorted_record(out);
             }
-            let mut r = crate::value::Record::with_capacity(body.fields.len());
-            for &i in body.by_name.iter() {
+            self.fields_to_dyn(body, base, None, cx)
+        }
+    }
+
+    /// The `Value` of the body (of layout `body`, without extra fields) at
+    /// `base`: its fields written straight into the record, in the order
+    /// of their names (`by_name`); with `kind`, an option of a choice with
+    /// fields, whose answer is the field `kind`, written among them where
+    /// its name goes (after that many of them).
+    ///
+    /// # Safety
+    ///
+    /// A body of `body`'s layout at `base`, whose `extra` word, if it has
+    /// one, is null; no field of `body` is named `kind` when `kind` is
+    /// given.
+    unsafe fn fields_to_dyn(
+        &self,
+        body: &super::layout::Body,
+        base: *const u8,
+        kind: Option<(usize, &Text)>,
+        mut cx: Option<&mut Crossings>,
+    ) -> Value {
+        let cap = body.fields.len() + kind.is_some() as usize;
+        let mut r = crate::value::Record::with_capacity(cap);
+        let room = r.room();
+        let mut n = 0;
+        let (kind_at, answer) = match kind {
+            Some((at, answer)) => (at, Some(answer)),
+            None => (usize::MAX, None),
+        };
+        // SAFETY: a body of `body`'s layout at `base`; the record has room
+        // for each field and the answer, written once each in the order of
+        // their names, and counted at the end.
+        unsafe {
+            for (k, &i) in body.by_name.iter().enumerate() {
+                if k == kind_at
+                    && let Some(a) = answer
+                {
+                    room.add(n).write((name_kind(), Value::Choice(a.clone())));
+                    n += 1;
+                }
                 let f = &body.fields[i as usize];
                 if f.bit.is_some_and(|b| bit(base.add(body.absent), b)) {
                     continue;
                 }
-                let v = self.field_to_dyn(f.ty, base.add(f.offset), cx.as_deref_mut());
-                r.push_last(f.name.clone(), v);
+                let at = base.add(f.offset);
+                let v = match f.direct {
+                    Direct::Integer => Value::Int((at as *const i64).read()),
+                    Direct::YesNo => Value::Bool(*at != 0),
+                    Direct::Text => Value::Text((*(at as *const Text)).clone()),
+                    Direct::No => self.to_dyn_in(f.ty, at, cx.as_deref_mut()),
+                };
+                room.add(n).write((f.name.clone(), v));
+                n += 1;
             }
-            Value::Record(r)
-        }
-    }
-
-    /// [`Layouts::to_dyn_in`] of a field: integers, yes/no and texts made
-    /// here, without looking for a crossing (they are never one).
-    ///
-    /// # Safety
-    ///
-    /// As [`Layouts::to_dyn_in`].
-    #[inline(always)]
-    unsafe fn field_to_dyn(&self, t: TypeId, p: *const u8, cx: Option<&mut Crossings>) -> Value {
-        // SAFETY: as the caller promises.
-        unsafe {
-            match &self.get(t).kind {
-                Kind::Integer => Value::Int((p as *const i64).read()),
-                Kind::YesNo => Value::Bool(*p != 0),
-                Kind::Text => Value::Text((*(p as *const Text)).clone()),
-                _ => self.to_dyn_in(t, p, cx),
+            if kind_at >= body.by_name.len()
+                && let Some(a) = answer
+            {
+                room.add(n).write((name_kind(), Value::Choice(a.clone())));
+                n += 1;
             }
+            debug_assert!(n <= cap);
+            r.set_len(n);
         }
+        Value::Record(r)
     }
 
     unsafe fn body_to_dyn(

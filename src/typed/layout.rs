@@ -167,6 +167,20 @@ pub struct Field {
     pub offset: usize,
     /// For an optional field, the number of its bit.
     pub bit: Option<u32>,
+    /// What its type is, when it is made a `Value` from its bytes alone
+    /// (an integer, yes/no or a text), so that `ToDyn` need not look at
+    /// its type's layout.
+    pub direct: Direct,
+}
+
+/// [`Field::direct`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Direct {
+    Integer,
+    YesNo,
+    Text,
+    /// Anything else: its type's layout says.
+    No,
 }
 
 impl Body {
@@ -234,6 +248,10 @@ pub struct VariantOption {
     /// while the layouts live, given for every value of the option that
     /// has no extra fields (no allocation).
     pub fixed: Option<mem::Fixed>,
+    /// Where the field `kind` goes among the fields in the order of their
+    /// names ([`Body::by_name`]): how many of them come before it. `None`
+    /// when the option has a field of that name itself.
+    pub kind_at: Option<u32>,
 }
 
 /// The hasher of [`Body::index`]: names of fields are short and come from
@@ -691,11 +709,18 @@ impl Builder<'_> {
                 bits += 1;
                 bits - 1
             });
+            let direct = match self.types.get(*t) {
+                Type::Integer => Direct::Integer,
+                Type::YesNo => Direct::YesNo,
+                Type::Text => Direct::Text,
+                _ => Direct::No,
+            };
             out.push(Field {
                 name: name(n),
                 ty: *t,
                 offset: offsets[i],
                 bit,
+                direct,
             });
         }
         if let Some(x) = extra {
@@ -752,10 +777,16 @@ impl Builder<'_> {
                     }
                     false => fields.is_empty().then(|| mem::Fixed::option(k, body.size)),
                 };
+                let kind_at = body.field("kind").is_none().then(|| {
+                    body.by_name
+                        .partition_point(|&i| body.fields[i as usize].name.as_str() < "kind")
+                        as u32
+                });
                 VariantOption {
                     name: Text::from(n.as_str()),
                     body,
                     fixed,
+                    kind_at,
                 }
             })
             .collect();

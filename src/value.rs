@@ -754,6 +754,32 @@ impl Record {
         }
     }
 
+    /// The room for this record's fields, to write them in place, in the
+    /// order of their names, from the first, in a record no other value
+    /// shares, with no fields yet: how many were written is given to
+    /// [`Record::set_len`] after. Until then the record has none (a
+    /// field written and not counted is never dropped).
+    #[inline(always)]
+    pub(crate) fn room(&mut self) -> *mut (Name, Value) {
+        debug_assert!(self.is_unique() && self.head().len == 0);
+        self.base()
+    }
+
+    /// Counts the first `len` fields written in [`Record::room`].
+    ///
+    /// # Safety
+    ///
+    /// The first `len` fields, `len` at most the record's room, were
+    /// written there, each name once, in the order of the names.
+    #[inline(always)]
+    pub(crate) unsafe fn set_len(&mut self, len: usize) {
+        debug_assert!(len <= self.head().cap as usize);
+        // SAFETY: the record is not shared; its first `len` fields are
+        // written.
+        unsafe { (*self.ptr.as_ptr()).len = len as u32 };
+        debug_assert!(self.as_slice().windows(2).all(|w| *w[0].0 < *w[1].0));
+    }
+
     /// Room for `more` fields more, in a record no other value shares.
     #[cold]
     fn grow(&mut self, more: usize) {
