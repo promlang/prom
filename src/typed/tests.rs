@@ -970,9 +970,12 @@ fn blocks_made_here_and_freed_there_stay_bounded() {
     producer.join().expect("the producer");
     consumer.join().expect("the consumer");
     let carved = mem::blocks_carved(SIZE) - before;
-    // At most the blocks held at once, and 64 on each thread's list.
+    // At most the blocks held at once, and 64 on each thread's list. The
+    // count is the process's: tests running at the same time may carve
+    // blocks of this size too, so the bound allows twice the blocks held at
+    // once. Blocks never reused would be `per_round * rounds` (100 000).
     assert!(
-        carved <= per_round + 2 * 64,
+        carved <= 2 * per_round + 2 * 64,
         "{carved} blocks carved for {rounds} rounds of {per_round}"
     );
 }
