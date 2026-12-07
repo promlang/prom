@@ -248,17 +248,22 @@ unsafe impl Send for Native {}
 // SAFETY: as above.
 unsafe impl Sync for Native {}
 
-impl Drop for Native {
-    fn drop(&mut self) {
+impl Native {
+    /// Stops the thread that compiles flows meanwhile, if there is one,
+    /// and waits for it (what it was writing to the cache is written
+    /// whole or not at all).
+    pub(crate) fn stop_worker(&self) {
         self.stop.store(true, Ordering::Relaxed);
-        let worker = self
-            .worker
-            .get_mut()
-            .unwrap_or_else(|e| e.into_inner())
-            .take();
+        let worker = self.worker.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(w) = worker {
             let _ = w.join();
         }
+    }
+}
+
+impl Drop for Native {
+    fn drop(&mut self) {
+        self.stop_worker();
         let module = self
             .module
             .get_mut()
@@ -1635,7 +1640,7 @@ pub(crate) fn fingerprint(prog: &Program, k: usize) -> u128 {
         }
         g.tir.gives.0.hash(h);
     }
-    h.fingerprint("typed-native flow 15")
+    h.fingerprint("typed-native flow 16")
 }
 
 /// The layouts of every type of the project, hashed (in the cache's key:
@@ -1772,8 +1777,30 @@ pub(super) type FlowCode = Vec<Option<(u128, bool)>>;
 /// over.
 const PACK: &str = "the code of the program";
 
-/// The version of the payload of a pack.
-const PACK_FORMAT: u64 = 1;
+/// The version of the payload of a pack: 2 since a pack says which kept
+/// TIR it is the code of (spec/typed.md §6.36).
+const PACK_FORMAT: u64 = 2;
+
+/// Where a pack's binding ([`pack_binding`]) is in its payload: after the
+/// format's number (one byte).
+const PACK_BOUND_AT: usize = 1;
+const _: () = assert!(PACK_FORMAT < 0x80);
+
+/// What binds a pack to the TIR of program `prog` when its flows were read
+/// from where the project keeps them: the checksum of the bytes they were
+/// read from, with the level they are compiled at (which picks the flows
+/// compiled at `speed` without changing the cache's key); 0 for a program
+/// made in this process. A pack bound to a program's binding is the code
+/// of that program's TIR as it was checked when the binding was written:
+/// the same key (build, sources, target, layouts) and the same bytes of
+/// TIR read the same, so its flows' fingerprints are those the pack was
+/// found to have, and need not be made again.
+pub(super) fn pack_binding(prog: &Program) -> u64 {
+    use crate::cache::bytes::{FNV_START, fnv};
+    prog.kept_sum.map_or(0, |s| {
+        fnv(fnv(FNV_START, &s.to_le_bytes()), opt_level().as_bytes()) | 1
+    })
+}
 
 /// The fingerprint of a whole program's code: of every flow, whether it is
 /// compiled and what from.
@@ -1791,11 +1818,19 @@ pub(super) fn compiled_flows(fps: &FlowCode) -> Vec<(usize, u128, bool)> {
         .collect()
 }
 
-/// The payload of a pack: the program's fingerprint, then for each flow
-/// compiled, in order, its number, fingerprint, level and code.
-pub(super) fn encode_pack(program: u128, fps: &FlowCode, code: &[Option<&Machine>]) -> Vec<u8> {
+/// The payload of a pack: its binding ([`pack_binding`], 0 for none), the
+/// program's fingerprint, then for each flow compiled, in order, its
+/// number, fingerprint, level and code.
+pub(super) fn encode_pack(
+    bound: u64,
+    program: u128,
+    fps: &FlowCode,
+    code: &[Option<&Machine>],
+) -> Vec<u8> {
     let mut w = crate::cache::bytes::Writer::default();
     w.uint(PACK_FORMAT);
+    debug_assert_eq!(w.buf.len(), PACK_BOUND_AT);
+    w.buf.extend_from_slice(&bound.to_le_bytes());
     w.buf.extend_from_slice(&program.to_le_bytes());
     w.len(fps.iter().flatten().count());
     for (k, (fp, m)) in fps.iter().zip(code).enumerate() {
@@ -1812,9 +1847,10 @@ pub(super) fn encode_pack(program: u128, fps: &FlowCode, code: &[Option<&Machine
     w.buf
 }
 
-/// A pack read: the fingerprint of the program it is the code of, and for
-/// each flow compiled, its number, fingerprint, level and code.
+/// A pack read: its binding, the fingerprint of the program it is the code
+/// of, and for each flow compiled, its number, fingerprint, level and code.
 pub(super) struct Pack {
+    pub bound: u64,
     pub program: u128,
     pub flows: Vec<(usize, u128, bool, Machine)>,
 }
@@ -1827,6 +1863,7 @@ pub(super) fn decode_pack(bytes: &[u8]) -> Option<Pack> {
     if r.uint()? != PACK_FORMAT {
         return None;
     }
+    let bound = u64::from_le_bytes(r.bytes(8)?.try_into().ok()?);
     let program = u128_of(r.bytes(16)?)?;
     let n = r.len()?;
     let mut flows: Vec<(usize, u128, bool, Machine)> = Vec::with_capacity(n);
@@ -1844,7 +1881,11 @@ pub(super) fn decode_pack(bytes: &[u8]) -> Option<Pack> {
         let len = r.len()?;
         flows.push((k, fp, speed, Machine::decode(r.bytes(len)?)?));
     }
-    r.at_end().then_some(Pack { program, flows })
+    r.at_end().then_some(Pack {
+        bound,
+        program,
+        flows,
+    })
 }
 
 /// Whether a pack of the program of fingerprint `packed` with the code of
@@ -1866,6 +1907,7 @@ pub(super) fn pack_is_for(
 pub(crate) struct LoadedPack {
     /// The layouts its key was made with.
     layouts: Arc<Layouts>,
+    bound: u64,
     program: u128,
     flows: Vec<(usize, u128, bool)>,
     /// The code of each of `flows`, in `jit`.
@@ -1873,6 +1915,8 @@ pub(crate) struct LoadedPack {
     inline: usize,
     kernel: usize,
     jit: JITModule,
+    /// Its entry: where it is, its key and its payload (to bind it).
+    entry: (PathBuf, String, crate::cache::Payload),
 }
 
 // SAFETY: the module is only ever used by one thread at a time (the one
@@ -1885,6 +1929,30 @@ impl LoadedPack {
     /// fingerprint `program`, whose flows are compiled from `fps`.
     fn is_for(&self, layouts: &Arc<Layouts>, program: u128, fps: &FlowCode) -> bool {
         Arc::ptr_eq(&self.layouts, layouts) && pack_is_for(self.program, &self.flows, program, fps)
+    }
+
+    /// Whether this is bound to `prog` ([`pack_binding`]): the code of its
+    /// TIR, its fingerprints not made. Its flows must still be those
+    /// `prog` compiles, each once.
+    fn bound_to(&self, prog: &Program) -> bool {
+        let bound = pack_binding(prog);
+        bound != 0
+            && self.bound == bound
+            && Arc::ptr_eq(&self.layouts, &prog.layouts)
+            && self.flows.len() == prog.flows.iter().filter(|f| compiles(f)).count()
+            && self
+                .flows
+                .iter()
+                .all(|&(k, ..)| prog.flows.get(k).is_some_and(compiles))
+    }
+
+    /// Writes its entry again bound to `bound` (it was found to be the code
+    /// of a program of that binding).
+    fn bind(&self, bound: u64) {
+        let (path, key, payload) = &self.entry;
+        let mut bytes = payload.to_vec();
+        bytes[PACK_BOUND_AT..PACK_BOUND_AT + 8].copy_from_slice(&bound.to_le_bytes());
+        write_entry(path, key, PACK, &bytes);
     }
 
     /// Lets the code go: none of it was put in place.
@@ -1904,7 +1972,8 @@ fn load_pack(
 ) -> Option<LoadedPack> {
     let key = cache_key(&**isa, layouts_fingerprint(layouts));
     let path = entry_path(root, "native", &key, PACK);
-    let pack = decode_pack(&read_entry(&path, &key, PACK)?)?;
+    let payload = read_entry(&path, &key, PACK)?;
+    let pack = decode_pack(&payload)?;
     let mut jit = JITModule::new(JITBuilder::with_isa(isa.clone(), default_libcall_names()));
     let sig = codegen::flow_signature(isa.default_call_conv(), 0);
     let (mut inline, mut kernel) = (0, 0);
@@ -1938,6 +2007,7 @@ fn load_pack(
         .collect();
     Some(LoadedPack {
         layouts: layouts.clone(),
+        bound: pack.bound,
         program: pack.program,
         flows: pack
             .flows
@@ -1948,6 +2018,7 @@ fn load_pack(
         inline,
         kernel,
         jit,
+        entry: (path, key, payload),
     })
 }
 
@@ -2057,22 +2128,49 @@ fn compile_all(
     let mut whole = false;
     match host_isa(false) {
         Ok(isa) => {
-            let mut fps: FlowCode = vec![None; n];
-            super::super::tir::par_each(&mut fps, |k, out| {
-                let fl = &prog.flows[k];
-                if compiles(fl) {
-                    *out = Some((fingerprint(prog, k), at_speed(fl)));
-                }
-            });
-            let program = program_fingerprint(&fps);
-            let loaded = match ahead {
+            let mut ahead = ahead;
+            let mut take_pack = || match ahead.take() {
                 Some(h) => h.join().ok().flatten(),
                 None => root
                     .as_ref()
                     .and_then(|r| load_pack(&prog.layouts, r, &isa)),
             };
-            match loaded {
-                Some(l) if l.is_for(&prog.layouts, program, &fps) => {
+            // A program read from where the project keeps it takes the pack
+            // bound to the very bytes it was read from without making the
+            // fingerprints of its flows (§6.36); any other looks for the
+            // pack once they are made, while it is read.
+            let bound = pack_binding(prog);
+            let mut loaded = (bound != 0).then(&mut take_pack).flatten();
+            let made = match &loaded {
+                Some(l) if l.bound_to(prog) => None,
+                _ => {
+                    let mut fps: FlowCode = vec![None; n];
+                    super::super::tir::par_each(&mut fps, |k, out| {
+                        let fl = &prog.flows[k];
+                        if compiles(fl) {
+                            *out = Some((fingerprint(prog, k), at_speed(fl)));
+                        }
+                    });
+                    let program = program_fingerprint(&fps);
+                    if bound == 0 {
+                        loaded = take_pack();
+                    }
+                    Some((fps, program))
+                }
+            };
+            let fits = match (&loaded, &made) {
+                (Some(_), None) => true,
+                (Some(l), Some((fps, program))) => {
+                    let fits = l.is_for(&prog.layouts, *program, fps);
+                    if fits && bound != 0 {
+                        l.bind(bound);
+                    }
+                    fits
+                }
+                _ => false,
+            };
+            match (loaded, made) {
+                (Some(l), _) if fits => {
                     for (&(k, ..), &f) in l.flows.iter().zip(&l.code) {
                         native.envs[k].install(f);
                     }
@@ -2090,11 +2188,13 @@ fn compile_all(
                     native.ready.store(true, Ordering::Release);
                     whole = true;
                 }
-                other => {
+                (other, made) => {
                     if let Some(l) = other {
                         l.free();
                     }
-                    let flows = compile_flows(prog, native, root.as_ref(), &isa, &fps, program);
+                    let (fps, program) = made.expect("fingerprints made for a pack not taken");
+                    let flows =
+                        compile_flows(prog, native, root.as_ref(), &isa, &fps, program, bound);
                     (compiled, cached, inline, kernel) = flows.0;
                     why = flows.1;
                 }
@@ -2144,6 +2244,7 @@ fn compile_flows(
     isa: &OwnedTargetIsa,
     fps: &FlowCode,
     program: u128,
+    bound: u64,
 ) -> Compiled {
     let n = prog.flows.len();
     let (mut compiled, mut cached, mut inline, mut kernel) = (0, 0, 0, 0);
@@ -2250,7 +2351,7 @@ fn compile_flows(
         .all(|(f, m)| f.is_some() == m.is_some());
     if let (Some(root), Some(key), true, true) = (root, &key, whole, loaded) {
         let path = entry_path(root, "native", key, PACK);
-        write_entry(&path, key, PACK, &encode_pack(program, fps, &code));
+        write_entry(&path, key, PACK, &encode_pack(bound, program, fps, &code));
     }
     ((compiled, cached, inline, kernel), why)
 }

@@ -243,6 +243,11 @@ pub(crate) struct Program {
     /// between processes ([`Shapes::keep_program_in`]): then its TIR names
     /// the table kept with them, else the checker's ([`Program::types`]).
     kept: bool,
+    /// When its flows were read from where the project keeps them: the
+    /// checksum of the bytes they were read from. Code made for a program
+    /// read from bytes of the same checksum, under the same key, is this
+    /// program's (spec/typed.md §6.36).
+    pub(crate) kept_sum: Option<u64>,
     /// The crossings ([`crate::typed::Crossings`]) runs of the project
     /// keep from one to the next.
     crossings: std::sync::Mutex<crate::typed::Crossings>,
@@ -279,6 +284,9 @@ unsafe impl Sync for Program {}
 pub(crate) struct KeptProgram {
     types: crate::types::Types,
     layouts: Arc<Layouts>,
+    /// The checksum of the entry's payload: which bytes its flows are
+    /// read from ([`Program::kept_sum`]).
+    sum: u64,
     #[cfg(not(target_arch = "wasm32"))]
     flows: Mutex<Option<(crate::cache::Payload, usize)>>,
 }
@@ -291,6 +299,7 @@ pub(crate) struct KeptProgram {
 pub(crate) struct KeptRead {
     types: crate::types::Types,
     layouts: Arc<Layouts>,
+    sum: u64,
     payload: crate::cache::Payload,
     at: usize,
 }
@@ -305,6 +314,7 @@ fn read_kept(root: &std::path::Path, key: &str) -> Option<KeptRead> {
     Some(KeptRead {
         layouts: Arc::new(Layouts::with_closed(&types, &closed)),
         types,
+        sum: payload.sum(),
         payload,
         at,
     })
@@ -1141,6 +1151,7 @@ impl<'p> Runtime<'p, '_> {
             .map(|r| KeptProgram {
                 types: r.types,
                 layouts: r.layouts,
+                sum: r.sum,
                 flows: Mutex::new(Some((r.payload, r.at))),
             });
         if std::env::var_os("PROM_TYPED_STATS").is_some() {
@@ -1442,6 +1453,7 @@ impl<'p> Runtime<'p, '_> {
         #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
         let mut prog = self.program_of(types, layouts, tirs, &unsound);
         prog.kept = from_kept;
+        prog.kept_sum = kept.filter(|_| from_kept).map(|k| k.sum);
         lap("code");
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -1582,6 +1594,7 @@ impl<'p> Runtime<'p, '_> {
             schemas,
             made_us: 0,
             kept: false,
+            kept_sum: None,
             crossings: Default::default(),
         }
     }

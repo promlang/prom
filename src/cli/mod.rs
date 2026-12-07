@@ -592,9 +592,19 @@ fn load_checked_with(
 ) -> Option<(Project, Calls)> {
     let color = std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none();
     let cwd = std::env::current_dir().unwrap_or_default();
+    // The typed program kept in the project's cache is read on a thread of
+    // its own while the project is checked (spec/typed.md §6.36).
+    let keeps = |p: &Project| use_cache && !p.in_memory;
+    let mut ahead = None;
     let (project, diagnostics, calls) = match front {
         Front::Rust => {
-            let report = check_json::run_cached(path, &parse_cache(use_cache));
+            let report = check_json::run_cached_then(path, &parse_cache(use_cache), |p| {
+                if keeps(p) && crate::runtime::Engine::default_engine().takes_typed() {
+                    let key = project_program_key(p);
+                    let read = crate::runtime::KeptAhead::start(p.root.clone(), key.clone());
+                    ahead = Some((key, read));
+                }
+            });
             (report.project, report.diagnostics, report.result.calls)
         }
         Front::Prom => prom_front(path, use_cache, &cwd, want_calls)?,
@@ -620,9 +630,12 @@ fn load_checked_with(
     // the project's cache too, as the selfhost programs keep theirs
     // (spec/typed.md §6.10, §6.25): a run that finds it does not lower,
     // own and verify every flow again.
-    if use_cache && !project.in_memory {
-        let key = project_program_key(&project);
+    if keeps(&project) {
+        let (key, read) = ahead.unwrap_or_else(|| (project_program_key(&project), None));
         project.shapes.keep_program_in(project.root.clone(), key);
+        if let Some(read) = read {
+            project.shapes.read_program_ahead(read);
+        }
     }
     Some((project, calls))
 }
@@ -1027,7 +1040,7 @@ pub(crate) fn run_flow(cmd: &str, args: &[String], built: Option<(Project, Strin
             &project, m, flow, &inputs, &result, entries, clock, how, color,
         );
     }
-    match result {
+    let code = match result {
         Ok(Value::Missing) => ExitCode::SUCCESS,
         Ok(Value::Text(s)) => {
             println!("{s}");
@@ -1048,7 +1061,15 @@ pub(crate) fn run_flow(cmd: &str, args: &[String], built: Option<(Project, Strin
             eprintln!("{} {e}", paint(color, "1;31", "error:"));
             ExitCode::FAILURE
         }
-    }
+    };
+    // The process ends with this command: the runtime and the project (the
+    // trees, the types, the typed program, the machine code) go with it,
+    // not freed piece by piece first (spec/typed.md §6.36). Dropping them
+    // would wait for the native engine's worker; so does this.
+    project.shapes.stop_workers();
+    std::mem::forget(rt);
+    std::mem::forget(project);
+    code
 }
 
 /// Print the lexer's tokens for one file, one JSON object per line.

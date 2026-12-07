@@ -266,6 +266,416 @@ fn raw_layout(size: usize) -> std::alloc::Layout {
     std::alloc::Layout::from_size_align(size.max(HEAD), 8).expect("a block of a sane size")
 }
 
+/// A new block of `size` bytes from the allocator (or, when it is large,
+/// [`large`]), zeroed with `zero`; null when there is no memory left.
+///
+/// # Safety
+/// The block is freed with [`sys_free`] and grown with [`sys_grow`], both
+/// told its size.
+unsafe fn sys_alloc(size: usize, zero: bool) -> *mut u8 {
+    if large::is(size) {
+        // SAFETY: a large block, freed by `sys_free` of a large size.
+        return unsafe { large::alloc(size, zero) };
+    }
+    // SAFETY: the layout is never of size zero.
+    unsafe {
+        match zero {
+            true => std::alloc::alloc_zeroed(raw_layout(size)),
+            false => std::alloc::alloc(raw_layout(size)),
+        }
+    }
+}
+
+/// Frees block `b` of `size` bytes, made by [`sys_alloc`] (or grown to
+/// that size by [`sys_grow`]).
+///
+/// # Safety
+/// As said; nothing holds the block.
+unsafe fn sys_free(b: *mut u8, size: usize) {
+    // SAFETY: as the caller promises.
+    unsafe {
+        match large::is(size) {
+            true => large::free(b),
+            false => std::alloc::dealloc(b, raw_layout(size)),
+        }
+    }
+}
+
+/// Block `b` of `old` bytes, made by [`sys_alloc`], made `new` bytes long
+/// (moved if it must be): its first `old.min(new)` bytes kept, the rest
+/// not zeroed. Null when there is no memory left (`b` is then kept).
+///
+/// # Safety
+/// As said; nothing else holds the block.
+unsafe fn sys_grow(b: *mut u8, old: usize, new: usize) -> *mut u8 {
+    // SAFETY: as the caller promises; a block moved is copied whole, then
+    // freed once.
+    unsafe {
+        match (large::is(old), large::is(new)) {
+            (false, false) => std::alloc::realloc(b, raw_layout(old), new.max(HEAD)),
+            (true, true) => large::grow(b, old, new),
+            _ => {
+                let nb = sys_alloc(new, false);
+                if !nb.is_null() {
+                    ptr::copy_nonoverlapping(b, nb, old.min(new));
+                    sys_free(b, old);
+                }
+                nb
+            }
+        }
+    }
+}
+
+/// Large blocks (spec/typed.md §6.36): on macOS, a block of
+/// [`large::LEAST`] bytes or more is a mapping of its own with room
+/// reserved after it, so that a list that grows stays where it is. The
+/// allocator's `realloc` moves a large block's pages to a new address
+/// instead (without copying them), and each page faults again there when
+/// it is next read: about 2,000 of `descend`'s 7,500 page faults. Untouched
+/// room costs no memory, only addresses (a process has 128 TB of them). A
+/// block freed is kept for the next large block (one, of at most
+/// [`large::KEEP_MOST`] bytes, for the whole process), as the allocator
+/// keeps its large blocks: unmapping its pages costs about as much as
+/// a tenth of touching them. Elsewhere (Linux's `realloc` moves a large
+/// block's pages with their mappings, `mremap`), under Miri and with the
+/// arena off (`PROM_BLOCK_CACHE=0`, for tools that watch the allocator),
+/// every block is the allocator's.
+mod large {
+    /// Blocks of this many bytes or more are large: more than the thread's
+    /// spare block ([`super::spare::MOST`]) holds, so never kept there.
+    #[cfg(all(target_os = "macos", not(miri)))]
+    pub(super) const LEAST: usize = 2 << 20;
+    #[cfg(all(target_os = "macos", not(miri)))]
+    const _: () = assert!(LEAST > super::spare::MOST);
+
+    /// Whether a block of `size` bytes is made here.
+    #[cfg(all(target_os = "macos", not(miri)))]
+    #[inline]
+    pub(super) fn is(size: usize) -> bool {
+        size >= LEAST && super::reuse::kept_any()
+    }
+
+    #[cfg(not(all(target_os = "macos", not(miri))))]
+    #[inline]
+    pub(super) fn is(_: usize) -> bool {
+        false
+    }
+
+    #[cfg(all(target_os = "macos", not(miri)))]
+    mod sys {
+        use std::ffi::{c_int, c_void};
+        pub const PROT_READ: c_int = 1;
+        pub const PROT_WRITE: c_int = 2;
+        pub const MAP_PRIVATE: c_int = 2;
+        pub const MAP_ANON: c_int = 0x1000;
+        pub const MAP_FAILED: *mut c_void = !0usize as *mut c_void;
+        unsafe extern "C" {
+            pub fn mmap(
+                addr: *mut c_void,
+                len: usize,
+                prot: c_int,
+                flags: c_int,
+                fd: c_int,
+                offset: i64,
+            ) -> *mut c_void;
+            pub fn munmap(addr: *mut c_void, len: usize) -> c_int;
+            static mach_task_self_: u32;
+            fn mach_vm_remap(
+                target_task: u32,
+                target_address: *mut u64,
+                size: u64,
+                mask: u64,
+                flags: c_int,
+                src_task: u32,
+                src_address: u64,
+                copy: c_int,
+                cur_protection: *mut c_int,
+                max_protection: *mut c_int,
+                inheritance: u32,
+            ) -> c_int;
+        }
+
+        /// Maps the `len` bytes at `from` (pages) at `to` (pages of a
+        /// mapping of this process, replaced) without copying them: the
+        /// pages are shared until `from` is unmapped. Whether it was done.
+        ///
+        /// # Safety
+        /// Both ranges are mappings of this process.
+        pub unsafe fn move_pages(from: *mut u8, to: *mut u8, len: usize) -> bool {
+            const VM_FLAGS_OVERWRITE: c_int = 0x4000;
+            const VM_INHERIT_COPY: u32 = 1;
+            let mut at = to as u64;
+            let (mut cur, mut max) = (0, 0);
+            // SAFETY: as the caller promises; `mach_task_self_` is set
+            // before any code of the process runs.
+            let r = unsafe {
+                let me = mach_task_self_;
+                mach_vm_remap(
+                    me,
+                    &mut at,
+                    len as u64,
+                    0,
+                    VM_FLAGS_OVERWRITE,
+                    me,
+                    from as u64,
+                    0,
+                    &mut cur,
+                    &mut max,
+                    VM_INHERIT_COPY,
+                )
+            };
+            r == 0 && at == to as u64
+        }
+    }
+
+    /// Before the block, in its mapping: the mapping's length, a mark that
+    /// says the block is one of these, and how many bytes of the mapping
+    /// were ever the block's (the most that may not be zero).
+    #[cfg(all(target_os = "macos", not(miri)))]
+    const FRONT: usize = 32;
+    #[cfg(all(target_os = "macos", not(miri)))]
+    const MARK: usize = 0x7072_6f6d_6c61_7267;
+    /// The room reserved for a block: eight times what it asks, and at
+    /// least this many bytes.
+    #[cfg(all(target_os = "macos", not(miri)))]
+    const ROOM: usize = 1 << 30;
+    /// The size of a page on every Mac (16 KB on Apple silicon, 4 KB on
+    /// Intel: a multiple of it).
+    #[cfg(all(target_os = "macos", not(miri)))]
+    const PAGE: usize = 16 << 10;
+    /// A block freed whose mapping was used for at most this many bytes is
+    /// kept for the next large block, rather than unmapped.
+    #[cfg(all(target_os = "macos", not(miri)))]
+    pub(super) const KEEP_MOST: usize = 1 << 30;
+
+    /// The mapping kept (its start), or null.
+    #[cfg(all(target_os = "macos", not(miri)))]
+    static KEPT: std::sync::atomic::AtomicPtr<u8> =
+        std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+
+    /// A mapping of `len` bytes, zeroed, or null: at `at` if it can be
+    /// there (else anywhere).
+    #[cfg(all(target_os = "macos", not(miri)))]
+    fn map(at: *mut u8, len: usize) -> *mut u8 {
+        // SAFETY: a new private mapping (never over another: no
+        // `MAP_FIXED`); nothing else is touched.
+        let p = unsafe {
+            sys::mmap(
+                at as *mut _,
+                len,
+                sys::PROT_READ | sys::PROT_WRITE,
+                sys::MAP_PRIVATE | sys::MAP_ANON,
+                -1,
+                0,
+            )
+        };
+        match p == sys::MAP_FAILED {
+            true => std::ptr::null_mut(),
+            false => p as *mut u8,
+        }
+    }
+
+    /// The pages of `n` bytes.
+    #[cfg(all(target_os = "macos", not(miri)))]
+    fn pages(n: usize) -> Option<usize> {
+        n.checked_add(PAGE - 1).map(|n| n & !(PAGE - 1))
+    }
+
+    /// The mapping at `p`: its length, and how many of its bytes were ever
+    /// used.
+    ///
+    /// # Safety
+    /// `p` starts a mapping made here.
+    #[cfg(all(target_os = "macos", not(miri)))]
+    unsafe fn head(p: *mut u8) -> (usize, usize) {
+        // SAFETY: as the caller promises.
+        unsafe {
+            assert_eq!((p.add(8) as *const usize).read(), MARK, "a large block");
+            (
+                (p as *const usize).read(),
+                (p.add(16) as *const usize).read(),
+            )
+        }
+    }
+
+    /// Writes the head of the mapping at `p`.
+    ///
+    /// # Safety
+    /// `p` starts a mapping made here, of `len` bytes.
+    #[cfg(all(target_os = "macos", not(miri)))]
+    unsafe fn set_head(p: *mut u8, len: usize, used: usize) {
+        // SAFETY: as the caller promises.
+        unsafe {
+            (p as *mut usize).write(len);
+            (p.add(8) as *mut usize).write(MARK);
+            (p.add(16) as *mut usize).write(used);
+        }
+    }
+
+    /// Unmaps the mapping at `p`.
+    ///
+    /// # Safety
+    /// `p` starts a mapping made here that nothing uses.
+    #[cfg(all(target_os = "macos", not(miri)))]
+    unsafe fn unmap(p: *mut u8) {
+        // SAFETY: as the caller promises.
+        unsafe {
+            let (len, _) = head(p);
+            sys::munmap(p as *mut _, len);
+        }
+    }
+
+    /// A new mapping for a block of `size` bytes, with its room (eight
+    /// times as many, at least [`ROOM`], or just enough when there are not
+    /// the addresses for that), its head written; or null.
+    #[cfg(all(target_os = "macos", not(miri)))]
+    fn reserve(size: usize) -> *mut u8 {
+        let Some(want) = size.checked_add(FRONT).and_then(pages) else {
+            return std::ptr::null_mut();
+        };
+        let room = want.saturating_mul(8).max(ROOM);
+        let (mut p, mut len) = (map(std::ptr::null_mut(), room), room);
+        if p.is_null() {
+            (p, len) = (map(std::ptr::null_mut(), want), want);
+            if p.is_null() {
+                return p;
+            }
+        }
+        // SAFETY: a new mapping of `len` bytes.
+        unsafe { set_head(p, len, FRONT + size) };
+        p
+    }
+
+    /// A new block of `size` bytes (large), zeroed with `zero`, or null.
+    ///
+    /// # Safety
+    /// Freed with [`free`] only.
+    #[cfg(all(target_os = "macos", not(miri)))]
+    pub(super) unsafe fn alloc(size: usize, zero: bool) -> *mut u8 {
+        use std::sync::atomic::Ordering;
+        let p = KEPT.swap(std::ptr::null_mut(), Ordering::Acquire);
+        if !p.is_null() {
+            // SAFETY: the mapping kept is this caller's now; its first
+            // `used` bytes are all that may not be zero.
+            unsafe {
+                let (len, used) = head(p);
+                if FRONT + size <= len {
+                    if zero && used > FRONT {
+                        std::ptr::write_bytes(p.add(FRONT), 0, used.min(FRONT + size) - FRONT);
+                    }
+                    set_head(p, len, used.max(FRONT + size));
+                    return p.add(FRONT);
+                }
+                if KEPT
+                    .compare_exchange(
+                        std::ptr::null_mut(),
+                        p,
+                        Ordering::Release,
+                        Ordering::Relaxed,
+                    )
+                    .is_err()
+                {
+                    unmap(p);
+                }
+            }
+        }
+        let p = reserve(size);
+        match p.is_null() {
+            true => p,
+            // SAFETY: the mapping is longer than its head.
+            false => unsafe { p.add(FRONT) },
+        }
+    }
+
+    #[cfg(not(all(target_os = "macos", not(miri))))]
+    pub(super) unsafe fn alloc(_: usize, _: bool) -> *mut u8 {
+        unreachable!("no large blocks here")
+    }
+
+    /// Frees block `b` (large): kept for the next, or unmapped.
+    ///
+    /// # Safety
+    /// `b` was made by [`alloc`] (or [`grow`]); nothing holds it.
+    #[cfg(all(target_os = "macos", not(miri)))]
+    pub(super) unsafe fn free(b: *mut u8) {
+        use std::sync::atomic::Ordering;
+        // SAFETY: as the caller promises: the mapping starts `FRONT` bytes
+        // before the block.
+        unsafe {
+            let p = b.sub(FRONT);
+            let (_, used) = head(p);
+            if used > KEEP_MOST {
+                return unmap(p);
+            }
+            let old = KEPT.swap(p, Ordering::AcqRel);
+            if !old.is_null() {
+                unmap(old);
+            }
+        }
+    }
+
+    #[cfg(not(all(target_os = "macos", not(miri))))]
+    pub(super) unsafe fn free(_: *mut u8) {
+        unreachable!("no large blocks here")
+    }
+
+    /// Block `b` (large) of `old` bytes made `new` bytes long (large):
+    /// where it is when its mapping has the room or can be made longer,
+    /// else moved to a new mapping. Null when there is no memory left
+    /// (`b` is then kept).
+    ///
+    /// # Safety
+    /// `b` was made by [`alloc`] (or [`grow`]); nothing else holds it.
+    #[cfg(all(target_os = "macos", not(miri)))]
+    pub(super) unsafe fn grow(b: *mut u8, old: usize, new: usize) -> *mut u8 {
+        // SAFETY: as the caller promises: the mapping starts `FRONT` bytes
+        // before the block; a block moved has its pages moved or its `old`
+        // bytes copied, then its mapping is unmapped.
+        unsafe {
+            let p = b.sub(FRONT);
+            let (len, used) = head(p);
+            let used = used.max(FRONT + new);
+            if FRONT + new <= len {
+                set_head(p, len, used);
+                return b;
+            }
+            // The room after the mapping, when no other mapping is there.
+            if let Some(want) = new.checked_add(FRONT).and_then(pages) {
+                let more = want.saturating_mul(8).max(ROOM) - len;
+                let q = map(p.add(len), more);
+                if q == p.add(len) {
+                    set_head(p, len + more, used);
+                    return b;
+                }
+                if !q.is_null() {
+                    sys::munmap(q as *mut _, more);
+                }
+            }
+            // Else a new mapping, the block's pages moved to its start
+            // (not copied: each faults again when next touched, as the
+            // allocator's `realloc` leaves them), or copied if they cannot
+            // be.
+            let np = reserve(new);
+            if np.is_null() {
+                return np;
+            }
+            let (room, _) = head(np);
+            let from = pages(FRONT + old).expect("a block's pages");
+            if !sys::move_pages(p, np, from) {
+                std::ptr::copy_nonoverlapping(b, np.add(FRONT), old);
+            }
+            sys::munmap(p as *mut _, len);
+            set_head(np, room, used);
+            np.add(FRONT)
+        }
+    }
+
+    #[cfg(not(all(target_os = "macos", not(miri))))]
+    pub(super) unsafe fn grow(_: *mut u8, _: usize, _: usize) -> *mut u8 {
+        unreachable!("no large blocks here")
+    }
+}
+
 /// A new block of `size` bytes (the count included), zeroed, counted once.
 unsafe fn alloc_block(size: usize) -> *mut u8 {
     // SAFETY: as the caller promises.
@@ -279,11 +689,10 @@ unsafe fn alloc_block_in(here: reuse::Here, size: usize) -> *mut u8 {
     let block = match unsafe { reuse::take_in(here, size, true) } {
         Some(b) => b,
         None => {
-            let layout = raw_layout(size);
-            // SAFETY: the layout is never of size zero.
-            let block = unsafe { std::alloc::alloc_zeroed(layout) };
+            // SAFETY: freed by `free_block_in` with its size.
+            let block = unsafe { sys_alloc(size, true) };
             if block.is_null() {
-                std::alloc::handle_alloc_error(layout);
+                std::alloc::handle_alloc_error(raw_layout(size));
             }
             block
         }
@@ -314,7 +723,7 @@ unsafe fn free_block_in(cache: reuse::Here, block: *mut u8, size: usize) {
     // SAFETY: made by `alloc_block(size)`, and nothing holds it now.
     unsafe {
         if !reuse::give(cache, block, size) && !spare::keep(block, size) {
-            std::alloc::dealloc(block, raw_layout(size))
+            sys_free(block, size)
         }
     }
 }
@@ -502,7 +911,7 @@ unsafe fn grow_block_raw(b: *mut u8, old: usize, new: usize) -> *mut u8 {
             let nb = match reuse::take(new, false) {
                 Some(nb) => nb,
                 None => {
-                    let nb = std::alloc::alloc(raw_layout(new));
+                    let nb = sys_alloc(new, false);
                     if nb.is_null() {
                         std::alloc::handle_alloc_error(raw_layout(new));
                     }
@@ -519,7 +928,7 @@ unsafe fn grow_block_raw(b: *mut u8, old: usize, new: usize) -> *mut u8 {
     }
     // SAFETY: made by `alloc_block(old)` (by the allocator: the arena
     // makes no block of its size); the new size is not zero.
-    let nb = unsafe { std::alloc::realloc(b, raw_layout(old), new.max(HEAD)) };
+    let nb = unsafe { sys_grow(b, old, new) };
     if nb.is_null() {
         std::alloc::handle_alloc_error(raw_layout(new));
     }

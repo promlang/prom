@@ -207,8 +207,9 @@ fn load_parts(
     }
     files.sort();
 
-    let mut modules = vec![];
-    let mut entry = None;
+    // Every file read first, then their trees found or made together
+    // (from one entry of the cache when none changed).
+    let mut read_files = vec![];
     for path in files {
         let Some(text) = read(&path) else {
             diags.push(Diagnostic::error(
@@ -221,8 +222,17 @@ fn load_parts(
         let rel_path = path.strip_prefix(&root).unwrap_or(&path).to_path_buf();
         let file = sources.add(path.clone(), text);
         check_file_name(file, &rel_path, &mut diags);
+        read_files.push((path, rel_path, file));
+    }
+    let texts: Vec<(FileId, &str)> = read_files
+        .iter()
+        .map(|&(_, _, f)| (f, sources.get(f).text.as_str()))
+        .collect();
+    let parsed = cache.parse_all(&root, &texts);
 
-        let (ast, mut sd) = cache.parse(&root, file, &sources.get(file).text);
+    let mut modules = vec![];
+    let mut entry = None;
+    for ((path, rel_path, file), (ast, mut sd)) in read_files.into_iter().zip(parsed) {
         syntax.append(&mut sd);
 
         let stemmed = rel_path.with_extension("");

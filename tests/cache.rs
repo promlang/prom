@@ -94,7 +94,8 @@ fn an_edit_reads_again_only_the_file_edited() {
     let cold = ParseCache::disk();
     assert_eq!(load(&dir, &cold), want);
     assert_eq!(cold.stats(), (0, 3), "three modules, all read");
-    assert_eq!(entries(&dir).len(), 3);
+    // One entry for each file, and one for the trees of all of them.
+    assert_eq!(entries(&dir).len(), 4);
 
     let warm = ParseCache::disk();
     assert_eq!(load(&dir, &warm), want);
@@ -107,7 +108,7 @@ fn an_edit_reads_again_only_the_file_edited() {
     let edited = ParseCache::disk();
     assert_eq!(load(&dir, &edited), want);
     assert_eq!(edited.stats(), (2, 1), "only billing.prom is read again");
-    assert_eq!(entries(&dir).len(), 4);
+    assert_eq!(entries(&dir).len(), 6);
 
     // Back to the old text: its entry is still there.
     std::fs::write(&billing, &text).unwrap();
@@ -577,8 +578,12 @@ fn bad_native_code_packs_are_misses() {
     };
     assert_eq!(run(), (want.clone(), false), "nothing kept");
     let e = pack();
-    let good = std::fs::read(&e).unwrap();
+    // The first run made the typed program; the next reads it, and binds
+    // the pack to it (spec/typed.md §6.36): the pack as it stays.
     assert_eq!(run(), (want.clone(), true), "kept");
+    let good = std::fs::read(&e).unwrap();
+    assert_eq!(run(), (want.clone(), true), "kept, bound");
+    assert_eq!(std::fs::read(&e).unwrap(), good, "bound once");
     for how in 0..8 {
         match how {
             6 => {
@@ -697,14 +702,21 @@ fn a_warm_run_does_not_sweep() {
         .into_iter()
         .filter(|e| e.starts_with(&build))
         .collect();
-    assert_eq!(mine.len(), 3);
+    assert_eq!(mine.len(), 4);
     for e in &mine {
         set_used(e, 24 * HOUR);
     }
     prom(&dir, &["check", "--json", "."]);
     assert!(old.exists(), "no sweep in a warm run");
     assert_eq!(std::fs::read(cache.join("sweep")).unwrap(), b"1 0\n");
-    for e in &mine {
+    // The warm run reads the entry of all the trees (`asts`), not each
+    // file's own (spec/typed.md §6.36).
+    let read: Vec<&PathBuf> = mine
+        .iter()
+        .filter(|e| e.components().any(|c| c.as_os_str() == "asts"))
+        .collect();
+    assert_eq!(read.len(), 1);
+    for e in read {
         let used = std::fs::metadata(e).unwrap().modified().unwrap();
         assert!(
             used.elapsed().unwrap() < HOUR,

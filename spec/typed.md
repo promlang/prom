@@ -7162,6 +7162,214 @@ with `vm-dyn`. The checks that ran:
   WebAssembly;
 - Miri on the typed VM (`tvm::tests::miri`), Stacked and Tree Borrows.
 
+### 6.36. Large lists kept in place, and a faster start from the cache, as built (T36, PROM-96)
+
+T36 was to take on the two costs §6.34 left in `descend` on `native`
+(33.4 ms against Rust's 11.5, 2.9x): `make_cursor`'s page faults (about
+22 million of about 100 million cycles) and the start (about 10 million:
+starting prom and loading the cached code). The start is also all of
+`startup` (4.8 ms against Rust's 2.8). Apple M1 Max, macOS; every number
+below is the process's cycles, instructions and page reclaims as
+`/usr/bin/time -l` counts them (best or median of 20-60 runs alternated
+between the builds), or wall time where it says so.
+
+**Page faults, measured.** A page is 16 KB; a fault on a page touched for
+the first time costs about 0.7-1.2 µs.
+
+| run | page reclaims | largest memory | cycles |
+|---|---|---|---|
+| `descend`, Rust | 2,483 | 27 MB | 31 million |
+| `descend`, `native`, main | 7,483 | 86 MB | 98-100 million |
+| `descend`, `native`, T36 | 5,430 | 86 MB | 96-101 million |
+| `startup`, Rust | 285 | | 6 million |
+| `startup`, `native`, main | 557 | | 11.6-12 million |
+
+Of `descend`'s 7,483 on main, about 4,900 are the pages its lists and
+texts take: 2.5 million tokens, a text of 24 bytes each, and their
+positions (Rust's tokens are a byte each). About 550 are prom's start
+(`startup`'s). The other **2,048** came from how lists grew. A list's
+block of 2 MB or more is grown by the system allocator's `realloc`, and
+on macOS a large block that cannot grow where it is gets its pages moved
+to a new address (remapped, not copied). Each moved page then faults
+again the first time it is read at its new address: a list grown from
+1 to 64 MB pays for its pages about twice. Memory freed and touched
+again was not the cause: the arena keeps blocks under 1 MB (§6.17), and
+the allocator keeps large freed blocks mapped.
+
+**Large blocks** (`src/typed/mem.rs`, `mod large`). On macOS, a block
+of 2 MB or more (`LEAST`) is now a mapping of its own: 32 bytes of head
+(its length, a mark, and how many bytes were ever used), the block, and
+room after it, eight times the block or 1 GB, whichever is more.
+Untouched room costs addresses only, not memory. Growing:
+
+1. in place, when the room holds the new size (nearly always);
+2. else by mapping more room right after the mapping (`mmap` with the
+   address as a hint, never `MAP_FIXED`), if nothing is there;
+3. else into a new mapping, the old one's pages moved there with
+   `mach_vm_remap` (as `realloc` does), or copied if that fails.
+
+A freed large block is kept for the next one (one mapping for the whole
+process, if at most 1 GB of it was used), zeroed up to what it held when
+it is taken for a block that must be zero. Without the arena
+(`PROM_BLOCK_CACHE=0`), on other systems (Linux's `realloc` moves a
+large block's pages with `mremap` and keeps their mappings) and under
+Miri, every block is the allocator's, as before. Lists grow the same
+way (`grow_list`, §6.26); only where their large blocks live changed.
+
+Result: `descend` 7,483 → 5,430 page reclaims and about 2.5% fewer
+cycles; `lists` 4,058 → 3,085 and 1% fewer; `scan`, `choices` and
+`text` the same. The 4,900 faults of `descend`'s own data remain: they
+are the size of its texts (§6.34 says why shorter texts were not built).
+
+**The start, measured.** A warm `startup` on `native` (`n` 1), from
+`cli::main`, with marks put in for the measure and then taken out:
+
+| phase | µs |
+|---|---|
+| the project read: 10 sources and 9 trees from `.prom-cache/` (opening a file costs about 23 µs of this machine's time, a `stat` 1.2) | 700-950 |
+| the check | about 200 |
+| the program's key | about 40 |
+| the kept types read (on their own thread) | about 72 |
+| the kept flows read and verified (§6.25, kept on purpose) | about 254 |
+| on the code-ahead thread: the code generator's target (about 84 of it the CPU's features, `sysctl`) | about 215 |
+| on the code-ahead thread: the pack read and loaded | about 176 |
+| `compile_all`: the fingerprints of the flows | about 85 |
+| `compile_all`: the rest, then the flow | about 25 |
+| the project and the runtime freed at the end | about 75 |
+
+`prom --version` takes 3.1 ms of wall time against 2.7 for Rust's hello:
+the binary itself (8,818 fixups for `dyld`, the system libraries)
+accounts for most of the gap to Rust. A warm `startup` takes about 4.4.
+The process opens 21 files: 10 sources, 9 trees, the typed program and
+the native pack.
+
+**What was built for the start.**
+
+- **The trees of a project in one entry** (`ParseCache::parse_all`,
+  `src/cache/mod.rs`; `Project::load_parts`). A project of two files or
+  more keeps the trees of all its files in one `asts` entry, found by
+  the texts of all of them (each after its length). When it is there, the
+  project reads one file instead of one per source; when it is not, each
+  file's own `ast` entry is used as before, and the `asts` entry is
+  written. `startup`: 1.6 million fewer instructions (-4.7%), about 3%
+  fewer cycles.
+- **A pack bound to the kept TIR it is the code of** (`pack_binding`,
+  `LoadedPack::bound_to`, `src/runtime/tvm/tnative.rs`). A pack (the
+  machine code of the whole program, §6.12) now holds a binding: the
+  checksum of the kept program's bytes its flows were read from (the
+  checksum the cache entry stores and checks, `Payload::sum`), with the
+  level they are compiled at (`PROM_NATIVE_OPT`, which picks the flows
+  compiled at `speed` and is not in the pack's key). A run whose
+  program was read from where the project keeps it, from bytes of that
+  same checksum, takes the pack without making the fingerprints of its
+  flows (§6.12). The same key and the same bytes of TIR read the same,
+  so the fingerprints are those the pack was found to have. Any other
+  run makes the fingerprints and checks them, as before; a pack written
+  by a run that made its program (no binding yet) is written again with
+  the binding by the first run that reads the program and finds the
+  pack's fingerprints right. `compile_all` on `startup`: about 140 →
+  37 µs. Pack format 2.
+- **The kept program read while the project is checked**
+  (`check_json::run_cached_then`, `load_checked_with`). Once the
+  project is read, its key is made and its kept program read on a
+  thread of its own (`KeptAhead`, as the selfhost programs do, §6.14),
+  so the reading of its types overlaps the check.
+- **No teardown at the end of `prom run`** (`run_flow`). The runtime
+  and the project are not freed piece by piece when the command ends;
+  the native engine's compiling thread is stopped and waited for first
+  (`Shapes::stop_workers`), as dropping them did. About 75 µs.
+- **`hash128` in one pass.** Its two FNV halves now run side by side
+  over the bytes, the same values (a test checks them against the
+  definition before). The program's key hashes every source.
+
+Together, `startup` (best of 40 runs alternated with main): `native`
+11.8 → 11.0 million cycles (-6%), 33.7 → 31.4 million instructions
+(-7%); `vm` 10.6 → 10.1 million cycles (-5%). `prom check --selfhost
+--no-cache selfhost` (`scripts/bench-selfhost.py`, best of 11, two
+series each): 26.5-26.7 → 25.6-25.9 ms, median 26.9-27.0 → 26.0-26.3
+(-3%).
+
+**Tried and dropped.**
+
+| change (not kept) | measured | why dropped |
+|---|---|---|
+| room of eight times the block, at least 64 MB, copied when it runs out | `scan` and `choices` +3 to +15% cycles | their lists start small and pass 64 MB: copied. Room of at least 1 GB, more room mapped after it, and pages moved instead |
+| a freed large block kept only if at most 256 MB was used | `scan` +3% cycles | its 268 MB list was unmapped when freed: about 0.1 µs and 1,000 instructions of the kernel a page. Kept up to 1 GB |
+| `madvise(MADV_WILLNEED)` on a new large block's room | alone, 17% less a page; in `descend`, no gain where blocks are made and a loss where they grow (20 MB more memory) | no gain |
+| reading the sources and trees on several threads | the time to open a file is spent in the kernel whatever the thread | no gain |
+| no verifying of the kept flows | | §6.10 and §6.25 keep kept flows verified: not tried |
+
+**Results.** Wall times in ms against main d1f889b, Apple M1 Max, on a
+machine shared with other work (load 7-16 while measuring; the cycles
+above are the firmer numbers). `startup`, `lists`, `records`, `text`,
+`scan`, `descend` and `names` are the best of three alternated series of
+five runs; the others, one series each:
+
+| program | Rust | `native` before | after | `vm` before | after |
+|---|---|---|---|---|---|
+| startup | 2.9 | 5.0 | 4.6 (-7%) | 4.8 | 4.4-4.8 |
+| loops | 88.6 | 119.6 | 115.0 | 424.1 | 354.4 (noise: the same in cycles) |
+| collatz | 138.0 | 213.0 | 209.9 | 1930 | 1909 |
+| fib | 21.2 | 31.6 | 31.6 | 277.6 | 278.0 |
+| lists | 52.7 | 51.9 | 50.3 (-3%) | 212.5 | 210.8 |
+| records | 13.3 | 23.6 | 23.7 | 455.5 | 449.2 |
+| tables | 256.2 | 244.6 | 244.7 | 328.8 | 332.1 |
+| text | 106.2 | 169.6 | 167.3 | 588.3 | 592.3 |
+| choices | 45.0 | 63.5 | 60.5 | 380.3 | 398.1 (noise: the same in cycles) |
+| scan | 72.0 | 43.8 | 43.8 | 225.1 | 229.2 |
+| descend | 12.0 | 35.7 | 34.0 (2.8x, -5%) | 251.2 | 252.2 |
+| names | 167.1 | 227.0 | 225.0 | 348.2 | 347.5 |
+
+In cycles (best of 6-8 runs, alternated): `descend` on `native` -2.5%
+(103.6 → 100.9 million, 7,479 → 5,424 page reclaims), `lists` -1.3%,
+`scan` -1.5%, `choices` the same on `native` and `vm`, `loops` the same
+on `vm`.
+
+**Risks.** The large blocks are `unsafe` code on the system's own calls
+(`mmap`, `munmap`, `mach_vm_remap`), on macOS only and not under Miri:
+Miri runs the allocator's path, which every other system takes. A block
+is large by its size alone (and the arena being on, which does not change
+in a process), so a block is always freed and grown the way it was made;
+a head with the wrong mark stops the process rather than freeing the
+wrong memory. Room is addresses: a process that makes a hundred large
+lists at once reserves a hundred GB of its 128 TB, none of it memory. A
+pack is taken without its fingerprints only when the program's TIR is
+the very bytes the pack was checked against; a cache entry changed on
+disk fails its checksum first, and a pack of other layouts or targets
+is under another key. The `asts` entry is found by every file's text,
+and decoded as each file's own entry; a mismatch is a miss. A warm run
+reads only the `asts` entry, so the files' own entries age in the cache
+and may be swept first: an edit after that parses every file again
+(slower once, never wrong). Leaving the
+project and runtime unfreed at the end of `prom run` relies on nothing
+being written when they are dropped: the typed program is kept before
+(`keep_program`), and the native worker is stopped and joined.
+
+**Tested.** `tests/fixtures/offline/large.prom` (new) runs alike on every
+engine: lists grown one item at a time to 8 MB (through every size of
+block, then in place and by more room), large lists held twice while
+they grow, lists of texts and of records past 2 MB made and let go round
+after round (each made in the block the last let go, read back whole),
+and a loop that stops while its list is large (it fails on purpose).
+`tests/cache.rs` now counts the `asts` entry, and checks that a pack is
+bound once and stays the same after. `keep_tests.rs` checks that a
+pack's binding is read back and that a pack of format 1 or 3 is not
+read; `hash128_is_two_fnv_halves` checks the new `hash128` against the
+definition before. The checks that ran:
+
+- the whole suite, through `scripts/temp-check.sh`;
+- `--selfhost=compare`, for `check` and `test --offline`, on `native` and
+  `vm`, cold, warm and `--no-cache`, on every example, offline fixture
+  and `selfhost/`: no difference;
+- every offline fixture on all five engines;
+- `scripts/native-smoke.sh`;
+- `scripts/bench.py` on all programs, every checksum Rust's;
+- clippy by default, without default features, and for the playground in
+  WebAssembly; `cargo check` for Linux (the large blocks are compiled
+  out there);
+- Miri on the typed VM (`tvm::tests::miri`), Stacked and Tree Borrows (the large blocks are compiled out under
+  Miri: it runs the allocator's path).
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged
@@ -7335,3 +7543,4 @@ cargo test --release --test typed_proto -- --ignored --nocapture --test-threads=
 | T33 | Ranges, loops and failing paths in native code | `records` on `native` profiled: bound by instruction fetch (about 8 instructions a cycle), three registers spilled a body because held values lived across the failure call on cold paths, two branches a range test, two taken branches a loop round. Built: what a failing check unwinds written to the frame before the failure is told (cold blocks shared per unwind); `x < 0 or x > 10000` tested with one unsigned comparison; loop heads branching out so the body is laid out next; `add`'s slow path and the `extra` word's code cold. Dropped: merging equal block parameters, a list's length kept in a variable, a fused overflow flag (§6.33). | T32 | `tests/fixtures/offline/ranges.prom` alike on every engine (every range form, overflow and missing items failing in loops that hold lists, records and texts, `extra` words, shared lists); `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `native`: `records` 2.4x → 2.2x Rust (-11%; -12% in cycles), `collatz` -8%, `choices` -5%, `descend` -4%, the rest the same; `vm` `collatz` 2-3% slower from the binary's layout (its code unchanged) (measured) |
 | T34 | Results kept where the caller wants them, and records read where they are | `descend` on `native` profiled: about 10 million cycles of 124 start prom, 22 million are `make_cursor`'s page faults (texts of 24 bytes), the parse runs about 175 instructions a call at 7 a cycle. Built: the register a flow gives back most kept in `out` (no copy at `finish with`); records of 32 bytes or more given by address, and read in the caller's register when only read; a text comparison compiled with its branch; runs of `add`s to one list with their room made once (`K::Room`). Dropped: integer comparisons made exactly when they can be (merged or branching), inlining flows that run flows, a bigger stack reserve. Next: records without an `extra` word (§6.34). | T33 | `tests/fixtures/offline/descent.prom` alike on every engine (a recursive descent failing every way and past the depth limit, results changed in loops and held by a failing flow, a record both input and `out`, records of four words by address, texts compared, runs of `add`s shared, grown and failing); Miri on the typed VM, Stacked and Tree Borrows; `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `native`: `descend` 3.3x → 2.9x Rust (-10%; -13% in cycles, -14% in instructions), `records` -2%, `text` -1.5%, the rest the same (measured) |
 | T35 | Closed records | Record types the whole program never gives a field they do not declare (no `FromDyn`, dynamic result or widening reaches them) get no `extra` word on `vm` and `native`, in kept programs and selfhost images; a value from outside with such a field runs on the dynamic engine. Closed: all of `descend`'s and `scan`'s records, `records`' `body`, 90 of 96 of `selfhost/`'s. Built besides: a record result of four words or more kept in `out`, not held in words. Fixed: a closed record holding an open one in place. Dropped: values held in words up to 56 bytes, records by address from 24 (§6.35). | T34 | `tests/fixtures/offline/closed.prom` alike on every engine; closed types given more fields from outside (`tests/engines.rs`); Miri on the typed VM, Stacked and Tree Borrows; `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `native`: `records` 2.1x → 1.8x Rust (-17%), `scan` -22%, `descend` -1 to -2% (-3% in cycles), `text` +1.3% (layout, same cycles); `vm`: `descend` -6%, `scan` -6% (measured) |
+| T36 | Large lists kept in place, and a faster start from the cache | Page faults counted (`/usr/bin/time -l`): `descend` 7,483 against Rust's 2,483, of which 2,048 came from the allocator moving large blocks' pages (`realloc`), each faulting again. Built: on macOS, blocks of 2 MB or more in mappings of their own with room after them, grown in place, by more room, or moved by their pages, one freed mapping kept; a project's trees in one `asts` cache entry; a native pack bound to the checksum of the kept TIR it is the code of (no fingerprints made); the kept program read while the project is checked; no teardown at the end of `prom run`; `hash128` in one pass. Dropped: room of at least 64 MB, a keep limit of 256 MB, `MADV_WILLNEED`, reading files on threads (§6.36). | T35 | `tests/fixtures/offline/large.prom` alike on every engine (lists grown past every size, held twice, let go and made again, failing mid-growth); `tests/cache.rs` (the `asts` entry, a pack bound once); Miri on the typed VM, Stacked and Tree Borrows; `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `native`: `descend` 2.9x → 2.8x Rust (-5%; -2.5% in cycles, 27% fewer page faults), `startup` -7% (-6% in cycles), `lists` -3%; `vm`: `startup` -5% in cycles; `prom check selfhost/` -3% (measured) |

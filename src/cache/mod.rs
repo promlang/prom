@@ -257,6 +257,46 @@ impl ParseCache {
         self.len() == 0
     }
 
+    /// [`ParseCache::parse`] of each of `files` (each with its text), in
+    /// order. On disk, the trees of all of them are kept in one entry as
+    /// well (`asts`, for exactly these texts in this order), so that a
+    /// project none of whose files changed is read from one file rather
+    /// than from one per file: opening a file is most of what reading a
+    /// small entry costs (spec/typed.md §6.36). A miss reads each file as
+    /// [`ParseCache::parse`] does (its own entry first), then writes the
+    /// entry of all of them.
+    pub fn parse_all(&self, root: &Path, files: &[(FileId, &str)]) -> Vec<Parsed> {
+        let each = || files.iter().map(|&(f, t)| self.parse(root, f, t)).collect();
+        if !matches!(self.mode, Mode::Disk) || files.len() < 2 {
+            return each();
+        }
+        let mut all = String::new();
+        for (_, t) in files {
+            all.push_str(&t.len().to_string());
+            all.push('\n');
+            all.push_str(t);
+        }
+        let path = entry_path(root, "asts", &self.key, &all);
+        if let Some(payload) = read_entry(&path, &self.key, &all)
+            && let Some(parsed) = decode_all(files, &payload)
+        {
+            self.hits.fetch_add(files.len(), Ordering::Relaxed);
+            return parsed;
+        }
+        let parsed: Vec<Parsed> = each();
+        let mut w = bytes::Writer::default();
+        w.len(files.len());
+        for ((f, _), (ast, diags)) in files.iter().zip(&parsed) {
+            let Some(payload) = ast_codec::encode(*f, ast, diags) else {
+                return parsed;
+            };
+            w.len(payload.len());
+            w.buf.extend_from_slice(&payload);
+        }
+        write_entry(&path, &self.key, &all, &w.buf);
+        parsed
+    }
+
     fn on_disk(&self, root: &Path, file: FileId, text: &str) -> Parsed {
         let path = entry_path(root, "ast", &self.key, text);
         if let Some(payload) = read_entry(&path, &self.key, text)
@@ -272,6 +312,23 @@ impl ParseCache {
         }
         (Arc::new(ast), diags)
     }
+}
+
+/// The trees of `files` from the payload of their `asts` entry
+/// ([`ParseCache::parse_all`]): how many, then each file's tree as its own
+/// entry holds it, after its length. `None` unless it is whole.
+fn decode_all(files: &[(FileId, &str)], payload: &[u8]) -> Option<Vec<Parsed>> {
+    let mut r = bytes::Reader::new(payload);
+    if r.len()? != files.len() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(files.len());
+    for &(f, _) in files {
+        let n = r.len()?;
+        let (ast, diags) = ast_codec::decode(f, r.bytes(n)?)?;
+        out.push((Arc::new(ast), diags));
+    }
+    r.at_end().then_some(out)
 }
 
 /// The parts of the tree of `text` in `trees` (see `build.rs`: the number
@@ -511,13 +568,22 @@ fn on_threads<T: Send>(
 
 /// A hash of some text, for keys: two FNV-1a hashes from different starts.
 pub fn hash128(parts: &[&[u8]]) -> u128 {
+    // Both halves in one pass: each byte waits on the multiply of the one
+    // before it in its half only, so the two run side by side
+    // (spec/typed.md §6.36). The same as [`fnv`] of each half in turn.
     let mut a = FNV_START;
     let mut b = 0x6c62_272e_07bb_0142;
+    let step = |(a, b): (u64, u64), x: u8| {
+        let x = u64::from(x);
+        (
+            (a ^ x).wrapping_mul(0x0100_0000_01b3),
+            (b ^ x).wrapping_mul(0x0100_0000_01b3),
+        )
+    };
     for p in parts {
-        a = fnv(a, &(p.len() as u64).to_le_bytes());
-        a = fnv(a, p);
-        b = fnv(b, &(p.len() as u64).to_le_bytes());
-        b = fnv(b, p);
+        for &x in (p.len() as u64).to_le_bytes().iter().chain(p.iter()) {
+            (a, b) = step((a, b), x);
+        }
     }
     (u128::from(a) << 64) | u128::from(b)
 }
@@ -591,8 +657,9 @@ pub(crate) fn entry_path(root: &Path, kind: &str, _: &str, _: &str) -> PathBuf {
 /// in place, §6.32), `prom-cache 12` (before ranges were tested with one
 /// comparison and loops laid out with their body first, §6.33),
 /// `prom-cache 14` (before closed record types lost their `extra` word,
-/// §6.35).
-const MAGIC: &[u8] = b"prom-cache 15\n";
+/// §6.35), `prom-cache 15` (before a program's code said which kept TIR it
+/// is the code of, §6.36).
+const MAGIC: &[u8] = b"prom-cache 16\n";
 
 /// An entry: the magic line, the key, the source text, a checksum of the
 /// payload ([`bytes::sum`]), then the payload.
@@ -625,6 +692,16 @@ fn entry_payload<'a>(bytes: &'a [u8], key: &str, text: &str) -> Option<&'a [u8]>
 pub(crate) struct Payload {
     bytes: Vec<u8>,
     at: usize,
+}
+
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+impl Payload {
+    /// The checksum the entry holds of its payload ([`bytes::sum`]),
+    /// checked when the entry was read.
+    pub(crate) fn sum(&self) -> u64 {
+        let at = self.at - 8;
+        u64::from_le_bytes(self.bytes[at..self.at].try_into().expect("eight bytes"))
+    }
 }
 
 impl std::ops::Deref for Payload {
@@ -688,6 +765,32 @@ pub(crate) fn write_entry(_: &Path, _: &str, _: &str, _: &[u8]) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `hash128` runs its two halves in one pass: the same as FNV-1a of
+    /// each half in turn, over each part's length and bytes (entries
+    /// written before are found under the same names).
+    #[test]
+    fn hash128_is_two_fnv_halves() {
+        let reference = |parts: &[&[u8]]| {
+            let (mut a, mut b) = (FNV_START, 0x6c62_272e_07bb_0142);
+            for p in parts {
+                a = fnv(a, &(p.len() as u64).to_le_bytes());
+                a = fnv(a, p);
+                b = fnv(b, &(p.len() as u64).to_le_bytes());
+                b = fnv(b, p);
+            }
+            (u128::from(a) << 64) | u128::from(b)
+        };
+        let long: Vec<u8> = (0..5000u32).map(|i| (i * 7 + 3) as u8).collect();
+        for parts in [
+            vec![],
+            vec![&b""[..]],
+            vec![&b"ast"[..], b"key", b"text"],
+            vec![&long[..], b"", &long[17..]],
+        ] {
+            assert_eq!(hash128(&parts), reference(&parts));
+        }
+    }
 
     #[test]
     fn an_entry_is_read_only_for_its_key_and_text() {

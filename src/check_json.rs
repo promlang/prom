@@ -48,7 +48,14 @@ pub fn run(target: &Path) -> Report {
 /// [`run`], with the trees of files taken from `cache` when it has them.
 /// The report is the same either way.
 pub fn run_cached(target: &Path, cache: &ParseCache) -> Report {
+    run_cached_then(target, cache, |_| {})
+}
+
+/// [`run_cached`], with `loaded` called on the project once it is read and
+/// before it is checked (to start what can be done meanwhile).
+pub fn run_cached_then(target: &Path, cache: &ParseCache, loaded: impl FnOnce(&Project)) -> Report {
     let (project, mut diags) = project::load_cached(target, &|_| None, cache);
+    loaded(&project);
     let result = check::check(&project);
     let focus = result.focus(&project);
     diags.extend(result.diagnostics.iter().cloned());

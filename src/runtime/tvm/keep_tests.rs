@@ -663,7 +663,7 @@ fn a_pack_is_read_whole_and_only_for_its_program() {
         .collect();
     let program = program_fingerprint(&fps);
     let refs: Vec<Option<&tnative::Machine>> = code.iter().map(Option::as_ref).collect();
-    let bytes = encode_pack(program, &fps, &refs);
+    let bytes = encode_pack(0, program, &fps, &refs);
     let pack = decode_pack(&bytes).expect("read back");
     assert_eq!(pack.program, program);
     let flows: Vec<(usize, u128, bool)> = pack
@@ -707,9 +707,15 @@ fn a_pack_is_read_whole_and_only_for_its_program() {
     let mut longer = bytes.clone();
     longer.push(0);
     assert!(decode_pack(&longer).is_none());
-    let mut version = bytes.clone();
-    version[0] = 2;
-    assert!(decode_pack(&version).is_none());
+    for v in [1, 3] {
+        let mut version = bytes.clone();
+        version[0] = v;
+        assert!(decode_pack(&version).is_none());
+    }
+    // Its binding is read back as written.
+    let bound = encode_pack(0x1234_5679, program, &fps, &refs);
+    assert_eq!(decode_pack(&bound).map(|p| p.bound), Some(0x1234_5679));
+    assert_eq!(pack.bound, 0);
     // A byte changed anywhere: read or not, never a panic.
     for at in 0..bytes.len() {
         for x in [0x01, 0x80, 0xff] {

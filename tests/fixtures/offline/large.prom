@@ -1,0 +1,84 @@
+# Large lists (spec/typed.md §6.36, T36): a block of 2 MB or more is kept
+# in a mapping of its own with room after it, grown in place, moved by its
+# pages when the room runs out, and kept for the next large block when it
+# is let go. None of it can be seen: lists grown past every size, lists
+# held twice while they grow, lists let go and made again (whose new
+# blocks must read as new), and a loop that stops while its list grows
+# must give the same results and the same messages on every engine.
+# `tests/engines.rs` runs these tests on each.
+
+point has:
+    x: integer
+    tag: text
+
+# A list grown one item at a time to 8 MB of integers, through every size
+# of block: what is read back from each part of it.
+flow grown n as integer, gives list of integer:
+    set xs to []
+    for each i from 1 to n:
+        add i * 3 to xs
+    set total to 0
+    for each x in xs:
+        set total to total + x
+    finish with [count(xs), item(xs, 1), item(xs, 262144), item(xs, 262145), item(xs, n), total]
+
+# Lists held twice while they grow past 2 MB: each holder keeps what it
+# had; the copy made by adding to a held list is a list of its own.
+flow held n as integer, gives list of integer:
+    set a to []
+    for each i from 1 to n:
+        add i to a
+    set kept to a
+    for each i from 1 to n:
+        add 0 - i to a
+    set again to a
+    add 7 to again
+    finish with [count(kept), last(kept), count(a), last(a), count(again), last(again)]
+
+# Large lists of texts and of records, made and let go round after round:
+# each round's list is made in the block the last let go, and must hold
+# only what this round put in it.
+flow rounds n as integer, gives list of integer:
+    set out to []
+    for each round from 1 to 4:
+        set words to []
+        set points to []
+        for each i from 1 to div(n, round):
+            add "word " + text_of(i + round) to words
+            add point { x: i * round, tag: "a tag longer than fourteen bytes" } to points
+        set letters to 0
+        for each w in words:
+            set letters to letters + length(w)
+        set xs to 0
+        for each p in points:
+            set xs to xs + p.x
+        add count(words) to out
+        add letters to out
+        add xs to out
+        add length(item(points, count(points)).tag) to out
+    finish with out
+
+# A loop that stops while its list is past 2 MB.
+flow partway n as integer, gives list of integer:
+    set xs to []
+    for each i from 1 to n:
+        add i to xs
+        if i is 400000:
+            stop with "stopped at item 400000"
+    finish with xs
+
+test "a list grown past every size" for grown:
+    n: 1000000
+    expect result: [1000000, 3, 786432, 786435, 3000000, 1500001500000]
+
+test "large lists held twice" for held:
+    n: 300000
+    expect result: [300000, 300000, 600000, -300000, 600001, 7]
+
+test "large lists let go and made again" for rounds:
+    n: 120000
+    expect result: [120000, 1208900, 7200060000, 32, 60000, 588902, 3600060000, 32, 40000, 388906, 2400060000, 32, 30000, 288910, 1800060000, 32]
+
+test "a large list that stops partway (fails on purpose)" for partway:
+    n: 1000000
+    expect result: []

@@ -245,6 +245,18 @@ impl Shapes {
             .take();
     }
 
+    /// What dropping the project would wait for before the process ends:
+    /// the native engine's thread that compiles flows meanwhile, stopped.
+    /// For a command that ends the process without dropping the project
+    /// (spec/typed.md §6.36).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn stop_workers(&self) {
+        #[cfg(prom_native)]
+        if let Some(native) = self.typed_native.get() {
+            native.stop_worker();
+        }
+    }
+
     /// Keep the native code of this project's flows under `root` (in
     /// `.prom-cache/native/` there), whatever [`set_native_cache`] says.
     /// Set before the first run; a later call changes nothing.
