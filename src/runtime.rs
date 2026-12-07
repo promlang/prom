@@ -194,10 +194,6 @@ pub struct Shapes {
     code_ahead: Mutex<Option<std::thread::JoinHandle<Option<tvm::LoadedPack>>>>,
     /// The flows ready for the typed engine (`PROM_ENGINE=vm`).
     typed: std::sync::OnceLock<Box<tvm::Program>>,
-    /// The layouts of the types of `checked`: the ones of `typed`, made
-    /// first, so that values can be made typed before `typed` is ready
-    /// ([`Runtime::adopt_ahead`]).
-    layouts: std::sync::OnceLock<Arc<crate::typed::Layouts>>,
     /// Where the native engines (`native`, `native-dyn`) keep the code
     /// of this project's flows whatever [`set_native_cache`] says: the
     /// built-in selfhost programs keep theirs in the user's cache
@@ -242,7 +238,6 @@ impl Shapes {
             }
         }
         self.typed.take();
-        self.layouts.take();
         self.kept.take();
         self.to_keep
             .get_mut()

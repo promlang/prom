@@ -133,10 +133,10 @@ pub enum Ptr {
 
 /// The fields of a record (or of one option of a choice with fields), at
 /// fixed offsets: ordered by alignment, then as declared (spec/typed.md
-/// §3.5). After them, the `extra` word, then one bit for each optional
-/// field, set when the field is left out (as opposed to there and
-/// `missing`: today's records tell the two apart, in their JSON and in
-/// `is`).
+/// §3.5). After them, the `extra` word (none for a closed record type,
+/// §6.35), then one bit for each optional field, set when the field is
+/// left out (as opposed to there and `missing`: today's records tell the
+/// two apart, in their JSON and in `is`).
 #[derive(Debug)]
 pub struct Body {
     /// In declaration order (the order of the type table).
@@ -144,7 +144,10 @@ pub struct Body {
     /// The fields' numbers in the order of their names (the order
     /// `ToDyn` gives them in).
     pub by_name: Box<[u32]>,
-    pub extra: usize,
+    /// Where the `extra` word is; `None` for a record type no value of
+    /// which ever holds fields it does not declare (closed, spec/typed.md
+    /// §6.35): it has no such word.
+    pub extra: Option<usize>,
     /// The first byte of the bits of the optional fields.
     pub absent: usize,
     pub size: usize,
@@ -262,6 +265,9 @@ impl std::hash::Hasher for NameHasher {
 /// The layouts of the types of one [`Types`] table, by [`TypeId`].
 pub struct Layouts {
     table: Vec<Layout>,
+    /// Which record types are closed (spec/typed.md §6.35), by [`TypeId`]:
+    /// empty when none is.
+    closed: Box<[bool]>,
 }
 
 // SAFETY: the layouts hold blocks of options without fields (`Fixed`),
@@ -281,10 +287,28 @@ impl std::fmt::Debug for Layouts {
 }
 
 impl Layouts {
-    /// The layout of every type of `types`.
+    /// The layout of every type of `types`, every record type open (with
+    /// its `extra` word).
     pub fn new(types: &Types) -> Layouts {
+        Layouts::with_closed(types, &[])
+    }
+
+    /// The layout of every type of `types`; the record types `closed` says
+    /// (by [`TypeId`]; missing ones are open) closed: without an `extra`
+    /// word (spec/typed.md §6.35). Which types may be closed is the
+    /// whole program's to say (`tir::closed`).
+    pub fn with_closed(types: &Types, closed: &[bool]) -> Layouts {
+        let closed: Box<[bool]> = match closed.iter().any(|&c| c) {
+            true => (0..types.len())
+                .map(|i| {
+                    closed.get(i).copied().unwrap_or(false) && is_record(types, TypeId(i as u32))
+                })
+                .collect(),
+            false => Box::new([]),
+        };
         let mut b = Builder {
             types,
+            closed: &closed,
             boxed: HashMap::new(),
             cyclic: HashMap::new(),
             size: HashMap::new(),
@@ -293,7 +317,17 @@ impl Layouts {
         let table = (0..types.len())
             .map(|i| b.layout(TypeId(i as u32)))
             .collect();
-        Layouts { table }
+        Layouts { table, closed }
+    }
+
+    /// Whether record type `t` is closed (spec/typed.md §6.35).
+    pub fn is_closed(&self, t: TypeId) -> bool {
+        self.closed.get(t.0 as usize).copied().unwrap_or(false)
+    }
+
+    /// Which record types are closed, by [`TypeId`]: empty when none is.
+    pub fn closed(&self) -> &[bool] {
+        &self.closed
     }
 
     #[inline(always)]
@@ -336,6 +370,8 @@ pub(crate) fn round_up(n: usize, align: usize) -> usize {
 
 struct Builder<'t> {
     types: &'t Types,
+    /// [`Layouts::closed`].
+    closed: &'t [bool],
     /// Whether each record type is boxed.
     boxed: HashMap<TypeId, bool>,
     /// Whether each record type holds itself through records in place.
@@ -505,7 +541,12 @@ impl Builder<'_> {
         let fields = fields_of(self.types, r);
         let (end, _) = self.place(&fields, base);
         let optional = fields.iter().filter(|f| f.2).count();
-        round_up(round_up(end, 8) + 8 + optional.div_ceil(8), 8)
+        let extra = if self.is_closed(r) { 0 } else { 8 };
+        round_up(round_up(end, 8) + extra + optional.div_ceil(8), 8)
+    }
+
+    fn is_closed(&self, r: TypeId) -> bool {
+        self.closed.get(r.0 as usize).copied().unwrap_or(false)
     }
 
     /// The offset of each field of `fields`, placed from `base` by
@@ -602,20 +643,22 @@ impl Builder<'_> {
     /// The body of record `r`, its fields from `base`.
     fn body(&mut self, r: TypeId, base: usize) -> Body {
         let fields = fields_of(self.types, r);
-        self.body_of(&fields, base, &[], None)
+        let extra = match self.is_closed(r) {
+            true => Extra::None,
+            false => Extra::After,
+        };
+        self.body_of(&fields, base, &[], extra)
     }
 
     /// The body of `fields`, from `base`; the fields `first` (by number)
-    /// placed first, at the offsets given. Its `extra` word after the
-    /// fields and the bits after it; or, with `extra_at`, the `extra` word
-    /// there (before the fields: an option of a choice kept in place) and
-    /// the bits right after the fields.
+    /// placed first, at the offsets given; its `extra` word where `extra`
+    /// says.
     fn body_of(
         &mut self,
         fields: &[(String, TypeId, bool)],
         base: usize,
         first: &[(usize, usize)],
-        extra_at: Option<usize>,
+        extra: Extra,
     ) -> Body {
         let rest: Vec<usize> = (0..fields.len())
             .filter(|i| !first.iter().any(|(j, _)| j == i))
@@ -634,9 +677,10 @@ impl Builder<'_> {
         for (k, &i) in rest.iter().enumerate() {
             offsets[i] = at[k];
         }
-        let (extra, absent) = match extra_at {
-            Some(x) => (x, end),
-            None => (round_up(end, 8), round_up(end, 8) + 8),
+        let (extra, absent) = match extra {
+            Extra::At(x) => (Some(x), end),
+            Extra::After => (Some(round_up(end, 8)), round_up(end, 8) + 8),
+            Extra::None => (None, round_up(end, 8)),
         };
         let mut bits = 0u32;
         let mut out = Vec::with_capacity(fields.len());
@@ -654,7 +698,9 @@ impl Builder<'_> {
                 bit,
             });
         }
-        pointers.push(Ptr::Extra(extra));
+        if let Some(x) = extra {
+            pointers.push(Ptr::Extra(x));
+        }
         let size = round_up(absent + (bits as usize).div_ceil(8), 8);
         let mut by_name: Vec<u32> = (0..out.len() as u32).collect();
         by_name.sort_by(|a, b| {
@@ -757,8 +803,8 @@ impl Builder<'_> {
                     })
                     .collect();
                 match in_place {
-                    true => self.body_of(&fields, fields_at, &first, Some(VARIANT_EXTRA)),
-                    false => self.body_of(&fields, fields_at, &first, None),
+                    true => self.body_of(&fields, fields_at, &first, Extra::At(VARIANT_EXTRA)),
+                    false => self.body_of(&fields, fields_at, &first, Extra::After),
                 }
             })
             .collect()
@@ -801,6 +847,18 @@ impl Builder<'_> {
             pointers: pointers.into(),
         }
     }
+}
+
+/// Where a body's `extra` word is ([`Builder::body_of`]).
+#[derive(Clone, Copy)]
+enum Extra {
+    /// After the fields; the bits after it.
+    After,
+    /// At this offset (before the fields: an option of a choice kept in
+    /// place); the bits right after the fields.
+    At(usize),
+    /// None (a closed record type); the bits after the fields.
+    None,
 }
 
 /// `p`, moved `by` bytes on.

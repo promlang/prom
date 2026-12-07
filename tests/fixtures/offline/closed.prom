@@ -1,0 +1,215 @@
+# Closed record types (spec/typed.md §6.35): a record type that the whole
+# program never gives a field it does not declare has no `extra` word on
+# the typed engines. `point`, `pair`, `big`, `holder` and `moved` are
+# closed here; `tag` and `step` are open (a record with more fields is
+# given where one is wanted), and so are `guess` and `where` (an answer
+# is one). The values given to a run from outside may still hold more
+# fields than a closed type declares (`prom run --input`, `prom serve`):
+# the run then runs on the dynamic engine (`tests/engines.rs` gives them
+# so). Every engine gives the same results. Three tests fail on purpose,
+# alike on every engine.
+
+point has:
+    x: integer
+    y: integer
+
+pair has:
+    first: point
+    second: point
+    label: text
+
+# Over 80 bytes of fields: boxed.
+big has:
+    a: text
+    b: text
+    c: text
+    d: text
+    n: integer
+
+tag has:
+    name: text
+    weight: integer
+
+# Closed, holding an open one.
+holder has:
+    t: tag
+    n: integer
+    best: point, optional
+
+where has:
+    line: integer
+
+guess has:
+    word: text
+    score: integer
+    at: where
+
+pairs_seen has:
+    same: yes/no
+    other: yes/no
+    swapped: pair
+    back: yes/no
+    kept: text
+    gone: text
+    total: integer
+    area: integer
+    count: integer
+
+bigs_seen has:
+    last: big
+    changed: big
+    same: yes/no
+    other: yes/no
+    count: integer
+
+tags_seen has:
+    t1: tag
+    t2: tag
+    h: holder
+    h2: holder
+    same: yes/no
+    held: yes/no
+    best: point, optional
+
+flow make_pair n as integer, gives pair:
+    finish with { first: { x: n, y: n + 1 }, second: { x: n * 2, y: 0 }, label: "p" + text_of(n) }
+
+flow swap p as pair, gives pair:
+    finish with p with first: p.second, second: p.first
+
+flow area p as point, gives integer:
+    finish with p.x * p.y
+
+flow sum_points ps as list of point, gives integer:
+    set total to 0
+    for each p in ps:
+        set total to total + p.x + p.y
+    finish with total
+
+flow make_big n as integer, gives big:
+    finish with { a: "first text, long enough to be shared", b: "b", c: text_of(n), d: "", n: n }
+
+# Lists, tables and optional values of closed records, compared and
+# changed.
+flow pairs n as integer, gives pairs_seen:
+    set all to []
+    set by to table of pair
+    for each i from 1 to n:
+        set p to run make_pair with n: i
+        add p to all
+        set by[p.label] to p
+    set same to (run make_pair with n: 2) is all[2]
+    set other to (run make_pair with n: 2) is not all[3]
+    set swapped to run swap with p: all[1]
+    set back to run swap with p: swapped
+    set kept to value_or(by["p3"], all[1])
+    set gone to value_or(by["nope"], all[1])
+    set firsts to []
+    for each p in all:
+        add p.first to firsts
+    set s to { x: 4, y: 5 }
+    set a to run area with p: s
+    set total to run sum_points with ps: firsts
+    finish with { same: same, other: other, swapped: swapped, back: back is all[1], kept: kept.label, gone: gone.label, total: total, area: a, count: count(all) }
+
+flow bigs n as integer, gives bigs_seen:
+    set out to []
+    for each i from 1 to n:
+        add run make_big with n: i to out
+    set changed to out[1] with c: "changed", n: 0
+    finish with { last: out[n], changed: changed, same: out[1] is out[1], other: changed is out[1], count: count(out) }
+
+# `tag` is open: a record with a field it does not declare is given where
+# one is wanted, and keeps it.
+flow weigh t as tag, gives tag:
+    finish with t with weight: t.weight + 1
+
+flow tags, gives tags_seen:
+    set wide to { name: "a", weight: 1, colour: "red" }
+    set narrow to { name: "b", weight: 2 }
+    set t1 to run weigh with t: wide
+    set t2 to run weigh with t: narrow
+    set h to holder { t: t1, n: 3 }
+    set h2 to h with best: { x: 1, y: 2 }
+    finish with { t1: t1, t2: t2, h: h, h2: h2, same: t1 is t2, held: h is h, best: h2.best }
+
+flow asked, gives guess:
+    ask g, answer is guess:
+        Guess a word.
+    finish with g
+
+flow fails_holding n as integer, gives integer:
+    set p to run make_pair with n: n
+    set b to run make_big with n: n
+    set total to p.first.x + b.n
+    for each i from 1 to 70:
+        set total to total * 2
+    finish with total
+
+# A closed record holding an open one in place, taken apart: `step` is
+# open (a record with more fields is given where one is wanted), `moved`,
+# which holds one, closed.
+step has:
+    at: integer
+    seen: list of text
+
+moved has:
+    ok: yes/no
+    next: step
+    value: integer
+
+flow advance s as step, gives moved:
+    if s.at > 3:
+        finish with { ok: no, next: { at: s.at, seen: s.seen + ["end"] }, value: 0 }
+    finish with { ok: yes, next: { at: s.at + 1, seen: s.seen + [text_of(s.at)] }, value: s.at }
+
+flow walk n as integer, gives integer:
+    set wide to { at: 1, seen: [], more: n }
+    set total to 0
+    set r to run advance with s: wide
+    repeat while r.ok:
+        set total to total + r.value
+        set r to run advance with s: r.next
+    finish with total * 10 + count(r.next.seen)
+
+flow pick ps as list of pair and at as integer, gives pair:
+    finish with ps[at]
+
+test "closed records in lists, tables and optional values" for pairs:
+    n: 5
+    expect result: { same: yes, other: yes, swapped: { first: { x: 2, y: 0 }, second: { x: 1, y: 2 }, label: "p1" }, back: yes, kept: "p3", gone: "p1", total: 35, area: 20, count: 5 }
+
+test "closed records kept in a block" for bigs:
+    n: 3
+    expect result: { last: { a: "first text, long enough to be shared", b: "b", c: "3", d: "", n: 3 }, changed: { a: "first text, long enough to be shared", b: "b", c: "changed", d: "", n: 0 }, same: yes, other: no, count: 3 }
+
+# Fails on purpose: what the run gives shows `colour`, which `tag` does
+# not declare and so cannot be written here.
+test "an open record keeps the fields it was given" for tags:
+    expect result: { t1: { name: "a", weight: 2 }, t2: { name: "b", weight: 3 }, h: { t: { name: "a", weight: 2 }, n: 3 }, h2: { t: { name: "a", weight: 2 }, n: 3, best: { x: 1, y: 2 } }, same: no, held: yes, best: { x: 1, y: 2 } }
+
+test "an answer" for asked:
+    pretend g is { word: "w", score: 3, at: { line: 4 } }
+    expect result: { word: "w", score: 3, at: { line: 4 } }
+
+test "a closed record holding an open one, taken apart" for walk:
+    n: 3
+    expect result: 64
+
+test "a closed type given from outside" for swap:
+    p: { first: { x: 1, y: 2 }, second: { x: 3, y: 4 }, label: "q" }
+    expect result: { first: { x: 3, y: 4 }, second: { x: 1, y: 2 }, label: "q" }
+
+test "a list of a closed type" for sum_points:
+    ps: [{ x: 1, y: 2 }, { x: 3, y: 4 }]
+    expect result: 10
+
+# Fails on purpose, as the next one: the run fails.
+test "a run that fails holding closed records" for fails_holding:
+    n: 3
+    expect result: 0
+
+test "an item past the end of a list of closed records" for pick:
+    ps: [{ first: { x: 1, y: 2 }, second: { x: 3, y: 4 }, label: "a" }]
+    at: 2
+    expect result: { first: { x: 1, y: 2 }, second: { x: 3, y: 4 }, label: "a" }

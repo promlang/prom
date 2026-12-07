@@ -1967,7 +1967,9 @@ impl Layouts {
                     self.to_dyn_in(f.ty, base.add(f.offset), cx.as_deref_mut()),
                 ));
             }
-            extra_to_dyn(base.add(body.extra), out);
+            if let Some(x) = body.extra {
+                extra_to_dyn(base.add(x), out);
+            }
         }
     }
 
@@ -2247,6 +2249,9 @@ impl Layouts {
                     unsafe { self.adopt_in(f.ty, x, base.add(f.offset), cx.as_deref_mut()) }
                         .map_err(|e| format!("{}: {e}", f.name))?;
                 }
+                // A closed record type has no room for it: the value is
+                // not one the typed program can hold (spec/typed.md §6.35).
+                None if body.extra.is_none() => return Err(CLOSED.to_string()),
                 None => extra.push((n.clone(), x.clone())),
             }
         }
@@ -2263,8 +2268,10 @@ impl Layouts {
                 None => return Err(format!("missing `{}`", f.name)),
             }
         }
-        // SAFETY: the body's `extra` word.
-        unsafe { write_extra(base.add(body.extra), extra) };
+        if let Some(x) = body.extra {
+            // SAFETY: the body's `extra` word.
+            unsafe { write_extra(base.add(x), extra) };
+        }
         Ok(())
     }
 
@@ -2561,7 +2568,9 @@ impl Layouts {
                     }
                 }
                 self.compare(f.ty, x.add(f.offset), y.add(f.offset), strict)
-            }) && compare_extra(x.add(body.extra), y.add(body.extra), strict)
+            }) && body
+                .extra
+                .is_none_or(|e| compare_extra(x.add(e), y.add(e), strict))
         }
     }
 }
@@ -2595,6 +2604,18 @@ unsafe fn bit(bits: *const u8, b: u32) -> bool {
 unsafe fn set_bit(bits: *mut u8, b: u32) {
     // SAFETY: the bits of a body.
     unsafe { *bits.add(b as usize / 8) |= 1 << (b % 8) }
+}
+
+/// What making a value typed ([`Layouts::adopt_in`]) fails with, at the
+/// end of its message, when the value holds a field its record type does
+/// not declare and the type is closed (spec/typed.md §6.35): no typed
+/// value can be that value, so the run that was given it runs on the
+/// dynamic engine instead ([`is_closed_error`]). Not a message anyone sees.
+pub(crate) const CLOSED: &str = "a field a closed record type does not declare";
+
+/// Whether `e`, an error of [`Layouts::adopt_in`], is [`CLOSED`].
+pub(crate) fn is_closed_error(e: &str) -> bool {
+    e.ends_with(CLOSED)
 }
 
 /// The extra fields at the `extra` word `p`.

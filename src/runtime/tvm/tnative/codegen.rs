@@ -2557,7 +2557,8 @@ impl<'g, 'b> Gen<'g, 'b> {
                     unreachable!("a record kept in place")
                 };
                 if field == EXTRA {
-                    self.count_ptrs(&[Ptr::Extra(body.extra)], Loc::Reg(src), false);
+                    let x = body.extra.expect("an `extra` word");
+                    self.count_ptrs(&[Ptr::Extra(x)], Loc::Reg(src), false);
                     self.counts.inline += 1;
                 } else {
                     let f = &body.fields[field as usize];
@@ -2996,12 +2997,19 @@ impl<'g, 'b> Gen<'g, 'b> {
         else {
             unreachable!("records")
         };
-        let extra = self.fload(I64, src, x.extra as i32);
-        let fast = self.b.create_block();
-        let slow = self.b.create_block();
-        let done = self.b.create_block();
-        self.b.ins().brif(extra, slow, &[], fast, &[]);
-        self.b.switch_to_block(fast);
+        // A closed record holds no extra fields (spec/typed.md §6.35): no
+        // test, no slow path.
+        let slow = match x.extra {
+            Some(e) => {
+                let extra = self.fload(I64, src, e as i32);
+                let fast = self.b.create_block();
+                let slow = self.b.create_block();
+                self.b.ins().brif(extra, slow, &[], fast, &[]);
+                self.b.switch_to_block(fast);
+                Some(slow)
+            }
+            None => None,
+        };
         // The bytes of the fields left out, then each field moved.
         let mut room = vec![0u64; y.size.div_ceil(8).max(1)];
         let base = room.as_mut_ptr() as *mut u8;
@@ -3041,11 +3049,14 @@ impl<'g, 'b> Gen<'g, 'b> {
         for (off, bytes) in parts {
             self.write(shift(to, off), &bytes);
         }
-        self.b.ins().jump(done, &[]);
-        self.b.switch_to_block(slow);
-        self.widen_by_kernel(dst, src);
-        self.b.ins().jump(done, &[]);
-        self.b.switch_to_block(done);
+        if let Some(slow) = slow {
+            let done = self.b.create_block();
+            self.b.ins().jump(done, &[]);
+            self.b.switch_to_block(slow);
+            self.widen_by_kernel(dst, src);
+            self.b.ins().jump(done, &[]);
+            self.b.switch_to_block(done);
+        }
     }
 
     /// `part(t, from, to)` into `dst`. One character of an ASCII text (the
@@ -4119,6 +4130,25 @@ fn held_in_words(fl: &Flow, l: &Layouts) -> Vec<bool> {
     for (&r, p) in tir.inputs.iter().zip(passes) {
         if !written[r as usize] && matches!(p, Pass::At | Pass::Over(_)) {
             held[r as usize] = false;
+        }
+    }
+    // The result, when it is a record of four words or more kept in
+    // place, is written where the caller asked for it (`out`, see
+    // [`home_reg`]) rather than held in words and copied there at the
+    // end: as a record given by its address ([`by_address`]), it is
+    // mostly read a field or two at a time (spec/typed.md §6.35).
+    if by_address(l, tir.gives)
+        && !tir
+            .blocks
+            .iter()
+            .any(|b| matches!(b.end, Term::Yield { .. }))
+    {
+        for b in &tir.blocks {
+            if let Term::Ret { src } = b.end
+                && !tir.inputs.contains(&src)
+            {
+                held[src as usize] = false;
+            }
         }
     }
     held

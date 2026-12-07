@@ -31,7 +31,7 @@ use crate::typed::layout::Body;
 use crate::value::{INLINE, KeptString};
 
 /// The version of the format of images: the first word of every image.
-const VERSION: u64 = 1;
+const VERSION: u64 = 2;
 
 /// How deeply blocks may be nested in an image: deeper values are neither
 /// written nor loaded (as in `cache::value_codec`).
@@ -176,7 +176,7 @@ impl Print {
             self.put(f.offset as u64);
             self.put(f.bit.map_or(u64::MAX, u64::from));
         }
-        self.put(b.extra as u64);
+        self.put(b.extra.map_or(u64::MAX, |e| e as u64));
         self.put(b.absent as u64);
         self.put(b.size as u64);
     }
@@ -400,7 +400,7 @@ impl Enc<'_> {
     unsafe fn body(&mut self, body: &Body, src: *const u8, dst: *mut u8) -> bool {
         // SAFETY: a body of `body` at `src`, its bytes at `dst`.
         unsafe {
-            rd_ptr(src.add(body.extra)).is_null()
+            body.extra.is_none_or(|e| rd_ptr(src.add(e)).is_null())
                 && body
                     .fields
                     .iter()
@@ -784,7 +784,7 @@ impl Fix<'_> {
         let l = self.l;
         // SAFETY: room for a body of `body` at `base`.
         unsafe {
-            rd_ptr(base.add(body.extra)).is_null()
+            body.extra.is_none_or(|e| rd_ptr(base.add(e)).is_null())
                 && body.fields.iter().all(|f| {
                     self.value(f.ty, base.add(f.offset), limit)
                         && f.bit.is_none_or(|b| {

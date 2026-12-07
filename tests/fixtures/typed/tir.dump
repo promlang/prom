@@ -1,21 +1,21 @@
-tir flow tally (17 registers, 200 bytes; gives integer):
+tir flow tally (17 registers, 192 bytes; gives integer):
   r0    @0     input   items        list of item (8) borrowed
   r1    @8     var     seen         table of integer (8) owned
   r2    @16    var     total        integer (8)
-  r3    @24    item    i            item (40) borrowed
-  r4    @64    temp                 integer (8)
-  r5    @72    temp                 integer (8)
-  r6    @80    temp                 integer (8)
-  r7    @88    temp                 yes/no (1)
-  r8    @96    temp                 text (24) borrowed
-  r9    @120   temp                 integer (8)
-  r10   @128   temp                 text (24) borrowed
-  r11   @152   temp                 list of text (8) borrowed
-  r12   @160   temp                 integer (8)
-  r13   @168   temp                 list of text (8) borrowed
-  r14   @176   temp                 integer (8)
-  r15   @184   temp                 integer (8)
-  r16   @192   temp                 integer (8)
+  r3    @24    item    i            item (32) borrowed
+  r4    @56    temp                 integer (8)
+  r5    @64    temp                 integer (8)
+  r6    @72    temp                 integer (8)
+  r7    @80    temp                 yes/no (1)
+  r8    @88    temp                 text (24) borrowed
+  r9    @112   temp                 integer (8)
+  r10   @120   temp                 text (24) borrowed
+  r11   @144   temp                 list of text (8) borrowed
+  r12   @152   temp                 integer (8)
+  r13   @160   temp                 list of text (8) borrowed
+  r14   @168   temp                 integer (8)
+  r15   @176   temp                 integer (8)
+  r16   @184   temp                 integer (8)
   b0:
     r1 = const table
     r2 = const 0
@@ -49,30 +49,30 @@ tir flow tally (17 registers, 200 bytes; gives integer):
     r14 = len r13
     r2 = iadd r2, r14                        ; unwind r1
     jmp b1
-tir flow ends (23 registers, 480 bytes; gives integer):
+tir flow ends (23 registers, 440 bytes; gives integer):
   r0    @0     input   tokens       list of token (8) borrowed
-  r1    @8     var     last         token, optional (80) borrowed
-  r2    @88    var     moved        token (72) owned
-  r3    @160   var     summary      { count: integer, total: integer } (24) owned
-  r4    @184   var     total        integer (8)
-  r5    @192   item    t            token (72) owned
-  r6    @264   temp                 integer (8)
-  r7    @272   temp                 integer (8)
-  r8    @280   temp                 integer (8)
-  r9    @288   temp                 yes/no (1)
-  r10   @296   temp                 integer (8)
-  r11   @304   temp                 text (24) borrowed
-  r12   @328   temp                 integer (8)
-  r13   @336   temp                 integer (8)
-  r14   @344   temp                 integer (8)
-  r15   @352   temp                 integer (8)
-  r16   @360   temp                 yes/no (1)
-  r17   @368   temp                 yes/no (1)
-  r18   @376   temp                 integer (8)
-  r19   @384   temp                 token (72) borrowed
-  r20   @456   temp                 integer (8)
-  r21   @464   temp                 integer (8)
-  r22   @472   temp                 integer (8)
+  r1    @8     var     last         token, optional (72) borrowed
+  r2    @80    var     moved        token (64) owned
+  r3    @144   var     summary      { count: integer, total: integer } (16)
+  r4    @160   var     total        integer (8)
+  r5    @168   item    t            token (64) owned
+  r6    @232   temp                 integer (8)
+  r7    @240   temp                 integer (8)
+  r8    @248   temp                 integer (8)
+  r9    @256   temp                 yes/no (1)
+  r10   @264   temp                 integer (8)
+  r11   @272   temp                 text (24) borrowed
+  r12   @296   temp                 integer (8)
+  r13   @304   temp                 integer (8)
+  r14   @312   temp                 integer (8)
+  r15   @320   temp                 integer (8)
+  r16   @328   temp                 yes/no (1)
+  r17   @336   temp                 yes/no (1)
+  r18   @344   temp                 integer (8)
+  r19   @352   temp                 token (64) borrowed
+  r20   @416   temp                 integer (8)
+  r21   @424   temp                 integer (8)
+  r22   @432   temp                 integer (8)
   b0:
     r4 = const 0
     r1 = const missing

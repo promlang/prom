@@ -276,7 +276,7 @@ fn layouts_follow_the_rules_of_the_spec() {
     };
     assert!(!boxed);
     assert_eq!(body.field_bytes, 64);
-    assert_eq!((body.extra, body.size), (64, 72));
+    assert_eq!((body.extra, body.size), (Some(64), 72));
     assert_eq!(size("token"), 72);
     // Ordered by alignment, then as declared.
     let at: Vec<usize> = body.fields.iter().map(|f| f.offset).collect();
@@ -356,7 +356,7 @@ fn layouts_follow_the_rules_of_the_spec() {
         ]
     );
     // Five optional fields: one byte of bits after the extra word.
-    assert_eq!(body.absent, body.extra + 8);
+    assert_eq!(Some(body.absent), body.extra.map(|e| e + 8));
     // A choice with fields: `line` at the same offset in every option
     // that has it, which is every option but `none`: so not shared.
     let Kind::Variant(v) = &l.get(t.id("expr")).kind else {
@@ -379,7 +379,7 @@ fn layouts_follow_the_rules_of_the_spec() {
     let shape = l.get(t.id("shape"));
     assert_eq!(shape.pointers[..], [Ptr::Choice(0), Ptr::Extra(8)]);
     assert!(v.options.iter().all(|o| o.body.size == shape.size
-        && o.body.extra == layout::VARIANT_EXTRA
+        && o.body.extra == Some(layout::VARIANT_EXTRA)
         && o.fixed.is_none()));
     let z: Vec<usize> = v.options[..2]
         .iter()

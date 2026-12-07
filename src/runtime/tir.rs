@@ -30,6 +30,7 @@
 
 mod balance;
 mod bridge;
+mod closed;
 mod exact;
 mod inline;
 #[cfg(not(target_arch = "wasm32"))]
@@ -928,6 +929,19 @@ pub fn optional_of(types: &Types, t: TypeId) -> Option<TypeId> {
         Type::Dyn | Type::Optional(_) | Type::Missing => Some(t),
         _ => types.find(&Type::Optional(t)),
     }
+}
+
+/// The registers of `t` placed in its frame again, one after another as
+/// lowering places them, each the size `layouts` gives its type: after
+/// layouts that make some types smaller (closed records, spec/typed.md
+/// §6.35) than those `t` was lowered with.
+fn refit_frame(t: &mut Tir, layouts: &Layouts) {
+    let mut frame = 0u32;
+    for r in &mut t.regs {
+        r.at = frame;
+        frame += (layouts.get(r.ty).size as u32).div_ceil(8) * 8;
+    }
+    t.frame = frame;
 }
 
 /// How many instructions of each kind, over flows ([`Tir::count`]).
@@ -2239,6 +2253,62 @@ impl<'p> Runtime<'p, '_> {
     /// Each is verified, its count balance too (a failure panics, naming
     /// the flow).
     pub(crate) fn tir_owned_all(&self, layouts: &Layouts) -> (Vec<Tir>, Signatures) {
+        let mut tirs = self.tir_lowered_all(layouts);
+        let sigs = self.tir_own_all(&mut tirs, layouts);
+        (tirs, sigs)
+    }
+
+    /// [`Runtime::tir_owned_all`] with the record types the program never
+    /// gives fields they do not declare closed (spec/typed.md §6.35): the
+    /// flows lowered with every record type open (which types are closed
+    /// is known from them), then their frames laid out again with the
+    /// layouts of the closed types, then ownership made explicit. Gives
+    /// those layouts too, and which flows' types may not hold (W0280).
+    pub(crate) fn tir_closed_all(&self) -> (Layouts, Vec<Tir>, Signatures, Vec<bool>) {
+        let types = self.checked_types();
+        let open = Layouts::new(types);
+        let mut tirs = self.tir_lowered_all(&open);
+        let unsound: Vec<bool> = tirs
+            .iter()
+            .map(|t| match &self.p.modules[t.module].ast.decls[t.decl] {
+                Decl::Flow(f) => types.is_unsound(f),
+                _ => unreachable!("the TIR of a flow"),
+            })
+            .collect();
+        let closed = self.closed_records(types, &tirs, &unsound);
+        let layouts = match closed.iter().any(|&c| c) {
+            true => {
+                let l = Layouts::with_closed(types, &closed);
+                for t in &mut tirs {
+                    refit_frame(t, &l);
+                }
+                l
+            }
+            false => open,
+        };
+        let sigs = self.tir_own_all(&mut tirs, &layouts);
+        (layouts, tirs, sigs, unsound)
+    }
+
+    /// Which record types the program of `tirs` closes (`closed`), the
+    /// flows on the dynamic engine as `unsound` and the flows make them.
+    pub(crate) fn closed_records(
+        &self,
+        types: &Types,
+        tirs: &[Tir],
+        unsound: &[bool],
+    ) -> Vec<bool> {
+        let dynamic: Vec<bool> = super::tvm::modes(self.p, tirs, unsound)
+            .iter()
+            .map(|m| matches!(m, super::tvm::Mode::Dynamic(_)))
+            .collect();
+        closed::closed_records(types, tirs, &dynamic)
+    }
+
+    /// Every flow of the project lowered to TIR, small flows put in place
+    /// where they run and integer comparisons made exact where they can be;
+    /// ownership not yet explicit.
+    fn tir_lowered_all(&self, layouts: &Layouts) -> Vec<Tir> {
         let types = self.checked_types();
         let mut flows = vec![];
         for (m, module) in self.p.modules.iter().enumerate() {
@@ -2278,11 +2348,18 @@ impl<'p> Runtime<'p, '_> {
         for t in &mut tirs {
             exact::exact(t);
         }
-        let sigs = own::own_all(&mut tirs, layouts);
-        if let Err(e) = Runtime::verify_owned(&tirs, &sigs, types, layouts, Some(p)) {
+        tirs
+    }
+
+    /// Ownership made explicit in `tirs` ([`Runtime::tir_lowered_all`]),
+    /// and every flow verified.
+    fn tir_own_all(&self, tirs: &mut [Tir], layouts: &Layouts) -> Signatures {
+        let sigs = own::own_all(tirs, layouts);
+        let types = self.checked_types();
+        if let Err(e) = Runtime::verify_owned(tirs, &sigs, types, layouts, Some(self.p)) {
             panic!("{e}");
         }
-        (tirs, sigs)
+        sigs
     }
 
     /// Verifies the TIR of every flow of a project, ownership explicit

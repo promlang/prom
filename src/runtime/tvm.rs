@@ -101,6 +101,66 @@ pub(crate) const RUNS_UNSOUND: &str = "runs a flow whose types may not hold";
 /// [`Mode::Dynamic`]: two inputs of one name (the last one is kept).
 pub(crate) const SAME_NAMES: &str = "two inputs of one name";
 
+/// How each flow of `tirs` (every flow of project `p`, in order) runs:
+/// `unsound` says which flows' types may not hold (W0280).
+pub(crate) fn modes(p: &Project, tirs: &[Tir], unsound: &[bool]) -> Vec<Mode> {
+    let by_decl: HashMap<(usize, usize), usize> = tirs
+        .iter()
+        .enumerate()
+        .map(|(k, t)| ((t.module, t.decl), k))
+        .collect();
+    let mut modes: Vec<Mode> = tirs
+        .iter()
+        .zip(unsound)
+        .map(|(tir, &unsound)| {
+            let Decl::Flow(decl) = &p.modules[tir.module].ast.decls[tir.decl] else {
+                unreachable!("the TIR of a flow")
+            };
+            let distinct = {
+                let mut names: Vec<&str> =
+                    decl.inputs.iter().map(|i| i.name.name.as_str()).collect();
+                names.sort_unstable();
+                names.windows(2).all(|w| w[0] != w[1])
+            };
+            let together = tir
+                .blocks
+                .iter()
+                .any(|b| b.code.iter().any(|i| matches!(i, Inst::Together { .. })));
+            if unsound {
+                Mode::Dynamic(UNSOUND)
+            } else if tir.reasons.contains_key(super::tir::R_NEVER) {
+                Mode::Dynamic(NEVER_FITS)
+            } else if !distinct {
+                Mode::Dynamic(SAME_NAMES)
+            } else if together {
+                Mode::Together
+            } else {
+                Mode::Typed
+            }
+        })
+        .collect();
+    // A flow that runs one whose types may not hold may not hold either.
+    loop {
+        let mut changed = false;
+        for k in 0..modes.len() {
+            if matches!(modes[k], Mode::Dynamic(_)) {
+                continue;
+            }
+            let taints = tirs[k].calls.iter().any(|c| {
+                matches!(modes[by_decl[&(c.module, c.decl)]], Mode::Dynamic(w) if w == UNSOUND || w == NEVER_FITS || w == RUNS_UNSOUND)
+            });
+            if taints {
+                modes[k] = Mode::Dynamic(RUNS_UNSOUND);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    modes
+}
+
 /// A flow, ready to run.
 pub(crate) struct Flow {
     pub tir: Tir,
@@ -241,9 +301,9 @@ pub(crate) struct KeptRead {
 fn read_kept(root: &std::path::Path, key: &str) -> Option<KeptRead> {
     let path = crate::cache::entry_path(root, "typed", key, KEPT_TEXT);
     let payload = crate::cache::read_entry(&path, key, KEPT_TEXT)?;
-    let (types, at) = super::tir::keep::decode_types_alone(&payload)?;
+    let (types, closed, at) = super::tir::keep::decode_types_alone(&payload)?;
     Some(KeptRead {
-        layouts: Arc::new(Layouts::new(&types)),
+        layouts: Arc::new(Layouts::with_closed(&types, &closed)),
         types,
         payload,
         at,
@@ -396,6 +456,15 @@ impl GivenTyped {
         }
         inputs[k] = Some(Value::list(items));
     }
+}
+
+/// What [`Runtime::t_enter`] did.
+enum Entered {
+    /// Ran the flow: what it gave, or how it failed.
+    Ran(Result<Value, Halt>),
+    /// Did not run it: a value given holds a field a closed record type
+    /// does not declare (spec/typed.md §6.35). The values given, back.
+    Closed(Vec<Option<Value>>, Option<(usize, GivenTyped)>),
 }
 
 /// A flow the loop of the typed engine runs another one in
@@ -1008,18 +1077,18 @@ impl<'p> Runtime<'p, '_> {
         Some((t, self.typed_layouts()))
     }
 
-    /// The layouts of [`Runtime::program_types`], made once and kept with
-    /// the project: the typed program's ([`Runtime::typed_program`]), but
-    /// when the flows kept with the types are not sound (then the program is
-    /// made again, of the checker's types, with layouts of its own).
+    /// The layouts of [`Runtime::program_types`]: those kept with the
+    /// program between processes, read before its flows, which are the
+    /// typed program's ([`Runtime::typed_program`]) but when the flows kept
+    /// with them are not sound (then the program is made again, of the
+    /// checker's types, with layouts of its own); else the typed program's,
+    /// made first (which record types are closed is known once its flows
+    /// are lowered, spec/typed.md §6.35).
     pub(crate) fn typed_layouts(&self) -> &'p Arc<Layouts> {
-        self.p
-            .shapes
-            .layouts
-            .get_or_init(|| match self.kept_program() {
-                Some(k) => k.layouts.clone(),
-                None => Arc::new(Layouts::new(self.checked_types())),
-            })
+        match self.kept_program() {
+            Some(k) => &k.layouts,
+            None => &self.typed_program().layouts,
+        }
     }
 
     /// The type table values are made typed with before the typed program
@@ -1160,7 +1229,9 @@ impl<'p> Runtime<'p, '_> {
                 .zip(&k.unsound)
                 .map(|(f, &u)| (&f.tir, u))
                 .collect();
-            if let Some(payload) = super::tir::keep::encode(prog.types(self), &flows, &k.sigs) {
+            if let Some(payload) =
+                super::tir::keep::encode(prog.types(self), prog.layouts.closed(), &flows, &k.sigs)
+            {
                 let path = crate::cache::entry_path(root, "typed", key, KEPT_TEXT);
                 crate::cache::write_entry(&path, key, KEPT_TEXT, &payload);
             }
@@ -1182,7 +1253,14 @@ impl<'p> Runtime<'p, '_> {
     /// typed as soon), or when blocks are counted (the run starts with no
     /// crossings then).
     pub fn adopt_ahead(&self, m: usize, name: &str, values: &[Value]) {
-        if !self.engine.takes_typed() || self.p.shapes.typed.get().is_some() || values.is_empty() {
+        // Without a program kept between processes, the layouts are known
+        // only once the program is made (spec/typed.md §6.35): the run
+        // makes the values typed then.
+        if !self.engine.takes_typed()
+            || self.p.shapes.typed.get().is_some()
+            || values.is_empty()
+            || self.kept_program().is_none()
+        {
             return;
         }
         let Some((t, layouts)) = self.typed_record(m, name) else {
@@ -1321,21 +1399,10 @@ impl<'p> Runtime<'p, '_> {
             _ => {
                 let types = self.checked_types();
                 lap("types");
-                // The layouts values were made typed with ahead, unless they
-                // are those of a table kept with flows that are not sound.
-                let layouts = match kept {
-                    None => self.typed_layouts().clone(),
-                    Some(_) => Arc::new(Layouts::new(types)),
-                };
-                lap("layouts");
-                let (tirs, sigs) = self.tir_owned_all(&layouts);
-                let unsound: Vec<bool> = tirs
-                    .iter()
-                    .map(|t| match &self.p.modules[t.module].ast.decls[t.decl] {
-                        Decl::Flow(f) => types.is_unsound(f),
-                        _ => unreachable!("the TIR of a flow"),
-                    })
-                    .collect();
+                // The layouts are the program's: which record types are
+                // closed is known once its flows are lowered (§6.35).
+                let (layouts, tirs, sigs, unsound) = self.tir_closed_all();
+                let layouts = Arc::new(layouts);
                 if self.p.shapes.program_cache.get().is_some() {
                     *self
                         .p
@@ -1388,6 +1455,30 @@ impl<'p> Runtime<'p, '_> {
                 prog.flows.len(),
                 prog.made_us,
             );
+            let records: Vec<TypeId> = (0..types.len() as u32)
+                .map(TypeId)
+                .filter(|&t| matches!(prog.layouts.get(t).kind, Kind::Record { .. }))
+                .collect();
+            let closed: Vec<TypeId> = records
+                .iter()
+                .copied()
+                .filter(|&t| prog.layouts.is_closed(t))
+                .collect();
+            eprintln!(
+                "typed: {} of {} record types closed",
+                closed.len(),
+                records.len()
+            );
+            if std::env::var("PROM_TYPED_STATS").is_ok_and(|v| v == "2") {
+                for &t in &records {
+                    let how = if prog.layouts.is_closed(t) {
+                        "closed"
+                    } else {
+                        "open"
+                    };
+                    eprintln!("typed:   {how} {}", types.show(t, self.p));
+                }
+            }
             for f in &prog.flows {
                 if let Mode::Dynamic(why) = f.mode {
                     eprintln!("typed:   {} runs on the dynamic engine: {why}", f.tir.name);
@@ -1438,13 +1529,11 @@ impl<'p> Runtime<'p, '_> {
             .map(|(k, t)| ((t.module, t.decl), k as u32))
             .collect();
         let mut schemas: Vec<Option<Schema>> = vec![None; types.len()];
-        let mut flows: Vec<Flow> = tirs
+        let modes = modes(p, &tirs, unsound);
+        let flows: Vec<Flow> = tirs
             .into_iter()
-            .zip(unsound)
-            .map(|(tir, &unsound)| {
-                let Decl::Flow(decl) = &p.modules[tir.module].ast.decls[tir.decl] else {
-                    unreachable!("the TIR of a flow")
-                };
+            .zip(modes)
+            .map(|(tir, mode)| {
                 let slots = tir
                     .regs
                     .iter()
@@ -1459,27 +1548,6 @@ impl<'p> Runtime<'p, '_> {
                     .iter()
                     .map(|c| by_decl[&(c.module, c.decl)])
                     .collect();
-                let distinct = {
-                    let mut names: Vec<&str> =
-                        decl.inputs.iter().map(|i| i.name.name.as_str()).collect();
-                    names.sort_unstable();
-                    names.windows(2).all(|w| w[0] != w[1])
-                };
-                let together = tir
-                    .blocks
-                    .iter()
-                    .any(|b| b.code.iter().any(|i| matches!(i, Inst::Together { .. })));
-                let mode = if unsound {
-                    Mode::Dynamic(UNSOUND)
-                } else if tir.reasons.contains_key(super::tir::R_NEVER) {
-                    Mode::Dynamic(NEVER_FITS)
-                } else if !distinct {
-                    Mode::Dynamic(SAME_NAMES)
-                } else if together {
-                    Mode::Together
-                } else {
-                    Mode::Typed
-                };
                 for b in &tir.blocks {
                     for i in &b.code {
                         if let Inst::FromDyn {
@@ -1507,25 +1575,6 @@ impl<'p> Runtime<'p, '_> {
                 }
             })
             .collect();
-        // A flow that runs one whose types may not hold may not hold either.
-        loop {
-            let mut changed = false;
-            for k in 0..flows.len() {
-                if matches!(flows[k].mode, Mode::Dynamic(_)) {
-                    continue;
-                }
-                let taints = flows[k].callees.iter().any(|&g| {
-                    matches!(flows[g as usize].mode, Mode::Dynamic(w) if w == UNSOUND || w == NEVER_FITS || w == RUNS_UNSOUND)
-                });
-                if taints {
-                    flows[k].mode = Mode::Dynamic(RUNS_UNSOUND);
-                    changed = true;
-                }
-            }
-            if !changed {
-                break;
-            }
-        }
         Program {
             layouts,
             flows,
@@ -1594,7 +1643,25 @@ impl<'p> Runtime<'p, '_> {
         if count {
             track::start();
         }
-        let out = self.t_enter(prog, fl, inputs, given, take);
+        let out = match self.t_enter(prog, fl, inputs, given, take) {
+            Entered::Ran(out) => out,
+            // A value given holds a field a closed record type does not
+            // declare (spec/typed.md §6.35): no typed value is that value,
+            // so the flow runs on the dynamic engine, which gives what the
+            // typed engines would.
+            Entered::Closed(mut inputs, given) => {
+                if let Some((k, g)) = given {
+                    g.into_values(k, &mut inputs);
+                }
+                if std::env::var_os("PROM_TYPED_STATS").is_some() {
+                    eprintln!(
+                        "typed: {} given a field a closed record type does not declare: runs on the dynamic engine",
+                        fl.tir.name
+                    );
+                }
+                self.vm_run(m, flow, inputs)
+            }
+        };
         if count {
             self.tvm.cx.clear(&prog.layouts);
             let live = track::live();
@@ -1624,34 +1691,42 @@ impl<'p> Runtime<'p, '_> {
         inputs: Vec<Option<Value>>,
         given: Option<(usize, GivenTyped)>,
         take: Option<&'static str>,
-    ) -> Result<Value, Halt> {
+    ) -> Entered {
         if self.depth >= MAX_DEPTH {
-            return Err(too_deep());
+            return Entered::Ran(Err(too_deep()));
         }
         let l = &prog.layouts;
         let bridge = &fl.tir.bridge;
         for ((name, ..), v) in bridge.inputs.iter().zip(&inputs) {
             if v.is_none() {
-                return Err(Halt::Error(format!(
+                return Entered::Ran(Err(Halt::Error(format!(
                     "flow `{}` needs input `{name}`",
                     bridge.flow
-                )));
+                ))));
             }
         }
         let mark = self.tvm.mark();
         let fr = self.tvm.push(fl.words, fl.zero());
         // The values given are found among the crossings, not kept there.
         self.tvm.cx.set_found_only(true);
-        for (k, ((name, ty, schema), v)) in bridge.inputs.iter().zip(&inputs).enumerate() {
-            let v = v.as_ref().expect("checked above");
+        for (k, (name, ty, schema)) in bridge.inputs.iter().enumerate() {
+            let Some(Some(v)) = inputs.get(k) else {
+                unreachable!("checked above")
+            };
             let made = match schema {
-                Some(schema) if !self.trusted => schema.conform(v).map(|v| {
+                Some(schema) if !self.trusted => schema.conform(v).and_then(|v| {
                     // SAFETY: the input's register, zeroed.
                     let dst = fl.at(fr, fl.tir.inputs[k]);
                     unsafe {
                         std::ptr::write_bytes(dst, 0, l.get(*ty).size);
                         l.adopt_in(*ty, &v, dst, Some(&mut self.tvm.cx))
-                            .unwrap_or_else(|e| panic!("a value that has the type ({e}): {v:?}"))
+                            .map_err(|e| {
+                                assert!(
+                                    crate::typed::is_closed_error(&e),
+                                    "a value that has the type ({e}): {v:?}"
+                                );
+                                e
+                            })
                     }
                 }),
                 _ => {
@@ -1684,17 +1759,22 @@ impl<'p> Runtime<'p, '_> {
                 }
                 _ => Ok(()),
             });
-            match made.map_err(|e| format!("input `{name}`: {e}")) {
-                Ok(()) => {}
-                Err(e) => {
-                    self.tvm.cx.set_found_only(false);
-                    for &r in &fl.tir.inputs[..k] {
-                        // SAFETY: made above.
-                        unsafe { l.drop_value(fl.ty(r), fl.at(fr, r)) };
-                    }
-                    self.tvm.pop(mark);
-                    return Err(Halt::Error(e));
+            if let Err(e) = made {
+                self.tvm.cx.set_found_only(false);
+                let closed = crate::typed::is_closed_error(&e);
+                if closed {
+                    // SAFETY: made in part, the rest zero.
+                    unsafe { l.drop_value(fl.ty(fl.tir.inputs[k]), fl.at(fr, fl.tir.inputs[k])) };
                 }
+                for &r in &fl.tir.inputs[..k] {
+                    // SAFETY: made above.
+                    unsafe { l.drop_value(fl.ty(r), fl.at(fr, r)) };
+                }
+                self.tvm.pop(mark);
+                if closed {
+                    return Entered::Closed(inputs, given);
+                }
+                return Entered::Ran(Err(Halt::Error(format!("input `{name}`: {e}"))));
             }
         }
         self.tvm.cx.set_found_only(false);
@@ -1747,7 +1827,7 @@ impl<'p> Runtime<'p, '_> {
             }
         }
         self.tvm.pop(mark);
-        out
+        Entered::Ran(out)
     }
 
     /// Runs the operations of flow `fl` on frame `fr` from the start of
@@ -2615,7 +2695,7 @@ impl<'p> Runtime<'p, '_> {
                 WHOLE => l.drop_value(ty, at),
                 EXTRA => {
                     let (body, _) = record_of(l, ty);
-                    l.drop_extra_at(at.add(body.extra));
+                    l.drop_extra_at(at.add(body.extra.expect("an `extra` word")));
                 }
                 f => {
                     let (body, _) = record_of(l, ty);

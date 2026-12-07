@@ -759,6 +759,77 @@ fn typed_runs_agree_with_the_virtual_machine() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Values given from outside (`prom run --input`) that hold fields a closed
+/// record type does not declare (spec/typed.md §6.35): the typed engines
+/// run such a run on the dynamic engine, and every engine gives what the
+/// dynamic virtual machine gives, those fields kept; values of the very
+/// fields, of another shape, and given to open types too.
+#[test]
+fn closed_types_given_more_fields_from_outside() {
+    let dir = scratch("closed");
+    let providers = dir.join("providers");
+    std::fs::create_dir_all(&providers).unwrap();
+    let file = dir.join("closed.prom");
+    std::fs::copy(root().join("tests/fixtures/offline/closed.prom"), &file).unwrap();
+    let runs = [
+        (
+            "swap",
+            r#"{"p": {"first": {"x": 1, "y": 2, "z": 9}, "second": {"x": 3, "y": 4}, "label": "q", "note": "kept"}}"#,
+        ),
+        (
+            "swap",
+            r#"{"p": {"first": {"x": 1, "y": 2}, "second": {"x": 3, "y": 4}, "label": "q"}}"#,
+        ),
+        (
+            "swap",
+            r#"{"p": {"first": 1, "second": {"x": 3, "y": 4}, "label": "q", "note": "kept"}}"#,
+        ),
+        (
+            "sum_points",
+            r#"{"ps": [{"x": 1, "y": 2}, {"x": 3, "y": 4, "z": 5}]}"#,
+        ),
+        (
+            "pick",
+            r#"{"ps": [{"first": {"x": 1, "y": 2}, "second": {"x": 3, "y": 4}, "label": "a", "more": [1]}], "at": 1}"#,
+        ),
+        (
+            "pick",
+            r#"{"ps": [{"first": {"x": 1, "y": 2}, "second": {"x": 3, "y": 4}, "label": "a", "more": [1]}], "at": 2}"#,
+        ),
+        (
+            "weigh",
+            r#"{"t": {"name": "z", "weight": 1, "extra": {"deep": [1, 2]}}}"#,
+        ),
+    ];
+    let mut engines = vec!["tree", "vm", "native-dyn", "native"];
+    if !Engine::native_available() {
+        engines.retain(|e| !e.starts_with("native"));
+    }
+    let mut differ = vec![];
+    for (flow, input) in runs {
+        let run = |engine: &str| {
+            let mut c = isolated(&prom_exe(), &providers);
+            c.arg("run")
+                .arg(&file)
+                .args(["--flow", flow, "--input", input, "--no-trace", "--no-cache"])
+                .env("PROM_ENGINE", engine)
+                .env("PROM_NATIVE_BACKGROUND", "0");
+            ran(c.output().unwrap())
+        };
+        let want = run("vm-dyn");
+        for engine in &engines {
+            let got = run(engine);
+            if got != want {
+                differ.push(format!(
+                    "{flow} {input} on {engine}:\n{got:?}\n--- vm-dyn\n{want:?}"
+                ));
+            }
+        }
+    }
+    assert!(differ.is_empty(), "{}", differ.join("\n"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 fn files_in(dir: &Path) -> Vec<PathBuf> {
     std::fs::read_dir(dir)
         .map(|r| r.flatten().map(|e| e.path()).collect())

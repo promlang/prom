@@ -208,8 +208,8 @@ fn payload(src: &str, dir: &std::path::Path) -> Vec<u8> {
 /// not a program of it.
 fn decode(p: &Project, bytes: &[u8]) -> Option<keep::Flows> {
     let rt = Runtime::new(p, &NoAi);
-    let (types, at) = keep::decode_types(p, bytes)?;
-    let layouts = Layouts::new(&types);
+    let (types, closed, at) = keep::decode_types(p, bytes)?;
+    let layouts = Layouts::with_closed(&types, &closed);
     keep::decode_flows(&rt, &types, &layouts, &bytes[at..])
 }
 
@@ -254,8 +254,8 @@ fn a_program_that_is_not_sound_is_not_read() {
     let src = source();
     let good = payload(&src, &dir);
     let p = project(&src);
-    let (types, at) = keep::decode_types(&p, &good).unwrap();
-    let layouts = Layouts::new(&types);
+    let (types, closed, at) = keep::decode_types(&p, &good).unwrap();
+    let layouts = Layouts::with_closed(&types, &closed);
     let rt = Runtime::new(&p, &NoAi);
     let tamper = |change: &dyn Fn(&mut Tir, &Types)| {
         let mut f = keep::decode_flows(&rt, &types, &layouts, &good[at..]).unwrap();
@@ -267,7 +267,7 @@ fn a_program_that_is_not_sound_is_not_read() {
             .zip(&f.unsound)
             .map(|(t, &u)| (t, u))
             .collect();
-        let bytes = keep::encode(&types, &flows, &f.sigs).unwrap();
+        let bytes = keep::encode(&types, layouts.closed(), &flows, &f.sigs).unwrap();
         decode(&p, &bytes)
     };
     use crate::types::{Type, Types};
@@ -307,8 +307,8 @@ fn values_made_ahead_of_flows_that_are_not_sound_are_let_go() {
     let src = source();
     let good = payload(&src, &dir);
     let p = project(&src);
-    let (types, at) = keep::decode_types(&p, &good).unwrap();
-    let layouts = Layouts::new(&types);
+    let (types, closed, at) = keep::decode_types(&p, &good).unwrap();
+    let layouts = Layouts::with_closed(&types, &closed);
     let rt = Runtime::new(&p, &NoAi);
     let mut f = keep::decode_flows(&rt, &types, &layouts, &good[at..]).unwrap();
     let k = f.tirs.iter().position(|t| t.name == "int_add").unwrap();
@@ -319,7 +319,7 @@ fn values_made_ahead_of_flows_that_are_not_sound_are_let_go() {
         .zip(&f.unsound)
         .map(|(t, &u)| (t, u))
         .collect();
-    let bytes = keep::encode(&types, &flows, &f.sigs).unwrap();
+    let bytes = keep::encode(&types, layouts.closed(), &flows, &f.sigs).unwrap();
     crate::cache::write_entry(&entry(&dir), KEY, KEPT_TEXT, &bytes);
 
     let p = project(&src);

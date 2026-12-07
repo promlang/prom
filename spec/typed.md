@@ -573,7 +573,13 @@ A record type, declared (`has`) or structural (§2.3), is a struct:
   is expected is a **widening**: `T`'s fields are moved into place, the
   others into `extra`. A whole-program pass marks the types that never
   receive a wider record and are never read from outside (§2.3) as
-  **closed**; they have no `extra` word.
+  **closed**; they have no `extra` word. As built (§6.35): a type is
+  open when a value made of a `Value` inside the program (`FromDyn`,
+  what a flow on the dynamic engine gives) can be of it, at any depth, or
+  when a value of an open type or of a type with more fields is widened
+  to it; every other record type is closed. A value given to a run from
+  outside that holds a field a closed type does not declare makes that
+  run run on the dynamic engine.
 - **Equality** (`is`) is generated per type: field by field, then the
   extra fields as values, with today's rules (a field left out is
   `missing`; `62` and `62.0` are equal).
@@ -1217,14 +1223,17 @@ parser read; best of 60, wall time):
   flow): 1.2% on the front end, compiling the selfhost programs 46-55 →
   52-62 ms, on threads, and not at all once the code is in the user's
   cache. The cache names an entry compiled at `speed` apart.
-- **Closed records (§3.5): not built.** Its bound was measured by leaving
+- **Closed records (§3.5): not built here; built in T35 (§6.35).** Its bound was measured by leaving
   the `extra` word out of every record's pointer map (unsound in general;
   built only for the measure): 42.4 → 41.1 ms on the front end, the
   checker the same. The types that would gain most are the lexer's tokens
   and the parser's nodes, and those are exactly the ones values cross into
   from outside (the reads of `.prom-cache/selfhost/` made typed, the
   inputs of a run), which may bring fields a type does not declare: a
-  sound analysis leaves them open, and the gain with them.
+  sound analysis leaves them open, and the gain with them. (T35 closed
+  them anyway: a value from outside does not open a type; one that holds
+  a field a closed type does not declare sends the run to the dynamic
+  engine, §6.35.)
 - **Bounds checks hoisted: not built.** Loops over a list's items already
   read them unchecked (`ItemAt`); leaving out every check of `[i]` that is
   left (built only for the measure) changed nothing measurable (42.1 →
@@ -4763,7 +4772,7 @@ ms):
 - `give` of the arena forced inline into the loop that frees choices:
   within the noise (81.5 against 79.1 ms). Left as it was.
 - **Closed records** (no `extra` word for a type no wider record reaches):
-  not built. Its soundness needs every way a value enters a type: a
+  not built here; built in T35 (§6.35). Its soundness needs every way a value enters a type: a
   `Widen` of a wider record, `FromDyn` of an input or an `ask`'s answer,
   the typed reads of `.prom-cache/selfhost/`, a value from `dyn`. A type
   any of those reach must stay open, and that is most types a real program
@@ -6876,7 +6885,8 @@ cannot be proved exact without knowing the list's length is below 2^53.
   without their `extra` word, `parsed` would be 64 bytes and its nested
   records shorter. This needs the checker to know a type is never given
   fields it does not declare, the whole program considered, and a change
-  of layout on every engine. It is the next lever for `descend`.
+  of layout on every engine. It is the next lever for `descend`. Built
+  in T35 (§6.35).
 - Shorter texts. A token is a text of 24 bytes; the page faults of
   `make_cursor` (about 22 million cycles, a fifth of the run) come from
   them. Kept as they are, as §6.32 decided.
@@ -6965,6 +6975,192 @@ ran:
   The new kernel function (`room_items`) is native code's only and is not
   built without the `native` feature, so Miri does not run it; it does
   what `push_item` does, for several items.
+
+### 6.35. Closed records, as built (T35, PROM-95)
+
+T35 was to take the `extra` word out of the record types that never hold
+a field they do not declare (§3.5), on every typed engine (`vm` and
+`native`) and in the cached images, for `descend` on `native` first:
+33.9 ms against Rust's 11.4 (2.9x) after T34. Its `parsed` was 88 bytes:
+`ok`, a `spot` (`at`, `errors`, `extra`), an `expr` (`kind`, `at`,
+`value`, `extra`) and its own `extra`.
+
+**The analysis** (`src/runtime/tir/closed.rs`). Inside a typed program a
+value gets fields its type does not declare in two ways only. It is made
+of a `Value` (`FromDyn`: an `ask`'s answer, a value read from `dyn`; or
+what a flow on the dynamic engine gives), or it is widened from a record
+of another type that has more fields or has extra fields itself
+(`Convert` with `Widen`). Every other instruction makes a record of its
+declared fields, or keeps a value at the very type it is wanted at (the
+verifier checks it for copies, moves, `with`, `add`, lists, the fields of
+a record, calls and `finish with`). So, over the TIR of every flow of the
+project, after lowering and before layouts are made:
+
+- every record type that a `FromDyn`, a call of a flow on the dynamic
+  engine or a call of a flow of unknown mode can give is **open**, and so
+  is every record type inside it, at any depth (fields, items of lists
+  and tables, optional values, the options of choices with fields);
+- a widening from `a` to `b` opens `b` when `a` is open or has a field
+  `b` does not declare, and goes on into the fields they share and into
+  the items of lists and tables widened; widenings are taken again until
+  nothing changes;
+- every other record type, declared or structural, is **closed**.
+
+**The values given from outside.** The inputs of a run (`prom run
+--input`, tests, `prom serve`, a flow on the dynamic engine running a
+typed one) and the trees the selfhost programs read do not open a type:
+that would open nearly every type a real program declares, which is why
+§4.8 and §6.24 did not build this. Instead, when a value given to a typed
+run holds a field a closed type does not declare, it cannot be made
+typed (`adopt_body` fails with `typed::mem::CLOSED`). `t_enter` then
+drops what it made, and `typed_run` runs the flow on the dynamic engine,
+which gives the same result, output and messages (`PROM_TYPED_STATS`
+says so when it happens). No run of the selfhost programs, the examples
+or the fixtures takes that path, except the ones made to
+(`tests/engines.rs`).
+
+**The layout** (`src/typed/layout.rs`). `Body::extra` is now an
+`Option`: `None` for a closed type, which has no `extra` word, no
+`Ptr::Extra` in its pointer map, and its fields' bytes rounded up to a
+word. Everything that read the word reads it only when there is one:
+`ToDyn` (no extra fields to merge), comparison, adoption, widening (a
+widening to a closed type has nothing to put in `extra`: the analysis
+makes sure, and an assertion checks it), the images of
+`.prom-cache/selfhost/` (their fingerprint now names a type without the
+word; image version 2), and native code (`widen_record` to a closed type
+has no test of the word and no slow path, and no drop of the word is
+made). Choices with fields keep their word.
+
+**Where layouts are made** (`Runtime::tir_closed_all`). Lowering does not
+depend on layouts. It runs first, with every type open; the analysis
+runs on what it gives; the layouts are made with the closed types; every
+flow's frame is laid out again; and ownership and the verifier run on
+the final layouts. The kept programs (`tir/keep.rs`, format 5) store
+which types are closed after the types. When a kept program is read, the
+analysis runs again on the flows read, and a kept program whose closed
+types differ is a miss. The typed engine's `adopt_ahead` (values made
+typed before the kept program is read) waits for the kept program's
+layouts. The cache's formats changed: `prom-cache 15`, `typed-native
+flow 15`.
+
+**Which types close.**
+
+| program | closed | open, and why |
+|---|---|---|
+| `bench/typed/kernels.prom` (`scan`, `descend`) | all 7: `token`, `place`, `cursor`, `spot`, `expr`, `parsed`, and the structural record `make_tokens` adds | none |
+| `bench/programs/` (`records`) | `body` | none |
+| `selfhost/` | 90 of 96, `token`, `node`, `parsed` and `file_read` among them | `module_summary` and the structural `{ answers: table of expr, target, visiting }` are made of a `Value` (a `FromDyn` of a list of `module_summary`, and of that record); `flow_summary`, `field_value`, `argument` and `path_cx` are reached from them (as fields, or in the options of `expr`) or widened from them |
+
+Sizes in `descend`: `parsed` 88 → 64 bytes, `expr` 40 → 32, `spot` 24
+→ 16, `cursor` 32 → 24. In `scan`, `token` 56 → 48. In `records`,
+`body` 48 → 40.
+
+**Profiled.** Closed records alone made `descend` on `native` slower:
+33.9 → 36.6 ms, 7% more cycles and 6% more instructions (`/usr/bin/time
+-l`, best of six runs, as in §6.34). The disassembly of `product` showed
+why. At 64 bytes, `parsed` fell under the 80 bytes of values held in
+machine words (§6.32), so the register each flow gives back was held in
+eight words instead of kept in `out` (§6.34: `home_reg` takes only
+registers in memory). Each call's result was read back into eight
+registers, spilled around the next call, and copied into `out` at
+`finish with`.
+
+**What was built besides.** When a flow's result is a record kept in
+place of four words or more (what `by_address` says for inputs), the
+registers it gives back are no longer held in words (`held_in_words`):
+the one given back most is kept in `out`. That is always allowed: a
+register in memory is the general case. With it, `descend` runs 3% fewer
+cycles than on main, and 1% fewer instructions.
+
+**Tried and dropped.**
+
+| change (not kept) | measured | why dropped |
+|---|---|---|
+| closed records without the rule above | `descend` on `native` 33.9 → 36.6 ms, +7% cycles | the result held in words (above) |
+| values held in words up to 56 bytes instead of 80 | `descend` as with the rule kept (-3% cycles against main); `scan` 39.7 → 42.6 ms in one series, the same in cycles | it changes every record of 57-80 bytes in every flow; the rule kept changes only results |
+| records given by address from 24 bytes (so that `cursor`, now 24 bytes, still is) | `descend` cycles -0.2%, within noise | no gain |
+
+While measuring which closed type helps (by opening some on purpose), a
+closed record holding an open record in place crashed the typed engines:
+ownership took the `extra` word of the inner record for the outer one's
+(it looked for any `Ptr::Extra` in the flattened pointer map, not for
+the outer body's own word). Fixed (`Slots::new` asks `body.extra`), and
+covered by the fixture (`walk`).
+
+**Results.** Wall times in ms against main aecae5b, Apple M1 Max.
+`descend`, `records`, `choices`, `fib`, `text` and `names` are the best of
+three alternated series of five runs; the others, one series each:
+
+| program | Rust | `native` before | after | `vm` before | after |
+|---|---|---|---|---|---|
+| startup | 2.8 | 4.8 | 4.8 | 4.8 | 4.6 |
+| loops | 88.5 | 115.6 | 114.8 | 353.1 | 353.1 |
+| collatz | 132.9 | 203.2 | 202.7 | 1911 | 1899 |
+| fib | 20.1 | 31.1 | 31.2 | 278.3 | 276.0 |
+| lists | 51.5 | 50.6 | 50.5 | 210.2 | 208.8 |
+| records | 13.0 | 28.2 | 23.4 (1.8x, -17%) | 447.2 | 441.4 (-1%) |
+| tables | 252.9 | 242.9 | 243.1 | 325.9 | 325.6 |
+| text | 104.1 | 165.1 | 167.3 (+1.3%) | 582.5 | 585.2 |
+| choices | 40.9 | 57.9 | 57.3 | 368.6 | 371.3 |
+| scan | 66.7 | 50.3 | 39.3 (0.6x, -22%) | 234.0 | 219.2 (-6%) |
+| descend | 11.4 | 33.8 | 33.0-33.4 (2.9x, -1 to -2%) | 264.5 | 248.6 (-6%) |
+| names | 163.8 | 223.2 | 223.6 | 345.3 | 347.1 |
+
+In cycles (best of six runs): `descend` -3.0% on `native` and -6.8% on
+`vm`; `scan` -9.2% on `native`. `text` holds no record and its code is
+the same; its cycles are the same to 0.1% (instructions +0.2%), so its
+1.3% of wall time is the binary's layout. `prom check selfhost/`
+(`scripts/bench-selfhost.py`, best of 11): 26.6 → 26.0 ms, median 26.9
+→ 26.5.
+
+`descend` is still 2.9x Rust. Its records are smaller and copied in
+fewer words, but `cursor` (24 bytes) is given in three words again, and
+the start, `make_cursor`'s page faults and the flows' entries and exits
+are as §6.34 left them.
+
+**Risks.** Soundness rests on the list of ways a value gets extra fields
+inside a typed program: `FromDyn`, the dynamic engine's results and
+widening. A new instruction that makes a record from something other
+than its declared fields, or a kernel function that gives a record of
+another type than its arguments', must be added to the analysis. A value
+from outside is checked where it is made typed (`adopt_body`); a new way
+into a typed run must go through it or open the types it reaches. The
+analysis runs on the whole project's TIR before layouts are made, and
+again when a kept program is read. Kept programs, images and native code
+made for other layouts are misses (their keys name the layouts). The
+rule that keeps large results in `out` only makes a register live in
+memory, which is always allowed.
+
+**Tested.** `tests/fixtures/offline/closed.prom` (new) runs alike on
+every engine. It covers:
+
+- closed records in lists, tables and optional values, compared (`is`,
+  `is not`), changed with `with`, swapped and given back; records boxed
+  (over 80 bytes) and in place;
+- an open type (a record with more fields given where one is wanted)
+  that keeps the field and shows it, held by a closed one;
+- an `ask`'s answer of a record type (open) in offline mode;
+- a closed record holding an open one in place, taken apart in a loop
+  (`walk`, the crash above);
+- a run that fails holding closed records, and an item past the end of a
+  list of them.
+
+Three of its tests fail on purpose. `tests/engines.rs`
+(`closed_types_given_more_fields_from_outside`) gives closed types more
+fields from outside (`prom run --input`: fields at the top and deeper,
+in a list, and of the wrong type) on every engine and compares each run
+with `vm-dyn`. The checks that ran:
+
+- the whole suite, through `scripts/temp-check.sh`;
+- `--selfhost=compare`, for `check` and `test --offline`, on `native` and
+  `vm`, cold, warm and `--no-cache`, on every example, offline fixture
+  and `selfhost/`: no difference;
+- every offline fixture on all five engines;
+- `scripts/native-smoke.sh`;
+- `scripts/bench.py` on all programs, every checksum Rust's;
+- clippy by default, without default features, and for the playground in
+  WebAssembly;
+- Miri on the typed VM (`tvm::tests::miri`), Stacked and Tree Borrows.
 
 ## 7. Migration
 
@@ -7138,3 +7334,4 @@ cargo test --release --test typed_proto -- --ignored --nocapture --test-threads=
 | T32 | Records holding texts kept in place | Records of up to 80 bytes of fields kept in place (64 before), so `descend`'s `parsed` (a yes/no, a record of a word and a list, a record of a text and two words) lives in the caller's frame; in native code a word of narrow values put together in a register and stored once (no load waiting for a byte's store), and a record given back by a block's last instruction made in `out`; on the typed VM a field of a field read in one copy, `Dup`/`Drop` of up to three blocks, texts or `extra` words one operation each, `DropExtra`. Short texts left as they are (already kept in the value, compared inline; their cost is 24 bytes in memory), choices holding texts not kept in place (§6.32). | T31 | The same results on every engine (a recursive descent of 73-byte records, records of exactly 80 bytes and one more, in lists, tables, optional fields, changed, compared, as inputs and results, held by a failing flow); Miri on `typed::` and the typed VM, Stacked and Tree Borrows; `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `native`: `descend` 3.8x → 3.3x Rust (-13%); `vm`: `descend` -9%; `vm` `text` 2-3% and `fib` 1% slower from the binary's layout (the VM's code and operations unchanged for them) (measured) |
 | T33 | Ranges, loops and failing paths in native code | `records` on `native` profiled: bound by instruction fetch (about 8 instructions a cycle), three registers spilled a body because held values lived across the failure call on cold paths, two branches a range test, two taken branches a loop round. Built: what a failing check unwinds written to the frame before the failure is told (cold blocks shared per unwind); `x < 0 or x > 10000` tested with one unsigned comparison; loop heads branching out so the body is laid out next; `add`'s slow path and the `extra` word's code cold. Dropped: merging equal block parameters, a list's length kept in a variable, a fused overflow flag (§6.33). | T32 | `tests/fixtures/offline/ranges.prom` alike on every engine (every range form, overflow and missing items failing in loops that hold lists, records and texts, `extra` words, shared lists); `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `native`: `records` 2.4x → 2.2x Rust (-11%; -12% in cycles), `collatz` -8%, `choices` -5%, `descend` -4%, the rest the same; `vm` `collatz` 2-3% slower from the binary's layout (its code unchanged) (measured) |
 | T34 | Results kept where the caller wants them, and records read where they are | `descend` on `native` profiled: about 10 million cycles of 124 start prom, 22 million are `make_cursor`'s page faults (texts of 24 bytes), the parse runs about 175 instructions a call at 7 a cycle. Built: the register a flow gives back most kept in `out` (no copy at `finish with`); records of 32 bytes or more given by address, and read in the caller's register when only read; a text comparison compiled with its branch; runs of `add`s to one list with their room made once (`K::Room`). Dropped: integer comparisons made exactly when they can be (merged or branching), inlining flows that run flows, a bigger stack reserve. Next: records without an `extra` word (§6.34). | T33 | `tests/fixtures/offline/descent.prom` alike on every engine (a recursive descent failing every way and past the depth limit, results changed in loops and held by a failing flow, a record both input and `out`, records of four words by address, texts compared, runs of `add`s shared, grown and failing); Miri on the typed VM, Stacked and Tree Borrows; `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `native`: `descend` 3.3x → 2.9x Rust (-10%; -13% in cycles, -14% in instructions), `records` -2%, `text` -1.5%, the rest the same (measured) |
+| T35 | Closed records | Record types the whole program never gives a field they do not declare (no `FromDyn`, dynamic result or widening reaches them) get no `extra` word on `vm` and `native`, in kept programs and selfhost images; a value from outside with such a field runs on the dynamic engine. Closed: all of `descend`'s and `scan`'s records, `records`' `body`, 90 of 96 of `selfhost/`'s. Built besides: a record result of four words or more kept in `out`, not held in words. Fixed: a closed record holding an open one in place. Dropped: values held in words up to 56 bytes, records by address from 24 (§6.35). | T34 | `tests/fixtures/offline/closed.prom` alike on every engine; closed types given more fields from outside (`tests/engines.rs`); Miri on the typed VM, Stacked and Tree Borrows; `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `native`: `records` 2.1x → 1.8x Rust (-17%), `scan` -22%, `descend` -1 to -2% (-3% in cycles), `text` +1.3% (layout, same cycles); `vm`: `descend` -6%, `scan` -6% (measured) |

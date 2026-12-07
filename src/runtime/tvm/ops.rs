@@ -1805,7 +1805,7 @@ pub(super) fn decode(
                     let Kind::Record { body, .. } = &l.get(ty(src)).kind else {
                         unreachable!("a record")
                     };
-                    let s = at(src) + body.extra as u32;
+                    let s = at(src) + body.extra.expect("an `extra` word") as u32;
                     push(&mut ops, &mut unwind, Op::DropExtra { src: s });
                 }
                 Inst::DropField { src, field } => {

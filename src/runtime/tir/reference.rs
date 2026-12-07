@@ -286,7 +286,8 @@ impl<'t> Interp<'t> {
                 WHOLE => self.layouts.drop_value(ty, at),
                 EXTRA => {
                     let body = self.body(ty);
-                    self.layouts.drop_extra_at(at.add(body.extra));
+                    self.layouts
+                        .drop_extra_at(at.add(body.extra.expect("an `extra` word")));
                 }
                 f => {
                     let fl = &self.body(ty).fields[f as usize];

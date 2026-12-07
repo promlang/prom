@@ -157,8 +157,10 @@ pub(super) unsafe fn widen_copy(l: &Layouts, a: TypeId, b: TypeId, src: *const u
                 }
                 // The fields the type does not declare, with those the
                 // record kept already, in the order of their names.
-                let mut extra: Vec<(Name, Value)> =
-                    Layouts::extra_pairs(from.add(x.extra)).to_vec();
+                let mut extra: Vec<(Name, Value)> = match x.extra {
+                    Some(e) => Layouts::extra_pairs(from.add(e)).to_vec(),
+                    None => vec![],
+                };
                 for g in x.fields.iter() {
                     if y.index.contains_key(g.name.as_str())
                         || g.bit
@@ -169,7 +171,12 @@ pub(super) unsafe fn widen_copy(l: &Layouts, a: TypeId, b: TypeId, src: *const u
                     extra.push((g.name.clone(), l.to_dyn(g.ty, from.add(g.offset))));
                 }
                 extra.sort_by(|p, q| p.0.as_str().cmp(q.0.as_str()));
-                Layouts::set_extra(to.add(y.extra), extra);
+                match y.extra {
+                    Some(e) => Layouts::set_extra(to.add(e), extra),
+                    // A closed type is given no wider record (spec/typed.md
+                    // §6.35, `tir::closed`).
+                    None => assert!(extra.is_empty(), "a closed record type given more fields"),
+                }
             }
             (ka, kb) => unreachable!("widening {ka:?} to {kb:?}"),
         }

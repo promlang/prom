@@ -37,7 +37,7 @@
 
 use super::lower::{inst_regs, term_regs_mut};
 use super::*;
-use crate::typed::{Kind, Ptr};
+use crate::typed::Kind;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
@@ -173,7 +173,7 @@ impl Slots {
                                 part(k as u32);
                             }
                         }
-                        if body.pointers.iter().any(|p| matches!(p, Ptr::Extra(_))) {
+                        if body.extra.is_some() {
                             part(EXTRA);
                         }
                         in_place = true;

@@ -29,6 +29,7 @@ pub use layout::{Kind, Layout, Layouts, Niche, Ptr};
 pub(crate) use mem::Arena;
 pub(crate) use mem::Made;
 pub(crate) use mem::image;
+pub(crate) use mem::is_closed_error;
 pub use mem::track;
 pub use mem::{Crossings, same_value};
 /// Offsets in blocks, for generated code (`runtime::tvm::tnative`).

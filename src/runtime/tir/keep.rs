@@ -27,7 +27,7 @@ use std::collections::HashMap;
 /// The version of the format; another one is a miss. (The key of an entry
 /// names the build of prom too: a prom whose TIR changes never reads one
 /// written by another.)
-const FORMAT: u64 = 4;
+const FORMAT: u64 = 5;
 /// The tag of [`Inst::Lift`] (format 2).
 const LIFT: u8 = 39;
 /// The tag of [`Inst::Deep`] (format 2; with how many levels more since
@@ -35,6 +35,7 @@ const LIFT: u8 = 39;
 const DEEP: u8 = 40;
 /// The tag of [`Inst::Reserve`] (format 4, which has [`IntOp::Step`] too).
 const RESERVE: u8 = 41;
+// Format 5: the record types closed (spec/typed.md §6.35), after the table.
 
 /// The flows of a typed program read back ([`decode_flows`]): the TIR of
 /// each flow in the order the project declares them, which flows' types may
@@ -46,11 +47,17 @@ pub(crate) struct Flows {
     pub sigs: Signatures,
 }
 
-/// The bytes of a typed program: `types`, and for each flow its TIR, the
-/// signature ownership gave it ([`Signatures`]) and whether its types may
-/// not hold. `None` for what is not kept: a program that asks (the
-/// questions name the trees of the project).
-pub(crate) fn encode(types: &Types, flows: &[(&Tir, bool)], sigs: &Signatures) -> Option<Vec<u8>> {
+/// The bytes of a typed program: `types`, which record types are closed
+/// (`closed`, by [`TypeId`], as [`Layouts::closed`] gives them), and for
+/// each flow its TIR, the signature ownership gave it ([`Signatures`]) and
+/// whether its types may not hold. `None` for what is not kept: a program
+/// that asks (the questions name the trees of the project).
+pub(crate) fn encode(
+    types: &Types,
+    closed: &[bool],
+    flows: &[(&Tir, bool)],
+    sigs: &Signatures,
+) -> Option<Vec<u8>> {
     let mut w = Writer::default();
     w.uint(FORMAT);
     w.len(types.len());
@@ -72,6 +79,13 @@ pub(crate) fn encode(types: &Types, flows: &[(&Tir, bool)], sigs: &Signatures) -
             w.str(name);
             field_types(&mut w, f);
         }
+    }
+    let closed: Vec<u32> = (0..closed.len() as u32)
+        .filter(|&i| closed[i as usize])
+        .collect();
+    w.len(closed.len());
+    for t in closed {
+        w.uint(t.into());
     }
     w.len(flows.len());
     for (t, unsound) in flows {
@@ -95,20 +109,20 @@ pub(crate) fn encode(types: &Types, flows: &[(&Tir, bool)], sigs: &Signatures) -
 }
 
 /// The type table of the typed program of `bytes` ([`encode`]) for the
-/// project `p`, checked as the module says, and where the flows start in
-/// `bytes` ([`decode_flows`]); `None` when it is not one. Read first, and
-/// alone: values can be made typed with its layouts while the flows are
-/// read.
+/// project `p`, checked as the module says, which record types are closed,
+/// and where the flows start in `bytes` ([`decode_flows`]); `None` when it
+/// is not one. Read first, and alone: values can be made typed with its
+/// layouts while the flows are read.
 #[cfg(test)]
-pub(crate) fn decode_types(p: &Project, bytes: &[u8]) -> Option<(Types, usize)> {
-    let (types, at) = decode_types_alone(bytes)?;
-    types_declared(p, &types).then_some((types, at))
+pub(crate) fn decode_types(p: &Project, bytes: &[u8]) -> Option<(Types, Vec<bool>, usize)> {
+    let (types, closed, at) = decode_types_alone(bytes)?;
+    types_declared(p, &types).then_some((types, closed, at))
 }
 
 /// [`decode_types`] without the project: the table read, not yet checked
 /// against the declarations ([`types_declared`]). The selfhost programs'
 /// is read so while their trees are being made (`crate::selfhost`).
-pub(crate) fn decode_types_alone(bytes: &[u8]) -> Option<(Types, usize)> {
+pub(crate) fn decode_types_alone(bytes: &[u8]) -> Option<(Types, Vec<bool>, usize)> {
     let mut r = Reader::new(bytes);
     if r.uint()? != FORMAT {
         return None;
@@ -132,8 +146,12 @@ pub(crate) fn decode_types_alone(bytes: &[u8]) -> Option<(Types, usize)> {
         variants.push((t, o.into_boxed_slice()));
     }
     let types = Types::from_table(table, fields, variants)?;
+    let mut closed = vec![false; types.len()];
+    for _ in 0..r.len()? {
+        *closed.get_mut(r.number()?)? = true;
+    }
     let at = bytes.len() - r.rest().len();
-    Some((types, at))
+    Some((types, closed, at))
 }
 
 /// Whether every record and choice the table `types` names is declared
@@ -166,8 +184,9 @@ pub(crate) fn types_declared(p: &Project, types: &Types) -> bool {
 
 /// The flows of a typed program ([`encode`]): `bytes` from where
 /// [`decode_types`] says they start, `types` and `layouts` what it read
-/// and their layouts. Checked as the module says; `None` when they are not
-/// the project's.
+/// and their layouts. Checked as the module says, and the record types
+/// closed in `layouts` are those the flows close (`closed`); `None` when
+/// they are not the project's.
 pub(crate) fn decode_flows(
     rt: &Runtime,
     types: &Types,
@@ -241,6 +260,12 @@ pub(crate) fn decode_flows(
                 return None;
             }
         }
+    }
+    // The types are closed as these very flows close them: a value they
+    // make of a `Value` or widen is never of a closed type.
+    let closed = rt.closed_records(types, &tirs, &unsound);
+    if (0..types.len()).any(|i| closed[i] != layouts.is_closed(TypeId(i as u32))) {
+        return None;
     }
     Some(Flows {
         tirs,
