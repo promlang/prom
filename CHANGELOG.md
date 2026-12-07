@@ -6,6 +6,88 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-07
+
+The typed virtual machine, which the browser playground runs, is much
+faster again, and native code passes and keeps records more cheaply. On
+Apple M1 Max, measured the same way as 0.12.0
+(`bench/results/0.13.0-darwin-arm64.json`): on `vm`, collatz 14.3x →
+7.9x Rust, records 34.4x → 10.7x, fib 13.5x → 10.0x, descend 22.1x →
+15.1x, choices 8.8x → 5.3x, text 5.6x → 3.8x, lists 4.1x → 2.5x; on
+`native`, descend 3.2x → 2.7x, records 2.2x → 1.7x, scan 0.8x → 0.6x,
+and the selfhost check 27.3 → 25.8 ms. No program is slower than in
+0.12.0 beyond the machine's noise. The cache's formats changed, so caches
+are written again once.
+
+### Changed
+
+- The typed virtual machine no longer waits on its branches (PROM-98, M9
+  T38; spec/typed.md §6.38). Profiled first: each branch operation chose
+  its next place as a value, so the next operation, and every frame word
+  it read, waited for the test even when the processor guessed it right.
+  Branch operations are now real branches, with the unlikely side kept
+  out of the way. Also:
+  - a branch whose two ways each set one integer and then go on the same
+    way computes both values and keeps one, without a branch
+    (`collatz`'s `if x is even`);
+  - a call finds its callee's first operation, and a return its
+    caller's, without a chain of loads;
+  - `a + b` appends to `a` in place when `a` is not used again;
+  - `part(t, i, i)` of an ASCII text and a switch on a text of up to 14
+    bytes are read where the text is, without a call.
+
+  Measured on an Apple M1 Max (a busy shared machine, best of three
+  alternated series, `vm`): `collatz` -45% (14.3x → 7.9x Rust), `records`
+  -36%, `choices` -35%, `text` and `scan` -31%, `lists` -29%, `fib` -26%,
+  `descend` -11%, `names` -9%, `loops` -7%. In the playground's
+  WebAssembly (Node): `records` -37%, `collatz` -33%, `text` -32%,
+  `choices` -24%, `fib` -19%, `scan` -18%, `lists` -11%, the rest within
+  2%. `native` is unchanged. No cached format changed.
+- The typed virtual machine joins more operations (PROM-97, M9 T37;
+  spec/typed.md §6.37). A range test, a loop over a list's items with its
+  test, a `repeat while` on a yes/no with its count of rounds, and a
+  comparison of a list's text item with a constant are each one
+  operation; short blocks are joined to the block before them; copies are
+  forwarded straight into the fields of a record being made, and only
+  the words no copy writes are zeroed. `bench/programs/records.prom`'s
+  loop went from 10 operations a round to 6. Measured (`vm`): `records`
+  -45% (34x → 19x Rust), `descend` -20%, `lists` -12%, `choices` -10%,
+  `scan` -6%, `text` -3%; in the playground: `records` -39%, `descend`
+  -14%. No cached format changed.
+- Large lists grow in place on macOS, and a run from the cache starts
+  sooner (PROM-96, M9 T36; spec/typed.md §6.36). A block of 2 MB or more
+  gets a mapping of its own with room after it, so a list that grows
+  stays where it is, or has its pages moved rather than copied; the
+  system allocator's `realloc` had moved them and touched each page
+  again. `descend` touches 27% fewer pages. Other systems keep the
+  allocator as before. A project's parsed files are kept in one cache
+  entry instead of one per file; native code bound to the kept typed
+  program is installed without computing its fingerprints again; the
+  kept program is read while the project is checked; `prom run` no
+  longer frees its trees and code piece by piece before it exits.
+  Measured (`native`): `descend` -6% (2.8x Rust), `lists` -4% (now a
+  little faster than Rust), `startup` about 0.3 ms faster, `prom check
+  selfhost/` 3% faster. The cache's formats changed (`prom-cache 16`).
+- Records that no value from outside can widen have no `extra` word
+  (closed records; PROM-95, M9 T35; spec/typed.md §6.35). A record type
+  is closed when, the whole program considered, no value made from a
+  dynamic value (an input, an answer, a flow on the dynamic engine) and
+  no wider record can reach it. In `selfhost/` 90 of 96 record types are
+  closed. A run given a value with a field a closed type does not
+  declare runs that flow on the dynamic engine, with the same result.
+  Measured (`native`): `records` -17% (2.2x → 1.8x Rust), `scan` -22%
+  (0.6x Rust); `vm` `scan` and `descend` -6%. The cache's formats changed
+  (`prom-cache 15`).
+- Native flows give their results where the caller wants them, and read
+  large record inputs where they are (PROM-94, M9 T34; spec/typed.md
+  §6.34). The register a flow gives back most is made in the caller's
+  room for the result, so `finish with` copies nothing; records of 32
+  bytes or more are passed by address and read in place when the callee
+  only reads them; a text comparison is compiled with its branch; a run
+  of `add`s to one list makes its room once. Measured (`native`):
+  `descend` -10% (3.3x → 2.9x Rust). The cache's formats changed
+  (`prom-cache 14`).
+
 ## [0.12.0] - 2026-12-06
 
 The typed virtual machine, which the browser playground runs, is faster
