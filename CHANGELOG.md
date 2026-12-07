@@ -15,8 +15,10 @@ Apple M1 Max, measured the same way as 0.12.0
 7.9x Rust, records 34.4x → 10.7x, fib 13.5x → 10.0x, descend 22.1x →
 15.1x, choices 8.8x → 5.3x, text 5.6x → 3.8x, lists 4.1x → 2.5x; on
 `native`, descend 3.2x → 2.7x, records 2.2x → 1.7x, scan 0.8x → 0.6x,
-and the selfhost check 27.3 → 25.8 ms. No program is slower than in
-0.12.0 beyond the machine's noise. The cache's formats changed, so caches
+and the selfhost check 27.3 → 25.8 ms. Rust's `records` was slow in that
+run (14.9 ms; usually 13.1), so its two ratios read low: against the
+usual time, `records` is about 12x on `vm` and 1.8x on `native`. No
+program is slower than in 0.12.0 beyond the machine's noise. The cache's formats changed, so caches
 are written again once.
 
 ### Changed
