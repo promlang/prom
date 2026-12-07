@@ -37,6 +37,10 @@ cp examples/reply/reply.prom examples/review/review.prom \
 if [ -f "$site/tools/examples.mjs" ] && command -v node >/dev/null; then
     node "$site/tools/examples.mjs" "$repo" "$site"
 fi
+# The list of releases at /releases/, from CHANGELOG.md and the devlog's cards.
+if [ -f "$site/tools/releases.mjs" ] && command -v node >/dev/null; then
+    node "$site/tools/releases.mjs" "$repo" "$site"
+fi
 # Code blocks on the other pages are colored by the same lexer, ahead of time.
 if [ -f "$site/tools/highlight.mjs" ] && command -v node >/dev/null; then
     node "$site/tools/highlight.mjs" "$site"
