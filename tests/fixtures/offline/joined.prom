@@ -1,0 +1,198 @@
+# More operations the typed virtual machine joins (spec/typed.md §6.37,
+# T37): two tests of one integer against a range (`x < lo or x > hi`,
+# `x >= lo and x <= hi`), the test of a loop over a list's items with the
+# item read, a branch on a yes/no or a switch on a choice the block just
+# wrote, the round of `repeat while` on a yes/no, an item of a list of
+# texts compared with a constant where it is, fields of a record made from
+# the copies of other fields, and a value moved out of a record (a
+# `repeat while` on a yes/no past its limit is in `tvm::tests`). Every
+# engine must give the same results and the same messages.
+# `tests/engines.rs` runs these tests on each; those that fail do so on
+# purpose.
+
+body has:
+    x: integer
+    y: integer
+    vx: integer
+    vy: integer
+    bounces: integer
+
+spot has:
+    at: integer
+    errors: list of text
+
+parsed has:
+    ok: yes/no
+    next: spot
+    word: text
+
+tag has:
+    name: text
+    weight: integer
+
+size is one of:
+    small
+    medium
+    large
+
+# Each value's place against ranges, both ways, at and past the edges.
+flow placed xs as list of integer, gives list of integer:
+    set out to []
+    for each x in xs:
+        set k to 0
+        if x < 0 or x > 10:
+            set k to k + 1
+        if x >= -5 and x <= 5:
+            set k to k + 10
+        if x <= -1 or x >= 2147483647:
+            set k to k + 100
+        if x > -2147483648 and x < 2147483647:
+            set k to k + 1000
+        if x < 3 or x > 2:
+            set k to k + 10000
+        add k to out
+    finish with out
+
+flow step b as body, gives body:
+    set x to b.x + b.vx
+    set y to b.y + b.vy
+    if x < 0 or x > 100:
+        finish with b with vx: 0 - b.vx, bounces: b.bounces + 1
+    if y < 0 or y > 100:
+        finish with b with vy: 0 - b.vy, bounces: b.bounces + 1
+    finish with b with x: x, y: y
+
+# Records read item by item, moved and added to a new list; an empty
+# list; the list added to while it is read (the loop reads it as it was).
+flow moved n as integer, gives list of body:
+    set bodies to []
+    for each i from 1 to 5:
+        add body { x: i * 30, y: i * 17, vx: i * 7 - 20, vy: 13 - i * 5, bounces: 0 } to bodies
+    for each round from 1 to n:
+        set next to []
+        for each b in bodies:
+            add run step with b: b to next
+        set bodies to next
+    set none to []
+    for each b in none:
+        add b to bodies
+    for each b in bodies:
+        if b.bounces > 3:
+            add b with bounces: 0 to bodies
+    finish with bodies
+
+flow size_of a as integer, gives size:
+    if a < 10:
+        finish with small
+    if a < 20:
+        finish with medium
+    finish with large
+
+flow big a as integer, gives yes/no:
+    finish with a > 15
+
+# A choice and a yes/no a flow put in place gives, switched and branched
+# on; `repeat while` on a yes/no set inside the loop.
+flow sizes n as integer, gives list of integer:
+    set out to []
+    for each i from 1 to n:
+        set s to run size_of with a: i * 3
+        when s is small:
+            add 1 to out
+        when s is medium:
+            add 2 to out
+        otherwise:
+            add 3 to out
+        if run big with a: i * 3:
+            add 0 to out
+    set going to yes
+    set k to 0
+    repeat while going:
+        set k to k + 1
+        if k >= n:
+            set going to no
+    add k to out
+    finish with out
+
+flow peek codes as list of text and at as integer, gives text:
+    if at > count(codes):
+        finish with "eof"
+    finish with codes[at]
+
+# Items of a list of texts compared with constants; an item before the
+# first (fails on purpose).
+flow words codes as list of text and from as integer, gives list of integer:
+    set out to []
+    set at to from
+    set going to yes
+    repeat while going:
+        if (run peek with at: at) is "+":
+            add at to out
+        if (run peek with at: at) is not "eof":
+            set at to at + 1
+        else:
+            set going to no
+    finish with out
+
+# Records made of the fields of others, the record a variable holds made
+# again from its own fields (swapped), yes/no fields, a list moved out of
+# a record into another.
+flow parse codes as list of text, gives parsed:
+    set p to { ok: yes, next: { at: 1, errors: [] }, word: "start" }
+    for each c in codes:
+        if c is "x":
+            set p to { ok: no, next: { at: p.next.at + 1, errors: p.next.errors + ["x at " + text_of(p.next.at)] }, word: p.word }
+        else:
+            set p to { ok: p.ok, next: { at: p.next.at + 1, errors: p.next.errors }, word: c + p.word }
+    finish with p
+
+flow swaps n as integer, gives list of body:
+    set b to body { x: 1, y: 2, vx: 3, vy: 4, bounces: 0 }
+    set out to []
+    for each i from 1 to n:
+        set b to body { x: b.y, y: b.x, vx: b.vy + i, vy: b.vx, bounces: b.bounces + 1 }
+        add b to out
+    finish with out
+
+# A record type given a field it does not declare (open).
+flow weigh t as tag, gives integer:
+    set u to { name: t.name, weight: t.weight + 1 }
+    finish with u.weight + count([t.name, u.name])
+
+flow tags, gives integer:
+    set wide to { name: "a", weight: 1, colour: "red" }
+    set narrow to { name: "b", weight: 2 }
+    finish with (run weigh with t: wide) * 10 + (run weigh with t: narrow)
+
+test "ranges" for placed:
+    xs: [-9223372036854775807, -2147483648, -6, -5, -1, 0, 1, 2, 3, 5, 6, 10, 11, 2147483646, 2147483647, 9223372036854775807]
+    expect result: [10101, 10101, 11101, 11111, 11111, 11010, 11010, 11010, 11010, 11010, 11000, 11000, 11001, 11001, 10101, 10101]
+
+test "bodies moved" for moved:
+    n: 40
+    expect result: [{ x: 43, y: 89, vx: 13, vy: 8, bounces: 7 }, { x: 30, y: 55, vx: -6, vy: -3, bounces: 3 }, { x: 72, y: 27, vx: -1, vy: 2, bounces: 2 }, { x: 120, y: 68, vx: 8, vy: -7, bounces: 40 }, { x: 150, y: 85, vx: 15, vy: -12, bounces: 40 }, { x: 43, y: 89, vx: 13, vy: 8, bounces: 0 }, { x: 120, y: 68, vx: 8, vy: -7, bounces: 0 }, { x: 150, y: 85, vx: 15, vy: -12, bounces: 0 }]
+
+test "switches and branches on what a flow gives" for sizes:
+    n: 8
+    expect result: [1, 1, 1, 2, 2, 2, 0, 3, 0, 3, 0, 8]
+
+test "texts compared in their list" for words:
+    codes: ["1", "+", "2", "*", "+", "+"]
+    from: 1
+    expect result: [2, 5, 6]
+
+test "an item before the first (fails on purpose)" for words:
+    codes: ["1", "+"]
+    from: 0
+    expect result: []
+
+test "records made of fields" for parse:
+    codes: ["a", "x", "b", "x"]
+    expect result: { ok: no, next: { at: 5, errors: ["x at 2", "x at 4"] }, word: "bastart" }
+
+test "a record made again from its own fields" for swaps:
+    n: 3
+    expect result: [{ x: 2, y: 1, vx: 5, vy: 3, bounces: 1 }, { x: 1, y: 2, vx: 5, vy: 5, bounces: 2 }, { x: 2, y: 1, vx: 8, vy: 5, bounces: 3 }]
+
+test "an open record" for tags:
+    expect result: 45

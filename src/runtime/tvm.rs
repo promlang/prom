@@ -743,7 +743,9 @@ unsafe fn t_record_plan(l: &Layouts, plan: &ops::RecordPlan, fr: *mut u8) {
 unsafe fn t_record_in(plan: &ops::RecordPlan, fr: *mut u8, at: *mut u8) {
     // SAFETY: as the caller promises.
     unsafe {
-        zero_bytes(at, plan.size as usize);
+        for &(off, n) in plan.zero.iter() {
+            zero_bytes(at.add(off as usize), n as usize);
+        }
         if let ops::RecordHow::InPlaceVariant { w } = plan.how {
             (at as *mut u64).write(w);
         }
@@ -1861,6 +1863,8 @@ impl<'p> Runtime<'p, '_> {
         let l = &prog.layouts;
         let base = self.tvm.saved.len();
         let mut pc = code.start(entry, self.depth);
+        // `native`: a callee may be compiled by now (`t_call` runs its code).
+        let native = self.engine == Engine::Native;
         #[inline(always)]
         unsafe fn rd(fr: *mut u8, at: u32) -> u64 {
             // SAFETY: a word of the frame.
@@ -1929,7 +1933,7 @@ impl<'p> Runtime<'p, '_> {
                         continue;
                     }
                     Op::CopyN { dst, src, size } => {
-                        std::ptr::copy(fr.add(src as usize), fr.add(dst as usize), size as usize);
+                        copy_bytes(fr.add(dst as usize), fr.add(src as usize), size as usize);
                         continue;
                     }
                     Op::Boxed8 { dst, src, off } => {
@@ -2140,6 +2144,74 @@ impl<'p> Runtime<'p, '_> {
                         };
                         Halt::Error(fl.tir.texts[msg as usize].to_string())
                     }
+                    Op::BrIRangeK { a, lo, hi, t, f } => {
+                        let (lo, hi) = (i64::from(lo), i64::from(hi));
+                        let inside = (int(fr, a).wrapping_sub(lo) as u64) <= (hi - lo) as u64;
+                        pc = if inside { t } else { f } as usize;
+                        continue;
+                    }
+                    Op::BrItemAt { i, n, t, f } => {
+                        let k = int(fr, i);
+                        if k >= int(fr, n) {
+                            pc = f as usize;
+                            continue;
+                        }
+                        // The `ItemAt` at `t`, made here, then its `IAddK`.
+                        let Op::ItemAt {
+                            dst, list, size, ..
+                        } = *ops.add(t as usize)
+                        else {
+                            unreachable!("an item read")
+                        };
+                        let b = rdp(fr, list);
+                        let size = size as usize;
+                        copy_bytes(fr.add(dst as usize), b.add(24 + k as usize * size), size);
+                        wr(fr, i, (k + 1) as u64);
+                        pc = t as usize + 2;
+                        continue;
+                    }
+                    Op::BrTick {
+                        cond,
+                        t,
+                        f,
+                        counter,
+                    } => {
+                        if byte(fr, cond) == 0 {
+                            pc = f as usize;
+                            continue;
+                        }
+                        // The `Tick` at `t`, made here.
+                        let n = int(fr, counter) + 1;
+                        wr(fr, counter, n as u64);
+                        if n as u64 <= fl.tir.max_repeat {
+                            pc = t as usize + 1;
+                            continue;
+                        }
+                        let Op::Tick { msg, .. } = *ops.add(t as usize) else {
+                            unreachable!("a tick")
+                        };
+                        Halt::Error(fl.tir.texts[msg as usize].to_string())
+                    }
+                    Op::BrIndexTextEqK {
+                        list,
+                        at,
+                        k,
+                        ne,
+                        t,
+                        f,
+                    } => {
+                        let b = rdp(fr, list);
+                        let n = list_len(b);
+                        let i = int(fr, at);
+                        if i >= 1 && i as u64 <= n as u64 {
+                            let y = code.pool.as_ptr().add(k as usize) as *const u8;
+                            let item = b.add(24 + (i - 1) as usize * 24);
+                            let c = text_eq(item, y) != ne;
+                            pc = if c { t } else { f } as usize;
+                            continue;
+                        }
+                        index_failure(i, n)
+                    }
                     Op::BrAndK { a, m, k, eq, t, f } => {
                         let c = (int(fr, a) & i64::from(m) == i64::from(k)) == eq;
                         pc = if c { t } else { f } as usize;
@@ -2337,9 +2409,7 @@ impl<'p> Runtime<'p, '_> {
                             );
                             continue;
                         }
-                        Halt::Error(format!(
-                            "no item number {i}: the list has {n} item(s), numbered from 1"
-                        ))
+                        index_failure(i, n)
                     }
                     Op::PartText { dst, t, from, to } => {
                         let x = &*(fr.add(t as usize) as *const Text);
@@ -2384,7 +2454,7 @@ impl<'p> Runtime<'p, '_> {
                         // (`t_call` runs its code).
                         if !callee.runs_typed()
                             || self.depth + plan.more as usize >= MAX_DEPTH
-                            || self.engine == Engine::Native
+                            || native
                         {
                             match self.t_call(prog, fl, fr, call) {
                                 Ok(()) => continue,
@@ -2419,7 +2489,16 @@ impl<'p> Runtime<'p, '_> {
                         }
                     }
                     Op::Record { plan } => {
-                        t_record_plan(l, &code.records[plan as usize], fr);
+                        let p = code.records.get_unchecked(plan as usize);
+                        // A record kept in place made here, but in
+                        // WebAssembly, where a larger loop runs the other
+                        // operations slower (spec/typed.md §6.37).
+                        match p.how {
+                            ops::RecordHow::InPlace if !cfg!(target_arch = "wasm32") => {
+                                t_record_in(p, fr, fr.add(p.dst as usize))
+                            }
+                            _ => t_record_plan(l, p, fr),
+                        }
                         continue;
                     }
                     Op::Slow { i } => match self.t_inst(prog, fl, fr, &code.insts[i as usize]) {
@@ -3848,6 +3927,15 @@ unsafe fn text_eq(x: *const u8, y: *const u8) -> bool {
             (*(x as *const Text)).as_str() == (*(y as *const Text)).as_str()
         }
     }
+}
+
+/// The failure of `list[i]` of a list of `n` items.
+#[cold]
+#[inline(never)]
+fn index_failure(i: i64, n: usize) -> Halt {
+    Halt::Error(format!(
+        "no item number {i}: the list has {n} item(s), numbered from 1"
+    ))
 }
 
 /// The failure of integer arithmetic past the integers.

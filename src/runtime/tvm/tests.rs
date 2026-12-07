@@ -188,6 +188,53 @@ flow t30ops n as integer and p as point and h as holder, gives list of integer:
     add q.x to out
     finish with out
 
+# The operations T37 joins: two tests of one integer against a range, the
+# test of a loop over a list's items with the item read, a branch on a
+# yes/no a flow put in place gives, the round of `repeat while` on a
+# yes/no, an item of a list of texts compared with a constant where it is
+# (before the first, past the last), records made of fields copied from
+# others, one made again from its own fields.
+flow t37ops n as integer and p as point, gives list of integer:
+    set out to []
+    for each d from -2 to 2:
+        set x to n + d
+        if x < -3 or x > 3:
+            add 1 to out
+        if x >= 0 and x <= 9:
+            add 2 to out
+        if x > -2147483648 and x < 2147483647:
+            add 3 to out
+    set ps to [p, (p with x: n), point { x: 1, y: 2 }]
+    for each q in ps:
+        add q.x + q.y to out
+        if q.y < 0 or q.y > 5:
+            add 0 to out
+    set codes to ["a", "+", "b"]
+    set going to yes
+    set at to rem(n, 5)
+    repeat while going:
+        if codes[at] is "+":
+            add at to out
+        set at to at + 1
+        set going to at < 4 and at > 0
+    set r to p
+    for each i from 1 to 3:
+        set r to point { x: r.y, y: r.x + i }
+        add r.x * 10 + r.y to out
+    finish with out
+
+# A `repeat while` on a yes/no, its round counted in the branch, up to and
+# past its limit, holding a list.
+flow t37_tick n as integer, gives integer:
+    set held to [n]
+    set going to yes
+    set k to 0
+    repeat while going:
+        set k to k + 1
+        if k >= n:
+            set going to no
+    finish with k + count(held)
+
 # A `repeat while` past its limit through the fused `Tick`, holding a list.
 flow t30_tick n as integer, gives integer:
     set held to [n]
@@ -751,6 +798,18 @@ fn edges_give_what_the_virtual_machine_gives() {
         ),
         // T30: the fused `Tick` past the limit (a list held), `3 * x + 1`
         // at and past the largest integer, bit tests of negatives.
+        // T37: ranges at and past the largest and least integers, an item
+        // read before the first and past the last.
+        ("t37ops", vec![("n", int(i64::MAX - 1)), ("p", point(1, 2))]),
+        (
+            "t37ops",
+            vec![("n", int(i64::MIN + 2)), ("p", point(-1, 9))],
+        ),
+        ("t37ops", vec![("n", int(1)), ("p", point(3, 4))]),
+        ("t37ops", vec![("n", int(-4)), ("p", point(3, 4))]),
+        ("t37ops", vec![("n", int(3)), ("p", point(3, 4))]),
+        ("t37_tick", vec![("n", int(1_000_000))]),
+        ("t37_tick", vec![("n", int(1_000_001))]),
         ("t30_tick", vec![("n", int(2_000_000))]),
         ("t30_tick", vec![("n", int(-1))]),
         ("t30_tick", vec![("n", int(999_999))]),
@@ -1066,6 +1125,8 @@ fn miri_flows_run_typed() {
         ),
         ("made_left_out", vec![("n", int(1))]),
         ("t30_tick", vec![("n", int(3))]),
+        ("t37ops", vec![("n", int(1)), ("p", point(3, Some("l")))]),
+        ("t37_tick", vec![("n", int(3))]),
         (
             "t30ops",
             vec![

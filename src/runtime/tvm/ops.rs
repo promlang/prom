@@ -190,6 +190,25 @@ pub(super) enum Op {
         f: u32,
         counter: u32,
     },
+    /// [`Op::Br`] whose place `t` is a [`Op::Tick`] of the counter at
+    /// `counter`: as [`Op::BrICmpKTick`].
+    BrTick {
+        cond: u32,
+        t: u32,
+        f: u32,
+        counter: u32,
+    },
+    /// [`Op::Index`] of a list of texts then [`Op::BrTextEq`] of the item
+    /// (read nowhere else) and the text constant at `k` in [`Code::pool`]:
+    /// the item compared where it is in the list.
+    BrIndexTextEqK {
+        list: u32,
+        at: u32,
+        k: u32,
+        ne: bool,
+        t: u32,
+        f: u32,
+    },
     /// `IAndK` then [`Op::BrICmpK`] `==` (`eq`) or `!=` on what it gave
     /// (read nowhere else): `a & m` compared with `k` (`rem(x, 2^n) is
     /// k`).
@@ -198,6 +217,28 @@ pub(super) enum Op {
         m: u32,
         k: i32,
         eq: bool,
+        t: u32,
+        f: u32,
+    },
+    /// Two [`Op::BrICmpK`] of one integer, one testing a bound below and
+    /// one a bound above, the second the whole block the first goes to
+    /// (`x < lo or x > hi`, `x >= lo and x <= hi`): to `t` when `lo <= a
+    /// <= hi`, else to `f`.
+    BrIRangeK {
+        a: u32,
+        lo: i32,
+        hi: i32,
+        t: u32,
+        f: u32,
+    },
+    /// The test of a loop over a list's items (`BrICmp` `i < n`, exact),
+    /// with the two operations its place `t` starts with: [`Op::ItemAt`]
+    /// of item `i` (its operands read there) and `IAddK` of `i` by 1. When
+    /// `i < n` the item is copied, `i` counted and the loop goes on at `t +
+    /// 2`; else to `f`.
+    BrItemAt {
+        i: u32,
+        n: u32,
         t: u32,
         f: u32,
     },
@@ -766,6 +807,9 @@ pub(super) struct RecordPlan {
     /// `missing` (the body starts zeroed): offset in the body, byte. The
     /// bits that say they were left out are among them.
     pub bytes: Box<[(u32, u8)]>,
+    /// The bytes of a body kept in place to zero before the copies (offset
+    /// and length): the words no copy writes whole.
+    pub zero: Box<[(u32, u32)]>,
 }
 
 /// Rounds a register's size up to whole words (registers are 8-aligned
@@ -965,9 +1009,11 @@ fn forward_one(
             Op::Copy8 { dst, src } => (dst, src, 8),
             Op::Copy16 { dst, src } => (dst, src, 16),
             Op::Copy24 { dst, src } => (dst, src, 24),
+            // A yes/no, a byte (a field of a record kept in place).
+            Op::CopyN { dst, src, size } if size < 8 => (dst, src, size),
             _ => {
                 // Looked past only when what it writes is known.
-                if writes(&ops[j]).is_none() {
+                if frame_writes(&ops[j]).is_none() {
                     return op;
                 }
                 continue;
@@ -998,7 +1044,7 @@ fn forward_one(
             return op;
         }
         let overlaps = |(at, len): (u32, u32), x: u32| at < x + n && x < at + len;
-        if ops[j + 1..].iter().any(|o| match writes(o) {
+        if ops[j + 1..].iter().any(|o| match frame_writes(o) {
             Some(w) => overlaps(w, dst) || overlaps(w, src),
             None => true,
         }) {
@@ -1014,6 +1060,83 @@ fn forward_one(
         return op;
     }
     op
+}
+
+/// [`writes`], and nothing (an empty range) for the operations that only
+/// count a pointer's block or text, or drop it, which write nothing in the
+/// frame (a value read after them is the one read before).
+fn frame_writes(op: &Op) -> Option<(u32, u32)> {
+    match op {
+        Op::DupBlock { .. }
+        | Op::DupText { .. }
+        | Op::DropBlock { .. }
+        | Op::DropText { .. }
+        | Op::DropExtra { .. } => Some((0, 0)),
+        _ => writes(op),
+    }
+}
+
+/// The offset in the frame a field of a record about to be made can be
+/// copied from instead of `at` (`len` bytes, a register read only by the
+/// record): where the copy before it in the block (which starts at
+/// `start`) that wrote `at` copied from, that copy taken back, when nothing
+/// in between writes either place and it is not in the record's own room
+/// (`room`, offset and length).
+#[allow(clippy::too_many_arguments)]
+fn forward_field(
+    ops: &mut Vec<Op>,
+    unwind: &mut Vec<u32>,
+    start: u32,
+    regs: &Regs,
+    reg_at: &HashMap<u32, Reg>,
+    records: &[RecordPlan],
+    at: u32,
+    len: u32,
+    room: (u32, u32),
+) -> Option<u32> {
+    // What an operation writes, records made included.
+    let written = |op: &Op| match *op {
+        Op::Record { plan } => Some(records[plan as usize].room()),
+        _ => frame_writes(op),
+    };
+    let overlaps = |(a, n): (u32, u32), (b, m): (u32, u32)| a < b + m && b < a + n;
+    let lo = (start as usize).max(ops.len().saturating_sub(FORWARD_REACH));
+    for j in (lo..ops.len()).rev() {
+        let (dst, src, n) = match ops[j] {
+            Op::Copy8 { dst, src } => (dst, src, 8),
+            Op::Copy16 { dst, src } => (dst, src, 16),
+            Op::Copy24 { dst, src } => (dst, src, 24),
+            _ => {
+                let w = written(&ops[j])?;
+                if overlaps(w, (at, len)) {
+                    return None;
+                }
+                continue;
+            }
+        };
+        if dst != at {
+            if overlaps((dst, n), (at, len)) {
+                return None;
+            }
+            continue;
+        }
+        if n != words(len as usize) as u32
+            || !reg_at
+                .get(&dst)
+                .is_some_and(|&r| regs.uses[r as usize] == 1)
+            || overlaps((src, n), room)
+            || ops[j + 1..].iter().any(|o| match written(o) {
+                Some(w) => overlaps(w, (src, n)),
+                None => true,
+            })
+        {
+            return None;
+        }
+        ops.remove(j);
+        unwind.remove(j);
+        return Some(src);
+    }
+    None
 }
 
 /// The bytes of the frame `op` writes, at most (offset and length), for
@@ -1135,6 +1258,96 @@ fn reads_mut(op: &mut Op, f: &mut impl FnMut(&mut u32)) -> bool {
         _ => return false,
     }
     true
+}
+
+/// `x op k` as a bound of a range: `Some((true, lo))` for `x >= lo`,
+/// `Some((false, hi))` for `x <= hi`, `None` for `==` and `!=` (and a bound
+/// past `i32`).
+fn bound(op: CmpOp, k: i32) -> Option<(bool, i32)> {
+    match op {
+        CmpOp::Ge => Some((true, k)),
+        CmpOp::Gt => k.checked_add(1).map(|lo| (true, lo)),
+        CmpOp::Le => Some((false, k)),
+        CmpOp::Lt => k.checked_sub(1).map(|hi| (false, hi)),
+        _ => None,
+    }
+}
+
+/// The negation of a comparison (`!(x op k)` is `x (not op) k`).
+fn negated(op: CmpOp) -> CmpOp {
+    match op {
+        CmpOp::Lt => CmpOp::Ge,
+        CmpOp::Le => CmpOp::Gt,
+        CmpOp::Gt => CmpOp::Le,
+        CmpOp::Ge => CmpOp::Lt,
+        CmpOp::Eq => CmpOp::Ne,
+        CmpOp::Ne => CmpOp::Eq,
+    }
+}
+
+/// [`Op::BrIRangeK`] of `BrICmpK { op, a, k, t, f }` (block numbers) and
+/// the operation the block it goes to starts with (`first`), when that is
+/// a `BrICmpK` of the same `a` against the other bound, which goes where
+/// this one does on one side: `x < lo or x > hi` (both to the place out of
+/// range), `x >= lo and x <= hi` (both to the place out of range when
+/// false).
+fn range_of(op: CmpOp, a: u32, k: i32, t: u32, f: u32, first: impl Fn(u32) -> Op) -> Option<Op> {
+    // The way this branch goes on to the second test, and the condition
+    // under which it does not (it goes to `out`, out of range).
+    let (next, out, out_when) = match first(f) {
+        Op::BrICmpK { a: a2, .. } if a2 == a => (f, t, op),
+        _ => match first(t) {
+            Op::BrICmpK { a: a2, .. } if a2 == a => (t, f, negated(op)),
+            _ => return None,
+        },
+    };
+    let Op::BrICmpK {
+        op: op2,
+        k: k2,
+        t: t2,
+        f: f2,
+        ..
+    } = first(next)
+    else {
+        return None;
+    };
+    // The second test goes out of range on one side, in range on the other.
+    let (out_when2, inside) = match (t2 == out, f2 == out) {
+        (true, false) => (op2, f2),
+        (false, true) => (negated(op2), t2),
+        _ => return None,
+    };
+    // Out of range when `x < lo` or `x > hi`: in range when the negations
+    // of both hold, one a bound below and one above.
+    let (b1, b2) = (bound(negated(out_when), k)?, bound(negated(out_when2), k2)?);
+    let (lo, hi) = match (b1, b2) {
+        ((true, lo), (false, hi)) | ((false, hi), (true, lo)) => (lo, hi),
+        _ => return None,
+    };
+    (lo <= hi).then_some(Op::BrIRangeK {
+        a,
+        lo,
+        hi,
+        t: inside,
+        f: out,
+    })
+}
+
+/// The word at `at` once the operations `ops` (a block's so far) have run,
+/// when the last of them to write any of its first `len` bytes is a `Word`
+/// (a constant) at `at` and every one after it writes only what [`writes`]
+/// says, elsewhere.
+fn const_word(ops: &[Op], at: u32, len: u32) -> Option<u64> {
+    for op in ops.iter().rev() {
+        let (w, n) = writes(op)?;
+        if w < at + len && at < w + n {
+            return match *op {
+                Op::Word { dst, w } if dst == at => Some(w),
+                _ => None,
+            };
+        }
+    }
+    None
 }
 
 /// `op` with its operands swapped: `a op b` is `b (swapped op) a`.
@@ -1899,7 +2112,27 @@ pub(super) fn decode(
                     )
                 }
                 Inst::Record { dst, rec } => {
-                    records.push(record_plan(tir, l, slots, dst, rec));
+                    let mut plan = record_plan(tir, l, slots, dst, rec);
+                    // Each field from where the copy into its register
+                    // came from (`r.f` given to a record).
+                    let room = plan.room();
+                    for c in plan.copies.iter_mut() {
+                        if let Some(src) = forward_field(
+                            &mut ops,
+                            &mut unwind,
+                            start,
+                            &regs,
+                            &reg_at,
+                            &records,
+                            c.1,
+                            c.2,
+                            room,
+                        ) {
+                            c.1 = src;
+                        }
+                    }
+                    plan.finish();
+                    records.push(plan);
                     push(
                         &mut ops,
                         &mut unwind,
@@ -2219,34 +2452,63 @@ pub(super) fn decode(
                     *new_ops.last_mut().expect("the record's operation") = op;
                     return;
                 }
-                // A switch on a choice its block just wrote a constant
-                // to (a flow put in place that gives one): a jump.
-                let op = match (last.map(|k| new_ops[k]), ops[p]) {
-                    (
-                        Some(Op::Word { dst, w }),
-                        Op::SwitchOption {
-                            src,
-                            tab,
-                            variant: false,
-                        },
-                    ) if dst == src && w & 1 == 1 => {
-                        let tab = &jumps[tab as usize];
-                        Op::Jmp {
-                            to: tab[((w >> 1) as usize).min(tab.len() - 1)],
-                        }
-                    }
-                    (_, op) => op,
-                };
-                new_ops.push(op);
+                new_ops.push(ops[p]);
                 new_unwind.push(unwind[p]);
             };
-            for p in range(b) {
-                if let Op::Jmp { to } = ops[p] {
+            // The block's operations, with the short blocks it jumps to in
+            // place of the jumps (a branch on a yes/no, or a switch on a
+            // choice, the block just wrote a constant to, as a flow put in
+            // place that gives one does, is a jump too).
+            let mut queue: std::collections::VecDeque<usize> = range(b).collect();
+            let mut inlined = 0;
+            loop {
+                let Some(p) = queue.pop_front() else {
+                    // A block that goes on into the next one, a short one:
+                    // that block's operations here too.
+                    let on = new_ops.len() == *start as usize
+                        || !ends(new_ops.last().expect("an operation"));
+                    let r = if on && b + 1 < starts.len() {
+                        range(b + 1)
+                    } else {
+                        0..0
+                    };
+                    if inlined < 4 && (1..=SHORT_BLOCK).contains(&r.len()) && ends(&ops[r.end - 1])
+                    {
+                        inlined += 1;
+                        queue.extend(r);
+                        continue;
+                    }
+                    break;
+                };
+                let to = match ops[p] {
+                    Op::Jmp { to } => Some(to),
+                    Op::Br { cond, t, f } => const_word(&new_ops[*start as usize..], cond, 1)
+                        .map(|c| if c as u8 != 0 { t } else { f }),
+                    Op::SwitchOption {
+                        src,
+                        tab,
+                        variant: false,
+                    } => const_word(&new_ops[*start as usize..], src, 8)
+                        .filter(|w| w & 1 == 1)
+                        .map(|w| {
+                            let tab = &jumps[tab as usize];
+                            tab[((w >> 1) as usize).min(tab.len() - 1)]
+                        }),
+                    _ => None,
+                };
+                if let Some(to) = to {
                     let r = range(to as usize);
-                    if (1..=SHORT_BLOCK).contains(&r.len()) && ends(&ops[r.end - 1]) {
-                        for q in r {
-                            emit(&mut new_ops, &mut new_unwind, q);
+                    if inlined < 4 && (1..=SHORT_BLOCK).contains(&r.len()) && ends(&ops[r.end - 1])
+                    {
+                        inlined += 1;
+                        for q in r.rev() {
+                            queue.push_front(q);
                         }
+                        continue;
+                    }
+                    if !matches!(ops[p], Op::Jmp { .. }) {
+                        new_ops.push(Op::Jmp { to });
+                        new_unwind.push(0);
                         continue;
                     }
                 }
@@ -2268,6 +2530,29 @@ pub(super) fn decode(
             let end = starts.get(b + 1).map_or(ops.len(), |&e| e as usize);
             for p in starts[b] as usize..end {
                 let last = (new_ops.len() > *start as usize).then(|| new_ops[new_ops.len() - 1]);
+                // A count of a pointer taken by its copy and given back by
+                // the original just after (a value moved out of a record):
+                // neither.
+                let before =
+                    (new_ops.len() >= *start as usize + 2).then(|| new_ops[new_ops.len() - 2]);
+                let moved = match (before, last, ops[p]) {
+                    (
+                        Some(Op::Copy8 { dst, src }),
+                        Some(Op::DupBlock { src: d }),
+                        Op::DropBlock { src: s, .. },
+                    )
+                    | (
+                        Some(Op::Copy24 { dst, src }),
+                        Some(Op::DupText { src: d }),
+                        Op::DropText { src: s },
+                    ) => d == dst && s == src && dst != src,
+                    _ => false,
+                };
+                if moved {
+                    new_ops.pop();
+                    new_unwind.pop();
+                    continue;
+                }
                 let fused = match (last, ops[p]) {
                     (
                         Some(Op::IAndK { dst, a, m }),
@@ -2286,6 +2571,31 @@ pub(super) fn decode(
                         t,
                         f,
                     }),
+                    (
+                        Some(Op::Index {
+                            dst,
+                            list,
+                            at,
+                            size: 24,
+                        }),
+                        Op::BrTextEq {
+                            a,
+                            b,
+                            ne,
+                            konst: true,
+                            t,
+                            f,
+                        },
+                    ) if a == dst && once(dst) && list != dst && at != dst => {
+                        Some(Op::BrIndexTextEqK {
+                            list,
+                            at,
+                            k: b,
+                            ne,
+                            t,
+                            f,
+                        })
+                    }
                     (Some(Op::IMulK { dst, a, k: m }), Op::IAddK { dst: d, a: x, k: c })
                         if x == dst
                             && once(dst)
@@ -2312,6 +2622,53 @@ pub(super) fn decode(
         }
         (ops, unwind, starts) = (new_ops, new_unwind, new_starts);
     }
+    // Two branches on one integer against a bound below and one above, the
+    // second the whole block the first goes to when it does not take its
+    // own way (`x < 0 or x > n`), or when it does (`x >= 0 and x <= n`):
+    // one test of a range.
+    for p in 0..ops.len() {
+        if let Op::BrICmpK { op, a, k, t, f } = ops[p]
+            && let Some(op) = range_of(op, a, k, t, f, |b| ops[starts[b as usize] as usize])
+        {
+            ops[p] = op;
+        }
+    }
+    // The test of a loop over a list's items whose body starts with the
+    // item read and the place counted: the three in one operation.
+    for p in 0..ops.len() {
+        let Op::BrICmp {
+            op: CmpOp::Lt,
+            exact: true,
+            a: i,
+            b: n,
+            t,
+            f,
+        } = ops[p]
+        else {
+            continue;
+        };
+        let s = starts[t as usize] as usize;
+        if let (
+            Some(&Op::ItemAt { dst, at, size, .. }),
+            Some(&Op::IAddK {
+                dst: i2,
+                a: i3,
+                k: 1,
+            }),
+        ) = (ops.get(s), ops.get(s + 1))
+            && at == i
+            && i2 == i
+            && i3 == i
+            && n != i
+            && s + 1
+                < starts
+                    .get(t as usize + 1)
+                    .map_or(ops.len(), |&e| e as usize)
+            && (i + 8 <= dst || dst + size <= i)
+        {
+            ops[p] = Op::BrItemAt { i, n, t, f };
+        }
+    }
     // A branch to a block that starts with a `Tick`: the tick made in the
     // branch (it fails, if at all, as the `Tick` does).
     for p in 0..ops.len() {
@@ -2322,6 +2679,17 @@ pub(super) fn decode(
                 op,
                 a,
                 k,
+                t,
+                f,
+                counter,
+            };
+            unwind[p] = unwind[starts[t as usize] as usize];
+        }
+        if let Op::Br { cond, t, f } = ops[p]
+            && let Some(&Op::Tick { counter, .. }) = ops.get(starts[t as usize] as usize)
+        {
+            ops[p] = Op::BrTick {
+                cond,
                 t,
                 f,
                 counter,
@@ -2424,6 +2792,10 @@ pub(super) fn decode(
             | Op::BrICmp { t, f, .. }
             | Op::BrICmpK { t, f, .. }
             | Op::BrICmpKTick { t, f, .. }
+            | Op::BrIRangeK { t, f, .. }
+            | Op::BrTick { t, f, .. }
+            | Op::BrIndexTextEqK { t, f, .. }
+            | Op::BrItemAt { t, f, .. }
             | Op::BrAndK { t, f, .. }
             | Op::BrTextEq { t, f, .. }
             | Op::BrWord { t, f, .. }
@@ -2543,6 +2915,62 @@ fn record_plan(tir: &Tir, l: &Layouts, slots: &[Slot], dst: Reg, rec: u32) -> Re
         size: body.size as u32,
         copies: copies.into(),
         bytes: bytes.into(),
+        zero: Box::default(),
+    }
+}
+
+impl RecordPlan {
+    /// The bytes of the frame making the record writes (offset and
+    /// length): its body kept in place, or the address of its block.
+    fn room(&self) -> (u32, u32) {
+        match self.how {
+            RecordHow::InPlace | RecordHow::InPlaceVariant { .. } => {
+                (self.dst, words(self.size as usize) as u32)
+            }
+            _ => (self.dst, 8),
+        }
+    }
+
+    /// The plan's copies, each field's, made as few as they can be, and
+    /// what to zero before them.
+    fn finish(&mut self) {
+        let mut copies = std::mem::take(&mut self.copies).into_vec();
+        // Copies next to each other in the body and in the frame made one, in
+        // the body's order.
+        copies.sort_unstable();
+        let mut merged: Vec<(u32, u32, u32)> = Vec::with_capacity(copies.len());
+        for (off, src, n) in copies {
+            match merged.last_mut() {
+                Some((o, s, m))
+                    if *o + *m == off && *s + *m == src && *m % 8 == 0 && n % 8 == 0 =>
+                {
+                    *m += n
+                }
+                _ => merged.push((off, src, n)),
+            }
+        }
+        // The words of the body no copy writes whole, zeroed first (the rest
+        // the copies write).
+        let size = self.size;
+        let mut whole = vec![false; size.div_ceil(8) as usize];
+        for &(off, _, n) in &merged {
+            for w in off.div_ceil(8)..(off + n) / 8 {
+                whole[w as usize] = true;
+            }
+        }
+        let mut zero: Vec<(u32, u32)> = vec![];
+        for (w, &done) in whole.iter().enumerate() {
+            if done {
+                continue;
+            }
+            let (at, end) = (w as u32 * 8, (w as u32 * 8 + 8).min(size));
+            match zero.last_mut() {
+                Some((o, n)) if *o + *n == at => *n = end - *o,
+                _ => zero.push((at, end - at)),
+            }
+        }
+        self.copies = merged.into();
+        self.zero = zero.into();
     }
 }
 

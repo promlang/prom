@@ -7370,6 +7370,141 @@ definition before. The checks that ran:
 - Miri on the typed VM (`tvm::tests::miri`), Stacked and Tree Borrows (the large blocks are compiled out under
   Miri: it runs the allocator's path).
 
+### 6.37. The typed VM joins more operations, as built (T37, PROM-97)
+
+T37 was to make `vm` faster where it was furthest from Rust: `records`
+(449 ms, 34x Rust) and `descend` (249 ms, 21x), then whatever the
+profile showed was cheap elsewhere. `vm` is also the engine the browser
+playground runs, built for WebAssembly at `opt-level = "z"` (kept). Apple
+M1 Max; profiles taken with `samply` at 4 kHz, and the operations counted
+by a counter built in for the measuring only (not kept).
+
+**Profiles, measured.** In `records`, a round of the loop over the
+bodies ran 10 operations: the loop's test, the item read, the place
+counted, two `+`, two branches for `x < 0 or x > 100` and two for `y`,
+and the record made in the list. Dispatching them took about 46% of the
+time, `with_fields` (the record's copies) about 15%. In `descend`,
+`t_record_plan` (records made field by field, each copy branching on its
+size) was 16-17%, calls and returns most of the rest besides dispatch.
+`fib` is calls and returns (about 43% of its time, a chain of loads that
+depend on each other); `text` spends 18% in switching on short texts
+(building each one-character text from its view) and 15% in `malloc`;
+`names` is its hashing; `scan` is 97% the loop of operations itself.
+
+**Built** (`src/runtime/tvm/ops.rs`, `src/runtime/tvm.rs`). Operations are
+still made when a flow first runs, never kept: no cache or kept-program
+format changes.
+
+- `BrIRangeK`: two branches on one integer against a bound below and one
+  above, where the second is the whole block the first goes to (`x < lo
+  or x > hi`, `x >= lo and x <= hi`), are one test of a range. Bounds
+  must fit `i32`, and `lo <= hi` (otherwise the two stay).
+- `BrItemAt`: the test of a loop over a list's items (`i < n`), with the
+  item read and the place counted at the start of its body, is one
+  operation; the body goes on after the two it took in.
+- `BrTick`: a branch on a yes/no whose way back starts with the round's
+  `Tick` counts the round (as `BrICmpKTick` does for integers, §6.30), so
+  `repeat while going` is one operation a round.
+- `BrIndexTextEqK`: an item of a list of texts compared with a constant
+  where it is in the list, when the item is read nowhere else (`codes[at]
+  is "+"`): no copy of the text, no count taken and given back.
+- Short blocks taken into the block before them more often: a block that
+  goes on into the next one, or jumps to it, takes it in when it is three
+  operations or fewer, up to four a block; a branch on a yes/no or a
+  switch on a choice the block has just written as a constant (as a flow
+  put in place that gives one does) is a jump to the way it takes.
+- Copies forwarded further: past operations that only count or drop a
+  pointer (they write nothing in the frame), copies of fewer than 8
+  bytes, and into the fields of a record about to be made (`set p to {
+  ok: p.ok, next: ... }` copies each field from where it is, not through
+  a register), unless the source is in the record's own room.
+- A copy of a pointer whose count is taken and given back by the
+  original just after (a value moved out of a record) is a plain copy.
+- Records kept in place made with fewer copies: copies next to each
+  other in the frame and the body merged (whole words), and only the
+  words no copy writes zeroed first, not the whole body. The record is
+  made in the loop of operations itself on the native build; in
+  WebAssembly it stays a call (below).
+
+`records`' round is now 6 operations: `BrItemAt`, two `+`, two
+`BrIRangeK`, and the record made in the list.
+
+**Dropped.**
+
+| attempt | measured | why dropped |
+|---|---|---|
+| record plans as moves of whole words (no branch on each copy's size) | `descend` +1.7%, `scan` -0.7% | worse or noise |
+| reading whether the engine is `native` once per run, not per call | 0% | no change (kept, harmless) |
+| making a record kept in place in the loop of operations in WebAssembly | playground `loops` +10-16% (57 → 63-66 ms), records the same | the larger loop slowed the other operations; compiled out there |
+| cheaper calls and returns (`fib`) | not built | the cost is loads that depend on each other, not work to remove |
+| switching on short texts from their bytes (`text`) | not built | 18% of `text`, but a change to every text switch; left for later |
+
+**Results.** Wall times in ms against main 1fc760d (best of three
+alternated series of five runs for `records`, `descend`, `collatz`,
+`fib`, `choices` and `text`; one series each for the others):
+
+| program | Rust | `vm` before | after | `native` before | after |
+|---|---|---|---|---|---|
+| startup | 4.0 | 5.2 | 4.6 (noise) | 4.8 | 4.6 (noise) |
+| loops | 89.5 | 354.9 | 355.7 | 115.9 | 116.8 |
+| collatz | 134.2 | 1922 | 1929 | 204.1 | 203.8 |
+| fib | 20.6 | 276.7 | 276.6 | 31.2 | 31.3 |
+| lists | 52.5 | 209.8 | 185.2 (-12%) | 50.1 | 50.2 |
+| records | 13.2 | 449.3 | 248.9 (34x → 19x, -45%) | 23.4 | 23.4 |
+| tables | 255.0 | 328.4 | 327.0 | 244.6 | 243.8 |
+| text | 105.1 | 589.9 | 571.3 (-3%) | 167.8 | 167.9 |
+| choices | 42.7 | 376.3 | 340.0 (-10%) | 58.5 | 58.9 |
+| scan | 69.4 | 226.1 | 213.4 (-6%) | 40.5 | 40.6 |
+| descend | 11.8 | 249.2 | 201.0 (21x → 17x, -19%) | 32.5 | 32.5 |
+| names | 166.6 | 348.9 | 347.1 | 224.7 | 224.0 |
+
+The playground, built as `playground/build.sh` builds it and run in Node
+22 on a tenth of each size (best of five, three alternated series):
+`records` 57.2 → 35.1 ms (-39%), `descend` 38.3 → 33.0 (-14%),
+`choices` 44.0 → 40.1 (-9%), `lists` 31.0 → 28.4 (-8%), `scan` 32.4 →
+30.0 (-7%), `text` -1%, the others the same (`loops` 56.6-59.2 against
+56.5-56.8). The module is 9.8 KB larger (1,510,898 → 1,520,732 bytes,
++0.7%).
+
+**Risks.** Every new operation is made only where the operations it
+replaces would run in the same order with the same results: a range only
+when both bounds fit `i32` and `lo <= hi`; `BrItemAt` only when the body
+starts with that very item read and count; `BrIndexTextEqK` only when the
+item's register is read nowhere else and is neither the list nor the
+place. A constant branch or switch is followed only when the last write
+of its whole operand in the block is that constant at that place. A
+forwarded copy is taken back only when nothing between writes its source
+or its register (operations that only count or drop a pointer write
+nothing in the frame) and the source is not in the record's own room, so
+a record made from its own fields (`b { x: b.y, y: b.x }`) still reads
+them before it writes them. The zeroed words are those no copy writes
+whole, so a byte field (a yes/no) next to padding still has its word
+zeroed. Failures keep their messages: an item before the first or past
+the last, a loop past `max_repeat`.
+
+**Tested.** `tests/fixtures/offline/joined.prom` (new) runs alike on every
+engine: ranges at and past the edges of `i32` and `i64` (and `x < 3 or x
+> 2`, which is not a range), records moved through loops (an empty list,
+a list added to while it is read), switches and branches on what flows
+put in place give, `repeat while` on a yes/no, texts compared in their
+list (an item before the first, failing on purpose), records made of
+fields of others and from their own fields swapped, an open record.
+`tvm::tests` gets `t37ops` (ranges at the largest and least integers,
+items before the first and past the last) and `t37_tick` (a `repeat
+while` on a yes/no up to and past its limit), against the dynamic VM and
+under Miri. The checks that ran:
+
+- the whole suite, through `scripts/temp-check.sh`;
+- `--selfhost=compare`, for `check` and `test --offline`, on `vm` and
+  `native`, cold, warm and `--no-cache`, on every example, offline
+  fixture and `selfhost/`: no difference;
+- every offline fixture on all five engines (`tests/engines.rs`);
+- `scripts/native-smoke.sh`;
+- `scripts/bench.py` on all programs, every checksum Rust's;
+- clippy by default, without default features, and for the playground in
+  WebAssembly;
+- Miri on the typed VM (`tvm::tests::miri`), Stacked and Tree Borrows.
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged
@@ -7544,3 +7679,4 @@ cargo test --release --test typed_proto -- --ignored --nocapture --test-threads=
 | T34 | Results kept where the caller wants them, and records read where they are | `descend` on `native` profiled: about 10 million cycles of 124 start prom, 22 million are `make_cursor`'s page faults (texts of 24 bytes), the parse runs about 175 instructions a call at 7 a cycle. Built: the register a flow gives back most kept in `out` (no copy at `finish with`); records of 32 bytes or more given by address, and read in the caller's register when only read; a text comparison compiled with its branch; runs of `add`s to one list with their room made once (`K::Room`). Dropped: integer comparisons made exactly when they can be (merged or branching), inlining flows that run flows, a bigger stack reserve. Next: records without an `extra` word (§6.34). | T33 | `tests/fixtures/offline/descent.prom` alike on every engine (a recursive descent failing every way and past the depth limit, results changed in loops and held by a failing flow, a record both input and `out`, records of four words by address, texts compared, runs of `add`s shared, grown and failing); Miri on the typed VM, Stacked and Tree Borrows; `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `native`: `descend` 3.3x → 2.9x Rust (-10%; -13% in cycles, -14% in instructions), `records` -2%, `text` -1.5%, the rest the same (measured) |
 | T35 | Closed records | Record types the whole program never gives a field they do not declare (no `FromDyn`, dynamic result or widening reaches them) get no `extra` word on `vm` and `native`, in kept programs and selfhost images; a value from outside with such a field runs on the dynamic engine. Closed: all of `descend`'s and `scan`'s records, `records`' `body`, 90 of 96 of `selfhost/`'s. Built besides: a record result of four words or more kept in `out`, not held in words. Fixed: a closed record holding an open one in place. Dropped: values held in words up to 56 bytes, records by address from 24 (§6.35). | T34 | `tests/fixtures/offline/closed.prom` alike on every engine; closed types given more fields from outside (`tests/engines.rs`); Miri on the typed VM, Stacked and Tree Borrows; `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `native`: `records` 2.1x → 1.8x Rust (-17%), `scan` -22%, `descend` -1 to -2% (-3% in cycles), `text` +1.3% (layout, same cycles); `vm`: `descend` -6%, `scan` -6% (measured) |
 | T36 | Large lists kept in place, and a faster start from the cache | Page faults counted (`/usr/bin/time -l`): `descend` 7,483 against Rust's 2,483, of which 2,048 came from the allocator moving large blocks' pages (`realloc`), each faulting again. Built: on macOS, blocks of 2 MB or more in mappings of their own with room after them, grown in place, by more room, or moved by their pages, one freed mapping kept; a project's trees in one `asts` cache entry; a native pack bound to the checksum of the kept TIR it is the code of (no fingerprints made); the kept program read while the project is checked; no teardown at the end of `prom run`; `hash128` in one pass. Dropped: room of at least 64 MB, a keep limit of 256 MB, `MADV_WILLNEED`, reading files on threads (§6.36). | T35 | `tests/fixtures/offline/large.prom` alike on every engine (lists grown past every size, held twice, let go and made again, failing mid-growth); `tests/cache.rs` (the `asts` entry, a pack bound once); Miri on the typed VM, Stacked and Tree Borrows; `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `native`: `descend` 2.9x → 2.8x Rust (-5%; -2.5% in cycles, 27% fewer page faults), `startup` -7% (-6% in cycles), `lists` -3%; `vm`: `startup` -5% in cycles; `prom check selfhost/` -3% (measured) |
+| T37 | The typed VM joins more operations | `records` on `vm` profiled: 10 operations a round, dispatch about 46% of the time, the record's copies 15%; `descend`: records made field by field 16-17%, then calls. Built: one test of a range for two branches on one integer (`BrIRangeK`), the loop over a list's items with its item read and place counted (`BrItemAt`), the round of `repeat while` on a yes/no counted in its branch (`BrTick`), an item of a list of texts compared where it is (`BrIndexTextEqK`), short blocks taken in after fall-throughs and branches on constants, copies forwarded past counts and into records' fields, records kept in place made with merged copies and only the words no copy writes zeroed. Dropped: record plans as whole-word moves, a record made in the loop of operations in WebAssembly, cheaper calls (§6.37). | T36 | `tests/fixtures/offline/joined.prom` alike on every engine (ranges at the edges, records moved and made from their own fields, texts compared in their list, failing on purpose); `t37ops` and `t37_tick` against the dynamic VM; Miri on the typed VM, Stacked and Tree Borrows; `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `vm`: `records` 34x → 19x Rust (-45%), `descend` 21x → 17x (-19%), `lists` -12%, `choices` -10%, `scan` -6%, `text` -3%, the rest the same; `native` the same; the playground: `records` -39%, `descend` -14% (measured) |
