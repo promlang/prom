@@ -257,6 +257,49 @@ flow t38ops n as integer and t as text, gives list of integer:
             add 0 to out
     finish with out
 
+# The calls of T39: a flow that runs itself (its operations kept) and two
+# that run each other (the callee found in the call's plan), given and
+# giving back a record of a text, a list and an integer, the place each
+# goes back to kept before the callee's frame; the bottom of the first
+# fails for a large `n`, every level holding its values.
+t39cell has:
+    name: text
+    items: list of integer
+    n: integer
+
+flow t39_own c as t39cell and k as integer, gives t39cell:
+    if k < 1:
+        if c.n > 1000000:
+            finish with c with n: c.n * 9223372036854775807
+        finish with c
+    set next to t39cell { name: c.name + "x", items: c.items + [k], n: c.n + k }
+    set back to run t39_own with c: next, k: k - 1
+    finish with back with n: back.n + count(c.items)
+
+flow t39_ping c as t39cell and k as integer, gives t39cell:
+    if k < 1:
+        finish with c
+    set back to run t39_pong with c: (c with name: c.name + "i"), k: k - 1
+    finish with back with items: back.items + [k]
+
+flow t39_pong c as t39cell and k as integer, gives t39cell:
+    if k < 1:
+        finish with c
+    set back to run t39_ping with c: (c with name: c.name + "o"), k: k - 1
+    finish with back with n: back.n - k
+
+flow t39 n as integer and t as text, gives list of integer:
+    set c to t39cell { name: t, items: [1], n: n }
+    set a to run t39_own with c: c, k: rem(n, 30)
+    set b to run t39_ping with c: c, k: rem(n, 31)
+    finish with [a.n, count(a.items), length(a.name), b.n, count(b.items), length(b.name)]
+
+# The same as deep as flows may run each other, and one level past.
+flow t39_deep n as integer, gives integer:
+    set a to run t39_own with c: t39cell { name: "", items: [], n: 0 }, k: n
+    set b to run t39_ping with c: t39cell { name: "", items: [], n: 0 }, k: n
+    finish with a.n + count(b.items)
+
 # A `repeat while` on a yes/no, its round counted in the branch, up to and
 # past its limit, holding a list.
 flow t37_tick n as integer, gives integer:
@@ -857,6 +900,19 @@ fn edges_give_what_the_virtual_machine_gives() {
             ],
         ),
         ("t38ops", vec![("n", int(-1)), ("t", text(""))]),
+        // T39: calls of a flow itself and of each other, the bottom
+        // failing with values held at each level, as deep as flows may
+        // run each other and one level past.
+        (
+            "t39",
+            vec![("n", int(29)), ("t", text("a text longer than fourteen"))],
+        ),
+        ("t39", vec![("n", int(2_000_029)), ("t", text("é"))]),
+        ("t39", vec![("n", int(i64::MAX)), ("t", text(""))]),
+        ("t39", vec![("n", int(-61)), ("t", text("t"))]),
+        ("t39_deep", vec![("n", int(997))]),
+        ("t39_deep", vec![("n", int(998))]),
+        ("t39_deep", vec![("n", int(999))]),
         ("t37_tick", vec![("n", int(1_000_000))]),
         ("t37_tick", vec![("n", int(1_000_001))]),
         ("t30_tick", vec![("n", int(2_000_000))]),
@@ -1181,6 +1237,11 @@ fn miri_flows_run_typed() {
             vec![("n", int(7)), ("t", text("a longer text, é and a"))],
         ),
         ("t38ops", vec![("n", int(-2)), ("t", text("aé"))]),
+        (
+            "t39",
+            vec![("n", int(4)), ("t", text("a text longer than fourteen"))],
+        ),
+        ("t39", vec![("n", int(2_000_003)), ("t", text("é"))]),
         (
             "t30ops",
             vec![

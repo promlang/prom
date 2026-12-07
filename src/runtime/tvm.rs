@@ -190,15 +190,16 @@ impl Flow {
     #[inline]
     fn code(&self, prog: &Program) -> &ops::Code {
         self.code.get_or_init(|| {
-            let callees: Vec<(u32, Vec<Slot>)> = self
+            let callees: Vec<ops::Callee> = self
                 .callees
                 .iter()
                 .map(|&g| {
                     let c = &prog.flows[g as usize];
-                    (
-                        g,
-                        c.tir.inputs.iter().map(|&r| c.slots[r as usize]).collect(),
-                    )
+                    ops::Callee {
+                        flow: ops::FlowRef(c),
+                        inputs: c.tir.inputs.iter().map(|&r| c.slots[r as usize]).collect(),
+                        own: std::ptr::eq(c, self),
+                    }
                 })
                 .collect();
             let code = ops::decode(&self.tir, &prog.layouts, &self.slots, &callees);
@@ -377,8 +378,6 @@ pub(crate) struct Stack {
     cx: crate::typed::Crossings,
     /// The layouts the crossings were made with (the program's).
     layouts: Option<std::ptr::NonNull<Layouts>>,
-    /// The flows the loop is running others in ([`Saved`]).
-    saved: Vec<Saved>,
     /// The frames of compiled flows (`PROM_ENGINE=native`).
     #[cfg(prom_native)]
     native: tnative::NStack,
@@ -478,7 +477,9 @@ enum Entered {
 }
 
 /// A flow the loop of the typed engine runs another one in
-/// ([`Runtime::t_exec`]): where to come back to.
+/// ([`Runtime::t_exec`]): where to come back to. Kept in the words just
+/// before the callee's frame ([`Stack::push_linked`]), so that its `Ret`
+/// finds it from its own frame, with no other load first.
 struct Saved {
     fl: *const Flow,
     /// The flow's operations (`fl.code`, found once), and their first.
@@ -495,6 +496,11 @@ struct Saved {
     /// for a call made below the caller's own level (`CallPlan::more`).
     levels: u32,
 }
+
+/// The bytes of a [`Saved`] before a frame ([`Stack::push_linked`]), in
+/// whole words (64 bytes; 40 in WebAssembly, whose pointers are 4).
+const LINK: usize = std::mem::size_of::<Saved>().next_multiple_of(8);
+const _: () = assert!(std::mem::align_of::<Saved>() <= 8);
 
 /// Where the stack was before a frame was pushed ([`Stack::pop`]).
 #[derive(Clone, Copy)]
@@ -515,7 +521,6 @@ impl Default for Stack {
             cur_len: 0,
             cx: Default::default(),
             layouts: None,
-            saved: vec![],
             #[cfg(prom_native)]
             native: Default::default(),
             given: None,
@@ -541,9 +546,23 @@ impl Stack {
     /// builds they are filled with a pattern no value has instead.
     #[inline(always)]
     fn push(&mut self, words: usize, zero: &[(u32, u32)]) -> *mut u8 {
-        if self.top + words > self.cur_len {
-            self.next_chunk(words);
+        self.push_after(0, words, zero)
+    }
+
+    /// [`Stack::push`] of a frame with room for a [`Saved`] just before
+    /// it (in the same chunk), left for the caller to write.
+    #[inline(always)]
+    fn push_linked(&mut self, words: usize, zero: &[(u32, u32)]) -> *mut u8 {
+        self.push_after(LINK / 8, words, zero)
+    }
+
+    /// [`Stack::push`] of a frame `before` words past the top.
+    #[inline(always)]
+    fn push_after(&mut self, before: usize, words: usize, zero: &[(u32, u32)]) -> *mut u8 {
+        if self.top + before + words > self.cur_len {
+            self.next_chunk(before + words);
         }
+        self.top += before;
         // SAFETY: `words` words of the chunk from `top` are free.
         unsafe {
             let frame = self.cur.add(self.top);
@@ -1851,10 +1870,9 @@ impl<'p> Runtime<'p, '_> {
     /// register `Ret` or `Yield` gives.
     ///
     /// A `Call` of a flow that runs typed does not call this again: the
-    /// caller's place is kept on [`Stack::saved`] (those above where this
-    /// call started are its), the callee's frame is made, and the loop goes
-    /// on in the callee; its `Ret` comes back. A failure unwinds each flow
-    /// it went through.
+    /// callee's frame is made, the caller's place kept just before it
+    /// ([`Saved`]), and the loop goes on in the callee; its `Ret` comes
+    /// back. A failure unwinds each flow it went through.
     fn t_exec(&mut self, prog: &'p Program, fl: &'p Flow, fr: *mut u8, entry: BlockId) -> Out {
         let (mut fl, mut fr) = (fl, fr);
         let mut code = fl.code(prog);
@@ -1862,7 +1880,9 @@ impl<'p> Runtime<'p, '_> {
         // raw pointers, which could otherwise be `code`'s.
         let mut ops: *const Op = code.ops.as_ptr();
         let l = &prog.layouts;
-        let base = self.tvm.saved.len();
+        // The level of the loop's first flow: each call the loop makes
+        // runs deeper, until its `Ret`.
+        let base = self.depth;
         let mut pc = code.start(entry, self.depth);
         // `native`: a callee may be compiled by now (`t_call` runs its code).
         let native = self.engine == Engine::Native;
@@ -2465,8 +2485,8 @@ impl<'p> Runtime<'p, '_> {
                     Op::Call { call } => {
                         debug_assert!((call as usize) < code.plans.len());
                         let plan = code.plans.get_unchecked(call as usize);
-                        debug_assert!((plan.callee as usize) < prog.flows.len());
-                        let callee = prog.flows.get_unchecked(plan.callee as usize);
+                        // SAFETY: a flow of the program, which outlives the run.
+                        let callee: &'p Flow = &*plan.flow.0;
                         // `native`: the callee may be compiled by now
                         // (`t_call` runs its code).
                         if !callee.runs_typed()
@@ -2478,8 +2498,9 @@ impl<'p> Runtime<'p, '_> {
                                 Err(h) => h,
                             }
                         } else {
+                            let cc = callee.code(prog);
                             let mark = self.tvm.mark();
-                            let nf = self.tvm.push(callee.words, callee.zero());
+                            let nf = self.tvm.push_linked(callee.words, &cc.zero);
                             for &(from, to, size) in plan.args.iter() {
                                 copy_bytes(
                                     nf.add(to as usize),
@@ -2487,7 +2508,7 @@ impl<'p> Runtime<'p, '_> {
                                     size as usize,
                                 );
                             }
-                            self.tvm.saved.push(Saved {
+                            (nf.sub(LINK) as *mut Saved).write(Saved {
                                 fl: fl as *const Flow,
                                 code: code as *const ops::Code,
                                 ops,
@@ -2500,8 +2521,45 @@ impl<'p> Runtime<'p, '_> {
                             self.depth += 1 + plan.more as usize;
                             fl = callee;
                             fr = nf;
-                            code = fl.code(prog);
+                            code = cc;
                             ops = code.ops.as_ptr();
+                            pc = code.entry(self.depth);
+                            continue;
+                        }
+                    }
+                    Op::CallOwn { call } => {
+                        debug_assert!((call as usize) < code.plans.len());
+                        let plan = code.plans.get_unchecked(call as usize);
+                        if self.depth + plan.more as usize >= MAX_DEPTH || native {
+                            match self.t_call(prog, fl, fr, call) {
+                                Ok(()) => continue,
+                                Err(h) => h,
+                            }
+                        } else {
+                            // The flow runs itself (typed, as it is
+                            // running here): its operations stay.
+                            debug_assert!(fl.runs_typed());
+                            let mark = self.tvm.mark();
+                            let nf = self.tvm.push_linked(fl.words, &code.zero);
+                            for &(from, to, size) in plan.args.iter() {
+                                copy_bytes(
+                                    nf.add(to as usize),
+                                    fr.add(from as usize),
+                                    size as usize,
+                                );
+                            }
+                            (nf.sub(LINK) as *mut Saved).write(Saved {
+                                fl: fl as *const Flow,
+                                code: code as *const ops::Code,
+                                ops,
+                                fr,
+                                pc: pc as u32,
+                                out: fr.add(plan.out as usize),
+                                mark,
+                                levels: 1 + plan.more,
+                            });
+                            self.depth += 1 + plan.more as usize;
+                            fr = nf;
                             pc = code.entry(self.depth);
                             continue;
                         }
@@ -2735,15 +2793,18 @@ impl<'p> Runtime<'p, '_> {
                         continue;
                     }
                     Op::Ret { src, at, size } => {
-                        if self.tvm.saved.len() == base {
+                        if self.depth == base {
                             return Ok(src);
                         }
-                        // Back to the flow that ran this one.
-                        let back = self.tvm.saved.pop().unwrap_unchecked();
+                        // Back to the flow that ran this one: what it gives
+                        // copied first, so that nothing read from `back` is
+                        // held across the copy (which may call `memmove`).
+                        let back = fr.sub(LINK) as *const Saved;
+                        copy_bytes((*back).out, fr.add(at as usize), size as usize);
+                        let back = back.read();
                         self.depth -= back.levels as usize;
                         // SAFETY: a flow of the program, which outlives the run.
                         let caller: &'p Flow = &*back.fl;
-                        copy_bytes(back.out, fr.add(at as usize), size as usize);
                         self.tvm.pop(back.mark);
                         fl = caller;
                         fr = back.fr;
@@ -2770,8 +2831,10 @@ impl<'p> Runtime<'p, '_> {
             }
             // The flows this loop was running others in fail too, each
             // dropping what it held at its `Call`.
-            while self.tvm.saved.len() > base {
-                let back = self.tvm.saved.pop().expect("a flow to go back to");
+            while self.depth > base {
+                // SAFETY: written by the `Call` that made the frame.
+                let back = unsafe { (fr.sub(LINK) as *const Saved).read() };
+                fr = back.fr;
                 self.depth -= back.levels as usize;
                 self.tvm.pop(back.mark);
                 // SAFETY: a flow of the program, which outlives the run.
@@ -3670,8 +3733,10 @@ impl<'p> Runtime<'p, '_> {
         call: u32,
     ) -> Result<(), Halt> {
         let plan = &fl.code(prog).plans[call as usize];
-        let callee = &prog.flows[plan.callee as usize];
-        let out = fl.at(fr, plan.dst);
+        // SAFETY: a flow of `prog`, which outlives the run.
+        let callee: &'p Flow = unsafe { &*plan.flow.0 };
+        // SAFETY: the offset of the call's register in `fr`.
+        let out = unsafe { fr.add(plan.out as usize) };
         // A call made below the flow's own level: as from there.
         let more = plan.more as usize;
         if !callee.runs_typed() {

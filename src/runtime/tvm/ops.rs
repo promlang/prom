@@ -381,6 +381,11 @@ pub(super) enum Op {
     Call {
         call: u32,
     },
+    /// A `Call` of the flow itself: its operations, frame size and bytes
+    /// to zero are those of the caller, held already.
+    CallOwn {
+        call: u32,
+    },
     /// Fails when flows run each other as deep as they may, `more` levels
     /// below the flow's own (`Inst::Deep`).
     Deep {
@@ -587,11 +592,31 @@ pub(super) enum Op {
     },
 }
 
+/// A flow of the program a call runs ([`CallPlan::flow`]).
+#[derive(Clone, Copy)]
+pub(super) struct FlowRef(pub *const super::Flow);
+
+// SAFETY: a flow of the program the plan's code is part of: the program
+// holds both, never adds to its flows once made (so none moves), and
+// shares them (`Flow` is `Send` and `Sync`).
+unsafe impl Send for FlowRef {}
+// SAFETY: as above.
+unsafe impl Sync for FlowRef {}
+
+/// What [`decode`] is told of the flow a call runs.
+pub(super) struct Callee {
+    pub flow: FlowRef,
+    /// Where it keeps each input.
+    pub inputs: Vec<Slot>,
+    /// Whether it is the flow being decoded ([`Op::CallOwn`]).
+    pub own: bool,
+}
+
 /// A `Call` made ready: the flow run, and where each value given goes.
 pub(super) struct CallPlan {
-    pub callee: u32,
-    /// The register the result goes to, and its offset in the frame.
-    pub dst: Reg,
+    /// The flow run (of the program, found without its number).
+    pub flow: FlowRef,
+    /// The offset in the frame of the register the result goes to.
     pub out: u32,
     /// For each value given: its offset in the caller's frame, its offset
     /// in the callee's, its size.
@@ -618,6 +643,8 @@ pub(super) struct Code {
     pub deep: Option<u32>,
     /// With `deep`: where the first block starts in the second lane.
     pub lane: u32,
+    /// The bytes of a new frame of the flow to zero ([`zeroed`]).
+    pub zero: Box<[(u32, u32)]>,
     /// The instructions [`Op::Slow`] runs.
     pub insts: Box<[Inst]>,
     pub pool: Box<[W]>,
@@ -1503,12 +1530,7 @@ fn swapped(op: CmpOp) -> CmpOp {
 
 /// Makes the code of `tir`, whose callees are `callees` (their TIR, by
 /// call), over `l`.
-pub(super) fn decode(
-    tir: &Tir,
-    l: &Layouts,
-    slots: &[Slot],
-    callee_inputs: &[(u32, Vec<Slot>)],
-) -> Code {
+pub(super) fn decode(tir: &Tir, l: &Layouts, slots: &[Slot], callee_inputs: &[Callee]) -> Code {
     let at = |r: Reg| slots[r as usize].at;
     let size = |r: Reg| slots[r as usize].size as usize;
     let ty = |r: Reg| slots[r as usize].ty;
@@ -1957,7 +1979,14 @@ pub(super) fn decode(
                         push(&mut ops, &mut unwind, op);
                     }
                 }
-                Inst::Call { call, .. } => push(&mut ops, &mut unwind, Op::Call { call }),
+                Inst::Call { call, .. } => {
+                    let op = if callee_inputs[call as usize].own {
+                        Op::CallOwn { call }
+                    } else {
+                        Op::Call { call }
+                    };
+                    push(&mut ops, &mut unwind, op)
+                }
                 Inst::Deep { more } => push(&mut ops, &mut unwind, Op::Deep { more }),
                 Inst::Tick { counter, msg } => push(
                     &mut ops,
@@ -3039,7 +3068,7 @@ pub(super) fn decode(
         .iter()
         .zip(callee_inputs)
         .enumerate()
-        .map(|(n, (c, (callee, inputs)))| {
+        .map(|(n, (c, callee))| {
             let dst = tir
                 .blocks
                 .iter()
@@ -3050,13 +3079,12 @@ pub(super) fn decode(
                 })
                 .unwrap_or(0);
             CallPlan {
-                callee: *callee,
-                dst,
+                flow: callee.flow,
                 out: at(dst),
                 args: c
                     .args
                     .iter()
-                    .zip(inputs.iter())
+                    .zip(callee.inputs.iter())
                     .map(|(&r, to)| (at(r), to.at, words(to.size as usize) as u32))
                     .collect(),
                 more: c.more,
@@ -3070,6 +3098,7 @@ pub(super) fn decode(
         blocks: blocks as u32,
         deep,
         lane: lane as u32,
+        zero: zeroed(tir, slots),
         insts: insts.into(),
         pool: pool.into(),
         plans,

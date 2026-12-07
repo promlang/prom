@@ -1,0 +1,195 @@
+# Calls on the typed virtual machine (spec/typed.md §6.39, T39): a flow
+# that runs itself keeps its operations, a call finds the flow it runs in
+# its plan, and the place each call goes back to is kept just before the
+# callee's frame. Flows that run themselves and flows that run each other,
+# given and giving back records (kept in place and larger than a line),
+# texts and lists, called from loops and from `together`, failing deep
+# inside while every level holds values, at the depth limit and one level
+# past it. Every engine must give the same results and the same messages.
+# `tests/engines.rs` runs these tests on each.
+
+pair has:
+    name: text
+    items: list of integer
+    depth: integer
+    odd: yes/no
+
+wide has:
+    a: integer
+    b: integer
+    c: integer
+    d: integer
+    e: integer
+    f: integer
+    g: integer
+    h: integer
+    i: integer
+    j: integer
+
+# Runs itself, given a record of a text, a list, an integer and a yes/no,
+# and gives it back grown.
+flow grow p as pair and n as integer, gives pair:
+    if n < 1:
+        finish with p
+    set next to { name: p.name + ".", items: p.items + [n], depth: p.depth + 1, odd: not p.odd }
+    finish with run grow with p: next, n: n - 1
+
+flow grown n as integer, gives text:
+    set p to run grow with p: { name: "", items: [], depth: 0, odd: no }, n: n
+    finish with text_of(count(p.items)) + " " + text_of(p.depth) + " " + text_of(p.odd) + " " + part(p.name, 1, 3)
+
+# Two flows that run each other, each giving the other's record back.
+flow ping p as pair and n as integer, gives pair:
+    if n < 1:
+        finish with p
+    set back to run pong with p: { name: p.name + "i", items: p.items, depth: p.depth + 1, odd: p.odd }, n: n - 1
+    finish with { name: back.name, items: back.items + [n], depth: back.depth, odd: not back.odd }
+
+flow pong p as pair and n as integer, gives pair:
+    if n < 1:
+        finish with p
+    set back to run ping with p: { name: p.name + "o", items: p.items, depth: p.depth + 1, odd: p.odd }, n: n - 1
+    finish with { name: back.name, items: [n] + back.items, depth: back.depth, odd: back.odd }
+
+flow pinged n as integer, gives text:
+    set p to run ping with p: { name: "", items: [], depth: 0, odd: yes }, n: n
+    finish with text_of(count(p.items)) + " " + text_of(p.depth) + " " + text_of(p.odd) + " " + part(p.name, 1, 4)
+
+# A record of ten integers given back through each level.
+flow spread w as wide and n as integer, gives wide:
+    if n < 1:
+        finish with w
+    set back to run spread with w: { a: w.b, b: w.c, c: w.d, d: w.e, e: w.f, f: w.g, g: w.h, h: w.i, i: w.j, j: w.a + n }, n: n - 1
+    finish with { a: back.a, b: back.b, c: back.c, d: back.d, e: back.e, f: back.f, g: back.g, h: back.h, i: back.i, j: back.j + 1 }
+
+flow spread_sum n as integer, gives integer:
+    set w to run spread with w: { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, i: 9, j: 10 }, n: n
+    finish with w.a + w.b * 10 + w.c * 100 + w.d * 1000 + w.e * 10000 + w.j
+
+# Each level holds a text and a list when the bottom one fails.
+flow sink n as integer and acc as text, gives integer:
+    set mine to acc + text_of(n)
+    set kept to [mine, acc]
+    if n < 1:
+        finish with count(kept) + 9223372036854775807
+    set below to run sink with n: n - 1, acc: mine
+    finish with below + count(kept)
+
+# The same through two flows that run each other.
+flow drain n as integer and held as list of text, gives integer:
+    set mine to held + ["d" + text_of(n)]
+    if n < 1:
+        finish with count(mine) + 9223372036854775807
+    finish with (run spill with n: n - 1, held: mine) + 1
+
+flow spill n as integer and held as list of text, gives integer:
+    set mine to held + ["s" + text_of(n)]
+    if n < 1:
+        finish with div(count(mine), 0)
+    finish with (run drain with n: n - 1, held: mine) + 1
+
+# Runs of a flow that runs itself, from a loop.
+flow down n as integer, gives integer:
+    if n < 1:
+        finish with 0
+    finish with (run down with n: n - 1) + 1
+
+flow looped n as integer, gives integer:
+    set total to 0
+    for each i from 1 to n:
+        set total to total + (run down with n: i)
+    finish with total
+
+flow looped_pairs n as integer, gives text:
+    set names to ""
+    for each i from 1 to n:
+        set p to run ping with p: { name: text_of(i), items: [i], depth: 0, odd: no }, n: i
+        set names to names + p.name + ","
+    finish with names
+
+# A loop whose runs go deeper each round, past the limit at the end.
+flow looped_deep n as integer, gives integer:
+    set total to 0
+    for each i from 0 to n:
+        set total to total + (run down with n: 995 + i)
+    finish with total
+
+# Runs from the branches of `together`.
+flow both n as integer, gives text:
+    together:
+        set a to run down with n: n
+        set b to run pinged with n: n
+        set c to run grown with n: n
+    finish with text_of(a) + " | " + b + " | " + c
+
+test "grow" for grown:
+    n: 40
+    expect result: "40 40 no ..."
+
+test "grow, at the limit" for grown:
+    n: 998
+    expect result: "998 998 no ..."
+
+test "grow, one past the limit (fails on purpose)" for grown:
+    n: 999
+    expect result: "999 999 yes ..."
+
+test "ping and pong" for pinged:
+    n: 41
+    expect result: "41 41 no ioio"
+
+test "ping and pong, at the limit" for pinged:
+    n: 998
+    expect result: "998 998 no ioio"
+
+test "ping and pong, one past the limit (fails on purpose)" for pinged:
+    n: 999
+    expect result: "999 999 yes ioio"
+
+test "a wide record through each level" for spread_sum:
+    n: 25
+    expect result: 356849
+
+test "a wide record, at the limit" for spread_sum:
+    n: 998
+    expect result: 556856325
+
+test "a wide record, one past the limit (fails on purpose)" for spread_sum:
+    n: 999
+    expect result: 0
+
+test "a failure under levels holding texts and lists (fails on purpose)" for sink:
+    n: 300
+    acc: "x"
+    expect result: 0
+
+test "a failure past the limit under levels holding texts and lists (fails on purpose)" for sink:
+    n: 1200
+    acc: "x"
+    expect result: 0
+
+test "a failure under two flows holding lists (fails on purpose)" for drain:
+    n: 301
+    held: []
+    expect result: 0
+
+test "the other failure under two flows holding lists (fails on purpose)" for drain:
+    n: 300
+    held: ["a"]
+    expect result: 0
+
+test "runs from a loop" for looped:
+    n: 200
+    expect result: 20100
+
+test "runs of two flows from a loop" for looped_pairs:
+    n: 6
+    expect result: "1i,2io,3ioi,4ioio,5ioioi,6ioioio,"
+
+test "runs from a loop, past the limit at the end (fails on purpose)" for looped_deep:
+    n: 6
+    expect result: 0
+
+test "runs from together" for both:
+    n: 30
+    expect result: "30 | 30 30 no ioio | 30 30 no ..."

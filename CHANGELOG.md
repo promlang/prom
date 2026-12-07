@@ -6,6 +6,28 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ## [Unreleased]
 
+### Changed
+
+- Calls are cheaper on the typed virtual machine (PROM-99, M9 T39;
+  spec/typed.md §6.39). Profiled first: a `Call` ran about 110
+  instructions and a `Ret` about 40, finding the callee through the
+  program's flows, reading two `OnceLock`s, and keeping the caller's
+  place on a separate list. Now:
+  - a flow that runs itself keeps its operations, frame size and bytes to
+    zero, with nothing to look up (`CallOwn`);
+  - the caller's place is written just before the callee's frame, and a
+    `Ret` reads it from its own frame; the separate list is gone;
+  - a `Ret` copies its value first, and a call's plan holds its callee's
+    address.
+
+  Measured on an Apple M1 Max (best of three alternated series, `vm`):
+  `fib` -17% (10.2x → 8.5x Rust; 2.44 → 2.07 billion instructions), two
+  flows running each other -11%, `descend` -2%, `records` -2%, the
+  selfhost check -1%; the rest within 1.7%. In the playground's
+  WebAssembly (Node): `fib` -24%, two flows running each other -15%,
+  `descend` -2%, `records` +3%, the rest within 1%. `native` is
+  unchanged. No cached format changed.
+
 ## [0.13.0] - 2026-12-07
 
 The typed virtual machine, which the browser playground runs, is much

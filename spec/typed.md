@@ -7673,6 +7673,148 @@ ASCII), against the dynamic VM and under Miri. The checks that ran:
   playground in WebAssembly;
 - Miri on the typed VM (`tvm::tests::miri`), Stacked and Tree Borrows.
 
+### 6.39. Cheaper calls on the typed VM, as built (T39, PROM-99)
+
+T39 was to make calls and recursion cheaper on `vm`, which the browser
+playground also runs (WebAssembly, `opt-level = "z"`, kept): `fib` (205
+ms, 10x Rust), `descend` (179 ms, 15x), `prom check --selfhost` of
+`selfhost/` (60 ms). Apple M1 Max; profiles taken with `samply` at 8 kHz,
+each sample given to its instruction in `t_exec`; instructions retired
+counted by `/usr/bin/time -l`; operations counted by a counter built in
+for the measuring only (not kept).
+
+**Profiles, measured.**
+
+- `fib` (34): 9.2 million frames of the VM (`fib` is put in place in
+  itself once, §6.24), 7.7 operations each (two `BrICmpK`, two `ISubK`,
+  `Call`, `Ret`, `IAdd`, half a `Copy8`): 2.44 billion instructions
+  retired, 264 a frame, 3.8 a cycle. A `Call` ran about 110 instructions
+  and a `Ret` about 40: the callee found through the program's list of
+  flows (whose address the loop keeps on the machine stack) and its mode
+  read; two `OnceLock`s read (the callee's operations, then its bytes to
+  zero); the caller's place pushed on a `Vec` (its length, room and
+  address read and written). A `Ret` read the `Vec`'s length, then its
+  address, then the place, and held the place's words on the machine
+  stack across the copy of the value given (which may call `memmove`).
+- `descend` (25,000): 6.3 million operations, 250,000 of them calls (4%);
+  the records made and copied are most of its time.
+- The selfhost check: 12.6 million operations, 367,000 calls (3%).
+
+**Built** (`src/runtime/tvm.rs`, `src/runtime/tvm/ops.rs`). Operations
+are still made when a flow first runs, never kept: no cache or
+kept-program format changes.
+
+- **`CallOwn`**: a call of the flow itself (known when its operations are
+  made) keeps the caller's operations, frame size and bytes to zero: no
+  callee to find, no `OnceLock` to read. `fib`'s calls are all of this
+  kind; flows that run each other (`descend`'s) are not.
+- **The caller's place before the callee's frame**: a call makes room
+  for its `Saved` (the caller's flow, operations, frame, place, where the
+  value goes, the stack's mark, the levels) in the words just before the
+  callee's frame, in the same chunk of the stack (64 bytes; 40 in
+  WebAssembly), and writes it there. A `Ret` reads it from its own frame,
+  with no load before; it is the loop's first flow's `Ret` when the depth
+  is the one the loop started at (each call goes at least one level
+  deeper). A failure walks the places back the same way. The `Vec` of
+  places is gone.
+- **A `Ret` copies its value first**, then reads the rest of the place,
+  so that nothing is held across the copy.
+- **A call's plan holds the flow it runs** (its address in the program,
+  whose flows never move once made), not its number; a flow's operations
+  hold its bytes to zero, so a call reads one `OnceLock`, not two.
+
+`fib`'s frame is now 224 instructions retired (from 264, -15%) and its
+`Call` about 70.
+
+**Dropped.**
+
+| attempt | measured | why dropped |
+|---|---|---|
+| the caller's place held in variables of the loop (not on the `Vec`) | `fib` +6%, `descend` +6.5% | the dispatch then kept a value on the machine stack |
+| the caller's place at a fixed place of the stack, the one before it pushed on the `Vec` | `fib` -0.6%, `descend` +1.2% | noise: the `Vec`'s work stayed |
+| room for a place at every level made on the `Vec` once (no growth to test) | `fib` -0.3%, `descend` -1% | noise; places before frames took the `Vec` away |
+| the depth worked out once a call; the first place by one comparison with a bound kept in the operations | `fib` +1.5%, `descend` +1%, instructions +2% | worse (the loop's registers) |
+| `Call` and `CallOwn` as one operation with a flag | `fib` -10% (against -15%), a pair of flows running each other -0.4% (against -11%) | worse |
+| inputs written by the caller straight into the callee's frame | not built | a copy of about 10 instructions of a frame's 224; calls through `t_call`, the debug fill of new frames and frames that start a new chunk would all have to know |
+| small flows that run no other put in place on `vm` as on `native` | not built | both engines run the same TIR, whose flows are put in place already (§4.8, §6.24) |
+
+**Results.** Wall times in ms against main 714c5c1, `scripts/bench.py
+--engines vm,native --runs 5`, three alternated series of `fib`,
+`descend`, `records`, `choices`, `text` and `collatz` (best of each), then
+one series of every program (load average 4-7 from other work on the
+machine):
+
+| program | Rust | vm before | after | native before | after |
+|---|---|---|---|---|---|
+| startup | 3.0 | 4.8 | 5.4 (noise: 4.2 → 4.1 in three more series) | 4.6 | 4.9 (noise: 4.3 → 4.3) |
+| loops | 88.6 | 330.1 (3.7x) | 329.9 (3.7x, -0.1%) | 114.5 (1.3x) | 114.5 (1.3x, +0.1%) |
+| collatz | 133.3 | 1055.9 (7.9x) | 1054.5 (7.9x, -0.1%) | 202.7 (1.5x) | 202.7 (1.5x, -0.0%) |
+| fib | 20.2 | 207.2 (10.2x) | 172.5 (8.5x, -16.7%) | 31.0 (1.5x) | 31.1 (1.5x, +0.3%) |
+| lists | 52.1 | 131.4 (2.5x) | 132.4 (2.5x, +0.7%) | 49.7 (1.0x) | 49.8 (1.0x, +0.3%) |
+| records | 13.1 | 158.9 (12.1x) | 155.3 (11.8x, -2.2%) | 23.3 (1.8x) | 23.3 (1.8x, +0.0%) |
+| tables | 254.0 | 321.6 (1.3x) | 322.7 (1.3x, +0.3%) | 243.4 (1.0x) | 243.4 (1.0x, +0.0%) |
+| text | 104.7 | 395.6 (3.8x) | 399.2 (3.8x, +0.9%) | 169.7 (1.6x) | 170.1 (1.6x, +0.2%) |
+| choices | 42.6 | 221.4 (5.2x) | 224.8 (5.3x, +1.5%) | 59.1 (1.4x) | 59.0 (1.4x, -0.1%) |
+| scan | 69.3 | 148.4 (2.1x) | 150.8 (2.2x, +1.7%) | 41.2 (0.6x) | 41.9 (0.6x, +1.7%) |
+| descend | 11.7 | 179.3 (15.4x) | 175.9 (15.1x, -1.9%) | 32.6 (2.8x) | 32.4 (2.8x, -0.6%) |
+| names | 165.6 | 317.0 (1.9x) | 317.1 (1.9x, +0.0%) | 224.7 (1.4x) | 226.1 (1.4x, +0.6%) |
+
+`native` does not run these operations; its times are the same within
+the noise (`scan` +1.7% in this series, -0.7% in three more). The few
+`vm` programs without calls in their loops that moved (`scan` +1.7%,
+`choices` +1.5%, `text` +0.9%) measured +0.8 to +1.1% in three more
+alternated series: the layout of the loop. A pair of flows
+that run each other (`ping` and `pong`, each a call of the other and six
+integer operations; `fib(33)`'s shape): 210 → 187 ms (-11%). The selfhost
+check on `vm` (`prom check --selfhost --no-cache selfhost`, best of 33):
+59.9 → 59.4 ms (-0.8%).
+
+The playground, built as `playground/build.sh` builds it and run in Node
+22 on a tenth of each size (best of five after one run, three alternated
+series): `fib` 27.8 → 21.2 ms (-24%), the pair of flows 31.3 → 26.6
+(-15%), `descend` 31.9 → 31.2 (-2%), `records` 21.5 → 22.2 (+3.4%: no
+call in its loop, the same operations; V8's code for the changed loop,
+the same in every variant tried), `tables` +1%, the others within 0.7%.
+The module is 1 KB larger (1,528,983 → 1,530,018 bytes; 505,227 →
+505,043 with brotli).
+
+**Risks.** A place is written before the frame it belongs to and read by
+that frame's `Ret` or by the unwind of a failure, and only by them: the
+frame is made in the same chunk as its place (`Stack::push_linked`), so
+`fr - LINK` is the place, and the stack's mark taken before the place
+gives the room back. Whether a `Ret` goes back to a flow of this loop is
+read from the depth, which each call raises by `1 + more` and its `Ret`
+lowers by as much: it is the loop's start depth exactly when no call of
+this loop is open. `CallOwn` is made only for a call whose callee is the
+flow decoded (the same `Flow`), which runs typed since the loop runs it;
+the native engine and a call past the depth limit still go through
+`t_call`. A plan's flow is an address into the program's flows, which are
+made once and never added to, and outlive every run.
+
+**Tested.** `tests/fixtures/offline/linked.prom` (new) runs alike on every
+engine: a flow running itself and two running each other, given and
+giving back a record of a text, a list, an integer and a yes/no, at the
+depth limit and one level past it; a record of ten integers (larger than
+a 64-byte copy) through every level; failures at the bottom while every
+level holds texts and lists, through one flow and through two (and past
+the limit); runs from loops, one going past the limit in its last round;
+runs from the branches of `together`. `tvm::tests` gets `t39` and
+`t39_deep` (the same calls, a failure at the bottom holding values, 997,
+998 and 999 levels), against the dynamic VM and under Miri. The checks
+that ran:
+
+- the whole suite, through `scripts/temp-check.sh`;
+- `--selfhost=compare`, for `check` and `test --offline`, on `vm` and
+  `native`, cold, warm and `--no-cache`, on every example, offline
+  fixture and `selfhost/` (396 runs): no difference;
+- every offline fixture on all five engines: the same output;
+- `scripts/native-smoke.sh`;
+- `scripts/bench.py --runs 1` on all programs and all five engines, every
+  checksum Rust's;
+- fmt; clippy by default, without default features, and for the
+  playground in WebAssembly;
+- Miri on the typed VM (`tvm::tests::miri`), Stacked and Tree Borrows.
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged
@@ -7849,3 +7991,4 @@ cargo test --release --test typed_proto -- --ignored --nocapture --test-threads=
 | T36 | Large lists kept in place, and a faster start from the cache | Page faults counted (`/usr/bin/time -l`): `descend` 7,483 against Rust's 2,483, of which 2,048 came from the allocator moving large blocks' pages (`realloc`), each faulting again. Built: on macOS, blocks of 2 MB or more in mappings of their own with room after them, grown in place, by more room, or moved by their pages, one freed mapping kept; a project's trees in one `asts` cache entry; a native pack bound to the checksum of the kept TIR it is the code of (no fingerprints made); the kept program read while the project is checked; no teardown at the end of `prom run`; `hash128` in one pass. Dropped: room of at least 64 MB, a keep limit of 256 MB, `MADV_WILLNEED`, reading files on threads (§6.36). | T35 | `tests/fixtures/offline/large.prom` alike on every engine (lists grown past every size, held twice, let go and made again, failing mid-growth); `tests/cache.rs` (the `asts` entry, a pack bound once); Miri on the typed VM, Stacked and Tree Borrows; `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `native`: `descend` 2.9x → 2.8x Rust (-5%; -2.5% in cycles, 27% fewer page faults), `startup` -7% (-6% in cycles), `lists` -3%; `vm`: `startup` -5% in cycles; `prom check selfhost/` -3% (measured) |
 | T37 | The typed VM joins more operations | `records` on `vm` profiled: 10 operations a round, dispatch about 46% of the time, the record's copies 15%; `descend`: records made field by field 16-17%, then calls. Built: one test of a range for two branches on one integer (`BrIRangeK`), the loop over a list's items with its item read and place counted (`BrItemAt`), the round of `repeat while` on a yes/no counted in its branch (`BrTick`), an item of a list of texts compared where it is (`BrIndexTextEqK`), short blocks taken in after fall-throughs and branches on constants, copies forwarded past counts and into records' fields, records kept in place made with merged copies and only the words no copy writes zeroed. Dropped: record plans as whole-word moves, a record made in the loop of operations in WebAssembly, cheaper calls (§6.37). | T36 | `tests/fixtures/offline/joined.prom` alike on every engine (ranges at the edges, records moved and made from their own fields, texts compared in their list, failing on purpose); `t37ops` and `t37_tick` against the dynamic VM; Miri on the typed VM, Stacked and Tree Borrows; `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `vm`: `records` 34x → 19x Rust (-45%), `descend` 21x → 17x (-19%), `lists` -12%, `choices` -10%, `scan` -6%, `text` -3%, the rest the same; `native` the same; the playground: `records` -39%, `descend` -14% (measured) |
 | T38 | The typed VM without waiting on its branches | `collatz`, `fib` and `text` on `vm` profiled: every branch of the loop chose its place by value, so each next operation waited for the test (a round of a loop one chain through the frame); `collatz`'s two ways guessed wrong half the time; `text`'s `line + more` copied `line` each time, its characters cut and switched on by calls. Built: branches as branches; a branch whose two ways each set one integer then go on alike one operation, both worked out, one kept (`Select`); switch places and a call's first place by branches, returns with the caller's operations kept; `a + b` with `a` handed over (`ConcatTake`); one ASCII character read in place (`CharAt`); short texts switched on in the loop. Dropped: callees' frames in the call plans, `Select` going on where the test went (§6.38). | T37 | `tests/fixtures/offline/chosen.prom` alike on every engine (ways at and past the integers' edges, taken and not, failing on purpose; texts appended to, held, not ASCII; characters and switches of every short length; choices; the depth limit); `t38ops` against the dynamic VM; Miri on the typed VM, Stacked and Tree Borrows; `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `vm`: `collatz` 14.3x → 7.9x Rust (-45%), `records` -36%, `choices` -34%, `text` -31%, `scan` -31%, `lists` -29%, `fib` -25%, `descend` -11%, `names` -9%, `loops` -7%; `native` the same; the playground: `records` -37%, `collatz` -33%, `text` -32%, `choices` -24%, `fib` -19% (measured) |
+| T39 | Cheaper calls on the typed VM | `fib`, `descend` and the selfhost check on `vm` profiled: a `Call` ran about 110 instructions and a `Ret` about 40 (`fib`: 264 a frame); the callee found through the program's flows, two `OnceLock`s read, the caller's place pushed on a `Vec` and read back through its length and address. Built: a call of the flow itself keeps its operations (`CallOwn`); the caller's place written just before the callee's frame and read by `Ret` from its own frame (no `Vec`); `Ret` copies its value first; a plan holds its callee's address and the operations their bytes to zero. Dropped: the place in variables of the loop or at a fixed place, the depth worked out once a call, `Call` and `CallOwn` as one operation, inputs written straight into the callee's frame (§6.39). | T38 | `tests/fixtures/offline/linked.prom` alike on every engine (flows running themselves and each other with records, texts, lists and yes/no given and given back, a record of ten integers, failures at the bottom holding values, runs from loops and `together`, at the depth limit and past it); `t39`, `t39_deep` against the dynamic VM and under Miri, Stacked and Tree Borrows; `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `vm`: `fib` 10.2x → 8.5x Rust (-17%), two flows running each other -11%, `descend` -2%, `records` -2%, the selfhost check -1%; `native` the same; the playground: `fib` -24%, two flows running each other -15%, `descend` -2%, `records` +3% (measured) |
