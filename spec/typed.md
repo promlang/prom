@@ -7505,6 +7505,174 @@ under Miri. The checks that ran:
   WebAssembly;
 - Miri on the typed VM (`tvm::tests::miri`), Stacked and Tree Borrows.
 
+### 6.38. The typed VM without waiting on its branches, as built (T38, PROM-98)
+
+T38 was to make `vm` faster on what T37 left: `collatz` (1,920 ms, 14x
+Rust), `fib` (277 ms, 13x, calls and returns about 43% of it), `loops`
+(4x) and `text` (5.4x: switching on short texts 18%, `malloc` 15%). `vm`
+is also what the browser playground runs (WebAssembly, `opt-level = "z"`,
+kept). Apple M1 Max; profiles taken with `samply` at 4 kHz, each sample
+given to its instruction in `t_exec`.
+
+**Profiles, measured.**
+
+- `collatz`: a round of its walk was four operations (`BrAndK`, `IShrK`
+  or `IMulAddK`, `IAddK`, `BrICmpKTick`), about 47 cycles. Half of the
+  samples sat on the first instruction of `IShrK` and of `IMulAddK`, the
+  two ways of `rem(x, 2) is 0`: the processor guessed the way wrong about
+  half the time. A fifth sat on the dispatch's load of the jump table.
+- Every branch of the loop wrote its place with a choice of values
+  (`pc = if c { t } else { f }`, a `csel`), not a branch. The processor
+  then guesses nothing: the next operation, read at `ops[pc]`, and the
+  frame words it names, wait until the test is known, which waits for the
+  frame words the test reads. A loop's test, which a branch would guess
+  right every round, puts the whole round on one chain of loads and
+  stores through the frame. This was the largest cost the profiles
+  showed, in every program with a loop.
+- `fib`: after a call, the callee's first operation waited on a chain of
+  loads: the plan, the flow, its operations (a `OnceLock`), `deep`, then
+  `starts[lane]`; after a return, on the saved flow's operations, then
+  their address. Each operation after a `Ret` also waits on the value the
+  `Ret` stored.
+- `text`: `set line to line + more` copied `line` into a new string every
+  time (`Concat` took a count of `line`, so `push_str` found it shared,
+  and the `Drop` after freed the old one): that was the `malloc`. Each
+  character of `for each c in characters(doc)` was cut by a call of
+  `chars_range` and switched on by a call of `t_switch_text`, which made
+  the character's words again from the text.
+- `loops`: eight integer operations a round, straight on, about 5 cycles
+  each: dispatch, and values through the frame. Not changed.
+
+**Built** (`src/runtime/tvm.rs`, `src/runtime/tvm/ops.rs`, two helpers in
+`src/value/text.rs`). Operations are still made when a flow first runs,
+never kept: no cache or kept-program format changes.
+
+- **Branches as branches.** Every branch of the loop (`BrICmp`,
+  `BrICmpK`, `BrIRangeK`, `BrAndK`, `BrTextEq`, `BrIndexTextEqK`,
+  `BrWord`, `BrByte`, `BrVariant`, `BrCharTest`, `Br`, the step of
+  `ForStep`) chooses its place with a branch (`way`, its way when false
+  marked cold so the compiler keeps it a branch): the processor guesses
+  it and reads on. A branch it guesses wrong costs what it costs in Rust.
+- **`Select`**: a branch on a test of an integer or a yes/no whose two
+  ways each start with one integer operation writing the same register
+  (a copy, a constant, `+`, `-`, `*`, `*` then `+`, `div`, `rem`, a
+  shift, a mask of constants), then go on with the same operations to
+  the end of each block (as they do once the short block after them is
+  taken into each): both operations worked out, the one of the way taken
+  kept (`select_unpredictable`, no branch), and on after the first way's
+  operation, wherever the test went (the two are the same from there, so
+  the next operation does not wait for the test either). A way past the
+  integers fails only when taken, with its own unwind. `collatz`'s round
+  is three operations, none guessed.
+- **Switch places by branches**: `SwitchOption` of option 0 to 3 reads
+  its place by a `match` (a jump the processor guesses), not by the
+  option's place in the table.
+- **Returns and calls with fewer loads in a row**: what a `Call` keeps to
+  go back to holds the caller's operations' address; a flow's operations
+  hold where its first block starts in the second lane (`Code::lane`), so
+  a call's first place is `0` or that, told by a branch (`Code::entry`).
+- **`ConcatTake`**: `a + b` whose `a` is dropped just after (and is
+  neither `b` nor the result) takes `a` over and appends in place when
+  its string is held once (`Text::concat_taken`, as `native` does since
+  T21); the drop is taken in.
+- **`CharAt`**: `part(t, i, i)` reads the character's byte where it is
+  when the text is all ASCII (`Text::ascii_byte`: from the value, or from
+  the string a view shares) and makes it a text kept in the value
+  (`Text::ascii_char`); anything else goes to `chars_range` as before.
+- **Short texts switched on in the loop**: `SwitchText` on a text kept in
+  the value (at most 14 bytes, so no longer case can be it) looks for its
+  two words in the switch's cases there (in turn, or by the hash for more
+  than four cases); a view still goes to `t_switch_text`.
+
+**Dropped.**
+
+| attempt | measured | why dropped |
+|---|---|---|
+| the callee's frame size, bytes to zero and engine in each call's plan (no reads of the callee) | `fib` +2.7%, `records` +4.2%, `descend` +0.4% | worse (the loads it saves are not on the chain) |
+| `Select` going on at the way taken's place (`t` or `f`, chosen by value) | `collatz` -12% (against -45% going on at `t`) | the next operation waited for the test again |
+| `ForStep`'s step as a choice of values (to find the playground's `loops` +1.6%) | the playground's `loops` 56.6-59.5 ms against 57.4-57.6 | noise; the branch kept |
+| an `IAddK` joined into the branch after it (`collatz`'s count of steps) | not built | no room in an operation of 24 bytes |
+| joining `loops`' straight runs of integer operations | not built | each pair is particular to the program |
+
+**Results.** Wall times in ms against main d7e654e, `scripts/bench.py
+--engines vm,native --runs 5`, three alternated series of `collatz`,
+`fib`, `loops`, `text`, `records` and `descend` (best of each), then one
+series of every program (load average 4-7 from other work on the
+machine):
+
+| program | Rust | `vm` before | after | `native` before | after |
+|---|---|---|---|---|---|
+| startup | 3.0 | 4.6 | 4.7 | 4.9 | 4.7 |
+| loops | 89.5 | 354.2 (4.0x) | 330.5 (3.7x, -7%) | 115.3 | 115.6 |
+| collatz | 134.2 | 1,919.6 (14.3x) | 1,055.2 (7.9x, -45%) | 204.0 | 203.7 |
+| fib | 20.5 | 275.3 (13.4x) | 206.7 (10.1x, -25%) | 31.3 | 31.2 |
+| lists | 52.6 | 184.4 (3.5x) | 131.5 (2.5x, -29%) | 50.1 | 50.0 |
+| records | 13.2 | 249.0 (18.9x) | 159.3 (12.1x, -36%) | 23.5 | 23.5 |
+| tables | 255.3 | 326.9 | 323.5 (-1%) | 244.0 | 244.0 |
+| text | 105.6 | 570.4 (5.4x) | 396.4 (3.8x, -31%) | 168.2 | 170.3 |
+| choices | 42.8 | 340.1 (7.9x) | 222.8 (5.2x, -34%) | 59.0 | 59.2 |
+| scan | 69.3 | 215.8 (3.1x) | 148.8 (2.1x, -31%) | 40.8 | 40.5 |
+| descend | 11.9 | 201.2 (16.9x) | 178.9 (15.0x, -11%) | 32.8 | 32.5 |
+| names | 165.7 | 347.1 (2.1x) | 317.4 (1.9x, -9%) | 223.8 | 225.7 |
+
+`native` does not run these operations; its times are the same within
+the noise (`text` +1.2%, `names` +0.8%: the binary's layout).
+
+The playground, built as `playground/build.sh` builds it and run in Node
+22 on a tenth of each size (best of five after one run, three alternated
+series, best series): `collatz` 199.7 → 133.6 ms (-33%), `records` 35.1
+→ 22.3 (-37%), `text` 113.9 → 77.9 (-32%), `choices` 40.0 → 30.3
+(-24%), `fib` 34.5 → 27.9 (-19%), `scan` 29.7 → 24.4 (-18%), `lists`
+28.1 → 25.1 (-11%), `names` -2%, `tables` -2%, `descend` -1%, `loops`
+56.5 → 57.4 (+1.6%, within its spread: a build with `ForStep` as before
+ran 56.6-59.5). The module is 8.2 KB larger (1,520,732 → 1,528,979
+bytes; 503,931 → 504,685 with brotli).
+
+**Risks.** A branch written as a branch changes no result, only what
+the processor guesses. `Select` is made only where its two ways start
+with an operation of the kinds above writing the same register (a
+division or remainder only by a constant above zero, a shift below 64),
+followed by the same operations with the same unwinds to the end of each
+block, so going on after the first way's operation runs what the other
+way would; both operations only read the frame, the result is written
+once, after both, and a way past the integers fails only when it is the
+way taken, at that way's operation (its unwind). `ConcatTake` is made
+only where the TIR drops `a` just after and `a` is neither `b` nor the
+result (`a + a` stays `Concat`); `concat_taken` copies `b` first when it
+is a view of `a`'s string. `CharAt` reads a byte only of a text whose
+bytes and characters are as many (all ASCII) and at a place below its
+length (from 1: a place below 1 wraps past every length); a view's byte
+is read from its string's first byte (`TextData::bytes`, set whenever
+the string changes) plus `start`. A text switched on in the loop is
+compared by its two words only when it is kept in the value, whose bytes
+past its length are zero, as the cases' are.
+
+**Tested.** `tests/fixtures/offline/chosen.prom` (new) runs alike on
+every engine: Collatz's walks, every kind of way on tests of integers,
+bits and yes/no (at `i64`'s largest and least, a way past the integers
+taken, failing on purpose, and not taken), `div` and `rem` by a register
+of zero on either way (failing on purpose), texts appended to past 14
+bytes, held elsewhere, not ASCII and to themselves, every character of
+texts of 2, 14 and 21 bytes, not ASCII, long and not ASCII, and of a part
+(before the first and past the last), switches on texts of every length
+from 0 to 16 bytes and not ASCII (few cases and hashed), on choices of
+six options, recursion at the depth limit and past it (failing on
+purpose). `tvm::tests` gets `t38ops` (a way past the largest integer
+taken and not, the least integer, texts kept in the value, shared and not
+ASCII), against the dynamic VM and under Miri. The checks that ran:
+
+- the whole suite, through `scripts/temp-check.sh`;
+- `--selfhost=compare`, for `check` and `test --offline`, on `vm` and
+  `native`, cold, warm and `--no-cache`, on every example, offline
+  fixture and `selfhost/` (132 runs): no difference;
+- every offline fixture on all five engines: the same output;
+- `scripts/native-smoke.sh`;
+- `scripts/bench.py --runs 1` on all programs and all five engines, every
+  checksum Rust's;
+- fmt; clippy by default, without default features, and for the
+  playground in WebAssembly;
+- Miri on the typed VM (`tvm::tests::miri`), Stacked and Tree Borrows.
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged
@@ -7680,3 +7848,4 @@ cargo test --release --test typed_proto -- --ignored --nocapture --test-threads=
 | T35 | Closed records | Record types the whole program never gives a field they do not declare (no `FromDyn`, dynamic result or widening reaches them) get no `extra` word on `vm` and `native`, in kept programs and selfhost images; a value from outside with such a field runs on the dynamic engine. Closed: all of `descend`'s and `scan`'s records, `records`' `body`, 90 of 96 of `selfhost/`'s. Built besides: a record result of four words or more kept in `out`, not held in words. Fixed: a closed record holding an open one in place. Dropped: values held in words up to 56 bytes, records by address from 24 (§6.35). | T34 | `tests/fixtures/offline/closed.prom` alike on every engine; closed types given more fields from outside (`tests/engines.rs`); Miri on the typed VM, Stacked and Tree Borrows; `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `native`: `records` 2.1x → 1.8x Rust (-17%), `scan` -22%, `descend` -1 to -2% (-3% in cycles), `text` +1.3% (layout, same cycles); `vm`: `descend` -6%, `scan` -6% (measured) |
 | T36 | Large lists kept in place, and a faster start from the cache | Page faults counted (`/usr/bin/time -l`): `descend` 7,483 against Rust's 2,483, of which 2,048 came from the allocator moving large blocks' pages (`realloc`), each faulting again. Built: on macOS, blocks of 2 MB or more in mappings of their own with room after them, grown in place, by more room, or moved by their pages, one freed mapping kept; a project's trees in one `asts` cache entry; a native pack bound to the checksum of the kept TIR it is the code of (no fingerprints made); the kept program read while the project is checked; no teardown at the end of `prom run`; `hash128` in one pass. Dropped: room of at least 64 MB, a keep limit of 256 MB, `MADV_WILLNEED`, reading files on threads (§6.36). | T35 | `tests/fixtures/offline/large.prom` alike on every engine (lists grown past every size, held twice, let go and made again, failing mid-growth); `tests/cache.rs` (the `asts` entry, a pack bound once); Miri on the typed VM, Stacked and Tree Borrows; `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `native`: `descend` 2.9x → 2.8x Rust (-5%; -2.5% in cycles, 27% fewer page faults), `startup` -7% (-6% in cycles), `lists` -3%; `vm`: `startup` -5% in cycles; `prom check selfhost/` -3% (measured) |
 | T37 | The typed VM joins more operations | `records` on `vm` profiled: 10 operations a round, dispatch about 46% of the time, the record's copies 15%; `descend`: records made field by field 16-17%, then calls. Built: one test of a range for two branches on one integer (`BrIRangeK`), the loop over a list's items with its item read and place counted (`BrItemAt`), the round of `repeat while` on a yes/no counted in its branch (`BrTick`), an item of a list of texts compared where it is (`BrIndexTextEqK`), short blocks taken in after fall-throughs and branches on constants, copies forwarded past counts and into records' fields, records kept in place made with merged copies and only the words no copy writes zeroed. Dropped: record plans as whole-word moves, a record made in the loop of operations in WebAssembly, cheaper calls (§6.37). | T36 | `tests/fixtures/offline/joined.prom` alike on every engine (ranges at the edges, records moved and made from their own fields, texts compared in their list, failing on purpose); `t37ops` and `t37_tick` against the dynamic VM; Miri on the typed VM, Stacked and Tree Borrows; `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `vm`: `records` 34x → 19x Rust (-45%), `descend` 21x → 17x (-19%), `lists` -12%, `choices` -10%, `scan` -6%, `text` -3%, the rest the same; `native` the same; the playground: `records` -39%, `descend` -14% (measured) |
+| T38 | The typed VM without waiting on its branches | `collatz`, `fib` and `text` on `vm` profiled: every branch of the loop chose its place by value, so each next operation waited for the test (a round of a loop one chain through the frame); `collatz`'s two ways guessed wrong half the time; `text`'s `line + more` copied `line` each time, its characters cut and switched on by calls. Built: branches as branches; a branch whose two ways each set one integer then go on alike one operation, both worked out, one kept (`Select`); switch places and a call's first place by branches, returns with the caller's operations kept; `a + b` with `a` handed over (`ConcatTake`); one ASCII character read in place (`CharAt`); short texts switched on in the loop. Dropped: callees' frames in the call plans, `Select` going on where the test went (§6.38). | T37 | `tests/fixtures/offline/chosen.prom` alike on every engine (ways at and past the integers' edges, taken and not, failing on purpose; texts appended to, held, not ASCII; characters and switches of every short length; choices; the depth limit); `t38ops` against the dynamic VM; Miri on the typed VM, Stacked and Tree Borrows; `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `vm`: `collatz` 14.3x → 7.9x Rust (-45%), `records` -36%, `choices` -34%, `text` -31%, `scan` -31%, `lists` -29%, `fib` -25%, `descend` -11%, `names` -9%, `loops` -7%; `native` the same; the playground: `records` -37%, `collatz` -33%, `text` -32%, `choices` -24%, `fib` -19% (measured) |

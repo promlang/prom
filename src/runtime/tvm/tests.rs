@@ -223,6 +223,40 @@ flow t37ops n as integer and p as point, gives list of integer:
         add r.x * 10 + r.y to out
     finish with out
 
+# The operations of T38: a branch whose ways each set one integer (both
+# worked out, a way past the integers failing only when taken), a text
+# appended to where it is dropped (shared and kept in the value), one
+# character read in place (before the first, past the last, not ASCII), a
+# switch on short texts.
+flow t38ops n as integer and t as text, gives list of integer:
+    set out to []
+    set x to n
+    if rem(x, 2) is 0:
+        set x to div(x, 2)
+    else:
+        set x to 3 * x + 1
+    add x to out
+    if n < 0:
+        set x to n + 7
+    else:
+        set x to n - 7
+    add x to out
+    set line to t
+    for each i from 1 to 3:
+        set line to line + "é"
+    add length(line) to out
+    for each i from 0 to length(t) + 1:
+        set c to part(t, i, i)
+        when c is "a":
+            add 1 to out
+        when c is "é":
+            add 2 to out
+        when c is "":
+            add 3 to out
+        otherwise:
+            add 0 to out
+    finish with out
+
 # A `repeat while` on a yes/no, its round counted in the branch, up to and
 # past its limit, holding a list.
 flow t37_tick n as integer, gives integer:
@@ -808,6 +842,21 @@ fn edges_give_what_the_virtual_machine_gives() {
         ("t37ops", vec![("n", int(1)), ("p", point(3, 4))]),
         ("t37ops", vec![("n", int(-4)), ("p", point(3, 4))]),
         ("t37ops", vec![("n", int(3)), ("p", point(3, 4))]),
+        // T38: a way past the largest integer taken and not, the least
+        // integer, texts kept in the value, shared and not ASCII.
+        ("t38ops", vec![("n", int(i64::MAX - 1)), ("t", text("abé"))]),
+        (
+            "t38ops",
+            vec![("n", int(3074457345618258603)), ("t", text("a"))],
+        ),
+        (
+            "t38ops",
+            vec![
+                ("n", int(i64::MIN)),
+                ("t", text("a text longer than fourteen, é à")),
+            ],
+        ),
+        ("t38ops", vec![("n", int(-1)), ("t", text(""))]),
         ("t37_tick", vec![("n", int(1_000_000))]),
         ("t37_tick", vec![("n", int(1_000_001))]),
         ("t30_tick", vec![("n", int(2_000_000))]),
@@ -1127,6 +1176,11 @@ fn miri_flows_run_typed() {
         ("t30_tick", vec![("n", int(3))]),
         ("t37ops", vec![("n", int(1)), ("p", point(3, Some("l")))]),
         ("t37_tick", vec![("n", int(3))]),
+        (
+            "t38ops",
+            vec![("n", int(7)), ("t", text("a longer text, é and a"))],
+        ),
+        ("t38ops", vec![("n", int(-2)), ("t", text("aé"))]),
         (
             "t30ops",
             vec![

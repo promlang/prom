@@ -346,6 +346,45 @@ impl Text {
         }
     }
 
+    /// Character `k` (counted from 0) of a text all ASCII, as its byte:
+    /// `None` when the text has a character that is not ASCII, or fewer
+    /// than `k + 1` characters. Read without a call: from the value
+    /// itself, or from the string a view shares.
+    #[inline(always)]
+    pub(crate) fn ascii_byte(&self, k: usize) -> Option<u8> {
+        if self.data.is_null() {
+            let (n, c) = (self.head[0] as usize, self.head[1] as usize);
+            if n == c && k < n {
+                // `k` < `n` <= `INLINE`: inside the head.
+                return Some(self.head[(2 + k).min(15)]);
+            }
+            return None;
+        }
+        let [start, end, char_start, char_end] = head_u32s(&self.head);
+        let n = end.wrapping_sub(start);
+        if n == char_end.wrapping_sub(char_start) && k < n as usize {
+            // SAFETY: this text holds a count of the string (see `view`);
+            // `bytes` is its first byte, and `start + k` < `end` is inside
+            // it.
+            return Some(unsafe { *(*self.data).bytes.add(start as usize + k) });
+        }
+        None
+    }
+
+    /// The one ASCII character `b`, kept in the value itself (what
+    /// `chars_range` gives for it).
+    #[inline(always)]
+    pub(crate) fn ascii_char(b: u8) -> Text {
+        let mut head = [0u8; 16];
+        head[0] = 1;
+        head[1] = 1;
+        head[2] = b;
+        Text {
+            head,
+            data: std::ptr::null(),
+        }
+    }
+
     /// Whether the text is a view of a shared, counted string (one longer
     /// than [`INLINE`] bytes), not kept in the value itself.
     pub fn is_shared(&self) -> bool {

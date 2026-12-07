@@ -14,7 +14,7 @@ type W = std::mem::MaybeUninit<u64>;
 
 /// One operation. Offsets (`dst`, `src`, ...) are bytes in the frame; jump
 /// targets are places in [`Code::ops`].
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Op {
     /// Copies 8, 16 or 24 bytes, or `size`.
     Copy8 {
@@ -406,6 +406,13 @@ pub(super) enum Op {
         from: u32,
         to: u32,
     },
+    /// `part(t, at, at)`: one character of a text (read in place when the
+    /// text is all ASCII).
+    CharAt {
+        dst: u32,
+        t: u32,
+        at: u32,
+    },
     /// `is_letter`, `is_numeric` (`f` 1) or `is_mark` (2) of a text.
     CharTest {
         dst: u32,
@@ -424,6 +431,24 @@ pub(super) enum Op {
         dst: u32,
         a: u32,
         b: u32,
+    },
+    /// `a + b` of two texts, `a` handed over (its drop just after taken
+    /// in): appended to in place when its string is held once
+    /// (`Text::concat_taken`).
+    ConcatTake {
+        dst: u32,
+        a: u32,
+        b: u32,
+    },
+    /// A branch whose two ways each start with one integer operation that
+    /// writes the same register, then go on alike: both operations worked
+    /// out, the one of the way taken kept, and on after it in place `t`
+    /// (`f` when it is the other way: where a failure of its operation
+    /// unwinds). [`Code::selects`] `sel` holds the test and the two.
+    Select {
+        sel: u32,
+        t: u32,
+        f: u32,
     },
     /// `Inst::Record` by plan `plan` of [`Code::records`].
     Record {
@@ -591,6 +616,8 @@ pub(super) struct Code {
     /// own: `ops` then holds every block twice, the second time (the
     /// second lane) without them, for a frame none of them can fail in.
     pub deep: Option<u32>,
+    /// With `deep`: where the first block starts in the second lane.
+    pub lane: u32,
     /// The instructions [`Op::Slow`] runs.
     pub insts: Box<[Inst]>,
     pub pool: Box<[W]>,
@@ -604,6 +631,100 @@ pub(super) struct Code {
     pub withs: Box<[WithPlan]>,
     /// The places [`Op::SwitchOption`] goes to.
     pub jumps: Box<[Box<[u32]>]>,
+    /// What each [`Op::Select`] works out.
+    pub selects: Box<[Select]>,
+}
+
+/// The test and the two operations of an [`Op::Select`].
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Select {
+    pub test: Test,
+    pub dst: u32,
+    /// The operation of the way taken when the test holds, then of the
+    /// other.
+    pub arms: [Arith; 2],
+}
+
+/// The test of an [`Op::Select`]: that of [`Op::BrAndK`], [`Op::BrICmpK`]
+/// or [`Op::Br`].
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Test {
+    AndK { a: u32, m: i64, k: i64, eq: bool },
+    CmpK { op: CmpOp, a: u32, k: i64 },
+    Byte { cond: u32 },
+}
+
+/// An integer operation of one register and constants that writes one
+/// word: what an arm of an [`Op::Select`] does (`ISubK` as an `AddK` of
+/// `-k`).
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Arith {
+    Copy {
+        src: u32,
+    },
+    Word {
+        w: i64,
+    },
+    AddK {
+        a: u32,
+        k: i64,
+    },
+    MulK {
+        a: u32,
+        k: i64,
+    },
+    MulAddK {
+        a: u32,
+        m: i64,
+        c: i64,
+    },
+    /// By `k` above zero.
+    DivK {
+        a: u32,
+        k: i64,
+    },
+    RemK {
+        a: u32,
+        k: i64,
+    },
+    ShrK {
+        a: u32,
+        s: u32,
+    },
+    AndK {
+        a: u32,
+        m: i64,
+    },
+}
+
+/// `op` as an [`Arith`], and the register it writes.
+fn arith(op: &Op) -> Option<(u32, Arith)> {
+    Some(match *op {
+        Op::Copy8 { dst, src } => (dst, Arith::Copy { src }),
+        Op::Word { dst, w } => (dst, Arith::Word { w: w as i64 }),
+        Op::IAddK { dst, a, k } => (dst, Arith::AddK { a, k: i64::from(k) }),
+        Op::ISubK { dst, a, k } => (
+            dst,
+            Arith::AddK {
+                a,
+                k: -i64::from(k),
+            },
+        ),
+        Op::IMulK { dst, a, k } => (dst, Arith::MulK { a, k }),
+        Op::IMulAddK { dst, a, m, c } => (
+            dst,
+            Arith::MulAddK {
+                a,
+                m: i64::from(m),
+                c: i64::from(c),
+            },
+        ),
+        Op::IDivK { dst, a, k } if k > 0 => (dst, Arith::DivK { a, k }),
+        Op::IRemK { dst, a, k } if k > 0 => (dst, Arith::RemK { a, k }),
+        Op::IShrK { dst, a, s } if s < 64 => (dst, Arith::ShrK { a, s }),
+        Op::IAndK { dst, a, m } => (dst, Arith::AndK { a, m }),
+        _ => return None,
+    })
 }
 
 impl Code {
@@ -618,6 +739,21 @@ impl Code {
         // SAFETY: `starts` holds a place for each block in each lane.
         debug_assert!(lane + (b as usize) < self.starts.len());
         unsafe { *self.starts.get_unchecked(lane + b as usize) as usize }
+    }
+
+    /// [`Code::start`] of the first block, told by branches (so that the
+    /// processor reads the first operation without waiting for the test)
+    /// and without reading `starts`.
+    #[inline(always)]
+    pub fn entry(&self, depth: usize) -> usize {
+        match self.deep {
+            None => 0,
+            Some(more) if depth + (more as usize) < MAX_DEPTH => self.lane as usize,
+            Some(_) => {
+                std::hint::cold_path();
+                0
+            }
+        }
     }
 }
 
@@ -1249,6 +1385,10 @@ fn reads_mut(op: &mut Op, f: &mut impl FnMut(&mut u32)) -> bool {
             f(list);
             f(at);
         }
+        Op::CharAt { t, at, .. } => {
+            f(t);
+            f(at);
+        }
         Op::PartText { t, from, to, .. } => {
             f(t);
             f(from);
@@ -1840,6 +1980,11 @@ pub(super) fn decode(
                 Inst::Kernel { f, dst, args } => {
                     let a = &tir.lists[args as usize];
                     let op = match f {
+                        KFn::PartText if a[1] == a[2] => Some(Op::CharAt {
+                            dst: at(dst),
+                            t: at(a[0]),
+                            at: at(a[1]),
+                        }),
                         KFn::PartText => Some(Op::PartText {
                             dst: at(dst),
                             t: at(a[0]),
@@ -1865,6 +2010,23 @@ pub(super) fn decode(
                                 _ => 2,
                             },
                         }),
+                        // `a + b` where `a` is dropped just after (`set
+                        // line to line + more`): `a` handed over, and the
+                        // drop taken in.
+                        KFn::Concat
+                            if matches!(block.code.get(k + 1), Some(&Inst::Drop { src })
+                                if src == a[0])
+                                && a[0] != a[1]
+                                && a[0] != dst
+                                && a[1] != dst =>
+                        {
+                            k += 1;
+                            Some(Op::ConcatTake {
+                                dst: at(dst),
+                                a: at(a[0]),
+                                b: at(a[1]),
+                            })
+                        }
                         KFn::Concat => Some(Op::Concat {
                             dst: at(dst),
                             a: at(a[0]),
@@ -2738,6 +2900,69 @@ pub(super) fn decode(
             unwind[p] = unwind[s];
         }
     }
+    // A branch whose two ways each start with one integer operation that
+    // writes the same register, then go on alike (the same operations, to
+    // the end of each block): both operations worked out and one kept,
+    // with no jump the processor must guess (`if rem(x, 2) is 0: set x to
+    // div(x, 2) else: set x to 3 * x + 1`, the two ways ending alike once
+    // the short block after them is taken into each).
+    let mut selects: Vec<Select> = vec![];
+    {
+        let n = ops.len();
+        let end = |b: u32| starts.get(b as usize + 1).map_or(n, |&e| e as usize);
+        for p in 0..ops.len() {
+            let (test, t, f) = match ops[p] {
+                Op::BrAndK { a, m, k, eq, t, f } => (
+                    Test::AndK {
+                        a,
+                        m: i64::from(m),
+                        k: i64::from(k),
+                        eq,
+                    },
+                    t,
+                    f,
+                ),
+                Op::BrICmpK { op, a, k, t, f } => (
+                    Test::CmpK {
+                        op,
+                        a,
+                        k: i64::from(k),
+                    },
+                    t,
+                    f,
+                ),
+                Op::Br { cond, t, f } => (Test::Byte { cond }, t, f),
+                _ => continue,
+            };
+            if t == f {
+                continue;
+            }
+            let (st, sf) = (starts[t as usize] as usize, starts[f as usize] as usize);
+            let (et, ef) = (end(t), end(f));
+            if et - st < 2 || et - st != ef - sf {
+                continue;
+            }
+            let (Some((dx, x)), Some((dy, y))) = (arith(&ops[st]), arith(&ops[sf])) else {
+                continue;
+            };
+            if dx != dy
+                || ops[st + 1..et] != ops[sf + 1..ef]
+                || unwind[st + 1..et] != unwind[sf + 1..ef]
+            {
+                continue;
+            }
+            selects.push(Select {
+                test,
+                dst: dx,
+                arms: [x, y],
+            });
+            ops[p] = Op::Select {
+                sel: (selects.len() - 1) as u32,
+                t,
+                f,
+            };
+        }
+    }
     // A second lane of the same blocks without their `Deep`s, which a frame
     // runs when none of them can fail there (`Code::start`): the depth does
     // not change while a frame runs (a call gives it back), so a `Deep`
@@ -2801,7 +3026,8 @@ pub(super) fn decode(
             | Op::BrWord { t, f, .. }
             | Op::BrByte { t, f, .. }
             | Op::BrVariant { t, f, .. }
-            | Op::BrCharTest { t, no: f, .. } => {
+            | Op::BrCharTest { t, no: f, .. }
+            | Op::Select { t, f, .. } => {
                 *t = starts[*t as usize];
                 *f = starts[*f as usize];
             }
@@ -2843,6 +3069,7 @@ pub(super) fn decode(
         starts: starts.into(),
         blocks: blocks as u32,
         deep,
+        lane: lane as u32,
         insts: insts.into(),
         pool: pool.into(),
         plans,
@@ -2850,6 +3077,7 @@ pub(super) fn decode(
         texts: texts.into(),
         withs: withs.into(),
         jumps: jumps.into(),
+        selects: selects.into(),
     }
 }
 

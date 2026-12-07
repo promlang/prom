@@ -1,0 +1,312 @@
+# What the typed virtual machine does without guessing or calling
+# (spec/typed.md §6.38, T38): a branch whose two ways each set one integer
+# and go on alike, both ways worked out and one kept (a way past the
+# integers fails only when taken); a text appended to where it is dropped
+# just after (held elsewhere, past the length kept in the value, not
+# ASCII); one character of a text read in place (before the first, past
+# the last, of texts kept in the value, shared and not ASCII); switches on
+# texts of every short length, just past it, and not ASCII; switches on
+# choices of many options; calls and returns at the depth limit. Every
+# engine must give the same results and the same messages.
+# `tests/engines.rs` runs these tests on each; those that fail do so on
+# purpose.
+
+shape is one of:
+    circle has:
+        r: integer
+    rect has:
+        w: integer
+        h: integer
+    tri has:
+        b: integer
+        h: integer
+    line has:
+        n: integer
+    dot
+    blot
+
+# Collatz's walk: a test of a bit, each way one integer set.
+flow walk start as integer, gives integer:
+    set x to start
+    set steps to 0
+    repeat while x > 1:
+        if rem(x, 2) is 0:
+            set x to div(x, 2)
+        else:
+            set x to 3 * x + 1
+        set steps to steps + 1
+    finish with steps
+
+flow walks n as integer, gives list of integer:
+    set out to []
+    for each i from 1 to n:
+        add run walk with start: i to out
+    finish with out
+
+# Each kind of way: added, taken away, multiplied, divided, a remainder, a
+# bit kept, a copy, a constant, on tests of integers and of yes/no.
+flow ways xs as list of integer, gives list of integer:
+    set out to []
+    for each x in xs:
+        set y to 0
+        if x < 0:
+            set y to x + 5
+        else:
+            set y to x - 3
+        add y to out
+        if x >= 10:
+            set y to x * 7
+        else:
+            set y to x * 2
+        add y to out
+        if x < 5:
+            set y to div(x, 3)
+        else:
+            set y to 3 * x + 2
+        add y to out
+        if rem(x, 4) is not 1:
+            set y to div(x, 4)
+        else:
+            set y to rem(x, 3)
+        add y to out
+        set big to x > 100
+        if big:
+            set y to x
+        else:
+            set y to 42
+        add y to out
+        if x is 3:
+            set y to rem(x, 8)
+        else:
+            set y to div(x, 16)
+        add y to out
+    finish with out
+
+# `3 * x + 1` past the largest integer on the way not taken: no failure.
+flow untaken x as integer, gives integer:
+    set y to 0
+    if rem(x, 2) is 0:
+        set y to div(x, 2)
+    else:
+        set y to 3 * x + 1
+    finish with y
+
+# A division by zero where a way divides by a register.
+flow by x as integer and z as integer, gives integer:
+    set y to 0
+    if x > 0:
+        set y to div(x, z)
+    else:
+        set y to rem(x, z)
+    finish with y
+
+# Texts appended to where each is dropped just after: kept in the value,
+# then shared, held elsewhere (which must not change), not ASCII, and a
+# text appended to itself.
+flow appended n as integer, gives list of text:
+    set out to []
+    set line to ""
+    set kept to ""
+    for each i from 1 to n:
+        set line to line + text_of(i)
+        if i is 4:
+            set kept to line
+        add line to out
+    set line to line + "é,ü"
+    add line to out
+    add kept to out
+    set twice to line + line
+    add twice to out
+    set short to "ab"
+    set short to short + short
+    add short to out
+    finish with out
+
+# One character, at each place and past both ends.
+flow chars t as text, gives list of text:
+    set out to []
+    for each i from -1 to length(t) + 1:
+        add part(t, i, i) to out
+    finish with out
+
+flow chars_of_parts t as text, gives list of text:
+    set out to []
+    set inner to part(t, 3, length(t))
+    for each i from 0 to length(inner) + 1:
+        add part(inner, i, i) to out
+    finish with out
+
+# A switch on a few texts, and one on many (found by a hash).
+flow few c as text, gives integer:
+    when c is "a":
+        finish with 1
+    when c is "bc":
+        finish with 2
+    when c is "cdefghijklmnop":
+        finish with 14
+    when c is "cdefghijklmnopq":
+        finish with 15
+    when c is "é":
+        finish with 9
+    otherwise:
+        finish with 0
+
+flow many c as text, gives integer:
+    when c is "a":
+        finish with 1
+    when c is "b":
+        finish with 2
+    when c is "cc":
+        finish with 3
+    when c is "ddd":
+        finish with 4
+    when c is "eeeeeee":
+        finish with 7
+    when c is "ffffffff":
+        finish with 8
+    when c is "ééé":
+        finish with 6
+    when c is "gggggggggggggg":
+        finish with 14
+    when c is "ggggggggggggggg":
+        finish with 15
+    otherwise:
+        finish with 0
+
+flow switched words as list of text, gives list of integer:
+    set out to []
+    for each w in words:
+        add (run few with c: w) * 100 + (run many with c: w) to out
+    set doc to "a,bc,ddd,cdefghijklmnop,ééé"
+    for each c in characters(doc):
+        add run few with c: c to out
+    for each w in split(doc, ","):
+        add run many with c: w to out
+    finish with out
+
+flow area s as shape, gives integer:
+    when s is circle:
+        finish with 3 * s.r * s.r
+    when s is rect:
+        finish with s.w * s.h
+    when s is tri:
+        finish with div(s.b * s.h, 2)
+    when s is line:
+        finish with s.n
+    when s is dot:
+        finish with 1
+    otherwise:
+        finish with 0
+
+flow areas n as integer, gives integer:
+    set total to 0
+    for each i from 1 to n:
+        set k to rem(i, 6)
+        set s to shape.blot
+        when k is 0:
+            set s to shape.circle { r: i }
+        when k is 1:
+            set s to shape.rect { w: i, h: 2 }
+        when k is 2:
+            set s to shape.tri { b: i, h: 3 }
+        when k is 3:
+            set s to shape.line { n: i }
+        when k is 4:
+            set s to shape.dot
+        otherwise:
+            set s to shape.blot
+        set total to total + (run area with s: s)
+    finish with total
+
+# Two runs of itself, each call's value given back through returns.
+flow fib n as integer, gives integer:
+    if n < 2:
+        finish with n
+    finish with (run fib with n: n - 1) + (run fib with n: n - 2)
+
+flow down n as integer, gives integer:
+    if n <= 0:
+        finish with 0
+    finish with 1 + (run down with n: n - 1)
+
+test "Collatz's walks" for walks:
+    n: 12
+    expect result: [0, 1, 7, 2, 5, 8, 16, 3, 19, 6, 14, 9]
+
+test "each kind of way" for ways:
+    xs: [-4611686018427387903, -9, -1, 0, 1, 3, 5, 9, 10, 11, 101, 1317624576693539401]
+    expect result: [-4611686018427387898, -9223372036854775806, -1537228672809129301, 0, 42, -288230376151711744, -4, -18, -3, -3, 42, -1, 4, -2, -1, -1, 42, -1, -3, 0, 0, 0, 42, 0, -2, 2, 0, 1, 42, 0, 0, 6, 1, 0, 42, 3, 2, 10, 17, 2, 42, 0, 6, 18, 29, 0, 42, 0, 7, 70, 32, 2, 42, 0, 8, 77, 35, 2, 42, 0, 98, 707, 305, 2, 101, 6, 1317624576693539398, 9223372036854775807, 3952873730080618205, 1, 1317624576693539401, 82351536043346212]
+
+test "a way taken past the integers (fails on purpose)" for ways:
+    xs: [1, -4611686018427387905]
+    expect result: []
+
+test "the way not taken past the integers" for untaken:
+    x: 9223372036854775806
+    expect result: 4611686018427387903
+
+test "the way taken past the integers (fails on purpose)" for untaken:
+    x: 3074457345618258603
+    expect result: 0
+
+test "a way taken by the least integer" for untaken:
+    x: -9223372036854775806
+    expect result: -4611686018427387903
+
+test "a division by zero on a way (fails on purpose)" for by:
+    x: 5
+    z: 0
+    expect result: 0
+
+test "a remainder by zero on the other way (fails on purpose)" for by:
+    x: -5
+    z: 0
+    expect result: 0
+
+test "texts appended to" for appended:
+    n: 12
+    expect result: ["1", "12", "123", "1234", "12345", "123456", "1234567", "12345678", "123456789", "12345678910", "1234567891011", "123456789101112", "123456789101112é,ü", "1234", "123456789101112é,ü123456789101112é,ü", "abab"]
+
+test "characters of a short text" for chars:
+    t: "ab"
+    expect result: ["", "", "a", "b", ""]
+
+test "characters of a text of fourteen" for chars:
+    t: "abcdefghijklmn"
+    expect result: ["", "", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", ""]
+
+test "characters of a long text" for chars:
+    t: "abcdefghijklmnopqrstu"
+    expect result: ["", "", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s", "t", "u", ""]
+
+test "characters not ASCII" for chars:
+    t: "aé€😀"
+    expect result: ["", "", "a", "é", "€", "😀", ""]
+
+test "characters of a long text not ASCII" for chars:
+    t: "été à la plage, près de la mer"
+    expect result: ["", "", "é", "t", "é", " ", "à", " ", "l", "a", " ", "p", "l", "a", "g", "e", ",", " ", "p", "r", "è", "s", " ", "d", "e", " ", "l", "a", " ", "m", "e", "r", ""]
+
+test "characters of a part" for chars_of_parts:
+    t: "xyabcdefghijklmnopqrstuvwxyz"
+    expect result: ["", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z", ""]
+
+test "switches on texts" for switched:
+    words: ["", "a", "b", "bc", "cc", "ddd", "dddd", "eeeeeee", "ffffffff", "cdefghijklmno", "cdefghijklmnop", "cdefghijklmnopq", "gggggggggggggg", "ggggggggggggggg", "gggggggggggggggg", "é", "ééé", "e"]
+    expect result: [0, 101, 2, 200, 3, 4, 0, 7, 8, 0, 1400, 1500, 14, 15, 0, 900, 6, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 9, 9, 1, 0, 4, 0, 6]
+
+test "switches on choices" for areas:
+    n: 30
+    expect result: 6255
+
+test "calls and returns" for fib:
+    n: 18
+    expect result: 2584
+
+test "calls and returns at the depth limit" for down:
+    n: 249
+    expect result: 249
+
+test "calls and returns past the depth limit (fails on purpose)" for down:
+    n: 2000
+    expect result: 0
