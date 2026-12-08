@@ -1429,6 +1429,116 @@ fn miri_given_back_taken() {
     }
 }
 
+/// A tree of choices with fields given to a run (spec/typed.md §6.42): each
+/// record made typed by walking its fields beside those of its type, in
+/// the order of their names (fields named before `kind`, after it, both;
+/// optional fields there and left out; integers, texts and yes/no written
+/// from the field alone), an option whose name is longer than a text kept
+/// in place, an option without fields, and a record with a field its type
+/// does not declare, which runs on the dynamic engine. The same as the
+/// dynamic virtual machine, no block left. Small enough for Miri.
+const GIVEN: &str = r#"
+node is one of:
+    leaf has:
+        text: text
+        at: integer
+    branch has:
+        kids: list of node
+        label: text
+        weight: integer, optional
+        open: yes/no
+    first has:
+        a: integer
+    a_long_option_name has:
+        alpha: list of text
+        zeta: integer, optional
+    mark
+
+shelf has:
+    nodes: list of node
+    words: list of text
+
+pack has:
+    top: node
+    inner: shelf
+
+flow packed depth as integer, gives pack:
+    set twice to node.leaf { text: "a leaf held twice, longer than fourteen", at: 0 }
+    set n to node.leaf { text: "ü", at: depth }
+    for each i from 1 to depth:
+        set kids to [node.first { a: i }, n, twice, node.a_long_option_name { alpha: ["x", "a word longer than fourteen bytes"], zeta: i }]
+        if rem(i, 2) is 0:
+            add node.mark to kids
+            add node.a_long_option_name { alpha: [] } to kids
+            set n to node.branch { kids: kids, label: "level " + text_of(i), weight: i, open: yes }
+        else:
+            set n to node.branch { kids: kids, label: "b", open: no }
+    set nodes to [twice, node.mark, node.branch { kids: [], label: "", open: yes }]
+    finish with pack:
+        top: n
+        inner: shelf { nodes: nodes, words: ["a", "a word longer than fourteen bytes"] }
+
+flow weight_of n as node, gives integer:
+    when n is "leaf":
+        finish with n.at + length(n.text)
+    when n is "branch":
+        set total to length(n.label) + value_or(n.weight, 100)
+        if n.open:
+            set total to total + 1000
+        for each k in n.kids:
+            set total to total + (run weight_of with n: k)
+        finish with total
+    when n is "first":
+        finish with n.a
+    when n is "a_long_option_name":
+        set total to value_or(n.zeta, 7)
+        for each w in n.alpha:
+            set total to total + length(w)
+        finish with total
+    otherwise:
+        finish with 1
+
+flow weighed p as pack, gives integer:
+    set total to run weight_of with n: p.top
+    for each n in p.inner.nodes:
+        set total to total + (run weight_of with n: n)
+    for each w in p.inner.words:
+        set total to total + length(w)
+    finish with total
+"#;
+
+#[test]
+fn miri_given_adopted() {
+    let (p, diags) = from_memory(&[("main.prom", GIVEN)]);
+    assert!(diags.is_empty(), "{diags:?}");
+    count_blocks(true);
+    for depth in [0, 1, 3] {
+        let inputs = [("depth".to_string(), Value::Int(depth))];
+        let pack = run(&p, Engine::VmDyn, "packed", &inputs, true).expect("a pack");
+        // The same pack, one leaf given a field its type does not declare.
+        let Value::Record(r) = &pack else {
+            panic!("{pack:?}")
+        };
+        let mut f: std::collections::BTreeMap<String, Value> =
+            r.iter().map(|(n, v)| (n.to_string(), v.clone())).collect();
+        let leaf = [
+            ("kind", Value::Choice("leaf".into())),
+            ("text", Value::text("t")),
+            ("at", Value::Int(2)),
+            ("extra", Value::Int(3)),
+        ];
+        let leaf = leaf.into_iter().map(|(n, v)| (n.to_string(), v)).collect();
+        f.insert("top".into(), Value::record(leaf));
+        let open = Value::record(f);
+        for given in [pack, open] {
+            let inputs = [("p".to_string(), given)];
+            let want = run(&p, Engine::VmDyn, "weighed", &inputs, true);
+            let got = run(&p, Engine::Vm, "weighed", &inputs, true);
+            assert!(same(&want, &got), "{depth}: {want:?} / {got:?}");
+        }
+    }
+}
+
 /// Values shared by the branches of `together` that run at the same time
 /// (spec/typed.md §4.5): lists, records, tables, choices with fields and
 /// long texts that every branch reads, copies into values of its own, and

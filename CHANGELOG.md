@@ -57,6 +57,23 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   `Value`, are within the machine's noise.
   No cache format changed.
 
+- The prom checker is faster as `prom::selfhost::Session` runs it on
+  files read before (PROM-103, M9 T42; spec/typed.md §6.42), as
+  `prom lsp --selfhost` does. Profiled first: of the checker's run on
+  `native`, 42% was making the files' trees typed from the `Value`s the
+  session kept, each record's fields looked up by name in a hash map
+  and marked in a list allocated for the record. Now a record's fields
+  are walked beside its type's, both in the order of their names, with
+  no lookup and no list; integers, yes/no and texts are written straight
+  from the field.
+
+  Measured on an Apple M1 Max (best of three alternated series): the
+  checker phase of `selfhost/` on `native` 13.4 → 9.9 ms (3.0x → 2.2x
+  Rust), on `vm` 22.2 → 18.5 ms. `prom check --selfhost`, which reads
+  and checks in one run with no tree made a `Value`, and the other
+  programs are within the machine's noise.
+  No cache format changed.
+
 - Calls are cheaper on the typed virtual machine (PROM-99, M9 T39;
   spec/typed.md §6.39). Profiled first: a `Call` ran about 110
   instructions and a `Ret` about 40, finding the callee through the

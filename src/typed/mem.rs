@@ -2936,7 +2936,7 @@ impl Layouts {
                     } else {
                         dst
                     };
-                    self.adopt_body(body, r.iter(), base, cx)?;
+                    self.adopt_body(body, r.as_slice(), false, base, cx)?;
                 }
                 (Kind::Variant(var), Value::Record(r)) => {
                     let kind = match r.kind() {
@@ -2956,7 +2956,7 @@ impl Layouts {
                         match var.options.iter().position(|o| o.name == *kind) {
                             Some(k) => {
                                 wr_ptr(dst, option_word(k));
-                                self.adopt_body(&var.options[k].body, rest, dst, cx)?;
+                                self.adopt_body(&var.options[k].body, r.as_slice(), true, dst, cx)?;
                             }
                             None => {
                                 let b = boxed(Box::new(Boxed {
@@ -2983,7 +2983,7 @@ impl Layouts {
                             let b = alloc_block(HEAD + o.body.size);
                             wr_ptr(dst, b);
                             (b.add(HEAD) as *mut u64).write(k as u64);
-                            self.adopt_body(&o.body, rest, b.add(HEAD), cx)?;
+                            self.adopt_body(&o.body, r.as_slice(), true, b.add(HEAD), cx)?;
                         }
                         None => {
                             let b = alloc_block(HEAD + OUTSIDE_SIZE);
@@ -3005,43 +3005,86 @@ impl Layouts {
     /// The fields `fields` (in the order of their names) as the body
     /// `body` at `base` (zeroed): the declared ones in place, `missing` for
     /// an optional field left out (with its bit set), the others as extra
-    /// fields.
-    unsafe fn adopt_body<'v>(
+    /// fields; with `skip_kind`, the field `kind` left out (the option of a
+    /// choice with fields, made already). The fields of the body are walked
+    /// in the order of their names ([`Body::by_name`]) beside the record's,
+    /// so each is found without a lookup; an integer, yes/no or text is
+    /// written from the field alone ([`Field::direct`]; spec/typed.md §6.42).
+    ///
+    /// [`Body::by_name`]: super::layout::Body::by_name
+    /// [`Field::direct`]: super::layout::Field::direct
+    unsafe fn adopt_body(
         &self,
         body: &super::layout::Body,
-        fields: impl Iterator<Item = (&'v Name, &'v Value)>,
+        fields: &[(Name, Value)],
+        skip_kind: bool,
         base: *mut u8,
         mut cx: Option<&mut Crossings>,
     ) -> Result<(), String> {
-        let mut seen = vec![false; body.fields.len()];
         let mut extra: Extra = vec![];
-        for (n, x) in fields {
-            match body.index.get(n.as_str()) {
-                Some(&i) => {
-                    let f = &body.fields[i as usize];
-                    seen[i as usize] = true;
-                    // SAFETY: the field's room in the body.
-                    unsafe { self.adopt_in(f.ty, x, base.add(f.offset), cx.as_deref_mut()) }
-                        .map_err(|e| format!("{}: {e}", f.name))?;
-                }
-                // A closed record type has no room for it: the value is
-                // not one the typed program can hold (spec/typed.md §6.35).
-                None if body.extra.is_none() => return Err(CLOSED.to_string()),
-                None => extra.push((n.clone(), x.clone())),
-            }
-        }
-        for (f, seen) in body.fields.iter().zip(seen) {
-            if seen {
-                continue;
-            }
+        // The first field (in declaration order) neither given nor
+        // optional: an error once the given ones are made, as any of them
+        // may fail first.
+        let mut missing = usize::MAX;
+        let by_name = &body.by_name;
+        let mut k = 0;
+        let absent = |i: u32, missing: &mut usize| {
+            let f = &body.fields[i as usize];
             match f.bit {
-                // SAFETY: the field's room, and the body's bits.
+                // SAFETY: the field's room in the body, and the body's bits.
                 Some(b) => unsafe {
                     self.write_missing(f.ty, base.add(f.offset));
                     set_bit(base.add(body.absent), b);
                 },
-                None => return Err(format!("missing `{}`", f.name)),
+                None => *missing = (*missing).min(i as usize),
             }
+        };
+        for (n, x) in fields {
+            if skip_kind && n.as_str() == "kind" {
+                continue;
+            }
+            // The declared fields named before `n` are left out.
+            let mut found = None;
+            while let Some(&i) = by_name.get(k) {
+                let f = &body.fields[i as usize];
+                if Name::ptr_eq(&f.name, n) || f.name.as_str() == n.as_str() {
+                    k += 1;
+                    found = Some(f);
+                    break;
+                }
+                if f.name.as_str() > n.as_str() {
+                    break;
+                }
+                absent(i, &mut missing);
+                k += 1;
+            }
+            let Some(f) = found else {
+                // A closed record type has no room for it: the value is
+                // not one the typed program can hold (spec/typed.md §6.35).
+                if body.extra.is_none() {
+                    return Err(CLOSED.to_string());
+                }
+                extra.push((n.clone(), x.clone()));
+                continue;
+            };
+            // SAFETY: the field's room in the body, zeroed.
+            unsafe {
+                let at = base.add(f.offset);
+                match (f.direct, x) {
+                    (Direct::Integer, Value::Int(v)) => (at as *mut i64).write(*v),
+                    (Direct::YesNo, Value::Bool(b)) => *at = u8::from(*b),
+                    (Direct::Text, Value::Text(t)) => ptr::write(at as *mut Text, t.clone()),
+                    _ => self
+                        .adopt_in(f.ty, x, at, cx.as_deref_mut())
+                        .map_err(|e| format!("{}: {e}", f.name))?,
+                }
+            }
+        }
+        for &i in &by_name[k..] {
+            absent(i, &mut missing);
+        }
+        if let Some(f) = body.fields.get(missing) {
+            return Err(format!("missing `{}`", f.name));
         }
         if let Some(x) = body.extra {
             // SAFETY: the body's `extra` word.

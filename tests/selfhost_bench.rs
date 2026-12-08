@@ -617,8 +617,10 @@ fn compiling() {
 /// `PROM_BENCH_RUNS` times in one process (`Session::once`, as `prom check
 /// --selfhost --no-cache`), for a sampling profiler; with
 /// `PROM_BENCH_READ=1`, only the lexer and parser (`read_of` of each file);
-/// with `PROM_BENCH_LEX=1`, only the lexer (`lexed_of` of each file).
-/// `PROM_PERF_MAP=1` names the flows' machine code for the profiler (and
+/// with `PROM_BENCH_LEX=1`, only the lexer (`lexed_of` of each file);
+/// with `PROM_BENCH_CHECK=1`, only the checker, as the `phases` test times
+/// it (each file read first in a [`Session::new`], then its `check`, the
+/// only part timed). `PROM_PERF_MAP=1` names the flows' machine code for the profiler (and
 /// `PROM_NATIVE_DUMP=<folder>` writes it out, for a disassembler).
 ///
 /// ```sh
@@ -644,8 +646,19 @@ fn loop_check() {
         .collect();
     let only_read = std::env::var_os("PROM_BENCH_READ").is_some();
     let only_lex = std::env::var_os("PROM_BENCH_LEX").is_some();
+    let only_check = std::env::var_os("PROM_BENCH_CHECK").is_some();
     let mut best = Duration::MAX;
     for _ in 0..runs {
+        if only_check {
+            let mut session = Session::new();
+            for src in &sources {
+                session.read(src).expect("read_of");
+            }
+            let started = Instant::now();
+            session.check(&p, &earlier, ".").expect("check");
+            best = best.min(started.elapsed());
+            continue;
+        }
         let started = Instant::now();
         if only_lex {
             let session = Session::new();
