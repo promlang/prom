@@ -1221,13 +1221,13 @@ fn a_list_let_go_is_taken_by_the_next_that_grows() {
         Layouts::free_raw(big, 24 + 1024 * 8);
         // Items of 24 bytes do not fill it exactly: grown as any.
         let other = list(100, 100, 24);
-        let (g, cap) = Layouts::grow_list(other, 100, 100, 24, 200);
+        let (g, cap) = Layouts::grow_list(other, 100, 100, 24, 200, 200);
         assert_eq!(cap, 200);
         check(g, 100, 24);
         Layouts::free_raw(g, 24 + 200 * 24);
         // Far less than a quarter of it: grown as any.
         let small = list(70, 70, 8);
-        let (g, cap) = Layouts::grow_list(small, 70, 70, 8, 140);
+        let (g, cap) = Layouts::grow_list(small, 70, 70, 8, 140, 140);
         assert_eq!(cap, 140);
         check(g, 70, 8);
         Layouts::free_raw(g, 24 + 140 * 8);
@@ -1236,7 +1236,7 @@ fn a_list_let_go_is_taken_by_the_next_that_grows() {
         let big = list(1024, 1024, 8);
         Layouts::free_raw(big, 24 + 1024 * 8);
         let half = list(256, 256, 8);
-        let (g, cap) = Layouts::grow_list(half, 256, 256, 8, 512);
+        let (g, cap) = Layouts::grow_list(half, 256, 256, 8, 512, 512);
         assert_eq!(cap, if kept { 1024 } else { 512 });
         check(g, 256, 8);
         // Written to its end.
@@ -1251,9 +1251,52 @@ fn a_list_let_go_is_taken_by_the_next_that_grows() {
         let less = list(600, 600, 8);
         Layouts::free_raw(less, 24 + 600 * 8);
         let q = list(512, 512, 8);
-        let (g, cap) = Layouts::grow_list(q, 512, 512, 8, 1024);
+        let (g, cap) = Layouts::grow_list(q, 512, 512, 8, 1024, 1024);
         assert_eq!(cap, if kept { 2048 } else { 1024 });
         check(g, 512, 8);
         Layouts::free_raw(g, 24 + cap * 8);
+    }
+}
+
+/// A large list's block (2 MB or more, on macOS with the arena on) grows
+/// by a quarter of its room when that is enough, to what it needs when it
+/// is not, and never past what it wants; its items stay where they were
+/// written, and the room past them can be written to its end (its pages
+/// faulted in ahead on another thread, or as they are written). Elsewhere,
+/// under Miri and without the arena, every list grows to what it wants
+/// (spec/typed.md §6.43).
+#[test]
+fn a_large_list_grows_by_a_quarter() {
+    let large = cfg!(all(target_os = "macos", not(miri)))
+        && std::env::var("PROM_BLOCK_CACHE").as_deref() != Ok("0");
+    let size = 8;
+    // Under Miri (no large blocks), a smaller list does as well.
+    let cap = if cfg!(miri) { 1024 } else { (4 << 20) / size };
+    // SAFETY: each block made here with the sizes given, written within
+    // its room, held by nothing else, freed with the size it has.
+    unsafe {
+        let b = Layouts::new_block(24 + cap * size);
+        Layouts::set_list_len_cap(b, cap, cap);
+        for k in 0..cap {
+            (b.add(24 + k * size) as *mut u64).write(k as u64 * 3);
+        }
+        // Wants twice the room, needs one more item: a quarter more.
+        let (b, room) = Layouts::grow_list(b, cap, cap, size, cap + 1, cap * 2);
+        assert_eq!(room, if large { cap + cap / 4 } else { cap * 2 });
+        // Needs more than a quarter: what it needs.
+        let need = room + room / 2;
+        let (b, room2) = Layouts::grow_list(b, cap, room, size, need, room * 2);
+        assert_eq!(room2, if large { need } else { room * 2 });
+        // Wants less than a quarter: what it wants.
+        let want = room2 + 10;
+        let (b, room3) = Layouts::grow_list(b, cap, room2, size, want, want);
+        assert_eq!(room3, want);
+        for k in cap..room3 {
+            (b.add(24 + k * size) as *mut u64).write(k as u64 * 3);
+        }
+        for k in 0..room3 {
+            assert_eq!((b.add(24 + k * size) as *const u64).read(), k as u64 * 3);
+        }
+        Layouts::free_raw(b, 24 + room3 * size);
     }
 }

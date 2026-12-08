@@ -490,6 +490,10 @@ pub(super) struct Gen<'g, 'b> {
     /// compiled with the branch, which it goes to straight from each of
     /// its paths ([`Gen::text_branch`]).
     fused: Option<(Reg, Reg, bool)>,
+    /// The comparison of two integers as numbers that ends the block
+    /// being compiled and that its branch alone reads: compiled with the
+    /// branch, as integers first ([`Gen::int_branch`]).
+    int_fused: Option<(CmpOp, Reg, Reg)>,
     /// For each instruction of the block being compiled: an `add` that
     /// starts a run of `n` (2 or more) to one list ([`push_runs`]), `n`;
     /// one of such a run after its first, [`IN_RUN`]; else 0.
@@ -607,6 +611,7 @@ impl<'g, 'b> Gen<'g, 'b> {
             home: home_reg(fl, l),
             bases: vec![None; fl.slots.len()],
             fused: None,
+            int_fused: None,
             runs: vec![],
             in_block: 0,
             frame: zero,
@@ -871,6 +876,7 @@ impl<'g, 'b> Gen<'g, 'b> {
             let mut taken = false;
             self.built_out = false;
             self.fused = self.text_test(bi as BlockId);
+            self.int_fused = self.int_number_test(bi as BlockId);
             self.runs = push_runs(self.fl, bi as BlockId);
             for (k, i) in block.code.iter().enumerate() {
                 self.in_block = k;
@@ -891,8 +897,9 @@ impl<'g, 'b> Gen<'g, 'b> {
                     self.at += 1;
                     continue;
                 }
-                if self.fused.is_some() && k + 1 == block.code.len() {
-                    // Compiled with the branch ([`Gen::text_test`]).
+                if (self.fused.is_some() || self.int_fused.is_some()) && k + 1 == block.code.len() {
+                    // Compiled with the branch ([`Gen::text_test`],
+                    // [`Gen::int_number_test`]).
                     self.at += 1;
                     continue;
                 }
@@ -1451,12 +1458,23 @@ impl<'g, 'b> Gen<'g, 'b> {
 
     // ----- counts -----
 
-    /// One more count of the block whose address is `p` (maybe null).
-    /// Counts are signed (spec/typed.md §4.5): above zero, a plain load,
-    /// add and store; below zero (shared between threads), atomic; zero
-    /// (immortal), nothing.
-    fn retain(&mut self, p: V) {
-        self.when(p, |g| g.retain_at(p));
+    /// One more count of the block whose address is `p` (maybe null), a
+    /// block of type `t`. Counts are signed (spec/typed.md §4.5): above
+    /// zero, a plain load, add and store; below zero (shared between
+    /// threads), atomic; zero (immortal), nothing.
+    fn retain(&mut self, p: V, t: TypeId) {
+        let first = self.often_immortal(t);
+        self.when(p, |g| g.retain_at_as(p, false, first));
+    }
+
+    /// Whether blocks of type `t` are often immortal (zero), so that their
+    /// counts test for that first, in one branch: the empty list (every
+    /// `[]`), the blocks of options without fields of a choice with fields
+    /// ([`crate::typed::mem::Fixed`]). Other blocks are immortal only when
+    /// they are a kept program's constants: they test for being counted
+    /// by one thread first, as before.
+    fn often_immortal(&self, t: TypeId) -> bool {
+        matches!(self.l.get(t).kind, Kind::List { .. } | Kind::Variant(_))
     }
 
     /// [`Gen::retain`] of a block that is there: its count is at `p`.
@@ -1466,13 +1484,31 @@ impl<'g, 'b> Gen<'g, 'b> {
 
     /// [`Gen::retain_at`], all of it cold with `cold`.
     fn retain_at_cold(&mut self, p: V, cold: bool) {
+        self.retain_at_as(p, cold, false)
+    }
+
+    /// [`Gen::retain_at_cold`], testing for an immortal count first with
+    /// `immortal_first` ([`Gen::often_immortal`]).
+    fn retain_at_as(&mut self, p: V, cold: bool, immortal_first: bool) {
         let local = self.b.create_block();
         let other = self.b.create_block();
         let shared = self.b.create_block();
         let done = self.b.create_block();
         let c = self.b.ins().load(I64, mem(), p, 0);
-        let pos = self.b.ins().icmp_imm_s(IntCC::SignedGreaterThan, c, 0);
-        self.b.ins().brif(pos, local, &[], other, &[]);
+        if immortal_first {
+            // Nothing, one branch; else above zero or below.
+            let counted = self.b.create_block();
+            self.b.ins().brif(c, counted, &[], done, &[]);
+            self.b.switch_to_block(counted);
+            if cold {
+                self.b.set_cold_block(counted);
+            }
+            let neg = self.b.ins().icmp_imm_s(IntCC::SignedLessThan, c, 0);
+            self.b.ins().brif(neg, shared, &[], local, &[]);
+        } else {
+            let pos = self.b.ins().icmp_imm_s(IntCC::SignedGreaterThan, c, 0);
+            self.b.ins().brif(pos, local, &[], other, &[]);
+        }
         self.b.switch_to_block(local);
         if cold {
             self.b.set_cold_block(local);
@@ -1511,6 +1547,12 @@ impl<'g, 'b> Gen<'g, 'b> {
         self.b.ins().brif(p, nonnull, &[], done, &[]);
         self.b.switch_to_block(nonnull);
         let c = self.b.ins().load(I64, mem(), p, 0);
+        if self.often_immortal(t) {
+            // Immortal (zero) first: nothing, one branch.
+            let counted = self.b.create_block();
+            self.b.ins().brif(c, counted, &[], done, &[]);
+            self.b.switch_to_block(counted);
+        }
         let more = self.b.ins().icmp_imm_s(IntCC::SignedGreaterThan, c, 1);
         self.b.ins().brif(more, local, &[], other, &[]);
         self.b.switch_to_block(local);
@@ -1710,7 +1752,7 @@ impl<'g, 'b> Gen<'g, 'b> {
         {
             let w = self.get(r);
             match dup {
-                true => self.retain(w),
+                true => self.retain(w, *bt),
                 false => self.release(w, *bt),
             }
             self.counts.inline += 1;
@@ -1743,7 +1785,7 @@ impl<'g, 'b> Gen<'g, 'b> {
                 Ptr::Block(off, bt) => {
                     let w = self.word_at(shift(loc, off as i32));
                     match dup {
-                        true => self.retain(w),
+                        true => self.retain(w, bt),
                         false => self.release(w, bt),
                     }
                 }
@@ -2722,6 +2764,60 @@ impl<'g, 'b> Gen<'g, 'b> {
         self.b.ins().jump(done, &[r.into()]);
         self.b.switch_to_block(done);
         self.b.block_params(done)[0]
+    }
+
+    /// The comparison of two integers as numbers (not `exact`) that ends
+    /// block `bi`, when its branch alone reads it and the block is not the
+    /// head of a loop laid out by [`Gen::term`]: the operation and the
+    /// integers.
+    fn int_number_test(&self, bi: BlockId) -> Option<(CmpOp, Reg, Reg)> {
+        let block = &self.fl.tir.blocks[bi as usize];
+        let Term::Br { cond, .. } = block.end else {
+            return None;
+        };
+        let (op, dst, a, b) = match block.code.last() {
+            Some(&Inst::ICmp {
+                op,
+                exact: false,
+                dst,
+                a,
+                b,
+            }) => (op, dst, a, b),
+            Some(&Inst::Eq { dst, a, b, ne }) if matches!(self.kind(a), Kind::Integer) => {
+                (if ne { CmpOp::Ne } else { CmpOp::Eq }, dst, a, b)
+            }
+            _ => return None,
+        };
+        let fits = dst == cond
+            && self.uses[dst as usize] == 1
+            && a != dst
+            && b != dst
+            && self.loop_heads[bi as usize].is_none();
+        fits.then_some((op, a, b))
+    }
+
+    /// Goes to `t` when integers `a` and `b` compared as numbers (`f64`,
+    /// as every engine compares them unless they are known to be exact)
+    /// with `op` give yes, else to `f`. The conversion to `f64` never goes
+    /// down as its integer goes up, so the integers compared as integers
+    /// settle one side: when `a < b` is not true of the integers it is not
+    /// of their numbers (`a <= b` true is true of the numbers, `a = b`
+    /// true is, `a != b` not true is not true). Only the other side
+    /// compares the numbers, on a path of its own, where two integers of
+    /// 2^53 or more may round to one number.
+    fn int_branch(&mut self, op: CmpOp, a: Reg, b: Reg, t: Block, f: Block) {
+        let (x, y) = (self.get(a), self.get(b));
+        let c = self.b.ins().icmp(int_cc(op), x, y);
+        let numbers = self.b.create_block();
+        match op {
+            CmpOp::Lt | CmpOp::Gt | CmpOp::Ne => self.b.ins().brif(c, numbers, &[], f, &[]),
+            CmpOp::Le | CmpOp::Ge | CmpOp::Eq => self.b.ins().brif(c, t, &[], numbers, &[]),
+        };
+        self.b.switch_to_block(numbers);
+        let fx = self.b.ins().fcvt_from_sint(types::F64, x);
+        let fy = self.b.ins().fcvt_from_sint(types::F64, y);
+        let fc = self.b.ins().fcmp(float_cc(op), fx, fy);
+        self.b.ins().brif(fc, t, &[], f, &[]);
     }
 
     /// The comparison of two texts that ends block `bi`, when its branch
@@ -3703,6 +3799,11 @@ impl<'g, 'b> Gen<'g, 'b> {
                     let (t, f) = (self.blocks[t as usize], self.blocks[f as usize]);
                     let (t, f) = if ne { (f, t) } else { (t, f) };
                     self.text_branch(a, b, t, f);
+                    return;
+                }
+                if let Some((op, a, b)) = self.int_fused.take() {
+                    let (t, f) = (self.blocks[t as usize], self.blocks[f as usize]);
+                    self.int_branch(op, a, b, t, f);
                     return;
                 }
                 let c = self.get(cond);

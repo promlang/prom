@@ -4205,7 +4205,7 @@ pub(super) unsafe fn push_item(l: &Layouts, ty: TypeId, lp: *mut *mut u8, vp: *c
         let b = if held_once && len < cap {
             b
         } else if held_once {
-            let (nb, new_cap) = Layouts::grow_list(b, len, cap, size, (cap * 2).max(4));
+            let (nb, new_cap) = Layouts::grow_list(b, len, cap, size, len + 1, (cap * 2).max(4));
             Layouts::set_list_len_cap(nb, len, new_cap);
             nb
         } else {
@@ -4253,7 +4253,7 @@ pub(super) unsafe fn room_items(l: &Layouts, ty: TypeId, lp: *mut *mut u8, n: us
         let b = if held_once && want <= cap {
             b
         } else if held_once {
-            let (nb, new_cap) = Layouts::grow_list(b, len, cap, size, (cap * 2).max(want));
+            let (nb, new_cap) = Layouts::grow_list(b, len, cap, size, want, (cap * 2).max(want));
             Layouts::set_list_len_cap(nb, len, new_cap);
             nb
         } else {
@@ -4305,7 +4305,7 @@ pub(super) unsafe fn reserve_items(
         } else if Layouts::held_once(b) {
             let (len, cap) = Layouts::list_len_cap(b);
             if cap - len < n {
-                let (nb, new_cap) = Layouts::grow_list(b, len, cap, size, len + n);
+                let (nb, new_cap) = Layouts::grow_list(b, len, cap, size, len + n, len + n);
                 Layouts::set_list_len_cap(nb, len, new_cap);
                 lp.write(nb);
             }

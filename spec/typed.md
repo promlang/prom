@@ -8330,6 +8330,223 @@ counted. The checks that ran:
   (`values_round_trip`, `from_dyn_checks`, `the_edges_of_equality`,
   `copies_share`, `blocks_`).
 
+### 6.43. `descend` faster on `native`: pages faulted in ahead, integers compared as integers first, the empty list counted with one test, as built (T43, PROM-104)
+
+T43 was to make `descend` faster on `native`: after T42 it took 32.5 ms
+against Rust's 11.7 (2.8x), the worst ratio of all the programs; the
+target was at most 2.2x, no other program or engine slower. §6.31,
+§6.32, §6.34 and §6.36 took it on before: calls measured and left
+(§6.31), records holding texts kept in place (§6.32), results kept where
+the caller wants them (§6.34), large lists kept in their own mappings
+(§6.36). Apple M1 Max, macOS, a machine shared with other work (load 4
+to 8); profiles taken with `samply` at 20-50 kHz, the flows named by
+`PROM_PERF_MAP=1`; cycles, instructions and page reclaims as
+`/usr/bin/time -l` counts them for the whole process (its helper threads
+too), medians of 9 to 15 runs alternated between the builds, Rust's own
+time watched and rounds where it moved thrown away.
+
+**Profiled first.** `descend` makes a cursor of 2.5 million tokens
+(`make_cursor`: a list of texts and a list of their positions), parses
+it by recursive descent (`sum`, `product`, `primary`, `peek`), and lets
+it go. Wall time, `native`, main:
+
+| part | ms | what it is |
+|---|---|---|
+| the start | about 4.4 | starting prom, the project and the cached code read (`startup`'s; §6.36) |
+| `make_cursor` | about 11.2 | of it, 5.5-6 ms page faults: 5,428 reclaims against Rust's 2,483 (80 MB of lists: a text is 24 bytes, Rust's token one) |
+| the parse | about 17 | about 370 million instructions at about 6.5 a cycle: records made and copied per call, counts |
+| letting `cur` go | 1.3-2 | 2.5 million texts looked at, 60 MB given back |
+
+In cycles: about 100 million against Rust's 32 (the start about 11
+against Rust's 5.8). In the parse, every call copies the cursor's
+`errors` list, which is always `[]` (the immortal empty list, count 0):
+each count of it took the path for a block counted by one thread first
+(above zero?), then the one for a shared block (below zero?), then
+nothing, three branches taken; and `peek`'s and `primary`'s comparisons
+of positions with the cursor's length, integers neither of which is
+known to be below 2^53 (§6.17), were made as numbers: two conversions to
+`f64` and a comparison of floats before each branch.
+
+**Built**, each step measured against the one before on `descend`,
+`native` (15 runs alternated; wall time with `/usr/bin/time`'s own 2-3
+ms in it), then all of them against main (9 to 15 runs):
+
+| step | wall | cycles | instructions | page reclaims |
+|---|---|---|---|---|
+| pages faulted in ahead, large lists grown by a quarter | -3.7 ms (-11%) | +1 to +3% (the thread's) | the same | 5,428 → about 5,900 |
+| integers compared as integers first | within noise | -1 to -2% | -5 M (-1%) | the same |
+| the empty list and options without fields counted with one test | within noise | about -4% | -24 M (-5%) | the same |
+| all, against main | 36.7 → 32.0 ms (-13%) | 104.0 → 101.3 M (-3%) | 505.9 → 481.0 M (-5%) | 5,428 → 5,914 |
+
+- **Pages faulted in ahead** (`src/typed/mem.rs`, `mod ahead`). A page
+  of a new mapping costs about a microsecond the first time it is
+  written (the kernel finds it and zeroes it); filling `descend`'s large
+  lists is mostly that. Now, when a large block (§6.36) is made, taken
+  from the one kept, or grown, the pages past those it ever used up to
+  its new size are given to a thread of their own (`prom-pages`, started
+  the first time, 64 KB of stack) that calls `madvise(MADV_WILLNEED)` on
+  them a megabyte at a time: the kernel faults them in on that thread
+  while the list is written on its own. Ranges under 256 KB are left to
+  fault as they are written. It only advises: no memory is read or
+  written by it, and a range unmapped meanwhile is an error returned,
+  not a fault. §6.36 dropped `MADV_WILLNEED` called on the writing
+  thread, which only moves the faults; here they overlap with the work.
+- **Large lists grow by a quarter.** A list grows to twice its room
+  (§6.26); for a large one, all of that room faulted in ahead is memory
+  the list may never use (`descend`'s largest memory 86 → 106-111 MB when
+  it was). A large list's block now grows by a quarter of its room, or
+  to what it needs when that is more (a `Reserve` or a run of `add`s,
+  §6.34), never past what it wants (`grow_list` takes `need` and `want`).
+  It grows in place in its mapping (§6.36), nothing copied, so growing
+  more often costs a call and a range for the thread. The pages faulted
+  in ahead and never written are memory still: at most a quarter of the
+  list's room. Largest memory (`/usr/bin/time -l`, two runs each):
+  `descend` 86-90 → 91-96 MB, `choices` 168-172 → 190-194, `scan`
+  199 → 235 (+18%).
+- **Integers compared as integers first** (`Gen::int_branch`). A
+  comparison of two integers as numbers that ends a block, whose branch
+  alone reads it, is compiled with the branch: compared as integers,
+  then as numbers only on the side the integers do not settle, on a path
+  of its own. The conversion to `f64` never goes down as its integer
+  goes up, so `a < b` false of the integers is false of their numbers,
+  and `a <= b` true is true (the same for `>`, `>=`, `is`, `is not`);
+  only two integers of 2^53 or more that round to one number take the
+  other path, where they are compared as before.
+- **Counts that never change, one test** (`Gen::often_immortal`). A
+  list's block or a choice's (with fields) is often immortal: every `[]`
+  is the one empty list, every option without fields of a choice is its
+  one block (`Fixed`). Their counts now test for zero first (nothing to
+  do, one branch), then for below zero (shared) or above (one thread).
+  Other blocks are immortal only as a kept program's constants, and test
+  for one thread first, as before: done for every block, `names` was
+  1.2% slower in cycles (the code laid out and its registers given out
+  otherwise).
+
+**Dropped.**
+
+| attempt | measured | why dropped |
+|---|---|---|
+| large lists grown to twice their room, all of it faulted in ahead | the same wall time as by a quarter; largest memory 86 → 106-111 MB | memory |
+| only half the new room faulted in ahead | -2 ms against -3.7 | less gain |
+| pages faulted in with `mlock`/`munlock` on the thread | slower than `madvise` | slower |
+| superpages (`VM_FLAGS_SUPERPAGE_SIZE_2MB`) for large blocks | `mach_vm_allocate` fails (`KERN_INVALID_ARGUMENT`) on arm64 macOS | not there |
+| other chunk sizes, skipping the first megabyte | within noise | no gain |
+| the length of a list kept in a register through a run of `add`s (§6.34), not loaded again after each store | `descend` -4 million instructions (-1%), wall and cycles the same; `make_cursor` alone the same | no gain |
+| letting the cursor go on another thread, or later | 1.3-2 ms of the run is letting `cur` go, bound by memory (60 MB) | a block's count is not atomic on its owner's thread (§4.5): another thread cannot let it go; and on a busy machine the wait for that thread could be more than the work |
+| no `deep` checks and no `tick`s in the parse at all (an upper bound, not a change) | at most 0.5 ms | not worth one |
+
+**What is left.** About 28-30 ms of `descend` on `native`, against
+Rust's 12-13 (both with the start):
+
+- the start, about 4.4 ms against Rust's 2.5-3: files read, the kept
+  program verified (§6.25), the binary loaded (§6.36);
+- `make_cursor` about 7 ms: 80 MB written (a text is 24 bytes, Rust's
+  token one byte; §6.34 says why shorter texts were not built), its
+  page faults about 3,400 more than Rust's, now partly off the thread;
+- the parse about 15 ms: records made and copied per call, each holding
+  the cursor's list (counted), deep checks and ticks, about 2-3x Rust's;
+- letting `cur` go, 1.3-2 ms.
+
+The calls themselves were measured in §6.31 (their entries and exits
+1-2%); a call saves the twelve registers the callee keeps and finds its
+callee through three loads; neither is worth more than a few percent.
+
+**Measured** against main 5b633b0, each program alternated between the
+two builds and Rust (`native` 9 rounds, `vm` 5), medians; wall time in
+ms with `/usr/bin/time`'s own 2-3 ms in it (so ratios to Rust read lower
+than `scripts/bench.py`'s), cycles and instructions of the process. Load
+4-6; a run of `scripts/bench.py` over all programs, one build after the
+other, was thrown away (load 7 → 27, Rust's own times moved by up to
+28%).
+
+`native`:
+
+| program | Rust | before | after | cycles before | after | instructions before | after |
+|---|---|---|---|---|---|---|---|
+| startup | 5.5 | 7.4 | 7.4 | 12.2 M | 11.8 M | 31.3 M | 31.6 M |
+| loops | 92.6 | 118.8 | 119.6 | 365.9 M | 365.6 M | 1,431.5 M | 1,431.8 M |
+| collatz | 139.0 | 207.9 | 209.9 | 649.1 M | 648.9 M | 2,239.8 M | 2,240.0 M |
+| fib | 23.4 | 33.9 | 34.1 | 95.3 M | 95.2 M | 509.5 M | 509.6 M |
+| lists | 58.6 | 54.9 | 52.9 (-4%) | 158.7 M | 159.5 M | 715.7 M | 716.8 M |
+| records | 16.1 | 26.2 | 26.5 | 70.6 M | 71.1 M | 494.6 M | 494.9 M |
+| tables | 262.3 | 247.0 | 249.0 | 761.7 M | 765.5 M | 3,766.3 M | 3,767.1 M |
+| text | 110.6 | 178.6 | 181.7 (+2%) | 545.6 M | 557.0 M (+2.1%) | 2,627.5 M | 2,626.8 M |
+| choices | 52.1 | 68.3 | 60.1 (-12%) | 194.5 M | 197.9 M | 729.0 M | 735.2 M |
+| scan | 79.7 | 51.4 | 41.1 (-20%) | 139.3 M | 149.8 M | 566.2 M | 580.0 M |
+| descend | 14.8 | 36.7 | 32.0 (-13%) | 104.0 M | 101.3 M | 505.9 M | 481.0 M |
+| names | 170.8 | 229.9 | 231.1 | 708.4 M | 710.6 M | 3,762.7 M | 3,762.4 M |
+
+`vm`:
+
+| program | Rust | before | after | cycles before | after |
+|---|---|---|---|---|---|
+| startup | 6.1 | 7.5 | 7.6 | 11.6 M | 11.5 M |
+| fib | 24.6 | 180.7 | 179.8 | 542.3 M | 541.8 M |
+| lists | 58.0 | 137.4 | 134.1 (-2%) | 415.8 M | 416.7 M |
+| records | 16.6 | 161.4 | 159.7 | 489.3 M | 488.3 M |
+| text | 112.5 | 410.8 | 415.1 (+1%) | 1,262.3 M | 1,280.1 M (+1.4%) |
+| choices | 49.5 | 237.0 | 225.2 (-5%) | 725.1 M | 724.8 M |
+| scan | 78.9 | 162.6 | 147.5 (-9%) | 487.6 M | 485.3 M |
+| descend | 15.1 | 188.0 | 180.3 (-4%) | 571.1 M | 568.2 M |
+
+`descend` through `scripts/bench.py --engines vm,native --runs 9`, four
+rounds alternated between the builds (load 7-8), best of each: Rust
+12.8 ms, `native` 35.7 → 28.4 (2.8x → 2.2x), `vm` 180.4 → 175.1.
+
+`scan`, `choices` and `lists` are faster for the pages faulted in ahead
+(their lists are large); their cycles grow by the thread's. **`text`
+is 2% slower** in cycles on both engines, with the same instructions,
+and its native code is not what changed: its flows' machine code with
+every count testing for zero first (the first form of the step above)
+measured the same as main, and that of the build here differs from it
+in two flows that are not hot. The time grew in the Rust kernel's
+`integer_of` and `Text::of_int` (+34% and +22% of their samples): the
+hot loop of `integer_of`, which reads the digits, sits across a 4 KB
+boundary of the binary in this build (at `0x…1ff8`-`0x…200c`), and its
+samples went from 108 to 176. The code of the kernel is the same; where
+the linker puts it moved with the code generator's size. Neither the
+cause nor a cure is in this change, so it is kept and noted here.
+
+**Risks.** The thread that faults pages in only advises the kernel: a
+range freed, unmapped or mapped again before it is reached costs at
+most a call that fails or pages faulted in for nothing. The queue is
+behind a lock; the thread waits on a condition variable when there is
+nothing to do and lives as long as the process. Without it (it could
+not be started), nothing is faulted in ahead. Growing by a quarter is
+only for large blocks, on macOS, with the arena, outside Miri;
+everywhere else a list grows as before. `int_branch` is the comparison
+as numbers on every path it gives yes or no on its own: integers
+compared as integers settle only the side where the numbers must agree.
+
+**Version.** The machine code changed: `typed-native flow 19`,
+`prom-cache 19`.
+
+**Tested.** `tests/fixtures/offline/branches.prom` (new) alike on every
+engine: every comparison of two integers in a branch at 2^53 and past
+it, below -2^53 and at the ends of the integers (`2^53 + 1` against
+`2^53`: the same number), the same in a loop walked past them; the empty
+list given to flows, kept in records and lists, copied, let go and added
+to; options without fields among options with them; two lists grown past
+2 MB by runs of `add`s. `a_large_list_grows_by_a_quarter` (new,
+`src/typed/tests.rs`): a large list's block grown by a quarter, to what
+it needs, and to what it wants, its items kept and its room written to
+its end (under Miri and without the arena, grown to what it wants). The
+thread and the growing by a quarter are not compiled under Miri, as
+§6.36's mappings are not. The checks that ran:
+
+- the whole suite, through `scripts/temp-check.sh`;
+- `--selfhost=compare`, for `check` and `test --offline`, on `vm` and
+  `native`, cold, warm and `--no-cache`, on `selfhost/`, every example
+  and every offline fixture: no difference;
+- `scripts/native-smoke.sh`;
+- `scripts/bench.py --runs 1` on all programs and all five engines, every
+  checksum Rust's;
+- fmt; clippy by default, without default features, and for the
+  playground in WebAssembly;
+- Miri, Stacked and Tree Borrows, on `tvm::tests::miri` and on the typed
+  tests of values and blocks (`blocks_`, `a_list_let_go_is_taken`,
+  `a_large_list_grows_by_a_quarter`).
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged
@@ -8510,3 +8727,4 @@ cargo test --release --test typed_proto -- --ignored --nocapture --test-threads=
 | T40 | The lexer's tokens given back for less | The `lexer` phase on `native` profiled: 64% of it made the tokens `Value`s (each record's fields in a `Vec`, sorted, then moved; `malloc` 13%), and the program's crossings kept every run's tokens (26 MB a run); the lexer itself 36% (`read_line`, `name_at`), with `+` of an empty list, `last` and the length of a view through the kernel each line. Built: records without extra fields made a `Value` field by field in name order; crossings nothing else holds let go at the start of a run; record blocks kept up to 2 MiB a thread and left to the next thread; `first`, `last`, `+` with an empty list and the length of a view in native code. Dropped: blocks kept by count, the stash joined by walking, runs on the caller's thread, Cranelift levels, `name_at`'s loop by hand (§6.40). | T39 | `tests/fixtures/offline/crossing.prom` alike on every engine (records given back with optional and extra fields, lists joined with either side empty and added to after, `first`/`last` of integers, texts and records and of an empty list failing while values are held, lengths of views); `--selfhost=compare` cold, warm and without the cache; Miri on `tvm::tests::miri` (new: `miri_crossings_let_go`) and the typed tests of values and blocks, Stacked and Tree Borrows; `scripts/bench.py` checksums | `native` lexer phase 14.2 → 6.9 ms (6.0x → 3.0x Rust, -51%), checker -3%, the selfhost command -3%; `vm` lexer -21%; the programs within noise (measured) |
 | T41 | The parser's tree given back for less | The `parser` phase on `native` profiled: 46% of `read_of` made its result `Value`s, mostly the tree's choices with fields, each put in a `Vec`, sorted and copied (as records were before T40), then the typed tree walked again to be freed; the parser itself 23%, spread over its flows. Built: a choice with fields without extra fields made a `Value` field by field, its answer where its name goes; what a run gives back taken apart as it is made a `Value` (blocks held once read, texts moved, each freed at once); fields of integers, yes/no and texts known from the field; fields written into the record's room and counted once. Dropped: no lookup in the crossings deep in the result, `Value` records from the typed arena, the thread's record blocks found once a result (§6.41). | T40 | `tests/fixtures/offline/taken.prom` alike on every engine (a tree of choices with fields 300 levels deep held once, held twice and two records deep, `kind` before, between and after the fields, optional fields, texts of every size, choices in place, an answer, extra fields); `--selfhost=compare` cold, warm and without the cache; Miri on `tvm::tests::miri` (new: `miri_given_back_taken`) and the typed tests of values and blocks, Stacked and Tree Borrows; `scripts/bench.py` checksums | `native` parser phase 12.7 → 8.0 ms (3.8x → 2.4x Rust, -37%), lexer -1%; `vm` parser -19%; the checker, the selfhost command and the programs within noise (measured) |
 | T42 | The trees given to the checker made typed for less | The `checker` phase on `native` profiled: 42% of the run made the files' trees typed from the `Value`s the session kept (each field looked up by name in a hash map and marked in a `Vec`, each answer compared with every option's name; the tokens were found among the crossings), the checker's flows 51%, letting the trees go 8%. Built: a record's fields walked beside its type's in the order of their names, with no lookup and no list of the fields seen; integers, yes/no and texts written from the field. Dropped: in-place records not a level deeper for the crossings (checker 7.1 ms, but reads +5%), records not looked for among the crossings, options found by the words of a short answer (2%, but other work 5% slower with the binary's layout) (§6.42). | T41 | `miri_given_adopted` (a tree of choices with fields given at three depths, fields before and after `kind`, optional fields, a long option name, an undeclared field); `--selfhost=compare` cold, warm and without the cache; Miri on `tvm::tests::miri` and the typed tests of values and blocks, Stacked and Tree Borrows; `scripts/bench.py` checksums | `native` checker phase 13.4 → 9.9 ms (3.0x → 2.2x Rust, -26%); `vm` checker -17%; the lexer, the parser, the selfhost command and the programs within noise (measured) |
+| T43 | `descend` faster on `native` | `descend` on `native` profiled: about 4.4 ms the start, 11 `make_cursor` (5.5-6 of it page faults, 5,428 reclaims against Rust's 2,483), 17 the parse, 1.3-2 letting the cursor go; in the parse each count of the always-empty `errors` list took three branches, and positions were compared as numbers. Built: on macOS, a large block's new pages faulted in ahead on a thread of their own (`madvise(MADV_WILLNEED)`), large lists grown by a quarter (or to what they need); two integers compared as numbers in a branch compared as integers first; counts of lists and choices testing for zero (immortal) first. Dropped: doubling with all of it faulted in (memory), half of it faulted in, `mlock`, superpages (not on arm64 macOS), the length kept in a register through a run of `add`s, letting the cursor go on another thread, every block testing for zero first (`names` +1.2%) (§6.43). | T42 | `tests/fixtures/offline/branches.prom` alike on every engine (comparisons at and past 2^53 and at the ends of the integers, the empty list given around, options without fields, large lists grown by runs of `add`s); `a_large_list_grows_by_a_quarter`; `--selfhost=compare` cold, warm and without the cache; Miri on `tvm::tests::miri` and the typed tests of blocks, Stacked and Tree Borrows; `scripts/bench.py` checksums | `native`: `descend` 2.8x → 2.2x Rust (best of four `bench.py` rounds; -13% median, -5% instructions), `scan` -20%, `choices` -12%, `lists` -4%, `text` +2% (the kernel's layout, §6.43); `vm`: `scan` -9%, `choices` -5%, `descend` -4%; largest memory of programs with large lists up to +18% (measured) |

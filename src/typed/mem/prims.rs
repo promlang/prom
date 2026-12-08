@@ -82,18 +82,20 @@ impl Layouts {
     }
 
     /// The block `b` of a list held once, of `len` items of `size` bytes
-    /// and room for `cap`, grown to room for `want` items or more: the
-    /// block, moved if it must be (what it holds is kept, the bytes after
-    /// are not zeroed), and its room.
+    /// and room for `cap`, grown to room for `want` items or more (`need`
+    /// or more, at most `want`, when the block is large: see
+    /// [`super::grow_list_raw`]): the block, moved if it must be (what it
+    /// holds is kept, the bytes after are not zeroed), and its room.
     pub(crate) unsafe fn grow_list(
         b: *mut u8,
         len: usize,
         cap: usize,
         size: usize,
+        need: usize,
         want: usize,
     ) -> (*mut u8, usize) {
         // SAFETY: made by `new_block(24 + cap * size)`.
-        unsafe { super::grow_list_raw(b, len, cap, size, want) }
+        unsafe { super::grow_list_raw(b, len, cap, size, need, want) }
     }
 
     /// A new list block for items of `size` bytes, with room for `want`

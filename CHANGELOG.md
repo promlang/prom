@@ -6,6 +6,36 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ## [Unreleased]
 
+### Changed
+
+- `descend` is faster on `native` (PROM-104, M9 T43; spec/typed.md
+  §6.43). Profiled first: of its run, about a third was `make_cursor`
+  filling two large lists, half of that page faults (each new page of
+  memory found and zeroed by the kernel the first time it is written);
+  in the parse, each copy of the cursor's always-empty `errors` list
+  took three branches to find that its count never changes, and
+  positions were compared as numbers. Now:
+  - on macOS, the new pages of a large list (2 MB or more) are faulted
+    in ahead on a thread of their own while the list is written, and a
+    large list grows by a quarter of its room at a time (or to what it
+    needs), so that few pages are faulted in that it never uses;
+  - two integers compared in a branch are compared as integers first,
+    and as numbers only when that does not settle it (two integers of
+    2^53 or more may be the same number);
+  - counts of lists and of choices with fields test first for the empty
+    list and options without fields, whose counts never change.
+
+  Measured on an Apple M1 Max (alternated runs): `descend` on `native`
+  2.8x → 2.2x Rust (best of four `scripts/bench.py` rounds; -13% in
+  the median, 5% fewer instructions), `scan` -20%, `choices` -12%,
+  `lists` -4%; on `vm`, `scan` -9%, `choices` -5%, `descend` -4%.
+  `text` is 2% slower in cycles on both engines, with the same
+  instructions and native code: a hot loop of the Rust kernel's
+  `integer_of` moved across a 4 KB boundary of the binary. Programs
+  with large lists use up to 18% more memory (`scan` 199 →
+  235 MB). The cache's formats changed (`prom-cache 19`, `typed-native
+  flow 19`), so caches are written again once.
+
 ## [0.14.0] - 2026-12-08
 
 The front end written in prom gives its results back to Rust for much

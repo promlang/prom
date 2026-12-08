@@ -1,0 +1,182 @@
+# Integers compared in branches, empty lists and options without fields
+# counted, and large lists grown a quarter at a time (spec/typed.md §6.43,
+# T43). Native code compares two integers neither of which is known to be
+# below 2^53 as integers first, and as numbers only on the side that does
+# not settle it; it counts the empty list and the options without fields
+# of a choice (counts that never change) with one test; and a list of 2 MB
+# or more grows by a quarter of its room, its new pages faulted in ahead on
+# another thread. None of it can be seen: every engine must give the same
+# results and the same messages, at 2^53 and at the ends of the integers.
+# `tests/engines.rs` runs these tests on each.
+
+shape is one of:
+    circle has:
+        r: integer
+    dot
+
+spot has:
+    at: integer
+    errors: list of text
+
+# Each comparison of `a` and `b` in a branch of its own.
+flow branches a as integer and b as integer, gives list of text:
+    set out to []
+    if a < b:
+        add "<" to out
+    if a <= b:
+        add "<=" to out
+    if a > b:
+        add ">" to out
+    if a >= b:
+        add ">=" to out
+    if a is b:
+        add "is" to out
+    if a is not b:
+        add "is not" to out
+    if not (a < b):
+        add "not <" to out
+    finish with out
+
+# The same comparisons in a loop, `b` walked up past `a` one at a time.
+flow walked a as integer and b as integer, gives list of integer:
+    set below to 0
+    set same to 0
+    set above to 0
+    set x to b
+    for each i from 1 to 5:
+        if x < a:
+            set below to below + 1
+        if x is a:
+            set same to same + 1
+        if x > a:
+            set above to above + 1
+        set x to x + 1
+    finish with [below, same, above]
+
+# A spot threaded through flows, its list of errors empty almost always:
+# the empty list given, kept in records and lists, copied and let go many
+# times, and added to now and then (a list of its own each time).
+flow step s as spot and i as integer, gives spot:
+    if rem(i, 7) is 0:
+        finish with { at: s.at + 1, errors: s.errors + ["seven " + text_of(i)] }
+    finish with { at: s.at + 1, errors: s.errors }
+
+flow empties n as integer, gives list of integer:
+    set s to spot { at: 0, errors: [] }
+    set kept to []
+    set fresh to []
+    for each i from 1 to n:
+        set s to run step with s: s, i: i
+        add s to kept
+        add spot { at: i, errors: [] } to fresh
+    set errors to 0
+    for each k in kept:
+        set errors to errors + count(k.errors)
+    set grown to 0
+    for each f in fresh:
+        set e to f.errors
+        add "one" to e
+        set grown to grown + count(e) + count(f.errors)
+    finish with [count(kept), errors, count(s.errors), s.at, grown]
+
+# Options without fields among options with them, held in lists and let go.
+flow dots n as integer, gives list of integer:
+    set all to []
+    for each i from 1 to n:
+        set k to rem(i, 2)
+        when k is 0:
+            add shape.dot to all
+        otherwise:
+            add shape.circle { r: i } to all
+    set copy to all
+    set dots to 0
+    set rs to 0
+    for each s in copy:
+        when s is dot:
+            set dots to dots + 1
+        when s is circle:
+            set rs to rs + s.r
+    finish with [count(all), dots, rs]
+
+# Two lists grown past 2 MB by runs of `add`s, texts short and long and
+# integers, then read back whole.
+flow quarters n as integer, gives list of integer:
+    set codes to []
+    set values to []
+    for each i from 1 to n:
+        add "int" to codes
+        add i to values
+        add "+" to codes
+        add 0 to values
+        add "a text longer than fourteen bytes" to codes
+        add i * 2 to values
+    set long to 0
+    for each c in codes:
+        if length(c) > 14:
+            set long to long + 1
+    set total to 0
+    for each v in values:
+        set total to total + v
+    finish with [count(codes), count(values), long, total, length(item(codes, 3 * n)), item(values, 3 * n - 2)]
+
+test "2^53 + 1 and 2^53: the same number" for branches:
+    a: 9007199254740993
+    b: 9007199254740992
+    expect result: ["<=", ">=", "is", "not <"]
+
+test "2^53 and 2^53 + 1: the same number" for branches:
+    a: 9007199254740992
+    b: 9007199254740993
+    expect result: ["<=", ">=", "is", "not <"]
+
+test "2^53 + 2 and 2^53" for branches:
+    a: 9007199254740994
+    b: 9007199254740992
+    expect result: [">", ">=", "is not", "not <"]
+
+test "below -2^53: the same number" for branches:
+    a: -9007199254740993
+    b: -9007199254740992
+    expect result: ["<=", ">=", "is", "not <"]
+
+test "the largest integers: the same number" for branches:
+    a: 9223372036854775807
+    b: 9223372036854775806
+    expect result: ["<=", ">=", "is", "not <"]
+
+test "the smallest and the largest" for branches:
+    a: -9223372036854775807
+    b: 9223372036854775807
+    expect result: ["<", "<=", "is not"]
+
+test "small integers" for branches:
+    a: 3
+    b: 5
+    expect result: ["<", "<=", "is not"]
+
+test "equal integers" for branches:
+    a: 5
+    b: 5
+    expect result: ["<=", ">=", "is", "not <"]
+
+test "walked past a small integer" for walked:
+    a: 10
+    b: 8
+    expect result: [2, 1, 2]
+
+test "walked past 2^53" for walked:
+    a: 9007199254740993
+    b: 9007199254740990
+    expect result: [2, 2, 1]
+
+test "the empty list given around" for empties:
+    n: 50
+    expect result: [50, 161, 7, 50, 50]
+
+test "options without fields" for dots:
+    n: 1000
+    expect result: [1000, 500, 250000]
+
+test "large lists grown by runs of adds" for quarters:
+    n: 150000
+    expect result: [450000, 450000, 150000, 33750225000, 33, 150000]

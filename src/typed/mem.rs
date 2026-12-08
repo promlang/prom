@@ -273,9 +273,20 @@ fn raw_layout(size: usize) -> std::alloc::Layout {
 /// The block is freed with [`sys_free`] and grown with [`sys_grow`], both
 /// told its size.
 unsafe fn sys_alloc(size: usize, zero: bool) -> *mut u8 {
+    // SAFETY: as the caller promises.
+    unsafe { sys_alloc_from(size, zero, 0) }
+}
+
+/// [`sys_alloc`] for a block whose first `from` bytes the caller writes at
+/// once (a block it moves to): a large block's pages past them are faulted
+/// in ahead.
+///
+/// # Safety
+/// As [`sys_alloc`].
+unsafe fn sys_alloc_from(size: usize, zero: bool, from: usize) -> *mut u8 {
     if large::is(size) {
         // SAFETY: a large block, freed by `sys_free` of a large size.
-        return unsafe { large::alloc(size, zero) };
+        return unsafe { large::alloc(size, zero, from) };
     }
     // SAFETY: the layout is never of size zero.
     unsafe {
@@ -315,7 +326,7 @@ unsafe fn sys_grow(b: *mut u8, old: usize, new: usize) -> *mut u8 {
             (false, false) => std::alloc::realloc(b, raw_layout(old), new.max(HEAD)),
             (true, true) => large::grow(b, old, new),
             _ => {
-                let nb = sys_alloc(new, false);
+                let nb = sys_alloc_from(new, false, old.min(new));
                 if !nb.is_null() {
                     ptr::copy_nonoverlapping(b, nb, old.min(new));
                     sys_free(b, old);
@@ -361,6 +372,10 @@ mod large {
         false
     }
 
+    /// A large list grows by `1 / STEP` of its room at a time (see
+    /// [`super::grow_list_raw`]).
+    pub(super) const STEP: usize = 4;
+
     #[cfg(all(target_os = "macos", not(miri)))]
     mod sys {
         use std::ffi::{c_int, c_void};
@@ -369,6 +384,7 @@ mod large {
         pub const MAP_PRIVATE: c_int = 2;
         pub const MAP_ANON: c_int = 0x1000;
         pub const MAP_FAILED: *mut c_void = !0usize as *mut c_void;
+        pub const MADV_WILLNEED: c_int = 3;
         unsafe extern "C" {
             pub fn mmap(
                 addr: *mut c_void,
@@ -379,6 +395,7 @@ mod large {
                 offset: i64,
             ) -> *mut c_void;
             pub fn munmap(addr: *mut c_void, len: usize) -> c_int;
+            pub fn madvise(addr: *mut c_void, len: usize, advice: c_int) -> c_int;
             static mach_task_self_: u32;
             fn mach_vm_remap(
                 target_task: u32,
@@ -426,6 +443,99 @@ mod large {
             };
             r == 0 && at == to as u64
         }
+    }
+
+    /// Pages of large blocks faulted in ahead of the thread that writes
+    /// them, on a thread of their own (spec/typed.md §6.43). A page of a
+    /// new mapping costs about a microsecond the first time it is touched
+    /// (the kernel finds it and zeroes it), most of what filling a large
+    /// list costs; `madvise(MADV_WILLNEED)` has the kernel do that for a
+    /// range, and done on another thread it overlaps with the writing. It
+    /// only advises: the contents of the pages are not changed, and a range
+    /// unmapped (or mapped again) meanwhile is no error.
+    #[cfg(all(target_os = "macos", not(miri)))]
+    mod ahead {
+        use std::sync::{Condvar, Mutex, OnceLock};
+
+        /// Ranges asked for, oldest first, and the thread's signal.
+        struct Queue {
+            ranges: Mutex<Vec<(usize, usize)>>,
+            ready: Condvar,
+        }
+
+        /// How many bytes one call advises: the thread follows the writer
+        /// by at most this many.
+        const CHUNK: usize = 1 << 20;
+        /// Ranges shorter than this are left to fault as they are written.
+        const LEAST: usize = 256 << 10;
+
+        /// The queue, and its thread started, when the first range is
+        /// asked for (none when the thread cannot be started).
+        static QUEUE: OnceLock<Option<&'static Queue>> = OnceLock::new();
+
+        fn queue() -> Option<&'static Queue> {
+            *QUEUE.get_or_init(|| {
+                let q: &'static Queue = Box::leak(Box::new(Queue {
+                    ranges: Mutex::new(Vec::new()),
+                    ready: Condvar::new(),
+                }));
+                std::thread::Builder::new()
+                    .name("prom-pages".into())
+                    .stack_size(64 << 10)
+                    .spawn(move || run(q))
+                    .ok()
+                    .map(|_| q)
+            })
+        }
+
+        /// The thread: advises each range asked for, a chunk at a time.
+        fn run(q: &'static Queue) {
+            loop {
+                let ranges = {
+                    let mut r = q.ranges.lock().unwrap_or_else(|e| e.into_inner());
+                    while r.is_empty() {
+                        r = q.ready.wait(r).unwrap_or_else(|e| e.into_inner());
+                    }
+                    std::mem::take(&mut *r)
+                };
+                for (from, to) in ranges {
+                    let mut at = from;
+                    while at < to {
+                        let n = CHUNK.min(to - at);
+                        // SAFETY: advice only (`MADV_WILLNEED`): no memory
+                        // is read or written by this process, and a range
+                        // that is not mapped is an error returned, not a
+                        // fault.
+                        unsafe { super::sys::madvise(at as *mut _, n, super::sys::MADV_WILLNEED) };
+                        at += n;
+                    }
+                }
+            }
+        }
+
+        /// Asks for the pages from `from` to `to` (addresses, page-aligned)
+        /// to be faulted in ahead.
+        pub(super) fn pages(from: usize, to: usize) {
+            if to <= from || to - from < LEAST {
+                return;
+            }
+            if let Some(q) = queue() {
+                q.ranges
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push((from, to));
+                q.ready.notify_one();
+            }
+        }
+    }
+
+    /// Asks for the pages of mapping `p` from byte `from` to byte `to` to be
+    /// faulted in ahead ([`ahead`]): the bytes a block is about to be
+    /// written in, past those it ever used.
+    #[cfg(all(target_os = "macos", not(miri)))]
+    fn touch_ahead(p: *mut u8, from: usize, to: usize) {
+        let Some(to) = pages(to) else { return };
+        ahead::pages(p.addr() + (from & !(PAGE - 1)), p.addr() + to);
     }
 
     /// Before the block, in its mapping: the mapping's length, a mark that
@@ -547,11 +657,13 @@ mod large {
     }
 
     /// A new block of `size` bytes (large), zeroed with `zero`, or null.
+    /// Its pages past the first `from` bytes (which the caller writes at
+    /// once) are faulted in ahead ([`ahead`]).
     ///
     /// # Safety
     /// Freed with [`free`] only.
     #[cfg(all(target_os = "macos", not(miri)))]
-    pub(super) unsafe fn alloc(size: usize, zero: bool) -> *mut u8 {
+    pub(super) unsafe fn alloc(size: usize, zero: bool, from: usize) -> *mut u8 {
         use std::sync::atomic::Ordering;
         let p = KEPT.swap(std::ptr::null_mut(), Ordering::Acquire);
         if !p.is_null() {
@@ -564,6 +676,7 @@ mod large {
                         std::ptr::write_bytes(p.add(FRONT), 0, used.min(FRONT + size) - FRONT);
                     }
                     set_head(p, len, used.max(FRONT + size));
+                    touch_ahead(p, used.max(FRONT + from), FRONT + size);
                     return p.add(FRONT);
                 }
                 if KEPT
@@ -582,13 +695,16 @@ mod large {
         let p = reserve(size);
         match p.is_null() {
             true => p,
-            // SAFETY: the mapping is longer than its head.
-            false => unsafe { p.add(FRONT) },
+            false => {
+                touch_ahead(p, PAGE.max(FRONT + from), FRONT + size);
+                // SAFETY: the mapping is longer than its head.
+                unsafe { p.add(FRONT) }
+            }
         }
     }
 
     #[cfg(not(all(target_os = "macos", not(miri))))]
-    pub(super) unsafe fn alloc(_: usize, _: bool) -> *mut u8 {
+    pub(super) unsafe fn alloc(_: usize, _: bool, _: usize) -> *mut u8 {
         unreachable!("no large blocks here")
     }
 
@@ -633,10 +749,11 @@ mod large {
         // bytes copied, then its mapping is unmapped.
         unsafe {
             let p = b.sub(FRONT);
-            let (len, used) = head(p);
-            let used = used.max(FRONT + new);
+            let (len, was) = head(p);
+            let used = was.max(FRONT + new);
             if FRONT + new <= len {
                 set_head(p, len, used);
+                touch_ahead(p, was, FRONT + new);
                 return b;
             }
             // The room after the mapping, when no other mapping is there.
@@ -645,6 +762,7 @@ mod large {
                 let q = map(p.add(len), more);
                 if q == p.add(len) {
                     set_head(p, len + more, used);
+                    touch_ahead(p, was, FRONT + new);
                     return b;
                 }
                 if !q.is_null() {
@@ -666,6 +784,7 @@ mod large {
             }
             sys::munmap(p as *mut _, len);
             set_head(np, room, used);
+            touch_ahead(np, from, FRONT + new);
             np.add(FRONT)
         }
     }
@@ -731,15 +850,25 @@ unsafe fn free_block_in(cache: reuse::Here, block: *mut u8, size: usize) {
 /// The block of a list held once, of `len` items of `size` bytes and room
 /// for `cap`, grown to room for `want` items or more (more than `cap`):
 /// the block, moved if it must be, and its room. The thread's spare block
-/// is taken when it fits ([`spare`]), else the block is grown as any.
+/// is taken when it fits ([`spare`]), else the block is grown as any. A
+/// large block ([`large`]) grows where it is, nothing copied, and its new
+/// pages are faulted in ahead: it grows by a quarter ([`large::STEP`]) or
+/// to `need` items, whichever is more (never past `want`), so that the
+/// pages faulted in ahead of a list that stops growing are few.
 unsafe fn grow_list_raw(
     b: *mut u8,
     len: usize,
     cap: usize,
     size: usize,
+    need: usize,
     want: usize,
 ) -> (*mut u8, usize) {
-    let (old, new) = (LIST_ITEMS + cap * size, LIST_ITEMS + want * size);
+    let old = LIST_ITEMS + cap * size;
+    let want = match large::is(old) {
+        true => want.min(need.max(cap + cap / large::STEP)),
+        false => want,
+    };
+    let new = LIST_ITEMS + want * size;
     if let Some((nb, bytes)) = spare::take(new, size) {
         // SAFETY: `b` holds the list's head and `len` items; the spare
         // block at least `new` bytes, nothing holds it; `b` is freed once
@@ -911,7 +1040,7 @@ unsafe fn grow_block_raw(b: *mut u8, old: usize, new: usize) -> *mut u8 {
             let nb = match reuse::take(new, false) {
                 Some(nb) => nb,
                 None => {
-                    let nb = sys_alloc(new, false);
+                    let nb = sys_alloc_from(new, false, old.min(new));
                     if nb.is_null() {
                         std::alloc::handle_alloc_error(raw_layout(new));
                     }

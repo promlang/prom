@@ -661,8 +661,10 @@ pub(crate) fn entry_path(root: &Path, kind: &str, _: &str, _: &str) -> PathBuf {
 /// is the code of, §6.36), `prom-cache 16` (before `first`, `last` and
 /// `+` of lists with an empty one were made in native code, §6.40),
 /// `prom-cache 17` (before quoted text where an answer is wanted was made
-/// that answer, PROM-102).
-const MAGIC: &[u8] = b"prom-cache 18\n";
+/// that answer, PROM-102), `prom-cache 18` (before native code compared
+/// integers as integers first in branches and counted lists and choices
+/// that never change with one test, §6.43).
+const MAGIC: &[u8] = b"prom-cache 19\n";
 
 /// An entry: the magic line, the key, the source text, a checksum of the
 /// payload ([`bytes::sum`]), then the payload.
