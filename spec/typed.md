@@ -8689,6 +8689,194 @@ The checks that ran:
   `a_large_list_grows_by_a_step`); the code changed in `mod large` is not
   compiled under Miri (§6.36), only the step in `grow_list_raw` is.
 
+### 6.45. Loops whose lists have room, and flows that check their depth once, as built (T45, PROM-106)
+
+T45 takes `records` on `native`, 1.8x Rust after T44 (23.4 ms against
+13.3), the worst ratio after `descend`. The target: at most 1.5x Rust,
+with no other program or engine slower and no more memory. Apple M1 Max,
+macOS, a machine shared with other work (load 4 to 6); cycles and
+instructions as `/usr/bin/time -l` reports them (medians of five to
+nine runs), wall time in rounds alternated between builds, Rust's own
+time watched (13.3-13.7 ms in every round of `records`; none thrown
+away).
+
+**Profiled first** (`samply` at 20,000 samples a second, `PROM_PERF_MAP=1`,
+the flows' machine code written out with `PROM_NATIVE_DUMP` and
+disassembled):
+
+- Of `records`' 69.8 million cycles (495 million instructions), the
+  start is 10.9 million (31.7 million instructions, `n` = 1) against
+  Rust's 5.4 million: about 1.4 ms of the 10 ms between them. The loop
+  is the rest: 58.9 million cycles against Rust's 32.2 million (1.8x).
+- 97.6% of the samples are in `main` (`step` put in place in it);
+  allocating and freeing is under 1%. The loop runs about 8
+  instructions a cycle, as in §6.33: bound by how many instructions it
+  fetches, so fewer instructions are fewer cycles.
+- A round of the inner loop (one body moved and added to `next`) was
+  46 instructions against Rust's 22. Besides the work itself, it
+  compared the depth with the limit (the `deep` of `step` put in place,
+  §6.24: 2 instructions), and its `add` tested that the list is held
+  once (3) and has room (5), with a call to the kernel when not.
+
+Upper bounds first, from a build that left each check out (wrong in
+general, for the measuring only, not kept):
+
+| left out | cycles | instructions |
+|---|---|---|
+| nothing (main 0caa79b) | 69.8 M | 495 M |
+| the `deep` check | 67.3 M | 475 M |
+| the test that the list is held once | 66.0 M | 465 M |
+| that test and the test for room | 59.8 M | 415 M |
+| all three | 57.4 M | 395 M |
+| the kernel's call (its arguments and its block) | 67.2 M | 475 M |
+
+All three out: 18.7 ms against main's 22.6 and Rust's 12.9 (1.45x), so
+the target is within reach only by all three.
+
+**Built** (`src/runtime/tvm/tnative/codegen.rs`, `src/runtime/tvm/tnative.rs`,
+`src/runtime/tvm/tnative/align.rs`):
+
+- **A flow checks its depth once** (`Gen::deep_on_typed`). A flow with
+  `deep` instructions (flows put in place in it, §6.24) compares, at its
+  start, its depth with the deepest any of them can fail at: `MAX_DEPTH
+  - 1 - more`, `more` the most of their `more`s. Where it runs that deep
+  or deeper, it runs on the typed engine instead, from its start, given
+  what it was given, through its `Env`'s new `interp` word: the
+  `INTERP` function for its words of arguments, as a flow not yet
+  compiled is run. That engine checks each `deep` where it is, so the
+  flow fails where and as it would have, with what it did before the
+  failure, and fails at its start where it is too deep itself. Elsewhere
+  its code checks no `deep`: the depth is the same all through a run of
+  the flow, so none of them can fail. The flow's own check of its depth
+  is then the same comparison (the limit is below `MAX_DEPTH`).
+- **Loops whose lists have room run a copy whose `add`s check nothing**
+  (`roomy_loops`, `Gen::roomy_test`, `Gen::push_known`). A loop qualifies
+  when:
+  - the block before it makes room in lists (`Reserve`, §6.26) and jumps
+    to its head;
+  - its head only compares a counter with a bound (`<` or `<=`, both
+    integers) and branches into the loop or out of it;
+  - it is entered only from that block, and its rounds are the only
+    cycles in it;
+  - the bound is never written in it, and the counter only by one step
+    of 1 that every round passes through;
+  - each list is used in it only by `add`s of other values to it.
+
+  Before the loop, its rounds are counted (`bound - counter`, plus one
+  for `<=`, each with an overflow check) and each list tested: held once,
+  and `rounds * adds` (the `add`s of a round to it, overflow checked) at
+  most its room less its length. When all hold, the copy runs: each
+  `add` writes the item and the length, the length kept in a variable
+  all through the copy; otherwise the loop as it was. A failure, a
+  `stop` or a way out of the copy is left through a cold block of its
+  own that jumps where the loop's would, so no value is moved on the
+  copy's own edges. The values the copy reads and never writes are given
+  to its entry anew, so that they are held where it wants them
+  (otherwise Cranelift moved them round after round, or spilled one).
+  The loop it copies is made cold, after the code that runs.
+- **The copy's head is the one aligned** (`align::hottest_first`). The
+  loop aligned to a cache line (§6.27) was the deepest of the fewest
+  blocks; the copy has more blocks than the loop it copies, which is
+  cold. In a flow with a copy, the deepest loop that comes first is
+  aligned. Aligned on the cold loop, `records` took 56.0 to 62.5 million
+  cycles depending on where its code was put; on the copy, 55.9 to 57.0
+  at every padding tried.
+
+**Measured**, `records`, `native`, the start and the loop counted apart
+(cycles and instructions, millions; a round of the inner loop in
+instructions):
+
+| | cycles | the start | the loop | instructions | a round |
+|---|---|---|---|---|---|
+| Rust | 37.6 | 5.4 | 32.2 | 230.9 | 21.6 |
+| main 0caa79b | 69.8 | 10.9 | 58.9 | 495.0 | 46.3 |
+| now | 56.0 | 10.9 | 45.1 | 385.3 | 35.4 |
+
+The loop is now 1.40x Rust's, the whole run 1.41x (wall time, below):
+the start's 1.4 ms is a third of what is left. The round's other 14
+instructions are mostly the overflow checks of the fields' arithmetic
+(an `adds` and its test, 3 instructions where Rust's wrapping add has
+none) and `rem`.
+
+Wall time, alternated with main, nine runs each, ms (best; median):
+
+| program | engine | Rust | main 0caa79b | now | change |
+|---|---|---|---|---|---|
+| records | `native` | 13.3; 13.6 | 23.2; 23.5 | 19.0; 19.2 | -18% |
+| records | `vm` | | 155.5; 155.6 | 155.3; 155.8 | 0% |
+| startup | `native` | 3.0; 3.1 | 4.31; 4.54 | 4.35; 4.51 | 0% (60 runs) |
+| loops | `native` | 89.2; 89.6 | 114.9; 115.2 | 114.8; 115.4 | 0% |
+| collatz | `native` | 134.0; 134.8 | 202.9; 203.7 | 203.0; 203.6 | 0% |
+| fib | `native` | 20.3; 20.4 | 30.7; 30.8 | 30.5; 30.9 | 0% |
+| lists | `native` | 50.8; 51.2 | 46.6; 47.2 | 47.0; 47.5 | +0.7% (cycles 151.4 → 151.8 M) |
+| tables | `native` | 251.8; 254.3 | 239.3; 241.1 | 240.5; 241.1 | 0% |
+| text | `native` | 104.2; 105.1 | 170.7; 171.6 | 167.8; 168.9 | -1.6% |
+| choices | `native` | 41.3; 41.5 | 48.5; 48.9 | 47.3; 47.6 | -2.7% |
+| scan | `native` | 66.8; 67.0 | 29.3; 29.6 | 29.2; 29.7 | 0% |
+| descend | `native` | 11.9; 12.1 | 25.9; 26.3 | 26.1; 26.3 | 0% |
+| names | `native` | 166.6; 167.4 | 223.8; 225.2 | 224.8; 225.5 | 0% |
+
+On `vm` every program is within 1% of main (three runs each, the same
+cycles within 0.3% but `text`, -0.8%). `scripts/bench.py --only records
+--engines native,vm --runs 9`, four rounds alternated (load 4.3-4.6,
+Rust 13.1-13.2 ms in each): `native` 23.3-23.8 → 18.9-19.0 ms (1.8x →
+1.4x Rust), `vm` 155.6-155.8 → 155.6-156.0.
+
+Largest memory, MB, the most of nine runs: every program within 0.1 MB
+of main on both engines (`records` 5.8 → 5.9 on `native`, a page or
+two of a larger binary; `startup` the same at 5.9-6.0 MB in six runs
+each).
+
+**Dropped.**
+
+| attempt | measured | why dropped |
+|---|---|---|
+| the depth's path through the kernel (`k_interp`, the arguments in a stack slot) | `fib` 30.4 → 36.0 ms (+18%), 509.7 → 539.3 M instructions | every flow with a `deep` stored its arguments at its start; the call through the `Env` stores none |
+| the copy's ways out on its own edges | 62.1 M cycles against 60.0 M | the head's branch took moves a round |
+| the values the copy never writes defined again at each of its blocks | 58.9 M cycles against 57.5 M | the list's address spilled |
+| the head's branch turned (the body after it, the way out taken) | 58.5 M cycles, +10 M instructions, against 57.3 M | more instructions |
+| the code after the loop made cold too | no change | no gain |
+| the cold loop aligned (the fewest blocks), as before | 62.4 M cycles against 56.0 M | depends on where the code is put |
+
+Not tried again: a register for the length through a run of `add`s
+alone (§6.43, no gain there; here the length is in a variable only in
+the copy, where nothing else reads it: 395.4 → 385.3 M instructions,
+57.3 → 56.0 M cycles with the copy aligned).
+
+**Risks.** The copy writes items with no check: its soundness is the
+test before it, so `roomy_loops` asks for the counter's single step of
+1 on every path through a round, for the bound to be unwritten and for
+the lists to be touched by nothing but their `add`s (no `count`, no
+item read, no call given them); any other loop runs as it was. A list
+held once before the loop stays held once in it, since nothing in it
+gives the list away. A flow run deep on the typed engine runs there
+whole, slower, only within `more + 1` levels of the limit. The `Env`
+has one more word.
+
+**Version.** The machine code changed: `typed-native flow 20`,
+`prom-cache 20`.
+
+**Tested.** `tests/fixtures/offline/reserved.prom` (loops whose `add`s
+check nothing: with no rounds, two lists and two `add`s a round, a list
+held twice, a counter at the end of the integers, an `add` only on some
+rounds, and one failing partway) and `tests/fixtures/offline/in_place.prom`
+(two flows put in place one in the other, at every level: two below the
+limit, at it and one past it). The checks that ran:
+
+- the whole suite, through `scripts/temp-check.sh --workspace`;
+- `--selfhost=compare`, for `check` and `test --offline`, on `vm` and
+  `native`, cold, warm and `--no-cache`, on `selfhost/`, every example
+  and every offline fixture: no difference;
+- every offline fixture alike on all five engines;
+- `scripts/native-smoke.sh`;
+- `scripts/bench.py --runs 1` on all programs and all five engines, every
+  checksum Rust's;
+- fmt; clippy by default, without default features, and for the
+  playground in WebAssembly;
+- Miri, Stacked and Tree Borrows, on `tvm::tests::miri`: no unsafe Rust
+  changed (the new `Env` word is written once, as the others are); the
+  new paths are machine code, which Miri does not run.
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged
@@ -8871,3 +9059,4 @@ cargo test --release --test typed_proto -- --ignored --nocapture --test-threads=
 | T42 | The trees given to the checker made typed for less | The `checker` phase on `native` profiled: 42% of the run made the files' trees typed from the `Value`s the session kept (each field looked up by name in a hash map and marked in a `Vec`, each answer compared with every option's name; the tokens were found among the crossings), the checker's flows 51%, letting the trees go 8%. Built: a record's fields walked beside its type's in the order of their names, with no lookup and no list of the fields seen; integers, yes/no and texts written from the field. Dropped: in-place records not a level deeper for the crossings (checker 7.1 ms, but reads +5%), records not looked for among the crossings, options found by the words of a short answer (2%, but other work 5% slower with the binary's layout) (§6.42). | T41 | `miri_given_adopted` (a tree of choices with fields given at three depths, fields before and after `kind`, optional fields, a long option name, an undeclared field); `--selfhost=compare` cold, warm and without the cache; Miri on `tvm::tests::miri` and the typed tests of values and blocks, Stacked and Tree Borrows; `scripts/bench.py` checksums | `native` checker phase 13.4 → 9.9 ms (3.0x → 2.2x Rust, -26%); `vm` checker -17%; the lexer, the parser, the selfhost command and the programs within noise (measured) |
 | T43 | `descend` faster on `native` | `descend` on `native` profiled: about 4.4 ms the start, 11 `make_cursor` (5.5-6 of it page faults, 5,428 reclaims against Rust's 2,483), 17 the parse, 1.3-2 letting the cursor go; in the parse each count of the always-empty `errors` list took three branches, and positions were compared as numbers. Built: on macOS, a large block's new pages faulted in ahead on a thread of their own (`madvise(MADV_WILLNEED)`), large lists grown by a quarter (or to what they need); two integers compared as numbers in a branch compared as integers first; counts of lists and choices testing for zero (immortal) first. Dropped: doubling with all of it faulted in (memory), half of it faulted in, `mlock`, superpages (not on arm64 macOS), the length kept in a register through a run of `add`s, letting the cursor go on another thread, every block testing for zero first (`names` +1.2%) (§6.43). | T42 | `tests/fixtures/offline/branches.prom` alike on every engine (comparisons at and past 2^53 and at the ends of the integers, the empty list given around, options without fields, large lists grown by runs of `add`s); `a_large_list_grows_by_a_quarter`; `--selfhost=compare` cold, warm and without the cache; Miri on `tvm::tests::miri` and the typed tests of blocks, Stacked and Tree Borrows; `scripts/bench.py` checksums | `native`: `descend` 2.8x → 2.2x Rust (best of four `bench.py` rounds; -13% median, -5% instructions), `scan` -20%, `choices` -12%, `lists` -4%, `text` +2% (the kernel's layout, §6.43); `vm`: `scan` -9%, `choices` -5%, `descend` -4%; largest memory of programs with large lists up to +18% (measured) |
 | T44 | Pages faulted in ahead, bounded | §6.43 kept up to a quarter of a large list's room faulted in and never written (`scan`'s largest memory 190 → 224 MB, `choices` 160 → 181, `lists` 45 → 51). Built: on macOS, a large list grows by at most 512 KB at a time (a quarter of its room, or what it needs when more), and a block that grows has 512 KB past its new end faulted in ahead, the mapping's head saying how far was asked for. Dropped: a window with growth by a quarter (the same memory), small steps without a window (`scan` loses a third of the gain), steps and windows of 1-4 MB (the same time, more memory) (§6.44). | T43 | `a_large_list_grows_by_a_step`; `--selfhost=compare` cold, warm and without the cache; the offline fixtures alike on all five engines; Miri on `tvm::tests::miri` and the typed tests of blocks, Stacked and Tree Borrows; `scripts/bench.py` checksums | largest memory against before §6.43 at most +2.9% (`lists`), `scan` +0.5%, `choices` +0.6%, `descend` +2.1%; `native` `descend` 26.6 → 26.3 ms and `scan` 30.1 → 29.3 (all of §6.43's gain kept); `vm` `descend` and `scan` 94-95% of it (measured) |
+| T45 | Loops whose lists have room, and flows that check their depth once | `records` on `native` profiled: of 69.8 M cycles, the start 10.9 M (Rust 5.4 M), the loop the rest at about 8 instructions a cycle, 46 instructions a round against Rust's 22, of which the depth compared for `step` put in place and the `add`'s tests that the list is held once and has room; all three left out 57.4 M cycles. Built: a loop that makes room in its lists, steps its counter by one and only adds to them runs a copy whose `add`s check nothing when a test before it finds each list held once with room for every round (the length in a variable, the ways out through cold blocks, the values it never writes given to it anew, the loop it copies cold, the copy aligned); a flow with flows put in place checks its depth once at its start and runs on the typed engine where one of them would be too deep. Dropped: the deep path through the kernel (`fib` +18%), the copy's ways out on its own edges, values defined again at each block, the head's branch turned, the code after the loop cold, the cold loop aligned (§6.45). | T44 | `tests/fixtures/offline/reserved.prom` and `in_place.prom` alike on every engine (no rounds, two lists, a list held twice, a counter at the end of the integers, `add`s on some rounds, a failure partway; two flows in place at, below and past the limit); `--selfhost=compare` cold, warm and without the cache; Miri on `tvm::tests::miri`, Stacked and Tree Borrows (no unsafe Rust changed); `scripts/bench.py` checksums | `native` `records` 23.5 → 18.9 ms (`bench.py`, median of four rounds; 1.8x → 1.4x Rust; 69.8 → 56.0 M cycles, 495 → 385 M instructions); every other program and `vm` within noise; largest memory the same (measured) |

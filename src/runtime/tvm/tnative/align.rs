@@ -231,6 +231,16 @@ pub(crate) fn hottest(loops: &[Loop]) -> Option<Loop> {
         .min_by_key(|l| (std::cmp::Reverse(l.depth), l.blocks, l.head))
 }
 
+/// The loop to align in code whose loops' copies that check less come
+/// before the others, those being cold (spec/typed.md §6.45): the one in
+/// the most loops, then the first.
+pub(crate) fn hottest_first(loops: &[Loop]) -> Option<Loop> {
+    loops
+        .iter()
+        .copied()
+        .min_by_key(|l| (std::cmp::Reverse(l.depth), l.head))
+}
+
 /// How many bytes to put before code whose hottest loop's head is at
 /// `head`, for the head to start a line of `line` bytes.
 pub(crate) fn padding(head: u32, line: u32) -> u32 {
