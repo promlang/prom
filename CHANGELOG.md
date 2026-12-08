@@ -8,6 +8,19 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Changed
 
+- The memory that pages faulted in ahead cost is bounded (PROM-105, M9
+  T44; spec/typed.md §6.44). With the pages faulted in ahead of the
+  entry below (§6.43), a large list on macOS grew by a quarter of its
+  room with all of it faulted in, so a list that stopped growing kept
+  up to a quarter of its room in memory unused (`scan` 190 → 224 MB). Now a large list grows by
+  at most 512 KB at a time (or to what it needs), and the 512 KB past its
+  end are faulted in ahead while it is written: at most 1 MB of a list
+  is faulted in and never used. Measured on an Apple M1 Max: the largest
+  memory of every bench program within 3% of 0.14.0's (`scan` +0.5%,
+  `choices` +0.6%, `descend` +2.1%, `lists` +2.7%), and the time gained
+  by faulting pages in ahead kept (`descend` on `native` 26.6 → 26.3 ms,
+  `scan` 30.1 → 29.3; on `vm` 94-95% of the gain). The cache's formats
+  are unchanged.
 - `descend` is faster on `native` (PROM-104, M9 T43; spec/typed.md
   §6.43). Profiled first: of its run, about a third was `make_cursor`
   filling two large lists, half of that page faults (each new page of

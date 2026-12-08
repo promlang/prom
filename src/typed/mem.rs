@@ -372,9 +372,25 @@ mod large {
         false
     }
 
-    /// A large list grows by `1 / STEP` of its room at a time (see
-    /// [`super::grow_list_raw`]).
+    /// A large list grows by `1 / STEP` of its room at a time, and by at
+    /// most [`STEP_MOST`] bytes (see [`super::grow_list_raw`]).
     pub(super) const STEP: usize = 4;
+    /// The most a large list grows by at a time (unless it needs more):
+    /// with [`WINDOW`], what bounds the pages faulted in ahead that a list
+    /// that stops growing never uses (spec/typed.md §6.44).
+    pub(super) const STEP_MOST: usize = 512 << 10;
+    /// How many bytes past its new end a large block that grows has
+    /// faulted in ahead: the pages its next step will be written in, given
+    /// to the thread while the step before is written.
+    #[cfg(all(target_os = "macos", not(miri)))]
+    const WINDOW: usize = 512 << 10;
+
+    /// Where a block grown to `new` bytes has its pages faulted in ahead
+    /// to, from the start of its mapping: [`WINDOW`] past its end.
+    #[cfg(all(target_os = "macos", not(miri)))]
+    fn ahead_to(new: usize) -> usize {
+        new.saturating_add(FRONT + WINDOW)
+    }
 
     #[cfg(all(target_os = "macos", not(miri)))]
     mod sys {
@@ -515,9 +531,9 @@ mod large {
 
         /// Asks for the pages from `from` to `to` (addresses, page-aligned)
         /// to be faulted in ahead.
-        pub(super) fn pages(from: usize, to: usize) {
+        pub(super) fn pages(from: usize, to: usize) -> bool {
             if to <= from || to - from < LEAST {
-                return;
+                return false;
             }
             if let Some(q) = queue() {
                 q.ranges
@@ -526,21 +542,58 @@ mod large {
                     .push((from, to));
                 q.ready.notify_one();
             }
+            true
         }
     }
 
-    /// Asks for the pages of mapping `p` from byte `from` to byte `to` to be
-    /// faulted in ahead ([`ahead`]): the bytes a block is about to be
-    /// written in, past those it ever used.
+    /// Asks for the pages of mapping `p` from byte `from` to byte `to` (at
+    /// most to the mapping's end) to be faulted in ahead ([`ahead`]): the
+    /// bytes a block is about to be written in, past those it ever used and
+    /// those asked for before (its head says how far: spec/typed.md §6.44).
+    /// When the range is too short to be worth the thread, it is left, and
+    /// the next range asked for starts where it did.
+    ///
+    /// # Safety
+    /// `p` starts a mapping made here, its head written.
     #[cfg(all(target_os = "macos", not(miri)))]
-    fn touch_ahead(p: *mut u8, from: usize, to: usize) {
-        let Some(to) = pages(to) else { return };
-        ahead::pages(p.addr() + (from & !(PAGE - 1)), p.addr() + to);
+    unsafe fn touch_ahead(p: *mut u8, from: usize, to: usize) {
+        // SAFETY: as the caller promises.
+        unsafe {
+            let (len, _) = head(p);
+            let Some(to) = pages(to) else { return };
+            let to = to.min(len);
+            let from = (from & !(PAGE - 1)).max(asked(p));
+            if ahead::pages(p.addr() + from, p.addr() + to) {
+                set_asked(p, to);
+            }
+        }
+    }
+
+    /// How far the pages of the mapping at `p` were asked to be faulted in
+    /// ahead (bytes from its start).
+    ///
+    /// # Safety
+    /// `p` starts a mapping made here.
+    #[cfg(all(target_os = "macos", not(miri)))]
+    unsafe fn asked(p: *mut u8) -> usize {
+        // SAFETY: as the caller promises: the head is `FRONT` bytes.
+        unsafe { (p.add(24) as *const usize).read() }
+    }
+
+    /// Writes how far the pages of the mapping at `p` were asked for.
+    ///
+    /// # Safety
+    /// `p` starts a mapping made here.
+    #[cfg(all(target_os = "macos", not(miri)))]
+    unsafe fn set_asked(p: *mut u8, to: usize) {
+        // SAFETY: as the caller promises: the head is `FRONT` bytes.
+        unsafe { (p.add(24) as *mut usize).write(to) }
     }
 
     /// Before the block, in its mapping: the mapping's length, a mark that
-    /// says the block is one of these, and how many bytes of the mapping
-    /// were ever the block's (the most that may not be zero).
+    /// says the block is one of these, how many bytes of the mapping were
+    /// ever the block's (the most that may not be zero), and how far its
+    /// pages were asked to be faulted in ahead ([`touch_ahead`]).
     #[cfg(all(target_os = "macos", not(miri)))]
     const FRONT: usize = 32;
     #[cfg(all(target_os = "macos", not(miri)))]
@@ -652,7 +705,10 @@ mod large {
             }
         }
         // SAFETY: a new mapping of `len` bytes.
-        unsafe { set_head(p, len, FRONT + size) };
+        unsafe {
+            set_head(p, len, FRONT + size);
+            set_asked(p, 0);
+        }
         p
     }
 
@@ -696,9 +752,11 @@ mod large {
         match p.is_null() {
             true => p,
             false => {
-                touch_ahead(p, PAGE.max(FRONT + from), FRONT + size);
                 // SAFETY: the mapping is longer than its head.
-                unsafe { p.add(FRONT) }
+                unsafe {
+                    touch_ahead(p, PAGE.max(FRONT + from), FRONT + size);
+                    p.add(FRONT)
+                }
             }
         }
     }
@@ -753,7 +811,7 @@ mod large {
             let used = was.max(FRONT + new);
             if FRONT + new <= len {
                 set_head(p, len, used);
-                touch_ahead(p, was, FRONT + new);
+                touch_ahead(p, was, ahead_to(new));
                 return b;
             }
             // The room after the mapping, when no other mapping is there.
@@ -762,7 +820,7 @@ mod large {
                 let q = map(p.add(len), more);
                 if q == p.add(len) {
                     set_head(p, len + more, used);
-                    touch_ahead(p, was, FRONT + new);
+                    touch_ahead(p, was, ahead_to(new));
                     return b;
                 }
                 if !q.is_null() {
@@ -784,7 +842,8 @@ mod large {
             }
             sys::munmap(p as *mut _, len);
             set_head(np, room, used);
-            touch_ahead(np, from, FRONT + new);
+            set_asked(np, from);
+            touch_ahead(np, from, ahead_to(new));
             np.add(FRONT)
         }
     }
@@ -852,9 +911,11 @@ unsafe fn free_block_in(cache: reuse::Here, block: *mut u8, size: usize) {
 /// the block, moved if it must be, and its room. The thread's spare block
 /// is taken when it fits ([`spare`]), else the block is grown as any. A
 /// large block ([`large`]) grows where it is, nothing copied, and its new
-/// pages are faulted in ahead: it grows by a quarter ([`large::STEP`]) or
+/// pages are faulted in ahead, with a window past its end: it grows by a
+/// quarter ([`large::STEP`]) and at most 512 KB ([`large::STEP_MOST`]), or
 /// to `need` items, whichever is more (never past `want`), so that the
-/// pages faulted in ahead of a list that stops growing are few.
+/// pages faulted in ahead of a list that stops growing are few
+/// (spec/typed.md §6.44).
 unsafe fn grow_list_raw(
     b: *mut u8,
     len: usize,
@@ -865,7 +926,12 @@ unsafe fn grow_list_raw(
 ) -> (*mut u8, usize) {
     let old = LIST_ITEMS + cap * size;
     let want = match large::is(old) {
-        true => want.min(need.max(cap + cap / large::STEP)),
+        true => {
+            let step = (cap / large::STEP)
+                .min(large::STEP_MOST / size.max(1))
+                .max(1);
+            want.min(need.max(cap + step))
+        }
         false => want,
     };
     let new = LIST_ITEMS + want * size;

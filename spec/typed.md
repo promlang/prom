@@ -8547,6 +8547,148 @@ thread and the growing by a quarter are not compiled under Miri, as
   tests of values and blocks (`blocks_`, `a_list_let_go_is_taken`,
   `a_large_list_grows_by_a_quarter`).
 
+### 6.44. Pages faulted in ahead, bounded, as built (T44, PROM-105)
+
+T44 was to bound the memory §6.43 cost while keeping most of its time:
+pages faulted in ahead stay resident whether or not the list ever writes
+them, and a large list grew by a quarter of its room with all of that
+quarter faulted in, so a list that stopped growing kept up to a quarter
+of its room resident for nothing (`scan`'s largest memory 190 → 224 MB,
+`choices` 160 → 181, `lists` 45 → 51, `descend` 82 → 87). The target:
+the largest memory of every bench program within 5% of main before
+§6.43 (5b633b0, the 0.14.0 release), and `descend` and `scan` on
+`native` keeping at least 80% of §6.43's gain. Apple M1 Max, macOS, a
+machine shared with other work (load 4 to 7); largest memory as
+`/usr/bin/time -l` reports it (the most of five runs), wall time from
+`scripts/bench.py --engines native,vm --runs 9`, four rounds alternated
+between the three builds, Rust's own time watched (within 3% in every
+round; none thrown away).
+
+**Built** (`src/typed/mem.rs`, `mod large`):
+
+- **A large list grows by at most 512 KB at a time** (`STEP_MOST`): by a
+  quarter of its room, at most 512 KB of it, or to what it needs when
+  that is more (a `Reserve` or a run of `add`s, §6.34). It grows where
+  it is in its mapping (§6.36), nothing copied: a 60 MB list grows about
+  120 times, each a call, a head written and a range given to the
+  thread.
+- **A window faulted in past the end** (`WINDOW`, 512 KB). When a large
+  block grows, the pages from where it was asked for before up to 512 KB
+  past its new end (within its mapping's room) are given to the
+  `prom-pages` thread. The list's next step is then being faulted in
+  while this one is written, rather than from the moment the writer
+  reaches it.
+- **How far was asked for, in the block's head** (its fourth word, at
+  byte 24 of the mapping: the head was 32 bytes with three used). A range
+  is never asked for twice, the block kept for the next (§6.36) keeps
+  it, and a range too short for the thread (under 256 KB) is left for
+  the next to start from. A block moved to a new mapping starts it at the
+  pages it moved.
+
+So the pages faulted in ahead that a list that stops growing never
+writes are at most a step and a window, 1 MB, against a quarter of its
+room before.
+
+**Measured first**, one build with the step and the window read from the
+environment (for the measuring only, not kept), `native`, 7 to 9 runs
+alternated, medians of wall time (with `/usr/bin/time`'s own 2-3 ms),
+largest memory in MB:
+
+| step most / window | `descend` ms | MB | `scan` ms | MB | `choices` ms | MB |
+|---|---|---|---|---|---|---|
+| before §6.43 (main 5b633b0) | 34.2-34.5 | 81.8 | 41.6-41.8 | 189.8 | 60.2-61.5 | 159.6 |
+| a quarter / none (§6.43) | 28.5-28.8 | 86.6 | 31.9 | 223.6 | 51.7-52.0 | 180.5 |
+| a quarter / 512 KB | 28.4 | 87.6 | 31.5 | 224.1 | 52.4 | 181.0 |
+| 2 MB / 2 MB | 28.5 | 87.6 | 31.5 | 192.3 | 51.8 | 162.5 |
+| 1 MB / 4 MB | 28.6 | 91.6 | 31.5 | 194.7 | 51.4 | 163.9 |
+| 1 MB / 1 MB | 28.7 | 85.5 | 32.0 | 191.6 | 51.5 | 160.9 |
+| 1 MB / 512 KB | 28.3 | 84.6 | 31.6 | 191.2 | 51.6 | 160.4 |
+| **512 KB / 512 KB (built)** | 28.3-28.6 | 83.6 | 31.3-31.6 | 190.8 | 51.6-51.8 | 160.6 |
+| 256 KB / 512 KB | 28.6 | 83.1 | 31.6 | 190.5 | 51.7 | 160.3 |
+| 512 KB / none | 28.9 | 82.5 | 35.0 | 190.3 | 55.7 | 160.0 |
+| 128 KB / none | 30.4 | 81.8 | 41.8 | 189.9 | 60.8 | 159.7 |
+
+The time is the same from 256 KB to 2 MB, with a window; the memory
+grows with the step and the window (`descend` keeps two lists, so twice
+their sum). Without a window the thread starts where the writer is and
+`scan` loses a third of the gain; steps under the thread's 256 KB give it
+nothing to do.
+
+**Dropped.**
+
+| attempt | measured | why dropped |
+|---|---|---|
+| a window, the list still growing by a quarter | the memory of §6.43 (`scan` 224 MB) | the quarter is what is faulted in |
+| small steps without a window | `scan` 35.0 ms against 31.3, `choices` 55.7 against 51.8 | less gain |
+| steps of 128 KB without a window | as before §6.43 | ranges under 256 KB are left to fault as they are written |
+| steps and windows of 1 MB, 2 MB, 4 MB | the same time, more memory (`descend` 85.5-91.6 MB) | memory |
+| 256 KB steps | the same time and memory as 512 KB, twice the calls | no gain |
+
+**Measured** against main before §6.43 (5b633b0) and main after it
+(da2df6a). Largest memory, MB, the most of five runs (`/usr/bin/time
+-l`); programs without large lists (`startup`, `loops`, `collatz`,
+`fib`, `records`, `tables`, `text`, `names`) the same within 0.3 MB on
+both engines:
+
+| program | engine | before §6.43 | §6.43 | now | now against before |
+|---|---|---|---|---|---|
+| lists | `native` | 45.2 | 50.7 | 46.4 | +2.7% |
+| lists | `vm` | 44.6 | 50.1 | 45.9 | +2.9% |
+| choices | `native` | 159.6 | 180.5 | 160.5 | +0.6% |
+| choices | `vm` | 159.0 | 179.9 | 160.0 | +0.6% |
+| scan | `native` | 189.9 | 223.7 | 190.9 | +0.5% |
+| scan | `vm` | 189.4 | 223.2 | 190.3 | +0.5% |
+| descend | `native` | 81.8 | 86.6 | 83.5 | +2.1% |
+| descend | `vm` | 81.6 | 86.3 | 83.3 | +2.1% |
+
+Wall time, `scripts/bench.py --runs 9` (best of nine), median of four
+rounds alternated, ms; Rust's own `descend` 11.4-11.9, `scan`
+66.9-68.8:
+
+| program | engine | before §6.43 | §6.43 | now | §6.43's gain kept |
+|---|---|---|---|---|---|
+| descend | `native` | 32.5 | 26.6 | 26.3 | 100% (within noise) |
+| scan | `native` | 40.1 | 30.1 | 29.3 | 100% (within noise) |
+| choices | `native` | 57.9 | 50.0 | 49.4 | 100% |
+| lists | `native` | 50.0 | 48.0 | 47.5 | 100% |
+| descend | `vm` | 177.3 | 171.6 | 171.9 | 95% |
+| scan | `vm` | 148.7 | 137.9 | 138.5 | 94% |
+| choices | `vm` | 225.3 | 218.0 | 215.2 | 100% |
+| lists | `vm` | 132.5 | 130.5 | 129.9 | 100% |
+
+**Risks.** As §6.43: the thread only advises, and a range unmapped or
+mapped again before it is reached costs a call that fails or pages
+faulted in for nothing. The word that says how far was asked is in the
+mapping's head, written and read only by the thread that holds the
+block (the `prom-pages` thread reads no head). A large list that grows
+by single `add`s now grows in place about four times as often for a
+60 MB list; each grow is a call and no copy. Elsewhere than macOS, under
+Miri and with the arena off, nothing changed: large blocks are the
+allocator's and lists grow as before.
+
+**Version.** No cache format changed: the machine code is the same
+(`typed-native flow 19`, `prom-cache 19`).
+
+**Tested.** `a_large_list_grows_by_a_step` (was
+`a_large_list_grows_by_a_quarter`): a 4 MB list grows by 512 KB, not a
+quarter, then to what it needs and to what it wants, its items kept.
+The checks that ran:
+
+- the whole suite, through `scripts/temp-check.sh --workspace`;
+- `--selfhost=compare`, for `check` and `test --offline`, on `vm` and
+  `native`, cold, warm and `--no-cache`, on `selfhost/`, every example
+  and every offline fixture: no difference;
+- every offline fixture alike on all five engines;
+- `scripts/native-smoke.sh`;
+- `scripts/bench.py --runs 1` on all programs and all five engines, every
+  checksum Rust's;
+- fmt; clippy by default, without default features, and for the
+  playground in WebAssembly;
+- Miri, Stacked and Tree Borrows, on `tvm::tests::miri` and on the typed
+  tests of blocks (`blocks_`, `a_list_let_go_is_taken`,
+  `a_large_list_grows_by_a_step`); the code changed in `mod large` is not
+  compiled under Miri (§6.36), only the step in `grow_list_raw` is.
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged
@@ -8728,3 +8870,4 @@ cargo test --release --test typed_proto -- --ignored --nocapture --test-threads=
 | T41 | The parser's tree given back for less | The `parser` phase on `native` profiled: 46% of `read_of` made its result `Value`s, mostly the tree's choices with fields, each put in a `Vec`, sorted and copied (as records were before T40), then the typed tree walked again to be freed; the parser itself 23%, spread over its flows. Built: a choice with fields without extra fields made a `Value` field by field, its answer where its name goes; what a run gives back taken apart as it is made a `Value` (blocks held once read, texts moved, each freed at once); fields of integers, yes/no and texts known from the field; fields written into the record's room and counted once. Dropped: no lookup in the crossings deep in the result, `Value` records from the typed arena, the thread's record blocks found once a result (§6.41). | T40 | `tests/fixtures/offline/taken.prom` alike on every engine (a tree of choices with fields 300 levels deep held once, held twice and two records deep, `kind` before, between and after the fields, optional fields, texts of every size, choices in place, an answer, extra fields); `--selfhost=compare` cold, warm and without the cache; Miri on `tvm::tests::miri` (new: `miri_given_back_taken`) and the typed tests of values and blocks, Stacked and Tree Borrows; `scripts/bench.py` checksums | `native` parser phase 12.7 → 8.0 ms (3.8x → 2.4x Rust, -37%), lexer -1%; `vm` parser -19%; the checker, the selfhost command and the programs within noise (measured) |
 | T42 | The trees given to the checker made typed for less | The `checker` phase on `native` profiled: 42% of the run made the files' trees typed from the `Value`s the session kept (each field looked up by name in a hash map and marked in a `Vec`, each answer compared with every option's name; the tokens were found among the crossings), the checker's flows 51%, letting the trees go 8%. Built: a record's fields walked beside its type's in the order of their names, with no lookup and no list of the fields seen; integers, yes/no and texts written from the field. Dropped: in-place records not a level deeper for the crossings (checker 7.1 ms, but reads +5%), records not looked for among the crossings, options found by the words of a short answer (2%, but other work 5% slower with the binary's layout) (§6.42). | T41 | `miri_given_adopted` (a tree of choices with fields given at three depths, fields before and after `kind`, optional fields, a long option name, an undeclared field); `--selfhost=compare` cold, warm and without the cache; Miri on `tvm::tests::miri` and the typed tests of values and blocks, Stacked and Tree Borrows; `scripts/bench.py` checksums | `native` checker phase 13.4 → 9.9 ms (3.0x → 2.2x Rust, -26%); `vm` checker -17%; the lexer, the parser, the selfhost command and the programs within noise (measured) |
 | T43 | `descend` faster on `native` | `descend` on `native` profiled: about 4.4 ms the start, 11 `make_cursor` (5.5-6 of it page faults, 5,428 reclaims against Rust's 2,483), 17 the parse, 1.3-2 letting the cursor go; in the parse each count of the always-empty `errors` list took three branches, and positions were compared as numbers. Built: on macOS, a large block's new pages faulted in ahead on a thread of their own (`madvise(MADV_WILLNEED)`), large lists grown by a quarter (or to what they need); two integers compared as numbers in a branch compared as integers first; counts of lists and choices testing for zero (immortal) first. Dropped: doubling with all of it faulted in (memory), half of it faulted in, `mlock`, superpages (not on arm64 macOS), the length kept in a register through a run of `add`s, letting the cursor go on another thread, every block testing for zero first (`names` +1.2%) (§6.43). | T42 | `tests/fixtures/offline/branches.prom` alike on every engine (comparisons at and past 2^53 and at the ends of the integers, the empty list given around, options without fields, large lists grown by runs of `add`s); `a_large_list_grows_by_a_quarter`; `--selfhost=compare` cold, warm and without the cache; Miri on `tvm::tests::miri` and the typed tests of blocks, Stacked and Tree Borrows; `scripts/bench.py` checksums | `native`: `descend` 2.8x → 2.2x Rust (best of four `bench.py` rounds; -13% median, -5% instructions), `scan` -20%, `choices` -12%, `lists` -4%, `text` +2% (the kernel's layout, §6.43); `vm`: `scan` -9%, `choices` -5%, `descend` -4%; largest memory of programs with large lists up to +18% (measured) |
+| T44 | Pages faulted in ahead, bounded | §6.43 kept up to a quarter of a large list's room faulted in and never written (`scan`'s largest memory 190 → 224 MB, `choices` 160 → 181, `lists` 45 → 51). Built: on macOS, a large list grows by at most 512 KB at a time (a quarter of its room, or what it needs when more), and a block that grows has 512 KB past its new end faulted in ahead, the mapping's head saying how far was asked for. Dropped: a window with growth by a quarter (the same memory), small steps without a window (`scan` loses a third of the gain), steps and windows of 1-4 MB (the same time, more memory) (§6.44). | T43 | `a_large_list_grows_by_a_step`; `--selfhost=compare` cold, warm and without the cache; the offline fixtures alike on all five engines; Miri on `tvm::tests::miri` and the typed tests of blocks, Stacked and Tree Borrows; `scripts/bench.py` checksums | largest memory against before §6.43 at most +2.9% (`lists`), `scan` +0.5%, `choices` +0.6%, `descend` +2.1%; `native` `descend` 26.6 → 26.3 ms and `scan` 30.1 → 29.3 (all of §6.43's gain kept); `vm` `descend` and `scan` 94-95% of it (measured) |

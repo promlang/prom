@@ -1266,7 +1266,7 @@ fn a_list_let_go_is_taken_by_the_next_that_grows() {
 /// under Miri and without the arena, every list grows to what it wants
 /// (spec/typed.md §6.43).
 #[test]
-fn a_large_list_grows_by_a_quarter() {
+fn a_large_list_grows_by_a_step() {
     let large = cfg!(all(target_os = "macos", not(miri)))
         && std::env::var("PROM_BLOCK_CACHE").as_deref() != Ok("0");
     let size = 8;
@@ -1280,9 +1280,11 @@ fn a_large_list_grows_by_a_quarter() {
         for k in 0..cap {
             (b.add(24 + k * size) as *mut u64).write(k as u64 * 3);
         }
-        // Wants twice the room, needs one more item: a quarter more.
+        // Wants twice the room, needs one more item: a quarter more, at
+        // most 512 KB (spec/typed.md §6.44).
         let (b, room) = Layouts::grow_list(b, cap, cap, size, cap + 1, cap * 2);
-        assert_eq!(room, if large { cap + cap / 4 } else { cap * 2 });
+        let step = (cap / 4).min((512 << 10) / size);
+        assert_eq!(room, if large { cap + step } else { cap * 2 });
         // Needs more than a quarter: what it needs.
         let need = room + room / 2;
         let (b, room2) = Layouts::grow_list(b, cap, room, size, need, room * 2);
