@@ -96,6 +96,54 @@ flow walked, gives list of integer:
         add x * 10 to xs
     finish with xs
 
+# Loops whose lists have room for all their rounds run a copy whose adds
+# check nothing (spec/typed.md §6.45): with no rounds, with rounds that
+# fail partway, with a counter near the end of the integers, with lists
+# held twice or added to only on some rounds, with records.
+flow total xs as list of integer, gives integer:
+    set t to 0
+    for each x in xs:
+        set t to t + x
+    finish with t
+
+flow roomy n as integer, gives list of integer:
+    set none to []
+    for each i from 1 to 0:
+        add i to none
+    set a to []
+    set b to []
+    set kept to b
+    for each i from 1 to n:
+        add i to a
+        add i * 2 to b
+        add i * 3 to a
+    set c to []
+    for each i from 9223372036854775806 to 9223372036854775807:
+        add i - 9223372036854775800 to c
+    set d to []
+    for each i from 1 to n:
+        add i to d
+        if rem(i, 2) is 0:
+            add 0 - i to d
+    set ta to run total with xs: a
+    set td to run total with xs: d
+    finish with [count(none), count(a), ta, count(b), count(kept)] + c + [count(d), td]
+
+flow roomy_fails n as integer, gives list of integer:
+    set out to []
+    for each i from 1 to n:
+        add i to out
+        add 9223372036854775000 + i * 100 to out
+    finish with out
+
+test "loops whose adds check nothing" for roomy:
+    n: 50
+    expect result: [0, 100, 5100, 50, 0, 6, 7, 75, 625]
+
+test "a loop whose adds check nothing fails partway (fails on purpose)" for roomy_fails:
+    n: 20
+    expect result: []
+
 test "a list made again each round" for rounds:
     n: 25
     expect result: [13001, 22000, 58000, 94000, 5000, 41000, 77000, 88001, 51001, 15002, 21005]

@@ -189,6 +189,10 @@ pub(crate) struct Env {
     /// Whether `code` is the flow's machine code (else a function that runs
     /// it on the typed or the dynamic engine).
     compiled: AtomicBool,
+    /// The [`INTERP`] function for the flow's words of arguments: what
+    /// its machine code runs it on where it runs so deep that a flow it
+    /// runs in place would be too deep (spec/typed.md §6.45).
+    interp: TFn,
 }
 
 impl Env {
@@ -211,6 +215,7 @@ impl Env {
 pub(super) const ENV_CODE: i32 = offset_of!(Env, code) as i32;
 pub(super) const ENV_POOL: i32 = offset_of!(Env, pool) as i32;
 pub(super) const ENV_CALLEES: i32 = offset_of!(Env, callees) as i32;
+pub(super) const ENV_INTERP: i32 = offset_of!(Env, interp) as i32;
 
 /// The words of a flow's constants that hold pointers ([`codegen::pool_of`]).
 pub(super) struct Pool {
@@ -1459,7 +1464,8 @@ pub(crate) fn generate(
     // Each flow starts on a line of the cache (spec/typed.md §6.24): where
     // its loops fall then depends on its own code alone, not on the size of
     // the flows loaded before it. Its hottest loop's head starts a line too
-    // (§6.27): the code is moved by the padding put before it.
+    // (§6.27): the code is moved by the padding put before it. In a flow
+    // with a copy of a loop whose `add`s check nothing, that copy (§6.45).
     let loops = match isa.name() {
         "aarch64" => {
             let (starts, edges) = align::aarch64_blocks(code.code_buffer());
@@ -1467,7 +1473,11 @@ pub(crate) fn generate(
         }
         _ => vec![],
     };
-    let entry = align::hottest(&loops).map_or(0, |l| align::padding(l.head, CODE_ALIGN as u32));
+    let hot = match counts.roomy {
+        true => align::hottest_first(&loops),
+        false => align::hottest(&loops),
+    };
+    let entry = hot.map_or(0, |l| align::padding(l.head, CODE_ALIGN as u32));
     let mut bytes = Vec::with_capacity(entry as usize + code.code_buffer().len());
     for _ in 0..entry / 4 {
         // `brk #0`: never run.
@@ -1632,7 +1642,7 @@ pub(crate) fn fingerprint(prog: &Program, k: usize) -> u128 {
         }
         g.tir.gives.0.hash(h);
     }
-    h.fingerprint("typed-native flow 19")
+    h.fingerprint("typed-native flow 20")
 }
 
 /// The layouts of every type of the project, hashed (in the cache's key:
@@ -2399,6 +2409,7 @@ fn make_native(prog: &Program) -> Native {
             callees: std::ptr::null(),
             flow: k as u32,
             compiled: AtomicBool::new(false),
+            interp: INTERP[calls[k].1],
         })
         .collect();
     let base = envs.as_ptr();

@@ -8,6 +8,25 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Changed
 
+- `records` is faster on `native` (PROM-106, M9 T45; spec/typed.md
+  §6.45): 23.5 → 18.9 ms on an Apple M1 Max, 1.8x → 1.4x Rust, with
+  every other program and the `vm` engine as fast as before and the
+  same memory. Profiled first: the loop runs about 8 instructions a
+  cycle, so its time is its instructions, and each round compared the
+  depth of flows running each other and tested, for its `add`, that the
+  list is held once and has room. Now:
+  - a loop that makes room in its lists before it starts, counts its
+    rounds with a step of one and uses its lists only to add to them
+    runs a copy whose `add`s check nothing, when a test before it finds
+    every list held once with room for all its rounds (else the loop as
+    it was, now laid out apart, cold);
+  - a flow with flows put in place in it checks its depth once at its
+    start, and runs on the typed engine where it is so deep that one of
+    them would fail (there each is checked where it is, so it fails as
+    before).
+
+  The cache's formats changed (`prom-cache 20`, `typed-native flow
+  20`): what earlier versions kept is made again.
 - The memory that pages faulted in ahead cost is bounded (PROM-105, M9
   T44; spec/typed.md §6.44). With the pages faulted in ahead of the
   entry below (§6.43), a large list on macOS grew by a quarter of its

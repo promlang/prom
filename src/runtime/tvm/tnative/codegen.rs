@@ -21,11 +21,11 @@
 use super::super::{Flow, Program, Slot};
 use super::{
     CHUNK_BITS, CTX_ARENA, CTX_DEPTH, CTX_EMPTY_LIST, CTX_FAILED, CTX_KERNEL, CTX_STACK,
-    ENV_CALLEES, ENV_CODE, ENV_POOL, K, KERNEL_SIGS, Pool, STACK_CUR, fail, ptr,
+    ENV_CALLEES, ENV_CODE, ENV_INTERP, ENV_POOL, K, KERNEL_SIGS, Pool, STACK_CUR, fail, ptr,
 };
 use crate::runtime::MAX_DEPTH;
 use crate::runtime::tir::{
-    BlockId, Case, CmpOp, Conv, EXTRA, Inst, IntOp, KFn, Konst, Own, Reg, Term,
+    BlockId, Case, CmpOp, Conv, EXTRA, Inst, IntOp, KFn, Konst, Own, Reg, Term, Tir,
 };
 use crate::typed::layout::{Body, NUMBER_FRACTION, NUMBER_WHOLE};
 use crate::typed::{Arena, Kind, Layouts, Niche, Ptr};
@@ -437,6 +437,9 @@ enum Loc {
 pub(crate) struct Counts {
     pub inline: usize,
     pub kernel: usize,
+    /// Whether the flow has a copy of a loop whose `add`s check nothing
+    /// ([`roomy_loops`]): the loop it copies cold.
+    pub roomy: bool,
 }
 
 /// Builds the function of one flow.
@@ -529,6 +532,20 @@ pub(super) struct Gen<'g, 'b> {
     /// when the flow is not optimized by Cranelift, which alone makes the
     /// inverted branch [`Gen::term`] gives such a head cost nothing.
     loop_heads: Vec<Option<BlockId>>,
+    /// The loops whose `add`s have their room made before them
+    /// ([`roomy_loops`]), each compiled twice: as any loop, and with those
+    /// `add`s checking nothing, entered when the room is there.
+    roomy: Vec<Roomy>,
+    /// For each block, the loop of [`Gen::roomy`] it enters.
+    roomy_pre: Vec<Option<usize>>,
+    /// The lists whose `add`s check nothing in the loop being compiled,
+    /// each with the variable that holds its length there.
+    roomy_lists: Vec<(Reg, Variable)>,
+    /// In that loop's copy, the registers it reads and never writes, held
+    /// in machine registers, with their values as it starts: each of its
+    /// blocks starts with them (they are the same all through the loop),
+    /// so that none is a parameter of its blocks moved round after round.
+    roomy_fixed: Vec<(Variable, V)>,
     /// For each unwind (`Tir::unwinds`), its cold block: drops what the
     /// flow holds, then returns the failure.
     unwinds: HashMap<u32, Block>,
@@ -594,6 +611,17 @@ impl<'g, 'b> Gen<'g, 'b> {
             true => loop_heads(fl),
             false => vec![None; fl.tir.blocks.len()],
         };
+        let mut roomy = roomy_loops(fl, &const_ints);
+        let mut roomy_pre = vec![None; fl.tir.blocks.len()];
+        for (k, r) in roomy.iter_mut().enumerate() {
+            roomy_pre[r.pre as usize] = Some(k);
+            r.fast = r
+                .body
+                .iter()
+                .map(|&inside| inside.then(|| b.create_block()))
+                .collect();
+            r.lens = r.lists.iter().map(|_| b.declare_var(I64)).collect();
+        }
         let zero = b.ins().iconst(I64, 0);
         Gen {
             b,
@@ -628,6 +656,10 @@ impl<'g, 'b> Gen<'g, 'b> {
             const_ints,
             uses,
             loop_heads,
+            roomy,
+            roomy_pre,
+            roomy_lists: vec![],
+            roomy_fixed: vec![],
             unwinds: HashMap::new(),
             spilled: HashMap::new(),
             failing: HashMap::new(),
@@ -724,6 +756,7 @@ impl<'g, 'b> Gen<'g, 'b> {
         let tir = &self.fl.tir;
         let entry = self.b.current_block().expect("the entry");
         let params = self.b.block_params(entry).to_vec();
+        let deep_checked = self.deep_on_typed(&params);
         // The frame ([`Gen::make_frame`]).
         if !self.frameless {
             self.frame = self.make_frame(false);
@@ -806,34 +839,12 @@ impl<'g, 'b> Gen<'g, 'b> {
                 }
             }
         }
-        // The depth of flows running each other: checked; this flow's is
-        // one more.
-        let deep = self.b.ins().icmp_imm_s(
-            IntCC::UnsignedGreaterThanOrEqual,
-            self.depth,
-            MAX_DEPTH as i64,
-        );
-        let too_deep = self.b.create_block();
-        let go = self.b.create_block();
-        self.b.ins().brif(deep, too_deep, &[], go, &[]);
-        self.b.switch_to_block(too_deep);
-        self.b.set_cold_block(too_deep);
-        // What it was given to keep is dropped, then it fails.
-        let owned: Vec<Reg> = (tir.inputs.iter().copied())
-            .filter(|&r| tir.regs[r as usize].own == Own::Owned)
-            .collect();
-        if !owned.is_empty() {
-            self.with_cold_frame(|g| {
-                for r in owned {
-                    let t = g.ty(r);
-                    g.count(t, Loc::Reg(r), false);
-                }
-            });
+        // The depth of flows running each other: checked (above, with a
+        // `Deep`, where it runs on the typed engine when too deep); this
+        // flow's is one more.
+        if !deep_checked {
+            self.too_deep();
         }
-        self.call_kernel(K::TooDeep, &[self.ctx]);
-        let failed = self.failed;
-        self.b.ins().jump(failed, &[]);
-        self.b.switch_to_block(go);
         self.level = self.b.ins().iadd_imm_s(self.depth, 1);
         // The registers some path reads before it writes them: zeroed (in
         // machine registers for those held there, else in the frame).
@@ -868,54 +879,59 @@ impl<'g, 'b> Gen<'g, 'b> {
         }
         let first = self.blocks[0];
         self.b.ins().jump(first, &[]);
-        self.at = 0;
         for bi in 0..tir.blocks.len() {
-            let bl = self.blocks[bi];
-            self.b.switch_to_block(bl);
-            let block = &tir.blocks[bi];
-            let mut taken = false;
-            self.built_out = false;
-            self.fused = self.text_test(bi as BlockId);
-            self.int_fused = self.int_number_test(bi as BlockId);
-            self.runs = push_runs(self.fl, bi as BlockId);
-            for (k, i) in block.code.iter().enumerate() {
-                self.in_block = k;
-                self.unwind = block.unwind.get(k).copied().unwrap_or(0);
-                self.ret_out = match (i, &block.end) {
-                    (Inst::Record { dst, .. }, Term::Ret { src })
-                        if k + 1 == block.code.len()
-                            && dst == src
-                            && self.ty(*dst) == tir.gives
-                            && !gives_word(self.l, self.fl) =>
-                    {
-                        Some(*dst)
-                    }
-                    _ => None,
-                };
-                if std::mem::take(&mut taken) {
-                    // The drop of what the concatenation before took.
-                    self.at += 1;
-                    continue;
+            self.block(bi);
+        }
+        // Each loop whose `add`s have their room, again: its blocks those
+        // of its copy, its `add`s checking nothing ([`roomy_loops`]).
+        for k in 0..self.roomy.len() {
+            let original = self.blocks.clone();
+            let (body, fast) = (self.roomy[k].body.clone(), self.roomy[k].fast.clone());
+            for (bi, f) in fast.iter().enumerate() {
+                if let Some(f) = f {
+                    self.blocks[bi] = *f;
                 }
-                if (self.fused.is_some() || self.int_fused.is_some()) && k + 1 == block.code.len() {
-                    // Compiled with the branch ([`Gen::text_test`],
-                    // [`Gen::int_number_test`]).
-                    self.at += 1;
-                    continue;
-                }
-                match concat_taking(tir, i, block.code.get(k + 1)) {
-                    Some((dst, a, c)) => {
-                        let (x, y) = (self.addr_in(a), self.addr_in(c));
-                        let d = self.addr_out(dst);
-                        self.call_kernel(K::ConcatTake, &[d, x, y]);
-                        self.reload(dst);
-                        taken = true;
-                    }
-                    None => self.inst(i),
-                }
-                self.at += 1;
             }
-            self.term(bi as BlockId);
+            // Its ways out through cold blocks of their own: the values
+            // the copy holds are moved where the block after the loop
+            // wants them there, not between its head and its body.
+            let outs: Vec<usize> = (0..body.len())
+                .filter(|&bi| body[bi])
+                .flat_map(|bi| successors(self.fl, bi))
+                .filter(|&s| !body[s])
+                .collect();
+            for s in outs {
+                if self.blocks[s] != original[s] {
+                    continue;
+                }
+                let out = self.b.create_block();
+                self.b.switch_to_block(out);
+                self.b.set_cold_block(out);
+                self.b.ins().jump(original[s], &[]);
+                self.blocks[s] = out;
+            }
+            self.roomy_lists = (self.roomy[k].lists.iter().zip(&self.roomy[k].lens))
+                .map(|(&(l, _), &v)| (l, v))
+                .collect();
+            self.roomy_fixed = (self.roomy[k].fixed.iter())
+                .map(|&(v, x, _)| (v, x))
+                .collect();
+            for (bi, &inside) in body.iter().enumerate() {
+                if inside {
+                    self.block(bi);
+                }
+            }
+            self.roomy_lists.clear();
+            self.roomy_fixed.clear();
+            self.blocks = original;
+            // The loop it copies, run where its `add`s may want room:
+            // cold, after the code that runs, its copy the loop aligned.
+            for (bi, &inside) in body.iter().enumerate() {
+                if inside {
+                    self.b.set_cold_block(self.blocks[bi]);
+                }
+            }
+            self.counts.roomy = true;
         }
         self.fill_unwinds();
         // A failure: told in the context, the frame let go.
@@ -927,6 +943,137 @@ impl<'g, 'b> Gen<'g, 'b> {
         self.leave();
         let z = self.iconst(0);
         self.b.ins().return_(&[z]);
+    }
+
+    /// Compiles block `bi` of the flow into `self.blocks[bi]`.
+    fn block(&mut self, bi: usize) {
+        let tir = &self.fl.tir;
+        let bl = self.blocks[bi];
+        self.b.switch_to_block(bl);
+        for k in 0..self.roomy_fixed.len() {
+            let (v, x) = self.roomy_fixed[k];
+            self.b.def_var(v, x);
+        }
+        let block = &tir.blocks[bi];
+        // The number of its first instruction, over all blocks.
+        self.at = tir.blocks[..bi].iter().map(|b| b.code.len() as u32).sum();
+        let mut taken = false;
+        self.built_out = false;
+        self.fused = self.text_test(bi as BlockId);
+        self.int_fused = self.int_number_test(bi as BlockId);
+        self.runs = push_runs(self.fl, bi as BlockId);
+        for (k, i) in block.code.iter().enumerate() {
+            self.in_block = k;
+            self.unwind = block.unwind.get(k).copied().unwrap_or(0);
+            self.ret_out = match (i, &block.end) {
+                (Inst::Record { dst, .. }, Term::Ret { src })
+                    if k + 1 == block.code.len()
+                        && dst == src
+                        && self.ty(*dst) == tir.gives
+                        && !gives_word(self.l, self.fl) =>
+                {
+                    Some(*dst)
+                }
+                _ => None,
+            };
+            if std::mem::take(&mut taken) {
+                // The drop of what the concatenation before took.
+                self.at += 1;
+                continue;
+            }
+            if (self.fused.is_some() || self.int_fused.is_some()) && k + 1 == block.code.len() {
+                // Compiled with the branch ([`Gen::text_test`],
+                // [`Gen::int_number_test`]).
+                self.at += 1;
+                continue;
+            }
+            match concat_taking(tir, i, block.code.get(k + 1)) {
+                Some((dst, a, c)) => {
+                    let (x, y) = (self.addr_in(a), self.addr_in(c));
+                    let d = self.addr_out(dst);
+                    self.call_kernel(K::ConcatTake, &[d, x, y]);
+                    self.reload(dst);
+                    taken = true;
+                }
+                None => self.inst(i),
+            }
+            self.at += 1;
+        }
+        self.term(bi as BlockId);
+    }
+
+    /// Where the flow runs too deep: what it was given to keep dropped,
+    /// it fails.
+    fn too_deep(&mut self) {
+        let tir = &self.fl.tir;
+        let deep = self.b.ins().icmp_imm_s(
+            IntCC::UnsignedGreaterThanOrEqual,
+            self.depth,
+            MAX_DEPTH as i64,
+        );
+        let too_deep = self.b.create_block();
+        let go = self.b.create_block();
+        self.b.ins().brif(deep, too_deep, &[], go, &[]);
+        self.b.switch_to_block(too_deep);
+        self.b.set_cold_block(too_deep);
+        let owned: Vec<Reg> = (tir.inputs.iter().copied())
+            .filter(|&r| tir.regs[r as usize].own == Own::Owned)
+            .collect();
+        if !owned.is_empty() {
+            self.with_cold_frame(|g| {
+                for r in owned {
+                    let t = g.ty(r);
+                    g.count(t, Loc::Reg(r), false);
+                }
+            });
+        }
+        self.call_kernel(K::TooDeep, &[self.ctx]);
+        let failed = self.failed;
+        self.b.ins().jump(failed, &[]);
+        self.b.switch_to_block(go);
+    }
+
+    /// Where the flow runs so deep that a flow it runs in place would be
+    /// too deep (an [`Inst::Deep`] would fail: its depth is one of the
+    /// last `more + 1` below [`MAX_DEPTH`], `more` the most of its
+    /// `Deep`s), or deeper, it runs on the typed engine instead, from its
+    /// start, given what it was given, as a flow that is not compiled does
+    /// (the `Env`'s `interp`): that engine checks each `Deep` where it is,
+    /// so the flow fails as and where it would, and fails at its start
+    /// where it is too deep itself. Its code then checks none (spec/typed.md
+    /// §6.45): the depth is the same all through a run of it, so each
+    /// `Deep` holds wherever it is reached. Whether it has a `Deep`.
+    fn deep_on_typed(&mut self, params: &[V]) -> bool {
+        let most = (self.fl.tir.blocks.iter())
+            .flat_map(|b| b.code.iter())
+            .filter_map(|i| match *i {
+                Inst::Deep { more } => Some(i64::from(more)),
+                _ => None,
+            })
+            .max();
+        let Some(more) = most else {
+            return false;
+        };
+        // Too deep for a `Deep` of `more`: `depth + 1 > MAX_DEPTH - 1 -
+        // more`.
+        let lo = (MAX_DEPTH as i64 - 1 - more).max(0);
+        let near = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::UnsignedGreaterThanOrEqual, self.depth, lo);
+        let typed = self.b.create_block();
+        let go = self.b.create_block();
+        self.b.ins().brif(near, typed, &[], go, &[]);
+        self.b.switch_to_block(typed);
+        self.b.set_cold_block(typed);
+        let (_, arity) = passes(self.l, self.fl);
+        let sig = self.flow_sig(arity);
+        let f = self.b.ins().load(I64, mem(), self.env, ENV_INTERP);
+        let call = self.b.ins().call_indirect(sig, f, params);
+        let r = self.b.inst_results(call)[0];
+        self.b.ins().return_(&[r]);
+        self.b.switch_to_block(go);
+        true
     }
 
     /// Lets the flow's frame go: the stack's top where it was when the
@@ -2389,6 +2536,10 @@ impl<'g, 'b> Gen<'g, 'b> {
                     self.set(dst, b);
                 }
             }
+            Inst::Push { list, val, .. } if self.roomy_lists.iter().any(|l| l.0 == list) => {
+                let len = self.roomy_lists.iter().find(|l| l.0 == list).map(|l| l.1);
+                self.push_known(list, val, len.expect("a list"));
+            }
             Inst::Push { list, val, .. } => match self.runs[self.in_block] {
                 0 => self.push(i, list, val),
                 IN_RUN => self.push_in_run(list, val),
@@ -2562,18 +2713,9 @@ impl<'g, 'b> Gen<'g, 'b> {
                 let r = self.b.ins().ireduce(I8, r);
                 self.set(dst, r);
             }
-            Inst::Deep { more } => {
-                // As the flow run in place would see it: one deeper (the
-                // depth is this flow's, one more than it was before it),
-                // made from `more` levels below this flow's own.
-                let ok = self.b.ins().icmp_imm_s(
-                    IntCC::UnsignedLessThanOrEqual,
-                    self.level,
-                    MAX_DEPTH as i64 - 1 - i64::from(more),
-                );
-                let z = self.iconst(0);
-                self.check(ok, fail::DEEP, z, z);
-            }
+            // Holds wherever it is: the flow runs on the typed engine where
+            // it would not ([`Gen::deep_on_typed`]).
+            Inst::Deep { .. } => {}
             Inst::Tick { counter, msg } => {
                 let n = self.get(counter);
                 let n = self.b.ins().iadd_imm_s(n, 1);
@@ -3486,6 +3628,55 @@ impl<'g, 'b> Gen<'g, 'b> {
         self.b.block_params(done)[0]
     }
 
+    /// Whether loop `k` of [`Gen::roomy`] can run its copy whose `add`s
+    /// check nothing: each of its lists held once, with room for the most
+    /// items the loop can add to it. The loop goes on while its counter
+    /// (`ctr`, one more each round) is below (or at most) `bnd`: it runs at
+    /// most `bnd - ctr` rounds (one more when at most), each adding at most
+    /// as many items to a list as it has `add`s to it ([`roomy_loops`]).
+    /// Computed without overflow: a count that would overflow is no.
+    fn roomy_test(&mut self, k: usize) -> V {
+        let (ctr, bnd, le) = (self.roomy[k].ctr, self.roomy[k].bnd, self.roomy[k].le);
+        let lists = self.roomy[k].lists.clone();
+        // The values the loop never writes, as it starts.
+        let vars: Vec<(Variable, bool)> = (self.roomy[k].fixed_regs.iter())
+            .filter(|&&(r, _)| self.const_ints[r as usize].is_none())
+            .filter_map(|&(r, read)| self.var(r).map(|(v, _)| (v, read)))
+            .collect();
+        let fixed: Vec<(Variable, V, bool)> = (vars.into_iter())
+            .map(|(v, read)| (v, self.b.use_var(v), read))
+            .collect();
+        self.roomy[k].fixed = fixed;
+        let c = self.get(ctr);
+        let n = self.get(bnd);
+        let (d, o1) = self.b.ins().ssub_overflow(n, c);
+        let (rounds, bad) = match le {
+            true => {
+                let one = self.iconst(1);
+                let (d, o2) = self.b.ins().sadd_overflow(d, one);
+                (d, self.b.ins().bor(o1, o2))
+            }
+            false => (d, o1),
+        };
+        let mut ok = self.b.ins().icmp_imm_s(IntCC::Equal, bad, 0);
+        for (list, adds) in lists {
+            let b = self.get(list);
+            let count = self.b.ins().load(I64, mem(), b, 0);
+            let len = self.b.ins().load(I64, mem(), b, LIST_LEN as i32);
+            let cap = self.b.ins().load(I64, mem(), b, (LIST_LEN + 8) as i32);
+            let room = self.b.ins().isub(cap, len);
+            let a = self.iconst(i64::from(adds));
+            let (need, o) = self.b.ins().smul_overflow(rounds, a);
+            let fits = self.b.ins().icmp(IntCC::SignedLessThanOrEqual, need, room);
+            let once = self.b.ins().icmp_imm_s(IntCC::Equal, count, 1);
+            let not_o = self.b.ins().icmp_imm_s(IntCC::Equal, o, 0);
+            let all = self.b.ins().band(fits, once);
+            let all = self.b.ins().band(all, not_o);
+            ok = self.b.ins().band(ok, all);
+        }
+        ok
+    }
+
     /// `add val to list`: in place when the list's block is held once and
     /// has room, else through the typed engine (which copies or grows it).
     fn push(&mut self, i: &Inst, list: Reg, val: Reg) {
@@ -3580,6 +3771,25 @@ impl<'g, 'b> Gen<'g, 'b> {
         self.transfer(Loc::At(p, LIST_ITEMS as i32), Loc::Reg(val), size);
         let len1 = self.b.ins().iadd_imm_s(len, 1);
         self.b.ins().store(mem(), len1, b, LIST_LEN as i32);
+        self.counts.inline += 1;
+    }
+
+    /// `add val to list` in the copy of a loop whose `add`s check nothing
+    /// ([`roomy_loops`]): the list's length kept in variable `len` all
+    /// through the loop (it alone changes it), written to the list too.
+    fn push_known(&mut self, list: Reg, val: Reg, len: Variable) {
+        let Kind::List { item } = self.kind(list) else {
+            unreachable!("a list")
+        };
+        let size = self.l.get(*item).size;
+        let b = self.get(list);
+        let n = self.b.use_var(len);
+        let off = self.b.ins().imul_imm_s(n, size as i64);
+        let p = self.b.ins().iadd(b, off);
+        self.transfer(Loc::At(p, LIST_ITEMS as i32), Loc::Reg(val), size);
+        let n1 = self.b.ins().iadd_imm_s(n, 1);
+        self.b.ins().store(mem(), n1, b, LIST_LEN as i32);
+        self.b.def_var(len, n1);
         self.counts.inline += 1;
     }
 
@@ -3775,7 +3985,36 @@ impl<'g, 'b> Gen<'g, 'b> {
         match tir.blocks[bi as usize].end {
             Term::Jmp(t) => {
                 let to = self.blocks[t as usize];
-                self.b.ins().jump(to, &[]);
+                match self.roomy_pre[bi as usize] {
+                    Some(k) => {
+                        let ok = self.roomy_test(k);
+                        let fast = self.roomy[k].fast[t as usize].expect("the loop's head");
+                        // The copy entered through a block of its own, the
+                        // values its loop reads given to it anew: held
+                        // where that loop wants them, apart from where
+                        // the other copy, which calls the kernel, holds
+                        // them.
+                        let enter = self.b.create_block();
+                        let mut args = vec![];
+                        for f in self.roomy[k].fixed.iter_mut().filter(|f| f.2) {
+                            let ty = self.b.func.dfg.value_type(f.1);
+                            args.push(f.1.into());
+                            f.1 = self.b.append_block_param(enter, ty);
+                        }
+                        self.b.ins().brif(ok, enter, &args, to, &[]);
+                        self.b.switch_to_block(enter);
+                        for j in 0..self.roomy[k].lists.len() {
+                            let (l, v) = (self.roomy[k].lists[j].0, self.roomy[k].lens[j]);
+                            let b = self.get(l);
+                            let n = self.b.ins().load(I64, mem(), b, LIST_LEN as i32);
+                            self.b.def_var(v, n);
+                        }
+                        self.b.ins().jump(fast, &[]);
+                    }
+                    None => {
+                        self.b.ins().jump(to, &[]);
+                    }
+                }
             }
             Term::Br { cond, t, f } => {
                 if let Some((x, lo, hi, inside, outside)) = self.range_test(bi) {
@@ -4522,6 +4761,303 @@ fn loop_heads(fl: &Flow) -> Vec<Option<BlockId>> {
         }
     }
     heads
+}
+
+/// A loop whose `add`s to some lists have their room made before it
+/// ([`roomy_loops`]).
+#[derive(Clone)]
+struct Roomy {
+    /// The block before the loop, which makes the room and goes to its
+    /// head.
+    pre: BlockId,
+    /// The loop's counter and bound: it goes on while `ctr < bnd` (or `ctr
+    /// <= bnd`, `le`).
+    ctr: Reg,
+    bnd: Reg,
+    le: bool,
+    /// The lists, each with how many `add`s to it the loop has.
+    lists: Vec<(Reg, u32)>,
+    /// The loop's blocks.
+    body: Vec<bool>,
+    /// The registers the loop never writes, each with whether it reads
+    /// it (its lists' are written only by its `add`s, which in its copy
+    /// write the list's block, never the register).
+    fixed_regs: Vec<(Reg, bool)>,
+    /// Their values as the loop starts, those held in machine registers,
+    /// with whether the loop reads them ([`Gen::roomy_test`]).
+    fixed: Vec<(Variable, V, bool)>,
+    /// The copy of each of the loop's blocks ([`Gen::new`]).
+    fast: Vec<Option<Block>>,
+    /// For each list, the variable holding its length in that copy.
+    lens: Vec<Variable>,
+}
+
+/// The successors of block `b` of `fl`.
+fn successors(fl: &Flow, b: usize) -> Vec<usize> {
+    let tir = &fl.tir;
+    match tir.blocks[b].end {
+        Term::Jmp(t) => vec![t as usize],
+        Term::Br { t, f, .. } => vec![t as usize, f as usize],
+        Term::Switch { table, .. } => tir.switches[table as usize]
+            .cases
+            .iter()
+            .map(|c| c.1 as usize)
+            .chain(std::iter::once(
+                tir.switches[table as usize].default as usize,
+            ))
+            .collect(),
+        _ => vec![],
+    }
+}
+
+/// The registers instruction `i` reads, and those it writes (those it
+/// changes in place too).
+fn touched(tir: &Tir, i: &Inst) -> (Vec<Reg>, Vec<Reg>) {
+    let (used, written) = (
+        std::cell::RefCell::new(vec![]),
+        std::cell::RefCell::new(vec![]),
+    );
+    tir.defs_uses(i, &mut |r| used.borrow_mut().push(r), &mut |r| {
+        written.borrow_mut().push(r)
+    });
+    let mut written = written.into_inner();
+    if let Inst::Tick { counter: r, .. }
+    | Inst::Push { list: r, .. }
+    | Inst::Reserve { list: r, .. }
+    | Inst::TableSet { table: r, .. }
+    | Inst::TableRemove { table: r, .. } = *i
+    {
+        written.push(r);
+    }
+    (used.into_inner(), written)
+}
+
+/// The loops whose `add`s can check nothing (spec/typed.md §6.45): a loop
+/// that lowering gave room before it (`Reserve`, §6.26), whose `add`s to a
+/// list are all the loop does with that list. Each such loop is compiled
+/// twice ([`Gen::flow`]): its copy, entered when [`Gen::roomy_test`] finds
+/// the room there, adds without looking at the list's count or room.
+///
+/// That copy is right when, as checked here:
+///
+/// - the block before the loop ends with the `Reserve`s, then goes to the
+///   loop's head, which is entered from nowhere else, and each other block
+///   of the loop only from the loop;
+/// - the head compares the counter with the bound (`ctr < bnd` or `ctr <=
+///   bnd`, as integers) and goes on into the loop when it holds;
+/// - the bound is written nowhere in the loop, and the counter only by one
+///   `Step` of one (no overflow: lowering made it), in a block every way
+///   back to the head goes through;
+/// - no block runs twice in a round (the loop holds no loop);
+/// - the loop reads and writes a list only to add to it (`add x to list`,
+///   `x` another register).
+///
+/// Then a round adds at most as many items to a list as the loop has
+/// `add`s to it, the loop runs at most as many rounds as the counter has
+/// steps to the bound, and the list held once stays held once.
+fn roomy_loops(fl: &Flow, const_ints: &[Option<i64>]) -> Vec<Roomy> {
+    let tir = &fl.tir;
+    let n = tir.blocks.len();
+    let mut preds = vec![vec![]; n];
+    for b in 0..n {
+        for s in successors(fl, b) {
+            preds[s].push(b);
+        }
+    }
+    let mut out = vec![];
+    for pre in 0..n {
+        let Term::Jmp(h) = tir.blocks[pre].end else {
+            continue;
+        };
+        let h = h as usize;
+        let reserved: Vec<Reg> = (tir.blocks[pre].code.iter().rev())
+            .map_while(|i| match *i {
+                Inst::Reserve { list, .. } => Some(list),
+                _ => None,
+            })
+            .collect();
+        if reserved.is_empty() || h <= pre {
+            continue;
+        }
+        let head = &tir.blocks[h];
+        let (
+            &[
+                Inst::ICmp {
+                    op,
+                    exact: true,
+                    dst,
+                    a: ctr,
+                    b: bnd,
+                },
+            ],
+            Term::Br { cond, t, f },
+        ) = (&head.code[..], head.end)
+        else {
+            continue;
+        };
+        let le = match op {
+            CmpOp::Lt => false,
+            CmpOp::Le => true,
+            _ => continue,
+        };
+        let (t, f) = (t as usize, f as usize);
+        if cond != dst || ctr == bnd || t == h {
+            continue;
+        }
+        let latches: Vec<usize> = preds[h].iter().copied().filter(|&p| p >= h).collect();
+        if latches.is_empty() {
+            continue;
+        }
+        let mut body = vec![false; n];
+        body[h] = true;
+        let mut work = latches.clone();
+        while let Some(b) = work.pop() {
+            if std::mem::replace(&mut body[b], true) {
+                continue;
+            }
+            work.extend(preds[b].iter().copied());
+        }
+        if !body[t] || body[f] || body[pre] {
+            continue;
+        }
+        // Entered at its head, from `pre` alone.
+        let outside = |b: usize, p: usize| !body[p] && !(b == h && p == pre);
+        if (0..n).any(|b| body[b] && preds[b].iter().any(|&p| outside(b, p))) {
+            continue;
+        }
+        // No block twice in a round: no cycle once the ways back to the
+        // head are taken away.
+        let mut state = vec![0u8; n];
+        let mut cyclic = false;
+        let mut stack = vec![(t, 0usize)];
+        state[t] = 1;
+        while let Some(top) = stack.last_mut() {
+            let (b, k) = *top;
+            let ss = successors(fl, b);
+            if k == ss.len() {
+                state[b] = 2;
+                stack.pop();
+                continue;
+            }
+            top.1 += 1;
+            let s = ss[k];
+            if s == h || !body[s] {
+                continue;
+            }
+            match state[s] {
+                0 => {
+                    state[s] = 1;
+                    stack.push((s, 0));
+                }
+                1 => {
+                    cyclic = true;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        if cyclic {
+            continue;
+        }
+        // The counter's one step, the bound never written, and what the
+        // loop does with each list.
+        let mut step = None;
+        let mut sound = true;
+        let mut adds: Vec<(Reg, u32)> = reserved.iter().map(|&l| (l, 0)).collect();
+        let (mut reads, mut writes) = (vec![false; tir.regs.len()], vec![false; tir.regs.len()]);
+        for b in (0..n).filter(|&b| body[b]) {
+            tir.term_uses(&tir.blocks[b].end, &mut |r| reads[r as usize] = true);
+            for i in &tir.blocks[b].code {
+                let (used, written) = touched(tir, i);
+                used.iter().for_each(|&r| reads[r as usize] = true);
+                written.iter().for_each(|&r| writes[r as usize] = true);
+                if written.contains(&bnd) {
+                    sound = false;
+                }
+                if written.contains(&ctr) {
+                    match *i {
+                        Inst::Int {
+                            op: IntOp::Step,
+                            dst,
+                            a,
+                            b: one,
+                        } if dst == ctr
+                            && a == ctr
+                            && const_ints[one as usize] == Some(1)
+                            && step.is_none() =>
+                        {
+                            step = Some(b)
+                        }
+                        _ => sound = false,
+                    }
+                }
+                for (l, k) in adds.iter_mut() {
+                    if !used.contains(l) && !written.contains(l) {
+                        continue;
+                    }
+                    match *i {
+                        Inst::Push { list, val, .. } if list == *l && val != *l => {
+                            *k = k.saturating_add(1)
+                        }
+                        // Read or written otherwise: not this list.
+                        _ => *k = u32::MAX,
+                    }
+                }
+            }
+            tir.term_uses(&tir.blocks[b].end, &mut |r| {
+                for (l, k) in adds.iter_mut() {
+                    if *l == r {
+                        *k = u32::MAX;
+                    }
+                }
+            });
+        }
+        let (Some(s), true) = (step, sound) else {
+            continue;
+        };
+        // Every way from the loop's first block back to its head goes
+        // through the step.
+        let mut seen = vec![false; n];
+        let mut work = vec![t];
+        let mut around = false;
+        while let Some(b) = work.pop() {
+            if b == s || std::mem::replace(&mut seen[b], true) {
+                continue;
+            }
+            if latches.contains(&b) {
+                around = true;
+                break;
+            }
+            work.extend(successors(fl, b).into_iter().filter(|&x| body[x] && x != h));
+        }
+        if around {
+            continue;
+        }
+        let lists: Vec<(Reg, u32)> = adds
+            .into_iter()
+            .filter(|&(l, k)| k != 0 && k != u32::MAX && l != ctr && l != bnd)
+            .collect();
+        if lists.is_empty() {
+            continue;
+        }
+        let fixed_regs = (0..tir.regs.len() as Reg)
+            .filter(|&r| !writes[r as usize] || lists.iter().any(|l| l.0 == r))
+            .map(|r| (r, reads[r as usize]))
+            .collect();
+        out.push(Roomy {
+            pre: pre as BlockId,
+            ctr,
+            bnd,
+            le,
+            lists,
+            body,
+            fixed_regs,
+            fixed: vec![],
+            fast: vec![],
+            lens: vec![],
+        });
+    }
+    out
 }
 
 /// For each register of the flow, how many instructions and ends of blocks

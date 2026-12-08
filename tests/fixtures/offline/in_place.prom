@@ -56,6 +56,17 @@ flow appended n as integer, gives list of list of integer:
 flow small n as integer, gives integer:
     finish with n + 1
 
+# Two flows run in place, one inside the other, at every level: run on
+# the typed engine where they would be too deep (spec/typed.md §6.45).
+flow smaller n as integer, gives integer:
+    finish with (run small with n: n) - 1
+
+flow two n as integer, gives integer:
+    set m to run smaller with n: n
+    if n is 0:
+        finish with m
+    finish with (run two with n: n - 1) + m - n
+
 flow down n as integer, gives integer:
     if n is 0:
         finish with 0
@@ -156,6 +167,18 @@ test "a flow run in place one level too deep (fails on purpose)" for down:
 test "a flow run in place at the very limit" for down:
     n: 999
     expect result: 999
+
+test "two flows run in place, not too deep" for two:
+    n: 990
+    expect result: 0
+
+test "two flows run in place at the very limit" for two:
+    n: 997
+    expect result: 0
+
+test "two flows run in place one level too deep (fails on purpose)" for two:
+    n: 998
+    expect result: 0
 
 test "texts cut into pieces" for pieces:
     s: "a,bé, longer than fourteen bytes ,\r\n  x \nlast line with é and more,"

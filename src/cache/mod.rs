@@ -663,8 +663,10 @@ pub(crate) fn entry_path(root: &Path, kind: &str, _: &str, _: &str) -> PathBuf {
 /// `prom-cache 17` (before quoted text where an answer is wanted was made
 /// that answer, PROM-102), `prom-cache 18` (before native code compared
 /// integers as integers first in branches and counted lists and choices
-/// that never change with one test, §6.43).
-const MAGIC: &[u8] = b"prom-cache 19\n";
+/// that never change with one test, §6.43), `prom-cache 19` (before
+/// loops whose lists have room for all their rounds ran a copy whose `add`s
+/// check nothing, and flows checked how deep they run once, §6.45).
+const MAGIC: &[u8] = b"prom-cache 20\n";
 
 /// An entry: the magic line, the key, the source text, a checksum of the
 /// payload ([`bytes::sum`]), then the payload.
