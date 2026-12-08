@@ -6,6 +6,25 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-08
+
+The front end written in prom gives its results back to Rust for much
+less, as `prom lsp --selfhost` runs it, and calls are cheaper on the
+typed virtual machine, which the browser playground runs. On Apple M1
+Max, measured the same way as 0.13.0
+(`bench/results/0.14.0-darwin-arm64.json`): on `native`, the lexer phase
+of `selfhost/` 14.4 → 6.9 ms (6.0x → 2.9x Rust), the parser 12.9 → 8.1
+ms (3.8x → 2.4x), the checker 14.2 → 10.2 ms (3.1x → 2.2x); on `vm`, the
+lexer 25.1 → 18.5 ms, the parser 28.0 → 23.4, the checker 22.6 → 18.6,
+and `fib` 10.0x → 8.4x Rust. A process that runs the lexer again and
+again no longer grows. `prom check --selfhost`, which makes no tree a
+`Value`, is 25.8 → 25.0 ms on `native`. Quoted text spelled like an
+answer is that answer on every engine. `choices` measured 5-7% slower
+in this run, with Rust's own `choices` 3% slower; the alternated series
+of each step found it within the machine's noise. No other program is
+slower than in 0.13.0 beyond the machine's noise. The cache's formats
+changed, so caches are written again once.
+
 ### Changed
 
 - The prom lexer is faster as `prom::selfhost::Session` runs it (PROM-100,

@@ -31,3 +31,4 @@ release with the last one on one machine, not with CI.
 | `0.11.0-darwin-arm64.json` | the release commit of 0.11.0, Apple M1 Max, a developer machine shared with other work (load average 6-9) |
 | `0.12.0-darwin-arm64.json` | the release commit of 0.12.0, Apple M1 Max, a developer machine shared with other work |
 | `0.13.0-darwin-arm64.json` | the release commit of 0.13.0, Apple M1 Max, a developer machine shared with other work |
+| `0.14.0-darwin-arm64.json` | the release commit of 0.14.0, Apple M1 Max, a developer machine shared with other work |
