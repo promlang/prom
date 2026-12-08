@@ -1,0 +1,21 @@
+# expect: E0250
+# Only quoted text written out is an answer (spec/core.md §4.2): a text
+# worked out, or held by a variable, is not, even when it is spelled like
+# one. Pick the answer for it with `when`.
+colour is one of:
+    red
+    green
+
+paint has:
+    tint: colour
+    name: text
+
+flow written t as text, gives paint:
+    finish with paint { tint: t, name: "x" }
+
+flow joined, gives colour:
+    finish with "gr" + "een"
+
+flow held, gives colour:
+    set t to "green"
+    finish with t

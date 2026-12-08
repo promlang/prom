@@ -2292,6 +2292,17 @@ impl<'a> Checker<'a> {
                 self.bare_option(ctx, e, *c, text);
                 self.note(e, &target);
             }
+            // Any other quoted text is not an answer.
+            (ExprKind::Str(text), Ty::Choice(_)) => {
+                self.note(e, &target);
+                let shown = self.show(&target);
+                let written = crate::trace::quote(text);
+                self.err(
+                    "E0261",
+                    e.span,
+                    format!("`{written}` is not one of the answers ({shown})"),
+                );
+            }
             (ExprKind::Var(name), Ty::Choice(c)) if ctx.lookup(name).is_none() => {
                 self.note(e, &target);
                 if self.choices[*c].options.contains(name) {
@@ -2309,12 +2320,19 @@ impl<'a> Checker<'a> {
                 let actual = self.type_of(ctx, e);
                 if !assignable(expected, &actual) {
                     let (a, b) = (self.show(expected), self.show(&actual));
+                    let text_for_answer = matches!(actual, Ty::Text)
+                        && matches!(target, Ty::Choice(c) if !self.is_variant(c));
                     let d = self.err("E0250", e.span, format!("expected {a}, found {b}"));
                     if let Ty::Opt(inner) = &actual
                         && assignable(expected, inner)
                     {
                         d.notes.push(
                             "the value may be missing; check it with `is not missing` first".into(),
+                        );
+                    }
+                    if text_for_answer {
+                        d.notes.push(
+                            "only quoted text spelled like an answer is that answer; pick the answer for a text with `when`".into(),
                         );
                     }
                 }

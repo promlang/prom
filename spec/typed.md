@@ -8181,7 +8181,10 @@ choice without fields (`tint: "green"` for `tint: colour`) is accepted by
 the checker and runs on `tree` and `vm-dyn`, but fails on the typed
 engines (`a value of another type than the checker's: expected an
 answer, got text`), on `origin/main` too. Left for a ticket of its own;
-`taken.prom` gives the answer as an input instead.
+`taken.prom` gives the answer as an input instead. Fixed by PROM-102: the
+lowering makes quoted text that the checker found to be an answer of a
+choice without fields that option, a constant (core.md §4.2), and
+`tests/fixtures/offline/quoted_answers.prom` covers it on every engine.
 
 ## 7. Migration
 

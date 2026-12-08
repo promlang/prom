@@ -77,6 +77,27 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   `descend` -2%, `records` +3%, the rest within 1%. `native` is
   unchanged. No cached format changed.
 
+### Fixed
+
+- Quoted text spelled like an answer, where a value of a choice without
+  fields is wanted, is that answer on every engine (PROM-102; spec/core.md
+  §4.2). `paint { tint: "green" }` with `tint: colour` passed the checker
+  and ran on `tree` and `vm-dyn`, but stopped on `vm` and `native` (the
+  default) with `expected an answer, got text`; the same for a copy made
+  with `with`, items of a list, `add`, values given to a flow, `finish
+  with`, `set`, `value_or` and fields of an option. Now the typed engines
+  make it the answer, and the dynamic ones (`tree`, `vm-dyn`,
+  `native-dyn`) do too, where before they kept a text that showed in
+  quotes in a failed test's result.
+- Quoted text that is not spelled like an answer, where a value of a
+  choice is wanted, is E0261 (`` `"purple"` is not one of the answers
+  (colour) ``), as in `when`; it was E0250. A text that is not written
+  out (a variable, `"gr" + "een"`) is still E0250, now with a note that
+  only quoted text spelled like an answer is that answer. The prom
+  checker (`selfhost/`) gives the same.
+- The cache's formats changed (`prom-cache 18`, `typed-native flow 18`),
+  so caches are written again once.
+
 ## [0.13.0] - 2026-12-07
 
 The typed virtual machine, which the browser playground runs, is much

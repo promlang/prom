@@ -1606,6 +1606,7 @@ impl<'p> Lower<'_, 'p, '_> {
         match &e.kind {
             ExprKind::Int(_) => Ty::Int,
             ExprKind::Float(_) => Ty::Num,
+            ExprKind::Str(_) if self.rt.quoted_answer(e) => Ty::Any,
             ExprKind::Str(_) => Ty::Text,
             ExprKind::Bool(_) => Ty::Bool,
             ExprKind::Var(n) => match loops.iter().rev().find(|(l, _)| l == n) {
@@ -2429,6 +2430,11 @@ impl<'p> Lower<'_, 'p, '_> {
         match &e.kind {
             ExprKind::Int(n) => Op::Const(self.konst(Value::Int(*n))),
             ExprKind::Float(f) => Op::Const(self.konst(Value::Num(*f))),
+            // Quoted text spelled like an answer, where a value of a choice
+            // is wanted: that answer (core.md §4.2).
+            ExprKind::Str(s) if self.rt.quoted_answer(e) => {
+                Op::Const(self.konst(Value::Choice(s.as_str().into())))
+            }
             ExprKind::Str(s) => Op::Const(self.konst(Value::text(s.as_str()))),
             ExprKind::Bool(b) => Op::Const(self.konst(Value::Bool(*b))),
             ExprKind::Missing => Op::Const(self.konst(Value::Missing)),

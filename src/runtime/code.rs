@@ -598,6 +598,11 @@ impl<'p> Compiler<'_, 'p, '_> {
         match &e.kind {
             ExprKind::Int(n) => Ex::Const(Value::Int(*n)),
             ExprKind::Float(f) => Ex::Const(Value::Num(*f)),
+            // Quoted text spelled like an answer, where a value of a choice
+            // is wanted: that answer (core.md §4.2).
+            ExprKind::Str(s) if self.rt.quoted_answer(e) => {
+                Ex::Const(Value::Choice(s.as_str().into()))
+            }
             ExprKind::Str(s) => Ex::Text(Value::text(s.as_str())),
             ExprKind::Bool(b) => Ex::Const(Value::Bool(*b)),
             ExprKind::Missing => Ex::Const(Value::Missing),

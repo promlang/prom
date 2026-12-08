@@ -1,0 +1,28 @@
+# expect: E0261
+# Quoted text where a value of a choice is wanted is that answer only when
+# it is spelled like one (spec/core.md §4.2): any other is not an answer.
+colour is one of:
+    red
+    green
+    "light blue"
+
+paint has:
+    tint: colour
+    tints: list of colour
+    name: text
+
+flow written, gives paint:
+    finish with paint { tint: "purple", tints: ["red", "Green"], name: "x" }
+
+flow copied p as paint, gives paint:
+    finish with p with tint: "light-blue"
+
+flow alone, gives colour:
+    finish with "blue"
+
+flow compared c as colour, gives yes/no:
+    finish with c is "purple"
+
+flow called, gives yes/no:
+    set r to run compared with c: "purple"
+    finish with r

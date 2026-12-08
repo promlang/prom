@@ -1206,6 +1206,8 @@ flow check_expr scene as checker.scene and w as statements.walk and value as exp
         if choice:
             if value.value is one of (run options_of with symbols: scene.symbols, ty: target):
                 finish with run bare_option with scene: scene, w: w, value: value, choice: target, label: value.value
+            # Any other quoted text is not an answer.
+            finish with run err with scene: scene, w: w, code: "E0261", at: (run span_of with scene: scene, value: value), message: "`" + (run quote with t: value.value) + "` is not one of the answers (" + (run shown with ty: target) + ")", notes: []
     when value is "name":
         set found to run statements.lookup with w: w, name: value.name
         if found.kind is "":
@@ -1249,6 +1251,11 @@ flow not_expected scene as checker.scene and w as statements.walk and value as e
     set notes to []
     if starts_with(actual, "optional ") and (run assignable with expected: expected, actual: part(actual, 10, length(actual))):
         add "the value may be missing; check it with `is not missing` first" to notes
+    set target to expected
+    if starts_with(expected, "optional "):
+        set target to part(expected, 10, length(expected))
+    if actual is "text" and (run is_choice with ty: target) and not (run is_variant with symbols: scene.symbols, ty: target):
+        add "only quoted text spelled like an answer is that answer; pick the answer for a text with `when`" to notes
     finish with run err with scene: scene, w: w, code: "E0250", at: (run span_of with scene: scene, value: value), message: "expected " + (run shown with ty: expected) + ", found " + (run shown with ty: actual), notes: notes
 
 # `{ kind: ask, name: "x" }` where a value of a choice with fields is

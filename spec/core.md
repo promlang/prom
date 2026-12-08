@@ -207,6 +207,8 @@ then write `answer is category`. Both ways give the same result: `when` must sti
 
 An answer may be written in quotes, here as on the `ask` line (§5.1): `"needs reply"   "A real person is waiting for an answer"`.
 
+**Quoted text where an answer is wanted.** Wherever a value of a choice is wanted (a field of a record written out, a copy made with `with`, an item of a list, a value given to a flow with `run ... with`, `finish with`, `set` of a variable of the choice, `add ... to` a list of it, the value after `is`), quoted text spelled like one of its answers *is* that answer: with `tint: colour`, `paint { tint: "green" }` is the same as `paint { tint: green }`, on every engine. This is the only way a text becomes an answer. Quoted text that is not spelled like an answer is an error (E0261), and so is a text that is not written out, such as a variable holding text or `"gr" + "een"` (E0250): pick the answer for it with `when`. (A `pretend` in a test is the exception: there, other quoted text is an answer outside the list, §5.4.) For a choice whose options carry fields, a value is written with its type, `step.done` (§5.13); quoted text, like a bare answer, is only for comparing.
+
 An option can also carry values of its own, written `question has:` with its fields below: see §5.13 (advanced).
 
 ### 4.3. Documents: `knowledge`

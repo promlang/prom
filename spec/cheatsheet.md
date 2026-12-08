@@ -45,6 +45,7 @@ A comment cannot go inside a prompt: a line like `# TODO` there is sent to the A
 |---|---|
 | `ask topic, answer is one of a, b, c:` + prompt | asks the AI to pick one of the choices, the answer goes into the variable `topic` |
 | `ask kind, answer is one of "needs reply", spam:` | an answer with spaces goes in quotes, and is used as written everywhere |
+| `paint { tint: "light blue" }` | where an answer is wanted, quoted text spelled like one *is* that answer; other text is an error |
 | `ask note, answer is text:` + prompt | asks the AI, answer is text |
 | `ask x about ticket and order, answer is T:` | lets the AI see only `ticket` and `order` |
 | `..., using fast` | uses the `fast` model from `prom.toml` |

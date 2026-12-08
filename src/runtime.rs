@@ -554,6 +554,21 @@ impl<'p, 'a> Runtime<'p, 'a> {
             .get_or_init(|| crate::check::types(self.p))
     }
 
+    /// Whether `e`, quoted text, is an answer: the checker found a value of
+    /// a choice without fields wanted there, and the text is spelled like
+    /// one of its answers (core.md §4.2). The dynamic engines make it the
+    /// answer, as the typed ones do.
+    pub(crate) fn quoted_answer(&self, e: &Expr) -> bool {
+        let ExprKind::Str(s) = &e.kind else {
+            return false;
+        };
+        let types = self.checked_types();
+        types.expr(e).is_some_and(|t| {
+            types.variant(t).is_none()
+                && matches!(types.get(t), crate::types::Type::Choice { options, .. } if options.iter().any(|o| o == s))
+        })
+    }
+
     /// The shape of the record type declared by `r` in module `m`.
     pub(crate) fn record_schema(&self, m: usize, r: &RecordDecl) -> Schema {
         self.record_shape(m, r, &mut vec![], true)

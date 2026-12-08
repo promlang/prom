@@ -1664,6 +1664,11 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
                 return dst;
             }
             (ExprKind::Int(n), Type::Number) => return self.konst(Konst::Int(*n), want),
+            (ExprKind::Str(s), Type::Choice { .. }) => {
+                if let Some(r) = self.option_of(want, s) {
+                    return r;
+                }
+            }
             (ExprKind::NewTable(_), Type::Table(_)) => return self.konst(Konst::EmptyTable, want),
             (ExprKind::Record { .. }, _) => {
                 let r = self.record(e, Some(want));
@@ -1692,7 +1697,12 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
         match &e.kind {
             ExprKind::Int(n) => self.konst(Konst::Int(*n), self.b.int),
             ExprKind::Float(f) => self.konst(Konst::Num(*f), self.b.num),
-            ExprKind::Str(s) => self.konst(Konst::Text(Text::constant(s.as_str())), self.b.text),
+            // Quoted text spelled like an answer, where the checker found
+            // a choice: that answer (core.md §4.2).
+            ExprKind::Str(s) => match self.checked(e).and_then(|t| self.option_of(t, s)) {
+                Some(r) => r,
+                None => self.konst(Konst::Text(Text::constant(s.as_str())), self.b.text),
+            },
             ExprKind::Bool(b) => self.konst(Konst::Bool(*b), self.b.bool_),
             ExprKind::Missing => self.konst(Konst::Missing, self.b.missing),
             ExprKind::NewTable(_) => match self.checked(e) {
@@ -1873,15 +1883,24 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
 
     /// The answer `n`: an option of the checker's choice, or a `dyn` one.
     fn answer(&mut self, e: &Expr, n: &str) -> Reg {
-        if let Some(t) = self.checked(e)
-            && let Type::Choice { options, .. } = self.get(t)
-            && self.types.variant(t).is_none()
-            && let Some(k) = options.iter().position(|o| o == n)
-        {
-            return self.konst(Konst::Option(k as u32), t);
+        if let Some(r) = self.checked(e).and_then(|t| self.option_of(t, n)) {
+            return r;
         }
         self.note(R_ANSWER);
         self.konst(Konst::Dyn(Value::Choice(n.into())), self.b.dyn_)
+    }
+
+    /// The answer `n` as a value of `t`, a choice without fields that has
+    /// it among its options; `None` for any other type or text.
+    fn option_of(&mut self, t: TypeId, n: &str) -> Option<Reg> {
+        let Type::Choice { options, .. } = self.get(t) else {
+            return None;
+        };
+        if self.types.variant(t).is_some() {
+            return None;
+        }
+        let k = options.iter().position(|o| o == n)?;
+        Some(self.konst(Konst::Option(k as u32), t))
     }
 
     /// `a.b` whose first name is not a value: an option of a choice with

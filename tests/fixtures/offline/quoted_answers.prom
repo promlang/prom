@@ -1,0 +1,162 @@
+# Quoted text spelled like an answer is that answer (spec/core.md §4.2,
+# PROM-102): where a value of a choice without fields is wanted, `"green"`
+# is `green`, on every engine. In a record written out, with and without
+# its type, a field left optional, a copy made with `with`, a list, a list
+# added to, a table, a value given to a flow, `finish with`, `set`,
+# `value_or`, a field of an option of a choice with fields, comparisons
+# and `when`; answers with spaces too. The tests that fail on purpose show
+# what was made.
+
+colour is one of:
+    red
+    green
+    "light blue"
+
+paint has:
+    tint: colour
+    shade: colour, optional
+    tints: list of colour
+    name: text
+
+mark is one of:
+    dot has:
+        tint: colour
+        size: integer
+    none
+
+flow written, gives paint:
+    set p to paint { tint: "green", tints: ["red", "light blue"], name: "written" }
+    finish with p
+
+flow untyped, gives list of paint:
+    finish with [{ tint: "light blue", tints: [], name: "a" }, paint { tint: "red", shade: "green", tints: [green, "red"], name: "b" }]
+
+flow as_block, gives paint:
+    finish with paint:
+        tint: "light blue"
+        shade: "red"
+        tints: ["green"]
+        name: "block"
+
+flow copied p as paint, gives paint:
+    finish with p with tint: "light blue", shade: "green"
+
+flow given start as list of colour, gives list of colour:
+    set out to start
+    add "red" to out
+    add "light blue" to out
+    add green to out
+    finish with out
+
+flow alone, gives colour:
+    finish with "light blue"
+
+flow maybe n as integer, gives colour, optional:
+    if n > 0:
+        finish with "green"
+    finish with missing
+
+flow changed p as paint, gives colour:
+    set c to p.tint
+    set c to "light blue"
+    finish with c
+
+flow fallback p as paint, gives colour:
+    finish with value_or(p.shade, "green")
+
+flow tabled, gives colour:
+    set t to table of colour
+    set t["a"] to "green"
+    finish with value_or(t["a"], "red")
+
+flow dotted n as integer, gives mark:
+    if n > 0:
+        finish with mark.dot { tint: "light blue", size: n }
+    finish with mark.none
+
+flow named c as colour, gives text:
+    if c is "light blue":
+        finish with "pale"
+    when c is "red":
+        finish with "warm"
+    otherwise:
+        if c is one of "green", "light blue":
+            finish with "cool"
+        finish with "?"
+
+flow called, gives text:
+    set a to run named with c: "light blue"
+    set b to run named with c: "red"
+    set c to run named with c: "green"
+    finish with a + " " + b + " " + c
+
+flow counted, gives integer:
+    set p to run written
+    set n to 0
+    set all to p.tints
+    add p.tint to all
+    add "green" to all
+    for each t in all:
+        if t is "light blue":
+            set n to n + 100
+        else if t is green:
+            set n to n + 10
+        else:
+            set n to n + 1
+    finish with n
+
+test "a record written out" for written:
+    expect result: { tint: green, tints: [red, "light blue"], name: "written" }
+
+test "a record written out, the same with quotes" for written:
+    expect result: { tint: "green", tints: ["red", "light blue"], name: "written" }
+
+test "records with and without their type (fails on purpose: the result shows it)" for untyped:
+    expect result: []
+
+test "a record as a block" for as_block:
+    expect result: { tint: "light blue", shade: red, tints: [green], name: "block" }
+
+test "a copy" for copied:
+    p: { tint: red, tints: [], name: "p" }
+    expect result: { tint: "light blue", shade: green, tints: [], name: "p" }
+
+test "a list added to (fails on purpose: the result shows it)" for given:
+    start: ["green"]
+    expect result: []
+
+test "finished with" for alone:
+    expect result: "light blue"
+
+test "finished with, optional" for maybe:
+    n: 1
+    expect result: green
+
+test "finished with missing" for maybe:
+    n: 0
+    expect result: missing
+
+test "set" for changed:
+    p: { tint: red, tints: [], name: "p" }
+    expect result: "light blue"
+
+test "value_or" for fallback:
+    p: { tint: red, tints: [], name: "p" }
+    expect result: green
+
+test "a table" for tabled:
+    expect result: green
+
+test "a field of an option (fails on purpose: the result shows it)" for dotted:
+    n: 3
+    expect result: { kind: none }
+
+test "compared" for named:
+    c: "light blue"
+    expect result: "pale"
+
+test "given to a flow" for called:
+    expect result: "pale warm cool"
+
+test "counted" for counted:
+    expect result: 212
