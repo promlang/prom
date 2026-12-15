@@ -89,6 +89,34 @@ flow names s as text, gives list of text:
         add part(l, 2, length(l)) to out
     finish with out
 
+# Names read as the lexer reads them (spec/typed.md §6.48): a character
+# at a time, tested by `is_letter`, `is_numeric` and `is_mark` and
+# compared with "_" (a text that is only ever one character or none, held
+# in one word in native code), chosen by `when`, measured, joined and
+# added to a list; out of range too (no character).
+flow words_read s as text, gives list of text:
+    set out to []
+    set col to 0
+    repeat while col <= length(s) + 1:
+        set c to part(s, col, col)
+        set next to col + 1
+        when c is " ":
+            add "space" to out
+        when c is "_" or "é" or "":
+            add "[" + c + "]" + text_of(length(c)) to out
+        otherwise:
+            set going to yes
+            repeat while going and next <= length(s) + 1:
+                set d to part(s, next, next)
+                if is_letter(d) or d is "_" or is_numeric(d) or is_mark(d):
+                    set next to next + 1
+                else:
+                    set going to no
+            add text_of(col) + ":" + part(s, col, next - 1) to out
+        set col to next
+    finish with out
+
+
 test "parts of texts kept in place and of views" for pieces:
     s: "abc é\nshort\na view longer than fourteen bytes\nñandú, a longer text\n0123456789abcdefghij\nends at the very end of its string"
     expect result: []
@@ -124,3 +152,15 @@ test "texts against many cases" for kinds:
 test "long lines, some not ASCII" for line_starts:
     s: "  plain ASCII line that is long enough\n    ñandú — a line that is not ASCII and long\n\nshort\n  é\n  the last line, ASCII again"
     expect result: ["pl:38", "ña:45", ":0", "sh:5", "é:3", "th:28"]
+
+test "names read a character at a time, from a text kept in place" for words_read:
+    s: "a_b c9"
+    expect result: ["[]0", "1:a_b", "space", "5:c9", "[]0"]
+
+test "names read a character at a time, from a long view" for words_read:
+    s: "set name_2 to value_of x"
+    expect result: ["[]0", "1:set", "space", "5:name_2", "space", "12:to", "space", "15:value_of", "space", "24:x", "[]0"]
+
+test "names read a character at a time, not ASCII" for words_read:
+    s: "_ñandú é x\u{301}y z"
+    expect result: ["[]0", "[_]1", "2:ñandú", "space", "[é]1", "space", "10:x́y", "space", "14:z", "[]0"]

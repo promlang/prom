@@ -525,6 +525,18 @@ pub(super) struct Gen<'g, 'b> {
     /// integer: arithmetic with it is made for it (`rem(x, 2)` a mask, `x
     /// + 1` checked by a comparison).
     const_ints: Vec<Option<i64>>,
+    /// For each text held in words that is only ever one character or
+    /// none ([`one_char_regs`]): its second word and its data word are
+    /// always zero, so only its first word is held (the lengths and the
+    /// character's bytes), and the tests of it read that word alone.
+    chars: Vec<bool>,
+    /// For each input text held in words that the flow never writes and
+    /// reads one character of at a time (`part(line, col, col)`,
+    /// [`char_view_regs`]): two variables set once where the flow starts,
+    /// the address of its first byte and how many bytes it has, when it is
+    /// a view of a shared string all ASCII (else 0 and 0). A character is
+    /// then read with one comparison and one load ([`Gen::part_text`]).
+    char_views: Vec<Option<[Variable; 2]>>,
     /// For each register, how many instructions and ends of blocks read it.
     uses: Vec<u32>,
     /// For each block that is the head of a loop and ends in a branch to
@@ -606,6 +618,11 @@ impl<'g, 'b> Gen<'g, 'b> {
         let blocks = fl.tir.blocks.iter().map(|_| b.create_block()).collect();
         let const_texts = const_texts(fl);
         let const_ints = const_ints(fl);
+        let chars = one_char_regs(fl, &held);
+        let char_views = char_view_regs(fl, &held)
+            .into_iter()
+            .map(|v| v.then(|| [(); 2].map(|_| b.declare_var(I64))))
+            .collect();
         let uses = reg_uses(fl);
         let loop_heads = match super::at_speed(fl) || super::opt_level() == "speed" {
             true => loop_heads(fl),
@@ -654,6 +671,8 @@ impl<'g, 'b> Gen<'g, 'b> {
             words,
             const_texts,
             const_ints,
+            chars,
+            char_views,
             uses,
             loop_heads,
             roomy,
@@ -838,6 +857,9 @@ impl<'g, 'b> Gen<'g, 'b> {
                     self.reload(r);
                 }
             }
+        }
+        for r in 0..self.char_views.len() {
+            self.char_view(r as Reg);
         }
         // The depth of flows running each other: checked (above, with a
         // `Deep`, where it runs on the typed engine when too deep); this
@@ -1123,6 +1145,10 @@ impl<'g, 'b> Gen<'g, 'b> {
     fn word_get(&mut self, r: Reg, pos: i32, ty: Type) -> V {
         let (k, sh) = ((pos / 8) as usize, pos % 8);
         debug_assert!(sh as u32 + ty.bytes() <= 8, "a piece across words");
+        if k > 0 && self.chars[r as usize] {
+            // One character or none: its other words are zero.
+            return self.b.ins().iconst(ty, 0);
+        }
         let w = self.b.use_var(self.words[r as usize][k]);
         let x = match sh {
             0 => w,
@@ -1139,6 +1165,10 @@ impl<'g, 'b> Gen<'g, 'b> {
         let ty = self.b.func.dfg.value_type(x);
         let (k, sh) = ((pos / 8) as usize, pos % 8);
         debug_assert!(sh as u32 + ty.bytes() <= 8, "a piece across words");
+        if k > 0 && self.chars[r as usize] {
+            // Zero, as every text written to it has there.
+            return;
+        }
         let v = self.words[r as usize][k];
         if ty == I64 {
             self.b.def_var(v, x);
@@ -2728,6 +2758,10 @@ impl<'g, 'b> Gen<'g, 'b> {
                 let m = self.iconst(i64::from(msg));
                 self.check(ok, fail::TEXT, m, m);
             }
+            Inst::Dup { src } | Inst::Drop { src } if self.chars[src as usize] => {
+                // Kept in place: nothing counted.
+                return;
+            }
             Inst::Dup { src } => {
                 let t = self.ty(src);
                 self.count(t, Loc::Reg(src), true);
@@ -2885,6 +2919,15 @@ impl<'g, 'b> Gen<'g, 'b> {
         // One is a constant kept in place: the other is the same when it
         // is kept in place too, with the same words; a longer text is
         // looked at by the kernel.
+        if self.chars[x as usize] {
+            // One character or none: its first word alone, the constant's
+            // second word zero (else they differ).
+            let x0 = self.fload(I64, x, 0);
+            return match words[1] {
+                0 => self.b.ins().icmp_imm_s(IntCC::Equal, x0, words[0] as i64),
+                _ => self.b.ins().iconst(I8, 0),
+            };
+        }
         let dx = self.fload(I64, x, TEXT_DATA_AT as i32);
         let short = self.b.create_block();
         let long = self.b.create_block();
@@ -2988,6 +3031,22 @@ impl<'g, 'b> Gen<'g, 'b> {
     /// yes/no made and tested again where they meet.
     fn text_branch(&mut self, a: Reg, b: Reg, t: Block, f: Block) {
         let known = |g: &Self, r: Reg| g.const_texts[r as usize];
+        let one_char = match (known(self, a), known(self, b)) {
+            (_, Some(w)) if self.chars[a as usize] => Some((a, w)),
+            (Some(w), None) if self.chars[b as usize] => Some((b, w)),
+            _ => None,
+        };
+        if let Some((x, words)) = one_char {
+            // [`Gen::text_eq`]: its first word alone.
+            if words[1] != 0 {
+                self.b.ins().jump(f, &[]);
+            } else {
+                let x0 = self.fload(I64, x, 0);
+                let x0 = self.b.ins().bxor_imm_s(x0, words[0] as i64);
+                self.b.ins().brif(x0, f, &[], t, &[]);
+            }
+            return;
+        }
         let short = self.b.create_block();
         let long = self.b.create_block();
         match (known(self, a), known(self, b)) {
@@ -3061,6 +3120,11 @@ impl<'g, 'b> Gen<'g, 'b> {
 
     /// How many characters the text in register `t` has.
     fn text_len(&mut self, t: Reg) -> V {
+        if self.chars[t as usize] {
+            // Kept in place ([`one_char_regs`]).
+            let n = self.fload(I8, t, 1);
+            return self.b.ins().uextend(I64, n);
+        }
         let d = self.fload(I64, t, TEXT_DATA_AT as i32);
         let short = self.b.create_block();
         let long = self.b.create_block();
@@ -3360,6 +3424,47 @@ impl<'g, 'b> Gen<'g, 'b> {
         }
     }
 
+    /// Sets the variables of [`Gen::char_views`] for input `t`, when it has
+    /// them: the address of its first byte and its length in bytes when it
+    /// is a view whose bytes are its characters, else 0 and 0.
+    fn char_view(&mut self, t: Reg) {
+        let Some(vars) = self.char_views[t as usize] else {
+            return;
+        };
+        let w0 = self.fload(I64, t, 0);
+        let w1 = self.fload(I64, t, 8);
+        let data = self.fload(I64, t, TEXT_DATA_AT as i32);
+        // A view: `start`, `end`, `char_start`, `char_end`, four bytes
+        // each; all ASCII when it has as many bytes as characters.
+        let start = self.b.ins().band_imm_s(w0, 0xffff_ffff);
+        let end = self.b.ins().ushr_imm_u(w0, 32);
+        let cs = self.b.ins().band_imm_s(w1, 0xffff_ffff);
+        let ce = self.b.ins().ushr_imm_u(w1, 32);
+        let n = self.b.ins().isub(end, start);
+        let chars = self.b.ins().isub(ce, cs);
+        let ascii = self.b.ins().icmp(IntCC::Equal, n, chars);
+        let view = self.b.ins().icmp_imm_s(IntCC::NotEqual, data, 0);
+        let ok = self.b.ins().band(ascii, view);
+        let yes = self.b.create_block();
+        let done = self.b.create_block();
+        for _ in 0..2 {
+            self.b.append_block_param(done, I64);
+        }
+        let zero = self.iconst(0);
+        self.b
+            .ins()
+            .brif(ok, yes, &[], done, &[zero.into(), zero.into()]);
+        self.b.switch_to_block(yes);
+        let s = self.b.ins().load(I64, mem(), data, TEXT_BYTES_AT as i32);
+        let s = self.b.ins().iadd(s, start);
+        self.b.ins().jump(done, &[s.into(), n.into()]);
+        self.b.switch_to_block(done);
+        for (k, v) in vars.into_iter().enumerate() {
+            let x = self.b.block_params(done)[k];
+            self.b.def_var(v, x);
+        }
+    }
+
     /// `part(t, from, to)` into `dst`. One character of an ASCII text (the
     /// lexers' `part(line, col, col)`) is read here: from a text kept in
     /// place, or from the string a view shares, whose first byte it holds
@@ -3367,8 +3472,8 @@ impl<'g, 'b> Gen<'g, 'b> {
     /// `Text::chars_range` makes it. So are a few characters of an ASCII
     /// text, at most a text kept in place (a name cut out of a line:
     /// [`Gen::part_short`]). Anything else goes to the kernel.
-    fn part_text(&mut self, dst: Reg, t: Reg, from: Reg, to: Reg) {
-        let (from, to) = (self.get(from), self.get(to));
+    fn part_text(&mut self, dst: Reg, t: Reg, from_reg: Reg, to_reg: Reg) {
+        let (from, to) = (self.get(from_reg), self.get(to_reg));
         let fast = self.b.create_block();
         let inline = self.b.create_block();
         let view = self.b.create_block();
@@ -3377,16 +3482,33 @@ impl<'g, 'b> Gen<'g, 'b> {
         self.b.append_block_param(fast, I64);
         // `k`, the character's place counted from 0: a register in range
         // is below the length, counted unsigned (so `from` < 1 is not).
-        let one = self.b.ins().icmp(IntCC::Equal, from, to);
         let k = self.b.ins().iadd_imm_s(from, -1);
+        if let (Some([base, len]), true) = (self.char_views[t as usize], from_reg == to_reg) {
+            // A view all ASCII, read where the flow started: a character
+            // in it is its byte there.
+            let (base, len) = (self.b.use_var(base), self.b.use_var(len));
+            let inside = self.b.ins().icmp(IntCC::UnsignedLessThan, k, len);
+            let byte_at = self.b.create_block();
+            let other = self.b.create_block();
+            self.b.ins().brif(inside, byte_at, &[], other, &[]);
+            self.b.switch_to_block(byte_at);
+            let at = self.b.ins().iadd(base, k);
+            let byte = self.b.ins().uload8(I64, mem(), at, 0);
+            self.b.ins().jump(fast, &[byte.into()]);
+            self.b.switch_to_block(other);
+        }
         let w0 = self.fload(I64, t, 0);
         let data = self.fload(I64, t, TEXT_DATA_AT as i32);
-        let check = self.b.create_block();
-        let range = self.b.create_block();
-        self.b.ins().brif(one, check, &[], range, &[]);
-        self.b.switch_to_block(range);
-        self.part_short(dst, t, from, to, w0, data, done, slow);
-        self.b.switch_to_block(check);
+        if from_reg != to_reg {
+            // One character when the two are equal, else a few.
+            let one = self.b.ins().icmp(IntCC::Equal, from, to);
+            let check = self.b.create_block();
+            let range = self.b.create_block();
+            self.b.ins().brif(one, check, &[], range, &[]);
+            self.b.switch_to_block(range);
+            self.part_short(dst, t, from, to, w0, data, done, slow);
+            self.b.switch_to_block(check);
+        }
         self.b.ins().brif(data, view, &[], inline, &[]);
 
         // Kept in place: bytes and characters at 0 and 1, the bytes at 2.
@@ -3589,12 +3711,18 @@ impl<'g, 'b> Gen<'g, 'b> {
         // One ASCII character kept in place, the common case, is told
         // here: its lengths (bytes, characters) are 1 and 1, its byte at 2.
         let len = self.fload(types::I16, t, 0);
-        let data = self.fload(I64, t, TEXT_DATA_AT as i32);
         let byte = self.fload(I8, t, 2);
         let byte = self.b.ins().uextend(I64, byte);
         let one = self.b.ins().icmp_imm_s(IntCC::Equal, len, 0x0101);
-        let inline = self.b.ins().icmp_imm_s(IntCC::Equal, data, 0);
-        let short = self.b.ins().band(one, inline);
+        let short = match self.chars[t as usize] {
+            // Always kept in place ([`one_char_regs`]).
+            true => one,
+            false => {
+                let data = self.fload(I64, t, TEXT_DATA_AT as i32);
+                let inline = self.b.ins().icmp_imm_s(IntCC::Equal, data, 0);
+                self.b.ins().band(one, inline)
+            }
+        };
         let fast = self.b.create_block();
         let slow = self.b.create_block();
         let done = self.b.create_block();
@@ -3949,10 +4077,7 @@ impl<'g, 'b> Gen<'g, 'b> {
     fn words_of(&mut self, r: Reg, n: usize) -> Vec<V> {
         if self.split(r) {
             return (0..n)
-                .map(|k| {
-                    let v = self.words[r as usize][k];
-                    self.b.use_var(v)
-                })
+                .map(|k| self.word_get(r, 8 * k as i32, I64))
                 .collect();
         }
         let mut ws: Vec<Option<V>> = vec![None; n];
@@ -4274,10 +4399,17 @@ impl<'g, 'b> Gen<'g, 'b> {
                 // A text kept in place is a case when its two words are
                 // the case's (a longer case is never kept in place, so it
                 // is never one); a shared text is looked at by the kernel.
-                let data = self.fload(I64, src, TEXT_DATA_AT as i32);
+                // One character or none ([`one_char_regs`]) is always kept
+                // in place, its second word zero.
+                let one_char = self.chars[src as usize];
                 let inline = self.b.create_block();
                 let shared = self.b.create_block();
-                self.b.ins().brif(data, shared, &[], inline, &[]);
+                if one_char {
+                    self.b.ins().jump(inline, &[]);
+                } else {
+                    let data = self.fload(I64, src, TEXT_DATA_AT as i32);
+                    self.b.ins().brif(data, shared, &[], inline, &[]);
+                }
                 self.b.switch_to_block(inline);
                 let w0 = self.fload(I64, src, 0);
                 let w1 = self.fload(I64, src, 8);
@@ -4300,6 +4432,14 @@ impl<'g, 'b> Gen<'g, 'b> {
                 // Each group: its second words compared one by one.
                 let group = |g: &mut Self, second: &[(u64, BlockId)]| {
                     for &(c1, b) in second {
+                        if one_char {
+                            // Its second word zero: only such a case.
+                            if c1 == 0 {
+                                g.b.ins().jump(g.blocks[b as usize], &[]);
+                                return;
+                            }
+                            continue;
+                        }
                         let x1 = g.b.ins().bxor_imm_s(w1, c1 as i64);
                         let next = g.b.create_block();
                         let to = g.blocks[b as usize];
@@ -4336,7 +4476,12 @@ impl<'g, 'b> Gen<'g, 'b> {
                     }
                 }
                 self.b.switch_to_block(shared);
-                self.switch_by_kernel(src, table);
+                if one_char {
+                    // Never reached.
+                    self.b.ins().jump(default, &[]);
+                } else {
+                    self.switch_by_kernel(src, table);
+                }
             }
             _ => self.switch_by_kernel(src, table),
         }
@@ -4705,6 +4850,86 @@ fn const_texts(fl: &Flow) -> Vec<Option<[u64; 2]>> {
         .map(|k| match k {
             Some(Konst::Text(t)) => t.words(),
             _ => None,
+        })
+        .collect()
+}
+
+/// For each register of `fl`, whether it is a text held in machine words
+/// ([`held_in_words`]) that is only ever one character or none: not an
+/// input, and written only by `part(t, i, i)` (one register both ends),
+/// which gives at most one character, a text kept in place (at most four
+/// bytes: `Text::chars_range`, `part_range`). Its second word and its data
+/// word are then zero wherever it is read (a register read before it is
+/// written is zeroed), so only its first word is held ([`Gen::chars`]):
+/// the lexers' `part(line, col, col)`, tested by `is_letter` and compared
+/// with `"_"` (spec/typed.md §6.48).
+fn one_char_regs(fl: &Flow, held: &[bool]) -> Vec<bool> {
+    let tir = &fl.tir;
+    let mut ok: Vec<bool> = held.to_vec();
+    let mut written = vec![false; ok.len()];
+    for &r in &tir.inputs {
+        ok[r as usize] = false;
+    }
+    for i in tir.blocks.iter().flat_map(|b| b.code.iter()) {
+        let (_, writes) = touched(tir, i);
+        let one = match *i {
+            Inst::Kernel {
+                f: KFn::PartText,
+                dst,
+                args,
+            } => {
+                let a = &tir.lists[args as usize];
+                (a[1] == a[2]).then_some(dst)
+            }
+            _ => None,
+        };
+        for r in writes {
+            written[r as usize] = true;
+            if one != Some(r) {
+                ok[r as usize] = false;
+            }
+        }
+        if let Inst::Lift { src, .. } | Inst::With { src, .. } = *i {
+            ok[src as usize] = false;
+        }
+    }
+    ok.iter().zip(&written).map(|(&o, &w)| o && w).collect()
+}
+
+/// For each register of `fl`, whether it has [`Gen::char_views`]: an
+/// input text held in machine words, never written, that some `part(t, i,
+/// i)` reads one character of.
+fn char_view_regs(fl: &Flow, held: &[bool]) -> Vec<bool> {
+    let tir = &fl.tir;
+    let mut read = vec![false; held.len()];
+    let mut written = vec![false; held.len()];
+    for i in tir.blocks.iter().flat_map(|b| b.code.iter()) {
+        let (_, writes) = touched(tir, i);
+        for r in writes {
+            written[r as usize] = true;
+        }
+        if let Inst::Lift { src, .. } | Inst::With { src, .. } = *i {
+            written[src as usize] = true;
+        }
+        if let Inst::Kernel {
+            f: KFn::PartText,
+            args,
+            ..
+        } = *i
+        {
+            let a = &tir.lists[args as usize];
+            if a[1] == a[2] {
+                read[a[0] as usize] = true;
+            }
+        }
+    }
+    (0..held.len())
+        .map(|r| {
+            held[r]
+                && read[r]
+                && !written[r]
+                && tir.inputs.contains(&(r as Reg))
+                && matches!(fl.slots[r].size, 24)
         })
         .collect()
 }

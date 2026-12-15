@@ -2948,8 +2948,13 @@ impl Layouts {
         len: usize,
         size: usize,
     ) -> Vec<Value> {
-        let fields: Vec<&super::layout::Field> = (body.by_name.iter())
-            .map(|&i| &body.fields[i as usize])
+        // What each field needs, side by side in the order of the names
+        // (not reached through the body's fields for each record).
+        let fields: Vec<(Name, usize, Option<u32>, Direct)> = (body.by_name.iter())
+            .map(|&i| {
+                let f = &body.fields[i as usize];
+                (f.name.clone(), f.offset, f.bit, f.direct)
+            })
             .collect();
         let cap = fields.len();
         let mut out = Vec::with_capacity(len);
@@ -2967,18 +2972,18 @@ impl Layouts {
                     let mut r = rs.record(cap);
                     let room = r.room();
                     let mut n = 0;
-                    for f in &fields {
-                        if f.bit.is_some_and(|b| bit(base.add(body.absent), b)) {
+                    for (name, offset, b, direct) in &fields {
+                        if b.is_some_and(|b| bit(base.add(body.absent), b)) {
                             continue;
                         }
-                        let at = base.add(f.offset);
-                        let v = match f.direct {
+                        let at = base.add(*offset);
+                        let v = match direct {
                             Direct::Integer => Value::Int((at as *const i64).read()),
                             Direct::YesNo => Value::Bool(*at != 0),
                             Direct::Text => Value::Text((*(at as *const Text)).clone()),
                             Direct::No => unreachable!("every field is direct"),
                         };
-                        room.add(n).write((f.name.clone(), v));
+                        room.add(n).write((name.clone(), v));
                         n += 1;
                     }
                     r.set_len(n);

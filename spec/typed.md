@@ -9199,6 +9199,145 @@ without default features, and for the playground in WebAssembly; Miri
 on `tvm::tests::miri` (crossings let go of, values given back and
 taken) and on `values_round_trip_and_compare_as_today`.
 
+### 6.48. A character read and tested in one word, and a line's bytes found where the flow starts, as built (T48, PROM-110)
+
+T48 goes on from T47: the prom lexer on `native`, as
+`prom::selfhost::Session` runs it, took 5.4 ms on `selfhost/` against
+the Rust lexer's 2.4 (2.3x); the target was at most 2x (about 4.8 ms),
+nothing else slower. Apple M1 Max, shared with other work (load 7 to
+14); profiles as in §6.47 (`samply` at 4 kHz on `loop_check` with
+`PROM_BENCH_LEX=1`, 400 runs, the flows' machine code from
+`PROM_NATIVE_DUMP`).
+
+**Profiled first** (main 971ce29; shares of the run's work, the caller
+waiting on the run's thread left out): `read_line` 37%, making the
+tokens `Value`s 19%, letting them go 8%, `lexed_of` 4%, `shape_of`
+4%, `split_byte_each` 3%, `read_text` 3%. Of `read_line`'s own samples
+43% were in the loop that reads a name, a character at a time. Each
+round of it:
+
+- made the character a text (`part(line, next, next)`): the line's
+  data word, its start and its length and whether it is all ASCII
+  (hoisted by Cranelift out of the loop, but spilled to the stack, as
+  was `next`, stored and loaded again each round) read back, the byte
+  loaded through the string's address read from its data;
+- then tested it as a text: `is_letter` looked at its lengths and its
+  data word, `d is "_"` at its data word and two words, its drop at its
+  data word, each a branch, though the text was made just before (the
+  path that calls the kernel for it, rare, joins there, so Cranelift
+  cannot know).
+
+**Built**, each step measured in alternated runs of the loop against
+the step before (best of 60 runs, medians of 6 to 8 rounds):
+
+| Step | before | after |
+|---|---|---|
+| a text register only ever one character or none held in one word, its tests reading that word alone | 5.45 ms | 5.10 |
+| the bytes of a line read one character at a time found once, where the flow starts | 5.42 | 4.79 |
+| the fields of the tokens' records read side by side when they are made `Value`s | 4.80 | 4.72 |
+
+- **One character in one word** (`one_char_regs`,
+  `src/runtime/tvm/tnative/codegen.rs`). A text register held in machine
+  words (§6.18) that is not an input and is written only by `part(t, i,
+  i)` (one register for both ends) is at most one character, which
+  `Text::chars_range` always keeps in place in at most four bytes: its
+  second word and its data word are zero wherever it is read (a register
+  read before it is written is zeroed). Its first word alone is held
+  (`Gen::chars`): the other two read as the constant 0, and what is
+  written there is not kept. So `is_letter`, `is_numeric` and `is_mark`
+  test its lengths only (one ASCII character: the test in place, else
+  the kernel), `c is "_"` compares one word with the constant's first
+  word (a constant with a second word is never equal), a `when` on it
+  looks at its first word only, `length` reads its byte, and a drop or a
+  copy of it is nothing. It is written to the frame as before (its two
+  other words as zeros) wherever the kernel, the typed engine or an
+  unwind reads it. In `read_line`, `c` and `d` are such registers.
+- **The line's bytes found once** (`char_view_regs`, `Gen::char_view`).
+  For an input text held in words that the flow never writes and reads
+  a character of with `part(t, i, i)`, two variables are set where the
+  flow starts: when the text is a view of a shared string all ASCII,
+  the address of its first byte and how many bytes it has; else 0 and
+  0. `part(t, i, i)` first tests `i - 1` against that length (unsigned,
+  so `i` < 1 is not in it) and loads the byte from that address; any
+  other case goes the way it went before (a text kept in place, a text
+  not ASCII, a place outside it). The loop reads two values that do not
+  change in it instead of five. `part` of the same register at both ends
+  no longer tests whether they are equal (they are).
+- **The fields side by side** (`Layouts::flat_records_to_dyn`,
+  `src/typed/mem.rs`): each field's name, offset, optional bit and kind
+  copied into one list once for the list of records, not reached through
+  the body's fields for each record.
+
+After these, a name's character takes about 30 instructions (from about
+60), `next` stays in a machine register, and the loop's samples in
+`read_line` went from 43% to about 37% of a shorter run.
+
+**Not built.**
+
+- `part` of a few characters (a name cut out of the line) read from
+  the same two variables (and a third, the bytes of the string from the
+  first): 1.4% slower, one more value held across the flow; taken out.
+- The same for `vm`: its registers are words of the frame, read and
+  written by each operation, and `part(line, col, col)` and the tests
+  of a character after it are already joined operations there
+  (`Op::CharAt`, `Op::BrCharTest`); nothing in this to take over.
+- Calls of the kernel on the loop's cold paths still make Cranelift
+  keep some of the flow's values on the stack across the loop (the size
+  of the line, the line's words); a calling convention that keeps every
+  register (`preserve_all`) would need a stub of its own for each
+  function of the kernel; not done.
+
+**Measured** against `origin/main` (971ce29), alternated:
+
+| phase (`selfhost/`, processor time) | Rust | `native` before | after | `vm` before | after |
+|---|---|---|---|---|---|
+| lexer (`loop_check`, `PROM_BENCH_LEX`; medians) | 2.4 | 5.43 ms (2.3x) | 4.79 (2.0x, -12%) | 16.42 | 16.34 |
+| lexer and parser (`PROM_BENCH_READ`) | | 13.34 | 12.61 (-5%) | 37.84 | 38.00 |
+| checker (`PROM_BENCH_CHECK`) | | 10.34 | 10.26 | 18.29 | 18.27 |
+| `prom check --selfhost` in one process (`loop_check`) | | 15.18 | 14.48 (-5%) | | |
+
+The `phases` test, four alternated rounds on `native` (three on `vm`):
+lexer 5.4-7.1 → 5.1-5.8 ms on `native` (one first run of 5.8), 16.5-17.0
+→ 16.3-16.5 on `vm`; the other columns within their noise. The programs
+of `scripts/bench.py` on `native` and `vm`, three alternated rounds:
+every one within 2% of main (median) but `text` -4.2% and `scan` -5.5%
+on `native` (both read characters one at a time); `lists` (+3.1%) and
+`records` (+1.5%) on `native` and the selfhost check (+6.2% `native`,
++2.9% `vm`, one slow round each) again in four more rounds: `lists`
+-2.2%, `records` +2.6% (its machine code is the same byte for byte:
+noise), the selfhost check -2.1% on `native`, +1.7% on `vm`; `startup`
+-14% on `native` (5.7 → 4.9 ms, noise of a 5 ms process). Largest
+memory: 100 runs of the lexer 46.8/46.1 MB on main, 46.5/46.6 MB on the
+branch; `prom check --selfhost --no-cache selfhost` 34.2/33.7 →
+34.0/34.2 MB on `native`, 32.1/31.4 → 32.0/32.3 on `vm`.
+
+The target is reached, just: 2.0x. What is left is the lexer's own code
+(about half of the run), the `Value`s of the tokens (about a fifth) and
+letting them go.
+
+**Risks.** A one-character register's other words are taken to be zero
+by what reads it in machine code: right only while every write of it is
+a `part(t, i, i)`, checked over the whole flow (any other write, an
+input, a `With` or `Lift` of it, and it is held as before), and while
+`Text::chars_range` keeps a character in place (`Text::inline` for
+every part of at most `INLINE` bytes). The line's variables are set
+once: right only for a register the flow never writes, checked the same
+way; its string does not change while a view of it is held.
+
+**Version.** The machine code changed: `typed-native flow 21`,
+`prom-cache 21`.
+
+**Tested.** The whole suite through `scripts/temp-check.sh`, with
+`words_read` in `tests/fixtures/offline/characters.prom` (names read a
+character at a time from a text kept in place, a long view and one not
+ASCII, with combining marks, `when` on the character, out of range),
+run by every engine in `tests/engines.rs`; `check --selfhost=compare
+selfhost`, cold and with `--no-cache`, on `native` and `vm`;
+`tests/selfhost.rs`, which compares both lexers on every `.prom` file of
+the repository; `scripts/bench.py` checksums; fmt; clippy by default,
+without default features, and for the playground in WebAssembly; Miri
+on `values_round_trip_and_compare_as_today`.
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged

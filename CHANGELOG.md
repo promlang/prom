@@ -58,6 +58,26 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
   The 2x target is not reached: the lexer's own code is now most of
   the time. The cache's formats are unchanged.
+- The prom lexer is faster again on `native` (PROM-110, M9 T48;
+  spec/typed.md §6.48), on an Apple M1 Max: its phase on `selfhost/`
+  5.43 → 4.79 ms (2.3x → 2.0x the Rust lexer, -12%); the lexer and
+  parser together -5%, `prom check --selfhost` in one process -5%;
+  `vm`, the checker, the bench programs and the largest memory as
+  before (`text` and `scan` 4-5% faster on `native`). Profiled first:
+  the loop that reads a name made each character a text and tested it
+  as one, and read the line's start, length and data back from the
+  stack each round. Now, in native code:
+  - a text register only ever one character or none (`part(t, i, i)`)
+    is held in one word, and `is_letter`, `is_numeric`, `is_mark`, `is`
+    with a constant, `when` and its drop read that word alone;
+  - an input text read a character at a time has the address of its
+    bytes and its length found once where the flow starts, when it is a
+    view all ASCII: a character is one comparison and one load;
+  - the fields of records made `Value`s in a batch are read side by
+    side.
+
+  The cache's formats changed (`prom-cache 21`, `typed-native flow
+  21`): native code compiled before is compiled again.
 
 ## [0.15.0] - 2026-12-15
 
