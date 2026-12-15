@@ -39,6 +39,25 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   spec/tokens.md §2.4, spec/ast.md and spec/errors.md now say so, and the
   fixture `tests/fixtures/errors/integer_bounds.prom` checks the Rust and
   the prom front end against each other on it.
+- The prom lexer is faster on `native` as `prom lsp --selfhost` and
+  `prom::selfhost::Session` run it (PROM-109, M9 T47; spec/typed.md
+  §6.47), on an Apple M1 Max: its phase on `selfhost/` 6.81 → 5.42 ms
+  (2.8x → 2.3x the Rust lexer, -20%), 19.2 → 16.4 ms on `vm` (-15%);
+  the lexer and parser together -10% on `native`, -6% on `vm`; the
+  checker, the bench programs and the largest memory as before.
+  Profiled first: making its tokens `Value`s and letting them go took
+  about 40% of the run, the allocator and thread-local lookups much of
+  it. Now:
+  - a list of records whose fields are integers, yes/no or texts is made
+    `Value`s in one loop, and let go of in one, the thread's kept
+    blocks of records found once for the list;
+  - a thread keeps up to 8 MiB of record blocks (2 before; threads that
+    ended leave at most 8 MiB in all), enough for a file's tokens;
+  - `selfhost/lexer.prom` reads a name in its line loop, testing for a
+    letter first.
+
+  The 2x target is not reached: the lexer's own code is now most of
+  the time. The cache's formats are unchanged.
 
 ## [0.15.0] - 2026-12-15
 

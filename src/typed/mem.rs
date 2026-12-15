@@ -1802,8 +1802,10 @@ impl Crossings {
                     blocks.remove(&(a, t));
                 }
                 // SAFETY: the entry held one count of the block, of type
-                // `t`; its `Value` is dropped with it.
+                // `t`; its `Value` is dropped with it, a list's records
+                // many at a time.
                 unsafe { l.release_block(TypeId(t), *b) };
+                crate::value::drop_all(std::mem::replace(v, Value::Missing));
                 false
             });
             if self.values.len() == before {
@@ -2730,6 +2732,16 @@ impl Layouts {
                     let b = rd_ptr(p);
                     let (len, _) = list_len_cap(b);
                     let size = self.get(*item).size;
+                    if let Kind::Record { body, boxed: false } = &self.get(*item).kind
+                        && body.fields.iter().all(|f| f.direct != Direct::No)
+                    {
+                        return Value::list(self.flat_records_to_dyn(
+                            body,
+                            b.add(LIST_ITEMS),
+                            len,
+                            size,
+                        ));
+                    }
                     Value::list(
                         (0..len)
                             .map(|i| {
@@ -2916,6 +2928,65 @@ impl Layouts {
             r.set_len(n);
         }
         Value::Record(r)
+    }
+
+    /// The `Value`s of `len` records in place, of layout `body`, `size`
+    /// bytes apart from `items`, each field an integer, yes/no or text
+    /// (a list of the lexer's tokens): as [`Layouts::record_to_dyn`] of
+    /// each, with the fields looked at once for all of them and this
+    /// thread's blocks of records found once (spec/typed.md §6.47). Such a
+    /// record is never a crossing, nor holds one.
+    ///
+    /// # Safety
+    ///
+    /// `len` bodies of `body`'s layout at `items`, `size` bytes apart;
+    /// every field of `body` is [`Direct`].
+    unsafe fn flat_records_to_dyn(
+        &self,
+        body: &super::layout::Body,
+        items: *const u8,
+        len: usize,
+        size: usize,
+    ) -> Vec<Value> {
+        let fields: Vec<&super::layout::Field> = (body.by_name.iter())
+            .map(|&i| &body.fields[i as usize])
+            .collect();
+        let cap = fields.len();
+        let mut out = Vec::with_capacity(len);
+        crate::value::Records::with(|rs| {
+            for i in 0..len {
+                // SAFETY: as the caller promises; the record has room for
+                // each field, written once each in the order of their
+                // names, and counted at the end.
+                unsafe {
+                    let base = items.add(i * size);
+                    if has_extra(body, base) {
+                        out.push(self.record_to_dyn(body, base, None));
+                        continue;
+                    }
+                    let mut r = rs.record(cap);
+                    let room = r.room();
+                    let mut n = 0;
+                    for f in &fields {
+                        if f.bit.is_some_and(|b| bit(base.add(body.absent), b)) {
+                            continue;
+                        }
+                        let at = base.add(f.offset);
+                        let v = match f.direct {
+                            Direct::Integer => Value::Int((at as *const i64).read()),
+                            Direct::YesNo => Value::Bool(*at != 0),
+                            Direct::Text => Value::Text((*(at as *const Text)).clone()),
+                            Direct::No => unreachable!("every field is direct"),
+                        };
+                        room.add(n).write((f.name.clone(), v));
+                        n += 1;
+                    }
+                    r.set_len(n);
+                    out.push(Value::Record(r));
+                }
+            }
+        });
+        out
     }
 
     unsafe fn body_to_dyn(

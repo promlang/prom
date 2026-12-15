@@ -9064,6 +9064,141 @@ VM and under Miri. The checks that ran:
   playground in WebAssembly;
 - Miri on the typed VM (`tvm::tests::miri`).
 
+### 6.47. The lexer's tokens made and let go of in batches, and names read where they start, as built (T47, PROM-109)
+
+T47 was a step towards the prom front end by default: the prom lexer
+on `native`, as `prom::selfhost::Session` runs it (`lexer.lexed_of`,
+its tokens and problems given back as `Value`s), took 6.8 ms on
+`selfhost/` in the 0.15.0 numbers against the Rust lexer's 2.4 (2.9x);
+the target was at most 2x, nothing else slower. Apple M1 Max, a machine
+shared with other work (load 8 to 45); profiles taken with `samply` at
+4 kHz on `loop_check` with `PROM_BENCH_LEX=1` (400 runs), the flows'
+machine code named by `PROM_PERF_MAP=1` and disassembled from
+`PROM_NATIVE_DUMP`, the samples of each function given to its
+instructions.
+
+**Profiled first** (main 1bd01b3; shares of the run's work, the caller
+waiting on the run's thread left out):
+
+- **Making the tokens `Value`s: 27%.** Each token record goes through
+  `to_dyn_in`, `to_dyn_new`, `record_to_dyn` and `fields_to_dyn`, and
+  takes its block with a lookup of the thread's kept blocks; on macOS
+  that lookup is a call (`tlv_get_addr`), about 4% of the run for the
+  blocks taken and given.
+- **Letting them go: 12%**, at the start of the next run, when
+  `Crossings::prune` drops the list the caller let go of: each record
+  freed (`Record::free`), its block given back with another lookup.
+- **`malloc` and `free`: about 8%.** A file's tokens take up to about
+  3.7 MB of record blocks (216 bytes a token); a thread keeps 2 MiB of
+  them, so most of the blocks the next file's tokens need come from the
+  allocator, and most of those let go of go back to it.
+- **The lexer's own code: about 52%**: `read_line` 17%, `name_at` 16%
+  (a name is 46% of the characters of `selfhost/`; about 19 cycles a
+  character, the loop's invariants spilled), `lexed_of` 9% (the `split`
+  of the file into lines 2.6%), `shape_of` 3%, `read_text` 2.7%,
+  `open_blocks` 2.3%. A thread started and ended for each run: about 2%.
+
+**Built**, each step measured in alternated runs of the loop against
+the step before (best of 60 runs, medians of 6 to 10 rounds):
+
+| Step | before | after |
+|---|---|---|
+| a list of records whose fields are all integers, yes/no or texts made `Value`s in one loop, the thread's blocks found once for the list; a list let go of by `prune` drops its records the same way | 6.85 ms | 6.17 |
+| with that, a thread keeps up to 8 MiB of record blocks (2 before), threads that ended leave at most 8 MiB in all | 6.84 | 5.65 |
+| `is_letter(c)` tested before `c is "_"` (`selfhost/lexer.prom`) | 5.78 | 5.68 |
+| a name read in `read_line`'s loop, not by a flow it calls (`name_at` removed) | 5.87 | 5.69 |
+
+- **Records made in batches** (`Layouts::flat_records_to_dyn`,
+  `src/typed/mem.rs`). `to_dyn_new` of a list whose items are records
+  kept in place, every field of which is `Direct` (an integer, yes/no or
+  text, optional or not), makes them in one loop: the fields in the
+  order of their names looked up once for the list, each record written
+  as `fields_to_dyn` writes it, one with extra fields made as before.
+  Such a record is never a crossing and holds none, so the crossings
+  are not looked at for it, as before.
+- **The thread's blocks found once** (`value::Records`). `Records::with`
+  finds this thread's kept blocks of records once for all the records
+  made or let go of in it (`blocks::take_in`, `blocks::give_in`; `take`
+  and `give` are those with the lookup). `value::drop_all`, called by
+  `Crossings::prune` for the `Value` of an entry it lets go, drops a
+  list held only there record by record this way; a record still held
+  elsewhere is dropped as before.
+- **More blocks kept**: 8 MiB a thread (`blocks::KEEP_BYTES`), enough
+  for the tokens of the largest file of `selfhost/`, let go of by the
+  next run before it makes its own. Threads that ended leave at most
+  four sets as before, now at most 8 MiB of blocks in all
+  (`STASH_BYTES`), so what is kept while nothing runs is the same order
+  as before (8 MiB then). 16 MiB a thread measured the same as 8.
+- **The lexer** (`selfhost/lexer.prom`): a name is read by a loop in
+  `read_line` itself, which carries on from the character after the
+  first, and `is_letter` is tested first; `name_at` is gone. The tokens
+  and problems are the same (`--selfhost=compare`, `tests/selfhost.rs`).
+
+**Not built.**
+
+- The loop that reads a name still spends most of its time on `part`
+  of a view: its invariants (the view's start, length, whether it is
+  ASCII) are hoisted by Cranelift and spilled, and each character is
+  made a text before it is tested. Reading a character straight into a
+  register for the tests that follow is a change of the code generator
+  across `part_text`, `char_test` and text `eq`, left for later.
+- A flag on a record whose fields free nothing (numbers, texts kept in
+  place, names kept), so that letting it go reads only its head: every
+  change of a record would have to clear it; not done.
+
+**Measured** against `origin/main` (1bd01b3; a6dfd4c changed no code),
+alternated:
+
+| phase (`selfhost/`, processor time) | Rust | `native` before | after | `vm` before | after |
+|---|---|---|---|---|---|
+| lexer (`loop_check`, `PROM_BENCH_LEX`; medians) | 2.4 | 6.81 ms (2.8x) | 5.42 (2.3x, -20%) | 19.17 | 16.39 (-15%) |
+| lexer and parser (`PROM_BENCH_READ`) | | 14.74 | 13.30 (-10%) | 40.20 | 37.98 (-6%) |
+| checker (`PROM_BENCH_CHECK`) | | 10.32 | 10.18 | 18.37 | 18.21 |
+| `prom check --selfhost` in one process (`loop_check`) | | 15.56 | 15.20 | | |
+
+The `phases` test, four alternated rounds on `native` (three on `vm`):
+lexer 7.0-7.7 → 5.5-5.8 ms on `native` (one first run of 7.1), 19.0-19.9
+→ 16.6-18.4 on `vm`; the other columns within their noise (the parser's
+column is the difference of two runs measured apart, and moves by ±1 ms
+from round to round on both builds). The programs of `scripts/bench.py`
+on `native` and `vm`, three alternated rounds and four more of
+`startup`, `lists`, `choices` and `scan`: every one within 1.2% of main
+(median), the selfhost check -1.8% on `vm`, +1.2% on `native` (within
+its spread); `startup` alone, 40 alternated runs each, the same. Largest
+memory: 100 runs of the lexer 48.3/48.7 MB on main, 50.6/47.8 MB on the
+branch; `prom check --selfhost --no-cache selfhost` 36.0 → 36.7 MB on
+`native`, 33.6 → 34.0 on `vm`.
+
+The target of 2x is not reached: 2.3x. What is left is the lexer's own
+code (about 63% of the run now), the `Value`s of the tokens (about 20%)
+and letting them go (8%), close to what writing and reading 216 bytes a
+token costs.
+
+**Risks.** `flat_records_to_dyn` writes what `fields_to_dyn` writes, in
+the same order, a field left out skipped by its bit; a record with
+extra fields goes the old way. `Records` holds a reference to the
+thread's kept blocks only inside `with`; a record made or freed there
+by code that runs `with` again would see the same lists through
+`Cell`s, as before; `try_with` failing (the thread ending) makes and
+frees with the allocator. `drop_all` frees a record only when it is
+held once, as `Record`'s drop does. More blocks kept a thread is more
+memory held while a thread lives: at most 8 MiB, as much as the tokens
+it was made for.
+
+**Version.** No format changed: the native code and the kept programs
+are the same; the selfhost sources' hash keys the selfhost cache.
+
+**Tested.** The whole suite through `scripts/temp-check.sh` (lists of
+records in place of every kind, optional fields and extra fields, given
+back and made typed again, in `values_round_trip_and_compare_as_today`;
+crossings let go of in `tvm::tests`); `check --selfhost=compare
+selfhost`, cold and with `--no-cache`, on `native` and `vm`;
+`tests/selfhost.rs`, which compares both lexers on every `.prom` file of
+the repository; `scripts/bench.py` checksums; fmt; clippy by default,
+without default features, and for the playground in WebAssembly; Miri
+on `tvm::tests::miri` (crossings let go of, values given back and
+taken) and on `values_round_trip_and_compare_as_today`.
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged

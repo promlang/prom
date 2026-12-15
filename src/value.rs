@@ -677,7 +677,14 @@ impl Record {
 
     /// A record with no fields yet, and room for `cap`.
     pub(crate) fn with_capacity(cap: usize) -> Record {
-        let ptr = match std::ptr::NonNull::new(blocks::take(cap)) {
+        Record::in_block(blocks::take(cap), cap)
+    }
+
+    /// A record with no fields yet, and room for `cap`, in the block `at`
+    /// (kept for `cap` fields), or in a new block when `at` is null.
+    #[inline]
+    fn in_block(at: *mut RecordHead, cap: usize) -> Record {
+        let ptr = match std::ptr::NonNull::new(at) {
             Some(ptr) => ptr,
             None => {
                 let layout = Record::layout(cap);
@@ -921,6 +928,13 @@ impl Drop for Record {
 impl Record {
     #[inline(never)]
     fn free(&mut self) {
+        blocks::with(|kept| self.free_in(kept));
+    }
+
+    /// [`Record::free`], its block given to `kept`, this thread's kept
+    /// blocks found already, when they take it.
+    #[inline]
+    fn free_in(&mut self, kept: Option<&blocks::Kept>) {
         let (len, cap) = (self.head().len as usize, self.head().cap as usize);
         // SAFETY: the last holder: nothing reads the block any more. Each
         // field is dropped once; a value that frees nothing is not (most
@@ -934,7 +948,7 @@ impl Record {
                     std::ptr::drop_in_place(v);
                 }
             }
-            if !blocks::give(cap, self.ptr.as_ptr()) {
+            if !kept.is_some_and(|k| blocks::give_in(k, cap, self.ptr.as_ptr())) {
                 std::alloc::dealloc(self.ptr.as_ptr() as *mut u8, Record::layout(cap));
             }
         }
@@ -948,11 +962,12 @@ impl Record {
 /// Each thread keeps blocks of records of up to [`blocks::SIZES`] fields,
 /// at most [`blocks::KEEP_BYTES`] of them in all (enough for the tokens of
 /// a file the lexer gave as `Value`s, let go before the next file's are
-/// made: spec/typed.md §6.40). A block is any block of that size: one made
-/// on another thread is kept by the thread that lets it go. A thread that
-/// ends leaves what it kept to the next thread that runs out of blocks
-/// (each run of the typed engines is a thread of its own), up to
-/// [`blocks::STASHED`] sets of them; the rest goes back to the allocator.
+/// made: spec/typed.md §6.40, §6.47). A block is any block of that size:
+/// one made on another thread is kept by the thread that lets it go. A
+/// thread that ends leaves what it kept to the next thread that runs out
+/// of blocks (each run of the typed engines is a thread of its own), up
+/// to [`blocks::STASHED`] sets of them and [`blocks::STASH_BYTES`] in all;
+/// the rest goes back to the allocator.
 mod blocks {
     use super::{Record, RecordHead};
     use std::cell::Cell;
@@ -962,9 +977,11 @@ mod blocks {
     /// The largest record, in fields, whose block is kept.
     pub(super) const SIZES: usize = 12;
     /// How many bytes of blocks a thread keeps at most, of all sizes.
-    pub(super) const KEEP_BYTES: usize = 2 << 20;
+    pub(super) const KEEP_BYTES: usize = 8 << 20;
     /// How many sets of blocks threads that ended leave at most.
     pub(super) const STASHED: usize = 4;
+    /// How many bytes of blocks those sets hold at most, in all.
+    pub(super) const STASH_BYTES: usize = KEEP_BYTES;
 
     /// The bytes of a block for `cap` fields.
     #[inline(always)]
@@ -1004,7 +1021,7 @@ mod blocks {
     static STASH: Mutex<Vec<Lists>> = Mutex::new(Vec::new());
 
     /// The blocks a thread keeps.
-    struct Kept {
+    pub(super) struct Kept {
         first: [Cell<*mut RecordHead>; SIZES + 1],
         /// The last block of each list (null when it is empty).
         last: [Cell<*mut RecordHead>; SIZES + 1],
@@ -1026,6 +1043,7 @@ mod blocks {
             }
             if let Ok(mut stash) = STASH.lock()
                 && stash.len() < STASHED
+                && stash.iter().map(|l| l.bytes).sum::<usize>() + lists.bytes <= STASH_BYTES
             {
                 stash.push(lists);
                 return;
@@ -1077,51 +1095,121 @@ mod blocks {
         if cap > SIZES {
             return null_mut();
         }
-        KEPT.try_with(|k| {
-            let mut at = k.first[cap].get();
-            if at.is_null() {
-                if k.took.get() || !k.take_stashed() {
-                    return at;
-                }
-                at = k.first[cap].get();
-                if at.is_null() {
-                    return at;
-                }
-            }
-            // SAFETY: a kept block links the next one in its first word.
-            let next = unsafe { *(at as *mut *mut RecordHead) };
-            k.first[cap].set(next);
-            if next.is_null() {
-                k.last[cap].set(null_mut());
-            }
-            k.bytes.set(k.bytes.get() - bytes(cap));
-            at
-        })
-        .unwrap_or(null_mut())
+        KEPT.try_with(|k| take_in(k, cap)).unwrap_or(null_mut())
     }
 
-    /// Keeps the block `at`, for `cap` fields, that nothing uses any more;
-    /// `false` when it is not kept (the caller frees it).
+    /// [`take`] from this thread's blocks `k`, found already.
     #[inline]
-    pub(super) fn give(cap: usize, at: *mut RecordHead) -> bool {
+    pub(super) fn take_in(k: &Kept, cap: usize) -> *mut RecordHead {
+        if cap > SIZES {
+            return null_mut();
+        }
+        let mut at = k.first[cap].get();
+        if at.is_null() {
+            if k.took.get() || !k.take_stashed() {
+                return at;
+            }
+            at = k.first[cap].get();
+            if at.is_null() {
+                return at;
+            }
+        }
+        // SAFETY: a kept block links the next one in its first word.
+        let next = unsafe { *(at as *mut *mut RecordHead) };
+        k.first[cap].set(next);
+        if next.is_null() {
+            k.last[cap].set(null_mut());
+        }
+        k.bytes.set(k.bytes.get() - bytes(cap));
+        at
+    }
+
+    /// [`give`] to this thread's blocks `k`, found already: keeps the
+    /// block `at`, for `cap` fields, that nothing uses any more; `false`
+    /// when it is not kept (the caller frees it).
+    #[inline]
+    pub(super) fn give_in(k: &Kept, cap: usize, at: *mut RecordHead) -> bool {
         if cap > SIZES {
             return false;
         }
-        KEPT.try_with(|k| {
-            let n = k.bytes.get() + bytes(cap);
-            if n > KEEP_BYTES {
-                return false;
+        let n = k.bytes.get() + bytes(cap);
+        if n > KEEP_BYTES {
+            return false;
+        }
+        // SAFETY: the block is not used: its first word links the list.
+        unsafe { *(at as *mut *mut RecordHead) = k.first[cap].get() };
+        if k.first[cap].get().is_null() {
+            k.last[cap].set(at);
+        }
+        k.first[cap].set(at);
+        k.bytes.set(n);
+        true
+    }
+
+    /// Runs `f` with this thread's blocks, found once for all the records
+    /// it makes or lets go of (on some platforms finding them is a call,
+    /// which costs as much as taking a block): `None` while the thread
+    /// ends.
+    #[inline]
+    pub(super) fn with<R>(f: impl FnOnce(Option<&Kept>) -> R) -> R {
+        let mut f = Some(f);
+        match KEPT.try_with(|k| (f.take().expect("called once"))(Some(k))) {
+            Ok(r) => r,
+            Err(_) => (f.take().expect("not called yet"))(None),
+        }
+    }
+}
+
+/// Drops `v`; when it is a list nothing else holds, its records are let go
+/// of many at a time ([`Records::drop_value`]).
+pub(crate) fn drop_all(v: Value) {
+    if let Value::List(a) = v
+        && let Ok(items) = Arc::try_unwrap(a)
+    {
+        let items = items.into_inner();
+        Records::with(|rs| {
+            for item in items {
+                rs.drop_value(item);
             }
-            // SAFETY: the block is not used: its first word links the list.
-            unsafe { *(at as *mut *mut RecordHead) = k.first[cap].get() };
-            if k.first[cap].get().is_null() {
-                k.last[cap].set(at);
+        });
+    }
+}
+
+/// Records made, or let go of, many at a time ([`Records::with`]): this
+/// thread's kept blocks of records are found once for all of them
+/// (spec/typed.md §6.47).
+pub(crate) struct Records<'a> {
+    kept: Option<&'a blocks::Kept>,
+}
+
+impl Records<'_> {
+    /// Runs `f` with this thread's kept blocks of records found.
+    #[inline]
+    pub(crate) fn with<R>(f: impl FnOnce(&mut Records<'_>) -> R) -> R {
+        blocks::with(|kept| f(&mut Records { kept }))
+    }
+
+    /// [`Record::with_capacity`], its block taken from the blocks found.
+    #[inline]
+    pub(crate) fn record(&mut self, cap: usize) -> Record {
+        let at = match self.kept {
+            Some(k) => blocks::take_in(k, cap),
+            None => std::ptr::null_mut(),
+        };
+        Record::in_block(at, cap)
+    }
+
+    /// Drops `v`. A record nothing else holds is freed here, its block
+    /// given to the blocks found.
+    #[inline]
+    pub(crate) fn drop_value(&mut self, v: Value) {
+        match v {
+            Value::Record(r) if r.is_unique() => {
+                let mut r = std::mem::ManuallyDrop::new(r);
+                r.free_in(self.kept);
             }
-            k.first[cap].set(at);
-            k.bytes.set(n);
-            true
-        })
-        .unwrap_or(false)
+            v => drop(v),
+        }
     }
 }
 

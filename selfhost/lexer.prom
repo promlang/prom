@@ -275,14 +275,22 @@ flow read_line line as text and line_number as integer and start as integer and 
             add { kind: "symbol", text: c, line: line_number, col: col } to found
         otherwise:
             # Names first: they are the commonest tokens.
-            if c is "_" or is_letter(c):
-                set spelling to run name_at with from: col
-                set word to normalize(spelling)
+            if is_letter(c) or c is "_":
+                # The name, as written: letters, digits, `_`, and
+                # combining marks (so a name typed with separate accents
+                # stays whole).
+                set going to yes
+                repeat while going and next <= size:
+                    set d to part(line, next, next)
+                    if is_letter(d) or d is "_" or is_numeric(d) or is_mark(d):
+                        set next to next + 1
+                    else:
+                        set going to no
+                set word to normalize(part(line, col, next - 1))
                 set kind to "name"
                 if run is_keyword with word: word:
                     set kind to "keyword"
                 add { kind: kind, text: word, line: line_number, col: col } to found
-                set next to col + length(spelling)
             else if run is_digit with c: c:
                 set spelling to run number_at with from: col
                 set kind to "integer"
@@ -355,15 +363,6 @@ flow is_digit c as text, gives yes/no:
 # (spec/stability.md), and a reserved word is a keyword token too.
 flow is_keyword word as text, gives yes/no:
     finish with word is one of "use", "flow", "ask", "set", "add", "if", "else", "when", "otherwise", "for", "finish", "stop", "test", "pretend", "expect", "knowledge", "and", "or", "not", "is", "yes", "no", "true", "false", "missing", "together", "repeat", "break", "ensure", "wait"
-
-# The name at column `from` of `line`, as written: letters, digits, `_`,
-# and combining marks (so a name typed with separate accents stays whole).
-flow name_at line as text and from as integer, gives text:
-    for each col from from to length(line):
-        set c to part(line, col, col)
-        if not (c is "_" or is_letter(c) or is_numeric(c) or is_mark(c)):
-            finish with part(line, from, col - 1)
-    finish with part(line, from, length(line))
 
 # The number at column `from` of `line`, as written: digits and `_`, and at
 # most one `.` with a digit right after it.
