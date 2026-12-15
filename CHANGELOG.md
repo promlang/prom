@@ -6,6 +6,22 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-15
+
+Programs that build and walk large lists and records are faster on
+`native`. On Apple M1 Max, measured the same way as 0.14.0
+(`bench/results/0.15.0-darwin-arm64.json`): `records` 24.0 → 18.8 ms
+(1.8x → 1.4x Rust), `choices` 62.2 → 49.7 ms (1.4x → 1.15x), `descend`
+32.7 → 27.0 ms (2.7x → 2.3x), `scan` 41.6 → 29.8 ms, `lists` -4%,
+`tables` -4%; on `vm`, `scan` -9% and `choices` -6%. Memory stays within
+3% of 0.14.0 on every program. The machine was busy during this run: Rust's own
+front end measured 16% slower than in 0.14.0's run, `startup` 6.8 ms
+and `prom check --selfhost` 28.3 ms. Alternated runs of 0.14.0 and
+0.15.0 in the same minutes found both the same (`startup` 5.1 and 5.2
+ms in the median on `native`, `prom check --selfhost` 26.9 and 27.0 ms).
+No program is slower than in 0.14.0 beyond the machine's noise. The
+cache's formats changed, so caches are written again once.
+
 ### Changed
 
 - `records` is faster on `native` (PROM-106, M9 T45; spec/typed.md
