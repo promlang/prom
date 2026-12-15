@@ -214,7 +214,9 @@ Where each kind ends, in short:
   64-bit float (`2.50` → `2.5`, `1.0` → `1.0`, `0.1` → `0.1`).
 - **Quirk:** a number too large for a 64-bit float is `null`. An integer too
   large for a signed 64-bit integer (lexer error E0005) is `0`.
-- `-3` is not a literal: it is `unary` `-` applied to `integer` `3`.
+- `-3` is not a literal: it is `unary` `-` applied to `integer` `3`. So
+  `-9223372036854775808` is `unary` `-` applied to an integer too large
+  (E0005), not the least 64-bit integer (spec/tokens.md §2.4).
 
 ## 4. Nodes
 

@@ -10,7 +10,7 @@ Messages are printed in English so they are easy to search for. Each message com
 | E0001 | Character not allowed in the structure (for example a lone `!`; use `not` or `is not`) |
 | E0003 | Tab used for indentation; use spaces only |
 | E0004 | Indentation does not match any enclosing block |
-| E0005 | Number too large |
+| E0005 | Number too large: an integer literal past 9223372036854775807; a literal has no sign, so `-9223372036854775808` is one too (write `-9223372036854775807 - 1`) |
 | E0006 | String missing its closing double quote |
 | E0007 | Invalid escape after `\` in a string (only `\" \\ \n \t \r` and `\u{X}` with 1 to 6 hex digits naming a Unicode character) |
 

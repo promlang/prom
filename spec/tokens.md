@@ -131,6 +131,10 @@ tokens. `Use`, `ASK` are names too.
   `integer "2"`, `name "abc"`.
 - **Quirk:** an integer that does not fit in a signed 64-bit integer is
   reported (E0005) but still emitted with its digits as `text`.
+- Because there is no sign, the digits must fit on their own:
+  `9223372036854775807` is the largest integer literal, and
+  `-9223372036854775808` is E0005 like `9223372036854775808` alone. The
+  least integer is written `-9223372036854775807 - 1`.
 
 ### 2.5. `symbol`
 

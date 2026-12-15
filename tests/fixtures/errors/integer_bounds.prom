@@ -1,0 +1,19 @@
+# expect: E0005
+# A literal has no sign: `-9223372036854775808` is `-` applied to
+# `9223372036854775808`, which does not fit in a 64-bit integer, so it is
+# E0005 like the same digits alone. The least integer is written
+# `-9223372036854775807 - 1`. Both front ends must agree on every line.
+flow largest, gives integer:
+    finish with 9223372036854775807
+
+flow least_but_one, gives integer:
+    finish with -9223372036854775807
+
+flow least, gives integer:
+    finish with -9223372036854775807 - 1
+
+flow past_largest, gives integer:
+    finish with 9223372036854775808
+
+flow least_written_out, gives integer:
+    finish with -9223372036854775808

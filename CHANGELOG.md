@@ -32,6 +32,13 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
   `descend` now runs 3.4 million operations where it ran 6.3. The
   cache's formats are unchanged.
+- `-9223372036854775808` is said to be E0005 in the spec (PROM-108):
+  a literal has no sign, so it is `-` applied to `9223372036854775808`,
+  which is too large (E0005); the least integer is written
+  `-9223372036854775807 - 1`. Both front ends already gave E0005 for it;
+  spec/tokens.md §2.4, spec/ast.md and spec/errors.md now say so, and the
+  fixture `tests/fixtures/errors/integer_bounds.prom` checks the Rust and
+  the prom front end against each other on it.
 
 ## [0.15.0] - 2026-12-15
 
