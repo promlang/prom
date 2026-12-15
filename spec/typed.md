@@ -8877,6 +8877,193 @@ limit, at it and one past it). The checks that ran:
   changed (the new `Env` word is written once, as the others are); the
   new paths are machine code, which Miri does not run.
 
+### 6.46. The typed VM: records made where they are kept, and more operations joined, as built (T46, PROM-107)
+
+T46 takes `vm` where it is furthest from Rust: after 0.15.0, `descend`
+(174.6 ms, 14.6x Rust) and `records` (156.2 ms, 11.9x), then `fib`
+(8.2x) and `collatz` (7.9x). `vm` is also what the browser playground
+runs (WebAssembly, `opt-level = "z"`, kept). The target: `descend` and
+`records` at most 10x Rust, no other program or engine slower, the same
+memory. Apple M1 Max, macOS, a machine shared with other work (load 5 to
+14, once 40); profiles taken with `samply` at 10-20 kHz, each sample
+given to its instruction in `t_exec` and, through the jump table of the
+loop's `match`, to the operation whose arm it falls in; operations
+counted by a counter built in for the measuring only (not kept); cycles
+and instructions as `/usr/bin/time -l` reports them.
+
+**Profiled first** (main 2c9c8e6):
+
+- `records`: a body moved is 6 operations (`BrItemAt`, two `IAdd`, two
+  `BrIRangeK`, `WithPush`), 219 instructions, 49 cycles (4.5 a cycle).
+  Of the samples, 29% sit on the dispatch (the load of the jump table,
+  waiting on the operation's tag), 23% in `WithPush` (its loop over the
+  fields, each copy branching on its size, on whether it holds pointers,
+  on an optional bit), 17% in the two `BrIRangeK`, 12% in `BrItemAt`, 8%
+  in the `IAdd`s.
+- `descend` (25,000 groups): 6.30 million operations, 252 a group (Rust
+  takes about 150 cycles a group, `vm` 2,240). 28% of the samples are on
+  the dispatch; the records made (`t_record_in`, its loops over zeroes,
+  copies and bytes, each copy branching on its size) about 20%; calls
+  and returns most of the rest. By kind: `Word` 12.7% of the operations,
+  `Record` 10.7%, `Copy8` 10.3%, `Push` 7.9% (all in `make_cursor`),
+  `Words` 7.1%, `BrICmp` 6.0% (compared as numbers: two conversions to
+  `f64`). Many of them only move values the next one reads: constants
+  written to a register a record then copies (`ok: yes`, `kind: "int"`),
+  the fields of a record worked out into registers and then copied into
+  it (`{ at: s.at + 1, errors: s.errors }`), a record copied into the
+  one it is given to (`node`), `going` written just before `finish`, a
+  `repeat while`'s counter set to 0 then counted by a `Tick` just after.
+
+**Built** (`src/runtime/tvm/ops.rs`, `src/runtime/tvm.rs`). Operations
+are still made when a flow first runs, never kept: no cache or
+kept-program format changes; `native` runs none of them.
+
+- **Records made where they are kept.** When a record kept in place is
+  made, a field whose register the block worked out just before, read
+  only by the record, is written by that operation straight into the
+  record (an integer worked out, a copy, an item read, a field of a
+  boxed record; a pointer copied and counted just after, or moved out of
+  a record, counted there). Only when nothing between it and the record
+  may fail (an unwind would find the record's place written early), nor
+  writes or reads that place. A record all of whose fields are made so
+  is no operation at all.
+- **A record made in the room of the record it is given to**: a record
+  kept in place read only by the record made just after it (`node` of
+  `parsed`) is made in that one's room, when neither reads its values
+  from there; when it is made just before, its plan is taken into the
+  other's: one operation, one record.
+- **Constants in plans.** A field given a constant read nowhere else is
+  a word (or byte) of the record's plan, not a `Word` or `Words` written
+  to a register and copied. A word only constant bytes are written to
+  (a yes/no, the bits of fields left out) is written whole as a word,
+  not zeroed first. A record kept in place whose fields are one run of
+  the frame is a copy.
+- **`With` plans of words**: a `with` whose fields are all words holding
+  no pointer and not optional writes them as words, without the loop's
+  tests (`records`' `WithPush`).
+- **Values written just before a `Ret` that it does not give** are left
+  out (nothing reads the frame after a `Ret`; not before a `Yield`,
+  whose frame may be the flow's in `together`).
+- **More joined operations**: `PushK` (a constant added to a list),
+  `PushKs` (constants added to lists in a row, from a table: `make_cursor`'s
+  21 `add`s a round are 2 operations), `IAdd2` (two sums of words next
+  to each other: `b.x + b.vx`, `b.y + b.vy`), `IArithRemK` (`rem` of a
+  sum or product by a constant, the sum not written), `CopyBrICmp` (a
+  copy then a comparison of it, as numbers), `IAddKCopy` (`{ at: s.at +
+  1, errors: s.errors }`'s two values, the second counted or not),
+  `CopyDupBlock`, `Word2`, `DropText2`, `Record2`, `DropBlockBr` (a
+  value given to a call let go of, then what it gave tested). A `Deep`
+  goes before the copies of integers and constants just before it, so
+  that they meet the operation after it in the lane without `Deep`s.
+- **A `repeat while` entered**: a jump to the loop's first block, whose
+  `Tick` counts the counter the block just set to a constant, sets it to
+  one round more and takes in the few operations after the `Tick`
+  (`JmpTick` where it cannot: the tick made in the jump).
+- **Integers compared as numbers, as integers first**: two integers of
+  53 bits or fewer (each then a number exactly) are compared as
+  integers, without converting them (as `native` does since §6.43).
+- **The next operation's address, not its place**: the loop keeps a
+  pointer to the next operation (one add a step, no multiply), and a
+  `Call` keeps it for its `Ret`; a failure's place is worked out from it.
+
+`descend` now runs 3.40 million operations (from 6.30), `records` a body in 5
+(`BrItemAt`, `IAdd2`, two `BrIRangeK`, `WithPush`).
+
+Each step measured on `descend` and `records` (`vm`, five runs each,
+alternated, best; the machine's load moved the absolute times):
+
+| step | `descend` | `records` |
+|---|---|---|
+| main 2c9c8e6 | 177 ms | 162 ms |
+| constants in plans, writes before `Ret` left out, `PushK`, `IAdd2`, `CopyDupBlock` | 161 | 143 |
+| a record of one run of the frame a copy, `DropText2` | 154 | 146 |
+| `CopyBrICmp`, `IArithRemK`, `Word2`, `JmpTick` | 149 | 144 |
+| `With` plans of words | 148 | 125 |
+| `Deep` before the copies before it | 143 | 126 |
+| records made where they are kept, records in the room of the next | 132 | 126 |
+| the next operation's address | 131 | 126 |
+| `PushKs`, plans taken into the next, the `repeat while` entered | 130 | 128 |
+| integers compared as integers first | 127 | 127 |
+| constant bytes as words | 123 | 127 |
+| `Record2`, `DropBlockBr` | 116 | 127 |
+
+**Dropped.**
+
+| attempt | measured | why dropped |
+|---|---|---|
+| a `Ret` that makes the `Br` after its `Call` (by a test of the next operation, or by a flag the `Call` keeps) | `descend` -2%, `fib` +2.3% to +3% | `fib`'s `Ret`, never followed by a `Br`, slower |
+| the next operation's address, alone first | `records` -5%, `collatz` -6.5%, `fib` -4%, but `descend` +4.7%, `loops` +7% | the loop's layout; kept later, with the rest, where it measured `descend` and `records` the same, `collatz` -6%, `loops` -3% |
+| the dispatch copied into each arm (LLVM's `-tail-dup-pred-size`, `-tail-dup-succ-size`) | no change | LLVM kept one dispatch |
+| a register given only a copy of an input read where the input is | not built | `descend`'s copies of that kind were already joined into the comparisons that read them |
+
+**Results.** `scripts/bench.py --engines vm,native --runs 7 --no-selfhost`,
+main 2c9c8e6 and this branch alternated twice (main, branch, main,
+branch), best of each; Rust the best of the four:
+
+| program | Rust | `vm` main | branch | change | `native` main | branch | change |
+|---|---|---|---|---|---|---|---|
+| startup | 2.9 | 4.6 (1.6x) | 4.3 (1.5x) | noise | 4.7 | 4.4 | noise |
+| loops | 89.3 | 331.2 (3.7x) | 290.8 (3.3x) | -12.2% | 116.5 | 117.2 | +0.5% |
+| collatz | 133.7 | 1059.5 (7.9x) | 993.6 (7.4x) | -6.2% | 205.9 | 207.1 | +0.6% |
+| fib | 20.5 | 172.9 (8.4x) | 169.7 (8.3x) | -1.9% | 31.2 | 31.0 | -0.8% |
+| lists | 52.7 | 130.3 (2.5x) | 128.5 (2.4x) | -1.4% | 48.2 | 47.5 | -1.3% |
+| records | 13.3 | 156.3 (11.8x) | 123.3 (9.3x) | -21.1% | 19.2 | 19.4 | +0.9% |
+| tables | 254.4 | 327.1 (1.3x) | 327.9 (1.3x) | +0.2% | 241.8 | 241.6 | -0.1% |
+| text | 106.1 | 397.8 (3.8x) | 403.4 (3.8x) | +1.4% | 171.1 | 174.5 | +2.0% |
+| choices | 43.9 | 217.8 (5.0x) | 218.3 (5.0x) | +0.2% | 48.5 | 49.6 | +2.3% |
+| scan | 70.2 | 139.3 (2.0x) | 139.7 (2.0x) | +0.3% | 30.8 | 31.7 | +3.0% |
+| descend | 12.1 | 171.4 (14.2x) | 115.0 (9.5x) | -32.9% | 27.0 | 27.5 | +1.9% |
+| names | 166.1 | 316.4 (1.9x) | 318.7 (1.9x) | +0.7% | 225.8 | 226.4 | +0.3% |
+
+`native` runs none of the new code; in nine more alternated runs of each
+(cycles, medians) `scan` +2.0%, `choices` +0.5%, `text` +1.3%, `descend`
++0.9%, `records` -0.5%: the binary's layout, within the noise. In cycles
+on `vm` (seven alternated runs, medians): `descend` 567.0 → 381.7
+million (-33%, instructions 2,097 → 1,544 million), `records` 490.1 →
+386.8 (-21%; 2,187 → 1,766), `loops` -12%, `collatz` -6%, `fib` -1.5%.
+Largest memory, `vm`, every program within 0.1 MB of main (`descend`
+87.3 MB on both, `scan` 199.6).
+
+**Risks.** A field is written into its record early only when its
+register is read by the record alone (unwinds count as reads), the
+operations up to the record are of those known not to fail (copies,
+constants, counts taken or let go of, records made) and neither write
+nor read the field's bytes nor the register's; the record itself is
+then never made in a list's room (`RecordPush`), where those fields are
+not. A record is made in the next one's room only when its register is
+read by that record alone, neither record's values are read from that
+room, and (taken into the plan) none of its values from the other's
+whole room, which is zeroed first. A word written whole from constant
+bytes is never a choice's option word. Values are left out before a
+`Ret` only for copies and constants, never before a `Yield`. `PushK`s
+are joined from constants read nowhere else. A `Deep` goes before
+copies only of registers holding no pointer, so a failure there drops
+what it dropped before. `CopyBrICmp` is made only for comparisons as
+numbers, so the loops' own steps (§6.37) are found as before. The
+`repeat while` is entered past its `Tick` only when the counter's
+constant plus one is within `max_repeat`.
+
+**Tested.** `tests/fixtures/offline/made.prom` (new) runs alike on every
+engine: fields made into records, past the integers after a list is
+counted (failing on purpose), a record made again from its own fields
+in a loop, records of constants with fields left out, constants added to
+lists in a row (to a list held twice), values written before `finish`
+and before a branch of `together` ends, `repeat while` of one round and
+of many, two sums of words next to each other (the second past the
+integers, failing on purpose), integers compared as numbers at and past
+2^53 and at the largest, and a small recursive descent (a missing `)`
+and a missing value). `tvm::tests` gets `t46` (the same operations, the
+second sum past the integers, integers past 2^53), against the dynamic
+VM and under Miri. The checks that ran:
+
+- the whole suite, through `scripts/temp-check.sh --workspace`;
+- every offline fixture alike on all five engines (`tests/engines.rs`);
+- `scripts/bench.py` on all programs on `vm` and `native`, every
+  checksum Rust's;
+- fmt; clippy by default, without default features, and for the
+  playground in WebAssembly;
+- Miri on the typed VM (`tvm::tests::miri`).
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged

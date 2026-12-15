@@ -1,0 +1,343 @@
+# Records made where they are kept, and more operations joined on the
+# typed virtual machine (spec/typed.md §6.46, T46): fields worked out
+# straight into the record that takes them (a pointer counted there), a
+# record made in the room of the record it is given to, constants given
+# to records and added to lists in a row, values written just before
+# `finish` left out, a `repeat while` entered with its first round
+# counted, integers compared as numbers. None of it can be seen: every
+# engine must give the same results and the same messages.
+# `tests/engines.rs` runs these tests on each.
+
+spot has:
+    at: integer
+    errors: list of text
+
+expr has:
+    kind: text
+    at: integer
+    value: integer
+
+parsed has:
+    ok: yes/no
+    next: spot
+    node: expr
+
+cursor has:
+    codes: list of text
+    values: list of integer
+    size: integer
+
+body has:
+    x: integer
+    y: integer
+    vx: integer
+    vy: integer
+
+marked has:
+    label: text
+    n: integer
+    flag: yes/no
+    note: text, optional
+    extra: integer, optional
+
+# The next place worked out into the record, the list counted there; the
+# node made in the room of the record it is given to. `by` past the
+# integers fails after the list is counted (on purpose, in a test).
+flow advance s as spot and by as integer, gives parsed:
+    set next to { at: s.at + by, errors: s.errors }
+    set node to { kind: "int", at: s.at, value: s.at * 10 }
+    finish with { ok: yes, next: next, node: node }
+
+flow advanced at as integer and by as integer, gives text:
+    set p to run advance with s: { at: at, errors: ["one", "a message longer than fourteen bytes"] }, by: by
+    finish with text_of(p.ok) + " " + text_of(p.next.at) + " " + text_of(count(p.next.errors)) + " " + p.node.kind + " " + text_of(p.node.at) + " " + text_of(p.node.value)
+
+# A record made again from its own fields in a loop (as a parser's `left`),
+# its node reading the old one's: not made in its room. A sum past the
+# integers fails partway (on purpose, in a test).
+flow fold n as integer and step as integer, gives parsed:
+    set left to { ok: yes, next: { at: 1, errors: [] }, node: { kind: "a kind longer than fourteen bytes", at: 1, value: 1 } }
+    set i to 0
+    set going to yes
+    repeat while going:
+        set i to i + 1
+        set right to run advance with s: left.next, by: 1
+        set left to { ok: yes, next: right.next, node: { kind: "add", at: left.node.at, value: rem(left.node.value + right.node.value * step, 1000003) } }
+        if i >= n:
+            set going to no
+    finish with left
+
+flow folded n as integer and step as integer, gives text:
+    set p to run fold with n: n, step: step
+    finish with text_of(p.next.at) + " " + p.node.kind + " " + text_of(p.node.at) + " " + text_of(p.node.value)
+
+# Records of constants, fields left out, a yes/no given as a constant.
+flow marks n as integer, gives text:
+    set out to ""
+    for each i from 1 to n:
+        set a to marked { label: "a", n: 7, flag: yes }
+        set b to marked { label: "a label longer than fourteen bytes", n: i, flag: no, note: "noted" }
+        set c to marked { label: "c", n: -1, flag: yes, extra: 9 }
+        set out to out + a.label + text_of(a.n) + text_of(a.flag) + text_of(a.note is missing) + "/" + text_of(b.n) + text_of(b.flag) + value_or(b.note, "-") + text_of(b.extra is missing) + "/" + text_of(value_or(c.extra, 0)) + text_of(c.note is missing) + ";"
+    finish with out
+
+# Constants added to lists in a row: to two lists in turn, to a list held
+# twice (copied first), of texts, integers and yes/no.
+flow constants n as integer, gives text:
+    set codes to []
+    set values to []
+    set flags to []
+    for each i from 1 to n:
+        add "int" to codes
+        add i to values
+        add "a text longer than fourteen bytes" to codes
+        add 0 to values
+        add yes to flags
+        add "+" to codes
+        add 3 to values
+        add no to flags
+    set kept to codes
+    add "end" to codes
+    add "x" to kept
+    add 4 to values
+    finish with text_of(count(codes)) + " " + text_of(count(kept)) + " " + codes[count(codes)] + " " + kept[count(kept)] + " " + text_of(values[2]) + " " + text_of(count(flags)) + " " + text_of(flags[2])
+
+# Values written just before `finish` that it does not give.
+flow finished n as integer, gives integer:
+    set going to yes
+    set k to 0
+    set label to "unused"
+    repeat while going:
+        set k to k + n
+        if k > 20:
+            set label to "done"
+            set going to no
+            finish with k
+    finish with -1
+
+# In `together`, a branch's last values are kept (its frame is the flow's).
+flow kept n as integer, gives text:
+    together:
+        set a to run finished with n: n
+        set b to run finished with n: n + 1
+    finish with text_of(a) + " " + text_of(b)
+
+# `repeat while` entered, its first round counted where it starts.
+flow rounds n as integer, gives integer:
+    set total to 0
+    set going to yes
+    repeat while going:
+        set total to total + 1
+        if total >= n:
+            set going to no
+    finish with total
+
+# Two sums of words next to each other, `rem` of a sum and of a product
+# (one past the integers fails on purpose in a test).
+flow moved x as integer and dx as integer, gives text:
+    set p to { at: x + dx, errors: [] }
+    set q to spot { at: rem(x + dx, 7), errors: ["e"] }
+    set r to rem(x * dx, 1000003)
+    finish with text_of(p.at) + " " + text_of(q.at) + " " + text_of(r)
+
+# Integers compared as numbers: past 2^53, two integers may be one number.
+flow compared a as integer and b as integer, gives text:
+    set s to spot { at: a, errors: [] }
+    set c to s.at
+    if c > b:
+        finish with "more"
+    if c < b:
+        finish with "less"
+    finish with "same"
+
+# A recursive descent threading a place and its errors through records
+# made and given back (bench/typed/kernels.prom's `descend`, small): each
+# operation joined here runs in it, a missing `)` and a missing value
+# among them.
+flow peek cur as cursor and at as integer, gives text:
+    if at > cur.size:
+        finish with "eof"
+    finish with cur.codes[at]
+
+flow primary cur as cursor and s as spot, gives parsed:
+    set c to run peek with at: s.at
+    if c is "int":
+        finish with { ok: yes, next: { at: s.at + 1, errors: s.errors }, node: { kind: "int", at: s.at, value: cur.values[s.at] } }
+    if c is "(":
+        set inner to run sum with s: { at: s.at + 1, errors: s.errors }
+        if not inner.ok:
+            finish with inner
+        if (run peek with at: inner.next.at) is not ")":
+            finish with { ok: no, next: { at: inner.next.at, errors: inner.next.errors + ["expected )"] }, node: inner.node }
+        finish with { ok: yes, next: { at: inner.next.at + 1, errors: inner.next.errors }, node: inner.node }
+    finish with { ok: no, next: { at: s.at, errors: s.errors + ["expected a value"] }, node: { kind: "none", at: s.at, value: 0 } }
+
+flow product cur as cursor and s as spot, gives parsed:
+    set left to run primary
+    if not left.ok:
+        finish with left
+    set going to yes
+    repeat while going:
+        if (run peek with at: left.next.at) is "*":
+            set right to run primary with s: { at: left.next.at + 1, errors: left.next.errors }
+            if not right.ok:
+                finish with right
+            set left to { ok: yes, next: right.next, node: { kind: "mul", at: left.node.at, value: left.node.value * right.node.value } }
+        else:
+            set going to no
+    finish with left
+
+flow sum cur as cursor and s as spot, gives parsed:
+    set left to run product
+    if not left.ok:
+        finish with left
+    set going to yes
+    repeat while going:
+        if (run peek with at: left.next.at) is "+":
+            set right to run product with s: { at: left.next.at + 1, errors: left.next.errors }
+            if not right.ok:
+                finish with right
+            set left to { ok: yes, next: right.next, node: { kind: "add", at: left.node.at, value: left.node.value + right.node.value } }
+        else:
+            set going to no
+    finish with left
+
+# The tokens of `text`, one character each (any other character a value).
+flow parse text as text, gives text:
+    set codes to []
+    set values to []
+    for each ch in characters(text):
+        when ch is "+":
+            add "+" to codes
+            add 0 to values
+        when ch is "*":
+            add "*" to codes
+            add 0 to values
+        when ch is "(":
+            add "(" to codes
+            add 0 to values
+        when ch is ")":
+            add ")" to codes
+            add 0 to values
+        otherwise:
+            add "int" to codes
+            add rem(count(codes) * 7, 10) + 1 to values
+    set p to run sum with cur: { codes: codes, values: values, size: count(codes) }, s: { at: 1, errors: [] }
+    set out to text_of(p.ok) + " " + text_of(p.next.at) + " " + p.node.kind + " " + text_of(p.node.value)
+    for each e in p.next.errors:
+        set out to out + " / " + e
+    finish with out
+
+# Bodies moved a round: `x + vx`, `y + vy` of fields next to each other.
+flow move b as body, gives body:
+    set x to b.x + b.vx
+    set y to b.y + b.vy
+    finish with b with x: x, y: y
+
+flow moved_bodies x as integer and vy as integer, gives text:
+    set bodies to []
+    for each i from 1 to 3:
+        add body { x: x + i, y: i, vx: 1, vy: vy } to bodies
+    set next to []
+    for each b in bodies:
+        add (run move with b: b) to next
+    set out to ""
+    for each b in next:
+        set out to out + text_of(b.x) + "," + text_of(b.y) + ";"
+    finish with out
+
+test "fields made where the record keeps them" for advanced:
+    at: 5
+    by: 2
+    expect result: "yes 7 2 int 5 50"
+
+test "fields made where the record keeps them, past the integers (fails on purpose)" for advanced:
+    at: 9223372036854775807
+    by: 1
+    expect result: "0"
+
+test "a record made again from its own fields" for folded:
+    n: 30
+    step: 3
+    expect result: "31 add 1 13951"
+
+test "a record made again from its own fields, past the integers (fails on purpose)" for folded:
+    n: 5
+    step: 9223372036854775807
+    expect result: "0"
+
+test "records of constants and fields left out" for marks:
+    n: 2
+    expect result: "a7yesyes/1nonotedyes/9yes;a7yesyes/2nonotedyes/9yes;"
+
+test "constants added to lists in a row" for constants:
+    n: 3
+    expect result: "10 10 end x 0 6 no"
+
+test "values written before finish" for finished:
+    n: 7
+    expect result: 21
+
+test "a branch of together keeps its last values" for kept:
+    n: 7
+    expect result: "21 24"
+
+test "a repeat while entered" for rounds:
+    n: 1
+    expect result: 1
+
+test "a repeat while of many rounds" for rounds:
+    n: 1000
+    expect result: 1000
+
+test "sums next to each other" for moved:
+    x: 10
+    dx: -3
+    expect result: "7 0 999973"
+
+test "sums next to each other, past the integers (fails on purpose)" for moved:
+    x: 9223372036854775807
+    dx: 1
+    expect result: "0"
+
+test "integers compared as numbers" for compared:
+    a: 3
+    b: 4
+    expect result: "less"
+
+test "integers compared as numbers, one number past 2^53" for compared:
+    a: 9007199254740993
+    b: 9007199254740992
+    expect result: "same"
+
+test "integers compared as numbers, past 2^53 apart" for compared:
+    a: 9007199254740996
+    b: 9007199254740992
+    expect result: "more"
+
+test "integers compared as numbers, the largest" for compared:
+    a: 9223372036854775807
+    b: 9223372036854775806
+    expect result: "same"
+
+test "a recursive descent" for parse:
+    text: "1+2*(3+4)*2+5"
+    expect result: "yes 14 add 170"
+
+test "a recursive descent, a missing )" for parse:
+    text: "1+(2*3"
+    expect result: "no 7 mul 27 / expected )"
+
+test "a recursive descent, a missing value" for parse:
+    text: "1+*2"
+    expect result: "no 3 none 0 / expected a value"
+
+test "bodies moved" for moved_bodies:
+    x: 10
+    vy: -3
+    expect result: "12,-2;13,-1;14,0;"
+
+test "bodies moved, y past the integers (fails on purpose)" for moved_bodies:
+    x: 10
+    vy: 9223372036854775807
+    expect result: "0"

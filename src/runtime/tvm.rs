@@ -209,9 +209,21 @@ impl Flow {
             if let Ok(names) = std::env::var("PROM_OPS_DUMP")
                 && names.split(',').any(|n| n == self.tir.name)
             {
-                eprintln!("ops flow {}:", self.tir.name);
+                eprintln!("ops flow {}: (zero {:?})", self.tir.name, code.zero);
                 for (i, op) in code.ops.iter().enumerate() {
                     eprintln!("  {i:4} {op:?}");
+                }
+                for (i, r) in code.records.iter().enumerate() {
+                    eprintln!(
+                        "  record {i}: at {} {:?}, {} bytes; copies {:?}, bytes {:?}, words at {:?}, zero {:?}",
+                        r.dst,
+                        r.how,
+                        r.size,
+                        r.copies,
+                        r.bytes,
+                        r.words.iter().map(|w| w.0).collect::<Vec<_>>(),
+                        r.zero
+                    );
                 }
             }
             code
@@ -484,10 +496,9 @@ struct Saved {
     fl: *const Flow,
     /// The flow's operations (`fl.code`, found once), and their first.
     code: *const ops::Code,
-    ops: *const Op,
+    /// The operation after the `Call`, in the caller's operations.
+    pc: *const Op,
     fr: *mut u8,
-    /// The operation after the `Call`.
-    pc: u32,
     /// Where what the callee gives goes: the `Call`'s register, in `fr`.
     out: *mut u8,
     /// Where the stack was before the callee's frame.
@@ -788,6 +799,9 @@ unsafe fn record_fields(plan: &ops::RecordPlan, fr: *mut u8, base: *mut u8) {
         for &(off, b) in plan.bytes.iter() {
             *base.add(off as usize) = b;
         }
+        for &(off, w) in plan.words.iter() {
+            (base.add(off as usize) as *mut W).write(w);
+        }
     }
 }
 
@@ -832,6 +846,12 @@ unsafe fn t_with_plan(l: &Layouts, plan: &ops::WithPlan, fr: *mut u8) {
 unsafe fn with_fields(l: &Layouts, plan: &ops::WithPlan, fr: *mut u8, base: *mut u8) {
     // SAFETY: as the caller promises.
     unsafe {
+        if !plan.words.is_empty() {
+            for &(off, val) in plan.words.iter() {
+                (base.add(off as usize) as *mut W).write((fr.add(val as usize) as *const W).read());
+            }
+            return;
+        }
         for f in plan.fields.iter() {
             let (to, from) = (base.add(f.off as usize), fr.add(f.val as usize));
             match f.drop {
@@ -1885,7 +1905,9 @@ impl<'p> Runtime<'p, '_> {
         // The level of the loop's first flow: each call the loop makes
         // runs deeper, until its `Ret`.
         let base = self.depth;
-        let mut pc = code.start(entry, self.depth);
+        // The next operation (a place in `ops`).
+        // SAFETY: the first block's place is an operation of the flow.
+        let mut pc: *const Op = unsafe { ops.add(code.start(entry, self.depth)) };
         // `native`: a callee may be compiled by now (`t_call` runs its code).
         let native = self.engine == Engine::Native;
         #[inline(always)]
@@ -1925,11 +1947,11 @@ impl<'p> Runtime<'p, '_> {
         }
         const DATA: u32 = crate::value::TEXT_DATA_AT as u32;
         loop {
-            debug_assert!(pc < code.ops.len());
             // SAFETY: every jump goes to an operation of the flow, and every
             // block ends with one that jumps, returns or fails.
-            let op: *const Op = unsafe { ops.add(pc) };
-            pc += 1;
+            debug_assert!(unsafe { pc.offset_from(ops) } < code.ops.len() as isize);
+            let op = pc;
+            pc = unsafe { pc.add(1) };
             // SAFETY (each arm): the TIR is verified, so each operand holds a
             // value of its type where it is read, and the counts balance
             // (spec/typed.md §2.5, §4.6); the offsets are those of its
@@ -2002,6 +2024,21 @@ impl<'p> Runtime<'p, '_> {
                         }
                         None => Halt::Error("number too large".into()),
                     },
+                    // In turn, as the two `IAdd`s (the second may read
+                    // what the first wrote).
+                    Op::IAdd2 { dst, a, b } => match int(fr, a).checked_add(int(fr, b)) {
+                        Some(v) => {
+                            wr(fr, dst, v as u64);
+                            match int(fr, a + 8).checked_add(int(fr, b + 8)) {
+                                Some(v) => {
+                                    wr(fr, dst + 8, v as u64);
+                                    continue;
+                                }
+                                None => Halt::Error("number too large".into()),
+                            }
+                        }
+                        None => Halt::Error("number too large".into()),
+                    },
                     Op::ISub { dst, a, b } => match int(fr, a).checked_sub(int(fr, b)) {
                         Some(v) => {
                             wr(fr, dst, v as u64);
@@ -2018,7 +2055,7 @@ impl<'p> Runtime<'p, '_> {
                     },
                     Op::ICmp { op, dst, a, b } => {
                         // As today: by value, as numbers.
-                        let c = cmp_f64(op, int(fr, a) as f64, int(fr, b) as f64);
+                        let c = cmp_num(op, int(fr, a), int(fr, b));
                         wr(fr, dst, u64::from(c));
                         continue;
                     }
@@ -2037,9 +2074,27 @@ impl<'p> Runtime<'p, '_> {
                     } => {
                         let c = match exact {
                             true => cmp_i64(op, int(fr, a), int(fr, b)),
-                            false => cmp_f64(op, int(fr, a) as f64, int(fr, b) as f64),
+                            false => cmp_num(op, int(fr, a), int(fr, b)),
                         };
-                        pc = way(c, t, f);
+                        pc = ops.add(way(c, t, f));
+                        continue;
+                    }
+                    Op::CopyBrICmp {
+                        op,
+                        exact,
+                        dst,
+                        a,
+                        b,
+                        t,
+                        f,
+                    } => {
+                        let x = int(fr, a);
+                        wr(fr, dst, x as u64);
+                        let c = match exact {
+                            true => cmp_i64(op, x, int(fr, b)),
+                            false => cmp_num(op, x, int(fr, b)),
+                        };
+                        pc = ops.add(way(c, t, f));
                         continue;
                     }
                     Op::ForStep {
@@ -2051,13 +2106,13 @@ impl<'p> Runtime<'p, '_> {
                     } => {
                         let (x, n) = (int(fr, i), int(fr, n));
                         if x == n {
-                            pc = exit as usize;
+                            pc = ops.add(exit as usize);
                             continue;
                         }
                         match x.checked_add(i64::from(k)) {
                             Some(x) => {
                                 wr(fr, i, x as u64);
-                                pc = way(x <= n, body, exit);
+                                pc = ops.add(way(x <= n, body, exit));
                                 continue;
                             }
                             None => Halt::Error("number too large".into()),
@@ -2130,6 +2185,63 @@ impl<'p> Runtime<'p, '_> {
                         wr(fr, dst, (if r < 0 { r + k } else { r }) as u64);
                         continue;
                     }
+                    Op::IArithRemK { mul, dst, a, b, k } => {
+                        let (x, y) = (int(fr, a), int(fr, b));
+                        match if mul {
+                            x.checked_mul(y)
+                        } else {
+                            x.checked_add(y)
+                        } {
+                            Some(v) => {
+                                std::hint::assert_unchecked(k > 0);
+                                let r = v % k;
+                                wr(fr, dst, (if r < 0 { r + k } else { r }) as u64);
+                                continue;
+                            }
+                            None => Halt::Error("number too large".into()),
+                        }
+                    }
+                    Op::IAddKCopy {
+                        dup,
+                        dst,
+                        a,
+                        k,
+                        d2,
+                        s2,
+                    } => match int(fr, a).checked_add(i64::from(k)) {
+                        Some(v) => {
+                            wr(fr, dst, v as u64);
+                            if dup {
+                                let b = rdp(fr, s2);
+                                (fr.add(d2 as usize) as *mut *mut u8).write(b);
+                                if !b.is_null() {
+                                    Layouts::retain_block(b);
+                                }
+                            } else {
+                                wrw(fr, d2, rdw(fr, s2));
+                            }
+                            continue;
+                        }
+                        None => Halt::Error("number too large".into()),
+                    },
+                    Op::Word2 { d1, d2, w1, w2 } => {
+                        wr(fr, d1, u64::from(w1));
+                        wr(fr, d2, u64::from(w2));
+                        continue;
+                    }
+                    Op::JmpTick { to, counter } => {
+                        // The `Tick` at `to`, made here.
+                        let n = int(fr, counter) + 1;
+                        wr(fr, counter, n as u64);
+                        if n as u64 <= fl.tir.max_repeat {
+                            pc = ops.add(to as usize + 1);
+                            continue;
+                        }
+                        let Op::Tick { msg, .. } = *ops.add(to as usize) else {
+                            unreachable!("a tick")
+                        };
+                        Halt::Error(fl.tir.texts[msg as usize].to_string())
+                    }
                     Op::IShrK { dst, a, s } => {
                         wr(fr, dst, (int(fr, a) >> s) as u64);
                         continue;
@@ -2140,7 +2252,7 @@ impl<'p> Runtime<'p, '_> {
                     }
                     Op::BrICmpK { op, a, k, t, f } => {
                         let c = cmp_i64(op, int(fr, a), i64::from(k));
-                        pc = way(c, t, f);
+                        pc = ops.add(way(c, t, f));
                         continue;
                     }
                     Op::BrICmpKTick {
@@ -2152,14 +2264,14 @@ impl<'p> Runtime<'p, '_> {
                         counter,
                     } => {
                         if !cmp_i64(op, int(fr, a), i64::from(k)) {
-                            pc = f as usize;
+                            pc = ops.add(f as usize);
                             continue;
                         }
                         // The `Tick` at `t`, made here.
                         let n = int(fr, counter) + 1;
                         wr(fr, counter, n as u64);
                         if n as u64 <= fl.tir.max_repeat {
-                            pc = t as usize + 1;
+                            pc = ops.add(t as usize + 1);
                             continue;
                         }
                         let Op::Tick { msg, .. } = *ops.add(t as usize) else {
@@ -2170,13 +2282,13 @@ impl<'p> Runtime<'p, '_> {
                     Op::BrIRangeK { a, lo, hi, t, f } => {
                         let (lo, hi) = (i64::from(lo), i64::from(hi));
                         let inside = (int(fr, a).wrapping_sub(lo) as u64) <= (hi - lo) as u64;
-                        pc = way(inside, t, f);
+                        pc = ops.add(way(inside, t, f));
                         continue;
                     }
                     Op::BrItemAt { i, n, t, f } => {
                         let k = int(fr, i);
                         if k >= int(fr, n) {
-                            pc = f as usize;
+                            pc = ops.add(f as usize);
                             continue;
                         }
                         // The `ItemAt` at `t`, made here, then its `IAddK`.
@@ -2190,7 +2302,7 @@ impl<'p> Runtime<'p, '_> {
                         let size = size as usize;
                         copy_bytes(fr.add(dst as usize), b.add(24 + k as usize * size), size);
                         wr(fr, i, (k + 1) as u64);
-                        pc = t as usize + 2;
+                        pc = ops.add(t as usize + 2);
                         continue;
                     }
                     Op::BrTick {
@@ -2200,14 +2312,14 @@ impl<'p> Runtime<'p, '_> {
                         counter,
                     } => {
                         if byte(fr, cond) == 0 {
-                            pc = f as usize;
+                            pc = ops.add(f as usize);
                             continue;
                         }
                         // The `Tick` at `t`, made here.
                         let n = int(fr, counter) + 1;
                         wr(fr, counter, n as u64);
                         if n as u64 <= fl.tir.max_repeat {
-                            pc = t as usize + 1;
+                            pc = ops.add(t as usize + 1);
                             continue;
                         }
                         let Op::Tick { msg, .. } = *ops.add(t as usize) else {
@@ -2230,14 +2342,14 @@ impl<'p> Runtime<'p, '_> {
                             let y = code.pool.as_ptr().add(k as usize) as *const u8;
                             let item = b.add(24 + (i - 1) as usize * 24);
                             let c = text_eq(item, y) != ne;
-                            pc = way(c, t, f);
+                            pc = ops.add(way(c, t, f));
                             continue;
                         }
                         index_failure(i, n)
                     }
                     Op::BrAndK { a, m, k, eq, t, f } => {
                         let c = (int(fr, a) & i64::from(m) == i64::from(k)) == eq;
-                        pc = way(c, t, f);
+                        pc = ops.add(way(c, t, f));
                         continue;
                     }
                     Op::IMulAddK { dst, a, m, c } => {
@@ -2271,20 +2383,20 @@ impl<'p> Runtime<'p, '_> {
                             false => fr.add(b as usize) as *const u8,
                         };
                         let c = text_eq(fr.add(a as usize), y) != ne;
-                        pc = way(c, t, f);
+                        pc = ops.add(way(c, t, f));
                         continue;
                     }
                     Op::BrWord { src, w, t, f } => {
-                        pc = way(rd(fr, src) == w, t, f);
+                        pc = ops.add(way(rd(fr, src) == w, t, f));
                         continue;
                     }
                     Op::BrByte { src, b, t, f } => {
-                        pc = way(byte(fr, src) == b, t, f);
+                        pc = ops.add(way(byte(fr, src) == b, t, f));
                         continue;
                     }
                     Op::BrVariant { src, o, t, f } => {
                         let b = rdp(fr, src) as *const u64;
-                        pc = way(b.add(1).read() == u64::from(o), t, f);
+                        pc = ops.add(way(b.add(1).read() == u64::from(o), t, f));
                         continue;
                     }
                     Op::BrCharTest { x, f, t, no } => {
@@ -2294,7 +2406,7 @@ impl<'p> Runtime<'p, '_> {
                             1 => super::code::TextFn::IsNumeric,
                             _ => super::code::TextFn::IsMark,
                         };
-                        pc = way(char_test(f, x), t, no);
+                        pc = ops.add(way(char_test(f, x), t, no));
                         continue;
                     }
                     Op::Not { dst, a } => {
@@ -2355,6 +2467,14 @@ impl<'p> Runtime<'p, '_> {
                         }
                         continue;
                     }
+                    Op::CopyDupBlock { dst, src } => {
+                        let b = rdp(fr, src);
+                        (fr.add(dst as usize) as *mut *mut u8).write(b);
+                        if !b.is_null() {
+                            Layouts::retain_block(b);
+                        }
+                        continue;
+                    }
                     Op::DropBlock { src, ty } => {
                         l.release_block(ty, rdp(fr, src));
                         continue;
@@ -2368,6 +2488,15 @@ impl<'p> Runtime<'p, '_> {
                     Op::DropText { src } => {
                         if rd(fr, src + DATA) > 1 {
                             std::ptr::drop_in_place(fr.add(src as usize) as *mut Text);
+                        }
+                        continue;
+                    }
+                    Op::DropText2 { a, b } => {
+                        if rd(fr, a + DATA) > 1 {
+                            std::ptr::drop_in_place(fr.add(a as usize) as *mut Text);
+                        }
+                        if rd(fr, b + DATA) > 1 {
+                            std::ptr::drop_in_place(fr.add(b as usize) as *mut Text);
                         }
                         continue;
                     }
@@ -2513,9 +2642,8 @@ impl<'p> Runtime<'p, '_> {
                             (nf.sub(LINK) as *mut Saved).write(Saved {
                                 fl: fl as *const Flow,
                                 code: code as *const ops::Code,
-                                ops,
+                                pc,
                                 fr,
-                                pc: pc as u32,
                                 out: fr.add(plan.out as usize),
                                 mark,
                                 levels: 1 + plan.more,
@@ -2525,7 +2653,7 @@ impl<'p> Runtime<'p, '_> {
                             fr = nf;
                             code = cc;
                             ops = code.ops.as_ptr();
-                            pc = code.entry(self.depth);
+                            pc = ops.add(code.entry(self.depth));
                             continue;
                         }
                     }
@@ -2553,16 +2681,15 @@ impl<'p> Runtime<'p, '_> {
                             (nf.sub(LINK) as *mut Saved).write(Saved {
                                 fl: fl as *const Flow,
                                 code: code as *const ops::Code,
-                                ops,
+                                pc,
                                 fr,
-                                pc: pc as u32,
                                 out: fr.add(plan.out as usize),
                                 mark,
                                 levels: 1 + plan.more,
                             });
                             self.depth += 1 + plan.more as usize;
                             fr = nf;
-                            pc = code.entry(self.depth);
+                            pc = ops.add(code.entry(self.depth));
                             continue;
                         }
                     }
@@ -2578,13 +2705,36 @@ impl<'p> Runtime<'p, '_> {
                             // On after the first way's operation: the
                             // other way's are the same (and where the next
                             // operation is does not wait for the test).
-                            pc = t as usize + 1;
+                            pc = ops.add(t as usize + 1);
                             continue;
                         }
                         // After the way's operation, whose unwind is the
                         // failure's.
-                        pc = if c { t } else { f } as usize + 1;
+                        pc = ops.add(if c { t } else { f } as usize + 1);
                         Halt::Error("number too large".into())
+                    }
+                    Op::Record2 { a, b } => {
+                        for plan in [a, b] {
+                            let p = code.records.get_unchecked(plan as usize);
+                            match p.how {
+                                ops::RecordHow::InPlace if !cfg!(target_arch = "wasm32") => {
+                                    t_record_in(p, fr, fr.add(p.dst as usize))
+                                }
+                                _ => t_record_plan(l, p, fr),
+                            }
+                        }
+                        continue;
+                    }
+                    Op::DropBlockBr {
+                        src,
+                        ty,
+                        cond,
+                        t,
+                        f,
+                    } => {
+                        l.release_block(ty, rdp(fr, src));
+                        pc = ops.add(way(byte(fr, cond) != 0, t, f));
+                        continue;
                     }
                     Op::Record { plan } => {
                         let p = code.records.get_unchecked(plan as usize);
@@ -2604,11 +2754,11 @@ impl<'p> Runtime<'p, '_> {
                         Err(h) => h,
                     },
                     Op::Jmp { to } => {
-                        pc = to as usize;
+                        pc = ops.add(to as usize);
                         continue;
                     }
                     Op::Br { cond, t, f } => {
-                        pc = way(byte(fr, cond) != 0, t, f);
+                        pc = ops.add(way(byte(fr, cond) != 0, t, f));
                         continue;
                     }
                     Op::SwitchText { src, sw, base } => {
@@ -2621,7 +2771,7 @@ impl<'p> Runtime<'p, '_> {
                         } else {
                             t_switch_text(&fl.tir, s, &*(fr.add(src as usize) as *const Text))
                         };
-                        pc = *code.starts.get_unchecked((base + b) as usize) as usize;
+                        pc = ops.add(*code.starts.get_unchecked((base + b) as usize) as usize);
                         continue;
                     }
                     Op::Narrow {
@@ -2724,13 +2874,13 @@ impl<'p> Runtime<'p, '_> {
                         // (the place read from where the branch went, not
                         // from where the option says).
                         let t = tab.as_ptr();
-                        pc = match k {
+                        pc = ops.add(match k {
                             0 => *t,
                             1 => *t.add(1),
                             2 => *t.add(2),
                             3 => *t.add(3),
                             _ => *t.add(k),
-                        } as usize;
+                        } as usize);
                         continue;
                     }
                     Op::With { plan } => {
@@ -2755,6 +2905,32 @@ impl<'p> Runtime<'p, '_> {
                             fr.add(list as usize) as *mut *mut u8,
                             fr.add(val as usize),
                         );
+                        continue;
+                    }
+                    Op::PushK { list, k, size, ty } => {
+                        let from = code.pool.as_ptr().add(k as usize) as *const u8;
+                        let size = size as usize;
+                        if let Some(room) = list_room(rdp(fr, list), size) {
+                            copy_bytes(room, from, size);
+                            continue;
+                        }
+                        push_item(l, ty, fr.add(list as usize) as *mut *mut u8, from);
+                        continue;
+                    }
+                    Op::PushKs { at, n } => {
+                        for c in code.pushes.get_unchecked(at as usize..(at + n) as usize) {
+                            let from = code.pool.as_ptr().add(c.k as usize) as *const u8;
+                            let size = c.size as usize;
+                            match list_room(rdp(fr, c.list), size) {
+                                Some(room) => copy_bytes(room, from, size),
+                                None => push_item(
+                                    l,
+                                    c.ty,
+                                    fr.add(c.list as usize) as *mut *mut u8,
+                                    from,
+                                ),
+                            }
+                        }
                         continue;
                     }
                     Op::WithPush { plan, list, ty } => {
@@ -2791,10 +2967,10 @@ impl<'p> Runtime<'p, '_> {
                     }
                     Op::Switch { src, table, base } => {
                         let b = self.t_switch(prog, fl, fr, src, table);
-                        pc = *code.starts.get_unchecked((base + b) as usize) as usize;
+                        pc = ops.add(*code.starts.get_unchecked((base + b) as usize) as usize);
                         continue;
                     }
-                    Op::Ret { src, at, size } => {
+                    Op::Ret { src, at, size, .. } => {
                         if self.depth == base {
                             return Ok(src);
                         }
@@ -2813,20 +2989,21 @@ impl<'p> Runtime<'p, '_> {
                         // SAFETY: the caller's operations, which the program
                         // keeps.
                         code = &*back.code;
-                        ops = back.ops;
-                        pc = back.pc as usize;
+                        ops = code.ops.as_ptr();
+                        pc = back.pc;
                         continue;
                     }
                     Op::End { b } => {
                         let h = self.t_end(prog, fl, fr, b);
                         // Nothing to unwind here: the flow ended.
-                        pc = 0;
+                        pc = ops;
                         h
                     }
                 }
             };
-            if pc != 0 {
-                let u = code.unwind[pc - 1];
+            if pc != ops {
+                // SAFETY: an operation of the flow, after its first.
+                let u = code.unwind[unsafe { pc.offset_from(ops) } as usize - 1];
                 for p in fl.tir.unwinds[u as usize].iter() {
                     self.t_drop_part(prog, fl, fr, *p);
                 }
@@ -2841,7 +3018,10 @@ impl<'p> Runtime<'p, '_> {
                 self.tvm.pop(back.mark);
                 // SAFETY: a flow of the program, which outlives the run.
                 let caller: &'p Flow = unsafe { &*back.fl };
-                let u = caller.code(prog).unwind[back.pc as usize - 1];
+                let cc = caller.code(prog);
+                // SAFETY: an operation of the caller, after its `Call`.
+                let at = unsafe { back.pc.offset_from(cc.ops.as_ptr()) } as usize;
+                let u = cc.unwind[at - 1];
                 for p in caller.tir.unwinds[u as usize].iter() {
                     self.t_drop_part(prog, caller, back.fr, *p);
                 }
@@ -4170,6 +4350,20 @@ const CMP_HOLDS: [u8; 6] = [0b010, 0b101, 0b001, 0b011, 0b100, 0b110];
 fn cmp_i64(op: CmpOp, x: i64, y: i64) -> bool {
     let ord = u32::from(x > y) + u32::from(x >= y);
     (CMP_HOLDS[op as usize] >> ord) & 1 != 0
+}
+
+/// Two integers compared as numbers (`f64`), as the language compares
+/// them: as integers when both have 53 bits or fewer (each is then a
+/// number exactly, so the order is the same), without converting them.
+#[inline(always)]
+fn cmp_num(op: CmpOp, x: i64, y: i64) -> bool {
+    const EXACT: u64 = 1 << 53;
+    if x.unsigned_abs() <= EXACT && y.unsigned_abs() <= EXACT {
+        cmp_i64(op, x, y)
+    } else {
+        std::hint::cold_path();
+        cmp_f64(op, x as f64, y as f64)
+    }
 }
 
 fn cmp_f64(op: CmpOp, x: f64, y: f64) -> bool {

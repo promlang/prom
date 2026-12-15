@@ -300,6 +300,66 @@ flow t39_deep n as integer, gives integer:
     set b to run t39_ping with c: t39cell { name: "", items: [], n: 0 }, k: n
     finish with a.n + count(b.items)
 
+# The operations of T46: fields worked out where the record takes them
+# (a list counted there), a record made in the room of the one it is given
+# to, constants given to records and added to lists in a row, two sums of
+# words next to each other (the second past the integers for a large `n`),
+# `rem` of a sum, a `repeat while` entered, integers compared as numbers.
+t46spot has:
+    at: integer
+    errors: list of text
+
+t46node has:
+    kind: text
+    at: integer
+    value: integer
+
+t46parsed has:
+    ok: yes/no
+    next: t46spot
+    node: t46node
+
+t46quad has:
+    a: integer
+    b: integer
+    c: integer
+    d: integer
+
+flow t46_step s as t46spot and k as integer, gives t46parsed:
+    set next to { at: s.at + k, errors: s.errors }
+    finish with { ok: yes, next: next, node: { kind: "int", at: s.at, value: rem(s.at + k, 1000003) } }
+
+flow t46 n as integer and t as text, gives list of integer:
+    set out to []
+    set left to t46parsed { ok: yes, next: { at: 1, errors: [t] }, node: { kind: t, at: 0, value: 0 } }
+    set going to yes
+    set i to 0
+    repeat while going:
+        set i to i + 1
+        set right to run t46_step with s: left.next, k: rem(n, 5)
+        set left to { ok: yes, next: right.next, node: { kind: "add", at: left.node.at, value: left.node.value + right.node.value } }
+        if i >= 3:
+            set going to no
+    add left.next.at to out
+    add left.node.value to out
+    add count(left.next.errors) to out
+    set codes to []
+    set values to []
+    for each k from 1 to 3:
+        add "int" to codes
+        add 1 to values
+        add "a text longer than fourteen" to codes
+        add 2 to values
+    add count(codes) + count(values) to out
+    set at to left.next.at
+    if at > n:
+        add 1 to out
+    set q to t46quad { a: n, b: n, c: 1, d: 2 }
+    set x to q.a + q.c
+    set y to q.b + q.d
+    add x - y to out
+    finish with out
+
 # A `repeat while` on a yes/no, its round counted in the branch, up to and
 # past its limit, holding a list.
 flow t37_tick n as integer, gives integer:
@@ -913,6 +973,19 @@ fn edges_give_what_the_virtual_machine_gives() {
         ("t39_deep", vec![("n", int(997))]),
         ("t39_deep", vec![("n", int(998))]),
         ("t39_deep", vec![("n", int(999))]),
+        // T46: records made where they are kept, constants in records and
+        // lists, two sums the second of which goes past the integers,
+        // integers past 2^53 compared as numbers.
+        (
+            "t46",
+            vec![("n", int(7)), ("t", text("a text longer than fourteen"))],
+        ),
+        ("t46", vec![("n", int(i64::MAX - 1)), ("t", text("é"))]),
+        (
+            "t46",
+            vec![("n", int(9_007_199_254_740_993)), ("t", text(""))],
+        ),
+        ("t46", vec![("n", int(-4)), ("t", text("t"))]),
         ("t37_tick", vec![("n", int(1_000_000))]),
         ("t37_tick", vec![("n", int(1_000_001))]),
         ("t30_tick", vec![("n", int(2_000_000))]),
@@ -1242,6 +1315,11 @@ fn miri_flows_run_typed() {
             vec![("n", int(4)), ("t", text("a text longer than fourteen"))],
         ),
         ("t39", vec![("n", int(2_000_003)), ("t", text("é"))]),
+        (
+            "t46",
+            vec![("n", int(3)), ("t", text("a text longer than fourteen"))],
+        ),
+        ("t46", vec![("n", int(i64::MAX - 1)), ("t", text("é"))]),
         (
             "t30ops",
             vec![

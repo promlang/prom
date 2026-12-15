@@ -73,6 +73,14 @@ pub(super) enum Op {
         a: u32,
         b: u32,
     },
+    /// Two `IAdd`s of the words after each other: `dst` of `a` and `b`,
+    /// then `dst + 8` of `a + 8` and `b + 8` (`x + dx`, `y + dy` of fields
+    /// next to each other), with one unwind.
+    IAdd2 {
+        dst: u32,
+        a: u32,
+        b: u32,
+    },
     ISub {
         dst: u32,
         a: u32,
@@ -107,6 +115,17 @@ pub(super) enum Op {
         t: u32,
         f: u32,
     },
+    /// [`Op::Copy8`] of the integer at `a` to `dst`, then [`Op::BrICmp`]
+    /// of it (read at `a`) and `b`.
+    CopyBrICmp {
+        op: CmpOp,
+        exact: bool,
+        dst: u32,
+        a: u32,
+        b: u32,
+        t: u32,
+        f: u32,
+    },
     /// The step of `for each i from .. to n` (by `k`): `BrICmp` of `i` and
     /// `n` (exact, equal: to `exit`), else `IAddK` of `i` by `k` and
     /// `BrICmp` of `i` and `n` (exact, at most: to `body`, else `exit`).
@@ -133,6 +152,39 @@ pub(super) enum Op {
         dst: u32,
         a: u32,
         k: i64,
+    },
+    /// `rem` by a constant `k` above zero of `a + b` (or, with `mul`, of
+    /// `a * b`), checked (`rem(x + y, m)`): the sum not written.
+    IArithRemK {
+        mul: bool,
+        dst: u32,
+        a: u32,
+        b: u32,
+        k: i64,
+    },
+    /// [`Op::IAddK`] then [`Op::Copy8`] (or, with `dup`,
+    /// [`Op::CopyDupBlock`]) of another word: `{ at: s.at + 1, errors:
+    /// s.errors }`, the place after this one and what it holds.
+    IAddKCopy {
+        dup: bool,
+        dst: u32,
+        a: u32,
+        k: i32,
+        d2: u32,
+        s2: u32,
+    },
+    /// Two [`Op::Word`]s of words that fit 32 bits.
+    Word2 {
+        d1: u32,
+        d2: u32,
+        w1: u32,
+        w2: u32,
+    },
+    /// [`Op::Jmp`] to a block that starts with a [`Op::Tick`]: the tick
+    /// made here, then on to the place after it.
+    JmpTick {
+        to: u32,
+        counter: u32,
     },
     /// `div` and `rem`, rounding down: by a register (checked: not zero,
     /// not the least integer by -1), by a constant `k` above zero, by
@@ -354,6 +406,12 @@ pub(super) enum Op {
     DupBlock {
         src: u32,
     },
+    /// [`Op::Copy8`] of a block's address, then [`Op::DupBlock`] of the
+    /// copy.
+    CopyDupBlock {
+        dst: u32,
+        src: u32,
+    },
     DupText {
         src: u32,
     },
@@ -367,6 +425,11 @@ pub(super) enum Op {
     },
     DropText {
         src: u32,
+    },
+    /// [`Op::DropText`] of the text at `a`, then of the one at `b`.
+    DropText2 {
+        a: u32,
+        b: u32,
     },
     /// The `extra` word at `src` dropped (null but for a record given
     /// fields its type does not declare).
@@ -501,6 +564,21 @@ pub(super) enum Op {
         list: u32,
         ty: TypeId,
     },
+    /// Two [`Op::Record`]s in a row (a record, then the one it is given
+    /// to).
+    Record2 {
+        a: u32,
+        b: u32,
+    },
+    /// [`Op::DropBlock`] then [`Op::Br`] (a value given to a call let go
+    /// of, then what the call gave tested).
+    DropBlockBr {
+        src: u32,
+        ty: TypeId,
+        cond: u32,
+        t: u32,
+        f: u32,
+    },
     /// [`Op::Record`] by plan `plan` of a record kept in place, then
     /// [`Op::Push`] of it as [`Op::WithPush`].
     RecordPush {
@@ -517,6 +595,20 @@ pub(super) enum Op {
         size: u32,
         ty: TypeId,
         once: bool,
+    },
+    /// [`Op::Push`] of a constant: the `size` bytes at `k` in
+    /// [`Code::pool`] (a number, a text as a view: nothing to count).
+    PushK {
+        list: u32,
+        k: u32,
+        size: u32,
+        ty: TypeId,
+    },
+    /// [`Op::PushK`]s in a row: those of [`Code::pushes`] from `at`, `n`
+    /// of them, in turn.
+    PushKs {
+        at: u32,
+        n: u32,
     },
     /// `Inst::Narrow` of a value whose `missing` is told by one word or
     /// byte at `off` in it (`kind` 0: a null word, 1: a word 1, 2: byte
@@ -580,11 +672,14 @@ pub(super) enum Op {
         sw: u32,
         base: u32,
     },
-    /// `Ret` or `Yield` of register `src`, at `at`, of `size` bytes.
+    /// `Ret` or (`yields`) `Yield` of register `src`, at `at`, of `size`
+    /// bytes. After a `Ret`, nothing reads the frame (a `Yield` ends a
+    /// branch of `together`, whose frame may be the flow's).
     Ret {
         src: Reg,
         at: u32,
         size: u32,
+        yields: bool,
     },
     /// `Stop`, `Fail` and `NoMatch`: the TIR terminator of block `b`.
     End {
@@ -660,6 +755,17 @@ pub(super) struct Code {
     pub jumps: Box<[Box<[u32]>]>,
     /// What each [`Op::Select`] works out.
     pub selects: Box<[Select]>,
+    /// The constants [`Op::PushKs`] adds to lists.
+    pub pushes: Box<[ConstPush]>,
+}
+
+/// One [`Op::PushK`] of an [`Op::PushKs`].
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ConstPush {
+    pub list: u32,
+    pub k: u32,
+    pub size: u32,
+    pub ty: TypeId,
 }
 
 /// The test and the two operations of an [`Op::Select`].
@@ -799,6 +905,23 @@ pub(super) struct WithPlan {
     /// The bits of the optional fields, in the body.
     pub absent: u32,
     pub fields: Box<[WithField]>,
+    /// When every field is a word holding no pointer and not optional
+    /// ([`WithPlan::finish`]): each field's offset in the body and its
+    /// value's in the frame, written as words; else empty.
+    pub words: Box<[(u32, u32)]>,
+}
+
+impl WithPlan {
+    /// [`WithPlan::words`] worked out, once its fields are known.
+    fn finish(&mut self) {
+        if self
+            .fields
+            .iter()
+            .all(|f| f.size == 8 && !f.drop && f.bit.is_none() && f.off % 8 == 0)
+        {
+            self.words = self.fields.iter().map(|f| (f.off, f.val)).collect();
+        }
+    }
 }
 
 pub(super) struct WithField {
@@ -970,9 +1093,19 @@ pub(super) struct RecordPlan {
     /// `missing` (the body starts zeroed): offset in the body, byte. The
     /// bits that say they were left out are among them.
     pub bytes: Box<[(u32, u8)]>,
+    /// The words of the fields given a constant (an integer, a text as a
+    /// view: nothing to count): offset in the body, word.
+    pub words: Box<[(u32, W)]>,
     /// The bytes of a body kept in place to zero before the copies (offset
     /// and length): the words no copy writes whole.
     pub zero: Box<[(u32, u32)]>,
+    /// Some fields are written where the record is kept by the operations
+    /// that work them out (or a record made there): it is made only there,
+    /// never in a list's room ([`Op::RecordPush`]).
+    pub made: bool,
+    /// The fields made where the record is kept by other operations
+    /// (offset and length), as [`RecordPlan::finish`] was given them.
+    pub made_at: Box<[(u32, u32)]>,
 }
 
 /// Rounds a register's size up to whole words (registers are 8-aligned
@@ -1234,6 +1367,7 @@ fn frame_writes(op: &Op) -> Option<(u32, u32)> {
         | Op::DupText { .. }
         | Op::DropBlock { .. }
         | Op::DropText { .. }
+        | Op::DropText2 { .. }
         | Op::DropExtra { .. } => Some((0, 0)),
         _ => writes(op),
     }
@@ -1302,6 +1436,52 @@ fn forward_field(
     None
 }
 
+/// The operation made before in the block (which starts at `start`) that
+/// writes the constant at `at` (`len` bytes: a `Word` of an integer, a
+/// yes/no or an option, or the `Words` of a text or a number), taken back,
+/// when its register is read only by the record about to be made and
+/// nothing in between writes it.
+#[allow(clippy::too_many_arguments)]
+fn take_const(
+    ops: &mut Vec<Op>,
+    unwind: &mut Vec<u32>,
+    start: u32,
+    regs: &Regs,
+    reg_at: &HashMap<u32, Reg>,
+    records: &[RecordPlan],
+    at: u32,
+    len: u32,
+) -> Option<Op> {
+    if !reg_at.get(&at).is_some_and(|&r| regs.uses[r as usize] == 1) {
+        return None;
+    }
+    let written = |op: &Op| match *op {
+        Op::Record { plan } => Some(records[plan as usize].room()),
+        _ => frame_writes(op),
+    };
+    let size = words(len as usize) as u32;
+    let overlaps = |(a, n): (u32, u32)| a < at + size && at < a + n;
+    let lo = (start as usize).max(ops.len().saturating_sub(2 * FORWARD_REACH));
+    for j in (lo..ops.len()).rev() {
+        let found = match ops[j] {
+            Op::Word { dst, .. } if dst == at => len == 1 || len == 8,
+            Op::Words { dst, n, .. } if dst == at => n * 8 == len,
+            _ => {
+                if overlaps(written(&ops[j])?) {
+                    return None;
+                }
+                continue;
+            }
+        };
+        if !found {
+            return None;
+        }
+        unwind.remove(j);
+        return Some(ops.remove(j));
+    }
+    None
+}
+
 /// The bytes of the frame `op` writes, at most (offset and length), for
 /// the operations that write one register and nothing else; `None` for the
 /// others.
@@ -1340,8 +1520,10 @@ fn writes(op: &Op) -> Option<(u32, u32)> {
         | Op::OptField8 { dst, .. }
         | Op::OptFieldIn8 { dst, .. }
         | Op::TableHas { dst, .. }
+        | Op::CopyDupBlock { dst, .. }
+        | Op::IArithRemK { dst, .. }
         | Op::TextTest { dst, .. } => (dst, 8),
-        Op::Copy16 { dst, .. } => (dst, 16),
+        Op::Copy16 { dst, .. } | Op::IAdd2 { dst, .. } => (dst, 16),
         Op::Copy24 { dst, .. } | Op::Boxed24 { dst, .. } => (dst, 24),
         Op::CopyN { dst, size, .. }
         | Op::BoxedN { dst, size, .. }
@@ -1543,6 +1725,11 @@ pub(super) fn decode(tir: &Tir, l: &Layouts, slots: &[Slot], callee_inputs: &[Ca
     let mut withs: Vec<WithPlan> = vec![];
     let mut jumps: Vec<Box<[u32]>> = vec![];
     let mut starts = vec![0u32; tir.blocks.len()];
+    // The records kept in place made in the room of the record made just
+    // after them (the frame's offset of each one's register, and where it
+    // is made instead).
+    let mut placed: HashMap<u32, u32> = HashMap::new();
+    let mut pushes: Vec<ConstPush> = vec![];
     let regs = Regs::of(tir, l);
     // The register at each offset of the frame (those that take room).
     let reg_at: HashMap<u32, Reg> = slots
@@ -2275,6 +2462,7 @@ pub(super) fn decode(tir: &Tir, l: &Layouts, slots: &[Slot], callee_inputs: &[Ca
                                 ty: rt,
                                 absent: body.absent as u32,
                                 fields: Box::new([wf]),
+                                words: Box::default(),
                             });
                             push(
                                 &mut ops,
@@ -2304,6 +2492,43 @@ pub(super) fn decode(tir: &Tir, l: &Layouts, slots: &[Slot], callee_inputs: &[Ca
                 }
                 Inst::Record { dst, rec } => {
                     let mut plan = record_plan(tir, l, slots, dst, rec);
+                    // Each field given a constant read nowhere else: the
+                    // constant in the plan, not written to its register.
+                    let mut konst: Vec<(u32, W)> = vec![];
+                    let mut bytes = std::mem::take(&mut plan.bytes).into_vec();
+                    let mut copies = std::mem::take(&mut plan.copies).into_vec();
+                    copies.retain(|&(off, src, n)| {
+                        match take_const(
+                            &mut ops,
+                            &mut unwind,
+                            start,
+                            &regs,
+                            &reg_at,
+                            &records,
+                            src,
+                            n,
+                        ) {
+                            Some(Op::Word { w, .. }) if n == 1 => {
+                                if w as u8 != 0 {
+                                    bytes.push((off, w as u8));
+                                }
+                                false
+                            }
+                            Some(Op::Word { w, .. }) => {
+                                konst.push((off, W::new(w)));
+                                false
+                            }
+                            Some(Op::Words { k, n: wn, .. }) => {
+                                for i in 0..wn {
+                                    konst.push((off + 8 * i, pool[(k + i) as usize]));
+                                }
+                                false
+                            }
+                            _ => true,
+                        }
+                    });
+                    (plan.copies, plan.bytes, plan.words) =
+                        (copies.into(), bytes.into(), konst.into());
                     // Each field from where the copy into its register
                     // came from (`r.f` given to a record).
                     let room = plan.room();
@@ -2322,7 +2547,201 @@ pub(super) fn decode(tir: &Tir, l: &Layouts, slots: &[Slot], callee_inputs: &[Ca
                             c.1 = src;
                         }
                     }
-                    plan.finish();
+                    // A record read only by the record made just after,
+                    // kept in place in its room: made there (`{ ok: yes,
+                    // next: s, node: { kind: .. } }`), not copied, when
+                    // none of the values of either is read from there.
+                    let mut moved_to = None;
+                    if let RecordHow::InPlace = plan.how
+                        && regs.uses[dst as usize] == 1
+                        && let Some(&Inst::Record { dst: od, rec: orec }) = block.code.get(k + 1)
+                    {
+                        let outer = record_plan(tir, l, slots, od, orec);
+                        let overlaps =
+                            |(a, n): (u32, u32), (b, m): (u32, u32)| a < b + m && b < a + n;
+                        if let RecordHow::InPlace = outer.how
+                            && let Some(&(off, _, n)) =
+                                outer.copies.iter().find(|&&(_, s, _)| s == plan.dst)
+                            && n == plan.size
+                            && off % 8 == 0
+                        {
+                            let room = (outer.dst + off, words(n as usize) as u32);
+                            if plan.copies.iter().all(|&(_, s, m)| !overlaps((s, m), room))
+                                && outer
+                                    .copies
+                                    .iter()
+                                    .all(|&(o, s, m)| o == off || !overlaps((s, m), room))
+                            {
+                                moved_to = Some((plan.dst, room.0));
+                                plan.dst = room.0;
+                            }
+                        }
+                    }
+                    // A field whose value the block worked out just before,
+                    // read only here, written by that operation where the
+                    // record keeps it (`{ at: s.at + 1, errors: e }`): when
+                    // nothing after it fails (an unwind would find the
+                    // record's place written early), writes or reads there.
+                    let mut made = vec![];
+                    if let RecordHow::InPlace = plan.how {
+                        let overlaps =
+                            |(a, n): (u32, u32), (b, m): (u32, u32)| a < b + m && b < a + n;
+                        let once =
+                            |at: u32| reg_at.get(&at).is_some_and(|&r| regs.uses[r as usize] == 1);
+                        let written = |op: &Op| match *op {
+                            Op::Record { plan } => Some(records[plan as usize].room()),
+                            _ => frame_writes(op),
+                        };
+                        let mut i = 0;
+                        while i < plan.copies.len() {
+                            let (off, src, n) = plan.copies[i];
+                            let room = (plan.dst + off, n);
+                            let lo = (start as usize).max(ops.len().saturating_sub(FORWARD_REACH));
+                            // Or a pointer copied and counted just after (and
+                            // maybe the original let go of: moved out of a
+                            // record), read only here: the count taken where
+                            // the record keeps it.
+                            let moved = |j: usize| {
+                                matches!(
+                                    (ops[j], ops.get(j + 1)),
+                                    (Op::Copy8 { dst, src: s0 }, Some(&Op::DupBlock { src: d }))
+                                        if dst == d && s0 != dst
+                                ) && reg_at
+                                    .get(&src)
+                                    .is_some_and(|&r| regs.uses[r as usize] == 2)
+                            };
+                            let at = (n % 8 == 0 && off % 8 == 0)
+                                .then(|| {
+                                    (lo..ops.len())
+                                        .rev()
+                                        .find(|&j| writes(&ops[j]) == Some((src, n)))
+                                })
+                                .flatten()
+                                .filter(|&j| once(src) || moved(j))
+                                .filter(|_| {
+                                    plan.copies
+                                        .iter()
+                                        .all(|&(o, s, m)| o == off || !overlaps((s, m), room))
+                                });
+                            if let Some(j) = at
+                                && let Some(op) = retarget(ops[j], room.0)
+                                && ops[j + 1..].iter().all(|o| {
+                                    !may_fail(o)
+                                        && written(o).is_some_and(|w| {
+                                            !overlaps(w, room) && !overlaps(w, (src, n))
+                                        })
+                                        && frame_reads(o, &records).is_some_and(|rs| {
+                                            rs.iter().all(|&r| !overlaps(r, room))
+                                        })
+                                })
+                            {
+                                if !once(src) {
+                                    ops[j + 1] = Op::DupBlock { src: room.0 };
+                                }
+                                ops[j] = op;
+                                let mut copies = std::mem::take(&mut plan.copies).into_vec();
+                                copies.remove(i);
+                                plan.copies = copies.into();
+                                made.push((off, n));
+                                continue;
+                            }
+                            i += 1;
+                        }
+                    }
+                    // A field given the record kept in place made just
+                    // before in its room (below): made already.
+                    // When that record was made just before, its plan is
+                    // taken into this one (one operation), but where one of
+                    // its values is read from this one's room.
+                    if !placed.is_empty() {
+                        let overlaps =
+                            |(a, n): (u32, u32), (b, m): (u32, u32)| a < b + m && b < a + n;
+                        let whole = plan.room();
+                        let mut taken: Option<RecordPlan> = None;
+                        let mut copies = std::mem::take(&mut plan.copies).into_vec();
+                        copies.retain(|&(off, src, n)| match placed.get(&src) {
+                            Some(&to) if to == plan.dst + off => {
+                                match ops.last() {
+                                    Some(&Op::Record { plan: q })
+                                        if taken.is_none()
+                                            && ops.len() > start as usize
+                                            && records[q as usize].dst == to
+                                            && records[q as usize]
+                                                .copies
+                                                .iter()
+                                                .all(|&(_, s, m)| !overlaps((s, m), whole)) =>
+                                    {
+                                        let inner = &records[q as usize];
+                                        taken = Some(RecordPlan {
+                                            dst: off,
+                                            how: inner.how,
+                                            size: inner.size,
+                                            copies: inner.copies.clone(),
+                                            bytes: inner.bytes.clone(),
+                                            words: inner.words.clone(),
+                                            zero: Box::default(),
+                                            made: inner.made,
+                                            made_at: inner.made_at.clone(),
+                                        });
+                                        ops.pop();
+                                        unwind.pop();
+                                    }
+                                    _ => made.push((off, n)),
+                                }
+                                false
+                            }
+                            _ => true,
+                        });
+                        if let Some(inner) = taken {
+                            let off = inner.dst;
+                            copies.extend(inner.copies.iter().map(|&(o, s, n)| (off + o, s, n)));
+                            let mut bytes = std::mem::take(&mut plan.bytes).into_vec();
+                            bytes.extend(inner.bytes.iter().map(|&(o, b)| (off + o, b)));
+                            plan.bytes = bytes.into();
+                            let mut words = std::mem::take(&mut plan.words).into_vec();
+                            words.extend(inner.words.iter().map(|&(o, w)| (off + o, w)));
+                            plan.words = words.into();
+                            made.extend(inner.made_at.iter().map(|&(o, n)| (off + o, n)));
+                            if inner.made {
+                                made.push((0, 0));
+                            }
+                        }
+                        plan.copies = copies.into();
+                    }
+                    if let Some((from, to)) = moved_to {
+                        placed.insert(from, to);
+                        made.push((0, 0));
+                    }
+                    plan.finish(&made);
+                    // A record kept in place all made where it is already:
+                    // nothing to do.
+                    if let (RecordHow::InPlace, [], [], [], [], false) = (
+                        plan.how,
+                        &*plan.copies,
+                        &*plan.zero,
+                        &*plan.bytes,
+                        &*plan.words,
+                        made.is_empty(),
+                    ) {
+                        k += 1;
+                        continue;
+                    }
+                    // A record kept in place whose fields are all copied
+                    // from one run of the frame: a copy.
+                    if let (RecordHow::InPlace, [(0, src, n)], [], [], []) = (
+                        plan.how,
+                        &*plan.copies,
+                        &*plan.zero,
+                        &*plan.bytes,
+                        &*plan.words,
+                    ) && *n == plan.size
+                        && n % 8 == 0
+                        && !plan.made
+                    {
+                        push(&mut ops, &mut unwind, copy_op(plan.dst, *src, *n as usize));
+                        k += 1;
+                        continue;
+                    }
                     records.push(plan);
                     push(
                         &mut ops,
@@ -2538,6 +2957,7 @@ pub(super) fn decode(tir: &Tir, l: &Layouts, slots: &[Slot], callee_inputs: &[Ca
                 src,
                 at: at(src),
                 size: size(src) as u32,
+                yields: matches!(block.end, Term::Yield { .. }),
             },
             Term::Stop { .. } | Term::Fail { .. } | Term::NoMatch { .. } => {
                 Op::End { b: bi as u32 }
@@ -2620,6 +3040,7 @@ pub(super) fn decode(tir: &Tir, l: &Layouts, slots: &[Slot], callee_inputs: &[Ca
                 }
                 Some(&Op::Record { plan })
                     if records[plan as usize].dst == val
+                        && !records[plan as usize].made
                         && matches!(
                             records[plan as usize].how,
                             RecordHow::InPlace | RecordHow::InPlaceVariant { .. }
@@ -2744,6 +3165,82 @@ pub(super) fn decode(tir: &Tir, l: &Layouts, slots: &[Slot], callee_inputs: &[Ca
                     new_unwind.pop();
                     continue;
                 }
+                // Values written to the frame just before a `Ret` that
+                // does not give them: nothing reads them (the frame is
+                // let go).
+                if let Op::Ret {
+                    at: ra,
+                    size: rs,
+                    yields: false,
+                    ..
+                } = ops[p]
+                {
+                    let given = (ra, words(rs as usize) as u32);
+                    while new_ops.len() > *start as usize {
+                        let last = new_ops[new_ops.len() - 1];
+                        if let Op::Word2 { d1, d2, .. } = last
+                            && [d1, d2]
+                                .iter()
+                                .all(|&d| d + 8 <= given.0 || given.0 + given.1 <= d)
+                        {
+                            new_ops.pop();
+                            new_unwind.pop();
+                            continue;
+                        }
+                        let w = match last {
+                            Op::Word { .. }
+                            | Op::Words { .. }
+                            | Op::EmptyList { .. }
+                            | Op::Copy8 { .. }
+                            | Op::Copy16 { .. }
+                            | Op::Copy24 { .. }
+                            | Op::CopyN { .. } => writes(&last).expect("a write"),
+                            _ => break,
+                        };
+                        if w.0 < given.0 + given.1 && given.0 < w.0 + w.1 {
+                            break;
+                        }
+                        new_ops.pop();
+                        new_unwind.pop();
+                    }
+                }
+                // A `Deep` before the copies of integers and constants
+                // just before it (nothing to drop in them if it fails), so
+                // that they meet the operations after it (the lane without
+                // `Deep`s has them next to each other).
+                if let Op::Deep { .. } = ops[p] {
+                    let plain = |at: u32| {
+                        reg_at.get(&at).is_some_and(|&r| {
+                            l.get(slots[r as usize].ty).pointers.is_empty()
+                                && slots[r as usize].size <= 8
+                        })
+                    };
+                    let mut moved = vec![];
+                    while new_ops.len() > *start as usize {
+                        match new_ops[new_ops.len() - 1] {
+                            Op::Copy8 { dst, .. } | Op::Word { dst, .. } if plain(dst) => {
+                                moved.push((new_ops.pop().expect("an op"), new_unwind.pop()));
+                            }
+                            _ => break,
+                        }
+                    }
+                    new_ops.push(ops[p]);
+                    new_unwind.push(unwind[p]);
+                    for (op, u) in moved.into_iter().rev() {
+                        new_ops.push(op);
+                        new_unwind.push(u.expect("its unwind"));
+                    }
+                    continue;
+                }
+                // A count of a block's address taken by its copy just made
+                // (and not given back just after, above): one operation.
+                if let (Some(Op::Copy8 { dst, src }), Op::DupBlock { src: d }) = (last, ops[p])
+                    && d == dst
+                    && !matches!(ops.get(p + 1), Some(&Op::DropBlock { src: s, .. }) if p + 1 < end && s == src)
+                {
+                    *new_ops.last_mut().expect("the copy") = Op::CopyDupBlock { dst, src };
+                    continue;
+                }
                 let fused = match (last, ops[p]) {
                     (
                         Some(Op::IAndK { dst, a, m }),
@@ -2787,6 +3284,122 @@ pub(super) fn decode(tir: &Tir, l: &Layouts, slots: &[Slot], callee_inputs: &[Ca
                             f,
                         })
                     }
+                    // A constant added to a list, its register read
+                    // nowhere else: added from the constants.
+                    (
+                        Some(Op::Words { dst, k, n }),
+                        Op::Push {
+                            list,
+                            val,
+                            size,
+                            ty,
+                            ..
+                        },
+                    ) if val == dst && once(dst) && size == n * 8 && list != dst => {
+                        Some(Op::PushK { list, k, size, ty })
+                    }
+                    (
+                        Some(Op::Word { dst, w }),
+                        Op::Push {
+                            list,
+                            val,
+                            size,
+                            ty,
+                            ..
+                        },
+                    ) if val == dst && once(dst) && size <= 8 && list != dst => {
+                        pool.push(W::new(w));
+                        Some(Op::PushK {
+                            list,
+                            k: (pool.len() - 1) as u32,
+                            size,
+                            ty,
+                        })
+                    }
+                    // A copy of an integer compared just after (`peek`'s
+                    // place, put in place).
+                    (
+                        Some(Op::Copy8 { dst, src }),
+                        Op::BrICmp {
+                            op,
+                            exact,
+                            a,
+                            b,
+                            t,
+                            f,
+                        },
+                    ) if a == dst && b != dst && src != dst && !exact => Some(Op::CopyBrICmp {
+                        op,
+                        exact,
+                        dst,
+                        a: src,
+                        b,
+                        t,
+                        f,
+                    }),
+                    // `rem(x + y, m)`, `rem(x * y, m)`, the sum or product
+                    // read nowhere else.
+                    (
+                        Some(Op::IAdd { dst, a, b } | Op::IMul { dst, a, b }),
+                        Op::IRemK { dst: d, a: x, k },
+                    ) if x == dst && once(dst) => Some(Op::IArithRemK {
+                        mul: matches!(last, Some(Op::IMul { .. })),
+                        dst: d,
+                        a,
+                        b,
+                        k,
+                    }),
+                    // Two small constants in a row.
+                    (Some(Op::Word { dst: d1, w: w1 }), Op::Word { dst: d2, w: w2 })
+                        if u32::try_from(w1).is_ok()
+                            && u32::try_from(w2).is_ok()
+                            && !matches!(ops.get(p + 1), Some(&Op::Push { val, .. }) if p + 1 < end && val == d2) =>
+                    {
+                        Some(Op::Word2 {
+                            d1,
+                            d2,
+                            w1: w1 as u32,
+                            w2: w2 as u32,
+                        })
+                    }
+                    (Some(Op::Record { plan: a }), Op::Record { plan: b }) => {
+                        Some(Op::Record2 { a, b })
+                    }
+                    (Some(Op::DropBlock { src, ty }), Op::Br { cond, t, f }) if cond != src => {
+                        Some(Op::DropBlockBr {
+                            src,
+                            ty,
+                            cond,
+                            t,
+                            f,
+                        })
+                    }
+                    // An integer worked out, then a word copied (and
+                    // counted) that does not read it.
+                    (
+                        Some(Op::IAddK { dst, a, k }),
+                        Op::Copy8 { dst: d2, src: s2 } | Op::CopyDupBlock { dst: d2, src: s2 },
+                    ) if s2 != dst && d2 != a => Some(Op::IAddKCopy {
+                        dup: matches!(ops[p], Op::CopyDupBlock { .. }),
+                        dst,
+                        a,
+                        k,
+                        d2,
+                        s2,
+                    }),
+                    // Two texts let go of in a row.
+                    (Some(Op::DropText { src: a }), Op::DropText { src: b }) => {
+                        Some(Op::DropText2 { a, b })
+                    }
+                    // `x + dx`, `y + dy` of words next to each other.
+                    (Some(Op::IAdd { dst, a, b }), Op::IAdd { dst: d, a: x, b: y })
+                        if d == dst + 8
+                            && x == a + 8
+                            && y == b + 8
+                            && new_unwind.last() == Some(&unwind[p]) =>
+                    {
+                        Some(Op::IAdd2 { dst, a, b })
+                    }
                     (Some(Op::IMulK { dst, a, k: m }), Op::IAddK { dst: d, a: x, k: c })
                         if x == dst
                             && once(dst)
@@ -2803,10 +3416,40 @@ pub(super) fn decode(tir: &Tir, l: &Layouts, slots: &[Slot], callee_inputs: &[Ca
                     _ => None,
                 };
                 match fused {
-                    Some(op) => *new_ops.last_mut().expect("the first of the pair") = op,
+                    Some(op) => {
+                        *new_ops.last_mut().expect("the first of the pair") = op;
+                        // A constant added fails (if at all) where the
+                        // `Push` does (the constant's never fails).
+                        if let Op::PushK { .. } = op {
+                            *new_unwind.last_mut().expect("its unwind") = unwind[p];
+                        }
+                    }
                     None => {
                         new_ops.push(ops[p]);
                         new_unwind.push(unwind[p]);
+                    }
+                }
+                // Constants added to lists in a row: one operation.
+                let n = new_ops.len();
+                if n >= *start as usize + 2
+                    && let Op::PushK { list, k, size, ty } = new_ops[n - 1]
+                {
+                    let one = ConstPush { list, k, size, ty };
+                    let run = match new_ops[n - 2] {
+                        Op::PushK { list, k, size, ty } => {
+                            pushes.push(ConstPush { list, k, size, ty });
+                            Some(((pushes.len() - 1) as u32, 1))
+                        }
+                        Op::PushKs { at, n: m } if (at + m) as usize == pushes.len() => {
+                            Some((at, m))
+                        }
+                        _ => None,
+                    };
+                    if let Some((at, m)) = run {
+                        pushes.push(one);
+                        new_ops.pop();
+                        new_unwind.pop();
+                        new_ops[n - 2] = Op::PushKs { at, n: m + 1 };
                     }
                 }
             }
@@ -2876,6 +3519,12 @@ pub(super) fn decode(tir: &Tir, l: &Layouts, slots: &[Slot], callee_inputs: &[Ca
             };
             unwind[p] = unwind[starts[t as usize] as usize];
         }
+        if let Op::Jmp { to } = ops[p]
+            && let Some(&Op::Tick { counter, .. }) = ops.get(starts[to as usize] as usize)
+        {
+            ops[p] = Op::JmpTick { to, counter };
+            unwind[p] = unwind[starts[to as usize] as usize];
+        }
         if let Op::Br { cond, t, f } = ops[p]
             && let Some(&Op::Tick { counter, .. }) = ops.get(starts[t as usize] as usize)
         {
@@ -2887,6 +3536,66 @@ pub(super) fn decode(tir: &Tir, l: &Layouts, slots: &[Slot], callee_inputs: &[Ca
             };
             unwind[p] = unwind[starts[t as usize] as usize];
         }
+    }
+    // A jump into a loop whose counter the block just started (`repeat
+    // while`, entered): the counter started at one round, and the few
+    // operations of the loop's first block after its `Tick` in place of
+    // the jump.
+    {
+        let ends = |op: &Op| {
+            matches!(
+                op,
+                Op::Jmp { .. }
+                    | Op::Br { .. }
+                    | Op::BrICmp { .. }
+                    | Op::CopyBrICmp { .. }
+                    | Op::BrICmpK { .. }
+                    | Op::BrTextEq { .. }
+                    | Op::BrIndexTextEqK { .. }
+                    | Op::BrWord { .. }
+                    | Op::BrByte { .. }
+                    | Op::Ret { .. }
+            )
+        };
+        let end = |b: usize| starts.get(b + 1).map_or(ops.len(), |&e| e as usize);
+        let (mut new_ops, mut new_unwind): (Vec<Op>, Vec<u32>) =
+            (Vec::with_capacity(ops.len()), Vec::with_capacity(ops.len()));
+        let mut new_starts = vec![0u32; starts.len()];
+        for (b, start) in new_starts.iter_mut().enumerate() {
+            *start = new_ops.len() as u32;
+            for p in starts[b] as usize..end(b) {
+                if let Op::JmpTick { to, counter } = ops[p]
+                    && new_ops.len() > *start as usize
+                {
+                    let (s, e) = (starts[to as usize] as usize + 1, end(to as usize));
+                    let fits = (1..=2).contains(&(e - s)) && ends(&ops[e - 1]);
+                    // The round the block just started the counter at.
+                    let at = match new_ops.last() {
+                        Some(&Op::Word { dst, w }) if dst == counter => Some(w),
+                        Some(&Op::Word2 { d2, w2, .. }) if d2 == counter => Some(u64::from(w2)),
+                        Some(&Op::Word2 { d1, w1, .. }) if d1 == counter => Some(u64::from(w1)),
+                        _ => None,
+                    }
+                    .filter(|&c| c < u64::from(u32::MAX) && c < tir.max_repeat);
+                    if fits && at.is_some() {
+                        match new_ops.last_mut() {
+                            Some(Op::Word { w, .. }) => *w += 1,
+                            Some(Op::Word2 { d2, w2, .. }) if *d2 == counter => *w2 += 1,
+                            Some(Op::Word2 { w1, .. }) => *w1 += 1,
+                            _ => unreachable!("the counter's constant"),
+                        }
+                        for q in s..e {
+                            new_ops.push(ops[q]);
+                            new_unwind.push(unwind[q]);
+                        }
+                        continue;
+                    }
+                }
+                new_ops.push(ops[p]);
+                new_unwind.push(unwind[p]);
+            }
+        }
+        (ops, unwind, starts) = (new_ops, new_unwind, new_starts);
     }
     // The step of a loop over integers: one operation (block numbers for
     // now; places below).
@@ -3038,12 +3747,13 @@ pub(super) fn decode(tir: &Tir, l: &Layouts, slots: &[Slot], callee_inputs: &[Ca
     for (p, op) in ops.iter_mut().enumerate() {
         let starts = &starts[if p < lane { 0 } else { blocks }..];
         match op {
-            Op::Jmp { to } => *to = starts[*to as usize],
+            Op::Jmp { to } | Op::JmpTick { to, .. } => *to = starts[*to as usize],
             Op::Br { t, f, .. }
             | Op::ForStep {
                 body: t, exit: f, ..
             }
             | Op::BrICmp { t, f, .. }
+            | Op::CopyBrICmp { t, f, .. }
             | Op::BrICmpK { t, f, .. }
             | Op::BrICmpKTick { t, f, .. }
             | Op::BrIRangeK { t, f, .. }
@@ -3056,6 +3766,7 @@ pub(super) fn decode(tir: &Tir, l: &Layouts, slots: &[Slot], callee_inputs: &[Ca
             | Op::BrByte { t, f, .. }
             | Op::BrVariant { t, f, .. }
             | Op::BrCharTest { t, no: f, .. }
+            | Op::DropBlockBr { t, f, .. }
             | Op::Select { t, f, .. } => {
                 *t = starts[*t as usize];
                 *f = starts[*f as usize];
@@ -3104,9 +3815,16 @@ pub(super) fn decode(tir: &Tir, l: &Layouts, slots: &[Slot], callee_inputs: &[Ca
         plans,
         records: records.into(),
         texts: texts.into(),
-        withs: withs.into(),
+        withs: withs
+            .into_iter()
+            .map(|mut w| {
+                w.finish();
+                w
+            })
+            .collect(),
         jumps: jumps.into(),
         selects: selects.into(),
+        pushes: pushes.into(),
     }
 }
 
@@ -3172,7 +3890,10 @@ fn record_plan(tir: &Tir, l: &Layouts, slots: &[Slot], dst: Reg, rec: u32) -> Re
         size: body.size as u32,
         copies: copies.into(),
         bytes: bytes.into(),
+        words: Box::default(),
         zero: Box::default(),
+        made: false,
+        made_at: Box::default(),
     }
 }
 
@@ -3189,8 +3910,11 @@ impl RecordPlan {
     }
 
     /// The plan's copies, each field's, made as few as they can be, and
-    /// what to zero before them.
-    fn finish(&mut self) {
+    /// what to zero before them (not the bytes of `made`, fields made in
+    /// place already: offset and length).
+    fn finish(&mut self, made: &[(u32, u32)]) {
+        self.made = !made.is_empty();
+        self.made_at = made.iter().copied().filter(|&(_, n)| n > 0).collect();
         let mut copies = std::mem::take(&mut self.copies).into_vec();
         // Copies next to each other in the body and in the frame made one, in
         // the body's order.
@@ -3215,6 +3939,50 @@ impl RecordPlan {
                 whole[w as usize] = true;
             }
         }
+        for &(off, _) in self.words.iter() {
+            whole[off as usize / 8] = true;
+        }
+        for &(off, n) in made {
+            for w in off / 8..(off + n).div_ceil(8) {
+                whole[w as usize] = true;
+            }
+        }
+        // A word only constant bytes are written to (a yes/no given as
+        // a constant, the bits of fields left out), nothing copied into
+        // it: written whole, as a constant word, not zeroed first.
+        let mut bytes = std::mem::take(&mut self.bytes).into_vec();
+        let mut words = std::mem::take(&mut self.words).into_vec();
+        for (w, done) in whole.iter_mut().enumerate() {
+            let at = w as u32 * 8;
+            // (A choice's option word, first, is written apart.)
+            let option = matches!(
+                self.how,
+                RecordHow::Variant { .. } | RecordHow::InPlaceVariant { .. }
+            );
+            if *done
+                || (option && at == 0)
+                || at + 8 > size
+                || merged
+                    .iter()
+                    .any(|&(off, _, n)| off < at + 8 && at < off + n)
+                || made.iter().any(|&(off, n)| off < at + 8 && at < off + n)
+                || !bytes.iter().any(|&(off, _)| off / 8 == at / 8)
+            {
+                continue;
+            }
+            let mut word = 0u64;
+            bytes.retain(|&(off, b)| {
+                if off / 8 != at / 8 {
+                    return true;
+                }
+                word |= u64::from(b) << (8 * (off % 8));
+                false
+            });
+            words.push((at, W::new(word)));
+            *done = true;
+        }
+        self.bytes = bytes.into();
+        self.words = words.into();
         let mut zero: Vec<(u32, u32)> = vec![];
         for (w, &done) in whole.iter().enumerate() {
             if done {
@@ -3229,6 +3997,97 @@ impl RecordPlan {
         self.copies = merged.into();
         self.zero = zero.into();
     }
+}
+
+/// `op` writing what it writes at `d` instead: the operations that write
+/// one register, of whole words, and do nothing else with its place.
+fn retarget(op: Op, d: u32) -> Option<Op> {
+    Some(match op {
+        Op::Copy8 { src, .. } => Op::Copy8 { dst: d, src },
+        Op::Copy16 { src, .. } => Op::Copy16 { dst: d, src },
+        Op::Copy24 { src, .. } => Op::Copy24 { dst: d, src },
+        Op::CopyN { src, size, .. } if size % 8 == 0 => Op::CopyN { dst: d, src, size },
+        Op::Word { w, .. } => Op::Word { dst: d, w },
+        Op::Words { k, n, .. } => Op::Words { dst: d, k, n },
+        Op::IAdd { a, b, .. } => Op::IAdd { dst: d, a, b },
+        Op::ISub { a, b, .. } => Op::ISub { dst: d, a, b },
+        Op::IMul { a, b, .. } => Op::IMul { dst: d, a, b },
+        Op::IAddK { a, k, .. } => Op::IAddK { dst: d, a, k },
+        Op::ISubK { a, k, .. } => Op::ISubK { dst: d, a, k },
+        Op::IMulK { a, k, .. } => Op::IMulK { dst: d, a, k },
+        Op::IDivK { a, k, .. } => Op::IDivK { dst: d, a, k },
+        Op::IRemK { a, k, .. } => Op::IRemK { dst: d, a, k },
+        Op::IShrK { a, s, .. } => Op::IShrK { dst: d, a, s },
+        Op::IAndK { a, m, .. } => Op::IAndK { dst: d, a, m },
+        Op::IMulAddK { a, m, c, .. } => Op::IMulAddK { dst: d, a, m, c },
+        Op::CopyDupBlock { src, .. } => Op::CopyDupBlock { dst: d, src },
+        Op::Boxed8 { src, off, .. } => Op::Boxed8 { dst: d, src, off },
+        Op::Boxed24 { src, off, .. } => Op::Boxed24 { dst: d, src, off },
+        Op::BoxedN { src, off, size, .. } if size % 8 == 0 => Op::BoxedN {
+            dst: d,
+            src,
+            off,
+            size,
+        },
+        Op::Index { list, at, size, .. } if size % 8 == 0 => Op::Index {
+            dst: d,
+            list,
+            at,
+            size,
+        },
+        _ => return None,
+    })
+}
+
+/// Whether `op` may fail (conservatively: but for the operations known
+/// not to).
+fn may_fail(op: &Op) -> bool {
+    !matches!(
+        op,
+        Op::Copy8 { .. }
+            | Op::Copy16 { .. }
+            | Op::Copy24 { .. }
+            | Op::CopyN { .. }
+            | Op::Word { .. }
+            | Op::Words { .. }
+            | Op::EmptyList { .. }
+            | Op::DupBlock { .. }
+            | Op::DupText { .. }
+            | Op::DropText { .. }
+            | Op::DropText2 { .. }
+            | Op::DropBlock { .. }
+            | Op::CopyDupBlock { .. }
+            | Op::Record { .. }
+    )
+}
+
+/// The bytes of the frame `op` reads, at most (offset and length; an
+/// operand whose size is not known here counted as 24 bytes, the largest
+/// [`reads_mut`] names), for the operations [`may_fail`] says do not fail
+/// and those [`reads_mut`] knows; `None` for the others.
+fn frame_reads(op: &Op, records: &[RecordPlan]) -> Option<Vec<(u32, u32)>> {
+    Some(match *op {
+        Op::Copy8 { src, .. } | Op::CopyDupBlock { src, .. } => vec![(src, 8)],
+        Op::Copy16 { src, .. } => vec![(src, 16)],
+        Op::Copy24 { src, .. } => vec![(src, 24)],
+        Op::CopyN { src, size, .. } => vec![(src, size)],
+        Op::Word { .. } | Op::Words { .. } | Op::EmptyList { .. } => vec![],
+        Op::DupBlock { src } | Op::DropBlock { src, .. } => vec![(src, 8)],
+        Op::DupText { src } | Op::DropText { src } => vec![(src, 24)],
+        Op::Record { plan } => records[plan as usize]
+            .copies
+            .iter()
+            .map(|&(_, s, n)| (s, n))
+            .collect(),
+        _ => {
+            let mut out = vec![];
+            let mut probe = *op;
+            if !reads_mut(&mut probe, &mut |at| out.push((*at, 24))) {
+                return None;
+            }
+            out
+        }
+    })
 }
 
 /// The bytes of a frame to zero when it is made: the registers that some

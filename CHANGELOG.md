@@ -6,6 +6,33 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ## [Unreleased]
 
+### Changed
+
+- The `vm` engine (also the browser playground's) is faster where it
+  was furthest from Rust (PROM-107, M9 T46; spec/typed.md §6.46), on an
+  Apple M1 Max: `descend` 171.4 → 115.0 ms (14.2x → 9.5x Rust, -33%),
+  `records` 156.3 → 123.3 ms (11.8x → 9.3x, -21%), `loops` -12%,
+  `collatz` -6%, `fib` -2%, the other programs and the `native` engine
+  as before within the noise, the same memory. Profiled first: about 28%
+  of the time went to dispatching operations, and many of them only
+  moved values for the next one (constants and worked-out fields written
+  to registers, then copied into records). Now:
+  - a record kept in place has the fields worked out just before it
+    written straight into it, and is made in the room of the record it
+    is given to; constants are part of its plan;
+  - a `with` of word fields writes them as words;
+  - values written just before a `finish` that does not give them are
+    left out;
+  - more operations are joined: constants added to lists in a row, two
+    sums of fields next to each other, `rem` of a sum, a copy and its
+    comparison, the entry of a `repeat while`, two records in a row,
+    and others;
+  - integers are compared as integers when both have 53 bits or fewer,
+    and the engine keeps the next operation's address.
+
+  `descend` now runs 3.4 million operations where it ran 6.3. The
+  cache's formats are unchanged.
+
 ## [0.15.0] - 2026-12-15
 
 Programs that build and walk large lists and records are faster on
