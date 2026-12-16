@@ -78,6 +78,28 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
   The cache's formats changed (`prom-cache 21`, `typed-native flow
   21`): native code compiled before is compiled again.
+- The prom parser's results are given back and let go of for less
+  (PROM-111, M9 T49; spec/typed.md §6.49), on an Apple M1 Max: its
+  phase on `selfhost/` 7.86 → 7.64 ms on `native` (2.2x the Rust
+  parser, -2.8%), 21.4 → 21.0 ms on `vm` (-1.7%); the lexer, the
+  checker and the bench programs within 2% (`loops` +3% on both
+  engines, from where the binary's layout put the typed VM's unchanged
+  code). Profiled first: making the tree `Value`s took about a quarter
+  of the phase, the allocator a tenth (each run's thread took its
+  record blocks from it while the caller, letting the tree go, gave
+  them back), letting the tree go a tenth. Now:
+  - a thread that lets go of records it did not make (the caller of the
+    typed engines) leaves their blocks, past 1 MiB, in a pool shared by
+    threads, a list for each size, where each run's thread takes the
+    size it runs out of; the pool holds at most 8 MiB, as before;
+  - a tree of records and lists held once is let go of in one walk,
+    and a result is made `Value`s, with the thread's blocks found once;
+  - values that crossed before are looked up only for types that can
+    have crossed.
+
+  The 2x target is not reached: making the tree `Value`s (mostly
+  branches on each field's kind) and the parser's own flows are most of
+  what is left. The cache's formats are unchanged.
 
 ## [0.15.0] - 2026-12-15
 

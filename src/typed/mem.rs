@@ -1675,6 +1675,11 @@ pub struct Crossings {
     depth: u32,
     /// Whether values made typed are kept ([`Crossings::set_found_only`]).
     found_only: bool,
+    /// A bit for each type that may have an entry in `values` (the type's
+    /// number modulo 64), set when one is made, cleared with the entries
+    /// ([`Crossings::clear`]): a block of a type whose bit is not set is
+    /// not looked for ([`Crossings::may_hold`]).
+    types: u64,
 }
 
 /// How deep in a value converted a list or table is kept: the value itself
@@ -1686,6 +1691,12 @@ const KEPT_DEPTH: u32 = 1;
 
 /// The most entries kept: past them, all are let go.
 const CROSSINGS_KEPT: usize = 1 << 17;
+
+/// The bit of type `t` in [`Crossings::types`].
+#[inline]
+fn type_bit(t: TypeId) -> u64 {
+    1 << (t.0 % 64)
+}
 
 type AddrHash = std::hash::BuildHasherDefault<AddrHasher>;
 
@@ -1731,6 +1742,7 @@ impl Crossings {
         unsafe { retain(b) };
         self.values.insert((b.addr(), t.0), (v.clone(), b));
         self.blocks.insert((a, t.0), b);
+        self.types |= type_bit(t);
     }
 
     /// Keeps what [`Layouts::adopt_parts`] made: each part is found here
@@ -1758,6 +1770,7 @@ impl Crossings {
             }
             self.values.insert((b.addr(), t.0), (v, b));
             self.blocks.insert((a, t.0), b);
+            self.types |= type_bit(t);
         }
     }
 
@@ -1782,6 +1795,14 @@ impl Crossings {
             unsafe { l.release_block(TypeId(t), b) };
         }
         self.blocks.clear();
+        self.types = 0;
+    }
+
+    /// Whether `values` may have an entry of type `t` (no when its bit is
+    /// not set).
+    #[inline]
+    fn may_hold(&self, t: TypeId) -> bool {
+        self.types & type_bit(t) != 0
     }
 
     /// Lets go the entries whose `Value` nothing else holds any more (one
@@ -2470,6 +2491,7 @@ impl Layouts {
         // A block that crossed before: its `Value` again.
         if let Some(c) = cx.as_deref_mut()
             && let Some(b) = unsafe { crossing_block(&self.get(t).kind, p) }
+            && c.may_hold(t)
             && let Some((v, _)) = c.values.get(&(b.addr(), t.0))
         {
             return v.clone();
@@ -2510,7 +2532,7 @@ impl Layouts {
         cx: Option<&mut Crossings>,
     ) -> Value {
         // SAFETY: as the caller promises.
-        unsafe { self.take_in(reuse::here(), t, p, cx) }
+        crate::value::Records::with(|rs| unsafe { self.take_in(reuse::here(), rs, t, p, cx) })
     }
 
     /// [`Layouts::take_dyn_in`] with this thread's arena found.
@@ -2521,6 +2543,7 @@ impl Layouts {
     unsafe fn take_in(
         &self,
         here: reuse::Here,
+        rs: &mut crate::value::Records<'_>,
         t: TypeId,
         p: *mut u8,
         mut cx: Option<&mut Crossings>,
@@ -2530,7 +2553,7 @@ impl Layouts {
         if let Some(c) = cx.as_deref_mut()
             && (c.keeps(kind)
                 || unsafe { crossing_block(kind, p) }
-                    .is_some_and(|b| c.values.contains_key(&(b.addr(), t.0))))
+                    .is_some_and(|b| c.may_hold(t) && c.values.contains_key(&(b.addr(), t.0))))
         {
             // SAFETY: as the caller promises.
             unsafe {
@@ -2543,7 +2566,7 @@ impl Layouts {
             c.depth += 1;
         }
         // SAFETY: as the caller promises.
-        let v = unsafe { self.take_dyn_new(here, t, kind, p, cx.as_deref_mut()) };
+        let v = unsafe { self.take_dyn_new(here, rs, t, kind, p, cx.as_deref_mut()) };
         if let Some(c) = cx {
             c.depth -= 1;
         }
@@ -2558,6 +2581,7 @@ impl Layouts {
     unsafe fn take_dyn_new(
         &self,
         here: reuse::Here,
+        rs: &mut crate::value::Records<'_>,
         t: TypeId,
         kind: &Kind,
         p: *mut u8,
@@ -2574,16 +2598,16 @@ impl Layouts {
                             Niche::Flag { at, .. } => *at,
                             _ => 0,
                         };
-                        return self.take_in(here, *inner, p.add(at), cx);
+                        return self.take_in(here, rs, *inner, p.add(at), cx);
                     }
                 }
                 Kind::Record { body, boxed: false } if !has_extra(body, p) => {
-                    return self.take_fields(here, body, p, None, cx);
+                    return self.take_fields(here, rs, body, p, None, cx);
                 }
                 Kind::Record { body, boxed: true } => {
                     let b = rd_ptr(p);
                     if held_alone(b) && !has_extra(body, b.add(HEAD)) {
-                        let v = self.take_fields(here, body, b.add(HEAD), None, cx);
+                        let v = self.take_fields(here, rs, body, b.add(HEAD), None, cx);
                         free_block_in(here, b, HEAD + body.size);
                         return v;
                     }
@@ -2596,6 +2620,7 @@ impl Layouts {
                         let o = &v.options[option];
                         return self.take_fields(
                             here,
+                            rs,
                             &o.body,
                             base.cast_mut(),
                             Some((at as usize, &o.name)),
@@ -2613,6 +2638,7 @@ impl Layouts {
                         let o = &v.options[option];
                         let out = self.take_fields(
                             here,
+                            rs,
                             &o.body,
                             base.cast_mut(),
                             Some((at as usize, &o.name)),
@@ -2631,6 +2657,7 @@ impl Layouts {
                             .map(|i| {
                                 self.take_in(
                                     here,
+                                    rs,
                                     *item,
                                     b.add(LIST_ITEMS + i * size),
                                     cx.as_deref_mut(),
@@ -2660,13 +2687,14 @@ impl Layouts {
     unsafe fn take_fields(
         &self,
         here: reuse::Here,
+        rs: &mut crate::value::Records<'_>,
         body: &super::layout::Body,
         base: *mut u8,
         kind: Option<(usize, &Text)>,
         mut cx: Option<&mut Crossings>,
     ) -> Value {
         let cap = body.fields.len() + kind.is_some() as usize;
-        let mut r = crate::value::Record::with_capacity(cap);
+        let mut r = rs.record(cap);
         let room = r.room();
         let mut n = 0;
         let (kind_at, answer) = match kind {
@@ -2694,7 +2722,7 @@ impl Layouts {
                     Direct::Integer => Value::Int((at as *const i64).read()),
                     Direct::YesNo => Value::Bool(*at != 0),
                     Direct::Text => Value::Text(ptr::read(at as *const Text)),
-                    Direct::No => self.take_in(here, f.ty, at, cx.as_deref_mut()),
+                    Direct::No => self.take_in(here, rs, f.ty, at, cx.as_deref_mut()),
                 };
                 room.add(n).write((f.name.clone(), v));
                 n += 1;

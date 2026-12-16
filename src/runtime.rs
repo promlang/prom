@@ -855,7 +855,10 @@ impl<'p, 'a> Runtime<'p, 'a> {
             std::thread::Builder::new()
                 .name("prom-run".into())
                 .stack_size(STACK_BYTES)
-                .spawn_scoped(scope, || self.run_flow(m, flow, inputs))
+                .spawn_scoped(scope, || {
+                    crate::value::makes_records();
+                    self.run_flow(m, flow, inputs)
+                })
                 .map_err(|e| Halt::Error(format!("cannot start the run: {e}")))?
                 .join()
                 .unwrap_or_else(|_| Err(Halt::Error("the run crashed".into())))

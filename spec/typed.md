@@ -9338,6 +9338,163 @@ the repository; `scripts/bench.py` checksums; fmt; clippy by default,
 without default features, and for the playground in WebAssembly; Miri
 on `values_round_trip_and_compare_as_today`.
 
+### 6.49. Blocks of records passed back to the threads that make them, and trees let go of in one walk, as built (T49, PROM-111)
+
+T49 turns to the parser: the prom parser on `native`, as
+`prom::selfhost::Session` runs it (`parser.read_of`, its tokens, tree,
+problems and lines given back as `Value`s), took about 7.9 ms on
+`selfhost/` (the lexer and parser 12.6 ms, less the lexer's 4.75)
+against the Rust parser's 3.5 (2.2-2.5x); the target was at most 2x
+(about 7 ms), nothing else slower. Apple M1 Max, shared with other work
+(load 7 to 58); profiles as in §6.47 (`samply` at 4 kHz on `loop_check`
+with `PROM_BENCH_READ=1`, 300 runs, the flows' machine code from
+`PROM_NATIVE_DUMP`).
+
+**Profiled first** (main 76402bf; shares of the run's work, the caller
+waiting on the run's thread left out):
+
+- **Making the result `Value`s: 27%** (`take_dyn_in`), of which the
+  tokens about 7% (the lexer's phase has them too) and the tree and the
+  lines about 20%. Timed apart, it took 3.6-4.0 ms a run, the tokens
+  1.05 of it: about 2.7 ms for the tree's 35,500 records, 6,400 lists
+  and 239,000 fields, some 9 ns a field against 3 for a token's. Run a
+  second time on the same tree (its blocks in the cache) it took only
+  10-15% less: the time is the processor's, not the memory's. Its
+  samples sit after the branches on the kind of each field (integer,
+  text, yes/no, another record or list) and at the end of each record's
+  loop, which change from one node to the next.
+- **The allocator: 10.6%.** Each run is a thread of its own (§6.24);
+  it took most of the tree's record blocks from the allocator, and the
+  caller's thread, which lets the tree go, gave them back to it: that
+  thread keeps 8 MiB of blocks (§6.47) but never makes a record, so its
+  set was full and of no use. Lists (an `Arc` and a `Vec` each) are
+  allocated and freed too.
+- **Letting the tree go: 9%**, on the caller's thread, each record's
+  block given back after finding that thread's kept blocks again
+  (a call on macOS).
+- **The parser's own code: about 33%** (its flows 26.7%, `read_of`
+  6.6%), spread thin: `primary` 1.9%, `end_of` 1.7%, `chunks_of` 1.5%,
+  `postfix` 1.2%, `expression` 1.0%, then dozens of flows under 1%. Of
+  `read_of`'s own, the loop that makes each token's code 3%, `lines`
+  1.4%. The lexer 22%.
+
+**Built**, each step measured in alternated runs of the loop against
+the step before (best of 60 runs, medians of 6 to 8 rounds):
+
+| Step | before | after |
+|---|---|---|
+| the caller's blocks of records left in a pool when it has kept 1 MiB, for the threads of the runs; those threads keep theirs | 12.64 ms | 12.17 |
+| records and lists held once let go of in one walk, the thread's blocks found once; the result made `Value`s with them found once; types no crossing holds not looked up | 12.44 | 12.46 |
+| the pool a list for each size, a thread taking only the size it ran out of | 12.32 | 12.26 |
+
+- **A pool of blocks between threads** (`value::blocks`). The blocks
+  threads leave (when they end, as before, and now from a thread that
+  lets go of records it did not make) are kept in one pool of at most 8
+  MiB (`STASH_BYTES`, as before), a list for each size of record (up to
+  12 fields), each with its count; a thread that runs out of blocks of
+  one size takes the pool's list of that size (at most 64 times), not a
+  whole set as before. A thread that has kept more than 1 MiB
+  (`HAND_BYTES`) and has never taken from the pool leaves its blocks
+  there while the pool has room for them all. The thread of a run marks
+  itself as one that makes records (`value::makes_records`, called by
+  `Runtime::run` on the thread it starts): it keeps what it lets go of
+  for itself, as before. So what the caller drops goes back to the next
+  runs instead of the allocator: the tree's blocks taken from the
+  allocator went from 2.7% of the run's work to 0.6%, those freed at
+  the end of a run's thread from 1.9% (when the pool held sets whole) to
+  0.6%.
+- **Trees let go of in one walk** (`value::drop_in`). A record let go
+  of drops each field that frees something with the blocks already
+  found: a record or list held only there is let go of in the same walk,
+  each record's block given to the same thread's kept blocks, without
+  looking them up again or going through `Drop` for each.
+- **The result made `Value`s with the blocks found once**
+  (`Layouts::take_dyn_in`): every record of the result takes its block
+  from `value::Records`, found once for the whole result.
+- **Crossings looked up only for their types** (`Crossings::types`): a
+  bit for each type that may have an entry (its number modulo 64), set
+  when one is made, cleared with them; a block of a type whose bit is
+  not set is not looked up in the table (`may_hold`). The tree's types
+  never have entries.
+
+**Not built.**
+
+- The caller's whole set of blocks (8 MiB) left in the pool when full,
+  a run taking one set as before: +7-8%; each run's thread ended with
+  most of a set it did not need, the pool full, and gave it all back to
+  the allocator before the caller went on.
+- The same with the pool's 16 MiB: the same as 8.
+- Flows of up to 40 instructions put in place (24 now, §5.2):
+  `place_of` (29) and its like then run in their callers, +2.5% on the
+  lexer and parser, +1% on the lexer.
+- The fields of each record type copied side by side in the order of
+  their names (`Body::sorted`), read so when the result is made: +1.5%.
+- A test of whether a value frees nothing from its tag with bit masks
+  (no branch on its kind): LLVM keeps a branch to read the text's data
+  word only for a text (a word another value may leave unwritten), and
+  the time was the same (+0.8%, within the noise).
+- Each field made a `Value` without a branch on its kind: a value of
+  each kind is written in its own place in the 32 bytes, and copying the
+  same bytes for all would read past the end of the field.
+
+**Measured** against `origin/main` (76402bf), alternated:
+
+| phase (`selfhost/`, processor time) | Rust | `native` before | after | `vm` before | after |
+|---|---|---|---|---|---|
+| lexer (`loop_check`, `PROM_BENCH_LEX`; medians) | 2.4 | 4.75 ms | 4.74 | 16.32 | 16.29 |
+| lexer and parser (`PROM_BENCH_READ`) | | 12.61 | 12.38 (-1.8%) | 37.68 | 37.28 (-1.1%) |
+| parser (the difference) | 3.5 | 7.86 (2.2x) | 7.64 (2.2x, -2.8%) | 21.36 | 20.99 (-1.7%) |
+| checker (`PROM_BENCH_CHECK`) | | 10.16 | 10.23 | | |
+
+The programs of `scripts/bench.py` on `native` and `vm`, each run
+alternated with main's, six rounds (median): every one within 2% of
+main but `loops`, +2.1-3.3% on both engines (+3% again in ten more
+rounds), `text` +1.4-1.8% (+2-4% in ten more, with a wide spread) and
+`lists` and `records` on `native` (+12% and +3%, -1% and 0% in ten more
+rounds); `scan` on `native` -36% (a slow round of main's; -6% by the
+best). `loops` runs on the typed VM on both engines (`t_exec`, all of
+its samples), whose code is not changed here: the binary's layout moved
+it (its entry at another offset of a cache line), as §6.31 saw.
+
+The target of 2x is not reached: 2.2x. What is left: making the tree
+`Value`s (about 2.5 ms; nine of every ten nanoseconds a field are the
+processor's own work, mostly branches on the kind of each field and the
+end of each record that change from node to node) and letting it go on
+the caller's thread (about 1 ms), together nearly half of the phase; the
+parser's flows (about 3.3 ms), spread over dozens of flows of a few
+percent each. Lists still take two allocations each. A converter made
+for each record type (its fields' kinds known when it is compiled, no
+branch on them) is the lever left for the tree; it is not small.
+
+**Risks.** Blocks pass between threads through the pool under its
+lock; a thread's own lists are touched only by it (`Cell`s), as before.
+A block is any block of its size (§6.40), so one made by a run and let
+go of by its caller is as good as any. What a thread keeps is at most 8
+MiB, and the pool at most 8 MiB, as before; the caller of the typed
+engines now keeps at most 1 MiB while the pool has room. A thread that
+frees and makes records (a program on one thread that is not a run's,
+`prom lsp`) leaves its blocks in the pool once, then takes them back by
+size and keeps them. `drop_in` frees a record or list only when held
+once, as `Drop` does (`Arc::try_unwrap` for lists). A crossing type's
+bit is never cleared before its entries are (pruning leaves bits set:
+a lookup more, never one less).
+
+**Version.** No format changed: the native code, the kept programs and
+the caches are the same.
+
+**Tested.** The whole suite through `scripts/temp-check.sh`, with
+`records_let_go_on_another_thread_come_back_whole` (trees of records,
+lists and texts made on threads marked as runs and let go of by
+another, round after round, compared with new ones; a tree also held
+elsewhere kept whole); `check --selfhost=compare selfhost`, cold and
+with `--no-cache`, on `native` and `vm`; `tests/selfhost.rs` and
+`tests/selfhost_parser.rs`, which compare the prom lexer and parser
+with Rust's on every `.prom` file of the repository; `scripts/bench.py`
+checksums; fmt; clippy by default, without default features, and for
+the playground in WebAssembly; Miri on the new test (three trees a
+round there: the nested walk, not the pool), on `tvm::tests::miri` and
+on `values_round_trip_and_compare_as_today`.
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged
@@ -9521,3 +9678,4 @@ cargo test --release --test typed_proto -- --ignored --nocapture --test-threads=
 | T43 | `descend` faster on `native` | `descend` on `native` profiled: about 4.4 ms the start, 11 `make_cursor` (5.5-6 of it page faults, 5,428 reclaims against Rust's 2,483), 17 the parse, 1.3-2 letting the cursor go; in the parse each count of the always-empty `errors` list took three branches, and positions were compared as numbers. Built: on macOS, a large block's new pages faulted in ahead on a thread of their own (`madvise(MADV_WILLNEED)`), large lists grown by a quarter (or to what they need); two integers compared as numbers in a branch compared as integers first; counts of lists and choices testing for zero (immortal) first. Dropped: doubling with all of it faulted in (memory), half of it faulted in, `mlock`, superpages (not on arm64 macOS), the length kept in a register through a run of `add`s, letting the cursor go on another thread, every block testing for zero first (`names` +1.2%) (§6.43). | T42 | `tests/fixtures/offline/branches.prom` alike on every engine (comparisons at and past 2^53 and at the ends of the integers, the empty list given around, options without fields, large lists grown by runs of `add`s); `a_large_list_grows_by_a_quarter`; `--selfhost=compare` cold, warm and without the cache; Miri on `tvm::tests::miri` and the typed tests of blocks, Stacked and Tree Borrows; `scripts/bench.py` checksums | `native`: `descend` 2.8x → 2.2x Rust (best of four `bench.py` rounds; -13% median, -5% instructions), `scan` -20%, `choices` -12%, `lists` -4%, `text` +2% (the kernel's layout, §6.43); `vm`: `scan` -9%, `choices` -5%, `descend` -4%; largest memory of programs with large lists up to +18% (measured) |
 | T44 | Pages faulted in ahead, bounded | §6.43 kept up to a quarter of a large list's room faulted in and never written (`scan`'s largest memory 190 → 224 MB, `choices` 160 → 181, `lists` 45 → 51). Built: on macOS, a large list grows by at most 512 KB at a time (a quarter of its room, or what it needs when more), and a block that grows has 512 KB past its new end faulted in ahead, the mapping's head saying how far was asked for. Dropped: a window with growth by a quarter (the same memory), small steps without a window (`scan` loses a third of the gain), steps and windows of 1-4 MB (the same time, more memory) (§6.44). | T43 | `a_large_list_grows_by_a_step`; `--selfhost=compare` cold, warm and without the cache; the offline fixtures alike on all five engines; Miri on `tvm::tests::miri` and the typed tests of blocks, Stacked and Tree Borrows; `scripts/bench.py` checksums | largest memory against before §6.43 at most +2.9% (`lists`), `scan` +0.5%, `choices` +0.6%, `descend` +2.1%; `native` `descend` 26.6 → 26.3 ms and `scan` 30.1 → 29.3 (all of §6.43's gain kept); `vm` `descend` and `scan` 94-95% of it (measured) |
 | T45 | Loops whose lists have room, and flows that check their depth once | `records` on `native` profiled: of 69.8 M cycles, the start 10.9 M (Rust 5.4 M), the loop the rest at about 8 instructions a cycle, 46 instructions a round against Rust's 22, of which the depth compared for `step` put in place and the `add`'s tests that the list is held once and has room; all three left out 57.4 M cycles. Built: a loop that makes room in its lists, steps its counter by one and only adds to them runs a copy whose `add`s check nothing when a test before it finds each list held once with room for every round (the length in a variable, the ways out through cold blocks, the values it never writes given to it anew, the loop it copies cold, the copy aligned); a flow with flows put in place checks its depth once at its start and runs on the typed engine where one of them would be too deep. Dropped: the deep path through the kernel (`fib` +18%), the copy's ways out on its own edges, values defined again at each block, the head's branch turned, the code after the loop cold, the cold loop aligned (§6.45). | T44 | `tests/fixtures/offline/reserved.prom` and `in_place.prom` alike on every engine (no rounds, two lists, a list held twice, a counter at the end of the integers, `add`s on some rounds, a failure partway; two flows in place at, below and past the limit); `--selfhost=compare` cold, warm and without the cache; Miri on `tvm::tests::miri`, Stacked and Tree Borrows (no unsafe Rust changed); `scripts/bench.py` checksums | `native` `records` 23.5 → 18.9 ms (`bench.py`, median of four rounds; 1.8x → 1.4x Rust; 69.8 → 56.0 M cycles, 495 → 385 M instructions); every other program and `vm` within noise; largest memory the same (measured) |
+| T49 | Blocks of records passed back to the threads that make them, trees let go of in one walk | The `parser` phase on `native` profiled: 27% of `read_of` made its result `Value`s (the tree about 2.7 ms, some 9 ns a field, mostly branches on each field's kind; only 10-15% less with the tree in the cache), the allocator 10.6% (each run's thread took the tree's record blocks from it, the caller gave them back, its own kept set full), letting the tree go 9%, the parser's flows about 33% spread over dozens of them. Built: blocks a thread lets go of without having taken any from the pool left there past 1 MiB, the threads of runs marked as making records and keeping theirs; the pool a list for each size, a thread taking only the size it ran out of; records and lists held once let go of in one walk, the thread's blocks found once; the result made with them found once; crossings looked up only for types that may have entries. Dropped: whole 8 MiB sets left and taken (+8%: runs ended with sets they did not need), a 16 MiB pool (the same), flows of up to 40 instructions put in place (+2.5%), each type's fields copied side by side in name order (+1.5%), a test without a branch of whether a value frees nothing (LLVM keeps the branch) (§6.49). | T48 | `records_let_go_on_another_thread_come_back_whole`; `--selfhost=compare` cold and without the cache on `native` and `vm`; `tests/selfhost.rs` and `tests/selfhost_parser.rs`; Miri on the new test, `tvm::tests::miri` and the typed tests of values; `scripts/bench.py` checksums | `native` parser phase 7.86 → 7.64 ms (2.2x Rust, -2.8%; the 2x target not reached), lexer and checker within noise; `vm` parser -1.7%; the programs within 2% but `loops` +3% on both engines (the typed VM's unchanged code moved in the binary) (measured) |

@@ -945,13 +945,36 @@ impl Record {
                 let (n, v) = &mut *fields.add(i);
                 std::ptr::drop_in_place(n);
                 if !v.is_plain() {
-                    std::ptr::drop_in_place(v);
+                    drop_in(std::ptr::read(v), kept);
                 }
             }
             if !kept.is_some_and(|k| blocks::give_in(k, cap, self.ptr.as_ptr())) {
                 std::alloc::dealloc(self.ptr.as_ptr() as *mut u8, Record::layout(cap));
             }
         }
+    }
+}
+
+/// Drops `v`, this thread's kept blocks found already (`kept`): a record
+/// or a list held only here is let go of with the records in it, each
+/// record's block given to `kept` (one search for this thread's blocks
+/// for a whole tree, not one for each record).
+fn drop_in(v: Value, kept: Option<&blocks::Kept>) {
+    match v {
+        Value::Record(r) if r.is_unique() => {
+            let mut r = std::mem::ManuallyDrop::new(r);
+            r.free_in(kept);
+        }
+        Value::List(a) => {
+            if let Ok(items) = Arc::try_unwrap(a) {
+                for item in items.into_inner() {
+                    if !item.is_plain() {
+                        drop_in(item, kept);
+                    }
+                }
+            }
+        }
+        v => drop(v),
     }
 }
 
@@ -963,25 +986,34 @@ impl Record {
 /// at most [`blocks::KEEP_BYTES`] of them in all (enough for the tokens of
 /// a file the lexer gave as `Value`s, let go before the next file's are
 /// made: spec/typed.md §6.40, §6.47). A block is any block of that size:
-/// one made on another thread is kept by the thread that lets it go. A
-/// thread that ends leaves what it kept to the next thread that runs out
-/// of blocks (each run of the typed engines is a thread of its own), up
-/// to [`blocks::STASHED`] sets of them and [`blocks::STASH_BYTES`] in all;
-/// the rest goes back to the allocator.
+/// one made on another thread is kept by the thread that lets it go.
+///
+/// Blocks are also passed between threads through a pool (`STASH`), of
+/// at most [`blocks::STASH_BYTES`], a list for each size (spec/typed.md
+/// §6.49): a thread that ends leaves what it kept there, and so does,
+/// past [`blocks::HAND_BYTES`], a thread that lets go of records but never
+/// took any from the pool (the caller of the typed engines, dropping what
+/// each run gave: each run is a thread of its own, which takes the blocks
+/// of the size it runs out of there). What the pool has no room for goes
+/// back to the allocator.
 mod blocks {
     use super::{Record, RecordHead};
     use std::cell::Cell;
     use std::ptr::null_mut;
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
     /// The largest record, in fields, whose block is kept.
     pub(super) const SIZES: usize = 12;
     /// How many bytes of blocks a thread keeps at most, of all sizes.
     pub(super) const KEEP_BYTES: usize = 8 << 20;
-    /// How many sets of blocks threads that ended leave at most.
-    pub(super) const STASHED: usize = 4;
-    /// How many bytes of blocks those sets hold at most, in all.
+    /// How many bytes of blocks the pool holds at most, of all sizes.
     pub(super) const STASH_BYTES: usize = KEEP_BYTES;
+    /// How many bytes of blocks a thread that lets go of records, and has
+    /// taken none from the pool, keeps before it leaves them there.
+    pub(super) const HAND_BYTES: usize = 1 << 20;
+    /// How many times a thread takes blocks from the pool at most.
+    const TAKES: u8 = 64;
 
     /// The bytes of a block for `cap` fields.
     #[inline(always)]
@@ -990,10 +1022,11 @@ mod blocks {
     }
 
     /// Lists of blocks, one for each size, linked through their first
-    /// word, their last blocks, and their bytes.
+    /// word, their last blocks, how many each has, and their bytes.
     struct Lists {
         first: [*mut RecordHead; SIZES + 1],
         last: [*mut RecordHead; SIZES + 1],
+        count: [usize; SIZES + 1],
         bytes: usize,
     }
 
@@ -1001,6 +1034,13 @@ mod blocks {
     unsafe impl Send for Lists {}
 
     impl Lists {
+        const EMPTY: Lists = Lists {
+            first: [null_mut(); SIZES + 1],
+            last: [null_mut(); SIZES + 1],
+            count: [0; SIZES + 1],
+            bytes: 0,
+        };
+
         /// Gives every block back to the allocator.
         fn free(self) {
             for (cap, mut at) in self.first.into_iter().enumerate() {
@@ -1015,65 +1055,144 @@ mod blocks {
                 }
             }
         }
+
+        /// Moves the list of blocks for `cap` fields of `from` before this
+        /// one's.
+        fn take_list(&mut self, from: &mut Lists, cap: usize) {
+            let (theirs, last) = (from.first[cap], from.last[cap]);
+            if theirs.is_null() {
+                return;
+            }
+            // SAFETY: `last` is their last block, linked to none.
+            unsafe { *(last as *mut *mut RecordHead) = self.first[cap] };
+            if self.first[cap].is_null() {
+                self.last[cap] = last;
+            }
+            self.first[cap] = theirs;
+            let n = std::mem::take(&mut from.count[cap]);
+            self.count[cap] += n;
+            self.bytes += n * bytes(cap);
+            from.bytes -= n * bytes(cap);
+            from.first[cap] = null_mut();
+            from.last[cap] = null_mut();
+        }
     }
 
-    /// What threads that ended kept, for the next ones.
-    static STASH: Mutex<Vec<Lists>> = Mutex::new(Vec::new());
+    /// The pool: blocks threads left, for the threads that run out of
+    /// blocks of a size.
+    static STASH: Mutex<Lists> = Mutex::new(Lists::EMPTY);
+    /// The bytes the pool holds, and a bit for each size it has blocks of:
+    /// read without its lock (written with it held).
+    static STASH_HELD: AtomicUsize = AtomicUsize::new(0);
+    static STASH_SIZES: AtomicU32 = AtomicU32::new(0);
+
+    /// Writes down what `stash` holds in [`STASH_HELD`] and
+    /// [`STASH_SIZES`].
+    fn note(stash: &Lists) {
+        STASH_HELD.store(stash.bytes, Ordering::Relaxed);
+        let sizes = (0..=SIZES)
+            .filter(|&cap| !stash.first[cap].is_null())
+            .fold(0, |m, cap| m | 1 << cap);
+        STASH_SIZES.store(sizes, Ordering::Relaxed);
+    }
+
+    /// Leaves in the pool what of `lists` it has room for, the list of
+    /// each size whole or not at all; what is left is given back.
+    fn stash(mut lists: Lists) -> Lists {
+        if lists.bytes == 0 {
+            return lists;
+        }
+        let Ok(mut stash) = STASH.lock() else {
+            return lists;
+        };
+        for cap in 0..=SIZES {
+            if stash.bytes + lists.count[cap] * bytes(cap) <= STASH_BYTES {
+                stash.take_list(&mut lists, cap);
+            }
+        }
+        note(&stash);
+        lists
+    }
 
     /// The blocks a thread keeps.
     pub(super) struct Kept {
         first: [Cell<*mut RecordHead>; SIZES + 1],
         /// The last block of each list (null when it is empty).
         last: [Cell<*mut RecordHead>; SIZES + 1],
+        /// How many blocks each list has.
+        count: [Cell<usize>; SIZES + 1],
         /// The bytes of all the blocks kept.
         bytes: Cell<usize>,
-        /// Whether this thread took a set of [`STASH`] already (once).
-        took: Cell<bool>,
+        /// How many times this thread took blocks from the pool (at most
+        /// [`TAKES`]).
+        took: Cell<u8>,
+        /// Whether this thread runs programs ([`makes_records`]): it keeps
+        /// what it lets go of, and never hands it over.
+        maker: Cell<bool>,
     }
 
     impl Drop for Kept {
         fn drop(&mut self) {
-            let lists = Lists {
-                first: std::array::from_fn(|cap| self.first[cap].replace(null_mut())),
-                last: std::array::from_fn(|cap| self.last[cap].replace(null_mut())),
-                bytes: self.bytes.replace(0),
-            };
-            if lists.bytes == 0 {
-                return;
-            }
-            if let Ok(mut stash) = STASH.lock()
-                && stash.len() < STASHED
-                && stash.iter().map(|l| l.bytes).sum::<usize>() + lists.bytes <= STASH_BYTES
-            {
-                stash.push(lists);
-                return;
-            }
-            lists.free();
+            stash(self.lists()).free();
         }
     }
 
     impl Kept {
-        /// Takes a set of blocks left by a thread that ended, the first
-        /// time this thread runs out of blocks: whether it took one.
+        /// Every block of this thread, taken out of it.
+        fn lists(&self) -> Lists {
+            Lists {
+                first: std::array::from_fn(|cap| self.first[cap].replace(null_mut())),
+                last: std::array::from_fn(|cap| self.last[cap].replace(null_mut())),
+                count: std::array::from_fn(|cap| self.count[cap].replace(0)),
+                bytes: self.bytes.replace(0),
+            }
+        }
+
+        /// Adds the blocks of `lists` to this thread's.
+        fn take_lists(&self, mut lists: Lists) {
+            let mut mine = self.lists();
+            for cap in 0..=SIZES {
+                mine.take_list(&mut lists, cap);
+            }
+            for cap in 0..=SIZES {
+                self.first[cap].set(mine.first[cap]);
+                self.last[cap].set(mine.last[cap]);
+                self.count[cap].set(mine.count[cap]);
+            }
+            self.bytes.set(mine.bytes);
+        }
+
+        /// Leaves this thread's blocks in the pool, what it has room for:
+        /// for a thread that lets go of records other threads made (the
+        /// caller of the typed engines, dropping what each run gave), so
+        /// that the threads that make records take them there, not from
+        /// the allocator, while this thread would give them back to it.
         #[cold]
-        fn take_stashed(&self) -> bool {
-            self.took.set(true);
-            let Some(lists) = STASH.lock().ok().and_then(|mut s| s.pop()) else {
+        #[inline(never)]
+        fn hand_over(&self) {
+            self.take_lists(stash(self.lists()));
+        }
+
+        /// Takes the pool's blocks for `cap` fields, when this thread has
+        /// none left (at most [`TAKES`] times): whether it took some.
+        #[cold]
+        #[inline(never)]
+        fn take_stashed(&self, cap: usize) -> bool {
+            if self.took.get() >= TAKES || STASH_SIZES.load(Ordering::Relaxed) & 1 << cap == 0 {
+                return false;
+            }
+            self.took.set(self.took.get() + 1);
+            let Ok(mut stash) = STASH.lock() else {
                 return false;
             };
-            for (cap, (theirs, last)) in lists.first.into_iter().zip(lists.last).enumerate() {
-                if theirs.is_null() {
-                    continue;
-                }
-                // Their list, then this thread's.
-                // SAFETY: `last` is their last kept block, linked to none.
-                unsafe { *(last as *mut *mut RecordHead) = self.first[cap].get() };
-                if self.first[cap].get().is_null() {
-                    self.last[cap].set(last);
-                }
-                self.first[cap].set(theirs);
+            let mut mine = Lists::EMPTY;
+            mine.take_list(&mut stash, cap);
+            note(&stash);
+            drop(stash);
+            if mine.bytes == 0 {
+                return false;
             }
-            self.bytes.set(self.bytes.get() + lists.bytes);
+            self.take_lists(mine);
             true
         }
     }
@@ -1083,8 +1202,10 @@ mod blocks {
             Kept {
                 first: [const { Cell::new(null_mut()) }; SIZES + 1],
                 last: [const { Cell::new(null_mut()) }; SIZES + 1],
+                count: [const { Cell::new(0) }; SIZES + 1],
                 bytes: Cell::new(0),
-                took: Cell::new(false),
+                took: Cell::new(0),
+                maker: Cell::new(false),
             }
         };
     }
@@ -1106,7 +1227,7 @@ mod blocks {
         }
         let mut at = k.first[cap].get();
         if at.is_null() {
-            if k.took.get() || !k.take_stashed() {
+            if !k.take_stashed(cap) {
                 return at;
             }
             at = k.first[cap].get();
@@ -1120,6 +1241,7 @@ mod blocks {
         if next.is_null() {
             k.last[cap].set(null_mut());
         }
+        k.count[cap].set(k.count[cap].get() - 1);
         k.bytes.set(k.bytes.get() - bytes(cap));
         at
     }
@@ -1132,7 +1254,15 @@ mod blocks {
         if cap > SIZES {
             return false;
         }
-        let n = k.bytes.get() + bytes(cap);
+        let mut n = k.bytes.get() + bytes(cap);
+        if n > HAND_BYTES
+            && !k.maker.get()
+            && k.took.get() == 0
+            && STASH_HELD.load(Ordering::Relaxed) + k.bytes.get() <= STASH_BYTES
+        {
+            k.hand_over();
+            n = k.bytes.get() + bytes(cap);
+        }
         if n > KEEP_BYTES {
             return false;
         }
@@ -1142,8 +1272,16 @@ mod blocks {
             k.last[cap].set(at);
         }
         k.first[cap].set(at);
+        k.count[cap].set(k.count[cap].get() + 1);
         k.bytes.set(n);
         true
+    }
+
+    /// Marks this thread as one that runs programs, which make records as
+    /// well as let go of them: it keeps the blocks it lets go of for
+    /// itself.
+    pub(super) fn makes_records() {
+        let _ = KEPT.try_with(|k| k.maker.set(true));
     }
 
     /// Runs `f` with this thread's blocks, found once for all the records
@@ -1158,6 +1296,13 @@ mod blocks {
             Err(_) => (f.take().expect("not called yet"))(None),
         }
     }
+}
+
+/// Marks this thread as one that runs programs (the thread of a run of
+/// the engines): the blocks of records it lets go of are kept for the
+/// records it makes, never left to other threads.
+pub(crate) fn makes_records() {
+    blocks::makes_records();
 }
 
 /// Drops `v`; when it is a list nothing else holds, its records are let go
@@ -2346,6 +2491,60 @@ impl std::hash::Hasher for AddressHasher {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// A tree of records as the prom parser gives one: records of several
+    /// sizes, lists of them, short and long texts, nested `depth` deep.
+    fn tree(seed: i64, depth: u32) -> Value {
+        let mut fields = BTreeMap::new();
+        fields.insert("line".to_string(), Value::Int(seed));
+        fields.insert("kind".to_string(), Value::Choice(Text::from("binary")));
+        fields.insert(
+            "text".to_string(),
+            Value::text(if seed % 3 == 0 {
+                "a text much longer than fourteen bytes"
+            } else {
+                "short"
+            }),
+        );
+        if depth > 0 {
+            let items = (0..(seed % 4)).map(|i| tree(seed + i, depth - 1)).collect();
+            fields.insert("items".to_string(), Value::list(items));
+            fields.insert("left".to_string(), tree(seed * 2, depth - 1));
+        }
+        for extra in 0..(seed % 5) {
+            fields.insert(format!("x{extra}"), Value::Int(extra));
+        }
+        Value::record(fields)
+    }
+
+    /// Records made on threads that run programs and let go of on another
+    /// (spec/typed.md §6.49): the blocks go through the pool and back, and
+    /// every record made from them is whole; trees let go of nested, a
+    /// record or list still held elsewhere kept.
+    #[test]
+    fn records_let_go_on_another_thread_come_back_whole() {
+        let (rounds, n) = if cfg!(miri) { (2, 3) } else { (6, 400) };
+        let kept_elsewhere = tree(7, 3);
+        for round in 0..rounds {
+            let made: Vec<Value> = std::thread::spawn(move || {
+                makes_records();
+                (0..n).map(|i| tree(i + round, 3)).collect()
+            })
+            .join()
+            .unwrap();
+            for (i, v) in made.iter().enumerate() {
+                assert!(*v == tree(i as i64 + round, 3), "round {round}, tree {i}");
+            }
+            let shared = made.first().cloned();
+            let with_shared = Value::list(vec![kept_elsewhere.clone(), Value::Int(1)]);
+            drop(made);
+            drop(with_shared);
+            if let Some(v) = shared {
+                assert!(v == tree(round, 3));
+            }
+        }
+        assert!(kept_elsewhere == tree(7, 3));
+    }
 
     #[test]
     fn optional_fields_are_nullable_and_required() {
