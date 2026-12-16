@@ -257,6 +257,19 @@ impl Shapes {
         }
     }
 
+    /// What a process that keeps the code of this project apart
+    /// ([`Shapes::keep_code_in`]) waits for before it ends: the native
+    /// engine's thread that compiles flows meanwhile, finished, so that
+    /// the code of the whole program is written for the next process
+    /// (spec/typed.md §6.49). Nothing when no flow is being compiled.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn finish_workers(&self) {
+        #[cfg(prom_native)]
+        if let Some(native) = self.typed_native.get() {
+            native.finish_worker();
+        }
+    }
+
     /// Keep the native code of this project's flows under `root` (in
     /// `.prom-cache/native/` there), whatever [`set_native_cache`] says.
     /// Set before the first run; a later call changes nothing.

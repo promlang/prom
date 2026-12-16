@@ -2,8 +2,9 @@
 //! once from the type table ([`Types`]).
 
 use super::mem;
-use crate::types::{Type, TypeId, Types};
+use crate::types::{FieldType, Type, TypeId, Types};
 use crate::value::{Name, Text, name};
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 /// The most bytes of fields a record kept in place may have (10 words,
@@ -331,6 +332,7 @@ impl Layouts {
             cyclic: HashMap::new(),
             size: HashMap::new(),
             variant_in_place: HashMap::new(),
+            body_pointers: HashMap::new(),
         };
         let table = (0..types.len())
             .map(|i| b.layout(TypeId(i as u32)))
@@ -398,17 +400,21 @@ struct Builder<'t> {
     size: HashMap<TypeId, (usize, usize)>,
     /// Whether each choice with fields is kept in place.
     variant_in_place: HashMap<TypeId, bool>,
+    /// The pointers of the body of each record type kept in place, from
+    /// its start: what a value that holds it in place holds, moved.
+    body_pointers: HashMap<TypeId, std::rc::Rc<[Ptr]>>,
 }
 
 /// The fields of a record type: name, type, optional.
-fn fields_of(types: &Types, t: TypeId) -> Vec<(String, TypeId, bool)> {
+fn fields_of(types: &Types, t: TypeId) -> Cow<'_, [FieldType]> {
     match types.get(t) {
-        Type::Record { .. } => types.fields(t).map(|f| f.to_vec()).unwrap_or_default(),
-        Type::Structural(f) => f
-            .iter()
-            .map(|(n, t)| (n.clone(), *t, matches!(types.get(*t), Type::Optional(_))))
-            .collect(),
-        _ => vec![],
+        Type::Record { .. } => Cow::Borrowed(types.fields(t).unwrap_or_default()),
+        Type::Structural(f) => Cow::Owned(
+            f.iter()
+                .map(|(n, t)| (n.clone(), *t, matches!(types.get(*t), Type::Optional(_))))
+                .collect(),
+        ),
+        _ => Cow::Borrowed(&[]),
     }
 }
 
@@ -494,11 +500,8 @@ impl Builder<'_> {
         if let Some(&k) = self.variant_in_place.get(&t) {
             return k;
         }
-        let options = self
-            .types
-            .variant(t)
-            .map(|o| o.to_vec())
-            .unwrap_or_default();
+        let types = self.types;
+        let options = types.variant(t).unwrap_or_default();
         let k = !options.is_empty()
             && options.iter().all(|(_, fields)| {
                 fields.iter().all(|f| holds_nothing(self.types, f.1))
@@ -523,7 +526,8 @@ impl Builder<'_> {
         if let Some(&s) = self.size.get(&t) {
             return s;
         }
-        let s = match self.types.get(t).clone() {
+        let types = self.types;
+        let s = match types.get(t) {
             Type::Integer => (8, 8),
             Type::Number => (16, 8),
             Type::YesNo => (1, 1),
@@ -542,7 +546,7 @@ impl Builder<'_> {
                     (self.body_size(t, 0), 8)
                 }
             }
-            Type::Optional(i) => match self.niche(i) {
+            &Type::Optional(i) => match self.niche(i) {
                 Niche::Flag { flag, at } => {
                     let (size, align) = self.size(i);
                     (round_up((flag + 1).max(at + size), align), align)
@@ -570,16 +574,23 @@ impl Builder<'_> {
     /// The offset of each field of `fields`, placed from `base` by
     /// alignment then as declared; and where they end, and how many bytes
     /// they take.
-    fn place(&mut self, fields: &[(String, TypeId, bool)], base: usize) -> (usize, usize) {
-        let (end, _) = self.offsets(fields, base);
+    fn place(&mut self, fields: &[FieldType], base: usize) -> (usize, usize) {
+        let (end, _) = self.offsets(fields.iter().map(|f| f.1), base);
         (end, end - base)
     }
 
-    fn offsets(&mut self, fields: &[(String, TypeId, bool)], base: usize) -> (usize, Vec<usize>) {
-        let sizes: Vec<(usize, usize)> = fields.iter().map(|f| self.size(f.1)).collect();
-        let mut order: Vec<usize> = (0..fields.len()).collect();
+    /// [`Builder::place`], with the offset of each field (of each of the
+    /// types `fields`, in order).
+    fn offsets(
+        &mut self,
+        fields: impl ExactSizeIterator<Item = TypeId>,
+        base: usize,
+    ) -> (usize, Vec<usize>) {
+        let n = fields.len();
+        let sizes: Vec<(usize, usize)> = fields.map(|t| self.size(t)).collect();
+        let mut order: Vec<usize> = (0..n).collect();
         order.sort_by_key(|&i| std::cmp::Reverse(sizes[i].1));
-        let mut at = vec![0; fields.len()];
+        let mut at = vec![0; n];
         let mut end = base;
         for i in order {
             let (size, align) = sizes[i];
@@ -619,7 +630,8 @@ impl Builder<'_> {
 
     /// The pointers of a value of `t` at offset `at`.
     fn pointers(&mut self, t: TypeId, at: usize, out: &mut Vec<Ptr>) {
-        match self.types.get(t).clone() {
+        let types = self.types;
+        match *types.get(t) {
             Type::Text => out.push(Ptr::Text(at)),
             Type::Dyn => out.push(Ptr::Dyn(at)),
             Type::List(_) | Type::Table(_) => out.push(Ptr::Block(at, t)),
@@ -636,8 +648,15 @@ impl Builder<'_> {
                 if self.boxed(t) {
                     out.push(Ptr::Block(at, t));
                 } else {
-                    let body = self.body(t, 0);
-                    out.extend(body.pointers.iter().map(|p| shift(*p, at)));
+                    let body = match self.body_pointers.get(&t) {
+                        Some(b) => b.clone(),
+                        None => {
+                            let b: std::rc::Rc<[Ptr]> = self.body(t, 0).pointers.into();
+                            self.body_pointers.insert(t, b.clone());
+                            b
+                        }
+                    };
+                    out.extend(body.iter().map(|p| shift(*p, at)));
                 }
             }
             Type::Optional(i) => match self.niche(i) {
@@ -673,7 +692,7 @@ impl Builder<'_> {
     /// says.
     fn body_of(
         &mut self,
-        fields: &[(String, TypeId, bool)],
+        fields: &[FieldType],
         base: usize,
         first: &[(usize, usize)],
         extra: Extra,
@@ -686,8 +705,7 @@ impl Builder<'_> {
             .map(|&(j, at)| at + self.size(fields[j].1).0)
             .max()
             .unwrap_or(base);
-        let picked: Vec<(String, TypeId, bool)> = rest.iter().map(|&i| fields[i].clone()).collect();
-        let (end, at) = self.offsets(&picked, start);
+        let (end, at) = self.offsets(rest.iter().map(|&i| fields[i].1), start);
         let mut offsets = vec![0; fields.len()];
         for &(j, a) in first {
             offsets[j] = a;
@@ -756,11 +774,8 @@ impl Builder<'_> {
     /// each (spec/typed.md §3.7).
     fn variant(&mut self, t: TypeId) -> Variant {
         let in_place = self.variant_in_place(t);
-        let options = self
-            .types
-            .variant(t)
-            .map(|o| o.to_vec())
-            .unwrap_or_default();
+        let types = self.types;
+        let options = types.variant(t).unwrap_or_default();
         let bodies = self.option_bodies(t, in_place);
         // Kept in place: every option the size of the value, so that making
         // one writes (or zeroes) every byte of it.
@@ -796,12 +811,9 @@ impl Builder<'_> {
     /// The body of each option of choice with fields `t`, in place or in a
     /// block.
     fn option_bodies(&mut self, t: TypeId, in_place: bool) -> Vec<Body> {
-        let options = self
-            .types
-            .variant(t)
-            .map(|o| o.to_vec())
-            .unwrap_or_default();
-        let shared: Vec<(String, TypeId, bool)> = match options.first() {
+        let types = self.types;
+        let options = types.variant(t).unwrap_or_default();
+        let shared: Vec<&FieldType> = match options.first() {
             Some((_, first)) => first
                 .iter()
                 .filter(|f| {
@@ -809,7 +821,6 @@ impl Builder<'_> {
                         .iter()
                         .all(|(_, fs)| fs.iter().any(|g| g.0 == f.0 && g.1 == f.1 && g.2 == f.2))
                 })
-                .cloned()
                 .collect(),
             None => vec![],
         };
@@ -817,11 +828,10 @@ impl Builder<'_> {
             true => VARIANT_IN_PLACE_FIELDS,
             false => mem::VARIANT_FIELDS,
         };
-        let (_, shared_at) = self.offsets(&shared, fields_at);
+        let (_, shared_at) = self.offsets(shared.iter().map(|f| f.1), fields_at);
         options
             .iter()
             .map(|(_, fields)| {
-                let fields = fields.to_vec();
                 let first: Vec<(usize, usize)> = shared
                     .iter()
                     .zip(&shared_at)
@@ -834,8 +844,8 @@ impl Builder<'_> {
                     })
                     .collect();
                 match in_place {
-                    true => self.body_of(&fields, fields_at, &first, Extra::At(VARIANT_EXTRA)),
-                    false => self.body_of(&fields, fields_at, &first, Extra::After),
+                    true => self.body_of(fields, fields_at, &first, Extra::At(VARIANT_EXTRA)),
+                    false => self.body_of(fields, fields_at, &first, Extra::After),
                 }
             })
             .collect()
@@ -845,7 +855,8 @@ impl Builder<'_> {
         let (size, align) = self.size(t);
         let mut pointers = vec![];
         self.pointers(t, 0, &mut pointers);
-        let kind = match self.types.get(t).clone() {
+        let types = self.types;
+        let kind = match *types.get(t) {
             Type::Integer => Kind::Integer,
             Type::Number => Kind::Number,
             Type::YesNo => Kind::YesNo,
@@ -866,7 +877,7 @@ impl Builder<'_> {
                 }
             }
             Type::Choice { .. } if is_variant(self.types, t) => Kind::Variant(self.variant(t)),
-            Type::Choice { options, .. } => Kind::Choice {
+            Type::Choice { ref options, .. } => Kind::Choice {
                 options: options.iter().map(|o| Text::from(o.as_str())).collect(),
             },
         };

@@ -2184,6 +2184,16 @@ pub(crate) fn par_each_costed<T: Send>(
     });
 }
 
+/// Which record types of `types` the program of `tirs` closes, each flow
+/// running as `modes` says ([`Runtime::closed_records`]).
+pub(crate) fn closed_by(types: &Types, tirs: &[Tir], modes: &[super::tvm::Mode]) -> Vec<bool> {
+    let dynamic: Vec<bool> = modes
+        .iter()
+        .map(|m| matches!(m, super::tvm::Mode::Dynamic(_)))
+        .collect();
+    closed::closed_records(types, tirs, &dynamic)
+}
+
 /// Calls `f` on each item of `items` (with its number), on as many threads
 /// as the machine has cores (at most 8; one in WebAssembly), each on a run
 /// of the items in turn.
@@ -2298,11 +2308,8 @@ impl<'p> Runtime<'p, '_> {
         tirs: &[Tir],
         unsound: &[bool],
     ) -> Vec<bool> {
-        let dynamic: Vec<bool> = super::tvm::modes(self.p, tirs, unsound)
-            .iter()
-            .map(|m| matches!(m, super::tvm::Mode::Dynamic(_)))
-            .collect();
-        closed::closed_records(types, tirs, &dynamic)
+        let modes = super::tvm::modes(self.p, tirs, unsound);
+        closed_by(types, tirs, &modes)
     }
 
     /// Every flow of the project lowered to TIR, small flows put in place

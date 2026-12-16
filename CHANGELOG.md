@@ -78,6 +78,26 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
   The cache's formats changed (`prom-cache 21`, `typed-native flow
   21`): native code compiled before is compiled again.
+- `prom check --selfhost` starts sooner (PROM-112, M9 T49;
+  spec/typed.md §6.49), on an Apple M1 Max, `native`:
+  - the first command with an empty user cache now waits, once its
+    report is written, for the selfhost programs' machine code to be
+    compiled and kept whole (about 100 ms more for that command). Before,
+    a command on a small project ended first, so the code was never kept
+    whole and every command compiled again: from an empty cache, the 24
+    commands after the first on `examples/shop` took 13 ms (median) and
+    now take 10; the command after the first on `selfhost/` 33.1 → 19.3
+    ms;
+  - with the code whole, the kept flows are read and verified while the
+    selfhost programs' trees are made, and the code is put in place
+    before the run: `examples/shop` 9.59 → 9.14 ms (best of 31),
+    `examples/` 10.27 → 10.10, `selfhost/` 18.14 → 17.86; `vm` and the
+    programs of `scripts/bench.py` within noise.
+
+  The target of 3 ms over the Rust front end on a small project is not
+  reached (5.3 ms over it here): reading and verifying the selfhost
+  program's 327 kept flows, which stays, is most of what is left. The
+  cache's formats are unchanged.
 
 ## [0.15.0] - 2026-12-15
 

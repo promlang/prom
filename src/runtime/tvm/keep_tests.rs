@@ -746,3 +746,102 @@ fn zeroing_is_the_same_as_before() {
         }
     }
 }
+
+/// The project of `src`, keeping its typed program in `dir`, with the
+/// program read there since before the project was made, its flows read
+/// and verified meanwhile (`KeptAhead`, as `crate::selfhost` reads the
+/// selfhost programs', spec/typed.md §6.49).
+fn read_ahead(src: &str, dir: &std::path::Path) -> Project {
+    let ahead = KeptAhead::start(dir.to_path_buf(), KEY.into()).expect("a thread");
+    let p = project(src);
+    p.shapes.keep_program_in(dir.to_path_buf(), KEY.into());
+    p.shapes.read_program_ahead(ahead);
+    p
+}
+
+/// A program read ahead, its flows read and verified before the project is
+/// there, is the program made, flow for flow; what needs the project (the
+/// shapes of the inputs, how each flow runs, the record types closed) is
+/// the same as when it is read with the project.
+#[test]
+fn a_program_read_ahead_is_the_program_made() {
+    let dir = folder("ahead-same");
+    let src = source();
+    let made = prepared(&src, &dir);
+    let want = flows(&made);
+    let p = read_ahead(&src, &dir);
+    assert!(was_read(&p));
+    assert_eq!(flows(&p), want);
+    // Read ahead for another key: not used, read here.
+    let ahead = KeptAhead::start(dir.to_path_buf(), "another key".into()).unwrap();
+    let p = project(&src);
+    p.shapes.keep_program_in(dir.to_path_buf(), KEY.into());
+    p.shapes.read_program_ahead(ahead);
+    assert!(was_read(&p));
+    assert_eq!(flows(&p), want);
+    // Read ahead for another project (one flow more): its flows are not
+    // the project's, and the program is made again.
+    let other = format!("flow first:\n    finish\n\n{src}");
+    let p = read_ahead(&other, &dir);
+    assert!(!was_read(&p));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An entry missing, cut, changed, of another format or another key, read
+/// ahead, is a miss: the program is made again, the same, and written
+/// again.
+#[test]
+fn a_bad_entry_read_ahead_is_a_miss() {
+    let dir = folder("ahead-bad");
+    let src = source();
+    let want = flows(&prepared(&src, &dir));
+    let good = std::fs::read(entry(&dir)).unwrap();
+    for how in 0..7 {
+        break_entry(&entry(&dir), &good, how);
+        let p = read_ahead(&src, &dir);
+        assert!(!was_read(&p), "broken with {how}");
+        assert_eq!(flows(&p), want, "broken with {how}");
+        let mut rt = Runtime::new(&p, &NoAi);
+        rt.engine = Engine::Vm;
+        rt.prepare();
+        assert_eq!(std::fs::read(entry(&dir)).unwrap(), good, "after {how}");
+        assert!(was_read(&read_ahead(&src, &dir)), "read after {how}");
+    }
+    std::fs::remove_file(entry(&dir)).unwrap();
+    assert!(!was_read(&read_ahead(&src, &dir)), "none");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// TIR that is not sound, in an entry whole, read ahead: the verifier,
+/// run before the project is there, refuses it, and the program is made
+/// again.
+#[test]
+fn a_program_read_ahead_that_is_not_sound_is_not_read() {
+    let dir = folder("ahead-unsound");
+    let src = source();
+    let good = payload(&src, &dir);
+    let want = flows(&prepared(&src, &dir));
+    let p = project(&src);
+    let (types, closed, at) = keep::decode_types(&p, &good).unwrap();
+    let layouts = Layouts::with_closed(&types, &closed);
+    let rt = Runtime::new(&p, &NoAi);
+    let mut f = keep::decode_flows(&rt, &types, &layouts, &good[at..]).unwrap();
+    let k = f.tirs.iter().position(|t| t.name == "int_add").unwrap();
+    let input = f.tirs[k].inputs[0];
+    for b in &mut f.tirs[k].blocks {
+        b.code.push(Inst::Drop { src: input });
+        b.unwind.push(0);
+    }
+    let tirs: Vec<(&Tir, bool)> = f
+        .tirs
+        .iter()
+        .zip(&f.unsound)
+        .map(|(t, &u)| (t, u))
+        .collect();
+    let bytes = keep::encode(&types, layouts.closed(), &tirs, &f.sigs).unwrap();
+    crate::cache::write_entry(&entry(&dir), KEY, KEPT_TEXT, &bytes);
+    let p = read_ahead(&src, &dir);
+    assert!(!was_read(&p));
+    assert_eq!(flows(&p), want);
+    let _ = std::fs::remove_dir_all(&dir);
+}

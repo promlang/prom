@@ -616,6 +616,48 @@ fn bad_native_code_packs_are_misses() {
     let _ = std::fs::remove_dir_all(&user);
 }
 
+/// The first `prom check --selfhost` with an empty user cache, its code
+/// compiled meanwhile on a thread of its own (the default), keeps the code
+/// of the whole program before it ends, however soon its check is done
+/// (spec/typed.md §6.49): the next command reads it whole and runs on it
+/// from its first flow, and the report is the same.
+#[cfg(feature = "native")]
+#[test]
+fn the_first_selfhost_check_keeps_the_whole_code() {
+    let dir = support();
+    let user = TempDir::new_in(Path::new(env!("CARGO_TARGET_TMPDIR")), "prom-first-check");
+    let run = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_prom"))
+            .args(["check", "--selfhost", "--json", "."])
+            .current_dir(&dir)
+            .env("NO_COLOR", "1")
+            .env("PROM_ENGINE", "native")
+            .env_remove("PROM_NATIVE_BACKGROUND")
+            .env("PROM_CACHE_DIR", &user)
+            .env("PROM_TYPED_STATS", "1")
+            .output()
+            .unwrap();
+        let stats = String::from_utf8_lossy(&out.stderr).to_string();
+        ((out.stdout, out.status.code()), stats)
+    };
+    let _ = std::fs::remove_dir_all(&user);
+    let (first, _) = run();
+    let packs = entries(&user)
+        .into_iter()
+        .filter(|e| {
+            std::fs::read(e).is_ok_and(|b| b.windows(23).any(|w| w == b"the code of the program"))
+        })
+        .count();
+    assert_eq!(packs, 1, "the first command keeps the program's code");
+    let (second, stats) = run();
+    assert_eq!(second, first);
+    assert!(
+        stats.contains("the program's code read whole"),
+        "the next command reads it whole: {stats}"
+    );
+    let _ = std::fs::remove_dir_all(&user);
+}
+
 // Keeping the cache clean and small (`src/cache/gc.rs`).
 
 /// Run `prom` in `dir` with more variables: its output, stderr and status.

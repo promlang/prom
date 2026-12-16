@@ -57,30 +57,28 @@ impl St {
 
 /// The state of every part ([`St::code`]), with the parts held and the
 /// views of other parts as sets of bits, so that what scans them looks at
-/// those only.
+/// those only: in one vector (a state is made for each block), the states
+/// of the parts (`State::v`), then the parts `Held` (`State::held`), then
+/// the parts `Lent` with parts listed (`State::views`).
 struct State {
-    v: Vec<u64>,
-    /// The parts `Held`.
-    held: Vec<u64>,
-    /// The parts `Lent` with parts listed.
-    views: Vec<u64>,
+    words: Vec<u64>,
+    /// How many parts.
+    n: usize,
 }
 
 impl Clone for State {
     fn clone(&self) -> State {
         State {
-            v: self.v.clone(),
-            held: self.held.clone(),
-            views: self.views.clone(),
+            words: self.words.clone(),
+            n: self.n,
         }
     }
 
     /// Reuses `self`'s room: a block's state is made from where it
     /// starts once for each time the block is run.
     fn clone_from(&mut self, from: &State) {
-        self.v.clone_from(&from.v);
-        self.held.clone_from(&from.held);
-        self.views.clone_from(&from.views);
+        self.words.clone_from(&from.words);
+        self.n = from.n;
     }
 }
 
@@ -110,11 +108,10 @@ fn members(bits: &[u64]) -> impl Iterator<Item = usize> + '_ {
 
 impl State {
     fn new(v: Vec<St>) -> State {
-        let words = v.len().div_ceil(64);
+        let n = v.len();
         let mut st = State {
-            held: vec![0; words],
-            views: vec![0; words],
-            v: vec![St::Zero.code(); v.len()],
+            words: vec![0; n + 2 * n.div_ceil(64)],
+            n,
         };
         for (k, x) in v.into_iter().enumerate() {
             st.set(k, x);
@@ -122,22 +119,47 @@ impl State {
         st
     }
 
+    fn empty() -> State {
+        State {
+            words: vec![],
+            n: 0,
+        }
+    }
+
+    /// The state of each part ([`St::code`]).
+    fn v(&self) -> &[u64] {
+        &self.words[..self.n]
+    }
+
+    /// The parts `Held`, as a set of bits.
+    fn held(&self) -> &[u64] {
+        let w = self.n.div_ceil(64);
+        &self.words[self.n..self.n + w]
+    }
+
+    /// The parts `Lent` with parts listed, as a set of bits.
+    fn views(&self) -> &[u64] {
+        let w = self.n.div_ceil(64);
+        &self.words[self.n + w..]
+    }
+
     fn set(&mut self, k: usize, x: St) {
         let (w, bit) = (k / 64, 1u64 << (k % 64));
+        let (held, views) = (self.n + w, self.n + self.n.div_ceil(64) + w);
         match &x {
-            St::Held(_) => self.held[w] |= bit,
-            _ => self.held[w] &= !bit,
+            St::Held(_) => self.words[held] |= bit,
+            _ => self.words[held] &= !bit,
         }
         match &x {
-            St::Lent(roots) if *roots != 0 => self.views[w] |= bit,
-            _ => self.views[w] &= !bit,
+            St::Lent(roots) if *roots != 0 => self.words[views] |= bit,
+            _ => self.words[views] &= !bit,
         }
-        self.v[k] = x.code();
+        self.words[k] = x.code();
     }
 
     /// The state of part `k`.
     fn at(&self, k: usize) -> St {
-        St::of(self.v[k])
+        St::of(self.words[k])
     }
 }
 
@@ -263,11 +285,7 @@ impl Checker<'_> {
             }
         };
         push(&mut todo, &mut queued, entry);
-        let mut st = State {
-            v: vec![],
-            held: vec![],
-            views: vec![],
-        };
+        let mut st = State::empty();
         while let Some(std::cmp::Reverse((_, b))) = todo.pop() {
             queued[b] = false;
             st.clone_from(ins[b].as_ref().expect("a state where the block starts"));
@@ -285,7 +303,7 @@ impl Checker<'_> {
                 self.give(&mut st, g).map_err(at)?;
             }
             if t.succs.is_empty() {
-                for s in members(&st.held) {
+                for s in members(st.held()) {
                     if self.regions.owns(region, self.slots.of[s].reg) {
                         return Err(at(format!(
                             "{} is still held where the flow ends (a leak)",
@@ -317,12 +335,12 @@ impl Checker<'_> {
 
     /// Joins `from` into `into`; whether it changed.
     fn join(&self, into: &mut State, from: &State) -> Result<bool, String> {
-        if into.v == from.v {
+        if into.v() == from.v() {
             return Ok(false);
         }
         let mut changed = false;
-        for s in 0..into.v.len() {
-            if into.v[s] == from.v[s] {
+        for s in 0..into.n {
+            if into.v()[s] == from.v()[s] {
                 continue;
             }
             let (a, b) = (&into.at(s), &from.at(s));
@@ -339,7 +357,7 @@ impl Checker<'_> {
                     ));
                 }
             };
-            if into.v[s] != new.code() {
+            if into.v()[s] != new.code() {
                 into.set(s, new);
                 changed = true;
             }
@@ -350,8 +368,8 @@ impl Checker<'_> {
     /// Part `s` is gone: views of it are dead too.
     fn kill(&self, st: &mut State, s: usize) {
         let lists = self.lists.borrow();
-        for w in 0..st.views.len() {
-            let mut bits = st.views[w];
+        for w in 0..st.views().len() {
+            let mut bits = st.views()[w];
             while bits != 0 {
                 let k = w * 64 + bits.trailing_zeros() as usize;
                 bits &= bits - 1;
@@ -516,21 +534,22 @@ impl Checker<'_> {
         if let Some(t) = fx.together {
             for n in 0..self.tir.togethers[t as usize].len() {
                 let br = self.regions.branches[t as usize][n];
-                let init =
-                    st.v.iter()
-                        .map(|&x| St::of(x))
-                        .enumerate()
-                        .map(|(k, x)| {
-                            if self.regions.owns(br, s.of[k].reg) {
-                                St::Zero
-                            } else {
-                                match x {
-                                    St::Held(_) => St::Lent(0),
-                                    other => other,
-                                }
+                let init = st
+                    .v()
+                    .iter()
+                    .map(|&x| St::of(x))
+                    .enumerate()
+                    .map(|(k, x)| {
+                        if self.regions.owns(br, s.of[k].reg) {
+                            St::Zero
+                        } else {
+                            match x {
+                                St::Held(_) => St::Lent(0),
+                                other => other,
                             }
-                        })
-                        .collect();
+                        }
+                    })
+                    .collect();
                 self.region(br, State::new(init))
                     .map_err(|e| format!("in branch {n} of together {t}: {e}"))?;
             }
@@ -711,7 +730,7 @@ impl Checker<'_> {
             return Err("an unwind on an instruction that cannot fail".into());
         }
         if may_fail(i) {
-            for s in members(&st.held) {
+            for s in members(st.held()) {
                 if self.regions.owns(region, self.slots.of[s].reg) && !listed.contains(&s) {
                     return Err(format!(
                         "may fail holding {}, which its unwind does not drop",

@@ -43,6 +43,8 @@ const RESERVE: u8 = 41;
 pub(crate) struct Flows {
     pub tirs: Vec<Tir>,
     pub unsound: Vec<bool>,
+    /// How each runs ([`super::super::tvm::modes`]).
+    pub modes: Vec<super::super::tvm::Mode>,
     #[cfg_attr(not(test), allow(dead_code))]
     pub sigs: Signatures,
 }
@@ -193,8 +195,151 @@ pub(crate) fn decode_flows(
     layouts: &Layouts,
     bytes: &[u8],
 ) -> Option<Flows> {
-    let p = rt.p;
+    flows_of_project(
+        rt,
+        types,
+        layouts,
+        decode_flows_alone(types, layouts, bytes)?,
+    )
+}
+
+/// The flows of a typed program read and verified without the project
+/// ([`decode_flows_alone`]): which flows they say they are, their TIR (the
+/// shapes of their inputs left out: [`Bridge::inputs`] has `None` for
+/// each), whether each input has a shape, which flows' types may not hold
+/// and the signatures ownership gave them. Made into the project's flows by
+/// [`flows_of_project`].
+pub(crate) struct FlowsAlone {
+    want: Vec<(usize, usize)>,
+    tirs: Vec<Tir>,
+    shaped: Vec<Box<[bool]>>,
+    /// Whether each runs branches together (`tvm::runs_together`).
+    together: Vec<bool>,
+    unsound: Vec<bool>,
+    sigs: Signatures,
+}
+
+/// [`decode_flows`] without the project: every flow read and verified
+/// (the verifier needs only the types, their layouts and the signatures),
+/// so that it is done on a thread of its own while the project's trees are
+/// made (`tvm::KeptAhead`). What needs the project is checked by
+/// [`flows_of_project`].
+pub(crate) fn decode_flows_alone(
+    types: &Types,
+    layouts: &Layouts,
+    bytes: &[u8],
+) -> Option<FlowsAlone> {
+    verify_flows(read_flows(types, bytes)?, types, layouts)
+}
+
+/// The flows of a typed program read, not yet verified ([`read_flows`]).
+pub(crate) struct FlowsRead {
+    want: Vec<(usize, usize)>,
+    tirs: Vec<(Tir, Box<[bool]>)>,
+    unsound: Vec<bool>,
+    sigs: Signatures,
+}
+
+/// Reads each flow of a typed program (`bytes` from where
+/// [`decode_types`] says they start) on threads, the largest first, without
+/// verifying it: that needs the layouts of the types, made meanwhile
+/// (`tvm::KeptAhead`); [`verify_flows`] does it.
+pub(crate) fn read_flows(types: &Types, bytes: &[u8]) -> Option<FlowsRead> {
     let mut r = Reader::new(bytes);
+    let n = r.len()?;
+    let mut want = Vec::with_capacity(room(n));
+    let mut sigs = Signatures::default();
+    let mut unsound = Vec::with_capacity(room(n));
+    let mut blobs = Vec::with_capacity(room(n));
+    for _ in 0..n {
+        let (m, d) = (r.number()?, r.number()?);
+        want.push((m, d));
+        unsound.push(r.bool()?);
+        let mut own = vec![];
+        for _ in 0..r.len()? {
+            own.push(r.bool()?);
+        }
+        sigs.owned.insert((m, d), own.into());
+        let n = r.len()?;
+        blobs.push(r.bytes(n)?);
+    }
+    if !r.at_end() {
+        return None;
+    }
+    // Each flow read on threads, as lowering makes them, the largest first.
+    let mut made: Vec<Option<(Tir, Box<[bool]>)>> = blobs.iter().map(|_| None).collect();
+    let cost: Vec<usize> = blobs.iter().map(|b| b.len()).collect();
+    par_each_costed(&mut made, &cost, |k, out| {
+        let (m, d) = want[k];
+        *out = read_tir(types, m, d, blobs[k]);
+    });
+    Some(FlowsRead {
+        want,
+        tirs: made.into_iter().collect::<Option<_>>()?,
+        unsound,
+        sigs,
+    })
+}
+
+/// The flows read by [`read_flows`], each verified on threads, the largest
+/// first (as `Runtime::verify_owned` verifies each), and whether it runs
+/// branches together found while it is at hand.
+pub(crate) fn verify_flows(
+    read: FlowsRead,
+    types: &Types,
+    layouts: &Layouts,
+) -> Option<FlowsAlone> {
+    let FlowsRead {
+        want,
+        tirs: read,
+        unsound,
+        sigs,
+    } = read;
+    let cost: Vec<usize> = read.iter().map(|(t, _)| t.blocks.len()).collect();
+    // Each flow with whether its inputs have shapes and whether it runs
+    // branches together; `None` once the verifier refuses it.
+    type Checked = (Tir, Box<[bool]>, bool);
+    let mut made: Vec<Option<Checked>> =
+        read.into_iter().map(|(t, s)| Some((t, s, false))).collect();
+    let shared = super::SharedLayouts(layouts);
+    par_each_costed(&mut made, &cost, |_, out| {
+        let Some((t, _, together)) = out else { return };
+        match Runtime::verify_one(t, &sigs, types, shared.get()) {
+            Ok(()) => *together = super::super::tvm::runs_together(t),
+            Err(_) => *out = None,
+        }
+    });
+    let made: Vec<Checked> = made.into_iter().collect::<Option<_>>()?;
+    let mut tirs = Vec::with_capacity(made.len());
+    let mut shaped = Vec::with_capacity(made.len());
+    let mut together = Vec::with_capacity(made.len());
+    for (t, s, g) in made {
+        tirs.push(t);
+        shaped.push(s);
+        together.push(g);
+    }
+    Some(FlowsAlone {
+        want,
+        tirs,
+        shaped,
+        together,
+        unsound,
+        sigs,
+    })
+}
+
+/// The flows read by [`decode_flows_alone`] as the flows of the project of
+/// `rt`: `None` when they are not its flows, in order, a call does not run
+/// one of them with a value for each input, an input's shape is not there
+/// as it was written, or they do not close the record types `layouts`
+/// closes. The shapes of the inputs are made here, the project's own.
+pub(crate) fn flows_of_project(
+    rt: &Runtime,
+    types: &Types,
+    layouts: &Layouts,
+    alone: FlowsAlone,
+) -> Option<Flows> {
+    let p = rt.p;
     // The flows of the project, in order.
     let want: Vec<(usize, usize)> = p
         .modules
@@ -210,42 +355,32 @@ pub(crate) fn decode_flows(
                 .map(move |(d, _)| (m, d))
         })
         .collect();
-    if r.len()? != want.len() {
+    let FlowsAlone {
+        want: read,
+        mut tirs,
+        shaped,
+        together,
+        unsound,
+        sigs,
+    } = alone;
+    if read != want {
         return None;
     }
-    let mut sigs = Signatures::default();
-    let mut unsound = Vec::with_capacity(want.len());
-    let mut blobs = Vec::with_capacity(want.len());
-    for &(m, d) in &want {
-        if (r.number()?, r.number()?) != (m, d) {
+    // Today's shape of each input's type, made again in this process: the
+    // project's own (`Runtime::shared_schema`; most are made once, then
+    // found).
+    for (t, shaped) in tirs.iter_mut().zip(&shaped) {
+        if t.bridge.inputs.len() != shaped.len() {
             return None;
         }
-        unsound.push(r.bool()?);
-        let mut own = vec![];
-        for _ in 0..r.len()? {
-            own.push(r.bool()?);
+        for ((_, ty, schema), &has) in t.bridge.inputs.iter_mut().zip(shaped.iter()) {
+            let made = crate::typed::schema_of(rt, p, types, *ty);
+            if made.is_some() != has {
+                return None;
+            }
+            *schema = made;
         }
-        sigs.owned.insert((m, d), own.into());
-        let n = r.len()?;
-        blobs.push(r.bytes(n)?);
     }
-    if !r.at_end() {
-        return None;
-    }
-    // Each flow read on threads, as lowering makes them, and verified as
-    // soon as it is read (as `Runtime::verify_owned` verifies each), the
-    // largest first.
-    let ai = rt.ai;
-    let mut made: Vec<Option<Tir>> = blobs.iter().map(|_| None).collect();
-    let cost: Vec<usize> = blobs.iter().map(|b| b.len()).collect();
-    let shared = super::SharedLayouts(layouts);
-    par_each_costed(&mut made, &cost, |k, out| {
-        let rt = Runtime::new(p, ai);
-        let (m, d) = want[k];
-        *out = read_tir(&rt, types, m, d, blobs[k])
-            .filter(|t| Runtime::verify_one(t, &sigs, types, shared.get()).is_ok());
-    });
-    let tirs: Vec<Tir> = made.into_iter().collect::<Option<_>>()?;
     // The calls run flows of the project with a value for each input, and
     // give them as each takes them.
     let by_decl: HashMap<(usize, usize), usize> =
@@ -263,13 +398,15 @@ pub(crate) fn decode_flows(
     }
     // The types are closed as these very flows close them: a value they
     // make of a `Value` or widen is never of a closed type.
-    let closed = rt.closed_records(types, &tirs, &unsound);
+    let modes = super::super::tvm::modes_of(p, &tirs, &unsound, &together);
+    let closed = closed_by(types, &tirs, &modes);
     if (0..types.len()).any(|i| closed[i] != layouts.is_closed(TypeId(i as u32))) {
         return None;
     }
     Some(Flows {
         tirs,
         unsound,
+        modes,
         sigs,
     })
 }
@@ -560,7 +697,10 @@ fn tir(w: &mut Writer, t: &Tir) -> Option<()> {
     Some(())
 }
 
-fn read_tir(rt: &Runtime, types: &Types, module: usize, decl: usize, bytes: &[u8]) -> Option<Tir> {
+/// The TIR of flow `decl` of module `module` from `bytes`, with whether
+/// each of its inputs has a shape ([`Bridge::inputs`], left `None` here:
+/// [`flows_of_project`] makes them).
+fn read_tir(types: &Types, module: usize, decl: usize, bytes: &[u8]) -> Option<(Tir, Box<[bool]>)> {
     let r = &mut Reader::new(bytes);
     let name = r.string()?;
     let n = r.len()?;
@@ -696,19 +836,15 @@ fn read_tir(rt: &Runtime, types: &Types, module: usize, decl: usize, bytes: &[u8
     let max_repeat = r.uint()?;
     let bridge_flow = r.string()?;
     let mut bridge_inputs = vec![];
+    let mut shaped = vec![];
     for _ in 0..r.len()? {
         let name = r.string()?;
         let ty = TypeId(r.u32()?);
         if ty.0 as usize >= types.len() {
             return None;
         }
-        // Today's shape of the type, made again in this process: the
-        // project's own (`Runtime::shared_schema`).
-        let schema = crate::typed::schema_of(rt, rt.p, types, ty);
-        if schema.is_some() != r.bool()? {
-            return None;
-        }
-        bridge_inputs.push((name, ty, schema));
+        shaped.push(r.bool()?);
+        bridge_inputs.push((name, ty, None));
     }
     let bridge = Bridge {
         flow: bridge_flow,
@@ -738,34 +874,37 @@ fn read_tir(rt: &Runtime, types: &Types, module: usize, decl: usize, bytes: &[u8
     if !r.at_end() {
         return None;
     }
-    Some(Tir {
-        module,
-        decl,
-        name,
-        regs: regs_,
-        frame,
-        inputs,
-        gives,
-        blocks,
-        consts,
-        texts,
-        lists,
-        records,
-        calls,
-        asks: vec![],
-        switches,
-        togethers,
-        together_reads,
-        max_repeat,
-        bridge,
-        reasons,
-        dyn_ty,
-        owned: true,
-        unwinds,
-        naive,
-        edge_blocks,
-        renamed_from,
-    })
+    Some((
+        Tir {
+            module,
+            decl,
+            name,
+            regs: regs_,
+            frame,
+            inputs,
+            gives,
+            blocks,
+            consts,
+            texts,
+            lists,
+            records,
+            calls,
+            asks: vec![],
+            switches,
+            togethers,
+            together_reads,
+            max_repeat,
+            bridge,
+            reasons,
+            dyn_ty,
+            owned: true,
+            unwinds,
+            naive,
+            edge_blocks,
+            renamed_from,
+        },
+        shaped.into(),
+    ))
 }
 
 /// The reason lowering gave (a text of the program, [`Tir::reasons`]) read

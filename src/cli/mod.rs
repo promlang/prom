@@ -131,6 +131,9 @@ pub fn main() -> ExitCode {
         );
     }
     let code = command(&args);
+    // The selfhost programs' machine code, when it is being compiled, is
+    // finished and kept for the next command.
+    crate::selfhost::wait_for_native_code();
     print_native_stats();
     // A sweep of the caches this command wrote to, when one is due.
     #[cfg(not(target_arch = "wasm32"))]

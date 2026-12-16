@@ -83,6 +83,21 @@ pub fn selfhost() -> &'static Selfhost {
     LOADED.get_or_init(|| load_selfhost(&ParseCache::prebuilt(PREBUILT)))
 }
 
+/// Before a process that ran the selfhost programs ends, once what it
+/// prints is written: when their machine code was not in the user's cache
+/// whole and is being compiled meanwhile, waits for it to be done and
+/// written there ([`cache::user_dir`]), so that the next command finds the
+/// code of the whole program (spec/typed.md §6.49). A command on a small
+/// project ends long before every flow is compiled: without this the code
+/// would be written a few flows at a time, over hundreds of commands,
+/// each of them also making the fingerprints of every flow again. Nothing
+/// when the code was found, or the selfhost programs did not run.
+pub fn wait_for_native_code() {
+    if let Some(sh) = LOADED.get() {
+        sh.project.shapes.finish_workers();
+    }
+}
+
 fn load_selfhost(cache: &ParseCache) -> Selfhost {
     let dir = cache::user_dir();
     // The typed program kept in the user's cache needs no tree to be

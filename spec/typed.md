@@ -9338,6 +9338,212 @@ the repository; `scripts/bench.py` checksums; fmt; clippy by default,
 without default features, and for the playground in WebAssembly; Miri
 on `values_round_trip_and_compare_as_today`.
 
+### 6.49. The selfhost program's code kept whole by the first command, and its flows read before the project, as built (T49, PROM-112)
+
+T49 takes the start of `prom check --selfhost`, the part of a command
+that does not depend on the project. On main (76402bf), as the ticket
+measured it: `examples/shop` 9.5 ms against the Rust front end's 3.6,
+`examples/` 10.3 against 4.5, `selfhost/` 18.6 against 13.5, so about
+6 ms more for any project, however small. The targets: at most 3 ms over
+Rust on a small project on `native`, a much faster first command with an
+empty user cache, no output changed and `vm` not slower. Apple M1 Max,
+shared with other work (load 5 to 45); wall time of whole processes,
+the binaries of main and of the branch alternated, best and median of
+15 to 41 runs.
+
+**Profiled first.** A warm check of `examples/shop` on `native`, from
+temporary timers on each thread (µs after `main`; taken with the flows
+read ahead, the second step below: main does the same work, its flows
+read and verified on the thread that makes the program, once the
+selfhost programs' trees are made):
+
+| what | thread | ends at |
+|---|---|---|
+| the kept program's entry read (434 KB) | `prom-kept` | 310 |
+| its type table | `prom-kept` | 570 |
+| the project's trees (the Rust loader, the whole project) | main | 260 |
+| the layouts of the types | `prom-kept` | 1,310 |
+| the selfhost programs' trees made from the ones built into `prom` | `prom-prepare` | 2,330 |
+| the kept flows read (on threads) | `prom-kept-read` | 2,770 |
+| the program's machine code read and loaded (its pack) | `prom-code-ahead` | 4,380 |
+| the kept flows verified (on threads) | `prom-kept` | 4,600 |
+| the flows checked against the project, the program made | `prom-prepare` | 5,250 |
+| the code put in place | `prom-prepare` | 5,400 |
+| the check's run | `prom-run` | 5,720 |
+| the report written, `main` returns | main | 5,820 |
+
+A process that does nothing (`prom --version`) takes 3.7 ms here, and
+the Rust check 3.9: Rust does about 0.2 ms of work, the prom check about
+5.8 ms, of which the run is 0.4. The rest is making the program ready.
+In one process, best of 100 (`samply` on the same loop with one
+thread): the entry and its types 0.17 ms, the layouts 0.22, reading the
+327 flows 0.70 on threads (1.7 on one), verifying them 1.07 (4.4 on
+one), the checks against the project 0.29. Of reading and verifying,
+the count balance is 52% (`balance::Checker::region` 21% on its own,
+mostly copying each block's state), `malloc` and `free` 23%,
+`read_tir` 20%. A process does the same work in about twice the time
+(threads started, memory faulted in, the other threads of the start).
+
+**And what the profile did not show**: on main, a command that ends
+before the program's machine code is compiled (any small project) never
+gets the whole code in the user's cache. Its compiling thread starts
+after the run and is cut short when the process ends; the next command
+makes the fingerprints of every flow again, finds the few flows whose
+code was written, and compiles again. From an empty user cache, 25
+commands in a row on `examples/shop`: none had the whole code, each
+took 12 to 31 ms (12 to 23 in a second series) and used about 70 ms of
+processor time. On `selfhost/`, whose run is longer, the code was whole
+from the sixth.
+
+**Built**, each measured against the step before:
+
+| Step | before | after |
+|---|---|---|
+| the code of the whole program kept by the first command (`examples/shop`, the 24 commands after the first, median; two series) | 14, 13 ms | 11, 10 |
+| the flows read and verified before the project, the code put in place before the run, less copying (`examples/shop`, warm, both with the whole code, best of 25, then 31) | 9.95, 9.59 | 9.41, 9.14 |
+
+The smaller steps of the second row (each 0.1 to 0.3 ms by the timers)
+are below what alternated runs tell apart on this machine; they were
+measured together.
+
+- **The code kept whole by the first command** (`selfhost::wait_for_native_code`,
+  called by `cli::main` once the command's output is written;
+  `Shapes::finish_workers`, `Native::finish_worker`). When the selfhost
+  programs ran and their code is still being compiled, the process
+  waits for it, the pack of the whole program written (§6.36), before
+  it ends. This costs the first command with an empty user cache about
+  100 ms more before it ends (not before its report: that is written as
+  before); every command after it reads the code whole. Nothing changes
+  when the code was found.
+- **The flows read and verified before the project**
+  (`tvm::KeptAhead`, `tir::keep::read_flows`, `verify_flows`,
+  `flows_of_project`). The thread that reads the kept program's types
+  (§6.14) now goes on: once the type table is read, the flows are read
+  on threads while the layouts are made, then verified with them, all
+  while the selfhost programs' trees are made. Verifying needs only the
+  types, their layouts and the signatures ownership gave the flows. What
+  needs the project is checked when the program is made, as before: the
+  flows are the project's, in order; each call runs one of them with a
+  value for each input; each input's shape is there as written (the
+  shapes are now made here, the project's own); the record types are
+  closed as these flows close them. Whether a flow runs branches
+  together is found while it is verified, and the modes of the flows
+  are worked out once (`tvm::modes_of`), not again for the closed
+  records and the program.
+- **The code put in place before the run** (`compile_program`). When
+  the pack read ahead is bound to the program (§6.36), its code is put
+  in place on the calling thread instead of on a thread started for it:
+  the run then starts on machine code from its first flow, not on the
+  typed engine for the flows it reaches before that thread is done.
+- **Less copying.** The layouts are made without copying each record's
+  fields and each choice's options (`Builder`), the pointers of a record
+  kept in place found once (the layouts, and the machine code made with
+  them, are the same byte for byte); the count balance keeps each
+  block's state in one vector, not three.
+
+**Not reached.** The first target is not reached: `examples/shop` is
+9.1 ms against Rust's 3.9 here, 5.3 ms more (5.7 before). Reading and
+verifying the kept flows are about 6 ms of work for one thread, 1.8 ms
+on threads in the best case and about 4 ms in a command; the selfhost
+programs' trees 2.2 ms, loading the code 1.7 ms. Under 3 ms would need
+one of:
+
+- not verifying the kept flows (the program ready about 1.8 ms sooner):
+  §6.10 keeps every kept flow verified, so not done;
+- verifying (and reading) a flow when it first runs, not all 327 at
+  the start: the count balance of a flow's calls checks the signatures
+  of the flows it calls, and a flow refused late would have to stop a
+  run that has started; not done here;
+- the selfhost programs' trees not made when the program is read from
+  the cache (they are used for the declarations the kept program is
+  checked against): a large change of `Runtime`.
+
+The second target is reached in part: the first command writes its
+report as soon as before (about 37 ms on `examples/shop`; 290 ms in the
+ticket's numbers was not seen here) and then waits about 100 ms for the
+code; but it is then the only slow command, where on main every command
+on a small project went on compiling. Its own time is the checker
+making the program (about 28 ms) and Cranelift compiling 327 flows
+(about 600 ms of processor time on threads).
+
+**Not built.**
+
+- `Native` keeping, for each flow, the number of the first instruction
+  of each block instead of a copy of all its instructions, so that an
+  instruction run through the kernel is found by a search: less to copy
+  when the program starts, but `tables` 9% and `names` 12% slower on
+  `native` (`scripts/bench.py`, two rounds), each of their kernel calls
+  making that search; taken out.
+- Starting to read the pack as soon as the layouts are made, not once
+  the selfhost programs' trees are: the pack is loaded before the flows
+  are verified in nearly every run (4.4 against 4.6 ms above).
+- A cheaper count balance (states shared between blocks until they
+  differ): 52% of verifying, but a change of the verifier's algorithm;
+  not for this ticket.
+- Considered, not tried: waiting for the code only when the output is
+  not a terminal, or compiling it in a process of its own that outlives
+  the command: either the next command is slow again, or a process is
+  left running after the command (and writing to a cache a test may
+  have removed).
+
+**Measured** against main (76402bf), alternated (best, median; ms):
+
+| `prom check --selfhost` | `native` before | after | `vm` before | after |
+|---|---|---|---|---|
+| `examples/shop`, warm | 9.59 / 10.09 | 9.14 / 10.00 | 10.34 / 11.51 | 10.55 / 11.55 |
+| `examples/`, warm | 10.27 / 11.03 | 10.10 / 10.68 | 11.26 / 11.77 | 11.30 / 12.01 |
+| `selfhost/`, warm | 18.14 / 18.98 | 17.86 / 18.58 | 26.10 / 27.53 | 26.03 / 27.66 |
+| `selfhost/`, `--no-cache` | 25.02 / 26.31 | 24.41 / 25.53 | 58.92 / 60.51 | 58.53 / 60.59 |
+| `examples/shop`, empty user cache: the report | 37.1 / 38.8 | 36.1 / 37.2 | 35.5 / 43.1 | 35.6 / 43.4 |
+| the same, the process ended | 37.8 / 40.4 | 137.3 / 141.6 | 36.5 / 44.1 | 36.6 / 44.6 |
+| the same, the next command | 12.0 / 12.5 | 11.2 / 11.7 | 10.7 / 14.1 | 11.0 / 11.7 |
+| `selfhost/`, empty user cache, the process ended | 63.4 / 64.4 | 147.4 / 148.2 | | |
+| the same, the next command | 33.1 / 36.6 | 19.3 / 19.9 | | |
+
+"Warm" is with the whole code in the user cache for both (main's filled
+by checks of `selfhost/` until it was); best of 31 (15 with
+`--no-cache`), 7 and 5 runs with an empty user cache. An earlier series
+of 41 on `vm` gave `examples/shop` 11.66 / 12.43 → 11.49 / 12.42 and
+`examples/` 12.66 / 13.55 → 12.15 / 13.37: `vm` is within noise. The
+Rust front end: `examples/shop` 3.87 ms, `examples/` 4.76, `selfhost/`
+13.54.
+
+The 12 programs of `scripts/bench.py` on `native` and `vm`, two
+alternated rounds: every one within 2% of main (best of both rounds)
+but `tables` and `names` on `native` with the instruction table taken
+out above; without it, two more rounds: both within 0.3%. `fib` (+1.5%)
+and `scan` (+1.7%) on `native`, three more rounds of 15 runs: -0.1% and
+-0.8%; `startup` within noise (41 runs alternated, with and without
+`PROM_NATIVE_BACKGROUND=0`). The machine code of `fib`, `tables` and
+`records` is the same byte for byte (`PROM_NATIVE_DUMP`).
+
+**Risks.** A command that ran the selfhost programs with the code not
+yet whole now ends only when it is compiled: a fresh user cache (a new
+build of prom, CI) costs one command about 100 ms more, and one
+interrupted then leaves the flows compiled so far, as before. The kept
+flows are verified before the types are checked against the project's
+declarations: only types read from a whole entry reach the verifier,
+and nothing runs before every check has passed.
+
+**Version.** No format changed: kept programs and packs are written and
+read as before. The cache stays `prom-cache 21`, `typed-native flow 21`.
+
+**Tested.** `tvm::keep_tests`: a program read ahead is the program
+made, flow for flow; read ahead for another key, or for another project
+(one flow more), it is not used; an entry missing, empty, cut, changed,
+not an entry, of the version before, of another key or lengthened, read
+ahead, is a miss and is written again; TIR that is not sound, in a whole
+entry, is refused by the verifier run ahead. `tests/cache.rs`: the
+first `prom check --selfhost` with an empty user cache writes the pack
+of the whole program, and the next command reads it whole and gives the
+same report. The whole suite through `scripts/temp-check.sh`;
+`check --selfhost=compare` on `selfhost/`, `examples/` and each example,
+with and without `--no-cache`, with the user cache filled and empty, on
+`native` and `vm` (88 runs, all the same); fmt; clippy by default,
+without default features, and for the playground in WebAssembly; Miri
+on `tvm::tests::miri`, Stacked and Tree Borrows, and on `typed::tests`
+(values laid out with the layouts made without copies).
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged
@@ -9521,3 +9727,4 @@ cargo test --release --test typed_proto -- --ignored --nocapture --test-threads=
 | T43 | `descend` faster on `native` | `descend` on `native` profiled: about 4.4 ms the start, 11 `make_cursor` (5.5-6 of it page faults, 5,428 reclaims against Rust's 2,483), 17 the parse, 1.3-2 letting the cursor go; in the parse each count of the always-empty `errors` list took three branches, and positions were compared as numbers. Built: on macOS, a large block's new pages faulted in ahead on a thread of their own (`madvise(MADV_WILLNEED)`), large lists grown by a quarter (or to what they need); two integers compared as numbers in a branch compared as integers first; counts of lists and choices testing for zero (immortal) first. Dropped: doubling with all of it faulted in (memory), half of it faulted in, `mlock`, superpages (not on arm64 macOS), the length kept in a register through a run of `add`s, letting the cursor go on another thread, every block testing for zero first (`names` +1.2%) (§6.43). | T42 | `tests/fixtures/offline/branches.prom` alike on every engine (comparisons at and past 2^53 and at the ends of the integers, the empty list given around, options without fields, large lists grown by runs of `add`s); `a_large_list_grows_by_a_quarter`; `--selfhost=compare` cold, warm and without the cache; Miri on `tvm::tests::miri` and the typed tests of blocks, Stacked and Tree Borrows; `scripts/bench.py` checksums | `native`: `descend` 2.8x → 2.2x Rust (best of four `bench.py` rounds; -13% median, -5% instructions), `scan` -20%, `choices` -12%, `lists` -4%, `text` +2% (the kernel's layout, §6.43); `vm`: `scan` -9%, `choices` -5%, `descend` -4%; largest memory of programs with large lists up to +18% (measured) |
 | T44 | Pages faulted in ahead, bounded | §6.43 kept up to a quarter of a large list's room faulted in and never written (`scan`'s largest memory 190 → 224 MB, `choices` 160 → 181, `lists` 45 → 51). Built: on macOS, a large list grows by at most 512 KB at a time (a quarter of its room, or what it needs when more), and a block that grows has 512 KB past its new end faulted in ahead, the mapping's head saying how far was asked for. Dropped: a window with growth by a quarter (the same memory), small steps without a window (`scan` loses a third of the gain), steps and windows of 1-4 MB (the same time, more memory) (§6.44). | T43 | `a_large_list_grows_by_a_step`; `--selfhost=compare` cold, warm and without the cache; the offline fixtures alike on all five engines; Miri on `tvm::tests::miri` and the typed tests of blocks, Stacked and Tree Borrows; `scripts/bench.py` checksums | largest memory against before §6.43 at most +2.9% (`lists`), `scan` +0.5%, `choices` +0.6%, `descend` +2.1%; `native` `descend` 26.6 → 26.3 ms and `scan` 30.1 → 29.3 (all of §6.43's gain kept); `vm` `descend` and `scan` 94-95% of it (measured) |
 | T45 | Loops whose lists have room, and flows that check their depth once | `records` on `native` profiled: of 69.8 M cycles, the start 10.9 M (Rust 5.4 M), the loop the rest at about 8 instructions a cycle, 46 instructions a round against Rust's 22, of which the depth compared for `step` put in place and the `add`'s tests that the list is held once and has room; all three left out 57.4 M cycles. Built: a loop that makes room in its lists, steps its counter by one and only adds to them runs a copy whose `add`s check nothing when a test before it finds each list held once with room for every round (the length in a variable, the ways out through cold blocks, the values it never writes given to it anew, the loop it copies cold, the copy aligned); a flow with flows put in place checks its depth once at its start and runs on the typed engine where one of them would be too deep. Dropped: the deep path through the kernel (`fib` +18%), the copy's ways out on its own edges, values defined again at each block, the head's branch turned, the code after the loop cold, the cold loop aligned (§6.45). | T44 | `tests/fixtures/offline/reserved.prom` and `in_place.prom` alike on every engine (no rounds, two lists, a list held twice, a counter at the end of the integers, `add`s on some rounds, a failure partway; two flows in place at, below and past the limit); `--selfhost=compare` cold, warm and without the cache; Miri on `tvm::tests::miri`, Stacked and Tree Borrows (no unsafe Rust changed); `scripts/bench.py` checksums | `native` `records` 23.5 → 18.9 ms (`bench.py`, median of four rounds; 1.8x → 1.4x Rust; 69.8 → 56.0 M cycles, 495 → 385 M instructions); every other program and `vm` within noise; largest memory the same (measured) |
+| T49 | The selfhost program's code kept whole by the first command, and its flows read before the project | The start of `prom check --selfhost` profiled: a process 3.7 ms, Rust's work 0.2, the prom check's 5.8 (the run 0.4), the rest reading (0.7 ms on threads, 1.7 on one) and verifying (1.1, 4.4 on one; the count balance 52%) the 327 kept flows, the trees 2.2, the code 1.7; and on a small project the code never kept whole, each command compiling again. Built: the first command waits, after its report, for the code to be compiled and kept whole; the kept flows read and verified before the project is there, what needs it checked when the program is made; a pack bound to the program put in place before the run; less copying (layouts, block states); an instruction table found by a search dropped (`tables`, `names` 9-12% slower). Not reached: 3 ms over Rust (5.3 left; verification stays, §6.10) (§6.49). | T48 | `tvm::keep_tests` (read ahead: the program made, another key or project, bad entries, unsound TIR); `tests/cache.rs` (the first command keeps the code whole); `--selfhost=compare` on every example and `selfhost/`, cached, `--no-cache` and with an empty user cache, `native` and `vm`; Miri on `tvm::tests::miri` | `examples/shop` warm 9.59 → 9.14 ms; from an empty cache, the commands after the first 13 → 10 ms (median), the first +100 ms once; `vm` and `scripts/bench.py` within noise |

@@ -266,6 +266,18 @@ impl Native {
     }
 }
 
+impl Native {
+    /// Waits for the thread that compiles flows meanwhile, if there is one,
+    /// to finish: every flow's code in place and the program's pack
+    /// written, for the next process to read whole.
+    pub(crate) fn finish_worker(&self) {
+        let worker = self.worker.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(w) = worker {
+            let _ = w.join();
+        }
+    }
+}
+
 impl Drop for Native {
     fn drop(&mut self) {
         self.stop_worker();
@@ -1704,7 +1716,11 @@ fn background() -> bool {
 /// typed engine; the code of each flow that runs typed is then compiled (or
 /// found in the cache, or in the table of the executable `prom build` made)
 /// and put in place: on a thread of its own when `background`, the program
-/// starting meanwhile on the typed engine; else before this returns.
+/// starting meanwhile on the typed engine; else before this returns. The
+/// code read ahead, when it is bound to the program (read from where the
+/// project keeps it, §6.36), is put in place before this returns either
+/// way: that takes no longer than starting the thread, and the program
+/// then runs on its code from its first flow (spec/typed.md §6.49).
 fn compile_program(
     prog: &Program,
     background: bool,
@@ -1712,6 +1728,20 @@ fn compile_program(
     ahead: Option<std::thread::JoinHandle<Option<LoadedPack>>>,
 ) -> Box<Native> {
     let native = Box::new(make_native(prog));
+    let ahead = match ahead {
+        Some(h) if AHEAD.get().is_none() && pack_binding(prog) != 0 => {
+            let started = Instant::now();
+            match h.join().ok().flatten() {
+                Some(l) if l.bound_to(prog) => {
+                    let counts = put_in_place(prog, &native, l);
+                    note_compiled(prog, counts, &[], true, started);
+                    return native;
+                }
+                other => Some(PackAhead::Loaded(other.map(Box::new))),
+            }
+        }
+        other => other.map(PackAhead::Thread),
+    };
     if let Some(built) = AHEAD.get() {
         let mut why = vec![];
         let mut found = 0;
@@ -2117,12 +2147,7 @@ fn perf_map(prog: &Program, code: impl Iterator<Item = (usize, *const u8)>) {
 /// looked in for the whole program's code first (one entry, its pack: read
 /// ahead, else now), then for each flow's; when the pack is not there, it
 /// is written once every flow's code is in place.
-fn compile_all(
-    prog: &Program,
-    native: &Native,
-    root: Option<PathBuf>,
-    ahead: Option<std::thread::JoinHandle<Option<LoadedPack>>>,
-) {
+fn compile_all(prog: &Program, native: &Native, root: Option<PathBuf>, ahead: Option<PackAhead>) {
     let started = Instant::now();
     let n = prog.flows.len();
     let (mut compiled, mut cached, mut inline, mut kernel) = (0, 0, 0, 0);
@@ -2132,7 +2157,8 @@ fn compile_all(
         Ok(isa) => {
             let mut ahead = ahead;
             let mut take_pack = || match ahead.take() {
-                Some(h) => h.join().ok().flatten(),
+                Some(PackAhead::Thread(h)) => h.join().ok().flatten(),
+                Some(PackAhead::Loaded(l)) => l.map(|l| *l),
                 None => root
                     .as_ref()
                     .and_then(|r| load_pack(&prog.layouts, r, &isa)),
@@ -2173,21 +2199,7 @@ fn compile_all(
             };
             match (loaded, made) {
                 (Some(l), _) if fits => {
-                    for (&(k, ..), &f) in l.flows.iter().zip(&l.code) {
-                        native.envs[k].install(f);
-                    }
-                    perf_map(
-                        prog,
-                        l.flows
-                            .iter()
-                            .zip(&l.code)
-                            .map(|(&(k, ..), &f)| (k, f as *const u8)),
-                    );
-                    compiled = l.flows.len();
-                    cached = compiled;
-                    (inline, kernel) = (l.inline, l.kernel);
-                    *native.module.lock().unwrap_or_else(|e| e.into_inner()) = Some(l.jit);
-                    native.ready.store(true, Ordering::Release);
+                    (compiled, cached, inline, kernel) = put_in_place(prog, native, l);
                     whole = true;
                 }
                 (other, made) => {
@@ -2205,19 +2217,69 @@ fn compile_all(
         Err(e) => why.push(format!("no code generator for this machine: {e}")),
     }
     native.ready.store(true, Ordering::Release);
+    note_compiled(
+        prog,
+        (compiled, cached, inline, kernel),
+        &why,
+        whole,
+        started,
+    );
+}
+
+/// The code read ahead of a program ([`load_pack_ahead`]), for
+/// [`compile_all`]: still being read, or read (`None` when it was not
+/// there).
+enum PackAhead {
+    Thread(std::thread::JoinHandle<Option<LoadedPack>>),
+    Loaded(Option<Box<LoadedPack>>),
+}
+
+/// Puts the code of pack `l`, found to be the code of `prog`, in place:
+/// how many flows it compiles, all found in the cache, and how many
+/// instructions their code makes inline and through the kernel.
+fn put_in_place(prog: &Program, native: &Native, l: LoadedPack) -> (usize, usize, usize, usize) {
+    for (&(k, ..), &f) in l.flows.iter().zip(&l.code) {
+        native.envs[k].install(f);
+    }
+    perf_map(
+        prog,
+        l.flows
+            .iter()
+            .zip(&l.code)
+            .map(|(&(k, ..), &f)| (k, f as *const u8)),
+    );
+    let n = l.flows.len();
+    let (inline, kernel) = (l.inline, l.kernel);
+    *native.module.lock().unwrap_or_else(|e| e.into_inner()) = Some(l.jit);
+    native.ready.store(true, Ordering::Release);
+    (n, n, inline, kernel)
+}
+
+/// What compiling the program of `prog` did, for `PROM_NATIVE_STATS` and
+/// `PROM_TYPED_STATS`: how many flows were compiled, found in the cache,
+/// and the instructions their code makes inline and through the kernel;
+/// why the others were not; whether the program's code was read whole.
+fn note_compiled(
+    prog: &Program,
+    (compiled, cached, inline, kernel): (usize, usize, usize, usize),
+    why: &[String],
+    whole: bool,
+    started: Instant,
+) {
     let interpreted = prog.flows.iter().filter(|f| !compiles(f)).count();
     super::super::native::note_typed(
         compiled,
         cached,
         interpreted,
-        &why,
+        why,
         inline,
         kernel,
         started.elapsed(),
     );
     if std::env::var_os("PROM_TYPED_STATS").is_some() {
         eprintln!(
-            "typed-native: {compiled} of {n} flows compiled ({cached} from the cache{}) in {} us",
+            "typed-native: {compiled} of {} flows compiled ({cached} from the cache{}) in {} us",
+            prog.flows.len(),
             if whole {
                 ", the program's code read whole"
             } else {
@@ -2225,7 +2287,7 @@ fn compile_all(
             },
             started.elapsed().as_micros()
         );
-        for w in &why {
+        for w in why {
             eprintln!("typed-native:   not compiled: {w}");
         }
     }
