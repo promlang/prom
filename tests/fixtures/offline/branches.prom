@@ -57,8 +57,8 @@ flow walked a as integer and b as integer, gives list of integer:
 # the empty list given, kept in records and lists, copied and let go many
 # times, and added to now and then (a list of its own each time).
 flow step s as spot and i as integer, gives spot:
-    if rem(i, 7) is 0:
-        finish with { at: s.at + 1, errors: s.errors + ["seven " + text_of(i)] }
+    if i mod 7 is 0:
+        finish with { at: s.at + 1, errors: s.errors + ["seven " + i as text] }
     finish with { at: s.at + 1, errors: s.errors }
 
 flow empties n as integer, gives list of integer:
@@ -71,19 +71,19 @@ flow empties n as integer, gives list of integer:
         add spot { at: i, errors: [] } to fresh
     set errors to 0
     for each k in kept:
-        set errors to errors + count(k.errors)
+        set errors to errors + count of k.errors
     set grown to 0
     for each f in fresh:
         set e to f.errors
         add "one" to e
-        set grown to grown + count(e) + count(f.errors)
-    finish with [count(kept), errors, count(s.errors), s.at, grown]
+        set grown to grown + count of e + count of f.errors
+    finish with [count of kept, errors, count of s.errors, s.at, grown]
 
 # Options without fields among options with them, held in lists and let go.
 flow dots n as integer, gives list of integer:
     set all to []
     for each i from 1 to n:
-        set k to rem(i, 2)
+        set k to i mod 2
         when k is 0:
             add shape.dot to all
         otherwise:
@@ -96,7 +96,7 @@ flow dots n as integer, gives list of integer:
             set dots to dots + 1
         when s is circle:
             set rs to rs + s.r
-    finish with [count(all), dots, rs]
+    finish with [count of all, dots, rs]
 
 # Two lists grown past 2 MB by runs of `add`s, texts short and long and
 # integers, then read back whole.
@@ -112,12 +112,12 @@ flow quarters n as integer, gives list of integer:
         add i * 2 to values
     set long to 0
     for each c in codes:
-        if length(c) > 14:
+        if length of c > 14:
             set long to long + 1
     set total to 0
     for each v in values:
         set total to total + v
-    finish with [count(codes), count(values), long, total, length(item(codes, 3 * n)), item(values, 3 * n - 2)]
+    finish with [count of codes, count of values, long, total, length of codes[3 * n], values[3 * n - 2]]
 
 test "2^53 + 1 and 2^53: the same number" for branches:
     a: 9007199254740993

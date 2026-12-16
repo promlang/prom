@@ -73,14 +73,14 @@ for it, and the lexer now uses them (`spec/core.md` §5):
 
 | Feature | Where the lexer uses it |
 |---|---|
-| `for each n from 1 to count(x)` | walking a line or a text by column |
+| `for each n from 1 to count of x` | walking a line or a text by column |
 | `repeat while` (advanced) | the lines of a file and the characters of a line, where a token decides how far to jump |
 | `when c is "(" or "[":` | the kinds of character in `read_line` |
 | `x is one of "a", "b"`, `x is not one of blanks` | keywords, digits, symbols, blank characters |
 | `add token to found:` + a block | a token with a long field |
-| `(run f with a: x) <= level` | a `run` inside a comparison |
-| `"\r"`, `"\u{feff}"` | a carriage return and a byte order mark, instead of `character_of(13)` |
-| `first(list)`, `last(list)` | the innermost block, the last line, the last token |
+| `set size to run f with a: x` | a `run` on a line of its own, its result used after |
+| `"\r"`, `"\u{feff}"` | a carriage return and a byte order mark, instead of `character of 13` |
+| `first of list`, `last of list` | the innermost block, the last line, the last token |
 
 Speed: the whole test takes about 0.4 s in a debug build. `lexer.prom`
 itself (18 KB, about 3,200 tokens) lexes in about 0.12 s in a debug build and
@@ -224,7 +224,7 @@ now, and the parser was simplified where it worked around them:
 |---|---|---|
 | A value given to a flow took the shape of the input's type: a record lost the fields its type does not declare, so a node of the tree (whose fields depend on its kind) could not be given to a helper flow | Records are open: a record keeps every field when it is given to a flow (`spec/core.md` §4.4, §5.6) | results were made by `read_node` and `read_nodes`; since PROM-64 the nodes are values of the checker's types, which list every field (below), and are made by `read_expr`, `read_statement`, ... |
 | A variable that starts as `missing` and gets a value later could not be written directly | It takes the type of the first value it gets, as an optional value (§5.2) | `set alias to missing`, instead of an optional field of a `maybe` record |
-| There was no way to read the digits of a text as an integer; `number_of` gives a number | `integer_of(t)` (§5.10) | `text_at`, `place_of` and `integer_value` |
+| There was no way to read the digits of a text as an integer; `number_of` gives a number | `t as integer` (§5.10) | `text_at`, `place_of` and `integer_value` |
 | Giving a long list to a flow checked it item by item at every `run` | A value that already has the input's type is checked once (§5.6) | not used yet: the tokens are still packed into texts (`cursor`) |
 
 ## The checker
@@ -495,11 +495,11 @@ uses the fixes:
 | A record type could not hold itself: `stmt has: body: list of stmt` checked, but running a flow with such an input overflowed the stack (the runtime built the input's shape without end). **Fixed**: such types now work everywhere but as the answer of an `ask` (E0258) | Every child of a node is the flat `parser.node` (`kind`, `line`, `col`) | Done: the shape of a record is built once and referred to where it is met again |
 | No way to read the fields of a node whose kind is only known while running (no variants, no "this `node` is a `set` node"). **Fixed**: choices with fields (`spec/core.md` §5.13) | Was `{ it: n }.it`, a record written out with no declared type, so every field could be read, unchecked; a misspelt field read as `missing` | Done: `declaration`, `statement`, `type_node` and, with part 3, `expr` (values) are choices with fields, read in `when` branches; no untyped read is left |
 | No record update: `walk` has 8 fields, and changing one means writing all 8. **Fixed**: `w with ends: yes` (§5.14) | Was seven helper flows (`report`, `ending`, `with_var`, `into_loop`, ...), about 120 lines | Done: about 30 lines; `ending`, `with_call` and `with_where` are gone, the others are one or three lines |
-| A value read from a table is optional, and there is no "or this default"; `add` and `set t[k]` need a variable that is a list or a table, not an optional one. **Fixed**: `value_or(x, default)` (§5.15) | Was four helper flows that differ only in their types (`list_table`, `text_table`, `flow_table`, `step_table`) | Done: the four flows are gone |
+| A value read from a table is optional, and there is no "or this default"; `add` and `set t[k]` need a variable that is a list or a table, not an optional one. **Fixed**: `x otherwise default` (§5.15) | Was four helper flows that differ only in their types (`list_table`, `text_table`, `flow_table`, `step_table`) | Done: the four flows are gone |
 | The tree says where a node starts, not where it ends. **Fixed**: every node of `prom ast` and of `parser.prom` has `end_line` and `end_col` (`spec/ast.md` §2.2) | Was `places.prom` (360 lines) walking the tokens and reading the source again | Done: `places.prom` reads the ends of nodes (266 lines); tokens are left for one word of a line |
 | A new record holding a long list is checked item by item each time it is given to a flow, even when the list was checked before | The `scene` (module, tokens, names) is made once per module, and the `world` of offline.prom once per project, never per flow or per call | Let the check of a record skip a list or record already known to have the field's type |
-| No integer division. **Fixed**: `div(a, b)` and `rem(a, b)` (§5.15) | Was a binary search over tokens halving with powers of two, made by doubling | Done: `places.token_at` halves with `div` |
-| No sort. **Fixed**: `sort(list)` and `sort(list, field)` (§5.15) | Problems are sorted by a text key (numbers padded to 9 digits) read back with `keys` of a table | Not used: the table also leaves out a problem found twice, which `sort` alone does not |
+| No integer division. **Fixed**: `a div b` and `a mod b` (§5.15) | Was a binary search over tokens halving with powers of two, made by doubling | Done: `places.token_at` halves with `div` |
+| No sort. **Fixed**: `list sorted` and `list sorted by field` (§5.15) | Problems are sorted by a text key (numbers padded to 9 digits) read back with `keys` of a table | Not used: the table also leaves out a problem found twice, which `sort` alone does not |
 | `flow`, `test`, `ask`, `knowledge` and `stop` cannot be names, though they name what a checker looks at | `decl`, `question`, `declared`, `after` | none needed; worth knowing |
 
 ### What part 2 showed
@@ -512,7 +512,7 @@ The language, for a program of this size (3,500 lines of checker):
   Block-scoped `set` would remove that.
 - **`if x is missing: finish` does not narrow what follows.** After it,
   `x.inputs` is still W0280, so `check_run` reads
-  `value_or(found, { inputs: [], ... })` with a record nobody uses.
+  `found otherwise { inputs: [], ... }` with a record nobody uses.
 - **One result per flow.** Typing a value finds a type and problems, and
   may run flows (for `uses_ai`); every typing flow gives back the whole
   walk with the type in its `ty` field, and the caller reads `now.ty` on
@@ -552,10 +552,10 @@ The language, for a program of this size (4,300 lines of checker):
 - **Only lists and records are checked once.** A table given to a flow is
   checked again at every `run`, so the bodies of all flows, a table, sit
   in a `world` record made once.
-- **Rust's formats are not prom's.** `text_of(2.0)` is `2.0`, Rust writes
+- **Rust's formats are not prom's.** `2.0 as text` is `2.0`, Rust writes
   `2`; Rust's `{:?}` escapes control characters as `\u{1}`, and there is
   no built-in for the number of a character, so `values.debug_text`
-  compares with `character_of(n)` for each control character. Rust also
+  compares with `character of n` for each control character. Rust also
   escapes accents written on their own (`\u{301}`) and writes very large
   numbers without exponents; the prom checker does neither. No input
   shows them: it would take a `when` on text handling twice a text that

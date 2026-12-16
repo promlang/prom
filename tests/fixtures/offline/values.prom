@@ -19,7 +19,7 @@ flow aliases n as integer, gives list of integer:
         add i to xs
     set zs to xs
     add 99 to zs
-    finish with [count(xs), count(ys), count(zs)]
+    finish with [count of xs, count of ys, count of zs]
 
 # `w with ...` whose fields read `w`: `w` is still the record it was.
 flow grow w as walk, gives walk:
@@ -35,7 +35,7 @@ flow deeper w as walk and times as integer, gives walk:
 
 flow keep_old w as walk, gives list of integer:
     set later to run deeper with w: w, times: 3
-    finish with [w.depth, later.depth, count(w.seen), count(later.seen)]
+    finish with [w.depth, later.depth, count of w.seen, count of later.seen]
 
 # A record that keeps its shape across `with`, and one that loses it.
 flow sum_pair p as pair, gives integer:
@@ -45,53 +45,56 @@ flow shapes, gives integer:
     set p to { left: 1, right: 2 }
     set q to p with left: 10
     set r to q with right: 20
-    finish with (run sum_pair with p: p) + (run sum_pair with p: q) + (run sum_pair with p: r)
+    set sum_pair to run sum_pair with p: p
+    set sum_pair_2 to run sum_pair with p: q
+    set sum_pair_3 to run sum_pair with p: r
+    finish with sum_pair + sum_pair_2 + sum_pair_3
 
 # Texts kept in the value and texts that share a longer string.
 flow texts, gives list of text:
     set long to "a longer text, with é and ü, and more words after"
-    set short to part(long, 3, 8)
-    set non_ascii to part(long, 17, 22)
-    set chars to characters("héllo wörld")
+    set short to characters 3 to 8 of long
+    set non_ascii to characters 17 to 22 of long
+    set chars to characters of "héllo wörld"
     set joined to ""
     for each c in chars:
         set joined to joined + c
-    finish with [short, non_ascii, chars[2], chars[8], joined, part(long, 40, 60), trim("  x  ")]
+    finish with [short, non_ascii, chars[2], chars[8], joined, characters 40 to 60 of long, "  x  " trimmed]
 
 # Tables keyed by short and long texts, some of them parts of a longer one.
 flow tables, gives list of text:
     set t to table of integer
     set source to "the first key that is quite long; second; third key, also long enough"
-    for each piece in split(source, ";"):
-        set t[trim(piece)] to length(piece)
+    for each piece in source split by ";":
+        set t[piece trimmed] to length of piece
     set u to t
     set u["second"] to 0
     remove "third key, also long enough" from t
-    finish with keys(t) + keys(u) + [text_of(value_or(t["second"], -1)), text_of(value_or(u["second"], -1))]
+    finish with keys of t + keys of u + [(t["second"] otherwise -1) as text, (u["second"] otherwise -1) as text]
 
 # Tables made in three orders, with keys removed and set again on the way:
 # the keys come sorted, the tables are equal, and each is given as JSON with
 # its keys in the same order.
 flow table_orders, gives list of text:
-    set words to split("pear;apple;Fig;é;banana;a long key, kept apart from the table;kiwi;", ";")
-    set n to count(words)
+    set words to "pear;apple;Fig;é;banana;a long key, kept apart from the table;kiwi;" split by ";"
+    set n to count of words
     set forward to table of integer
     set backward to table of integer
     set scattered to table of integer
     for each i from 1 to n:
-        set forward[words[i]] to length(words[i])
+        set forward[words[i]] to length of words[i]
         set w to words[n + 1 - i]
         set backward[w] to 0
         remove w from backward
-        set backward[w] to length(w)
-        set v to words[rem(i * 5, n) + 1]
+        set backward[w] to length of w
+        set v to words[(i * 5) mod n + 1]
         set scattered["gone"] to 1
-        set scattered[v] to length(v)
+        set scattered[v] to length of v
         remove "gone" from scattered
     set same to "different"
     if forward is backward and backward is scattered:
         set same to "same"
-    finish with keys(forward) + keys(backward) + keys(scattered) + [same]
+    finish with keys of forward + keys of backward + keys of scattered + [same]
 
 test "tables show their keys sorted whatever the order they were made in" for table_orders:
     expect result: ["", "Fig", "a long key, kept apart from the table", "apple", "banana", "kiwi", "pear", "é", "", "Fig", "a long key, kept apart from the table", "apple", "banana", "kiwi", "pear", "é", "", "Fig", "a long key, kept apart from the table", "apple", "banana", "kiwi", "pear", "é", "same"]
@@ -100,7 +103,8 @@ test "tables show their keys sorted whatever the order they were made in" for ta
 flow down n as integer, gives integer:
     if n is 0:
         finish with 0
-    finish with (run down with n: n - 1) + 1
+    set down to run down with n: n - 1
+    finish with down + 1
 
 test "a value given away does not change the one kept" for aliases:
     n: 3

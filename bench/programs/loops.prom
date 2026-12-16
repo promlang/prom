@@ -6,6 +6,6 @@ flow main n as integer, gives integer:
     set x to 1
     set acc to 0
     for each i from 1 to n:
-        set x to rem(x * 1103515245 + 12345, 2147483648)
-        set acc to rem(acc + div(x, 65536) * rem(i, 1000), 1000000007)
+        set x to (x * 1103515245 + 12345) mod 2147483648
+        set acc to (acc + x div 65536 * i mod 1000) mod 1000000007
     finish with acc

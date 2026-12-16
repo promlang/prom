@@ -48,6 +48,12 @@ pub enum Kw {
     Wait,
 }
 
+/// Whether `s` is a keyword (or a word reserved for future use), which
+/// cannot be a name.
+pub fn is_keyword(s: &str) -> bool {
+    Kw::from_str(s).is_some()
+}
+
 impl Kw {
     fn from_str(s: &str) -> Option<Kw> {
         Some(match s {

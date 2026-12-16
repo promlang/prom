@@ -161,7 +161,7 @@ is not typed yet stays `dyn` and runs as it runs today, and each phase of
 | Inputs of the flow a run starts with (`--input`, `prom serve`, tests, `prom replay`, the library's `Runtime::run`) | the declared input types | `FromDyn` at the start, which makes exactly today's checks of outside values (`vm_start`), with the same messages |
 | `Schema::Any` (a type name that does not resolve) | never in a program that passed the checker; `dyn` if met | — |
 | Tables | fully typed: keys are texts, values `T` | none |
-| Generic built-ins (`first`, `last`, `item`, `part` of a list, `sort`, `value_or`, `count`, `keys`, `length`, `text_of`) | the type at the call: `first(list of token)` is a `token` | none: each is instantiated at its types (§6.1) |
+| Generic built-ins (`first`, `last`, `item`, `part` of a list, `sort`, `value_or`, `count`, `keys`, `length`, `text_of`) | the type at the call: `first of` a `list of token` is a `token` | none: each is instantiated at its types (§6.1) |
 | Fields of a record that its type does not declare (records are open, core.md §4.4) | carried, never read (the program can only read declared fields) | kept as `dyn` in the record's extra fields (§3.5) |
 | `together` branches | typed like the rest of the flow | values are marked shared between threads (§4.5) |
 
@@ -592,7 +592,7 @@ A record type, declared (`has`) or structural (§2.3), is a struct:
   of `i64`. The empty list is one static block, never freed (no
   allocation for `[]`).
 - `table of T`: a pointer to a counted **hash table** from texts to `T`.
-  Its keys are sorted only where the language shows an order: `keys(t)`,
+  Its keys are sorted only where the language shows an order: `keys of t`,
   JSON, printing, the trace. Before T2 a table was a sorted tree
   (`BTreeMap<Text, Value>`); the prototype measures the hash table 4.4
   times faster on a table of names (§8). This change does not need
@@ -919,7 +919,7 @@ and tests make it with ownership explicit. What was decided on the way:
   is dropped right after its last use; on an edge to a block where it is
   not live, at the start of that block when the edge is its only way in,
   else in a block added on the edge; before a block that ends the flow. A
-  register an instruction both reads and writes (`set s to trim(s)`) is
+  register an instruction both reads and writes (`set s to s trimmed`) is
   written to a temporary first, so that its old value can be dropped
   between; where nothing comes between, the temporary is folded back.
 - **Nothing to count.** A part is **empty** where it holds nothing a drop
@@ -1290,7 +1290,7 @@ generated code about 38% of the samples; freeing 18% (`drop_ptrs` alone
 parser's chunks and cursor, and the trees, item by item through the
 layouts' tables); the typed VM's functions 14% (down from 30%); `malloc`
 and `free` 8% (from 15%); texts cut by characters (`k_part_text`, the
-lexer's `part(line, col, col)`) 5%; building the character index of a
+lexer's `characters col to col of line`) 5%; building the character index of a
 long non-ASCII text 3%. Warm, the run is about 15 ms of the 34; the rest
 is the process (3 ms), reading `.prom-cache/selfhost/` (about 8 ms) and
 making the largest file's read typed (about 5 ms), which keeping the
@@ -1779,8 +1779,8 @@ so ±3 ms), instructions retired, peak resident memory; before is
     once (`lower::record`), not made structural and widened;
   - holes also take the join of a variable whose checker type merely holds
     `dyn` (`list of dyn` for a list made with `add`), a list written out
-    whose items are records written without a type, and `first(xs)`,
-    `last(xs)`.
+    whose items are records written without a type, and `first of xs`,
+    `last of xs`.
 
   What is typed (`tests/tir.rs`, 40 programs with the new fixture): before,
   99.1% typed, 1,185 instructions at the boundary, 135 on `dyn`; after,
@@ -1905,7 +1905,7 @@ before 203.5 / 200.5 / 158.2 ms (`vm` / `typed` / `typed-native`,
   before, field for field. The selfhost programs' TIR: 88 widenings before
   (most of them to the parser's `node`), 12 after, none in the parser; 7
   instructions at the boundary and 1 on `dyn` (13 and 4 before). The
-  number token's value is read with `value_or(number_of(...), 0.0)`: a
+  number token's value is read with `... as number otherwise 0.0`: a
   number token always reads as a number, and the checker's type is not
   optional.
 - **One run.** `checker.check_sources` takes the project and the text of
@@ -2820,7 +2820,7 @@ the process; best of 31): on `native` 12.3 → 9.6 ms (22% shorter), on `vm`
   walked trees and every walk's lists item by item (§4.8).
 - `lines` of the 8 files is still about 0.3 ms: `book.lines` is read only
   to place a problem, but the checker has no way to make it only then.
-- `check_run` builds the default of `value_or(found, { ... table of
+- `check_run` builds the default of `found otherwise { ... table of
   integer ... })` on every run of a flow, and splits its target each
   time; `lookup` looks through every loop's names then the flow's. Each is
   under 2% of the run.
@@ -2978,7 +2978,7 @@ What was built:
 - A SipHash-1-3 of a key's bytes in one call, keyed as std's: 6.8 ns for
   a key of 10 bytes, std's 7.1 ns; nothing to gain while keeping the
   defence of §6.13.
-- `check_run` without its default record (`value_or(found, { ... })`):
+- `check_run` without its default record (`found otherwise { ... }`):
   the run the same within 0.05 ms (measured in one process, 60 runs); the
   checker is left as it was.
 - A faster allocator (mimalloc, a C library) for the `prom` command: the
@@ -3095,11 +3095,11 @@ their code. The run was 41.1 ms in the process (best of 100), and of it:
   list dropped in turn; `cursor_of` and `chunks_of` alone were 9% of the
   run, and made the codes of a chunk's tokens again for each chunk read
   again after an error.
-- `part(line, col, col)`, the lexer's way through a line, went to the
+- `characters col to col of line`, the lexer's way through a line, went to the
   kernel for each character (`k_part_text` 5%); a line not all ASCII
   made the index of the characters of the whole file it is a view of
   (1.2%), to read one character.
-- Each name and number was read from `part(line, col, size)`, a view of
+- Each name and number was read from `characters col to size of line`, a view of
   the rest of the line, counted up and down; `normalize` of each name went
   through the slow path; a text literal was joined a character at a time
   (`out + c`), a new string once longer than 14 bytes.
@@ -3140,7 +3140,7 @@ the steps of one series are compared):
   not copied, and handed back in `line_read`, whose field is lifted. The
   statement being read is where it starts in that list; `is_prompt_header`
   reads it there.
-- **One character in the generated code.** `part(t, i, i)` of a text kept
+- **One character in the generated code.** `characters i to i of t` of a text kept
   in place, all ASCII, takes its byte at `i + 1`; of a view all ASCII, the
   byte of the string it shares, whose first byte's address a shared string
   now keeps right after its count (`TextData::bytes`, at
@@ -3388,7 +3388,7 @@ alternated):
   or a check at run time that costs about what the conversions do); left.
 - The lexer and the parser's own code (`read_line`, `name_at`, `read_of`'s
   loop over the tokens for their codes, `chunks_of`) are now the largest
-  part of reading a file, about 25% of the run; `part(line, from, to)` of
+  part of reading a file, about 25% of the run; `characters a to b of line` of
   a name still goes to the kernel (`k_part_text`, 1.5%). Not changed.
 - The lexer and the parser could share the lines too (about 1.5% more):
   the parser would have to make `lines`' lines from the lexer's, which
@@ -3475,7 +3475,7 @@ Of the run's thread, on `native`:
   its own, then the comparison; constants written to the frame each time
   round; in `read_line`, the frame's address spilled and read back before
   most uses (Cranelift's allocator, with about 15 values live across
-  calls). Cutting a name out of its line (`part(line, from, col - 1)`)
+  calls). Cutting a name out of its line (`characters start to col - 1 of line`)
   still went to the kernel (`k_part_text`, 1.2%, with the spills around
   the call). `col <= size` each time round converted both integers to
   `f64`.
@@ -3523,7 +3523,7 @@ process, `loop_check`, `native`; best of 21 of the command, alternated):
   else (an input, a field, an item, what a flow gives) has none, and a
   register still growing after four rounds (`set i to i + 1` in a loop)
   has none. 432 of the 600 integer comparisons of the selfhost programs
-  are made exact (`col <= size`, `count(x) is 1`, `depth > 0`); most of
+  are made exact (`col <= size`, `count of x is 1`, `depth > 0`); most of
   the rest are `peek`'s `at >= cur.size` (an input and a field) where it
   is put in place, 152 times. The results are the same in every case:
   `tests/fixtures/offline/comparisons.prom` compares 2^53 - 1, 2^53 and
@@ -3533,7 +3533,7 @@ process, `loop_check`, `native`; best of 21 of the command, alternated):
   The gain alone is small (the conversions cost about what a comparison
   does on this machine); it is kept for being exact where it can be.
 - **A few characters of an ASCII text cut in generated code.**
-  `part(t, from, to)` with `from` < `to`, of at most 14 characters, all
+  `characters a to b of t` with `a` < `b`, of at most 14 characters, all
   ASCII, inside the text: a text kept in place, as the kernel makes it
   (its bytes after the characters zero), from the two words of a text
   kept in place (shifted) or from 16 bytes of the shared string read at
@@ -3588,7 +3588,7 @@ process, `loop_check`, `native`; best of 21 of the command, alternated):
 - Constant texts kept in place made in a loop written once before the
   flow's first block (the `Const` then doing nothing): 23.5-24.1 ms both
   ways, in the process. Dropped.
-- What is known of the character `part(t, i, i)` gives kept in a machine
+- What is known of the character `characters i to i of t` gives kept in a machine
   register (its byte, or -1), and comparisons with a constant of one
   character and `is_letter` and the others answered from it without
   reading the frame: 22.9-23.6 ms both ways. Dropped. On this machine a
@@ -3704,7 +3704,7 @@ samples). On `native`, in the process (22.3 ms best of 60):
   allocator (about 5%), `split` (3.2%), the typed engine's slow path
   (`t_kernel`, `k_slow`, 3%), tables (`TableIndex::get` 1.7%, SipHash 1.2%).
 - In `name_at`, the loop over a name's characters: `c`, the character
-  `part(line, col, col)` gives, was written to the frame (three words) and
+  `characters col to col of line` gives, was written to the frame (three words) and
   read back at once by the comparison with `"_"`, by `is_letter`, by
   `is_numeric` and by its drop; the constant `"_"` was written to the
   frame each time round, though only the kernel's comparison of a shared
@@ -4049,8 +4049,8 @@ the flows' code written out with `PROM_NATIVE_DUMP` and disassembled):
   and freeing the old lists (9%).
 - `lists`: 70% in `sort`, which made `Value`s of the 2 million integers,
   sorted pairs of them, and made the result typed again.
-- `collatz`: 99% in `steps_of`'s loop, not in the calls: `rem(x, 2)` and
-  `div(x, 2)` as a full division rounded down (a dozen instructions), and
+- `collatz`: 99% in `steps_of`'s loop, not in the calls: `x mod 2` and
+  `x div 2` as a full division rounded down (a dozen instructions), and
   each `+ 1` checked by `adds; cset; tst; b.ne`.
 - `descend`: making and freeing small blocks about 40% (`free_block_in`,
   `reuse::give`, `alloc_block`, `k_free`, and 9% in `_tlv_get_addr`, the
@@ -4127,7 +4127,7 @@ with the step before; a shared machine):
 **Tried and dropped.**
 
 - Both sides of a short branch computed and the registers chosen with
-  `select` (`if rem(x, 2) is 0: ... else: ...` in `collatz`), each side's
+  `select` (`if x mod 2 is 0: ... else: ...` in `collatz`), each side's
   failure checked by one branch back to the blocks as they were: 238 →
   300 ms. The branch is mostly predicted, and the overflow checks of the
   side not taken lengthen the chain from one `x` to the next. Removed.
@@ -4240,7 +4240,7 @@ looked at, so that its end is known and it is written out):
 
 - `text` (430 ms): 44% of the run under `k_slow`, the typed engine's way
   into a kernel function, for `characters`, `integer_of` and `text_of`:
-  `characters(doc)` made a `Vec` of 12 million `Value`s, then a list of
+  `characters of doc` made a `Vec` of 12 million `Value`s, then a list of
   as many texts (288 MB), each dropped again (`Text::characters` 9%,
   `t_kernel` itself 13%, the drops 4%); `integer_of` went through the
   general number reader (`number_of` 8%); `text_of` through the typed
@@ -4273,8 +4273,8 @@ looked at, so that its end is known and it is written out):
 **What was built.**
 
 - **The characters of a text walked without their list** (lowering).
-  `for each c in characters(t)`, `t` a text, is now a loop over `k` from
-  1 to `length(t)`, `c` being `part(t, k, k)`, on a copy of `t` taken
+  `for each c in characters of t`, `t` a text, is now a loop over `k` from
+  1 to `length of t`, `c` being `characters k to k of t`, on a copy of `t` taken
   before the loop (the body may set the variable): the same characters in
   the same order, and no list. `part` of one character of an ASCII text is
   made in generated code (§6.17); of another, the kernel reads the
@@ -4436,7 +4436,7 @@ average 3-6, so only bests are compared; ms, and the ratio to Rust):
 `collatz` and `loops` were timed again alone, alternated (best of 11):
 245.9 → 246.1 ms and 119.7 → 119.5 ms, the same. `tables` and `names`
 gain from the texts appended in place and `text_of` to the kernel (their
-keys are `"name_" + text_of(...)`); `text` on `vm` from the characters
+keys are `"name_" + ... as text`); `text` on `vm` from the characters
 walked without their list (the other steps are native code's). No row is
 slower beyond the noise; `descend` and `fib` did not move.
 
@@ -4567,8 +4567,8 @@ format is unchanged (`prom-cache 5`).
 
 **Tried and dropped.**
 
-- `rem(x, k)` compared with a constant fused into the branch (`if rem(x,
-  2) is 0`): fewer operations and instructions, but `collatz` took 10%
+- `x mod k` compared with a constant fused into the branch (`if x mod
+  2 is 0`): fewer operations and instructions, but `collatz` took 10%
   more cycles (the processor guessed the operation after the branch wrong
   more often). Removed.
 - Several places to dispatch from (the loop unrolled), and LLVM's tail
@@ -6088,7 +6088,7 @@ WebAssembly). What it showed:
   put in place and the `add` after it in the caller fuse too.
 - **Integer pairs** (a pass over each block's operations): `IAndK` then a
   branch `==`/`!=` on what it gave, read nowhere else, is `BrAndK`
-  (`rem(x, 2^n) is k`); `IMulK` then `IAddK` of what it gave is
+  (`x mod 2^n is k`); `IMulK` then `IAddK` of what it gave is
   `IMulAddK` (`3 * x + 1`), checked as the two are, made only when the two
   have one unwind.
 - **The round of a `repeat while` counted in the branch back to it**
@@ -7519,7 +7519,7 @@ given to its instruction in `t_exec`.
 - `collatz`: a round of its walk was four operations (`BrAndK`, `IShrK`
   or `IMulAddK`, `IAddK`, `BrICmpKTick`), about 47 cycles. Half of the
   samples sat on the first instruction of `IShrK` and of `IMulAddK`, the
-  two ways of `rem(x, 2) is 0`: the processor guessed the way wrong about
+  two ways of `x mod 2 is 0`: the processor guessed the way wrong about
   half the time. A fifth sat on the dispatch's load of the jump table.
 - Every branch of the loop wrote its place with a choice of values
   (`pc = if c { t } else { f }`, a `csel`), not a branch. The processor
@@ -7537,7 +7537,7 @@ given to its instruction in `t_exec`.
 - `text`: `set line to line + more` copied `line` into a new string every
   time (`Concat` took a count of `line`, so `push_str` found it shared,
   and the `Drop` after freed the old one): that was the `malloc`. Each
-  character of `for each c in characters(doc)` was cut by a call of
+  character of `for each c in characters of doc` was cut by a call of
   `chars_range` and switched on by a call of `t_switch_text`, which made
   the character's words again from the text.
 - `loops`: eight integer operations a round, straight on, about 5 cycles
@@ -7575,7 +7575,7 @@ never kept: no cache or kept-program format changes.
   neither `b` nor the result) takes `a` over and appends in place when
   its string is held once (`Text::concat_taken`, as `native` does since
   T21); the drop is taken in.
-- **`CharAt`**: `part(t, i, i)` reads the character's byte where it is
+- **`CharAt`**: `characters i to i of t` reads the character's byte where it is
   when the text is all ASCII (`Text::ascii_byte`: from the value, or from
   the string a view shares) and makes it a text kept in the value
   (`Text::ascii_char`); anything else goes to `chars_range` as before.
@@ -7855,7 +7855,7 @@ thread:
   and loaded again each round), then `lexed_of`, `shape_of` and `split`.
   Three operations went to the kernel through the slow path on each
   line: `problems + read.problems` (`list_concat`, almost always of an
-  empty list), `last(levels)` (twice), and `length(line)` of a line that
+  empty list), `last of levels` (twice), and `length of line` of a line that
   is a view (`K::TextLen`).
 - Each run starts a thread of its own (`Runtime::run`): about 30 µs, and
   thread-local caches that start empty.
@@ -7900,7 +7900,7 @@ compared):
 - **Lists in native code** (`src/runtime/tvm/tnative/codegen.rs`). `x + y`
   where `y` (or else `x`) is empty is the other list, one more count of its
   block, as the kernel gives it (lists never change while held twice);
-  otherwise the kernel. `first(l)` and `last(l)` copy the item and count
+  otherwise the kernel. `first of l` and `last of l` copy the item and count
   it once more; an empty list goes to the kernel, which fails as before.
 - **The length of a view** is its `char_end - char_start`, read from its
   second word in the generated code; `K::TextLen` is gone.
@@ -9105,7 +9105,7 @@ the step before (best of 60 runs, medians of 6 to 10 rounds):
 |---|---|---|
 | a list of records whose fields are all integers, yes/no or texts made `Value`s in one loop, the thread's blocks found once for the list; a list let go of by `prune` drops its records the same way | 6.85 ms | 6.17 |
 | with that, a thread keeps up to 8 MiB of record blocks (2 before), threads that ended leave at most 8 MiB in all | 6.84 | 5.65 |
-| `is_letter(c)` tested before `c is "_"` (`selfhost/lexer.prom`) | 5.78 | 5.68 |
+| `c is a letter` tested before `c is "_"` (`selfhost/lexer.prom`) | 5.78 | 5.68 |
 | a name read in `read_line`'s loop, not by a flow it calls (`name_at` removed) | 5.87 | 5.69 |
 
 - **Records made in batches** (`Layouts::flat_records_to_dyn`,
@@ -9216,7 +9216,7 @@ tokens `Value`s 19%, letting them go 8%, `lexed_of` 4%, `shape_of`
 43% were in the loop that reads a name, a character at a time. Each
 round of it:
 
-- made the character a text (`part(line, next, next)`): the line's
+- made the character a text (`characters next to next of line`): the line's
   data word, its start and its length and whether it is all ASCII
   (hoisted by Cranelift out of the loop, but spilled to the stack, as
   was `next`, stored and loaded again each round) read back, the byte
@@ -9254,10 +9254,10 @@ the step before (best of 60 runs, medians of 6 to 8 rounds):
   unwind reads it. In `read_line`, `c` and `d` are such registers.
 - **The line's bytes found once** (`char_view_regs`, `Gen::char_view`).
   For an input text held in words that the flow never writes and reads
-  a character of with `part(t, i, i)`, two variables are set where the
+  a character of with `characters i to i of t`, two variables are set where the
   flow starts: when the text is a view of a shared string all ASCII,
   the address of its first byte and how many bytes it has; else 0 and
-  0. `part(t, i, i)` first tests `i - 1` against that length (unsigned,
+  0. `characters i to i of t` first tests `i - 1` against that length (unsigned,
   so `i` < 1 is not in it) and loads the byte from that address; any
   other case goes the way it went before (a text kept in place, a text
   not ASCII, a place outside it). The loop reads two values that do not
@@ -9278,7 +9278,7 @@ After these, a name's character takes about 30 instructions (from about
   the same two variables (and a third, the bytes of the string from the
   first): 1.4% slower, one more value held across the flow; taken out.
 - The same for `vm`: its registers are words of the frame, read and
-  written by each operation, and `part(line, col, col)` and the tests
+  written by each operation, and `characters col to col of line` and the tests
   of a character after it are already joined operations there
   (`Op::CharAt`, `Op::BrCharTest`); nothing in this to take over.
 - Calls of the kernel on the loop's cold paths still make Cranelift
@@ -9317,7 +9317,7 @@ letting them go.
 
 **Risks.** A one-character register's other words are taken to be zero
 by what reads it in machine code: right only while every write of it is
-a `part(t, i, i)`, checked over the whole flow (any other write, an
+a `characters i to i of t`, checked over the whole flow (any other write, an
 input, a `With` or `Lift` of it, and it is held as before), and while
 `Text::chars_range` keeps a character in place (`Text::inline` for
 every part of at most `INLINE` bytes). The line's variables are set
@@ -9702,7 +9702,7 @@ cargo test --release --test typed_proto -- --ignored --nocapture --test-threads=
 | T18 | Fewer trips to the allocator and the kernel | Integer comparisons exact where one side is bounded below 2^53; a few characters of an ASCII text cut in generated code; the items of a list dropped in one loop; small blocks from an arena of each thread; `split` and `lines` straight into their list and to the kernel (§6.17). | T17 | The same results on every engine, integers at the edges of 2^53 too; Miri on the arena; `--selfhost=compare` cold, warm and without the cache | `--no-cache` selfhost check 35.7 → 34.7 ms (33.1 in a second series), cold 43.1 → 40.4 ms, `vm` 102.6 → 101.1 ms (measured) |
 | T19 | Values held in machine registers | Texts, optional texts and records kept in place of up to 80 bytes held in Cranelift variables, a word each, written to the frame only where the kernel, the typed engine, an unwind or the end of a flow reads it; registers most of whose instructions go to the kernel, and inputs never written, left in the frame (§6.18). | T18 | The same results on every engine, with every such register held too, on aarch64 and x86_64; `--selfhost=compare` cold, warm and without the cache | `--no-cache` selfhost check 32.8 → 30.2 ms (32.7 → 29.8 in a second series), cold 39.4 → 36.8 ms, in the process 22.3 → 19.1 ms; compiling 60 → 67 ms (measured) |
 | T20 | Cheaper calls and records | Values and the depth given to compiled flows in machine registers, each flow making its own frame or none; small blocks made and freed in generated code from the thread's arena; `div`, `rem`, `+`, `-` by constants; `sort` of integers and texts typed; the frame stack's first chunk made once (§6.20). | T19, T11 | The same results on every engine (calls of every kind and width, the depth limit, arithmetic at the edges, `sort`), on aarch64 and x86_64; Miri on the frame stack and `sort`; `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `native`: `records` 13.8x → 7.8x Rust, `descend` 7.5x → 4.4x, `fib` 4.5x → 2.7x, `collatz` 4.0x → 1.8x, `lists` 4.5x → 1.0x; `--no-cache` selfhost check 30.1 → 28.5 ms (measured) |
-| T21 | Texts built in place, lists and calls that cost less | `for each c in characters(t)` walked without the list; `a + b` appending to `a` in place when `a` dies there; `integer_of` and `text_of` straight to the kernel, `integer_of` read quickly; frames made only on the cold paths that need them; a list's last large block kept for the next list that grows; lists of records and blocks freed with their type looked at once; options without fields made in generated code; the subject a `when` shows given a copy (§6.21). | T20 | The same results on every engine (characters of every kind, texts appended to themselves and their views, numbers at their edges, lists made again, failures holding records), on aarch64 and x86_64; Miri on the spare block and the texts; `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `native`: `text` 4.1x → 1.7x Rust, `records` 8.0x → 5.9x, `choices` 2.7x → 2.3x, `names` 1.6x → 1.4x, `tables` 1.1x → 0.9x; `--no-cache` selfhost check 28.4 → 27.8 ms (measured) |
+| T21 | Texts built in place, lists and calls that cost less | `for each c in characters of t` walked without the list; `a + b` appending to `a` in place when `a` dies there; `integer_of` and `text_of` straight to the kernel, `integer_of` read quickly; frames made only on the cold paths that need them; a list's last large block kept for the next list that grows; lists of records and blocks freed with their type looked at once; options without fields made in generated code; the subject a `when` shows given a copy (§6.21). | T20 | The same results on every engine (characters of every kind, texts appended to themselves and their views, numbers at their edges, lists made again, failures holding records), on aarch64 and x86_64; Miri on the spare block and the texts; `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `native`: `text` 4.1x → 1.7x Rust, `records` 8.0x → 5.9x, `choices` 2.7x → 2.3x, `names` 1.6x → 1.4x, `tables` 1.1x → 0.9x; `--no-cache` selfhost check 28.4 → 27.8 ms (measured) |
 | T22 | Flows in place in loops, blocks made and freed for less | A flow of up to 48 instructions, or one that makes records kept in place with `with`, put in place as the only call of a loop; integer constants not held in registers; `add`'s check in two branches; blocks carved from the arena's chunk in native code; records written once, without zeroing; lists of choices freed by option (§6.23). | T21 | The same results on every engine (flows put in place at the depth limit, failing, with extra fields; records made in blocks let go; blocks past a chunk; choices let go), on aarch64 and x86_64; Miri on the drops; `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `native`: `records` 5.9x → 3.7x Rust, `choices` 2.4x → 1.8x, `scan` 1.1x → 0.8x, `descend` 4.6x → 4.3x, `collatz` 1.8x → 1.7x; `vm`: `records` 54x → 40x, `scan` 4.4x → 3.7x (measured) |
 | T23 | The typed virtual machine faster | `div` and `rem` as operations, by constants without checks; the step of a loop over integers one operation; comparisons without a branch; `with`, `add`, fields of options, narrowings and tables in the loop; switches on options by a table and on texts by a hash; tests of `missing` fused with their branch; copies read in place further on; short blocks in place of jumps to them; calls and returns with less to look up (§6.22). | T6 | The same results on every engine (a flow of the new operations on generated values and at their edges, `div` and `rem` at theirs); Miri on the typed VM; `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `vm`: `loops` 16.7x → 4.6x Rust, `collatz` 38.5x → 22.2x, `choices` 18.0x → 9.7x, `records` 82.7x → 55.5x, `lists` 6.8x → 4.2x; `--no-cache` selfhost check on `vm` 99.6 → 85.3 ms (measured) |
 | T24 | Cheaper calls | A small flow that runs itself put in place in itself once, its calls and `deep` made `more` levels below the flow's own on every engine (which also fixes `deep` in flows put in place in flows put in place); frames of up to 4 KB slots of the function's frame on the machine's stack (§6.24). | T22, T23 | The same results on every engine (flows running themselves at the depth limit and one past it, through either run, holding values, failing), on aarch64 and x86_64; Miri on the typed VM; `--selfhost=compare` cold, warm and without the cache; `scripts/bench.py` checksums | `native`: `fib` 2.6x → 1.6x Rust, `descend` 4.3x → 4.2x; `vm`: `fib` 19.0x → 14.7x (measured) |

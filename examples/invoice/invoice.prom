@@ -39,7 +39,7 @@ flow process document as text, gives result:
         Trường nào không có trên hóa đơn thì để trống.
 
     # Fixed checks: no AI call, the same result on every run.
-    if sum(extracted.lines, amount) is not extracted.subtotal:
+    if sum of amount in extracted.lines is not extracted.subtotal:
         stop with "Tổng các dòng không khớp với cộng tiền hàng"
     if extracted.subtotal + extracted.vat is not extracted.total:
         stop with "Cộng tiền hàng và thuế không khớp với tổng thanh toán"

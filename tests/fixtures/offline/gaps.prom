@@ -25,7 +25,7 @@ flow left_out, gives list of node:
     set n to { kind: "a" }
     set one to run same with n: n
     set all to run many with all: [node { kind: "b" }]
-    finish with [one, item(all, 1)]
+    finish with [one, all[1]]
 
 flow total p as pair, gives integer:
     finish with p.left + p.right
@@ -38,7 +38,7 @@ flow wrong_with, gives integer:
     finish with run total with p: q
 
 flow size h as holder, gives integer:
-    finish with count(h.items)
+    finish with count of h.items
 
 # A record without a field its type needs, added to a list: caught when
 # the list is given to a flow inside a record, with today's message.
@@ -46,7 +46,8 @@ flow wrong_item, gives integer:
     set items to [{ kind: "a" }]
     set total to run size with h: { items: items }
     add { other: "b" } to items
-    finish with total + (run size with h: { items: items })
+    set size to run size with h: { items: items }
+    finish with total + size
 
 # These tests are meant to fail: what they show (the result as it prints,
 # the message of the run's error) is what every engine must give alike. A

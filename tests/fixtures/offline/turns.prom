@@ -48,7 +48,7 @@ flow move all as list of body and n as integer, gives list of body:
     for each round from 1 to n:
         set next to []
         for each b in bodies:
-            add (run step with b: b) to next
+            add run step with b: b to next
         set bodies to next
     finish with bodies
 
@@ -58,24 +58,25 @@ flow once b as body, gives body:
 flow starting n as integer, gives list of body:
     set out to []
     for each i from 1 to n:
-        add body { x: rem(i * 37, 100), y: rem(i * 11, 50), vx: rem(i, 7) - 3, bounces: 0 } to out
+        add body { x: (i * 37) mod 100, y: (i * 11) mod 50, vx: i mod 7 - 3, bounces: 0 } to out
     finish with out
 
 flow moved n as integer, gives list of integer:
-    set bodies to run move with all: (run starting with n: n), n: 40
+    set starting to run starting with n: n
+    set bodies to run move with all: starting, n: 40
     set total to 0
     set bounces to 0
     for each b in bodies:
-        set total to rem(total * 31 + b.x * 3 + b.y, 1000000007)
+        set total to (total * 31 + b.x * 3 + b.y) mod 1000000007
         set bounces to bounces + b.bounces
-    finish with [total, bounces, count(bodies)]
+    finish with [total, bounces, count of bodies]
 
 # Flows run in place inside flows that run each other deep: too deep where
 # the call would be (997: `step` is the thousandth level; 998: one past).
 flow deep all as list of body and n as integer, gives integer:
     if n is 0:
         set bodies to run move with all: all, n: 2
-        finish with count(bodies)
+        finish with count of bodies
     finish with run deep with all: all, n: n - 1
 
 # Records made again where others were let go: what a field left out, a
@@ -83,11 +84,11 @@ flow deep all as list of body and n as integer, gives integer:
 flow made n as integer, gives list of tagged:
     set junk to []
     for each i from 1 to n:
-        add { name: "a name longer than fourteen bytes " + text_of(i), big: i, seen: yes, note: "n" + text_of(i), count: i, at: { line: i, col: i } } to junk
+        add { name: "a name longer than fourteen bytes " + i as text, big: i, seen: yes, note: "n" + i as text, count: i, at: { line: i, col: i } } to junk
     set junk to []
     set out to []
     for each i from 1 to n:
-        if rem(i, 2) is 0:
+        if i mod 2 is 0:
             add tagged { name: "t", big: 0 - i, seen: no, at: { line: 1, col: 2 } } to out
         else:
             add tagged { name: "u", big: i, seen: yes, note: missing, count: missing, at: { line: 3, col: 4 } } to out
@@ -97,22 +98,22 @@ flow made_alike n as integer, gives list of yes/no:
     set all to run made with n: n
     set fresh to tagged { name: "t", big: -2, seen: no, at: { line: 1, col: 2 } }
     set other to tagged { name: "u", big: 1, seen: yes, note: missing, count: missing, at: { line: 3, col: 4 } }
-    finish with [item(all, 2) is fresh, item(all, 1) is other, item(all, 1) is item(all, 3), item(all, 2) is item(all, 1)]
+    finish with [all[2] is fresh, all[1] is other, all[1] is all[3], all[2] is all[1]]
 
 # Many blocks alive at once: more than a chunk of the arena holds.
 flow many n as integer, gives list of integer:
     set all to []
     for each i from 1 to n:
-        add tagged { name: "x", big: i, seen: rem(i, 3) is 0, count: i, at: { line: i, col: 0 - i } } to all
+        add tagged { name: "x", big: i, seen: i mod 3 is 0, count: i, at: { line: i, col: 0 - i } } to all
     set total to 0
     set seen to 0
     for each t in all:
-        set total to rem(total * 7 + t.big + t.at.line - t.at.col, 1000000007)
+        set total to (total * 7 + t.big + t.at.line - t.at.col) mod 1000000007
         if t.seen:
             set seen to seen + 1
     set shapes to []
     for each i from 1 to n:
-        set k to rem(i, 3)
+        set k to i mod 3
         when k is 0:
             add shape.circle { r: i } to shapes
         when k is 1:
@@ -121,12 +122,12 @@ flow many n as integer, gives list of integer:
             add shape.dot to shapes
     for each s in shapes:
         when s is circle:
-            set total to rem(total + s.r, 1000000007)
+            set total to (total + s.r) mod 1000000007
         when s is rect:
-            set total to rem(total + s.w * s.h + length(s.label), 1000000007)
+            set total to (total + s.w * s.h + length of s.label) mod 1000000007
         when s is dot:
             set total to total + 1
-    finish with [total, seen, count(all), count(shapes)]
+    finish with [total, seen, count of all, count of shapes]
 
 # Lists of choices with fields let go: options that hold a text, options
 # that hold none, options without fields.
@@ -136,7 +137,7 @@ flow areas all as list of shape, gives integer:
         when s is circle:
             set total to total + 3 * s.r * s.r
         when s is rect:
-            set total to total + s.w * s.h + length(s.label)
+            set total to total + s.w * s.h + length of s.label
         when s is dot:
             set total to total + 1
     finish with total

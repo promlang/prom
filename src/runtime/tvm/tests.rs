@@ -88,10 +88,10 @@ flow int_mul a as integer and b as integer, gives integer:
     finish with a * b
 
 flow int_div a as integer and b as integer, gives integer:
-    finish with div(a, b)
+    finish with a div b
 
 flow int_rem a as integer and b as integer, gives integer:
-    finish with rem(a, b)
+    finish with a mod b
 
 flow int_cmp a as integer and b as integer, gives list of yes/no:
     finish with [a < b, a <= b, a > b, a >= b, a is b, a is not b]
@@ -102,13 +102,13 @@ flow int_neg a as integer, gives integer:
 flow fused t as text and n as integer and p as point, gives list of integer:
     set out to []
     set count to 0
-    for each size from 1 to length(t):
-        set c to part(t, size, size)
+    for each size from 1 to length of t:
+        set c to characters size to size of t
         if c is "a" or c is "é":
             add size to out
-        else if c is not "b" and is_letter(c):
+        else if c is not "b" and c is a letter:
             set count to count + 1
-        if not is_numeric(c):
+        if c is not a digit:
             set count to count - 1
     set k to n
     repeat while k < 5:
@@ -158,13 +158,13 @@ flow t30ops n as integer and p as point and h as holder, gives list of integer:
     set x to n
     set steps to 0
     repeat while x > 1:
-        if rem(x, 2) is 0:
-            set x to div(x, 2)
+        if x mod 2 is 0:
+            set x to x div 2
         else:
             set x to 3 * x + 1
         set steps to steps + 1
     add steps to out
-    if rem(n, 8) is 3:
+    if n mod 8 is 3:
         add 1 to out
     set made to []
     set moved to []
@@ -179,11 +179,11 @@ flow t30ops n as integer and p as point and h as holder, gives list of integer:
         otherwise:
             add 0 - i to out
     for each m in made:
-        add m.x + rem(m.y, 1000) to out
+        add m.x + m.y mod 1000 to out
     for each m in moved:
-        add m.x + length(value_or(m.label, "")) to out
+        add m.x + length of (m.label otherwise "") to out
     add h.at.y to out
-    add h.at.x + count(h.more) to out
+    add h.at.x + count of h.more to out
     set q to p
     add q.x to out
     finish with out
@@ -211,7 +211,7 @@ flow t37ops n as integer and p as point, gives list of integer:
             add 0 to out
     set codes to ["a", "+", "b"]
     set going to yes
-    set at to rem(n, 5)
+    set at to n mod 5
     repeat while going:
         if codes[at] is "+":
             add at to out
@@ -231,8 +231,8 @@ flow t37ops n as integer and p as point, gives list of integer:
 flow t38ops n as integer and t as text, gives list of integer:
     set out to []
     set x to n
-    if rem(x, 2) is 0:
-        set x to div(x, 2)
+    if x mod 2 is 0:
+        set x to x div 2
     else:
         set x to 3 * x + 1
     add x to out
@@ -244,9 +244,9 @@ flow t38ops n as integer and t as text, gives list of integer:
     set line to t
     for each i from 1 to 3:
         set line to line + "é"
-    add length(line) to out
-    for each i from 0 to length(t) + 1:
-        set c to part(t, i, i)
+    add length of line to out
+    for each i from 0 to length of t + 1:
+        set c to characters i to i of t
         when c is "a":
             add 1 to out
         when c is "é":
@@ -274,7 +274,7 @@ flow t39_own c as t39cell and k as integer, gives t39cell:
         finish with c
     set next to t39cell { name: c.name + "x", items: c.items + [k], n: c.n + k }
     set back to run t39_own with c: next, k: k - 1
-    finish with back with n: back.n + count(c.items)
+    finish with back with n: back.n + count of c.items
 
 flow t39_ping c as t39cell and k as integer, gives t39cell:
     if k < 1:
@@ -290,15 +290,15 @@ flow t39_pong c as t39cell and k as integer, gives t39cell:
 
 flow t39 n as integer and t as text, gives list of integer:
     set c to t39cell { name: t, items: [1], n: n }
-    set a to run t39_own with c: c, k: rem(n, 30)
-    set b to run t39_ping with c: c, k: rem(n, 31)
-    finish with [a.n, count(a.items), length(a.name), b.n, count(b.items), length(b.name)]
+    set a to run t39_own with c: c, k: n mod 30
+    set b to run t39_ping with c: c, k: n mod 31
+    finish with [a.n, count of a.items, length of a.name, b.n, count of b.items, length of b.name]
 
 # The same as deep as flows may run each other, and one level past.
 flow t39_deep n as integer, gives integer:
     set a to run t39_own with c: t39cell { name: "", items: [], n: 0 }, k: n
     set b to run t39_ping with c: t39cell { name: "", items: [], n: 0 }, k: n
-    finish with a.n + count(b.items)
+    finish with a.n + count of b.items
 
 # The operations of T46: fields worked out where the record takes them
 # (a list counted there), a record made in the room of the one it is given
@@ -327,7 +327,7 @@ t46quad has:
 
 flow t46_step s as t46spot and k as integer, gives t46parsed:
     set next to { at: s.at + k, errors: s.errors }
-    finish with { ok: yes, next: next, node: { kind: "int", at: s.at, value: rem(s.at + k, 1000003) } }
+    finish with { ok: yes, next: next, node: { kind: "int", at: s.at, value: (s.at + k) mod 1000003 } }
 
 flow t46 n as integer and t as text, gives list of integer:
     set out to []
@@ -336,13 +336,13 @@ flow t46 n as integer and t as text, gives list of integer:
     set i to 0
     repeat while going:
         set i to i + 1
-        set right to run t46_step with s: left.next, k: rem(n, 5)
+        set right to run t46_step with s: left.next, k: n mod 5
         set left to { ok: yes, next: right.next, node: { kind: "add", at: left.node.at, value: left.node.value + right.node.value } }
         if i >= 3:
             set going to no
     add left.next.at to out
     add left.node.value to out
-    add count(left.next.errors) to out
+    add count of left.next.errors to out
     set codes to []
     set values to []
     for each k from 1 to 3:
@@ -350,7 +350,7 @@ flow t46 n as integer and t as text, gives list of integer:
         add 1 to values
         add "a text longer than fourteen" to codes
         add 2 to values
-    add count(codes) + count(values) to out
+    add count of codes + count of values to out
     set at to left.next.at
     if at > n:
         add 1 to out
@@ -370,7 +370,7 @@ flow t37_tick n as integer, gives integer:
         set k to k + 1
         if k >= n:
             set going to no
-    finish with k + count(held)
+    finish with k + count of held
 
 # A `repeat while` past its limit through the fused `Tick`, holding a list.
 flow t30_tick n as integer, gives integer:
@@ -378,15 +378,15 @@ flow t30_tick n as integer, gives integer:
     set x to n
     repeat while x is not 0:
         set x to x - 1
-    finish with x + count(held)
+    finish with x + count of held
 
 flow superops n as integer and c as color and s as shape and p as point, gives list of integer:
     set out to []
     for each i from n - 2 to n + 3:
-        add div(i, 4) to out
-        add rem(i, 4) to out
-        add div(i, 7) to out
-        add rem(i, 7) to out
+        add i div 4 to out
+        add i mod 4 to out
+        add i div 7 to out
+        add i mod 7 to out
         add i * 3 to out
         add 0 - i to out
     when c is red:
@@ -405,7 +405,7 @@ flow superops n as integer and c as color and s as shape and p as point, gives l
         add 5 to out
     if not (p.x > 3):
         add 6 to out
-    set q to p with x: n, y: rem(n, 9)
+    set q to p with x: n, y: n mod 9
     set r to q with label: "made"
     add r.x - r.y to out
     finish with out
@@ -427,7 +427,7 @@ flow text_eq a as text and b as text, gives list of yes/no:
 
 flow text_switch t as text, gives list of integer:
     set out to []
-    for each w in split(t, " ") + ["alpha", "a case longer than fourteen", lower("GAMMA")]:
+    for each w in t split by " " + ["alpha", "a case longer than fourteen", "GAMMA" lowercased]:
         when w is "alpha": add 1 to out
         when w is "beta": add 2 to out
         when w is "gamma": add 3 to out
@@ -442,49 +442,49 @@ flow made_left_out n as integer, gives list of point:
     finish with [point { x: n, y: 2 }, point { x: n, y: 3, label: "kept" }]
 
 flow text_ops a as text and b as text, gives list of text:
-    finish with [a + b, trim(a), lower(a), upper(b), text_of(length(a)), normalize(a), decompose(b)]
+    finish with [a + b, a trimmed, a lowercased, b uppercased, length of a as text, a normalized, b decomposed]
 
 flow text_tests a as text and b as text, gives list of yes/no:
-    finish with [starts_with(a, b), ends_with(a, b), contains(a, b), is_letter(a), is_numeric(a), is_mark(a)]
+    finish with [a starts with b, a ends with b, a contains b, a is a letter, a is a digit, a is a mark]
 
 flow text_part t as text and i as integer and j as integer, gives text:
-    finish with part(t, i, j)
+    finish with characters i to j of t
 
 flow text_lists t as text and sep as text, gives list of list of text:
-    finish with [characters(t), lines(t), split(t, sep)]
+    finish with [characters of t, lines of t, t split by sep]
 
 flow text_numbers t as text, gives number, optional:
-    finish with number_of(t)
+    finish with t as number
 
 flow text_integers t as text, gives integer, optional:
-    finish with integer_of(t)
+    finish with t as integer
 
 flow text_of_all n as integer and x as number and y as yes/no and c as color, gives list of text:
-    finish with [text_of(n), text_of(x), text_of(y), text_of(c)]
+    finish with [n as text, x as text, y as text, c as text]
 
 flow character n as integer, gives text:
-    finish with character_of(n)
+    finish with character of n
 
 flow joined items as list of text and sep as text, gives text:
-    finish with join(items, sep)
+    finish with items joined with sep
 
 flow list_item items as list of point and i as integer, gives point:
     finish with items[i]
 
 flow list_ends items as list of text, gives list of text:
-    finish with [first(items), last(items)]
+    finish with [first of items, last of items]
 
 flow list_join a as list of point and b as list of point, gives list of point:
     finish with a + b
 
 flow list_part items as list of integer and i as integer and j as integer, gives list of integer:
-    finish with part(items, i, j)
+    finish with characters i to j of items
 
 flow list_has items as list of text and t as text, gives yes/no:
     finish with t is one of items
 
 flow list_count items as list of wide and t as text, gives list of integer:
-    finish with [count(items), length(t)]
+    finish with [count of items, length of t]
 
 flow list_add items as list of point and p as point, gives list of point:
     set out to items
@@ -493,44 +493,44 @@ flow list_add items as list of point and p as point, gives list of point:
     finish with out
 
 flow list_sort items as list of integer and words as list of text, gives list of list of text:
-    set n to sort(items)
+    set n to items sorted
     set texts to []
     for each i in n:
-        add text_of(i) to texts
-    finish with [texts, sort(words)]
+        add i as text to texts
+    finish with [texts, words sorted]
 
 flow list_sort_by items as list of point, gives list of point:
-    finish with sort(items, x)
+    finish with items sorted by x
 
 flow list_sum items as list of point, gives number:
-    finish with sum(items, x)
+    finish with sum of x in items
 
 flow loops items as list of integer and n as integer, gives integer:
     set total to 0
     for each i in items:
         set total to total + i
-    for each i from n - 3 to n + rem(n, 5):
+    for each i from n - 3 to n + n mod 5:
         set total to total + i
     finish with total
 
 flow table_ops t as table of integer and k as text and v as integer, gives list of integer:
     set u to t
     set u[k] to v
-    set before to value_or(u[k], -1)
+    set before to u[k] otherwise -1
     remove "a" from u
-    set n to count(u)
-    finish with [before, value_or(u["a"], -2), n, value_or(u[k + k], -3)]
+    set n to count of u
+    finish with [before, u["a"] otherwise -2, n, u[k + k] otherwise -3]
 
 flow table_has t as table of point and k as text, gives yes/no:
     finish with t has k
 
 flow table_keys t as table of text, gives list of text:
-    finish with keys(t)
+    finish with keys of t
 
 flow lift_in_place o as outer and k as text, gives outer:
     set inner to o.inner
     set made to inner.made
-    set made[k] to value_or(made[k], []) + [inner.tag]
+    set made[k] to (made[k] otherwise []) + [inner.tag]
     set log to inner.log
     if k is not one of log:
         add k to log
@@ -543,17 +543,17 @@ flow table_grow n as integer, gives list of integer:
         set m to 12
     set t to table of integer
     for each i from 1 to m:
-        set t["key number " + text_of(i)] to i
-        set t[text_of(i)] to i
+        set t["key number " + i as text] to i
+        set t[i as text] to i
     remove "3" from t
     set u to t
     set u["2"] to 20
-    finish with [count(t), value_or(t["2"], -1), value_or(u["2"], -1), value_or(t["key number 7"], -1), value_or(t["3"], -1), count(keys(u))]
+    finish with [count of t, t["2"] otherwise -1, u["2"] otherwise -1, t["key number 7"] otherwise -1, t["3"] otherwise -1, count of keys of u]
 
 flow texts_split t as text, gives list of integer:
-    set parts to split(t, " ")
-    set ls to lines(t)
-    finish with [count(parts), count(ls), value_or(integer_of(first(parts)), -1), length(last(ls)), value_or(integer_of(last(parts)), -1)]
+    set parts to t split by " "
+    set ls to lines of t
+    finish with [count of parts, count of ls, first of parts as integer otherwise -1, length of last of ls, last of parts as integer otherwise -1]
 
 flow record_with p as point and n as integer, gives point:
     set q to p with x: n
@@ -579,11 +579,11 @@ flow wide_made t as text and n as integer, gives wide:
 flow optional_ops p as point, gives text:
     if p.label is missing:
         finish with "none"
-    finish with value_or(p.label, "x") + "!"
+    finish with (p.label otherwise "x") + "!"
 
 flow optional_read p as point, gives integer, optional:
     if p.label is not missing:
-        finish with length(p.label)
+        finish with length of p.label
     finish with missing
 
 flow structural t as text and n as integer, gives point:
@@ -615,7 +615,8 @@ flow shapes_listed n as integer, gives integer:
         add shape.dot { line: i } to all
     set total to 0
     for each s in all:
-        set total to total + (run shape_area with s: s)
+        set shape_area to run shape_area with s: s
+        set total to total + shape_area
         if s is all[1]:
             set total to total + 100
     finish with total
@@ -623,7 +624,7 @@ flow shapes_listed n as integer, gives integer:
 flow badge_read b as badge, gives integer:
     set where to b.line
     when b is named:
-        finish with length(b.name) + where
+        finish with length of b.name + where
     otherwise:
         finish with where
 
@@ -631,7 +632,7 @@ flow choice_ops c as color, gives text:
     when c is red:
         finish with "warm"
     when c is green or blue:
-        finish with "cool " + text_of(c)
+        finish with "cool " + c as text
 
 flow texts_when t as text, gives integer:
     when t is "a":
@@ -654,13 +655,14 @@ flow calls p as point and n as integer, gives point:
 flow deep n as integer, gives integer:
     if n <= 0:
         finish with 0
-    finish with 1 + (run deep with n: n - 1)
+    set deep to run deep with n: n - 1
+    finish with 1 + deep
 
 flow deep_held n as integer, gives list of text:
     if n <= 0:
         finish with ["a text longer than fourteen"]
     set rest to run deep_held with n: n - 1
-    finish with rest + [text_of(n)]
+    finish with rest + [n as text]
 
 flow stops t as text, gives text:
     if t is "":
@@ -672,9 +674,9 @@ flow together_ask t as text, gives text:
     together:
         ask how about t, answer is one of calm, upset:
             How does the writer feel?
-        set size to length(t)
+        set size to length of t
     when how is calm:
-        finish with "calm " + text_of(size)
+        finish with "calm " + size as text
     when how is upset:
         finish with "upset"
 
@@ -693,25 +695,25 @@ parsed has:
     node: pnode
 
 flow held_primary codes as list of text and s as pspot, gives parsed:
-    if s.at > count(codes):
+    if s.at > count of codes:
         finish with { ok: no, next: { at: s.at, errors: s.errors + ["the end, too soon for a value"] }, node: { kind: "none", at: s.at, value: 0 } }
     set c to codes[s.at]
     if c is "*":
         finish with { ok: no, next: { at: s.at, errors: s.errors + ["expected a value, found *"] }, node: { kind: "none", at: s.at, value: 0 } }
-    finish with { ok: yes, next: { at: s.at + 1, errors: s.errors }, node: { kind: "a number written out long", at: s.at, value: length(c) } }
+    finish with { ok: yes, next: { at: s.at + 1, errors: s.errors }, node: { kind: "a number written out long", at: s.at, value: length of c } }
 
 flow held_parse codes as list of text, gives list of text:
     set left to run held_primary with s: { at: 1, errors: [] }
     set first to left
     set all to [left]
-    repeat while left.ok and left.next.at <= count(codes) and codes[left.next.at] is "*":
+    repeat while left.ok and left.next.at <= count of codes and codes[left.next.at] is "*":
         set right to run held_primary with s: { at: left.next.at + 1, errors: left.next.errors }
         if not right.ok:
             finish with right.next.errors
         set left to { ok: yes, next: right.next, node: { kind: "mul", at: left.node.at, value: left.node.value * right.node.value } }
         add left to all
-        set first to first with node: { kind: "changed, a kind longer than fourteen", at: 0, value: count(all) }
-    finish with [left.node.kind, text_of(left.node.value), first.node.kind, text_of(count(all)), all[1].node.kind]
+        set first to first with node: { kind: "changed, a kind longer than fourteen", at: 0, value: count of all }
+    finish with [left.node.kind, left.node.value as text, first.node.kind, count of all as text, all[1].node.kind]
 "#;
 
 fn project() -> Project {
@@ -1096,8 +1098,8 @@ flow calls_risky a as assessment, gives text:
     set r to run risky with assessment: a
     set b to run bump with assessment: a
     if r:
-        finish with \"big \" + text_of(b)
-    finish with \"small \" + text_of(b)
+        finish with \"big \" + b as text
+    finish with \"small \" + b as text
 
 flow safe a as assessment, gives number:
     if a.amount is not missing:
@@ -1483,9 +1485,9 @@ flow packed depth as integer, gives pack:
     set n to node.leaf { text: "ü", at: depth }
     for each i from 1 to depth:
         set kids to [node.first { a: i }, n, twice]
-        if rem(i, 2) is 0:
+        if i mod 2 is 0:
             add node.mark to kids
-            set n to node.branch { kids: kids, label: "level " + text_of(i), weight: i }
+            set n to node.branch { kids: kids, label: "level " + i as text, weight: i }
         else:
             set n to node.branch { kids: kids, label: "b" }
     set nodes to [twice, node.mark, node.branch { kids: [], label: "" }]
@@ -1545,10 +1547,10 @@ flow packed depth as integer, gives pack:
     set n to node.leaf { text: "ü", at: depth }
     for each i from 1 to depth:
         set kids to [node.first { a: i }, n, twice, node.a_long_option_name { alpha: ["x", "a word longer than fourteen bytes"], zeta: i }]
-        if rem(i, 2) is 0:
+        if i mod 2 is 0:
             add node.mark to kids
             add node.a_long_option_name { alpha: [] } to kids
-            set n to node.branch { kids: kids, label: "level " + text_of(i), weight: i, open: yes }
+            set n to node.branch { kids: kids, label: "level " + i as text, weight: i, open: yes }
         else:
             set n to node.branch { kids: kids, label: "b", open: no }
     set nodes to [twice, node.mark, node.branch { kids: [], label: "", open: yes }]
@@ -1558,20 +1560,21 @@ flow packed depth as integer, gives pack:
 
 flow weight_of n as node, gives integer:
     when n is "leaf":
-        finish with n.at + length(n.text)
+        finish with n.at + length of n.text
     when n is "branch":
-        set total to length(n.label) + value_or(n.weight, 100)
+        set total to length of n.label + (n.weight otherwise 100)
         if n.open:
             set total to total + 1000
         for each k in n.kids:
-            set total to total + (run weight_of with n: k)
+            set weight_of to run weight_of with n: k
+            set total to total + weight_of
         finish with total
     when n is "first":
         finish with n.a
     when n is "a_long_option_name":
-        set total to value_or(n.zeta, 7)
+        set total to n.zeta otherwise 7
         for each w in n.alpha:
-            set total to total + length(w)
+            set total to total + length of w
         finish with total
     otherwise:
         finish with 1
@@ -1579,9 +1582,10 @@ flow weight_of n as node, gives integer:
 flow weighed p as pack, gives integer:
     set total to run weight_of with n: p.top
     for each n in p.inner.nodes:
-        set total to total + (run weight_of with n: n)
+        set weight_of to run weight_of with n: n
+        set total to total + weight_of
     for each w in p.inner.words:
-        set total to total + length(w)
+        set total to total + length of w
     finish with total
 "#;
 
@@ -1646,7 +1650,7 @@ flow build n as integer, gives holder:
     set out to []
     set by_name to table of entry
     for each i from 1 to n:
-        set e to { name: "an entry with a long name, number " + text_of(i), tags: ["a tag long enough to be counted", text_of(i)], n: i }
+        set e to { name: "an entry with a long name, number " + i as text, tags: ["a tag long enough to be counted", i as text], n: i }
         add e to out
         set by_name[e.name] to e
     finish with { all: out, by_name: by_name, first: out[1], note: "a note long enough to be counted" }
@@ -1662,12 +1666,12 @@ flow keep h as holder and round as integer, gives integer:
         add { name: e.name, tags: e.tags + [h.note], n: round } to kept
     set total to 0
     for each e in kept:
-        set total to total + e.n + count(e.tags)
+        set total to total + e.n + count of e.tags
     for each v in events:
         when v is seen:
             set total to total + v.what.n
         when v is lost:
-            set total to total + length(v.why)
+            set total to total + length of v.why
     finish with total
 
 flow look h as holder, gives integer:
@@ -1689,7 +1693,7 @@ flow stress n as integer and rounds as integer, gives integer:
             set c to run look with h: h
             set d to run keep with h: h, round: round + 1
             set e to { all: h.all + fresh.all, by_name: h.by_name, first: fresh.first, note: h.note }
-        set total to total + a + b + c + d + count(e.all)
+        set total to total + a + b + c + d + count of e.all
     finish with total
 "#;
 

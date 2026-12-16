@@ -16,9 +16,9 @@ fn source() -> String {
         + r#"
 flow both t as text, gives text:
     together:
-        set a to length(t)
+        set a to length of t
         set b to t + "!"
-    finish with b + text_of(a)
+    finish with b + a as text
 "#
 }
 

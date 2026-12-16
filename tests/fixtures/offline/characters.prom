@@ -9,10 +9,10 @@
 
 flow characters s as text, gives list of text:
     set out to []
-    for each i from -1 to length(s) + 2:
-        add part(s, i, i) to out
-    add part(s, 2, 3) to out
-    add part(s, 3, 2) to out
+    for each i from -1 to length of s + 2:
+        add characters i to i of s to out
+    add characters 2 to 3 of s to out
+    add characters 3 to 2 of s to out
     finish with out
 
 # A text made longer in place (its string may move), read after each step.
@@ -20,16 +20,16 @@ flow grown n as integer, gives list of text:
     set t to "start"
     set out to []
     for each i from 1 to n:
-        set t to t + "ab" + text_of(i)
-        add part(t, length(t), length(t)) to out
-        add part(t, 7, 7) to out
-    add part(t, 1, 5) to out
+        set t to t + "ab" + i as text
+        add characters length of t to length of t of t to out
+        add characters 7 to 7 of t to out
+    add characters 1 to 5 of t to out
     finish with out
 
 flow normalized words as list of text, gives list of text:
     set out to []
     for each w in words:
-        add normalize(w) to out
+        add w normalized to out
     finish with out
 
 flow kind c as text, gives text:
@@ -49,18 +49,18 @@ flow kind c as text, gives text:
 flow kinds words as list of text, gives list of text:
     set out to []
     for each w in words:
-        add (run kind with c: w) to out
+        add run kind with c: w to out
     finish with out
 
 # The lines of a text, some long and not ASCII, each read a character at a
 # time where it is not blank.
 flow line_starts s as text, gives list of text:
     set out to []
-    for each l in split(s, "\n"):
+    for each l in s split by "\n":
         set k to 1
-        repeat while k <= length(l) and part(l, k, k) is " ":
+        repeat while k <= length of l and characters k to k of l is " ":
             set k to k + 1
-        add part(l, k, k) + part(l, k + 1, k + 1) + ":" + text_of(length(l)) to out
+        add characters k to k of l + characters k + 1 to k + 1 of l + ":" + length of l as text to out
     finish with out
 
 # Every part of at most 16 characters of each line, from before its start
@@ -68,25 +68,25 @@ flow line_starts s as text, gives list of text:
 # time: the parts that differ (none).
 flow pieces s as text, gives list of text:
     set out to []
-    for each l in split(s, "\n"):
-        for each from from -1 to length(l) + 2:
+    for each l in s split by "\n":
+        for each from from -1 to length of l + 2:
             for each size from 0 to 17:
                 set to to from + size - 1
-                set whole to part(l, from, to)
+                set whole to characters (from) to to of l
                 set each to ""
                 for each i from from to to:
-                    set each to each + part(l, i, i)
-                if whole is not each or length(whole) is not length(each):
-                    add text_of(from) + ".." + text_of(to) + " of " + l + ": " + whole to out
+                    set each to each + characters i to i of l
+                if whole is not each or length of whole is not length of each:
+                    add from as text + ".." + to as text + " of " + l + ": " + whole to out
     finish with out
 
 # A few characters cut out of lines, as the lexer cuts names.
 flow names s as text, gives list of text:
     set out to []
-    for each l in split(s, "\n"):
-        add part(l, 1, 4) to out
-        add part(l, length(l) - 3, length(l)) to out
-        add part(l, 2, length(l)) to out
+    for each l in s split by "\n":
+        add characters 1 to 4 of l to out
+        add characters length of l - 3 to length of l of l to out
+        add characters 2 to length of l of l to out
     finish with out
 
 # Names read as the lexer reads them (spec/typed.md §6.48): a character
@@ -97,22 +97,22 @@ flow names s as text, gives list of text:
 flow words_read s as text, gives list of text:
     set out to []
     set col to 0
-    repeat while col <= length(s) + 1:
-        set c to part(s, col, col)
+    repeat while col <= length of s + 1:
+        set c to characters col to col of s
         set next to col + 1
         when c is " ":
             add "space" to out
         when c is "_" or "é" or "":
-            add "[" + c + "]" + text_of(length(c)) to out
+            add "[" + c + "]" + length of c as text to out
         otherwise:
             set going to yes
-            repeat while going and next <= length(s) + 1:
-                set d to part(s, next, next)
-                if is_letter(d) or d is "_" or is_numeric(d) or is_mark(d):
+            repeat while going and next <= length of s + 1:
+                set d to characters next to next of s
+                if d is a letter or d is "_" or d is a digit or d is a mark:
                     set next to next + 1
                 else:
                     set going to no
-            add text_of(col) + ":" + part(s, col, next - 1) to out
+            add col as text + ":" + characters col to next - 1 of s to out
         set col to next
     finish with out
 

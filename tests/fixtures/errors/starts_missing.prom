@@ -5,7 +5,7 @@
 flow pick words as list of text, gives text:
     set found to missing
     for each w in words:
-        if starts_with(w, "a"):
+        if w starts with "a":
             set found to w
     set found to 42
     finish with found

@@ -10,20 +10,27 @@
 flow down n as integer, gives integer:
     if n < 1:
         finish with 0
-    finish with (run down with n: n - 1) + 1
+    set down to run down with n: n - 1
+    finish with down + 1
 
 # Two runs of itself (as `fib`): deep through the first or the second.
 flow zig n as integer and second as yes/no, gives integer:
     if n < 1:
         finish with 0
     if second:
-        finish with (run zig with n: 0, second: second) + (run zig with n: n - 1, second: second) + 1
-    finish with (run zig with n: n - 1, second: second) + (run zig with n: 0, second: second) + 1
+        set zig to run zig with n: 0, second: second
+        set zig_2 to run zig with n: n - 1, second: second
+        finish with zig + zig_2 + 1
+    set zig to run zig with n: n - 1, second: second
+    set zig_2 to run zig with n: 0, second: second
+    finish with zig + zig_2 + 1
 
 flow fib n as integer, gives integer:
     if n < 2:
         finish with n
-    finish with (run fib with n: n - 1) + (run fib with n: n - 2)
+    set fib to run fib with n: n - 1
+    set fib_2 to run fib with n: n - 2
+    finish with fib + fib_2
 
 # Flows put in place in a flow put in place: `leaf` in `middle`, `middle`
 # in `chain`, `chain` in itself. `leaf` runs two levels below the last
@@ -33,27 +40,31 @@ flow leaf x as integer, gives integer:
     finish with x * 2 + 1
 
 flow middle x as integer, gives integer:
-    finish with (run leaf with x: x + 1) + 1
+    set leaf to run leaf with x: x + 1
+    finish with leaf + 1
 
 flow chain n as integer, gives integer:
     if n < 1:
         finish with run middle with x: n
-    finish with (run chain with n: n - 1) + 1
+    set chain to run chain with n: n - 1
+    finish with chain + 1
 
 # Failing deep inside: what each level holds is let go.
 flow held n as integer, gives list of text:
     if n < 1:
         finish with ["end"]
     set rest to run held with n: n - 1
-    finish with rest + [text_of(n)]
+    finish with rest + [n as text]
 
 flow held_count n as integer, gives integer:
-    finish with count((run held with n: n))
+    set held to run held with n: n
+    finish with count of held
 
 flow overflow n as integer, gives integer:
     if n < 1:
         finish with 9223372036854775807
-    finish with (run overflow with n: n - 1) + 1
+    set overflow to run overflow with n: n - 1
+    finish with overflow + 1
 
 test "fib" for fib:
     n: 20

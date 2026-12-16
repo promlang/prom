@@ -51,7 +51,7 @@ A comment cannot go inside a prompt: a line like `# TODO` there is sent to the A
 | `..., using fast` | uses the `fast` model from `prom.toml` |
 | `..., with prices` | gives this question the document `prices.md` next to the file; nothing to declare |
 | `..., with policy and faq` | adds several documents |
-| `set total to sum(lines, amount)` | assigns a variable |
+| `set total to sum of amount in lines` | assigns a variable |
 | `set found to missing` | a variable with no value yet; the first value set later gives its type, and it stays optional |
 | `add item to booked` | appends to the end of a list |
 | `add to tokens:` + fields | appends a record written as a block (advanced) |
@@ -65,11 +65,11 @@ A comment cannot go inside a prompt: a line like `# TODO` there is sent to the A
 | `when c is "(" or "[": ...` | branch on text or a number; needs `otherwise:` |
 | `otherwise:` | all remaining cases, and any answer the AI gives outside the list |
 | `for each line in invoice.lines:` | loop over a list |
-| `for each n from 1 to count(items):` | count from 1 to `count(items)`, both included |
+| `for each n from 1 to count of items:` | count from 1 to `count of items`, both included |
 | `repeat while col <= size:` | repeat while the condition is yes, at most 1,000,000 rounds (advanced) |
 | `set r to run billing.handle` | runs another flow, passing inputs with the same name automatically |
 | `run billing.handle with ticket: t` | passes an input with a different name |
-| `if (run size with line: x) <= level:` | inside a larger expression, `run ... with` goes in parentheses |
+| `set size to run size with line: x` | a `run` is always a whole value; to use its result in a larger one, name it first |
 | `together:` + `ask`/`set` lines | runs those lines at the same time, then waits for all (advanced) |
 | `hand over to billing.handle` | hands over to another flow completely, takes its result |
 | `finish with reply` | finishes, returns the result |
@@ -107,35 +107,35 @@ A comment cannot go inside a prompt: a line like `# TODO` there is sent to the A
 
 ## Text, lists, tables and files (advanced)
 
-Never call the AI. See [`core.md` §5.10](core.md).
+Never call the AI. See [`core.md` §5.10](core.md). Built-ins are phrases: `of` takes one value (`count of l + 1` is `(count of l) + 1`), phrases after a value (`as text`, `trimmed`, `div`) hold on tighter than `+ - * /`, `starts with` and `is a letter` sit with comparisons, and `otherwise` comes last. Parentheses only group. The old calls (`count(x)`) still work this release, with warning W0120; `prom fmt` rewrites them ([`core.md` §5.8](core.md)).
 
 | Written | Gives |
 |---|---|
-| `"a" + "b"` | `"ab"`; text and a number do not mix, use `text_of(n)` |
-| `length(t)` | number of characters |
-| `characters(t)` | list of one-character texts |
-| `part(t, from, to)` | characters `from` to `to`, counted from 1, both included: `part("prompt", 2, 4)` is `"rom"` |
-| `starts_with(t, p)`, `ends_with(t, p)`, `contains(t, p)` | yes/no |
-| `split(t, ",")`, `lines(t)` | list of text |
-| `join(list, ", ")` | text |
-| `trim(t)`, `lower(t)`, `upper(t)` | text |
-| `text_of(x)` | a number, yes/no or answer as text |
-| `number_of(t)` | a number, or `missing`; check `is not missing` |
-| `integer_of(t)` | a whole number (`42`, `-7`, `1_000`), or `missing`; check `is not missing` |
-| `is_letter(c)`, `is_numeric(c)`, `is_mark(c)` | yes/no: a letter, a digit, a combining mark (any script) |
-| `normalize(t)` | `t` in Unicode NFC, the form names are compared in |
-| `decompose(t)` | `t` in Unicode NFD: each accented letter as its letter and its accents |
-| `character_of(13)` | the character with that Unicode number |
-| `item(list, i)`, `list[i]` | item number `i`, counted from 1 |
-| `first(list)`, `last(list)` | the first or last item |
-| `part(list, from, to)` | items `from` to `to`, like `part` on text |
+| `"a" + "b"` | `"ab"`; text and a number do not mix, use `n as text` |
+| `length of t` | number of characters |
+| `characters of t` | list of one-character texts |
+| `characters a to b of t` | characters `a` to `b`, counted from 1, both included: `characters 2 to 4 of "prompt"` is `"rom"` |
+| `t starts with p`, `t ends with p`, `t contains p` | yes/no |
+| `t split by ","`, `lines of t` | list of text |
+| `list joined with ", "` | text |
+| `t trimmed`, `t lowercased`, `t uppercased` | text |
+| `x as text` | a number, yes/no or answer as text |
+| `t as number` | a number, or `missing`; check `is not missing` |
+| `t as integer` | a whole number (`42`, `-7`, `1_000`), or `missing`; check `is not missing` |
+| `c is a letter`, `c is a digit`, `c is a mark` | yes/no: a letter, a digit, a combining mark (any script) |
+| `t normalized` | `t` in Unicode NFC, the form names are compared in |
+| `t decomposed` | `t` in Unicode NFD: each accented letter as its letter and its accents |
+| `character of 13` | the character with that Unicode number |
+| `list[i]` | item number `i`, counted from 1 |
+| `first of list`, `last of list` | the first or last item |
+| `items a to b of list` | items `a` to `b`, like `characters a to b of t` on text |
 | `prices["apple"]` | the value of a key of a table, or `missing`: check `is not missing` |
-| `keys(prices)` | the keys of a table, sorted (Unicode code point order) |
-| `count(prices)` | how many keys a table has |
-| `read_file("data/words.txt")` | a UTF-8 file in the project, path from the project root |
-| `value_or(prices["apple"], 0)` | the value, or the default when it is `missing`; not optional |
-| `sort(list)`, `sort(orders, total)` | ascending and stable: text by Unicode code point, numbers by value; records by a field |
-| `div(a, b)`, `rem(a, b)` | integer division rounded down, and what is left: `div(-7, 2)` is -4, `rem(-7, 2)` is 1 |
+| `keys of prices` | the keys of a table, sorted (Unicode code point order) |
+| `count of prices` | how many keys a table has |
+| `read file "data/words.txt"` | a UTF-8 file in the project, path from the project root |
+| `prices["apple"] otherwise 0` | the value, or the default when it is `missing`; not optional |
+| `list sorted`, `orders sorted by total` | ascending and stable: text by Unicode code point, numbers by value; records by a field |
+| `a div b`, `a mod b` | integer division rounded down, and what is left: `-7 div 2` is -4, `-7 mod 2` is 1 |
 | `set r to run count_down with n: n - 1` | a flow may run itself, up to 1000 levels deep (250 in the browser playground) |
 
 ## Tests
@@ -160,6 +160,7 @@ Never call the AI. See [`core.md` §5.10](core.md).
 | `prom run <file.prom> "text"` | runs the file's flow with one text input |
 | `prom run <file.prom> --input '{"a": 1}' [--flow name]` | runs a flow with inputs given as JSON |
 | `prom test [--offline]` | runs tests |
+| `prom fmt [file-or-folder] [--check]` | rewrites old calls of built-ins as phrases, and moves a `run` inside a value to its own line |
 | `prom tokens <file>`, `prom ast <file>` | prints the tokens or the parse tree as JSON |
 | `prom run ... --no-trace` | runs without saving the trace in `.prom-traces/` |
 | `prom run ... --estimate` | prints the questions the run could ask, estimated tokens and a price range; calls no AI |

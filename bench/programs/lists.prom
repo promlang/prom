@@ -4,16 +4,16 @@
 flow main n as integer, gives integer:
     set xs to []
     for each i from 1 to n:
-        add rem(i * 7919, 100003) to xs
+        add (i * 7919) mod 100003 to xs
     set ys to []
     for each x in xs:
-        if rem(x, 3) is not 0:
+        if x mod 3 is not 0:
             add x * 2 to ys
     set total to 0
     for each y in ys:
         set total to total + y
-    set sorted to sort(ys)
-    set m to count(sorted)
+    set sorted to ys sorted
+    set m to count of sorted
     for each i from 1 to m:
-        set total to rem(total + sorted[i] * rem(i, 97) + ys[m - i + 1], 1000000007)
+        set total to (total + sorted[i] * i mod 97 + ys[m - i + 1]) mod 1000000007
     finish with total

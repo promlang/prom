@@ -42,9 +42,9 @@ named has:
 # the first `low` tokens do and the ones after `high` do not.
 flow tokens_before book as book and line as integer and col as integer, gives integer:
     set low to 0
-    set high to count(book.tokens)
+    set high to count of book.tokens
     repeat while low < high:
-        set middle to div(low + high + 1, 2)
+        set middle to (low + high + 1) div 2
         set t to book.tokens[middle]
         if t.line < line or (t.line is line and t.col < col):
             set low to middle
@@ -57,8 +57,9 @@ flow tokens_before book as book and line as integer and col as integer, gives in
 # empty prompt of an `ask` with none, which can share their place with the
 # token after them).
 flow token_at book as book and line as integer and col as integer, gives integer:
-    set size to count(book.tokens)
-    set at to (run tokens_before with book: book, line: line, col: col) + 1
+    set size to count of book.tokens
+    set tokens_before to run tokens_before with book: book, line: line, col: col
+    set at to tokens_before + 1
     repeat while at < size and book.tokens[at].kind is one of "newline", "indent", "dedent", "prompt":
         set at to at + 1
     finish with at
@@ -73,7 +74,8 @@ flow token_before book as book and line as integer and col as integer, gives int
 
 # The token `steps` tokens after the one at a place.
 flow token_after book as book and line as integer and col as integer and steps as integer, gives integer:
-    finish with (run token_at with book: book, line: line, col: col) + steps
+    set token_at to run token_at with book: book, line: line, col: col
+    finish with token_at + steps
 
 # Where token `i` ends: the place just after its last character.
 flow token_end book as book and i as integer, gives place:
@@ -81,21 +83,21 @@ flow token_end book as book and i as integer, gives place:
     if t.kind is one of "newline", "indent", "dedent", "eof", "prompt":
         finish with { line: t.line, col: t.col }
     if t.kind is one of "keyword", "symbol":
-        finish with { line: t.line, col: t.col + length(t.text) }
+        finish with { line: t.line, col: t.col + length of t.text }
     # Names, numbers and texts can be written longer than their `text`: a
     # name typed decomposed, `1_000`, a text with escapes. Read the source.
     set line to book.lines[t.line]
-    set size to length(t.text)
+    set size to length of t.text
     # Most are written as their text.
-    if t.kind is "name" and part(line, t.col, t.col + size - 1) is t.text:
+    if t.kind is "name" and characters t.col to t.col + size - 1 of line is t.text:
         finish with { line: t.line, col: t.col + size }
-    if t.kind is "text" and part(line, t.col, t.col + size + 1) is "\"" + t.text + "\"":
+    if t.kind is "text" and characters t.col to t.col + size + 1 of line is "\"" + t.text + "\"":
         finish with { line: t.line, col: t.col + size + 2 }
     set col to t.col + 1
     if t.kind is "text":
         set closed to no
-        repeat while not closed and col <= length(line):
-            set c to part(line, col, col)
+        repeat while not closed and col <= length of line:
+            set c to characters col to col of line
             if c is "\\":
                 set col to col + 2
             else:
@@ -104,14 +106,16 @@ flow token_end book as book and i as integer, gives place:
         finish with { line: t.line, col: col }
     set dotted to no
     set going to yes
-    repeat while going and col <= length(line):
-        set c to part(line, col, col)
+    repeat while going and col <= length of line:
+        set c to characters col to col of line
         if t.kind is "name":
-            set going to c is "_" or is_letter(c) or is_numeric(c) or is_mark(c)
+            set going to c is "_" or c is a letter or c is a digit or c is a mark
         else if c is "." and t.kind is "number" and not dotted:
             set dotted to yes
         else:
-            set going to c is "_" or (run lexer.is_digit with c: c)
+            set going to yes
+            if not (c is "_"):
+                set going to run lexer.is_digit with c: c
         if going:
             set col to col + 1
     finish with { line: t.line, col: col }
@@ -132,26 +136,28 @@ flow word_span book as book and line as integer and col as integer and steps as 
 # token `i`.
 flow dotted_last book as book and i as integer, gives integer:
     set at to i
-    repeat while at + 2 <= count(book.tokens) and book.tokens[at + 1].text is "." and book.tokens[at + 1].kind is "symbol" and book.tokens[at + 2].kind is "name":
+    repeat while at + 2 <= count of book.tokens and book.tokens[at + 1].text is "." and book.tokens[at + 1].kind is "symbol" and book.tokens[at + 2].kind is "name":
         set at to at + 2
     finish with at
 
 # The span of a dotted name that starts at token `i`.
 flow dotted_span book as book and i as integer, gives span:
-    finish with run token_span with book: book, first: i, last: (run dotted_last with book: book, i: i)
+    set dotted_last to run dotted_last with book: book, i: i
+    finish with run token_span with book: book, first: i, last: dotted_last
 
 # The first token after token `i` that ends a line.
 flow line_end book as book and i as integer, gives integer:
     set at to i
-    repeat while at < count(book.tokens) and book.tokens[at].kind is not one of "newline", "eof":
+    repeat while at < count of book.tokens and book.tokens[at].kind is not one of "newline", "eof":
         set at to at + 1
     finish with at
 
 # The first block end at or after a place, where a block that ends there
 # is closed: the end of a record written as a block, after its last token.
 flow dedent_after book as book and line as integer and col as integer, gives integer:
-    set size to count(book.tokens)
-    set at to (run tokens_before with book: book, line: line, col: col) + 1
+    set size to count of book.tokens
+    set tokens_before to run tokens_before with book: book, line: line, col: col
+    set at to tokens_before + 1
     repeat while at < size and book.tokens[at].kind is not "dedent":
         set at to at + 1
     finish with at
@@ -169,8 +175,12 @@ flow dedent_after book as book and line as integer and col as integer, gives int
 # block runs on to the end of its block, where the next line starts, while
 # the node ends at its last token.
 flow value_span book as book and value as values.expr, gives span:
-    if value is "record" and (run block_record with book: book, value: value):
-        set d to book.tokens[(run dedent_after with book: book, line: value.end_line, col: value.end_col)]
+    set ok to no
+    if value is "record":
+        set ok to run block_record with book: book, value: value
+    if ok:
+        set dedent_after to run dedent_after with book: book, line: value.end_line, col: value.end_col
+        set d to book.tokens[dedent_after]
         finish with { line: value.line, col: value.col, end_line: d.line, end_col: d.col }
     finish with { line: value.line, col: value.col, end_line: value.end_line, end_col: value.end_col }
 
@@ -180,7 +190,8 @@ flow block_record book as book and value as values.expr, gives yes/no:
     set first to run token_at with book: book, line: value.line, col: value.col
     if book.tokens[first].text is "{" and book.tokens[first].kind is "symbol":
         finish with no
-    set after to (run dotted_last with book: book, i: first) + 1
+    set dotted_last to run dotted_last with book: book, i: first
+    set after to dotted_last + 1
     repeat while book.tokens[after].text is ")" and book.tokens[after].kind is "symbol":
         set after to after + 1
     finish with not (book.tokens[after].text is "{" and book.tokens[after].kind is "symbol")
@@ -204,7 +215,8 @@ flow statement_span book as book and statement as statements.statement, gives sp
         finish with run word_span with book: book, line: s.line, col: s.col, steps: 1
     when s is "add" or remove:
         set first to run token_at with book: book, line: s.line, col: s.col
-        finish with run token_span with book: book, first: first, last: (run last_word with book: book, line: s.line, col: s.col)
+        set last_word to run last_word with book: book, line: s.line, col: s.col
+        finish with run token_span with book: book, first: first, last: last_word
     when s is "if":
         finish with run up_to with book: book, line: s.line, col: s.col, value: s.condition
     when s is repeat_while:
@@ -237,7 +249,8 @@ flow up_to book as book and line as integer and col as integer and value as valu
 # from table`: the last word of the line, before the `:` of a block.
 flow last_word book as book and line as integer and col as integer, gives integer:
     set first to run token_at with book: book, line: line, col: col
-    set i to (run line_end with book: book, i: first) - 1
+    set line_end to run line_end with book: book, i: first
+    set i to line_end - 1
     if book.tokens[i].text is ":" and book.tokens[i].kind is "symbol":
         set i to i - 1
     finish with i
@@ -266,7 +279,8 @@ flow with_spans book as book and line as integer and col as integer, gives list 
         repeat while k <= last_part:
             add book.tokens[k].text to words
             set k to k + 2
-        add { name: join(words, "."), at: (run token_span with book: book, first: i, last: last_part) } to found
+        set token_span to run token_span with book: book, first: i, last: last_part
+        add { name: words joined with ".", at: token_span } to found
         set going to book.tokens[last_part + 1].text is "and" and book.tokens[last_part + 1].kind is "keyword"
         set i to last_part + 2
     finish with found

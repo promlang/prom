@@ -57,11 +57,12 @@ flow paths_stmt world as world and cx as path_cx and module as text and flow_nam
     set hit to []
     for each e in run statement_values with s: s:
         set asked to run run_asks with world: world, cx: cx, module: module, value: e
-        if count(asked) > 0:
+        if count of asked > 0:
             set cur to run union with a: cur, b: asked
             set hit to run union with a: hit, b: cur
     when s is "ask":
-        finish with { goes_on: yes, through: (run union with a: cur, b: [module + " " + flow_name + " " + s.name]), hit: hit }
+        set union to run union with a: cur, b: [module + " " + flow_name + " " + s.name]
+        finish with { goes_on: yes, through: union, hit: hit }
     when s is "finish":
         if cx.target is missing:
             set hit to run union with a: hit, b: cur
@@ -71,25 +72,29 @@ flow paths_stmt world as world and cx as path_cx and module as text and flow_nam
         set matches to yes
         when message is "text":
             if cx.target is not missing:
-                set matches to message.value is value_or(cx.target, "")
+                set matches to message.value is (cx.target otherwise "")
         otherwise:
             set matches to yes
         if matches:
             set hit to run union with a: hit, b: cur
         finish with { goes_on: no, through: [], hit: hit }
     when s is hand_over:
-        set cur to run union with a: cur, b: (run one_run_asks with world: world, cx: cx, module: module, target: s.target, arguments: s.arguments)
-        finish with { goes_on: no, through: [], hit: (run union with a: hit, b: cur) }
+        set one_run_asks to run one_run_asks with world: world, cx: cx, module: module, target: s.target, arguments: s.arguments
+        set cur to run union with a: cur, b: one_run_asks
+        set union to run union with a: hit, b: cur
+        finish with { goes_on: no, through: [], hit: union }
     when s is "if":
         set out to run paths with world: world, cx: cx, module: module, flow_name: flow_name, body: s.body, acc: cur
         set other to { goes_on: yes, through: cur, hit: [] }
         if s.else_body is not missing:
             set other to run paths with world: world, cx: cx, module: module, flow_name: flow_name, body: s.else_body, acc: cur
         set out to run merge with a: out, b: other
-        finish with out with hit: (run union with a: out.hit, b: hit)
+        set union to run union with a: out.hit, b: hit
+        finish with out with hit: union
     when s is "when":
         set out to run when_paths with world: world, cx: cx, module: module, flow_name: flow_name, s: s, acc: cur
-        finish with out with hit: (run union with a: out.hit, b: hit)
+        set union to run union with a: out.hit, b: hit
+        finish with out with hit: union
     when s is for_each:
         finish with run loop_paths with world: world, cx: cx, module: module, flow_name: flow_name, body: s.body, acc: cur, hit: hit
     when s is for_range:
@@ -98,7 +103,8 @@ flow paths_stmt world as world and cx as path_cx and module as text and flow_nam
         finish with run loop_paths with world: world, cx: cx, module: module, flow_name: flow_name, body: s.body, acc: cur, hit: hit
     when s is "together":
         set out to run paths with world: world, cx: cx, module: module, flow_name: flow_name, body: s.branches, acc: cur
-        finish with out with hit: (run union with a: out.hit, b: hit)
+        set union to run union with a: out.hit, b: hit
+        finish with out with hit: union
     otherwise:
         finish with { goes_on: yes, through: cur, hit: hit }
 
@@ -118,7 +124,7 @@ flow when_paths world as world and cx as path_cx and module as text and flow_nam
             for each arm in s.arms:
                 set picked to no
                 for each v in arm.values:
-                    if run same_answer with when_value: v, pretended: value_or(pretended, v):
+                    if run same_answer with when_value: v, pretended: (pretended otherwise v):
                         set picked to yes
                 if picked:
                     finish with run paths with world: world, cx: cx, module: module, flow_name: flow_name, body: arm.body, acc: acc
@@ -126,9 +132,11 @@ flow when_paths world as world and cx as path_cx and module as text and flow_nam
                 finish with run paths with world: world, cx: cx, module: module, flow_name: flow_name, body: s.otherwise_body, acc: acc
             finish with out
         for each arm in s.arms:
-            set out to run merge with a: out, b: (run paths with world: world, cx: cx, module: module, flow_name: flow_name, body: arm.body, acc: acc)
+            set paths to run paths with world: world, cx: cx, module: module, flow_name: flow_name, body: arm.body, acc: acc
+            set out to run merge with a: out, b: paths
         if s.otherwise_body is not missing:
-            set out to run merge with a: out, b: (run paths with world: world, cx: cx, module: module, flow_name: flow_name, body: s.otherwise_body, acc: acc)
+            set paths to run paths with world: world, cx: cx, module: module, flow_name: flow_name, body: s.otherwise_body, acc: acc
+            set out to run merge with a: out, b: paths
     otherwise:
         set out to out
     finish with out
@@ -137,15 +145,18 @@ flow when_paths world as world and cx as path_cx and module as text and flow_nam
 # what every earlier round could have asked. A loop always goes on after.
 flow loop_paths world as world and cx as path_cx and module as text and flow_name as text and body as list of statements.statement and acc as list of text and hit as list of text, gives paths_found:
     set once to run paths with world: world, cx: cx, module: module, flow_name: flow_name, body: body, acc: acc
-    set rounds to run union with a: (run union with a: acc, b: once.hit), b: once.through
+    set union to run union with a: acc, b: once.hit
+    set rounds to run union with a: union, b: once.through
     set again to run paths with world: world, cx: cx, module: module, flow_name: flow_name, body: body, acc: rounds
-    finish with { goes_on: yes, through: rounds, hit: (run union with a: hit, b: again.hit) }
+    set union to run union with a: hit, b: again.hit
+    finish with { goes_on: yes, through: rounds, hit: union }
 
 # Two ways through, together.
 flow merge a as paths_found and b as paths_found, gives paths_found:
     set hit to run union with a: a.hit, b: b.hit
     if a.goes_on and b.goes_on:
-        finish with { goes_on: yes, through: (run union with a: a.through, b: b.through), hit: hit }
+        set union to run union with a: a.through, b: b.through
+        finish with { goes_on: yes, through: union, hit: hit }
     if a.goes_on:
         finish with { goes_on: yes, through: a.through, hit: hit }
     if b.goes_on:
@@ -170,7 +181,7 @@ flow callee_asks world as world and cx as path_cx and module as text and flow_na
     if key is one of cx.visiting:
         finish with []
     set inner to cx with target: missing, visiting: cx.visiting + [key]
-    set p to run paths with world: world, cx: inner, module: module, flow_name: flow_name, body: value_or(world.bodies[key], []), acc: []
+    set p to run paths with world: world, cx: inner, module: module, flow_name: flow_name, body: world.bodies[key] otherwise [], acc: []
     finish with run union with a: p.hit, b: p.through
 
 # The questions asked by every `run` inside a value.
@@ -178,7 +189,8 @@ flow run_asks world as world and cx as path_cx and module as text and value as v
     set out to []
     for each r in run runs_in with value: value:
         when r is "run":
-            set out to run union with a: out, b: (run one_run_asks with world: world, cx: cx, module: module, target: r.target, arguments: r.arguments)
+            set one_run_asks to run one_run_asks with world: world, cx: cx, module: module, target: r.target, arguments: r.arguments
+            set out to run union with a: out, b: one_run_asks
         otherwise:
             set out to out
     finish with out
@@ -188,26 +200,28 @@ flow run_asks world as world and cx as path_cx and module as text and value as v
 flow one_run_asks world as world and cx as path_cx and module as text and target as text and arguments as list of checker.argument, gives list of text:
     set out to []
     for each a in arguments:
-        set out to run union with a: out, b: (run run_asks with world: world, cx: cx, module: module, value: a.value)
+        set run_asks to run run_asks with world: world, cx: cx, module: module, value: a.value
+        set out to run union with a: out, b: run_asks
     set key to run run_target with symbols: world.symbols, module: module, target: target
     if key is not "":
-        set parts to split(key, " ")
-        set out to run union with a: out, b: (run callee_asks with world: world, cx: cx, module: parts[1], flow_name: parts[2])
+        set parts to key split by " "
+        set callee_asks to run callee_asks with world: world, cx: cx, module: parts[1], flow_name: parts[2]
+        set out to run union with a: out, b: callee_asks
     finish with out
 
 # The flow a `run` or `hand over to` names, as `<module> <flow>`, or empty
 # when there is none (src/check.rs, `run_target`).
 flow run_target symbols as checker.symbols and module as text and target as text, gives text:
-    set parts to split(target, ".")
+    set parts to target split by "."
     set home to ""
-    if count(parts) is 1:
+    if count of parts is 1:
         set home to module
-    else if count(parts) is 2:
+    else if count of parts is 2:
         set m to run checker.resolve_module with symbols: symbols, module: module, name: parts[1]
         if m.kind is "found":
             set home to m.value
-    if home is not "" and (value_or(symbols.flows[home], table of checker.flow_info) has last(parts)):
-        finish with home + " " + last(parts)
+    if home is not "" and ((symbols.flows[home] otherwise table of checker.flow_info) has last of parts):
+        finish with home + " " + last of parts
     finish with ""
 
 # Every `run` inside a value; the values given to a `run` are not looked
@@ -218,13 +232,14 @@ flow runs_in value as values.expr, gives list of values.expr:
     otherwise:
         set out to []
         for each p in run values.parts_of with value: value:
-            set out to out + (run runs_in with value: p)
+            set runs_in to run runs_in with value: p
+            set out to out + runs_in
         finish with out
 
 # The values of a statement itself, not of the lines in its block.
 flow statement_values s as statements.statement, gives list of values.expr:
     when s is "ask":
-        finish with value_or(s.about, [])
+        finish with s.about otherwise []
     when s is "set":
         finish with [s.value]
     when s is "add":
@@ -233,7 +248,7 @@ flow statement_values s as statements.statement, gives list of values.expr:
         finish with [s.value]
     when s is "finish":
         if s.value is not missing:
-            finish with [value_or(s.value, s.value)]
+            finish with [s.value otherwise s.value]
         finish with []
     when s is "stop":
         finish with [s.message]
@@ -261,7 +276,7 @@ flow same_answer when_value as values.expr and pretended as values.expr, gives y
     set option to run option_pretended with value: pretended
     set label to run values.label_of with value: when_value
     if option is not missing:
-        finish with label is not missing and value_or(label, "") is value_or(option, "")
+        finish with label is not missing and (label otherwise "") is (option otherwise "")
     when when_value is "name":
         when pretended is "text":
             finish with when_value.name is pretended.value
@@ -274,15 +289,17 @@ flow same_answer when_value as values.expr and pretended as values.expr, gives y
             set label to label
     otherwise:
         set label to label
-    finish with (run values.literal_key with value: when_value) is (run values.literal_key with value: pretended)
+    set literal_key to run values.literal_key with value: when_value
+    set literal_key_2 to run values.literal_key with value: pretended
+    finish with literal_key is literal_key_2
 
 # The option a pretended answer names with its type: `ask` in
 # `node.ask { ... }` and in `node.done`; missing for other values.
 flow option_pretended value as values.expr, gives text, optional:
     when value is "record":
-        set parts to split(value_or(value.type, ""), ".")
-        if count(parts) > 1:
-            finish with last(parts)
+        set parts to (value.type otherwise "") split by "."
+        if count of parts > 1:
+            finish with last of parts
     when value is "field":
         finish with value.name
     otherwise:

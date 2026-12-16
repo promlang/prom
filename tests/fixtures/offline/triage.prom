@@ -46,7 +46,7 @@ flow loop items as list of text, gives integer:
     together:
         ask note, answer is text:
             A note.
-        set count_items to count(items)
+        set count_items to count of items
     finish with total
 
 flow passing message as text, gives text:

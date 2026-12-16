@@ -277,7 +277,7 @@ flow f given as table of number, gives text:
     set prices to table of list of text
     set prices[\"a\"] to [\"x\"]
     set one to prices[\"a\"]
-    set names to keys(given)
+    set names to keys of given
     finish with \"ok\"
 ";
     let (p, _) = project::from_memory(&[("tables.prom", SRC)]);
@@ -308,9 +308,9 @@ step is one of:
 flow f, gives integer:
     set s to step.question { name: \"x\" }
     set t to table of integer
-    set n to value_or(t[\"a\"], 0)
-    set q to div(7, 2)
-    set all to sort([3, 1])
+    set n to t[\"a\"] otherwise 0
+    set q to 7 div 2
+    set all to [3, 1] sorted
     finish with n
 ";
     let (p, _) = project::from_memory(&[("steps.prom", SRC)]);

@@ -30,8 +30,8 @@ flow steps_of n as integer, gives integer:
     set x to n
     set steps to 0
     repeat while x is not 1:
-        if rem(x, 2) is 0:
-            set x to div(x, 2)
+        if x mod 2 is 0:
+            set x to x div 2
         else:
             set x to 3 * x + 1
         set steps to steps + 1
@@ -41,17 +41,18 @@ flow walks n as integer, gives list of integer:
     set out to []
     set total to 0
     for each i from 1 to n:
-        set total to total + (run steps_of with n: i)
+        set steps_of to run steps_of with n: i
+        set total to total + steps_of
     add total to out
     for each i from 1 to n:
-        if rem(i, 8) is 3:
+        if i mod 8 is 3:
             add i to out
     finish with out
 
 # `3 * x + 1` past the largest integer.
 flow grown x as integer, gives integer:
     set held to ["a text longer than fourteen bytes"]
-    finish with 3 * x + 1 + count(held)
+    finish with 3 * x + 1 + count of held
 
 flow size_of a as integer, gives size:
     if a < 10:
@@ -67,7 +68,7 @@ flow made n as integer and p as point, gives list of point:
     set kept to []
     for each i from 1 to n:
         add point { x: i, y: 2 * i } to out
-        add p with x: i, label: "label number " + text_of(i) to kept
+        add p with x: i, label: "label number " + i as text to kept
         set s to run size_of with a: i * 3
         when s is small:
             add point { x: 0, y: i } to out
@@ -78,14 +79,14 @@ flow made n as integer and p as point, gives list of point:
         if i is 2:
             set twice to out
             add point { x: 99, y: 99 } to twice
-            add point { x: count(twice), y: 0 } to out
+            add point { x: count of twice, y: 0 } to out
     finish with out + kept
 
 flow read h as holder, gives list of integer:
     set out to []
     for each k from 1 to 3:
         add h.at.y + k to out
-        add h.at.x + count(h.more) to out
+        add h.at.x + count of h.more to out
     if h.at.label is missing:
         add -1 to out
     finish with out
@@ -96,8 +97,10 @@ flow down n as integer, gives integer:
         finish with 0
     set total to 0
     for each i from 1 to 2:
-        set total to total + (run step with i: i)
-    finish with total + (run down with n: n - 1)
+        set step to run step with i: i
+        set total to total + step
+    set down to run down with n: n - 1
+    finish with total + down
 
 flow step i as integer, gives integer:
     finish with i * 3 + 1

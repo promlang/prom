@@ -8,7 +8,7 @@ flow f message as text, gives text:
         ask chu_de about message, answer is text:
             Topic again.
         finish with chu_de
-    for each word in split(message, " "):
+    for each word in message split by " ":
         ask chũ_đề about word, answer is text:
             Topic of a word.
     finish with chủ_đề

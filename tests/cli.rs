@@ -155,7 +155,7 @@ fn run_and_test_with_the_front_end_written_in_prom() {
     let dir = folder_named("prom-cli-front");
     std::fs::write(
         dir.join("counts.prom"),
-        "item has:\n    name: text\n    count: integer\n\nflow total items as list of item, gives integer:\n    set sum to 0\n    for each i in items:\n        set sum to sum + i.count\n    finish with sum\n\nflow report items as list of item, gives text:\n    set lines to []\n    for each i in items:\n        add i.name + \": \" + text_of(i.count) to lines\n    set s to run total with items: items\n    finish with join(lines, \", \") + \" (\" + text_of(s) + \")\"\n\ntest \"total\" for total:\n    items: [item { name: \"a\", count: 2 }, item { name: \"b\", count: 3 }]\n    expect result: 5\n",
+        "item has:\n    name: text\n    count: integer\n\nflow total items as list of item, gives integer:\n    set sum to 0\n    for each i in items:\n        set sum to sum + i.count\n    finish with sum\n\nflow report items as list of item, gives text:\n    set lines to []\n    for each i in items:\n        add i.name + \": \" + i.count as text to lines\n    set s to run total with items: items\n    finish with lines joined with \", \" + \" (\" + s as text + \")\"\n\ntest \"total\" for total:\n    items: [item { name: \"a\", count: 2 }, item { name: \"b\", count: 3 }]\n    expect result: 5\n",
     )
     .unwrap();
     let input = r#"{"items": [{"name": "pens", "count": 3}, {"name": "ink", "count": 4}]}"#;
@@ -363,4 +363,34 @@ fn build_with_the_front_end_written_in_prom() {
     same_with_each_front_end(&dir, &["build", "broken.prom", "-o", "program"]);
     assert!(!dir.join("program").exists());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `prom fmt` rewrites old calls of built-ins as phrases and moves a `run`
+/// inside a value to a line of its own; `--check` only says what it would
+/// rewrite (core.md §10).
+#[test]
+fn fmt_rewrites_old_forms() {
+    let dir = TempDir::new("prom-cli-fmt");
+    let old = "flow main words as list of text, gives text:\n    # the first word, or nothing\n    if count(words) > 0 and (run size with w: first(words)) > 2:\n        finish with text_of(count(words))\n    finish with value_or(\"\", \"x\")\n\nflow size w as text, gives integer:\n    finish with length(w)\n";
+    std::fs::write(dir.join("main.prom"), old).unwrap();
+
+    let (out, stdout, _) = prom(&dir, &["fmt", "--check", "main.prom"]);
+    assert_eq!(out.status.code(), Some(1), "{stdout}");
+    assert!(stdout.contains("would rewrite"), "{stdout}");
+    assert_eq!(std::fs::read_to_string(dir.join("main.prom")).unwrap(), old);
+
+    let (out, stdout, stderr) = prom(&dir, &["fmt", "main.prom"]);
+    assert!(out.status.success(), "{stdout}{stderr}");
+    let new = std::fs::read_to_string(dir.join("main.prom")).unwrap();
+    assert_eq!(
+        new,
+        "flow main words as list of text, gives text:\n    # the first word, or nothing\n    set ok to no\n    if count of words > 0:\n        set size to run size with w: first of words\n        set ok to size > 2\n    if ok:\n        finish with count of words as text\n    finish with \"\" otherwise \"x\"\n\nflow size w as text, gives integer:\n    finish with length of w\n"
+    );
+    let (out, stdout, stderr) = prom(&dir, &["check", "main.prom"]);
+    assert!(out.status.success(), "{stdout}{stderr}");
+    assert!(stdout.contains("0 errors, 0 warnings"), "{stdout}");
+
+    // Nothing left to do.
+    let (out, stdout, _) = prom(&dir, &["fmt", "--check", "main.prom"]);
+    assert!(out.status.success(), "{stdout}");
 }

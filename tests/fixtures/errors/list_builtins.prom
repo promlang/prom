@@ -1,6 +1,6 @@
 # expect: E0250
 # `first`, `last` and `part` work on lists; `first` and `last` only on lists.
 flow f t as text, gives integer:
-    set a to first(t)
-    set b to part([1, 2, 3], 1, 2)
-    finish with last(b)
+    set a to first of t
+    set b to items 1 to 2 of [1, 2, 3]
+    finish with last of b

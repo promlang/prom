@@ -14,10 +14,10 @@ node is one of:
     empty
 
 flow f message as text, gives text:
-    set a to run billing.g with message: text_of(nowhere)
-    set b to run g with message: message, colour: count(table of nothing)
+    set a to run billing.g with message: nowhere as text
+    set b to run g with message: message, colour: count of table of nothing
     set c to mood { size: elsewhere }
-    set d to run h with n: { kind: branch, size: count(table of anything) }
+    set d to run h with n: { kind: branch, size: count of table of anything }
     finish with message
 
 flow g message as text, gives text:

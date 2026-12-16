@@ -62,12 +62,12 @@ flow changed p as paint, gives colour:
     finish with c
 
 flow fallback p as paint, gives colour:
-    finish with value_or(p.shade, "green")
+    finish with p.shade otherwise "green"
 
 flow tabled, gives colour:
     set t to table of colour
     set t["a"] to "green"
-    finish with value_or(t["a"], "red")
+    finish with t["a"] otherwise "red"
 
 flow dotted n as integer, gives mark:
     if n > 0:

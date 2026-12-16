@@ -11,4 +11,4 @@ flow f, gives number:
         Give the prices.
     ask inside, answer is list of price_list:
         Give the price lists.
-    finish with count(direct) + count(inside)
+    finish with count of direct + count of inside

@@ -120,8 +120,8 @@ after `c`, `f(x)` and `items[0]` after the bracket, `list of text` after
   `a * (b + c)` ends after `c`, one column before the `)`.
 - `run` ends with the last token it reads: its target, or the value of its
   last argument with any `)` that closes right after it, so
-  `run g with a: (x)` ends after the `)` (but `(run g with a: x)` after
-  `x`).
+  `run g with a: (x)` ends after the `)` (but `run g with a: x` after
+  `x`). A `run` inside a larger value is an error (E0117) and gives no node.
 - A `record` written as a block (`reply:` + fields) ends at the last token
   of its block. **Note:** the range `prom check --json` gives a problem
   about such a record runs on to where the next line starts (the block's
@@ -330,7 +330,7 @@ Example: `list of text`
 | `when` | consecutive `when s is v:` lines on the same subject, then `otherwise:` | `subject`: *expr*; `arms`: list of `when_arm`; `otherwise_body`: list of *stmt*, or `null` |
 | `when_arm` | `when topic is billing or refund:` + body | `values`: list of *expr* (one per `or`); `body`: list of *stmt* |
 | `for_each` | `for each tag in ticket.tags:` + body | `variable`: name; `in`: *expr*; `body`: list of *stmt* |
-| `for_range` | `for each n from 1 to count(x):` + body | `variable`: name; `from`: *expr*; `to`: *expr*; `body`: list of *stmt* |
+| `for_range` | `for each n from 1 to count of x:` + body | `variable`: name; `from`: *expr*; `to`: *expr*; `body`: list of *stmt* |
 | `repeat_while` | `repeat while n < 3:` + body | `condition`: *expr*; `body`: list of *stmt* |
 | `finish` | `finish`, `finish with x` | `value`: *expr* or `null` |
 | `stop` | `stop with "message"` | `message`: *expr* |
@@ -449,7 +449,7 @@ Example: `when kind is spam or junk: stop with "no"` + `otherwise: finish`
 | `name` | `ticket` | `name` |
 | `field` | `ticket.text` | `value`: *expr* (the left side); `name`: the field name |
 | `index` | `items[0]` | `value`: *expr*; `index`: *expr* |
-| `call` | `count(items)`, `b.check(1, 2)` | `function`: *expr* (usually a `name`, a `field` for `b.check`); `arguments`: list of *expr* |
+| `call` | `count of items`, `b.check(1, 2)` | `function`: *expr* (usually a `name`, a `field` for `b.check`); `arguments`: list of *expr* |
 | `run` | `run billing.handle with ticket: t` | `target`: dotted name; `arguments`: list of `argument` |
 | `argument` | `ticket: t` in `run` or `hand over` | `name`; `value`: *expr* |
 | `unary` | `-x`, `not done` | `op`: `"-"` or `"not"`; `value`: *expr* |

@@ -25,10 +25,10 @@ flow ends tokens as list of token, gives integer:
     set total to 0
     set last to missing
     for each t in tokens:
-        set moved to t with col: t.col + length(t.text)
+        set moved to t with col: t.col + length of t.text
         set total to total + moved.col
         set last to moved
-    set summary to { count: count(tokens), total: total }
+    set summary to { count: count of tokens, total: total }
     if last is not missing:
         finish with summary.total + last.line
     finish with summary.total
@@ -37,12 +37,12 @@ flow ends tokens as list of token, gives integer:
 flow tally words as list of text, gives integer:
     set seen to table of integer
     for each w in words:
-        set n to value_or(seen[w], 0)
+        set n to seen[w] otherwise 0
         set seen[w] to n + 1
-    for each k in keys(seen):
+    for each k in keys of seen:
         if seen has k and k is "skip":
             remove k from seen
-    finish with value_or(seen["a"], 0) * 10 + count(seen)
+    finish with (seen["a"] otherwise 0) * 10 + count of seen
 
 # A choice with fields: `when` on its options, a field every option has,
 # fields of the option known, a counting loop.
@@ -62,19 +62,20 @@ flow area s as shape, gives integer:
 flow classify text as text, gives text:
     set n to 0
     set out to ""
-    repeat while n < length(text):
+    repeat while n < length of text:
         set n to n + 1
-        set c to part(text, n, n)
+        set c to characters n to n of text
         when c is "(" or "[":
             set out to out + "open "
         when c is ")" or "]":
             set out to out + "close "
         otherwise:
-            set out to out + (run kind_of with c: c)
+            set kind_of to run kind_of with c: c
+            set out to out + kind_of
     finish with out
 
 flow kind_of c as text, gives text:
-    if is_letter(c):
+    if c is a letter:
         finish with "word "
     finish with "other "
 
@@ -83,9 +84,9 @@ flow feel note as text, gives text:
     together:
         ask how about note, answer is one of calm, upset:
             How does the writer feel?
-        set size to length(note)
+        set size to length of note
     when how is calm:
-        finish with "calm " + text_of(size)
+        finish with "calm " + size as text
     when how is upset:
         finish with "upset"
 

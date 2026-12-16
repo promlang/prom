@@ -72,7 +72,7 @@ tags_seen has:
     best: point, optional
 
 flow make_pair n as integer, gives pair:
-    finish with { first: { x: n, y: n + 1 }, second: { x: n * 2, y: 0 }, label: "p" + text_of(n) }
+    finish with { first: { x: n, y: n + 1 }, second: { x: n * 2, y: 0 }, label: "p" + n as text }
 
 flow swap p as pair, gives pair:
     finish with p with first: p.second, second: p.first
@@ -87,7 +87,7 @@ flow sum_points ps as list of point, gives integer:
     finish with total
 
 flow make_big n as integer, gives big:
-    finish with { a: "first text, long enough to be shared", b: "b", c: text_of(n), d: "", n: n }
+    finish with { a: "first text, long enough to be shared", b: "b", c: n as text, d: "", n: n }
 
 # Lists, tables and optional values of closed records, compared and
 # changed.
@@ -98,26 +98,28 @@ flow pairs n as integer, gives pairs_seen:
         set p to run make_pair with n: i
         add p to all
         set by[p.label] to p
-    set same to (run make_pair with n: 2) is all[2]
-    set other to (run make_pair with n: 2) is not all[3]
+    set make_pair to run make_pair with n: 2
+    set same to make_pair is all[2]
+    set make_pair to run make_pair with n: 2
+    set other to make_pair is not all[3]
     set swapped to run swap with p: all[1]
     set back to run swap with p: swapped
-    set kept to value_or(by["p3"], all[1])
-    set gone to value_or(by["nope"], all[1])
+    set kept to by["p3"] otherwise all[1]
+    set gone to by["nope"] otherwise all[1]
     set firsts to []
     for each p in all:
         add p.first to firsts
     set s to { x: 4, y: 5 }
     set a to run area with p: s
     set total to run sum_points with ps: firsts
-    finish with { same: same, other: other, swapped: swapped, back: back is all[1], kept: kept.label, gone: gone.label, total: total, area: a, count: count(all) }
+    finish with { same: same, other: other, swapped: swapped, back: back is all[1], kept: kept.label, gone: gone.label, total: total, area: a, count: count of all }
 
 flow bigs n as integer, gives bigs_seen:
     set out to []
     for each i from 1 to n:
         add run make_big with n: i to out
     set changed to out[1] with c: "changed", n: 0
-    finish with { last: out[n], changed: changed, same: out[1] is out[1], other: changed is out[1], count: count(out) }
+    finish with { last: out[n], changed: changed, same: out[1] is out[1], other: changed is out[1], count: count of out }
 
 # `tag` is open: a record with a field it does not declare is given where
 # one is wanted, and keeps it.
@@ -161,7 +163,7 @@ moved has:
 flow advance s as step, gives moved:
     if s.at > 3:
         finish with { ok: no, next: { at: s.at, seen: s.seen + ["end"] }, value: 0 }
-    finish with { ok: yes, next: { at: s.at + 1, seen: s.seen + [text_of(s.at)] }, value: s.at }
+    finish with { ok: yes, next: { at: s.at + 1, seen: s.seen + [s.at as text] }, value: s.at }
 
 flow walk n as integer, gives integer:
     set wide to { at: 1, seen: [], more: n }
@@ -170,7 +172,7 @@ flow walk n as integer, gives integer:
     repeat while r.ok:
         set total to total + r.value
         set r to run advance with s: r.next
-    finish with total * 10 + count(r.next.seen)
+    finish with total * 10 + count of r.next.seen
 
 flow pick ps as list of pair and at as integer, gives pair:
     finish with ps[at]

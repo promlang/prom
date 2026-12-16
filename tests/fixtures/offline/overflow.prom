@@ -8,7 +8,8 @@ flow least, gives integer:
     finish with -9223372036854775807 - 1
 
 flow least_plus_one, gives integer:
-    finish with (run least) + 1
+    set least to run least
+    finish with least + 1
 
 flow negate n as integer, gives integer:
     finish with -n
@@ -21,7 +22,8 @@ flow add_past n as integer, gives integer:
     finish with n + 1
 
 flow subtract_past, gives integer:
-    finish with (run least) - 1
+    set least to run least
+    finish with least - 1
 
 flow multiply_past n as integer, gives integer:
     finish with n * 2

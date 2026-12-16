@@ -26,6 +26,7 @@ use std::time::Duration;
 
 mod build;
 pub mod built;
+mod fmt_cli;
 mod serve;
 mod trace_cli;
 
@@ -87,6 +88,12 @@ Usage:
                                         (format: spec/tokens.md)
   prom ast <file.prom>                  Print the parse tree of one file as JSON
                                         (format: spec/ast.md)
+  prom fmt [file-or-folder] [--check]   Rewrite what prom 0.16 retired: built-ins
+                                        called as `count(x)` become phrases
+                                        (`count of x`), and a `run` inside a value
+                                        moves to a `set` line of its own. --check
+                                        only lists the files it would rewrite;
+                                        `prom fmt -` reads stdin, writes stdout
   prom lsp                              Start the language server on stdin/stdout
                                         (for editors; see editors/README.md)
            [--selfhost]                 Read and check with the front end written
@@ -176,6 +183,7 @@ fn command(args: &[String]) -> ExitCode {
         Some("test") => cmd_test(&args[1..]),
         Some("tokens") => cmd_tokens(&args[1..]),
         Some("ast") => cmd_ast(&args[1..]),
+        Some("fmt") => fmt_cli::cmd_fmt(&args[1..]),
         Some("lsp") => cmd_lsp(&args[1..]),
         Some("trace") => trace_cli::cmd_trace(&args[1..]),
         Some("replay") => trace_cli::cmd_replay(&args[1..]),

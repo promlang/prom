@@ -151,24 +151,25 @@ file_read has:
 
 # The tree of a file, as the `file` node.
 flow tree_of source as text, gives checker.tree:
-    finish with (run read_of).tree
+    set read_of to run read_of
+    finish with read_of.tree
 
 # The tokens, the tree and the syntax errors of a file.
 flow read_of source as text, gives file_read:
     set lexed to run lexer.lexed_of
     set tokens to lexed.tokens
     set problems to lexed.problems
-    set source_lines to lines(source)
+    set source_lines to lines of source
     set chunks to run chunks_of
     set codes to []
     for each t in tokens:
-        add (run code_of with t: t) to codes
+        add run code_of with t: t to codes
     set declarations to []
     set waiting to 0           # tokens of chunks that must be read together with the next one
-    set total to count(chunks)
+    set total to count of chunks
     set position to 0
     # The file ends where its end of file token is: after its last character.
-    set ending to last(tokens)
+    set ending to last of tokens
     for each chunk in chunks:
         set position to position + 1
         set cur to cursor:
@@ -182,7 +183,7 @@ flow read_of source as text, gives file_read:
             set indented_next to tokens[chunks[position + 1].first + 1].kind is one of "indent", "prompt"
         set read to run declarations_in with last: position is total
         if read.ok:
-            for each d in value_or(read.declarations, []):
+            for each d in read.declarations otherwise []:
                 add d to declarations
             set problems to problems + read.next.errors
             set waiting to 0
@@ -297,7 +298,7 @@ flow declarations_in cur as cursor and last as yes/no and indented_next as yes/n
         else:
             set d to run declaration with after: s
             if d.ok:
-                for each n in value_or(d.declarations, []):
+                for each n in d.declarations otherwise []:
                     add n to found
                 set s to d.next
             else:
@@ -307,7 +308,8 @@ flow declarations_in cur as cursor and last as yes/no and indented_next as yes/n
                 if indented_next and s.at >= cur.size:
                     finish with run failed with after: s
         set k to run peek with at: s.at
-    finish with (run nothing with after: s) with declarations: found
+    set nothing to run nothing with after: s
+    finish with nothing with declarations: found
 
 
 # ----- tokens -----
@@ -320,27 +322,27 @@ flow declarations_in cur as cursor and last as yes/no and indented_next as yes/n
 # where the `newline` after it is (see `last_end`).
 flow token_end t as lexer.token and source_lines as list of text, gives place:
     if t.kind is "keyword" or t.kind is "symbol":
-        finish with { line: t.line, col: t.col + length(t.text) }
+        finish with { line: t.line, col: t.col + length of t.text }
     if t.kind is "indent":
         set line to source_lines[t.line]
         set col to t.col
-        repeat while part(line, col, col) is one of " ", "\t", "\r":
+        repeat while characters col to col of line is one of " ", "\t", "\r":
             set col to col + 1
         finish with { line: t.line, col: col }
     if t.kind is not one of "name", "text", "integer", "number":
         finish with { line: t.line, col: t.col }
     set line to source_lines[t.line]
-    set size to length(t.text)
+    set size to length of t.text
     # Most tokens are written as their text.
-    if t.kind is "name" and part(line, t.col, t.col + size - 1) is t.text:
+    if t.kind is "name" and characters t.col to t.col + size - 1 of line is t.text:
         finish with { line: t.line, col: t.col + size }
-    if t.kind is "text" and part(line, t.col, t.col + size + 1) is "\"" + t.text + "\"":
+    if t.kind is "text" and characters t.col to t.col + size + 1 of line is "\"" + t.text + "\"":
         finish with { line: t.line, col: t.col + size + 2 }
     set col to t.col + 1
     if t.kind is "text":
         set closed to no
-        repeat while not closed and col <= length(line):
-            set c to part(line, col, col)
+        repeat while not closed and col <= length of line:
+            set c to characters col to col of line
             if c is "\\":
                 set col to col + 2
             else:
@@ -349,14 +351,16 @@ flow token_end t as lexer.token and source_lines as list of text, gives place:
         finish with { line: t.line, col: col }
     set dotted to no
     set going to yes
-    repeat while going and col <= length(line):
-        set c to part(line, col, col)
+    repeat while going and col <= length of line:
+        set c to characters col to col of line
         if t.kind is "name":
-            set going to c is "_" or is_letter(c) or is_numeric(c) or is_mark(c)
+            set going to c is "_" or c is a letter or c is a digit or c is a mark
         else if c is "." and t.kind is "number" and not dotted:
             set dotted to yes
         else:
-            set going to c is "_" or (run lexer.is_digit with c: c)
+            set going to yes
+            if not (c is "_"):
+                set going to run lexer.is_digit with c: c
         if going:
             set col to col + 1
     finish with { line: t.line, col: col }
@@ -397,7 +401,7 @@ flow place_of cur as cursor and at as integer, gives place:
     if at < 1 or at > cur.size:
         finish with { line: 0, col: 0 }
     if at is cur.size:
-        set ending to last(cur.tokens)
+        set ending to last of cur.tokens
         finish with { line: ending.line, col: ending.col }
     set t to cur.tokens[cur.first + at]
     finish with { line: t.line, col: t.col }
@@ -407,18 +411,18 @@ flow end_of cur as cursor and at as integer, gives place:
     if at < 1 or at > cur.size:
         finish with { line: 0, col: 0 }
     if at is cur.size:
-        set ending to last(cur.tokens)
+        set ending to last of cur.tokens
         finish with { line: ending.line, col: ending.col }
     set t to cur.tokens[cur.first + at]
     # Keywords, symbols and most layout tokens need no look at the source.
     if t.kind is "keyword" or t.kind is "symbol":
-        finish with { line: t.line, col: t.col + length(t.text) }
+        finish with { line: t.line, col: t.col + length of t.text }
     if t.kind is one of "newline", "dedent", "eof", "prompt":
         finish with { line: t.line, col: t.col }
     # So do names written as their text, most of them.
     if t.kind is "name":
-        set size to length(t.text)
-        if part(cur.source_lines[t.line], t.col, t.col + size - 1) is t.text:
+        set size to length of t.text
+        if characters t.col to t.col + size - 1 of cur.source_lines[t.line] is t.text:
             finish with { line: t.line, col: t.col + size }
     finish with run token_end with t: t, source_lines: cur.source_lines
 
@@ -428,9 +432,16 @@ flow end_of cur as cursor and at as integer, gives place:
 # the `newline` after it is: at the end of its last non-blank line.
 flow last_end cur as cursor and at as integer, gives place:
     set i to at - 1
-    repeat while i > 1 and (run is_layout with at: i):
+    set ok to no
+    if i > 1:
+        set ok to run is_layout with at: i
+    repeat while ok:
         set i to i - 1
-    if (run peek with at: i) is "prompt":
+        set ok to no
+        if i > 1:
+            set ok to run is_layout with at: i
+    set peek to run peek with at: i
+    if peek is "prompt":
         finish with run place_of with at: i + 1
     finish with run end_of with at: i
 
@@ -438,7 +449,8 @@ flow last_end cur as cursor and at as integer, gives place:
 flow is_layout cur as cursor and at as integer, gives yes/no:
     set k to run peek with at: at
     if k is "prompt":
-        finish with (run text_at with at: at) is ""
+        set text_at to run text_at with at: at
+        finish with text_at is ""
     finish with k is one of "newline", "indent", "dedent", "eof"
 
 
@@ -458,7 +470,8 @@ flow value_of n as values.expr and after as spot, gives value_read:
 
 # A value that could not be read; the error was already reported.
 flow value_failed after as spot, gives value_read:
-    finish with (run value_of with n: { kind: "missing", line: 0, col: 0, end_line: 0, end_col: 0 }) with ok: no
+    set value_of to run value_of with n: { kind: "missing", line: 0, col: 0, end_line: 0, end_col: 0 }
+    finish with value_of with ok: no
 
 # A name or a token that was read, and where the parser is after it.
 flow word_of text as text and after as spot, gives word_read:
@@ -468,7 +481,8 @@ flow word_of text as text and after as spot, gives word_read:
         text: text
 
 flow word_failed after as spot, gives word_read:
-    finish with (run word_of with text: "") with ok: no
+    set word_of to run word_of with text: ""
+    finish with word_of with ok: no
 
 flow values_of values as list of values.expr and after as spot, gives values_read:
     finish with values_read:
@@ -477,7 +491,8 @@ flow values_of values as list of values.expr and after as spot, gives values_rea
         values: values
 
 flow values_failed after as spot, gives values_read:
-    finish with (run values_of with values: []) with ok: no
+    set values_of to run values_of with values: []
+    finish with values_of with ok: no
 
 flow arguments_of arguments as list of checker.argument and after as spot, gives arguments_read:
     finish with arguments_read:
@@ -486,7 +501,8 @@ flow arguments_of arguments as list of checker.argument and after as spot, gives
         arguments: arguments
 
 flow arguments_failed after as spot, gives arguments_read:
-    finish with (run arguments_of with arguments: []) with ok: no
+    set arguments_of to run arguments_of with arguments: []
+    finish with arguments_of with ok: no
 
 flow statement_of n as statements.statement and after as spot, gives statement_read:
     finish with statement_read:
@@ -495,7 +511,8 @@ flow statement_of n as statements.statement and after as spot, gives statement_r
         statement: n
 
 flow statement_failed after as spot, gives statement_read:
-    finish with (run statement_of with n: { kind: "finish", line: 0, col: 0, end_line: 0, end_col: 0, value: missing }) with ok: no
+    set statement_of to run statement_of with n: { kind: "finish", line: 0, col: 0, end_line: 0, end_col: 0, value: missing }
+    finish with statement_of with ok: no
 
 flow body_of_statements statements as list of statements.statement and after as spot, gives body_read:
     finish with body_read:
@@ -504,7 +521,8 @@ flow body_of_statements statements as list of statements.statement and after as 
         statements: statements
 
 flow body_failed after as spot, gives body_read:
-    finish with (run body_of_statements with statements: []) with ok: no
+    set body_of_statements to run body_of_statements with statements: []
+    finish with body_of_statements with ok: no
 
 flow read_declaration n as checker.declaration and after as spot, gives parsed:
     finish with { ok: yes, next: after, node: { kind: "declaration", line: n.line, col: n.col, end_line: n.end_line, end_col: n.end_col }, text: "", exprs: [], statements: [], declarations: [n] }
@@ -535,7 +553,8 @@ flow read_result n as checker.expect_result and after as spot, gives parsed:
 
 # A part that could not be read; the error was already reported.
 flow failed after as spot, gives parsed:
-    finish with (run nothing) with ok: no
+    set nothing to run nothing
+    finish with nothing with ok: no
 
 # `expected ..., found ...` at the token at `after` (E0100): the part
 # cannot be read.
@@ -545,7 +564,8 @@ flow error cur as cursor and after as spot and expected as text, gives parsed:
 
 # Another syntax error at the token at `after`: the part cannot be read.
 flow error_with cur as cursor and after as spot and code as text and message as text and label as text and notes as list of text, gives parsed:
-    finish with run failed with after: (run problem_here)
+    set problem_here to run problem_here
+    finish with run failed with after: problem_here
 
 # A syntax error at the token at `after`, reported; the parser goes on.
 flow problem_here cur as cursor and after as spot and code as text and message as text and label as text and notes as list of text, gives spot:
@@ -573,7 +593,8 @@ flow is_reserved code as text, gives yes/no:
 flow describe cur as cursor and at as integer, gives text:
     set k to run peek with at: at
     if run is_name with code: k:
-        finish with "identifier `" + (run text_at with at: at) + "`"
+        set text_at to run text_at with at: at
+        finish with "identifier `" + text_at + "`"
     when k is "text": finish with "string"
     when k is "integer" or "number": finish with "number"
     when k is "prompt": finish with "prompt block"
@@ -592,7 +613,12 @@ flow describe cur as cursor and at as integer, gives text:
 flow expected_token code as text, gives text:
     if code is "newline":
         finish with "end of line"
-    if (run lexer.is_keyword with word: code) and not (run is_name with code: code):
+    set is_keyword to run lexer.is_keyword with word: code
+    set ok to no
+    if is_keyword:
+        set is_name to run is_name with code: code
+        set ok to not is_name
+    if ok:
         finish with "keyword `" + code + "`"
     finish with "`" + code + "`"
 
@@ -609,7 +635,11 @@ flow token_range cur as cursor and at as integer, gives range:
         set e to run place_of with at: at + 1
     else if k is "newline":
         set ending to run place_of with at: cur.size
-        set added to (at > 1 and (run peek with at: at - 1) is "prompt") or (start.line is ending.line and start.col is ending.col)
+        set ok to no
+        if at > 1:
+            set peek to run peek with at: at - 1
+            set ok to peek is "prompt"
+        set added to ok or (start.line is ending.line and start.col is ending.col)
         if not added:
             set e to { line: start.line + 1, col: 1 }
     finish with range:
@@ -627,9 +657,12 @@ flow nothing after as spot, gives parsed:
 
 # The token `code`, or an error.
 flow expect_token cur as cursor and after as spot and code as text, gives word_read:
-    if (run peek with at: after.at) is code:
+    set peek to run peek with at: after.at
+    if peek is code:
         finish with run word_of with text: "", after: { at: after.at + 1, errors: after.errors }
-    finish with run word_failed with after: (run error with expected: (run expected_token)).next
+    set expected_token to run expected_token
+    set error to run error with expected: expected_token
+    finish with run word_failed with after: error.next
 
 flow end_of_line cur as cursor and after as spot, gives word_read:
     set k to run peek with at: after.at
@@ -637,25 +670,32 @@ flow end_of_line cur as cursor and after as spot, gives word_read:
         finish with run word_of with text: "", after: { at: after.at + 1, errors: after.errors }
     if k is "eof" or k is "dedent":
         finish with run word_of with text: ""
-    finish with run word_failed with after: (run error with expected: "end of line").next
+    set error to run error with expected: "end of line"
+    finish with run word_failed with after: error.next
 
 # A name. A keyword is not a name (E0102). It starts at `after`; where it
 # ends is `run end_of with at: name.next.at - 1`.
 flow ident cur as cursor and after as spot, gives word_read:
     set k to run peek with at: after.at
     if run is_name with code: k:
-        finish with run word_of with text: (run text_at with at: after.at), after: { at: after.at + 1, errors: after.errors }
+        set text_at to run text_at with at: after.at
+        finish with run word_of with text: text_at, after: { at: after.at + 1, errors: after.errors }
     if run is_reserved with code: k:
-        finish with run word_failed with after: (run reserved).next
+        set reserved to run reserved
+        finish with run word_failed with after: reserved.next
     if run lexer.is_keyword with word: k:
-        finish with run word_failed with after: (run error_with with code: "E0102", message: "`" + k + "` is a keyword and cannot be used as a name", label: "", notes: ["pick another name, for example by adding a word: `my_" + k + "`"]).next
-    finish with run word_failed with after: (run error with expected: "a name").next
+        set error_with to run error_with with code: "E0102", message: "`" + k + "` is a keyword and cannot be used as a name", label: "", notes: ["pick another name, for example by adding a word: `my_" + k + "`"]
+        finish with run word_failed with after: error_with.next
+    set error to run error with expected: "a name"
+    finish with run word_failed with after: error.next
 
 # An answer of a choice: a name, or a quoted label (`"needs reply"`), kept
 # verbatim.
 flow label cur as cursor and after as spot, gives word_read:
-    if (run peek with at: after.at) is "text":
-        finish with run word_of with text: (run text_at with at: after.at), after: { at: after.at + 1, errors: after.errors }
+    set peek to run peek with at: after.at
+    if peek is "text":
+        set text_at to run text_at with at: after.at
+        finish with run word_of with text: text_at, after: { at: after.at + 1, errors: after.errors }
     finish with run ident
 
 # A dotted name, `billing.handle.assess`, joined with dots.
@@ -665,9 +705,20 @@ flow qual_name cur as cursor and after as spot, gives word_read:
         finish with first
     set text to first.text
     set s to first.next
-    repeat while (run peek with at: s.at) is "." and (run is_name with code: (run peek with at: s.at + 1)):
-        set text to text + "." + (run text_at with at: s.at + 1)
+    set peek to run peek with at: s.at
+    set ok to no
+    if peek is ".":
+        set peek_2 to run peek with at: s.at + 1
+        set ok to run is_name with code: peek_2
+    repeat while ok:
+        set text_at to run text_at with at: s.at + 1
+        set text to text + "." + text_at
         set s to { at: s.at + 2, errors: s.errors }
+        set peek to run peek with at: s.at
+        set ok to no
+        if peek is ".":
+            set peek_2 to run peek with at: s.at + 1
+            set ok to run is_name with code: peek_2
     finish with run word_of with after: s
 
 # Where a node ends whose first token was read at `start` and whose last
@@ -684,17 +735,22 @@ flow name_range cur as cursor and start as integer and after as spot, gives rang
 # Skip the rest of a line and every block indented under it.
 flow recover_line cur as cursor and after as spot, gives spot:
     set at to after.at
-    repeat while (run peek with at: at) is not one of "newline", "eof", "dedent":
+    set peek to run peek with at: at
+    repeat while peek is not one of "newline", "eof", "dedent":
         set at to at + 1
-    if (run peek with at: at) is "newline":
+        set peek to run peek with at: at
+    set peek to run peek with at: at
+    if peek is "newline":
         set at to at + 1
     set k to run peek with at: at
     repeat while k is "indent" or k is "prompt":
         if k is "indent":
-            set at to (run skip_block with after: { at: at, errors: after.errors }).at
+            set skip_block to run skip_block with after: { at: at, errors: after.errors }
+            set at to skip_block.at
         else:
             set at to at + 1
-            if (run peek with at: at) is "newline":
+            set peek to run peek with at: at
+            if peek is "newline":
                 set at to at + 1
         set k to run peek with at: at
     finish with spot:
@@ -726,8 +782,10 @@ flow statement_block cur as cursor and after as spot, gives body_read:
     set opened to run expect_token with code: "newline"
     if not opened.ok:
         finish with run body_failed with after: opened.next
-    if (run peek with at: opened.next.at) is not "indent":
-        finish with run body_failed with after: (run error with after: opened.next, expected: "an indented block").next
+    set peek to run peek with at: opened.next.at
+    if peek is not "indent":
+        set error to run error with after: opened.next, expected: "an indented block"
+        finish with run body_failed with after: error.next
     set s to { at: opened.next.at + 1, errors: opened.next.errors }
     set statements to []
     set k to run peek with at: s.at
@@ -752,7 +810,8 @@ flow block_of cur as cursor and after as spot and kind as text, gives parsed:
     set opened to run expect_token with code: "newline"
     if not opened.ok:
         finish with run failed with after: opened.next
-    if (run peek with at: opened.next.at) is not "indent":
+    set peek to run peek with at: opened.next.at
+    if peek is not "indent":
         finish with run error with after: opened.next, expected: "an indented block"
     set s to { at: opened.next.at + 1, errors: opened.next.errors }
     # The nodes of each line, in the list of their sort.
@@ -772,23 +831,23 @@ flow block_of cur as cursor and after as spot and kind as text, gives parsed:
             set line to run block_line with after: s
             if line.ok:
                 when kind is "options":
-                    for each n in value_or(line.options, []):
+                    for each n in line.options otherwise []:
                         add n to options
                 when kind is "value":
-                    for each n in value_or(line.values, []):
+                    for each n in line.values otherwise []:
                         add n to values
                 when kind is "test":
                     add line.node to lines
-                    for each n in value_or(line.test_inputs, []):
+                    for each n in line.test_inputs otherwise []:
                         add n to test_inputs
-                    for each n in value_or(line.pretends, []):
+                    for each n in line.pretends otherwise []:
                         add n to pretends
-                    for each n in value_or(line.expectations, []):
+                    for each n in line.expectations otherwise []:
                         add n to expectations
-                    for each n in value_or(line.results, []):
+                    for each n in line.results otherwise []:
                         add n to results
                 otherwise:
-                    for each n in value_or(line.fields, []):
+                    for each n in line.fields otherwise []:
                         add n to fields
                 set s to line.next
             else:
@@ -796,7 +855,8 @@ flow block_of cur as cursor and after as spot and kind as text, gives parsed:
         set k to run peek with at: s.at
     if k is "dedent":
         set s to { at: s.at + 1, errors: s.errors }
-    finish with (run nothing with after: s) with nodes: lines, fields: fields, options: options, values: values, test_inputs: test_inputs, pretends: pretends, expectations: expectations, results: results
+    set nothing to run nothing with after: s
+    finish with nothing with nodes: lines, fields: fields, options: options, values: values, test_inputs: test_inputs, pretends: pretends, expectations: expectations, results: results
 
 # One line of a block: its nodes, in the list of their sort.
 flow block_line cur as cursor and after as spot and kind as text, gives parsed:
@@ -823,7 +883,11 @@ flow declaration cur as cursor and after as spot, gives parsed:
             set k2 to run peek with at: after.at + 1
             if k2 is "has":
                 finish with run record_declaration
-            if k2 is "is" and (run peek with at: after.at + 2) is "one":
+            set ok to no
+            if k2 is "is":
+                set peek to run peek with at: after.at + 2
+                set ok to peek is "one"
+            if ok:
                 finish with run choice_declaration
         if run is_reserved with code: k:
             finish with run reserved
@@ -835,17 +899,21 @@ flow declaration cur as cursor and after as spot, gives parsed:
 flow use_declaration cur as cursor and after as spot, gives parsed:
     set start to run place_of with at: after.at
     set s to { at: after.at + 1, errors: after.errors }
-    if (run peek with at: s.at) is not "/":
+    set peek to run peek with at: s.at
+    if peek is not "/":
         finish with run error_with with after: s, code: "E0104", message: "a module path starts with `/` (the project root)", label: "", notes: ["for example `use /support/billing`"]
     set path to ""
-    repeat while (run peek with at: s.at) is "/":
+    set peek to run peek with at: s.at
+    repeat while peek is "/":
         set segment to run path_segment with after: { at: s.at + 1, errors: s.errors }
         if not segment.ok:
             finish with run failed with after: segment.next
         set path to path + "/" + segment.text
         set s to segment.next
+        set peek to run peek with at: s.at
     set alias to missing
-    if (run peek with at: s.at) is "as":
+    set peek to run peek with at: s.at
+    if peek is "as":
         set name to run ident with after: { at: s.at + 1, errors: s.errors }
         if not name.ok:
             finish with run failed with after: name.next
@@ -865,12 +933,14 @@ flow path_segment cur as cursor and after as spot, gives word_read:
         finish with first
     set text to first.text
     set s to first.next
-    repeat while (run peek with at: s.at) is "-":
+    set peek to run peek with at: s.at
+    repeat while peek is "-":
         set more to run segment_part with after: { at: s.at + 1, errors: s.errors }, expected: "a name after `-`"
         if not more.ok:
             finish with more
         set text to text + "-" + more.text
         set s to more.next
+        set peek to run peek with at: s.at
     finish with run word_of with after: s
 
 # A name, or a number written back from its value (`007` is `7`).
@@ -878,11 +948,14 @@ flow segment_part cur as cursor and after as spot and expected as text, gives wo
     set k to run peek with at: after.at
     set s to { at: after.at + 1, errors: after.errors }
     if run is_name with code: k:
-        finish with run word_of with text: (run text_at with at: after.at), after: s
+        set text_at to run text_at with at: after.at
+        finish with run word_of with text: text_at, after: s
     if k is "integer":
-        set value to run integer_value with digits: (run text_at with at: after.at)
-        finish with run word_of with text: text_of(value), after: s
-    finish with run word_failed with after: (run error).next
+        set text_at to run text_at with at: after.at
+        set value to run integer_value with digits: text_at
+        finish with run word_of with text: value as text, after: s
+    set error to run error
+    finish with run word_failed with after: error.next
 
 # `knowledge policy from "docs/policy.md"`
 flow knowledge_declaration cur as cursor and after as spot, gives parsed:
@@ -893,7 +966,8 @@ flow knowledge_declaration cur as cursor and after as spot, gives parsed:
     set word to run expect_token with after: name.next, code: "from"
     if not word.ok:
         finish with run failed with after: word.next
-    if (run peek with at: word.next.at) is not "text":
+    set peek to run peek with at: word.next.at
+    if peek is not "text":
         finish with run error with after: word.next, expected: "a file path in quotes"
     set path to run text_at with at: word.next.at
     set ended to run end_of_line with after: { at: word.next.at + 1, errors: word.next.errors }
@@ -918,7 +992,7 @@ flow record_declaration cur as cursor and after as spot, gives parsed:
     if not fields.ok:
         finish with fields
     set e to run last_end with at: fields.next.at
-    finish with run read_declaration with n: { kind: "record_type", line: start.line, col: start.col, end_line: e.line, end_col: e.col, name: name.text, fields: value_or(fields.fields, []) }, after: fields.next
+    finish with run read_declaration with n: { kind: "record_type", line: start.line, col: start.col, end_line: e.line, end_col: e.col, name: name.text, fields: fields.fields otherwise [] }, after: fields.next
 
 # `tags: list of text "the tags", optional`. The description may come
 # before or after `, optional`.
@@ -935,20 +1009,29 @@ flow field_decl cur as cursor and after as spot, gives parsed:
         finish with type
     set s to type.next
     set description to missing
-    if (run peek with at: s.at) is "text":
+    set peek to run peek with at: s.at
+    if peek is "text":
         set description to run text_at with at: s.at
         set s to { at: s.at + 1, errors: s.errors }
-    set optional to (run peek with at: s.at) is "," and (run peek with at: s.at + 1) is "optional"
+    set peek to run peek with at: s.at
+    set optional to no
+    if peek is ",":
+        set peek_2 to run peek with at: s.at + 1
+        set optional to peek_2 is "optional"
     if optional:
         set s to { at: s.at + 2, errors: s.errors }
-    if description is missing and (run peek with at: s.at) is "text":
+    set ok to no
+    if description is missing:
+        set peek to run peek with at: s.at
+        set ok to peek is "text"
+    if ok:
         set description to run text_at with at: s.at
         set s to { at: s.at + 1, errors: s.errors }
     set ended to run end_of_line with after: s
     if not ended.ok:
         finish with run failed with after: ended.next
     set e to run last_end with at: ended.next.at
-    finish with run read_field with n: checker.field_decl { kind: "field_decl", line: start.line, col: start.col, end_line: e.line, end_col: e.col, name: name.text, type: value_or(type.types, [])[1], optional: optional, description: description }, after: ended.next
+    finish with run read_field with n: checker.field_decl { kind: "field_decl", line: start.line, col: start.col, end_line: e.line, end_col: e.col, name: name.text, type: (type.types otherwise [])[1], optional: optional, description: description }, after: ended.next
 
 # `mood is one of:` and its options.
 flow choice_declaration cur as cursor and after as spot, gives parsed:
@@ -966,7 +1049,7 @@ flow choice_declaration cur as cursor and after as spot, gives parsed:
     if not options.ok:
         finish with options
     set e to run last_end with at: options.next.at
-    finish with run read_declaration with n: { kind: "choice_type", line: start.line, col: start.col, end_line: e.line, end_col: e.col, name: name.text, options: value_or(options.options, []) }, after: options.next
+    finish with run read_declaration with n: { kind: "choice_type", line: start.line, col: start.col, end_line: e.line, end_col: e.col, name: name.text, options: options.options otherwise [] }, after: options.next
 
 # One line of options: `calm "no rush", angry, "very upset"`, or one option
 # with a block of fields: `ask has:`.
@@ -981,29 +1064,38 @@ flow option_line cur as cursor and after as spot, gives parsed:
             finish with run failed with after: name.next
         set s to name.next
         set description to missing
-        if (run peek with at: s.at) is "text":
+        set peek to run peek with at: s.at
+        if peek is "text":
             set description to run text_at with at: s.at
             set s to { at: s.at + 1, errors: s.errors }
         # `ask has:` and a block of fields (advanced). The block ends the
         # line.
-        if (run peek with at: s.at) is "has" and (run peek with at: s.at + 1) is ":":
+        set peek to run peek with at: s.at
+        set ok to no
+        if peek is "has":
+            set peek_2 to run peek with at: s.at + 1
+            set ok to peek_2 is ":"
+        if ok:
             set fields to run block_of with after: { at: s.at + 2, errors: s.errors }, kind: "field"
             if not fields.ok:
                 finish with fields
             set e to run last_end with at: fields.next.at
             set at to run place_of with at: start
-            add checker.option { kind: "option", line: at.line, col: at.col, end_line: e.line, end_col: e.col, name: name.text, description: description, fields: value_or(fields.fields, []) } to options
-            finish with (run nothing with after: fields.next) with options: options
+            add checker.option { kind: "option", line: at.line, col: at.col, end_line: e.line, end_col: e.col, name: name.text, description: description, fields: fields.fields otherwise [] } to options
+            set nothing to run nothing with after: fields.next
+            finish with nothing with options: options
         set e to run last_end with at: s.at
         set at to run place_of with at: start
         add checker.option { kind: "option", line: at.line, col: at.col, end_line: e.line, end_col: e.col, name: name.text, description: description, fields: missing } to options
-        set more to (run peek with at: s.at) is ","
+        set peek to run peek with at: s.at
+        set more to peek is ","
         if more:
             set s to { at: s.at + 1, errors: s.errors }
     set ended to run end_of_line with after: s
     if not ended.ok:
         finish with run failed with after: ended.next
-    finish with (run nothing with after: ended.next) with options: options
+    set nothing to run nothing with after: ended.next
+    finish with nothing with options: options
 
 # A type: `text`, `yes/no`, `list of x`, `table of x`, `billing.assessment`,
 # and, only after `answer is` (`one_of`), `one of a, b, c`.
@@ -1011,19 +1103,23 @@ flow type_of cur as cursor and after as spot and one_of as yes/no, gives parsed:
     set start to run place_of with at: after.at
     set k to run peek with at: after.at
     set k2 to run peek with at: after.at + 1
-    if k is "yes" and k2 is "/" and (run peek with at: after.at + 2) is "no":
+    set ok to no
+    if k is "yes" and k2 is "/":
+        set peek to run peek with at: after.at + 2
+        set ok to peek is "no"
+    if ok:
         set e to run end_of with at: after.at + 2
         finish with run read_type with n: { kind: "yes_no_type", line: start.line, col: start.col, end_line: e.line, end_col: e.col }, after: { at: after.at + 3, errors: after.errors }
     if k is "list" and k2 is "of":
         set item to run type_of with after: { at: after.at + 2, errors: after.errors }, one_of: no
         if not item.ok:
             finish with item
-        finish with run read_type with n: { kind: "list_type", line: start.line, col: start.col, end_line: item.node.end_line, end_col: item.node.end_col, item: value_or(item.types, [])[1] }, after: item.next
+        finish with run read_type with n: { kind: "list_type", line: start.line, col: start.col, end_line: item.node.end_line, end_col: item.node.end_col, item: (item.types otherwise [])[1] }, after: item.next
     if k is "table" and k2 is "of":
         set item to run type_of with after: { at: after.at + 2, errors: after.errors }, one_of: no
         if not item.ok:
             finish with item
-        finish with run read_type with n: { kind: "table_type", line: start.line, col: start.col, end_line: item.node.end_line, end_col: item.node.end_col, item: value_or(item.types, [])[1] }, after: item.next
+        finish with run read_type with n: { kind: "table_type", line: start.line, col: start.col, end_line: item.node.end_line, end_col: item.node.end_col, item: (item.types otherwise [])[1] }, after: item.next
     if k is "one" and k2 is "of":
         if not one_of:
             set here to run problem_here with code: "E0115", message: "`one of` here needs its own declaration", label: "", notes: ["declare it with `<name> is one of:` and use the name; inline `one of` is only for `answer is`"]
@@ -1034,10 +1130,20 @@ flow type_of cur as cursor and after as spot and one_of as yes/no, gives parsed:
         set options to [name.text]
         set s to name.next
         # A comma followed by `using` or `with` ends the options.
-        repeat while (run peek with at: s.at) is "," and (run is_option with code: (run peek with at: s.at + 1)):
+        set peek to run peek with at: s.at
+        set ok to no
+        if peek is ",":
+            set peek_2 to run peek with at: s.at + 1
+            set ok to run is_option with code: peek_2
+        repeat while ok:
             set name to run label with after: { at: s.at + 1, errors: s.errors }
             add name.text to options
             set s to name.next
+            set peek to run peek with at: s.at
+            set ok to no
+            if peek is ",":
+                set peek_2 to run peek with at: s.at + 1
+                set ok to run is_option with code: peek_2
         set e to run last_end with at: s.at
         finish with run read_type with n: { kind: "one_of_type", line: start.line, col: start.col, end_line: e.line, end_col: e.col, options: options }, after: s
     set name to run qual_name
@@ -1051,7 +1157,10 @@ flow type_of cur as cursor and after as spot and one_of as yes/no, gives parsed:
 flow is_option code as text, gives yes/no:
     if code is "text":
         finish with yes
-    finish with code is not one of "using", "with" and (run is_name with code: code)
+    set ok to no
+    if code is not one of "using", "with":
+        set ok to run is_name with code: code
+    finish with ok
 
 # `flow handle ticket and order as b.order, gives reply:` and its body.
 flow flow_declaration cur as cursor and after as spot, gives parsed:
@@ -1061,30 +1170,38 @@ flow flow_declaration cur as cursor and after as spot, gives parsed:
         finish with run failed with after: name.next
     set s to name.next
     set inputs to []
-    if run is_name with code: (run peek with at: s.at):
+    set peek to run peek with at: s.at
+    if run is_name with code: peek:
         set more to yes
         repeat while more:
             set input to run flow_input with after: s
             if not input.ok:
                 finish with input
-            add value_or(input.inputs, [])[1] to inputs
+            add (input.inputs otherwise [])[1] to inputs
             set s to input.next
-            set more to (run peek with at: s.at) is "and"
+            set peek to run peek with at: s.at
+            set more to peek is "and"
             if more:
                 set s to { at: s.at + 1, errors: s.errors }
     set gives to missing
     set gives_optional to no
-    if (run peek with at: s.at) is ",":
+    set peek to run peek with at: s.at
+    if peek is ",":
         set word to run expect_token with after: { at: s.at + 1, errors: s.errors }, code: "gives"
         if not word.ok:
             finish with run failed with after: word.next
         set type to run type_of with after: word.next, one_of: no
         if not type.ok:
             finish with type
-        set gives to value_or(type.types, [])[1]
+        set gives to (type.types otherwise [])[1]
         set s to type.next
         # `gives text, optional`: a plain `finish` gives `missing`.
-        if (run peek with at: s.at) is "," and (run peek with at: s.at + 1) is "optional":
+        set peek to run peek with at: s.at
+        set ok to no
+        if peek is ",":
+            set peek_2 to run peek with at: s.at + 1
+            set ok to peek_2 is "optional"
+        if ok:
             set gives_optional to yes
             set s to { at: s.at + 2, errors: s.errors }
     set colon to run expect_token with after: s, code: ":"
@@ -1094,7 +1211,7 @@ flow flow_declaration cur as cursor and after as spot, gives parsed:
     if not body.ok:
         finish with run failed with after: body.next
     set e to run last_end with at: body.next.at
-    finish with run read_declaration with n: { kind: "flow", line: start.line, col: start.col, end_line: e.line, end_col: e.col, name: name.text, inputs: inputs, gives: gives, gives_optional: gives_optional, has_syntax_errors: count(body.next.errors) > count(colon.next.errors), body: body.statements }, after: body.next
+    finish with run read_declaration with n: { kind: "flow", line: start.line, col: start.col, end_line: e.line, end_col: e.col, name: name.text, inputs: inputs, gives: gives, gives_optional: gives_optional, has_syntax_errors: count of body.next.errors > count of colon.next.errors, body: body.statements }, after: body.next
 
 # `order as b.order`, or just `ticket`.
 flow flow_input cur as cursor and after as spot, gives parsed:
@@ -1102,12 +1219,13 @@ flow flow_input cur as cursor and after as spot, gives parsed:
     if not name.ok:
         finish with run failed with after: name.next
     set at to run name_range with start: after.at, after: name.next
-    if (run peek with at: name.next.at) is not "as":
+    set peek to run peek with at: name.next.at
+    if peek is not "as":
         finish with run read_input with n: checker.input { kind: "input", line: at.line, col: at.col, end_line: at.end_line, end_col: at.end_col, name: name.text, type: missing }, after: name.next
     set type to run type_of with after: { at: name.next.at + 1, errors: name.next.errors }, one_of: no
     if not type.ok:
         finish with type
-    finish with run read_input with n: checker.input { kind: "input", line: at.line, col: at.col, end_line: type.node.end_line, end_col: type.node.end_col, name: name.text, type: value_or(type.types, [])[1] }, after: type.next
+    finish with run read_input with n: checker.input { kind: "input", line: at.line, col: at.col, end_line: type.node.end_line, end_col: type.node.end_col, name: name.text, type: (type.types otherwise [])[1] }, after: type.next
 
 
 # ----- statements -----
@@ -1141,17 +1259,25 @@ flow statement cur as cursor and after as spot, gives statement_read:
     when k is "finish": finish with run finish_statement
     when k is "stop": finish with run stop_statement
     when k is "otherwise":
-        finish with run statement_failed with after: (run error_with with code: "E0113", message: "`otherwise` without `when` lines right above it", label: "", notes: []).next
+        set error_with to run error_with with code: "E0113", message: "`otherwise` without `when` lines right above it", label: "", notes: []
+        finish with run statement_failed with after: error_with.next
     when k is "else":
-        finish with run statement_failed with after: (run error_with with code: "E0113", message: "`else` without an `if` right above it", label: "", notes: []).next
+        set error_with to run error_with with code: "E0113", message: "`else` without an `if` right above it", label: "", notes: []
+        finish with run statement_failed with after: error_with.next
     when k is "test" or "pretend" or "expect":
-        finish with run statement_failed with after: (run error_with with code: "E0107", message: "`" + k + "` belongs in a `test`, not inside a flow", label: "", notes: []).next
+        set error_with to run error_with with code: "E0107", message: "`" + k + "` belongs in a `test`, not inside a flow", label: "", notes: []
+        finish with run statement_failed with after: error_with.next
     when k is "flow":
-        finish with run statement_failed with after: (run error_with with code: "E0107", message: "a flow cannot be declared inside another flow", label: "", notes: []).next
+        set error_with to run error_with with code: "E0107", message: "a flow cannot be declared inside another flow", label: "", notes: []
+        finish with run statement_failed with after: error_with.next
     otherwise:
         set k2 to run peek with at: after.at + 1
         # `remove` starts a statement only when a name or a text follows.
-        if k is "remove" and ((run is_name with code: k2) or k2 is "text"):
+        set ok to no
+        if k is "remove":
+            set is_name to run is_name with code: k2
+            set ok to (is_name or k2 is "text")
+        if ok:
             finish with run remove_statement
         if k is "hand" and k2 is "over":
             finish with run hand_over_statement
@@ -1177,7 +1303,8 @@ flow ask_statement cur as cursor and after as spot, gives statement_read:
         finish with run statement_failed with after: name.next
     set s to name.next
     set about to missing
-    if (run peek with at: s.at) is "about":
+    set peek to run peek with at: s.at
+    if peek is "about":
         set values to []
         set s to { at: s.at + 1, errors: s.errors }
         set more to yes
@@ -1187,7 +1314,8 @@ flow ask_statement cur as cursor and after as spot, gives statement_read:
                 finish with run statement_failed with after: value.next
             add value.value to values
             set s to value.next
-            set more to (run peek with at: s.at) is "and"
+            set peek to run peek with at: s.at
+            set more to peek is "and"
             if more:
                 set s to { at: s.at + 1, errors: s.errors }
         set about to values
@@ -1202,7 +1330,8 @@ flow ask_statement cur as cursor and after as spot, gives statement_read:
     set s to answer_type.next
     set using to missing
     set documents to []
-    repeat while (run peek with at: s.at) is ",":
+    set peek to run peek with at: s.at
+    repeat while peek is ",":
         set k to run peek with at: s.at + 1
         set s to { at: s.at + 2, errors: s.errors }
         if k is "using":
@@ -1219,29 +1348,34 @@ flow ask_statement cur as cursor and after as spot, gives statement_read:
                     finish with run statement_failed with after: document.next
                 add document.text to documents
                 set s to document.next
-                set more to (run peek with at: s.at) is "and"
+                set peek to run peek with at: s.at
+                set more to peek is "and"
                 if more:
                     set s to { at: s.at + 1, errors: s.errors }
         else:
-            finish with run statement_failed with after: (run error with after: { at: s.at - 1, errors: s.errors }, expected: "`using` or `with`").next
+            set error to run error with after: { at: s.at - 1, errors: s.errors }, expected: "`using` or `with`"
+            finish with run statement_failed with after: error.next
+        set peek to run peek with at: s.at
     for each code in [":", "newline"]:
         set word to run expect_token with after: s, code: code
         if not word.ok:
             finish with run statement_failed with after: word.next
         set s to word.next
     set prompt to ""
-    if (run peek with at: s.at) is "prompt":
+    set peek to run peek with at: s.at
+    if peek is "prompt":
         set prompt to run text_at with at: s.at
         set s to { at: s.at + 1, errors: s.errors }
-        if (run peek with at: s.at) is "newline":
+        set peek to run peek with at: s.at
+        if peek is "newline":
             set s to { at: s.at + 1, errors: s.errors }
-    if trim(prompt) is "":
+    if prompt trimmed is "":
         # An `ask` with no prompt (E0109) is kept, with an empty prompt.
         set prompt to ""
         set at to run name_range with start: after.at + 1, after: name.next
         set s to run problem_at with after: s, code: "E0109", message: "`ask " + name.text + "` has no prompt", label: "", notes: ["write the prompt as an indented block under the `ask` line"]
     set e to run last_end with at: s.at
-    finish with run statement_of with n: { kind: "ask", line: start.line, col: start.col, end_line: e.line, end_col: e.col, name: name.text, about: about, answer: value_or(answer_type.types, [])[1], using: using, with: documents, prompt: prompt }, after: s
+    finish with run statement_of with n: { kind: "ask", line: start.line, col: start.col, end_line: e.line, end_col: e.col, name: name.text, about: about, answer: (answer_type.types otherwise [])[1], using: using, with: documents, prompt: prompt }, after: s
 
 # `set total to price * 2`, or `set prices["apple"] to 3` for a key of a
 # table.
@@ -1250,7 +1384,8 @@ flow set_statement cur as cursor and after as spot, gives statement_read:
     set name to run ident with after: { at: after.at + 1, errors: after.errors }
     if not name.ok:
         finish with run statement_failed with after: name.next
-    if (run peek with at: name.next.at) is "[":
+    set peek to run peek with at: name.next.at
+    if peek is "[":
         set key to run expression with after: { at: name.next.at + 1, errors: name.next.errors }, whole: "", in_list: no
         if not key.ok:
             finish with run statement_failed with after: key.next
@@ -1280,12 +1415,23 @@ flow add_statement cur as cursor and after as spot, gives statement_read:
     set k to run peek with at: s.at
     set type to missing
     set block to no
-    if k is "to" and (run block_after with at: s.at + 1):
+    set ok to no
+    if k is "to":
+        set ok to run block_after with at: s.at + 1
+    if ok:
         set block to yes
-    else if (run is_name with code: k) and (run peek with at: s.at + 1) is "to" and (run block_after with at: s.at + 2):
-        set block to yes
-        set type to run text_at with at: s.at
-        set s to { at: s.at + 1, errors: s.errors }
+    else:
+        set is_name to run is_name with code: k
+        set ok to no
+        if is_name:
+            set peek to run peek with at: s.at + 1
+            set ok to peek is "to"
+        if ok:
+            set ok to run block_after with at: s.at + 2
+        if ok:
+            set block to yes
+            set type to run text_at with at: s.at
+            set s to { at: s.at + 1, errors: s.errors }
     if block:
         # The record starts at the word `to`.
         set value_start to run place_of with at: s.at
@@ -1295,7 +1441,7 @@ flow add_statement cur as cursor and after as spot, gives statement_read:
         if not fields.ok:
             finish with run statement_failed with after: fields.next
         set e to run last_end with at: fields.next.at
-        finish with run statement_of with n: { kind: "add", line: start.line, col: start.col, end_line: e.line, end_col: e.col, value: { kind: "record", line: value_start.line, col: value_start.col, end_line: e.line, end_col: e.col, type: type, fields: value_or(fields.values, []) }, list: list_name.text }, after: fields.next
+        finish with run statement_of with n: { kind: "add", line: start.line, col: start.col, end_line: e.line, end_col: e.col, value: { kind: "record", line: value_start.line, col: value_start.col, end_line: e.line, end_col: e.col, type: type, fields: fields.values otherwise [] }, list: list_name.text }, after: fields.next
     set value to run expression with after: s, whole: "value", in_list: no
     if not value.ok:
         finish with run statement_failed with after: value.next
@@ -1331,7 +1477,16 @@ flow remove_statement cur as cursor and after as spot, gives statement_read:
 
 # A name, a `:` and the end of the line: a block of fields comes next.
 flow block_after cur as cursor and at as integer, gives yes/no:
-    finish with (run is_name with code: (run peek with at: at)) and (run peek with at: at + 1) is ":" and (run peek with at: at + 2) is "newline"
+    set peek to run peek with at: at
+    set is_name to run is_name with code: peek
+    set ok to no
+    if is_name:
+        set peek_2 to run peek with at: at + 1
+        set ok to peek_2 is ":"
+    if ok:
+        set peek_3 to run peek with at: at + 2
+        set ok to peek_3 is "newline"
+    finish with ok
 
 # `repeat while n < 3:` and its body.
 flow repeat_statement cur as cursor and after as spot, gives statement_read:
@@ -1366,9 +1521,11 @@ flow if_statement cur as cursor and after as spot, gives statement_read:
         finish with run statement_failed with after: body.next
     set s to body.next
     set else_body to missing
-    if (run peek with at: s.at) is "else":
+    set peek to run peek with at: s.at
+    if peek is "else":
         set s to { at: s.at + 1, errors: s.errors }
-        if (run peek with at: s.at) is "if":
+        set peek to run peek with at: s.at
+        if peek is "if":
             set inner to run if_statement with after: s
             if not inner.ok:
                 finish with inner
@@ -1402,14 +1559,16 @@ flow when_header cur as cursor and after as spot, gives parsed:
             finish with run failed with after: value.next
         add value.value to values
         set s to value.next
-        set more to (run peek with at: s.at) is "or"
+        set peek to run peek with at: s.at
+        set more to peek is "or"
         if more:
             set s to { at: s.at + 1, errors: s.errors }
     set colon to run expect_token with after: s, code: ":"
     if not colon.ok:
         finish with run failed with after: colon.next
     set v to subject.value
-    finish with (run nothing with after: colon.next) with node: { kind: "value", line: v.line, col: v.col, end_line: v.end_line, end_col: v.end_col }, exprs: values, text: subject.text
+    set nothing to run nothing with after: colon.next
+    finish with nothing with node: { kind: "value", line: v.line, col: v.col, end_line: v.end_line, end_col: v.end_col }, exprs: values, text: subject.text
 
 # Consecutive `when` lines on the same subject, then `otherwise:`.
 flow when_statement cur as cursor and after as spot, gives statement_read:
@@ -1426,9 +1585,10 @@ flow when_statement cur as cursor and after as spot, gives statement_read:
     if not body.ok:
         finish with run statement_failed with after: body.next
     set e to run last_end with at: body.next.at
-    set arms to [statements.when_arm { kind: "when_arm", line: start.line, col: start.col, end_line: e.line, end_col: e.col, values: part(header.exprs, 2, count(header.exprs)), body: body.statements }]
+    set arms to [statements.when_arm { kind: "when_arm", line: start.line, col: start.col, end_line: e.line, end_col: e.col, values: items 2 to count of header.exprs of header.exprs, body: body.statements }]
     set s to body.next
-    set more to (run peek with at: s.at) is "when"
+    set peek to run peek with at: s.at
+    set more to peek is "when"
     repeat while more:
         # A `when` on another subject starts a new statement.
         set arm_start to run place_of with at: s.at
@@ -1439,11 +1599,13 @@ flow when_statement cur as cursor and after as spot, gives statement_read:
             if not arm_body.ok:
                 finish with run statement_failed with after: arm_body.next
             set e to run last_end with at: arm_body.next.at
-            add statements.when_arm { kind: "when_arm", line: arm_start.line, col: arm_start.col, end_line: e.line, end_col: e.col, values: part(next.exprs, 2, count(next.exprs)), body: arm_body.statements } to arms
+            add statements.when_arm { kind: "when_arm", line: arm_start.line, col: arm_start.col, end_line: e.line, end_col: e.col, values: items 2 to count of next.exprs of next.exprs, body: arm_body.statements } to arms
             set s to arm_body.next
-            set more to (run peek with at: s.at) is "when"
+            set peek to run peek with at: s.at
+            set more to peek is "when"
     set otherwise_body to missing
-    if (run peek with at: s.at) is "otherwise":
+    set peek to run peek with at: s.at
+    if peek is "otherwise":
         set other to run block_after_colon with after: { at: s.at + 1, errors: s.errors }
         if not other.ok:
             finish with run statement_failed with after: other.next
@@ -1489,7 +1651,8 @@ flow for_statement cur as cursor and after as spot, gives statement_read:
         set e to run last_end with at: body.next.at
         finish with run statement_of with n: { kind: "for_range", line: start.line, col: start.col, end_line: e.line, end_col: e.col, variable: variable.text, from: low.value, to: high.value, body: body.statements }, after: body.next
     if k is not "in":
-        finish with run statement_failed with after: (run error with after: variable.next, expected: "`in` or `from`").next
+        set error to run error with after: variable.next, expected: "`in` or `from`"
+        finish with run statement_failed with after: error.next
     set items to run expression with after: s, whole: "value", in_list: no
     if not items.ok:
         finish with run statement_failed with after: items.next
@@ -1503,7 +1666,8 @@ flow for_statement cur as cursor and after as spot, gives statement_read:
 flow finish_statement cur as cursor and after as spot, gives statement_read:
     set start to run place_of with at: after.at
     set s to { at: after.at + 1, errors: after.errors }
-    if (run peek with at: s.at) is "with":
+    set peek to run peek with at: s.at
+    if peek is "with":
         set value to run value_line with after: { at: s.at + 1, errors: s.errors }
         if not value.ok:
             finish with run statement_failed with after: value.next
@@ -1562,12 +1726,32 @@ flow value_line cur as cursor and after as spot, gives value_read:
 # Whether a record is written as a block at `at`: a type name, a `:` and a
 # block of fields under it (`reply:`).
 flow record_block_at cur as cursor and at as integer, gives yes/no:
-    if not (run is_name with code: (run peek with at: at)):
+    set peek to run peek with at: at
+    set is_name to run is_name with code: peek
+    if not is_name:
         finish with no
     set i to at + 1
-    repeat while (run peek with at: i) is "." and (run is_name with code: (run peek with at: i + 1)):
+    set peek to run peek with at: i
+    set ok to no
+    if peek is ".":
+        set peek_2 to run peek with at: i + 1
+        set ok to run is_name with code: peek_2
+    repeat while ok:
         set i to i + 2
-    finish with (run peek with at: i) is ":" and (run peek with at: i + 1) is "newline" and (run peek with at: i + 2) is "indent"
+        set peek to run peek with at: i
+        set ok to no
+        if peek is ".":
+            set peek_2 to run peek with at: i + 1
+            set ok to run is_name with code: peek_2
+    set peek to run peek with at: i
+    set ok to no
+    if peek is ":":
+        set peek_2 to run peek with at: i + 1
+        set ok to peek_2 is "newline"
+    if ok:
+        set peek_3 to run peek with at: i + 2
+        set ok to peek_3 is "indent"
+    finish with ok
 
 # `reply:` and a block of fields, as a record with that type, where
 # `record_block_at` says there is one.
@@ -1579,7 +1763,7 @@ flow record_block cur as cursor and after as spot, gives value_read:
         finish with run value_failed with after: fields.next
     set start to run place_of with at: after.at
     set e to run last_end with at: fields.next.at
-    finish with run value_of with n: { kind: "record", line: start.line, col: start.col, end_line: e.line, end_col: e.col, type: type.text, fields: value_or(fields.values, []) }, after: fields.next
+    finish with run value_of with n: { kind: "record", line: start.line, col: start.col, end_line: e.line, end_col: e.col, type: type.text, fields: fields.values otherwise [] }, after: fields.next
 
 # One line of a record block: `field: value`, or `field:` and a block of
 # fields under it.
@@ -1599,13 +1783,14 @@ flow field_value cur as cursor and after as spot, gives parsed:
 # After `name:` in a record block or a test: a block of fields under it (a
 # record with no type, placed at `start`), or the rest of the line.
 flow value_or_block cur as cursor and after as spot and start as place, gives value_read:
-    if (run peek with at: after.at) is not "newline":
+    set peek to run peek with at: after.at
+    if peek is not "newline":
         finish with run value_line
     set fields to run block_of with kind: "value"
     if not fields.ok:
         finish with run value_failed with after: fields.next
     set e to run last_end with at: fields.next.at
-    finish with run value_of with n: { kind: "record", line: start.line, col: start.col, end_line: e.line, end_col: e.col, type: missing, fields: value_or(fields.values, []) }, after: fields.next
+    finish with run value_of with n: { kind: "record", line: start.line, col: start.col, end_line: e.line, end_col: e.col, type: missing, fields: fields.values otherwise [] }, after: fields.next
 
 
 # ----- tests -----
@@ -1614,12 +1799,14 @@ flow value_or_block cur as cursor and after as spot and start as place, gives va
 flow test_declaration cur as cursor and after as spot, gives parsed:
     set start to run place_of with at: after.at
     set s to { at: after.at + 1, errors: after.errors }
-    if (run peek with at: s.at) is not "text":
+    set peek to run peek with at: s.at
+    if peek is not "text":
         finish with run error with after: s, expected: "a test name in quotes"
     set name to run text_at with at: s.at
     set s to { at: s.at + 1, errors: s.errors }
     set tested to missing
-    if (run peek with at: s.at) is "for":
+    set peek to run peek with at: s.at
+    if peek is "for":
         set flow_name to run ident with after: { at: s.at + 1, errors: s.errors }
         if not flow_name.ok:
             finish with run failed with after: flow_name.next
@@ -1634,7 +1821,7 @@ flow test_declaration cur as cursor and after as spot, gives parsed:
     set has_result to no
     set has_expectation to no
     set s to lines.next
-    for each line in value_or(lines.nodes, []):
+    for each line in lines.nodes otherwise []:
         # A second `expect` line of a kind is an error (E0110), at its
         # `expect`; the last one counts.
         set at to { line: line.line, col: line.col, end_line: line.line, end_col: line.col + 6 }
@@ -1648,12 +1835,12 @@ flow test_declaration cur as cursor and after as spot, gives parsed:
             set has_expectation to yes
     set expectation to missing
     if has_expectation:
-        set expectation to last(value_or(lines.expectations, []))
+        set expectation to last of (lines.expectations otherwise [])
     set result to missing
     if has_result:
-        set result to last(value_or(lines.results, []))
+        set result to last of (lines.results otherwise [])
     set e to run last_end with at: lines.next.at
-    finish with run read_declaration with n: { kind: "test", line: start.line, col: start.col, end_line: e.line, end_col: e.col, name: name, flow_name: tested, inputs: value_or(lines.test_inputs, []), pretends: value_or(lines.pretends, []), expectation: expectation, result: result }, after: s
+    finish with run read_declaration with n: { kind: "test", line: start.line, col: start.col, end_line: e.line, end_col: e.col, name: name, flow_name: tested, inputs: lines.test_inputs otherwise [], pretends: lines.pretends otherwise [], expectation: expectation, result: result }, after: s
 
 # One line of a test: an input, a `pretend` or an `expect`.
 flow test_line cur as cursor and after as spot, gives parsed:
@@ -1662,7 +1849,8 @@ flow test_line cur as cursor and after as spot, gives parsed:
         finish with run pretend_line
     if k is "expect":
         finish with run expect_line
-    if not (run is_name with code: k):
+    set is_name to run is_name with code: k
+    if not is_name:
         finish with run error with expected: "an input (`name: value`), `pretend` or `expect`"
     set name to run ident
     set colon to run expect_token with after: name.next, code: ":"
@@ -1697,20 +1885,25 @@ flow pretend_line cur as cursor and after as spot, gives parsed:
             finish with run failed with after: value.next
         add value.value to values
         set s to value.next
-        set more to (run peek with at: s.at) is "then"
+        set peek to run peek with at: s.at
+        set more to peek is "then"
         if more:
             set s to { at: s.at + 1, errors: s.errors }
     set ended to run end_of_line with after: s
     if not ended.ok:
         finish with run failed with after: ended.next
-    finish with run read_pretend with n: checker.pretend_line { kind: "pretend", line: start.line, col: start.col, end_line: last(values).end_line, end_col: last(values).end_col, target: target.text, values: values }, after: ended.next
+    finish with run read_pretend with n: checker.pretend_line { kind: "pretend", line: start.line, col: start.col, end_line: (last of values).end_line, end_col: (last of values).end_col, target: target.text, values: values }, after: ended.next
 
 # `expect steps: a, b.c`, `expect stop: "message"`, or `expect result:` and
 # a value, or a record as a block of fields.
 flow expect_line cur as cursor and after as spot, gives parsed:
     set start to run place_of with at: after.at
     set k to run peek with at: after.at + 1
-    if k is "name" and (run text_at with at: after.at + 1) is "result":
+    set ok to no
+    if k is "name":
+        set text_at to run text_at with at: after.at + 1
+        set ok to text_at is "result"
+    if ok:
         set k to "result"
     if k is not one of "steps", "stop", "result":
         finish with run error with after: { at: after.at + 1, errors: after.errors }, expected: "`steps:`, `stop:` or `result:`"
@@ -1719,7 +1912,8 @@ flow expect_line cur as cursor and after as spot, gives parsed:
         finish with run failed with after: colon.next
     set s to colon.next
     if k is "result":
-        if (run peek with at: s.at) is not "newline":
+        set peek to run peek with at: s.at
+        if peek is not "newline":
             set value to run value_line with after: s
         else:
             set fields to run block_of with after: s, kind: "value"
@@ -1727,10 +1921,10 @@ flow expect_line cur as cursor and after as spot, gives parsed:
                 finish with fields
             # The record starts at its first field.
             set first_at to { line: start.line, col: start.col }
-            if count(value_or(fields.values, [])) > 0:
-                set first_at to { line: first(value_or(fields.values, [])).line, col: first(value_or(fields.values, [])).col }
+            if count of (fields.values otherwise []) > 0:
+                set first_at to { line: (first of (fields.values otherwise [])).line, col: (first of (fields.values otherwise [])).col }
             set e to run last_end with at: fields.next.at
-            set value to run value_of with n: { kind: "record", line: first_at.line, col: first_at.col, end_line: e.line, end_col: e.col, type: missing, fields: value_or(fields.values, []) }, after: fields.next
+            set value to run value_of with n: { kind: "record", line: first_at.line, col: first_at.col, end_line: e.line, end_col: e.col, type: missing, fields: fields.values otherwise [] }, after: fields.next
         if not value.ok:
             finish with run failed with after: value.next
         finish with run read_result with n: checker.expect_result { kind: "expect_result", line: start.line, col: start.col, end_line: value.value.end_line, end_col: value.value.end_col, value: value.value }, after: value.next
@@ -1743,7 +1937,8 @@ flow expect_line cur as cursor and after as spot, gives parsed:
                 finish with run failed with after: step.next
             add step.text to steps
             set s to step.next
-            set more to (run peek with at: s.at) is ","
+            set peek to run peek with at: s.at
+            set more to peek is ","
             if more:
                 set s to { at: s.at + 1, errors: s.errors }
         set e to run last_end with at: s.at
@@ -1782,60 +1977,99 @@ flow expression cur as cursor and after as spot and whole as text and in_list as
     set k to run peek with at: after.at
     if k is "not" or k is "-":
         finish with run or_expression
-    set value to run postfix
+    set value to run of_phrase
     if not value.ok:
         finish with value
-    if (run peek with at: value.next.at) is not one of "or", "and", "has", "is", "==", "!=", "<", "<=", ">", ">=", "+", "-", "*", "/":
+    set peek to run peek with at: value.next.at
+    if peek is one of "or", "and", "has", "is", "==", "!=", "<", "<=", ">", ">=", "+", "-", "*", "/", "otherwise", "as", "name":
+        set value to run phrase_after with first: value
+        set value to run multiplicative_after with first: value
+        set value to run additive_after with first: value
+        set value to run comparison_after with first: value
+        set value to run otherwise_after with first: value
+        set value to run and_after with first: value
+        set value to run or_after with first: value
+    # A `run` at the start of a whole value must be all of it (E0117):
+    # `set n to run size + 1` is not clear.
+    if not value.ok or k is not "run" or whole is not one of "value", "condition" or value.value is "run":
         finish with value
-    set value to run multiplicative_after with first: value
-    set value to run additive_after with first: value
-    set value to run comparison_after with first: value
-    set value to run and_after with first: value
-    finish with run or_after with first: value
+    set target to run peek with at: after.at + 1
+    set is_name to run is_name with code: target
+    if not is_name:
+        finish with value
+    set read_run to run run_expression
+    set here to run run_inside_value with after: value.next, run_node: read_run.value
+    finish with run value_failed with after: here
 
 flow or_expression cur as cursor and after as spot and whole as text and in_list as yes/no, gives value_read:
-    finish with run or_after with first: (run and_expression)
+    set and_expression to run and_expression
+    finish with run or_after with first: and_expression
 
 # The rest of an `or` value, once its first part (`first`) is read.
 flow or_after cur as cursor and first as value_read and in_list as yes/no, gives value_read:
     set left to first
     if not left.ok:
         finish with left
-    repeat while (run peek with at: left.next.at) is "or":
+    set peek to run peek with at: left.next.at
+    repeat while peek is "or":
         set right to run and_expression with after: { at: left.next.at + 1, errors: left.next.errors }, whole: ""
         if not right.ok:
             finish with right
         # A binary node starts where its left side starts.
         set left to run value_of with n: { kind: "binary", line: left.value.line, col: left.value.col, end_line: right.value.end_line, end_col: right.value.end_col, op: "or", left: left.value, right: right.value }, after: right.next
+        set peek to run peek with at: left.next.at
     finish with left
 
 flow and_expression cur as cursor and after as spot and whole as text and in_list as yes/no, gives value_read:
-    finish with run and_after with first: (run not_expression)
+    set not_expression to run not_expression
+    finish with run and_after with first: not_expression
 
 flow and_after cur as cursor and first as value_read and in_list as yes/no, gives value_read:
     set left to first
     if not left.ok:
         finish with left
-    repeat while (run peek with at: left.next.at) is "and":
+    set peek to run peek with at: left.next.at
+    repeat while peek is "and":
         set right to run not_expression with after: { at: left.next.at + 1, errors: left.next.errors }, whole: ""
         if not right.ok:
             finish with right
         set left to run value_of with n: { kind: "binary", line: left.value.line, col: left.value.col, end_line: right.value.end_line, end_col: right.value.end_col, op: "and", left: left.value, right: right.value }, after: right.next
+        set peek to run peek with at: left.next.at
     finish with left
 
 flow not_expression cur as cursor and after as spot and whole as text and in_list as yes/no, gives value_read:
-    if (run peek with at: after.at) is not "not":
-        finish with run comparison
+    set peek to run peek with at: after.at
+    if peek is not "not":
+        finish with run otherwise_expression
     set start to run place_of with at: after.at
     set inner to run not_expression with after: { at: after.at + 1, errors: after.errors }, whole: ""
     if not inner.ok:
         finish with inner
     finish with run value_of with n: { kind: "unary", line: start.line, col: start.col, end_line: inner.value.end_line, end_col: inner.value.end_col, op: "not", value: inner.value }, after: inner.next
 
-# A comparison, `is one of`, `has`, or the value alone. Comparisons cannot
-# be chained (E0112).
+# `x otherwise d` (the built-in `value_or`): below every operator but
+# `not`, `and` and `or`, and read from the right.
+flow otherwise_expression cur as cursor and after as spot and whole as text and in_list as yes/no, gives value_read:
+    set comparison to run comparison
+    finish with run otherwise_after with first: comparison
+
+flow otherwise_after cur as cursor and first as value_read and in_list as yes/no, gives value_read:
+    if not first.ok:
+        finish with first
+    set at to first.next.at
+    set k to run peek with at: at
+    if k is not "otherwise":
+        finish with first
+    set right to run otherwise_expression with after: { at: at + 1, errors: first.next.errors }, whole: ""
+    if not right.ok:
+        finish with right
+    finish with run builtin_call with name: "value_or", word: at, from: { line: first.value.line, col: first.value.col }, to: { line: right.value.end_line, col: right.value.end_col }, arguments: [first.value, right.value], after: right.next
+
+# A comparison, `is one of`, `has`, a yes/no phrase (`t starts with p`, `c
+# is a letter`), or the value alone. Comparisons cannot be chained (E0112).
 flow comparison cur as cursor and after as spot and whole as text and in_list as yes/no, gives value_read:
-    finish with run comparison_after with first: (run additive)
+    set additive to run additive
+    finish with run comparison_after with first: additive
 
 flow comparison_after cur as cursor and first as value_read and in_list as yes/no, gives value_read:
     set left to first
@@ -1843,24 +2077,36 @@ flow comparison_after cur as cursor and first as value_read and in_list as yes/n
         finish with left
     set s to left.next
     set k to run peek with at: s.at
+    if k is "is" or k is "name":
+        set predicate to run predicate_after with first: left
+        if predicate.text is not "none":
+            finish with predicate
     if k is "has":
         set key to run additive with after: { at: s.at + 1, errors: s.errors }, whole: ""
         if not key.ok:
             finish with key
-        if run is_comparison with code: (run peek with at: key.next.at):
-            finish with run value_failed with after: (run chained with after: key.next).next
+        set peek to run peek with at: key.next.at
+        if run is_comparison with code: peek:
+            set chained to run chained with after: key.next
+            finish with run value_failed with after: chained.next
         finish with run value_of with n: { kind: "has", line: left.value.line, col: left.value.col, end_line: key.value.end_line, end_col: key.value.end_col, value: left.value, key: key.value }, after: key.next
     set op to ""
     if k is "is":
-        set negated to (run peek with at: s.at + 1) is "not"
+        set peek to run peek with at: s.at + 1
+        set negated to peek is "not"
         set skip to 0
         if negated:
             set skip to 1
-        if (run peek with at: s.at + 1 + skip) is "one" and (run peek with at: s.at + 2 + skip) is "of":
+        set peek to run peek with at: s.at + 1 + skip
+        set ok to no
+        if peek is "one":
+            set peek_2 to run peek with at: s.at + 2 + skip
+            set ok to peek_2 is "of"
+        if ok:
             set items to run one_of_items with after: { at: s.at + 3 + skip, errors: s.errors }
             if not items.ok:
                 finish with run value_failed with after: items.next
-            finish with run value_of with n: { kind: "one_of", line: left.value.line, col: left.value.col, end_line: last(items.values).end_line, end_col: last(items.values).end_col, value: left.value, items: items.values, negated: negated }, after: items.next
+            finish with run value_of with n: { kind: "one_of", line: left.value.line, col: left.value.col, end_line: (last of items.values).end_line, end_col: (last of items.values).end_col, value: left.value, items: items.values, negated: negated }, after: items.next
         set op to "=="
         if negated:
             set op to "!="
@@ -1873,9 +2119,80 @@ flow comparison_after cur as cursor and first as value_read and in_list as yes/n
     set right to run additive with after: s, whole: ""
     if not right.ok:
         finish with right
-    if run is_comparison with code: (run peek with at: right.next.at):
-        finish with run value_failed with after: (run chained with after: right.next).next
+    set peek to run peek with at: right.next.at
+    if run is_comparison with code: peek:
+        set chained to run chained with after: right.next
+        finish with run value_failed with after: chained.next
     finish with run value_of with n: { kind: "binary", line: left.value.line, col: left.value.col, end_line: right.value.end_line, end_col: right.value.end_col, op: op, left: left.value, right: right.value }, after: right.next
+
+# The yes/no phrases after a value (`starts with`, `ends with`,
+# `contains`, `is a letter`, `is not a digit`, ...), at the level of a
+# comparison (src/parser.rs, `predicate`). A result with the text `none`
+# when none follows.
+flow predicate_after cur as cursor and first as value_read and in_list as yes/no, gives value_read:
+    set at to first.next.at
+    set k to run peek with at: at
+    if k is "is":
+        set k_2 to run peek with at: at + 1
+        set skip to 0
+        if k_2 is "not":
+            set skip to 1
+        set a to run word_is with at: at + 1 + skip, word: "a"
+        if not a:
+            finish with first with text: "none"
+        set what to ""
+        set k_3 to run peek with at: at + 2 + skip
+        if k_3 is "name":
+            set what to run text_at with at: at + 2 + skip
+        set name to ""
+        when what is "letter":
+            set name to "is_letter"
+        when what is "digit":
+            set name to "is_numeric"
+        when what is "mark":
+            set name to "is_mark"
+        otherwise:
+            finish with first with text: "none"
+        set e to run end_of with at: at + 2 + skip
+        set call to run builtin_call with word: at, from: { line: first.value.line, col: first.value.col }, to: { line: e.line, col: e.col }, arguments: [first.value], after: { at: at + 3 + skip, errors: first.next.errors }
+        set value to call
+        if skip is 1:
+            set value to run value_of with n: { kind: "unary", line: first.value.line, col: first.value.col, end_line: e.line, end_col: e.col, op: "not", value: call.value }, after: call.next
+        set after_it to run peek with at: value.next.at
+        if run is_comparison with code: after_it:
+            set chained to run chained with after: value.next
+            finish with run value_failed with after: chained.next
+        finish with value
+    if k is not "name":
+        finish with first with text: "none"
+    set word to run text_at with at: at
+    set name to ""
+    set words to 1
+    if word is "contains":
+        set name to "contains"
+    else if word is "starts" or word is "ends":
+        set k_2 to run peek with at: at + 1
+        if k_2 is "with":
+            set name to word + "_with"
+            set words to 2
+    if name is "":
+        finish with first with text: "none"
+    set right to run additive with after: { at: at + words, errors: first.next.errors }, whole: ""
+    if not right.ok:
+        finish with right
+    set after_it to run peek with at: right.next.at
+    if run is_comparison with code: after_it:
+        set chained to run chained with after: right.next
+        finish with run value_failed with after: chained.next
+    finish with run builtin_call with word: at, from: { line: first.value.line, col: first.value.col }, to: { line: right.value.end_line, col: right.value.end_col }, arguments: [first.value, right.value], after: right.next
+
+# Whether the token at `at` is the name `word`.
+flow word_is cur as cursor and at as integer and word as text, gives yes/no:
+    set k to run peek with at: at
+    if k is not "name":
+        finish with no
+    set t to run text_at with at: at
+    finish with t is word
 
 flow is_comparison code as text, gives yes/no:
     finish with code is one of "is", "==", "!=", "<", "<=", ">", ">="
@@ -1896,15 +2213,21 @@ flow one_of_items cur as cursor and after as spot and in_list as yes/no, gives v
             finish with run values_failed with after: item.next
         add item.value to items
         set s to item.next
-        set more to not in_list and (run peek with at: s.at) is ","
+        set more to no
+        if not in_list:
+            set peek to run peek with at: s.at
+            set more to peek is ","
         if more:
             set s to { at: s.at + 1, errors: s.errors }
-    if run is_comparison with code: (run peek with at: s.at):
-        finish with run values_failed with after: (run chained with after: s).next
+    set peek to run peek with at: s.at
+    if run is_comparison with code: peek:
+        set chained to run chained with after: s
+        finish with run values_failed with after: chained.next
     finish with run values_of with values: items, after: s
 
 flow additive cur as cursor and after as spot and whole as text and in_list as yes/no, gives value_read:
-    finish with run additive_after with first: (run multiplicative)
+    set multiplicative to run multiplicative
+    finish with run additive_after with first: multiplicative
 
 flow additive_after cur as cursor and first as value_read and in_list as yes/no, gives value_read:
     set left to first
@@ -1920,7 +2243,9 @@ flow additive_after cur as cursor and first as value_read and in_list as yes/no,
     finish with left
 
 flow multiplicative cur as cursor and after as spot and whole as text and in_list as yes/no, gives value_read:
-    finish with run multiplicative_after with first: (run unary)
+    set unary to run unary
+    set phrase to run phrase_after with first: unary
+    finish with run multiplicative_after with first: phrase
 
 flow multiplicative_after cur as cursor and first as value_read and in_list as yes/no, gives value_read:
     set left to first
@@ -1928,16 +2253,315 @@ flow multiplicative_after cur as cursor and first as value_read and in_list as y
         finish with left
     set k to run peek with at: left.next.at
     repeat while k is "*" or k is "/":
-        set right to run unary with after: { at: left.next.at + 1, errors: left.next.errors }, whole: ""
+        set operand to run unary with after: { at: left.next.at + 1, errors: left.next.errors }, whole: ""
+        set right to run phrase_after with first: operand
         if not right.ok:
             finish with right
         set left to run value_of with n: { kind: "binary", line: left.value.line, col: left.value.col, end_line: right.value.end_line, end_col: right.value.end_col, op: k, left: left.value, right: right.value }, after: right.next
         set k to run peek with at: left.next.at
     finish with left
 
-flow unary cur as cursor and after as spot and whole as text and in_list as yes/no, gives value_read:
-    if (run peek with at: after.at) is not "-":
+# ----- phrases (spec/core.md §5.8) -----
+#
+# Each built-in is written as a phrase, which the parser reads as a call of
+# the built-in: `count of x` is the call of `count` with `x`, as the old
+# `count(x)` is (src/parser.rs, `phrase`, `of_phrase`, `predicate`).
+
+# A call of a built-in written as a phrase, from `from` to `to`. `word` is
+# the token of the phrase's first word, which stands for the built-in's
+# name.
+flow builtin_call cur as cursor and name as text and word as integer and from as place and to as place and arguments as list of values.expr and after as spot, gives value_read:
+    set start to run place_of with at: word
+    set e to run end_of with at: word
+    finish with run value_of with n: { kind: "call", line: from.line, col: from.col, end_line: to.line, end_col: to.col, function: { kind: "name", line: start.line, col: start.col, end_line: e.line, end_col: e.col, name: name }, arguments: arguments }, after: after
+
+# The phrases after a value, read from the left: `x as text`, `t
+# trimmed`, `l sorted by f`, `t split by s`, `l joined with s`, `a div b`,
+# `a mod b`, ... They bind tighter than `*` and `/` (`multiplicative`
+# reads a value, then these).
+flow phrase_after cur as cursor and first as value_read and in_list as yes/no, gives value_read:
+    set left to first
+    if not left.ok:
+        finish with left
+    set at to left.next.at
+    # Most values have no phrase after them: one token tells.
+    set k to run peek with at: at
+    if k is not "name" and k is not "as":
+        finish with left
+    set name to run suffix_word with at: at
+    repeat while name is not "":
+        set words to 1
+        if name is one of "text_of", "number_of", "integer_of", "split", "join":
+            set words to 2
+        set s to { at: at + words, errors: left.next.errors }
+        set arguments to [left.value]
+        if name is one of "split", "join", "div", "rem":
+            set operand to run unary with after: s, whole: ""
+            if not operand.ok:
+                finish with operand
+            add operand.value to arguments
+            set s to operand.next
+        else if name is "sort":
+            set by to run word_is with at: s.at, word: "by"
+            if by:
+                # `sorted by total`: the field to sort by.
+                set field to run ident with after: { at: s.at + 1, errors: s.errors }
+                if not field.ok:
+                    finish with run value_failed with after: field.next
+                set fs to run place_of with at: s.at + 1
+                set fe to run end_of with at: s.at + 1
+                add values.expr.name { line: fs.line, col: fs.col, end_line: fe.line, end_col: fe.col, name: field.text } to arguments
+                set s to field.next
+        set e to run end_of with at: s.at - 1
+        set left to run builtin_call with word: at, from: { line: left.value.line, col: left.value.col }, to: { line: e.line, col: e.col }, after: s
+        set at to left.next.at
+        set name to run suffix_word with at: at
+    finish with left
+
+# The built-in that a word after a value names (`trimmed`: `trim`, `as
+# text`: `text_of`, ...), or "".
+flow suffix_word cur as cursor and at as integer, gives text:
+    set k to run peek with at: at
+    if k is "as":
+        set k_2 to run peek with at: at + 1
+        if k_2 is not "name":
+            finish with ""
+        set t to run text_at with at: at + 1
+        if t is one of "text", "number", "integer":
+            finish with t + "_of"
+        finish with ""
+    if k is not "name":
+        finish with ""
+    set w to run text_at with at: at
+    when w is "trimmed":
+        finish with "trim"
+    when w is "lowercased":
+        finish with "lower"
+    when w is "uppercased":
+        finish with "upper"
+    when w is "normalized":
+        finish with "normalize"
+    when w is "decomposed":
+        finish with "decompose"
+    when w is "sorted":
+        finish with "sort"
+    when w is "div":
+        finish with "div"
+    when w is "mod":
+        finish with "rem"
+    when w is "split":
+        set by to run word_is with at: at + 1, word: "by"
+        if by:
+            finish with "split"
+        finish with ""
+    when w is "joined":
+        set k_2 to run peek with at: at + 1
+        if k_2 is "with":
+            finish with "join"
+        finish with ""
+    otherwise:
+        finish with ""
+
+# The phrases that start with their own word: `count of x`, `length of t`,
+# `first of l`, `last of l`, `keys of t`, `lines of t`, `characters of t`,
+# `character of n`, `sum of f in l`, `characters a to b of t`, `items a to
+# b of l` and `read file p`. After `of` comes one value: a name, a field,
+# an item, a literal, something in parentheses, or another such phrase
+# (`count of keys of t`). Anything else is read by `postfix`.
+flow of_phrase cur as cursor and after as spot and whole as text and in_list as yes/no, gives value_read:
+    set at to after.at
+    set k to run peek with at: at
+    if k is not "name":
         finish with run postfix
+    # Only `of`, a number, `(` or a name can come after the first word of a
+    # phrase: anything else after a name is read at once.
+    set k_2 to run peek with at: at + 1
+    if k_2 is not one of "of", "name", "integer", "(":
+        set name_2 to run is_name with code: k_2
+        if not name_2:
+            finish with run postfix
+    set w to run text_at with at: at
+    set name to ""
+    if k_2 is "of":
+        if w is one of "count", "length", "first", "last", "keys", "lines", "characters":
+            set name to w
+        else if w is "character":
+            set name to "character_of"
+        else if w is "sum":
+            finish with run sum_phrase
+    if name is "" and w is one of "characters", "items":
+        set range to run range_follows
+        if range:
+            finish with run range_phrase
+    if name is "" and w is "read":
+        set file to run word_is with at: at + 1, word: "file"
+        if file:
+            set starts to run value_starts with at: at + 2
+            if starts:
+                set name to "read_file"
+    if name is "":
+        finish with run postfix
+    set value to run of_phrase with after: { at: at + 2, errors: after.errors }, whole: ""
+    if not value.ok:
+        finish with value
+    set start to run place_of with at: at
+    finish with run builtin_call with word: at, from: start, to: { line: value.value.end_line, col: value.value.end_col }, arguments: [value.value], after: value.next
+
+# `sum of amount in lines`.
+flow sum_phrase cur as cursor and after as spot, gives value_read:
+    set at to after.at
+    set field to run ident with after: { at: at + 2, errors: after.errors }
+    if not field.ok:
+        finish with run value_failed with after: field.next
+    set word_in to run expect_token with after: field.next, code: "in"
+    if not word_in.ok:
+        finish with run value_failed with after: word_in.next
+    set list to run of_phrase with after: word_in.next, whole: "", in_list: no
+    if not list.ok:
+        finish with list
+    set start to run place_of with at: at
+    set fs to run place_of with at: at + 2
+    set fe to run end_of with at: at + 2
+    set field_name to values.expr.name { line: fs.line, col: fs.col, end_line: fe.line, end_col: fe.col, name: field.text }
+    finish with run builtin_call with name: "sum", word: at, from: start, to: { line: list.value.end_line, col: list.value.end_col }, arguments: [list.value, field_name], after: list.next
+
+# `characters 2 to 4 of t`, `items 1 to n - 1 of l` (the built-in `part`).
+# The two positions are values with `+ - * /`.
+flow range_phrase cur as cursor and after as spot, gives value_read:
+    set at to after.at
+    set from_value to run additive with after: { at: at + 1, errors: after.errors }, whole: "", in_list: no
+    if not from_value.ok:
+        finish with from_value
+    set word_to to run expect_token with after: from_value.next, code: "to"
+    if not word_to.ok:
+        finish with run value_failed with after: word_to.next
+    set to_value to run additive with after: word_to.next, whole: "", in_list: no
+    if not to_value.ok:
+        finish with to_value
+    set word_of to run expect_token with after: to_value.next, code: "of"
+    if not word_of.ok:
+        finish with run value_failed with after: word_of.next
+    set value to run of_phrase with after: word_of.next, whole: "", in_list: no
+    if not value.ok:
+        finish with value
+    set start to run place_of with at: at
+    finish with run builtin_call with name: "part", word: at, from: start, to: { line: value.value.end_line, col: value.value.end_col }, arguments: [value.value, from_value.value, to_value.value], after: value.next
+
+# Words that go on a value already read, or end one: right after
+# `characters`, `items` or `read file`, such a word means those are names,
+# not the start of a phrase (src/parser.rs, `continues_a_value`).
+flow continues_a_value word as text, gives yes/no:
+    finish with word is one of "of", "to", "in", "by", "with", "as", "has", "from", "then", "using", "about", "while", "trimmed", "sorted", "split", "joined", "lowercased", "uppercased", "normalized", "decomposed", "div", "mod", "starts", "ends", "contains"
+
+# Whether the token at `at` can start a value.
+flow value_starts cur as cursor and at as integer, gives yes/no:
+    set k to run peek with at: at
+    if k is one of "integer", "number", "text", "(", "[", "yes", "no", "true", "false", "missing":
+        finish with yes
+    set is_name to run is_name with code: k
+    if not is_name:
+        finish with no
+    set word to run text_at with at: at
+    set continues to run continues_a_value with word: word
+    finish with not continues
+
+# After `characters` or `items` at `at`: whether `a to b of x` follows. The
+# first position is a number, a name, or a value in parentheses that `to`
+# follows.
+flow range_follows cur as cursor and at as integer, gives yes/no:
+    set k to run peek with at: at + 1
+    if k is "integer":
+        finish with yes
+    if k is "(":
+        set depth to 0
+        set i to at + 1
+        set going to yes
+        repeat while going:
+            set c to run peek with at: i
+            if c is "(":
+                set depth to depth + 1
+            else if c is ")":
+                set depth to depth - 1
+                if depth is 0:
+                    set k_2 to run peek with at: i + 1
+                    finish with k_2 is "to"
+            else if c is "newline" or c is "eof":
+                set going to no
+            set i to i + 1
+        finish with no
+    set is_name to run is_name with code: k
+    if not is_name:
+        finish with no
+    set word to run text_at with at: at + 1
+    set continues to run continues_a_value with word: word
+    finish with not continues
+
+# The phrase a built-in is written with (src/parser.rs, `BUILTIN_PHRASES`),
+# or "" for a name that is not a built-in.
+flow builtin_phrase name as text, gives text:
+    when name is "count":
+        finish with "`count of x`"
+    when name is "length" or "characters" or "lines" or "keys":
+        finish with "`" + name + " of t`"
+    when name is "first" or "last":
+        finish with "`" + name + " of list`"
+    when name is "sum":
+        finish with "`sum of field in list`"
+    when name is "part":
+        finish with "`characters a to b of t`, or on a list `items a to b of list`"
+    when name is "starts_with":
+        finish with "`t starts with p`"
+    when name is "ends_with":
+        finish with "`t ends with p`"
+    when name is "contains":
+        finish with "`t contains p`"
+    when name is "split":
+        finish with "`t split by s`"
+    when name is "join":
+        finish with "`list joined with s`"
+    when name is "trim":
+        finish with "`t trimmed`"
+    when name is "lower":
+        finish with "`t lowercased`"
+    when name is "upper":
+        finish with "`t uppercased`"
+    when name is "text_of":
+        finish with "`x as text`"
+    when name is "number_of":
+        finish with "`t as number`"
+    when name is "integer_of":
+        finish with "`t as integer`"
+    when name is "item":
+        finish with "`list[i]`"
+    when name is "read_file":
+        finish with "`read file path`"
+    when name is "is_letter":
+        finish with "`c is a letter`"
+    when name is "is_numeric":
+        finish with "`c is a digit`"
+    when name is "is_mark":
+        finish with "`c is a mark`"
+    when name is "normalize":
+        finish with "`t normalized`"
+    when name is "decompose":
+        finish with "`t decomposed`"
+    when name is "character_of":
+        finish with "`character of n`"
+    when name is "value_or":
+        finish with "`x otherwise d`"
+    when name is "sort":
+        finish with "`list sorted`, or `list sorted by field`"
+    when name is "div":
+        finish with "`a div b`"
+    when name is "rem":
+        finish with "`a mod b`"
+    otherwise:
+        finish with ""
+
+flow unary cur as cursor and after as spot and whole as text and in_list as yes/no, gives value_read:
+    set peek to run peek with at: after.at
+    if peek is not "-":
+        finish with run of_phrase
     set start to run place_of with at: after.at
     set inner to run unary with after: { at: after.at + 1, errors: after.errors }, whole: ""
     if not inner.ok:
@@ -1970,7 +2594,8 @@ flow postfix cur as cursor and after as spot and whole as text and in_list as ye
             if value.text is not "":
                 set path to value.text + "." + name.text
             set e to run end_of with at: name.next.at - 1
-            set value to (run value_of with n: { kind: "field", line: base_value.line, col: base_value.col, end_line: e.line, end_col: e.col, value: base_value, name: name.text }, after: name.next) with text: path
+            set value_of to run value_of with n: { kind: "field", line: base_value.line, col: base_value.col, end_line: e.line, end_col: e.col, value: base_value, name: name.text }, after: name.next
+            set value to value_of with text: path
         else if k is "[":
             set index to run expression with after: s, whole: ""
             if not index.ok:
@@ -1985,13 +2610,27 @@ flow postfix cur as cursor and after as spot and whole as text and in_list as ye
             if not arguments.ok:
                 finish with run value_failed with after: arguments.next
             set e to run end_of with at: arguments.next.at - 1
-            set value to run value_of with n: { kind: "call", line: base_value.line, col: base_value.col, end_line: e.line, end_col: e.col, function: base_value, arguments: arguments.values }, after: arguments.next
+            set next to arguments.next
+            if base_value is "name":
+                # `count(x)`: the old way to write a built-in (W0120).
+                set phrase to run builtin_phrase with name: base_value.name
+                if phrase is not "":
+                    set at to { line: base_value.line, col: base_value.col, end_line: e.line, end_col: e.col }
+                    set next to run problem_at with after: next, code: "W0120", message: "`" + base_value.name + "(...)` is the old way to write a built-in: write " + phrase, label: "", notes: ["`prom fmt` rewrites old calls; they stop working in a later release"]
+            set value to run value_of with n: { kind: "call", line: base_value.line, col: base_value.col, end_line: e.line, end_col: e.col, function: base_value, arguments: arguments.values }, after: next
         set k to run peek with at: value.next.at
     set s to value.next
-    if k is "with" and (run is_name with code: (run peek with at: s.at + 1)) and (run peek with at: s.at + 2) is ":":
+    set ok to no
+    if k is "with":
+        set peek to run peek with at: s.at + 1
+        set ok to run is_name with code: peek
+    if ok:
+        set peek_2 to run peek with at: s.at + 2
+        set ok to peek_2 is ":"
+    if ok:
         # Elsewhere than at the start of a whole value it needs parentheses
         # (E0118): its last value runs to the end of the line.
-        if whole is not "value":
+        if whole is not one of "value", "paren":
             set shown to value.text
             if shown is "":
                 set shown to "..."
@@ -2021,27 +2660,31 @@ flow update cur as cursor and base as values.expr and after as spot, gives value
         set at to run place_of with at: s.at
         add values.field_value { kind: "field_value", line: at.line, col: at.col, end_line: value.value.end_line, end_col: value.value.end_col, name: name.text, value: value.value } to fields
         set s to value.next
-        set more to (run peek with at: s.at) is ","
+        set peek to run peek with at: s.at
+        set more to peek is ","
         if more:
             set s to { at: s.at + 1, errors: s.errors }
-    finish with run value_of with n: { kind: "update", line: base.line, col: base.col, end_line: last(fields).end_line, end_col: last(fields).end_col, value: base, fields: fields }, after: s
+    finish with run value_of with n: { kind: "update", line: base.line, col: base.col, end_line: (last of fields).end_line, end_col: (last of fields).end_col, value: base, fields: fields }, after: s
 
 # Values separated by commas up to `close`, which is read too: the
 # arguments of a call, the items of `[...]`.
 flow values_until cur as cursor and after as spot and close as text, gives values_read:
     set items to []
     set s to after
-    set more to (run peek with at: s.at) is not close
+    set peek to run peek with at: s.at
+    set more to peek is not close
     repeat while more:
         set item to run expression with after: s, whole: "", in_list: yes
         if not item.ok:
             finish with run values_failed with after: item.next
         add item.value to items
         set s to item.next
-        set more to (run peek with at: s.at) is ","
+        set peek to run peek with at: s.at
+        set more to peek is ","
         if more:
             set s to { at: s.at + 1, errors: s.errors }
-            set more to (run peek with at: s.at) is not close
+            set peek to run peek with at: s.at
+            set more to peek is not close
     set closed to run expect_token with after: s, code: close
     if not closed.ok:
         finish with run values_failed with after: closed.next
@@ -2053,15 +2696,18 @@ flow primary cur as cursor and after as spot and whole as text and in_list as ye
     set s to { at: after.at + 1, errors: after.errors }
     when k is "integer":
         set e to run end_of with at: after.at
-        set value to run integer_value with digits: (run text_at with at: after.at)
+        set text_at to run text_at with at: after.at
+        set value to run integer_value with digits: text_at
         finish with run value_of with n: { kind: "integer", line: start.line, col: start.col, end_line: e.line, end_col: e.col, value: value }, after: s
     when k is "number":
         # A number token always reads as a number.
         set e to run end_of with at: after.at
-        finish with run value_of with n: { kind: "number", line: start.line, col: start.col, end_line: e.line, end_col: e.col, value: value_or(number_of((run text_at with at: after.at)), 0.0) }, after: s
+        set text_at to run text_at with at: after.at
+        finish with run value_of with n: { kind: "number", line: start.line, col: start.col, end_line: e.line, end_col: e.col, value: text_at as number otherwise 0.0 }, after: s
     when k is "text":
         set e to run end_of with at: after.at
-        finish with run value_of with n: { kind: "text", line: start.line, col: start.col, end_line: e.line, end_col: e.col, value: (run text_at with at: after.at) }, after: s
+        set text_at to run text_at with at: after.at
+        finish with run value_of with n: { kind: "text", line: start.line, col: start.col, end_line: e.line, end_col: e.col, value: text_at }, after: s
     when k is "yes" or "true" or "no" or "false":
         set e to run end_of with at: after.at
         finish with run value_of with n: { kind: "yes_no", line: start.line, col: start.col, end_line: e.line, end_col: e.col, value: (k is one of "yes", "true") }, after: s
@@ -2070,7 +2716,8 @@ flow primary cur as cursor and after as spot and whole as text and in_list as ye
         finish with run value_of with n: { kind: "missing", line: start.line, col: start.col, end_line: e.line, end_col: e.col }, after: s
     when k is "(":
         # Parentheses are not a node: the value inside keeps its own place.
-        set inner to run expression with after: s, whole: "value", in_list: no
+        # A `run` inside them is inside a larger value (E0117).
+        set inner to run expression with after: s, whole: "paren", in_list: no
         if not inner.ok:
             finish with inner
         set close to run expect_token with after: inner.next, code: ")"
@@ -2087,27 +2734,40 @@ flow primary cur as cursor and after as spot and whole as text and in_list as ye
         finish with run record_braces with type: ""
     otherwise:
         if run is_reserved with code: k:
-            finish with run value_failed with after: (run reserved).next
-        if not (run is_name with code: k):
-            finish with run value_failed with after: (run error with expected: "a value").next
-        if k is "run" and (run is_name with code: (run peek with at: after.at + 1)):
+            set reserved to run reserved
+            finish with run value_failed with after: reserved.next
+        set is_name to run is_name with code: k
+        if not is_name:
+            set error to run error with expected: "a value"
+            finish with run value_failed with after: error.next
+        set ok to no
+        if k is "run":
+            set peek to run peek with at: after.at + 1
+            set ok to run is_name with code: peek
+        if ok:
             finish with run run_expression
-        if k is "table" and (run peek with at: after.at + 1) is "of":
+        set ok to no
+        if k is "table":
+            set peek to run peek with at: after.at + 1
+            set ok to peek is "of"
+        if ok:
             # `table of number`: a new, empty table.
             set item to run type_of with after: { at: after.at + 2, errors: after.errors }, one_of: no
             if not item.ok:
                 finish with run value_failed with after: item.next
-            finish with run value_of with n: { kind: "new_table", line: start.line, col: start.col, end_line: item.node.end_line, end_col: item.node.end_col, item: value_or(item.types, [])[1] }, after: item.next
+            finish with run value_of with n: { kind: "new_table", line: start.line, col: start.col, end_line: item.node.end_line, end_col: item.node.end_col, item: (item.types otherwise [])[1] }, after: item.next
         set name to run text_at with at: after.at
         set e to run end_of with at: after.at
-        finish with (run value_of with n: { kind: "name", line: start.line, col: start.col, end_line: e.line, end_col: e.col, name: name }, after: s) with text: name
+        set value_of to run value_of with n: { kind: "name", line: start.line, col: start.col, end_line: e.line, end_col: e.col, name: name }, after: s
+        finish with value_of with text: name
 
 # `{k: 1, j: "s"}`, at `start`; after a type (`reply { ... }`), with that
 # type.
 flow record_braces cur as cursor and after as spot and start as place and type as text, gives value_read:
     set fields to []
     set s to { at: after.at + 1, errors: after.errors }
-    set more to (run peek with at: s.at) is not "}"
+    set peek to run peek with at: s.at
+    set more to peek is not "}"
     repeat while more:
         set key to run ident with after: s
         if not key.ok:
@@ -2121,10 +2781,12 @@ flow record_braces cur as cursor and after as spot and start as place and type a
         set at to run place_of with at: s.at
         add values.field_value { kind: "field_value", line: at.line, col: at.col, end_line: value.value.end_line, end_col: value.value.end_col, name: key.text, value: value.value } to fields
         set s to value.next
-        set more to (run peek with at: s.at) is ","
+        set peek to run peek with at: s.at
+        set more to peek is ","
         if more:
             set s to { at: s.at + 1, errors: s.errors }
-            set more to (run peek with at: s.at) is not "}"
+            set peek to run peek with at: s.at
+            set more to peek is not "}"
     set close to run expect_token with after: s, code: "}"
     if not close.ok:
         finish with run value_failed with after: close.next
@@ -2134,33 +2796,44 @@ flow record_braces cur as cursor and after as spot and start as place and type a
         set written to type
     finish with run value_of with n: { kind: "record", line: start.line, col: start.col, end_line: e.line, end_col: e.col, type: written, fields: fields }, after: close.next
 
-# `run f` or `run f with a: x` inside a value. With arguments it must fill a
-# whole position or be in parentheses (E0117), since otherwise it is not
-# clear where its last argument ends.
+# `run f` or `run f with a: x` as a value. It must be the whole value of a
+# line (`set x to run f`, `finish with run f`, a condition, ...): inside a
+# larger value, even in parentheses, it is an error (E0117), which shows
+# how to give its result a name first.
 flow run_expression cur as cursor and after as spot and whole as text, gives value_read:
     set start to run place_of with at: after.at
     set target to run qual_name with after: { at: after.at + 1, errors: after.errors }
     if not target.ok:
         finish with run value_failed with after: target.next
-    set has_arguments to (run peek with at: target.next.at) is "with"
     set arguments to run run_arguments with after: target.next
     if not arguments.ok:
         finish with run value_failed with after: arguments.next
-    set operator_after to (run peek with at: arguments.next.at) is one of "is", "and", "or", "==", "!=", "<", "<=", ">", ">=", "+", "-", "*", "/"
-    if has_arguments and (whole is "" or (whole is "condition" and operator_after)):
-        set call to "run " + target.text + " with ..."
-        set close to run end_of with at: arguments.next.at - 1
-        set at to { line: start.line, col: start.col, end_line: close.line, end_col: close.col }
-        set here to run problem_at with after: arguments.next, code: "E0117", message: "put `" + call + "` in parentheses here", label: "it is not clear where its last argument ends", notes: ["write `(" + call + ")`, for example `if (run check with line: x) <= level:`"]
-        finish with run value_failed with after: here
     set e to run last_end with at: arguments.next.at
-    finish with run value_of with n: { kind: "run", line: start.line, col: start.col, end_line: e.line, end_col: e.col, target: target.text, arguments: arguments.arguments }, after: arguments.next
+    set node to values.expr.run { line: start.line, col: start.col, end_line: e.line, end_col: e.col, target: target.text, arguments: arguments.arguments }
+    if whole is not one of "value", "condition":
+        set here to run run_inside_value with after: arguments.next, run_node: node
+        finish with run value_failed with after: here
+    finish with run value_of with n: node, after: arguments.next
+
+# E0117: a `run` (`run_node`) inside a larger value, reported. The message
+# shows how to give its result a name on a line of its own first.
+flow run_inside_value cur as cursor and after as spot and run_node as values.expr, gives spot:
+    when run_node is "run":
+        set name to last of (run_node.target split by ".")
+        set with to ""
+        if count of run_node.arguments > 0:
+            set with to " with ..."
+        set at to { line: run_node.line, col: run_node.col, end_line: run_node.end_line, end_col: run_node.end_col }
+        finish with run problem_at with code: "E0117", message: "`run " + run_node.target + "` cannot be part of a larger value", label: "a `run` goes on a line of its own", notes: ["give its result a name first, `set " + name + " to run " + run_node.target + with + "`, then use `" + name + "` here"]
+    otherwise:
+        finish with after
 
 # `with a: x, b: y` after the target of `run` or `hand over to`, if there.
 # In a condition, each value ends before a comparison, `and` and `or`.
 flow run_arguments cur as cursor and after as spot and whole as text, gives arguments_read:
     set found to []
-    if (run peek with at: after.at) is not "with":
+    set peek to run peek with at: after.at
+    if peek is not "with":
         finish with run arguments_of with arguments: []
     set s to { at: after.at + 1, errors: after.errors }
     set more to yes
@@ -2180,7 +2853,8 @@ flow run_arguments cur as cursor and after as spot and whole as text, gives argu
         set at to run place_of with at: s.at
         add checker.argument { kind: "argument", line: at.line, col: at.col, end_line: value.value.end_line, end_col: value.value.end_col, name: name.text, value: value.value } to found
         set s to value.next
-        set more to (run peek with at: s.at) is ","
+        set peek to run peek with at: s.at
+        set more to peek is ","
         if more:
             set s to { at: s.at + 1, errors: s.errors }
     finish with run arguments_of with arguments: found, after: s
@@ -2188,7 +2862,7 @@ flow run_arguments cur as cursor and after as spot and whole as text, gives argu
 # The value of an integer's digits. One too large for a 64-bit integer
 # (lexer error E0005) is 0.
 flow integer_value digits as text, gives integer:
-    set value to integer_of(digits)
+    set value to digits as integer
     if value is not missing:
         finish with value
     finish with 0

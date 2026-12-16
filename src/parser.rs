@@ -10,15 +10,113 @@ use crate::lexer::{Kw, Tok, Token};
 use crate::span::Span;
 
 pub fn parse(tokens: Vec<Token>) -> (File, Vec<Diagnostic>) {
+    parse_with(tokens, false)
+}
+
+/// [`parse`], but a `run` inside a larger value is read without an error
+/// (E0117), as it was before prom 0.16: `prom fmt` reads old programs this
+/// way to move each such `run` to a line of its own.
+pub fn parse_lenient(tokens: Vec<Token>) -> (File, Vec<Diagnostic>) {
+    parse_with(tokens, true)
+}
+
+fn parse_with(tokens: Vec<Token>, lenient: bool) -> (File, Vec<Diagnostic>) {
     let mut p = Parser {
         tokens,
         pos: 0,
         diags: vec![],
         whole_at: None,
         in_list: false,
+        parens: 0,
+        whole_run: None,
+        lenient,
     };
     let file = p.file();
     (file, p.diags)
+}
+
+/// The built-ins, each with the phrase it is written with (spec/core.md
+/// §5.8): what the warning on an old call `name(...)` (W0120) suggests.
+/// The parser reads each phrase as a call of the built-in, so nothing after
+/// it knows how the call was written.
+pub const BUILTIN_PHRASES: &[(&str, &str)] = &[
+    ("count", "`count of x`"),
+    ("sum", "`sum of field in list`"),
+    ("length", "`length of t`"),
+    ("characters", "`characters of t`"),
+    (
+        "part",
+        "`characters a to b of t`, or on a list `items a to b of list`",
+    ),
+    ("starts_with", "`t starts with p`"),
+    ("ends_with", "`t ends with p`"),
+    ("contains", "`t contains p`"),
+    ("split", "`t split by s`"),
+    ("lines", "`lines of t`"),
+    ("join", "`list joined with s`"),
+    ("trim", "`t trimmed`"),
+    ("lower", "`t lowercased`"),
+    ("upper", "`t uppercased`"),
+    ("text_of", "`x as text`"),
+    ("number_of", "`t as number`"),
+    ("integer_of", "`t as integer`"),
+    ("item", "`list[i]`"),
+    ("first", "`first of list`"),
+    ("last", "`last of list`"),
+    ("read_file", "`read file path`"),
+    ("is_letter", "`c is a letter`"),
+    ("is_numeric", "`c is a digit`"),
+    ("is_mark", "`c is a mark`"),
+    ("normalize", "`t normalized`"),
+    ("decompose", "`t decomposed`"),
+    ("character_of", "`character of n`"),
+    ("keys", "`keys of t`"),
+    ("value_or", "`x otherwise d`"),
+    ("sort", "`list sorted`, or `list sorted by field`"),
+    ("div", "`a div b`"),
+    ("rem", "`a mod b`"),
+];
+
+/// The phrase a built-in is written with, if `name` is one.
+pub fn builtin_phrase(name: &str) -> Option<&'static str> {
+    BUILTIN_PHRASES
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, p)| *p)
+}
+
+/// Words that go on a value already read (`x as text`, `l sorted`, `a div
+/// b`, `t starts with p`, ...), or that end one (`to`, `of`, `in`, ...).
+/// Right after `characters`, `items` or `read file`, such a word means
+/// those are names, not the start of a phrase.
+pub fn continues_a_value(w: &str) -> bool {
+    matches!(
+        w,
+        "of" | "to"
+            | "in"
+            | "by"
+            | "with"
+            | "as"
+            | "has"
+            | "from"
+            | "then"
+            | "using"
+            | "about"
+            | "while"
+            | "trimmed"
+            | "sorted"
+            | "split"
+            | "joined"
+            | "lowercased"
+            | "uppercased"
+            | "normalized"
+            | "decomposed"
+            | "div"
+            | "mod"
+            | "starts"
+            | "ends"
+            | "contains"
+    )
 }
 
 struct Parser {
@@ -34,6 +132,14 @@ struct Parser {
     /// `[...]`, `{...}`, the arguments of `run ... with`), where a comma
     /// belongs to that list, not to `is one of`.
     in_list: bool,
+    /// How many `(` are open around the value being read: a `run` inside
+    /// them is inside a larger value.
+    parens: usize,
+    /// A `run` read at the start of a whole value, to check once the value
+    /// is read that the `run` is all of it (E0117).
+    whole_run: Option<(Span, String, bool)>,
+    /// Read a `run` inside a larger value without an error ([`parse_lenient`]).
+    lenient: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -999,13 +1105,14 @@ impl Parser {
         })
     }
 
-    /// `run f` or `run f with a: x` inside an expression. With arguments it
-    /// must fill a whole position or be in parentheses (spec §5.6), since
-    /// otherwise it is not clear where the last argument ends.
+    /// `run f` or `run f with a: x` as a value. It must be the whole value
+    /// of a line (`set x to run f`, `finish with run f`, a condition, ...):
+    /// inside a larger value, even in parentheses, it is an error (E0117,
+    /// spec §5.6), which shows how to give its result a name first.
     fn run_expr(&mut self) -> PResult<Expr> {
         let start = self.span();
         let whole = match self.whole_at {
-            Some((at, w)) if at == self.pos => Some(w),
+            Some((at, w)) if at == self.pos && self.parens == 0 => Some(w),
             _ => None,
         };
         self.bump();
@@ -1016,30 +1123,13 @@ impl Parser {
             _ => self.run_args(target, |p| p.expr())?,
         };
         let span = start.to(self.prev_span());
-        let operator_after = matches!(
-            self.peek(),
-            Tok::Kw(Kw::Is | Kw::And | Kw::Or)
-                | Tok::EqEq
-                | Tok::Ne
-                | Tok::Lt
-                | Tok::Le
-                | Tok::Gt
-                | Tok::Ge
-                | Tok::Plus
-                | Tok::Minus
-                | Tok::Star
-                | Tok::Slash
-        );
-        if has_args && (whole.is_none() || (whole == Some(Whole::Condition) && operator_after)) {
-            let call = format!("run {} with ...", run.target.text());
-            self.diags.push(
-                Diagnostic::error("E0117", span, format!("put `{call}` in parentheses here"))
-                    .with_label("it is not clear where its last argument ends")
-                    .with_note(format!(
-                        "write `({call})`, for example `if (run check with line: x) <= level:`"
-                    )),
-            );
-            return Err(Bail);
+        if !self.lenient {
+            let target = run.target.text();
+            if whole.is_none() {
+                self.diags.push(run_inside_value(span, &target, has_args));
+                return Err(Bail);
+            }
+            self.whole_run = Some((span, target, has_args));
         }
         Ok(Expr {
             kind: ExprKind::Run(run),
@@ -1088,14 +1178,30 @@ impl Parser {
     fn whole_expr(&mut self) -> PResult<Expr> {
         self.whole_at = Some((self.pos, Whole::Value));
         self.in_list = false;
-        self.expr()
+        self.whole_value()
     }
 
     /// The condition of `if` or `repeat while`.
     fn condition(&mut self) -> PResult<Expr> {
         self.whole_at = Some((self.pos, Whole::Condition));
         self.in_list = false;
-        self.expr()
+        self.whole_value()
+    }
+
+    /// A value that fills a whole position. A `run` at its start must be
+    /// all of it (E0117): `set n to run size + 1` is not clear.
+    fn whole_value(&mut self) -> PResult<Expr> {
+        let outer = self.whole_run.take();
+        let e = self.expr();
+        let found = std::mem::replace(&mut self.whole_run, outer);
+        let e = e?;
+        if let Some((span, target, has_args)) = found
+            && !matches!(e.kind, ExprKind::Run(_))
+        {
+            self.diags.push(run_inside_value(span, &target, has_args));
+            return Err(Bail);
+        }
+        Ok(e)
     }
 
     /// One value of a list separated by commas.
@@ -1369,7 +1475,22 @@ impl Parser {
                 span,
             });
         }
-        self.comparison()
+        self.otherwise_expr()
+    }
+
+    /// `x otherwise d` (the built-in `value_or`): below every operator but
+    /// `not`, `and` and `or`, and read from the right, so `a otherwise b
+    /// otherwise c` is `a otherwise (b otherwise c)`.
+    #[inline]
+    fn otherwise_expr(&mut self) -> PResult<Expr> {
+        let l = self.comparison()?;
+        if !self.at_kw(Kw::Otherwise) {
+            return Ok(l);
+        }
+        let word = self.bump().span;
+        let r = self.otherwise_expr()?;
+        let span = l.span.to(r.span);
+        Ok(builtin_call("value_or", word, span, vec![l, r]))
     }
 
     /// `is one of` (gives `false`) or `is not one of` (gives `true`).
@@ -1412,6 +1533,27 @@ impl Parser {
 
     fn comparison(&mut self) -> PResult<Expr> {
         let l = self.additive()?;
+        // `t starts with p`, `c is a letter`, ...: yes/no phrases, at the
+        // level of a comparison. Most values have none after them.
+        let (l, found) = if matches!(self.peek(), Tok::Kw(Kw::Is) | Tok::Ident(_)) {
+            self.predicate(l)?
+        } else {
+            (l, false)
+        };
+        if found {
+            let e = l;
+            if matches!(
+                self.peek(),
+                Tok::Kw(Kw::Is) | Tok::EqEq | Tok::Ne | Tok::Lt | Tok::Le | Tok::Gt | Tok::Ge
+            ) {
+                self.diags.push(
+                    Diagnostic::error("E0112", self.span(), "comparisons cannot be chained")
+                        .with_note("combine them with `and`"),
+                );
+                return Err(Bail);
+            }
+            return Ok(e);
+        }
         // `prices has "apple"`, at the level of a comparison.
         if self.eat_word("has") {
             let key = self.additive()?;
@@ -1491,7 +1633,7 @@ impl Parser {
     }
 
     fn multiplicative(&mut self) -> PResult<Expr> {
-        let mut l = self.unary()?;
+        let mut l = self.phrase()?;
         loop {
             let op = match self.peek() {
                 Tok::Star => BinOp::Mul,
@@ -1499,8 +1641,210 @@ impl Parser {
                 _ => return Ok(l),
             };
             self.bump();
-            let r = self.unary()?;
+            let r = self.phrase()?;
             l = bin(op, l, r);
+        }
+    }
+
+    // ---------- phrases (spec §5.8) ----------
+
+    /// The yes/no phrases after a value: `t starts with p`, `t ends with
+    /// p`, `t contains p`, `c is a letter` (`digit`, `mark`) and `c is not
+    /// a letter`. `l` itself and `false`, reading nothing, when none
+    /// follows.
+    fn predicate(&mut self, l: Expr) -> PResult<(Expr, bool)> {
+        let word = self.span();
+        let (name, words) = match self.peek() {
+            Tok::Ident(w) if w == "starts" && self.word_at(1, "with") => ("starts_with", 2),
+            Tok::Ident(w) if w == "ends" && self.word_at(1, "with") => ("ends_with", 2),
+            Tok::Ident(w) if w == "contains" => ("contains", 1),
+            Tok::Kw(Kw::Is) => {
+                let negated = *self.peek_at(1) == Tok::Kw(Kw::Not);
+                let n = negated as usize;
+                if !self.word_at(1 + n, "a") {
+                    return Ok((l, false));
+                }
+                let name = match self.peek_at(2 + n) {
+                    Tok::Ident(w) if w == "letter" => "is_letter",
+                    Tok::Ident(w) if w == "digit" => "is_numeric",
+                    Tok::Ident(w) if w == "mark" => "is_mark",
+                    _ => return Ok((l, false)),
+                };
+                for _ in 0..3 + n {
+                    self.bump();
+                }
+                let span = l.span.to(self.prev_span());
+                let call = builtin_call(name, word, span, vec![l]);
+                if !negated {
+                    return Ok((call, true));
+                }
+                let not = Expr {
+                    kind: ExprKind::Unary(UnOp::Not, Box::new(call)),
+                    span,
+                };
+                return Ok((not, true));
+            }
+            _ => return Ok((l, false)),
+        };
+        for _ in 0..words {
+            self.bump();
+        }
+        let r = self.additive()?;
+        let span = l.span.to(r.span);
+        Ok((builtin_call(name, word, span, vec![l, r]), true))
+    }
+
+    /// A value and the phrases that follow it, read from the left: `x as
+    /// text`, `t trimmed`, `l sorted`, `l sorted by f`, `t split by s`, `l
+    /// joined with s`, `a div b`, `a mod b`, ... They bind tighter than
+    /// `*` and `/`: `n div 2 + 1` is `(n div 2) + 1`.
+    #[inline]
+    fn phrase(&mut self) -> PResult<Expr> {
+        let mut e = self.unary()?;
+        loop {
+            let word = self.span();
+            let Tok::Ident(w) = self.peek() else {
+                return Ok(e);
+            };
+            // (built-in, words of the phrase, whether a value follows)
+            let (name, words, operand) = match w.as_str() {
+                "as" => match self.peek_at(1) {
+                    Tok::Ident(t) if t == "text" => ("text_of", 2, false),
+                    Tok::Ident(t) if t == "number" => ("number_of", 2, false),
+                    Tok::Ident(t) if t == "integer" => ("integer_of", 2, false),
+                    _ => return Ok(e),
+                },
+                "trimmed" => ("trim", 1, false),
+                "lowercased" => ("lower", 1, false),
+                "uppercased" => ("upper", 1, false),
+                "normalized" => ("normalize", 1, false),
+                "decomposed" => ("decompose", 1, false),
+                "sorted" => ("sort", 1, false),
+                "split" if self.word_at(1, "by") => ("split", 2, true),
+                "joined" if self.word_at(1, "with") => ("join", 2, true),
+                "div" => ("div", 1, true),
+                "mod" => ("rem", 1, true),
+                _ => return Ok(e),
+            };
+            for _ in 0..words {
+                self.bump();
+            }
+            let mut args = vec![e];
+            if operand {
+                args.push(self.unary()?);
+            } else if name == "sort" && self.eat_word("by") {
+                // `sorted by total`: the field to sort by.
+                let f = self.ident()?;
+                args.push(Expr {
+                    kind: ExprKind::Var(f.name),
+                    span: f.span,
+                });
+            }
+            let span = args[0].span.to(self.prev_span());
+            e = builtin_call(name, word, span, args);
+        }
+    }
+
+    /// The phrases that start with their own word: `count of x`, `length
+    /// of t`, `first of l`, `last of l`, `keys of t`, `lines of t`,
+    /// `characters of t`, `character of n`, `sum of f in l`, `characters a
+    /// to b of t`, `items a to b of l` and `read file p`. After `of` comes
+    /// one value: a name, a field, an item, a literal, something in
+    /// parentheses, or another such phrase (`count of keys of t`).
+    #[inline]
+    fn of_phrase(&mut self) -> PResult<Expr> {
+        let Tok::Ident(w) = self.peek() else {
+            return self.postfix();
+        };
+        // Only `of`, a number, `(` or a name can follow the first word of a
+        // phrase.
+        if !matches!(self.peek_at(1), Tok::Ident(_) | Tok::Int(_) | Tok::LParen) {
+            return self.postfix();
+        }
+        let of_next = self.word_at(1, "of");
+        let name = match w.as_str() {
+            "count" | "length" | "first" | "last" | "keys" | "lines" | "characters" if of_next => {
+                w.clone()
+            }
+            "character" if of_next => "character_of".to_string(),
+            "sum" if of_next => return self.sum_phrase(),
+            "characters" | "items" if self.range_follows() => return self.range_phrase(),
+            "read" if self.word_at(1, "file") && self.value_starts(2) => "read_file".to_string(),
+            _ => return self.postfix(),
+        };
+        let word = self.bump().span;
+        self.bump();
+        let value = self.of_phrase()?;
+        let span = word.to(value.span);
+        Ok(builtin_call(&name, word, span, vec![value]))
+    }
+
+    /// `sum of amount in lines`.
+    fn sum_phrase(&mut self) -> PResult<Expr> {
+        let word = self.bump().span;
+        self.bump();
+        let field = self.ident()?;
+        self.expect_word("in")?;
+        let list = self.of_phrase()?;
+        let span = word.to(list.span);
+        let field = Expr {
+            kind: ExprKind::Var(field.name),
+            span: field.span,
+        };
+        Ok(builtin_call("sum", word, span, vec![list, field]))
+    }
+
+    /// `characters 2 to 4 of t`, `items 1 to n - 1 of l` (the built-in
+    /// `part`). The two positions are values with `+ - * /`.
+    fn range_phrase(&mut self) -> PResult<Expr> {
+        let word = self.bump().span;
+        let from = self.additive()?;
+        self.expect_word("to")?;
+        let to = self.additive()?;
+        self.expect_word("of")?;
+        let value = self.of_phrase()?;
+        let span = word.to(value.span);
+        Ok(builtin_call("part", word, span, vec![value, from, to]))
+    }
+
+    /// Whether the token at `n` from here can start a value: then a word
+    /// before it starts a phrase rather than being a name.
+    fn value_starts(&self, n: usize) -> bool {
+        match self.peek_at(n) {
+            Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::LParen | Tok::LBracket => true,
+            Tok::Kw(Kw::Yes | Kw::No | Kw::True | Kw::False | Kw::Missing) => true,
+            Tok::Ident(w) => !continues_a_value(w),
+            _ => false,
+        }
+    }
+
+    /// After `characters` or `items`: whether `a to b of x` follows, rather
+    /// than the word being a name. The first position is a number, a name,
+    /// or a value in parentheses that `to` follows; `-` or `[` after the
+    /// word keep their old meaning (`items[1]`, `items - 1`).
+    fn range_follows(&self) -> bool {
+        match self.peek_at(1) {
+            Tok::Int(_) => true,
+            Tok::Ident(w) => !continues_a_value(w),
+            Tok::LParen => {
+                let mut depth = 0usize;
+                let mut i = 1;
+                loop {
+                    match self.peek_at(i) {
+                        Tok::LParen => depth += 1,
+                        Tok::RParen => {
+                            depth -= 1;
+                            if depth == 0 {
+                                return self.word_at(i + 1, "to");
+                            }
+                        }
+                        Tok::Newline | Tok::Eof => return false,
+                        _ => {}
+                    }
+                    i += 1;
+                }
+            }
+            _ => false,
         }
     }
 
@@ -1514,7 +1858,7 @@ impl Parser {
                 span,
             });
         }
-        self.postfix()
+        self.of_phrase()
     }
 
     fn postfix(&mut self) -> PResult<Expr> {
@@ -1555,6 +1899,18 @@ impl Parser {
                     }
                     let end = self.expect(Tok::RParen)?;
                     let span = e.span.to(end);
+                    if let ExprKind::Var(name) = &e.kind
+                        && let Some(phrase) = builtin_phrase(name)
+                    {
+                        self.diags.push(
+                            Diagnostic::warning(
+                                "W0120",
+                                span,
+                                format!("`{name}(...)` is the old way to write a built-in: write {phrase}"),
+                            )
+                            .with_note("`prom fmt` rewrites old calls; they stop working in a later release"),
+                        );
+                    }
                     e = Expr {
                         kind: ExprKind::Call(Box::new(e), args),
                         span,
@@ -1670,7 +2026,9 @@ impl Parser {
             Tok::LParen => {
                 self.bump();
                 let was = self.in_list;
+                self.parens += 1;
                 let e = self.whole_expr();
+                self.parens -= 1;
                 self.in_list = was;
                 let e = e?;
                 self.expect(Tok::RParen)?;
@@ -1710,6 +2068,35 @@ enum TestEntry {
     Pretend(Pretend),
     Expect(Expect),
     Result(Expr),
+}
+
+/// A built-in written as a phrase: the call it means. `word` is the
+/// phrase's first word, which stands for the built-in's name.
+fn builtin_call(name: &str, word: Span, span: Span, args: Vec<Expr>) -> Expr {
+    let callee = Expr {
+        kind: ExprKind::Var(name.to_string()),
+        span: word,
+    };
+    Expr {
+        kind: ExprKind::Call(Box::new(callee), args),
+        span,
+    }
+}
+
+/// E0117: a `run` inside a larger value. It shows how to give the result a
+/// name on a line of its own first.
+fn run_inside_value(span: Span, target: &str, has_args: bool) -> Diagnostic {
+    let name = target.rsplit('.').next().unwrap_or(target);
+    let with = if has_args { " with ..." } else { "" };
+    Diagnostic::error(
+        "E0117",
+        span,
+        format!("`run {target}` cannot be part of a larger value"),
+    )
+    .with_label("a `run` goes on a line of its own")
+    .with_note(format!(
+        "give its result a name first, `set {name} to run {target}{with}`, then use `{name}` here"
+    ))
 }
 
 fn bin(op: BinOp, l: Expr, r: Expr) -> Expr {
@@ -1765,39 +2152,148 @@ mod tests {
     }
 
     #[test]
-    fn run_with_arguments_needs_parentheses_inside_expressions() {
+    fn run_is_only_a_whole_value() {
         // A whole value or a whole condition is fine.
         for ok in [
             "flow f:\n    set r to run g with a: x <= 1\n",
             "flow f:\n    if run g with a: x:\n        finish\n",
-            "flow f:\n    if (run g with a: x) <= level:\n        finish\n",
-            "flow f:\n    set r to 1 + (run g with a: x, b: y + 1)\n",
-            // Without `with` there is nothing to end.
-            "flow f:\n    if run g <= level:\n        finish\n",
+            "flow f:\n    set g to run g with a: x\n    if g <= level:\n        finish\n",
+            "flow f:\n    finish with run g with a: [1, 2], b: y + 1\n",
+            "flow f:\n    add run g to l\n    for each i in run g:\n        finish\n",
         ] {
             assert!(codes(ok).is_empty(), "{ok}");
         }
-        // Followed by an operator in a condition, or inside a larger value.
+        // Anywhere else, even in parentheses and without `with` (E0117).
         for bad in [
             "flow f:\n    if run g with a: x <= level:\n        finish\n",
             "flow f:\n    if run g with a: x and y:\n        finish\n",
+            "flow f:\n    if run g <= level:\n        finish\n",
             "flow f:\n    set r to 1 + run g with a: x\n",
             "flow f:\n    set r to [run g with a: x]\n",
+            "flow f:\n    set r to (run g with a: x) + 1\n",
+            "flow f:\n    set r to (run g)\n",
+            "flow f:\n    set r to (run g).x\n",
+            "flow f:\n    set r to count of run g\n",
+            "flow f:\n    set r to run g with a: (run h)\n",
         ] {
             assert_eq!(codes(bad), ["E0117"], "{bad}");
         }
     }
 
     #[test]
-    fn parentheses_end_the_arguments_of_run() {
-        let stmts = body("flow f:\n    if (run g with a: x) <= level:\n        finish\n");
-        let Stmt::If { cond, .. } = &stmts[0] else {
-            panic!("not an if")
+    fn the_error_on_run_shows_the_rewrite() {
+        let (tokens, _) = lex(
+            FileId(0),
+            "flow f:\n    set r to 1 + (run a.size with x: 1)\n",
+        );
+        let (_, diags) = parse(tokens);
+        assert_eq!(diags.len(), 1);
+        assert_eq!(
+            diags[0].message,
+            "`run a.size` cannot be part of a larger value"
+        );
+        assert_eq!(
+            diags[0].notes,
+            [
+                "give its result a name first, `set size to run a.size with ...`, then use `size` here"
+            ]
+        );
+    }
+
+    /// The tree of one value, as a short text: `(name args...)` for a call.
+    fn shape(src: &str) -> String {
+        fn show(e: &Expr) -> String {
+            match &e.kind {
+                ExprKind::Var(n) => n.clone(),
+                ExprKind::Int(n) => n.to_string(),
+                ExprKind::Str(s) => format!("{s:?}"),
+                ExprKind::Field(b, f) => format!("{}.{}", show(b), f.name),
+                ExprKind::Index(b, i) => format!("{}[{}]", show(b), show(i)),
+                ExprKind::Call(f, args) => {
+                    let args: Vec<String> = args.iter().map(show).collect();
+                    format!("({} {})", show(f), args.join(" "))
+                }
+                ExprKind::Unary(UnOp::Not, v) => format!("(not {})", show(v)),
+                ExprKind::Unary(UnOp::Neg, v) => format!("(- {})", show(v)),
+                ExprKind::Binary(op, l, r) => format!("({op:?} {} {})", show(l), show(r)),
+                other => format!("{other:?}"),
+            }
+        }
+        let stmts = body(&format!("flow f:\n    set r to {src}\n"));
+        let Stmt::Set { value, .. } = &stmts[0] else {
+            panic!("not a set: {src}")
         };
-        assert!(matches!(
-            &cond.kind,
-            ExprKind::Binary(BinOp::Le, l, _) if matches!(&l.kind, ExprKind::Run(r) if r.args.len() == 1)
-        ));
+        show(value)
+    }
+
+    #[test]
+    fn phrases_are_calls_of_built_ins() {
+        for (src, want) in [
+            ("count of l + 1", "(Add (count l) 1)"),
+            ("count of keys of t", "(count (keys t))"),
+            ("first of l.items", "(first l.items)"),
+            ("(first of l).name", "(first l).name"),
+            ("sum of amount in order.lines", "(sum order.lines amount)"),
+            ("characters 2 to n - 1 of t", "(part t 2 (Sub n 1))"),
+            ("items (i) to count of l of l", "(part l i (count l))"),
+            ("read file \"a\"", "(read_file \"a\")"),
+            ("character of 65", "(character_of 65)"),
+            ("n as text", "(text_of n)"),
+            ("\"n\" + n as text", "(Add \"n\" (text_of n))"),
+            ("t as number otherwise 0", "(value_or (number_of t) 0)"),
+            (
+                "t trimmed split by \" \" joined with \",\"",
+                "(join (split (trim t) \" \") \",\")",
+            ),
+            ("l sorted by total", "(sort l total)"),
+            ("l sorted", "(sort l)"),
+            ("n div 2 + n mod 3", "(Add (div n 2) (rem n 3))"),
+            ("2 * n div 3", "(Mul 2 (div n 3))"),
+            ("-7 div 2", "(div (- 7) 2)"),
+            ("t lowercased uppercased", "(upper (lower t))"),
+            ("t normalized decomposed", "(decompose (normalize t))"),
+            ("t starts with \"a\" + b", "(starts_with t (Add \"a\" b))"),
+            (
+                "t ends with p and t contains q",
+                "(And (ends_with t p) (contains t q))",
+            ),
+            (
+                "c is a letter or c is a digit",
+                "(Or (is_letter c) (is_numeric c))",
+            ),
+            ("c is not a mark", "(not (is_mark c))"),
+            ("not c is a letter", "(not (is_letter c))"),
+            ("a otherwise b otherwise c", "(value_or a (value_or b c))"),
+            ("a otherwise b and c", "(And (value_or a b) c)"),
+            ("x is a", "(Eq x a)"),
+            ("items - 1", "(Sub items 1)"),
+            ("items[1] + count", "(Add items[1] count)"),
+        ] {
+            assert_eq!(shape(src), want, "{src}");
+        }
+    }
+
+    #[test]
+    fn old_calls_of_built_ins_warn() {
+        let (tokens, _) = lex(
+            FileId(0),
+            "flow f:\n    set r to text_of(count(l)) + shout(x)\n",
+        );
+        let (_, diags) = parse(tokens);
+        let got: Vec<(&str, &str)> = diags.iter().map(|d| (d.code, d.message.as_str())).collect();
+        assert_eq!(
+            got,
+            [
+                (
+                    "W0120",
+                    "`count(...)` is the old way to write a built-in: write `count of x`"
+                ),
+                (
+                    "W0120",
+                    "`text_of(...)` is the old way to write a built-in: write `x as text`"
+                ),
+            ]
+        );
     }
 
     #[test]
@@ -1832,7 +2328,7 @@ mod tests {
     fn loops_and_add_blocks() {
         let stmts = body(
             "flow f:
-    for each n from 1 to count(items):
+    for each n from 1 to count of items:
         add to found:
             kind: \"x\"
             col: n

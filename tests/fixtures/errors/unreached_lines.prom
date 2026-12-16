@@ -25,11 +25,11 @@ flow f items as list of text and n as integer, gives text:
             finish with i
     if n > 5:
         finish with "c"
-        for each k from 1 to count(items):
+        for each k from 1 to count of items:
             finish with "e"
     if n > 6:
         finish with "c"
-        repeat while n > (count(items)):
+        repeat while n > (count of items):
             finish with "f"
     if n > 7:
         finish with "c"
@@ -40,7 +40,7 @@ flow f items as list of text and n as integer, gives text:
         hand over to g with m: (n)
     if n > 9:
         finish with "c"
-        stop with "x" + text_of(n)
+        stop with "x" + n as text
     if n > 10:
         finish with "c"
         together:
@@ -61,7 +61,7 @@ flow f items as list of text and n as integer, gives text:
     if n > 15:
         finish with "c"
         hand over to g
-    count(items)
+    count of items
     items[1]
     (n + 1) * 2
     [1, 2]
@@ -69,7 +69,7 @@ flow f items as list of text and n as integer, gives text:
     not (n > 1)
     n is one of 1, 2
     -n
-    lines("a")[(1)]
+    (lines of "a")[(1)]
     finish with reply:
         body: "x"
 

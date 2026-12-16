@@ -1,11 +1,17 @@
 # expect: E0117
-# Inside an expression, `run ... with` goes in parentheses: otherwise it is
-# not clear where its last argument ends.
+# `run` stands only as a whole value: the value of `set`, `finish with`, a
+# condition, ... Inside a larger value, even in parentheses, it is an error:
+# give its result a name on a line of its own first.
 flow f line as text and level as integer, gives yes/no:
     if run size with line: line <= level:
         finish with yes
     set big to 1 + run size with line: line
+    set small to (run size with line: line) - 1
+    set n to count of run words
     finish with (run size with line: line) <= level
 
 flow size line as text, gives integer:
-    finish with length(line)
+    finish with length of line
+
+flow words, gives list of text:
+    finish with ["a"]

@@ -53,7 +53,7 @@ flow f message as text, gives text:
         set size to 2
     otherwise:
         finish with "too small"
-    set shown to text_of(size)
+    set shown to size as text
 
     # Not the same type in each branch.
     if message is "n":

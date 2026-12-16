@@ -2,7 +2,7 @@
   "kind": "file",
   "line": 1,
   "col": 1,
-  "end_line": 86,
+  "end_line": 89,
   "end_col": 1,
   "declarations": [
     {
@@ -229,7 +229,7 @@
       "kind": "flow",
       "line": 22,
       "col": 1,
-      "end_line": 57,
+      "end_line": 60,
       "end_col": 19,
       "name": "handle",
       "inputs": [
@@ -465,8 +465,8 @@
           "kind": "if",
           "line": 31,
           "col": 5,
-          "end_line": 36,
-          "end_col": 58,
+          "end_line": 37,
+          "end_col": 35,
           "condition": {
             "kind": "binary",
             "line": 31,
@@ -545,8 +545,8 @@
               "kind": "if",
               "line": 33,
               "col": 10,
-              "end_line": 36,
-              "end_col": 58,
+              "end_line": 37,
+              "end_col": 35,
               "condition": {
                 "kind": "binary",
                 "line": 33,
@@ -586,25 +586,59 @@
                   "line": 36,
                   "col": 9,
                   "end_line": 36,
-                  "end_col": 58,
+                  "end_col": 48,
+                  "name": "score",
+                  "value": {
+                    "kind": "run",
+                    "line": 36,
+                    "col": 22,
+                    "end_line": 36,
+                    "end_col": 48,
+                    "target": "b.score",
+                    "arguments": [
+                      {
+                        "kind": "argument",
+                        "line": 36,
+                        "col": 39,
+                        "end_line": 36,
+                        "end_col": 48,
+                        "name": "t",
+                        "value": {
+                          "kind": "name",
+                          "line": 36,
+                          "col": 42,
+                          "end_line": 36,
+                          "end_col": 48,
+                          "name": "ticket"
+                        }
+                      }
+                    ]
+                  }
+                },
+                {
+                  "kind": "set",
+                  "line": 37,
+                  "col": 9,
+                  "end_line": 37,
+                  "end_col": 35,
                   "name": "r",
                   "value": {
                     "kind": "call",
-                    "line": 36,
+                    "line": 37,
                     "col": 18,
-                    "end_line": 36,
-                    "end_col": 58,
+                    "end_line": 37,
+                    "end_col": 35,
                     "function": {
                       "kind": "field",
-                      "line": 36,
+                      "line": 37,
                       "col": 18,
-                      "end_line": 36,
+                      "end_line": 37,
                       "end_col": 25,
                       "value": {
                         "kind": "name",
-                        "line": 36,
+                        "line": 37,
                         "col": 18,
-                        "end_line": 36,
+                        "end_line": 37,
                         "end_col": 19,
                         "name": "b"
                       },
@@ -613,37 +647,19 @@
                     "arguments": [
                       {
                         "kind": "integer",
-                        "line": 36,
+                        "line": 37,
                         "col": 26,
-                        "end_line": 36,
+                        "end_line": 37,
                         "end_col": 27,
                         "value": 1
                       },
                       {
-                        "kind": "run",
-                        "line": 36,
-                        "col": 30,
-                        "end_line": 36,
-                        "end_col": 56,
-                        "target": "b.score",
-                        "arguments": [
-                          {
-                            "kind": "argument",
-                            "line": 36,
-                            "col": 47,
-                            "end_line": 36,
-                            "end_col": 56,
-                            "name": "t",
-                            "value": {
-                              "kind": "name",
-                              "line": 36,
-                              "col": 50,
-                              "end_line": 36,
-                              "end_col": 56,
-                              "name": "ticket"
-                            }
-                          }
-                        ]
+                        "kind": "name",
+                        "line": 37,
+                        "col": 29,
+                        "end_line": 37,
+                        "end_col": 34,
+                        "name": "score"
                       }
                     ]
                   }
@@ -654,31 +670,31 @@
         },
         {
           "kind": "when",
-          "line": 37,
+          "line": 38,
           "col": 5,
-          "end_line": 43,
+          "end_line": 44,
           "end_col": 43,
           "subject": {
             "kind": "name",
-            "line": 37,
+            "line": 38,
             "col": 10,
-            "end_line": 37,
+            "end_line": 38,
             "end_col": 15,
             "name": "topic"
           },
           "arms": [
             {
               "kind": "when_arm",
-              "line": 37,
+              "line": 38,
               "col": 5,
-              "end_line": 38,
+              "end_line": 39,
               "end_col": 50,
               "values": [
                 {
                   "kind": "name",
-                  "line": 37,
+                  "line": 38,
                   "col": 19,
-                  "end_line": 37,
+                  "end_line": 38,
                   "end_col": 26,
                   "name": "billing"
                 }
@@ -686,24 +702,24 @@
               "body": [
                 {
                   "kind": "hand_over",
-                  "line": 38,
+                  "line": 39,
                   "col": 9,
-                  "end_line": 38,
+                  "end_line": 39,
                   "end_col": 50,
                   "target": "b.handle",
                   "arguments": [
                     {
                       "kind": "argument",
-                      "line": 38,
+                      "line": 39,
                       "col": 36,
-                      "end_line": 38,
+                      "end_line": 39,
                       "end_col": 50,
                       "name": "ticket",
                       "value": {
                         "kind": "name",
-                        "line": 38,
+                        "line": 39,
                         "col": 44,
-                        "end_line": 38,
+                        "end_line": 39,
                         "end_col": 50,
                         "name": "ticket"
                       }
@@ -714,24 +730,24 @@
             },
             {
               "kind": "when_arm",
-              "line": 39,
+              "line": 40,
               "col": 5,
-              "end_line": 39,
+              "end_line": 40,
               "end_col": 39,
               "values": [
                 {
                   "kind": "name",
-                  "line": 39,
+                  "line": 40,
                   "col": 19,
-                  "end_line": 39,
+                  "end_line": 40,
                   "end_col": 24,
                   "name": "other"
                 },
                 {
                   "kind": "text",
-                  "line": 39,
+                  "line": 40,
                   "col": 28,
-                  "end_line": 39,
+                  "end_line": 40,
                   "end_col": 31,
                   "value": "x"
                 }
@@ -739,9 +755,9 @@
               "body": [
                 {
                   "kind": "finish",
-                  "line": 39,
+                  "line": 40,
                   "col": 33,
-                  "end_line": 39,
+                  "end_line": 40,
                   "end_col": 39,
                   "value": null
                 }
@@ -751,37 +767,37 @@
           "otherwise_body": [
             {
               "kind": "together",
-              "line": 41,
+              "line": 42,
               "col": 9,
-              "end_line": 43,
+              "end_line": 44,
               "end_col": 43,
               "branches": [
                 {
                   "kind": "set",
-                  "line": 42,
+                  "line": 43,
                   "col": 13,
-                  "end_line": 42,
+                  "end_line": 43,
                   "end_col": 29,
                   "name": "a",
                   "value": {
                     "kind": "index",
-                    "line": 42,
+                    "line": 43,
                     "col": 22,
-                    "end_line": 42,
+                    "end_line": 43,
                     "end_col": 29,
                     "value": {
                       "kind": "name",
-                      "line": 42,
+                      "line": 43,
                       "col": 22,
-                      "end_line": 42,
+                      "end_line": 43,
                       "end_col": 26,
                       "name": "tags"
                     },
                     "index": {
                       "kind": "integer",
-                      "line": 42,
+                      "line": 43,
                       "col": 27,
-                      "end_line": 42,
+                      "end_line": 43,
                       "end_col": 28,
                       "value": 0
                     }
@@ -789,46 +805,46 @@
                 },
                 {
                   "kind": "set",
-                  "line": 43,
+                  "line": 44,
                   "col": 13,
-                  "end_line": 43,
+                  "end_line": 44,
                   "end_col": 43,
                   "name": "c",
                   "value": {
                     "kind": "record",
-                    "line": 43,
+                    "line": 44,
                     "col": 22,
-                    "end_line": 43,
+                    "end_line": 44,
                     "end_col": 43,
                     "type": null,
                     "fields": [
                       {
                         "kind": "field_value",
-                        "line": 43,
+                        "line": 44,
                         "col": 23,
-                        "end_line": 43,
+                        "end_line": 44,
                         "end_col": 34,
                         "name": "k",
                         "value": {
                           "kind": "list",
-                          "line": 43,
+                          "line": 44,
                           "col": 26,
-                          "end_line": 43,
+                          "end_line": 44,
                           "end_col": 34,
                           "items": [
                             {
                               "kind": "integer",
-                              "line": 43,
+                              "line": 44,
                               "col": 27,
-                              "end_line": 43,
+                              "end_line": 44,
                               "end_col": 28,
                               "value": 1
                             },
                             {
                               "kind": "yes_no",
-                              "line": 43,
+                              "line": 44,
                               "col": 30,
-                              "end_line": 43,
+                              "end_line": 44,
                               "end_col": 33,
                               "value": true
                             }
@@ -837,16 +853,16 @@
                       },
                       {
                         "kind": "field_value",
-                        "line": 43,
+                        "line": 44,
                         "col": 36,
-                        "end_line": 43,
+                        "end_line": 44,
                         "end_col": 42,
                         "name": "j",
                         "value": {
                           "kind": "text",
-                          "line": 43,
+                          "line": 44,
                           "col": 39,
-                          "end_line": 43,
+                          "end_line": 44,
                           "end_col": 42,
                           "value": "s"
                         }
@@ -860,22 +876,22 @@
         },
         {
           "kind": "for_each",
-          "line": 44,
+          "line": 45,
           "col": 5,
-          "end_line": 45,
+          "end_line": 46,
           "end_col": 42,
           "variable": "tag",
           "in": {
             "kind": "field",
-            "line": 44,
+            "line": 45,
             "col": 21,
-            "end_line": 44,
+            "end_line": 45,
             "end_col": 32,
             "value": {
               "kind": "name",
-              "line": 44,
+              "line": 45,
               "col": 21,
-              "end_line": 44,
+              "end_line": 45,
               "end_col": 27,
               "name": "ticket"
             },
@@ -884,45 +900,45 @@
           "body": [
             {
               "kind": "expression",
-              "line": 45,
+              "line": 46,
               "col": 9,
-              "end_line": 45,
+              "end_line": 46,
               "end_col": 42,
               "value": {
                 "kind": "call",
-                "line": 45,
+                "line": 46,
                 "col": 9,
-                "end_line": 45,
+                "end_line": 46,
                 "end_col": 42,
                 "function": {
                   "kind": "name",
-                  "line": 45,
+                  "line": 46,
                   "col": 9,
-                  "end_line": 45,
+                  "end_line": 46,
                   "end_col": 14,
                   "name": "print"
                 },
                 "arguments": [
                   {
                     "kind": "one_of",
-                    "line": 45,
+                    "line": 46,
                     "col": 15,
-                    "end_line": 45,
+                    "end_line": 46,
                     "end_col": 36,
                     "value": {
                       "kind": "name",
-                      "line": 45,
+                      "line": 46,
                       "col": 15,
-                      "end_line": 45,
+                      "end_line": 46,
                       "end_col": 18,
                       "name": "tag"
                     },
                     "items": [
                       {
                         "kind": "text",
-                        "line": 45,
+                        "line": 46,
                         "col": 33,
-                        "end_line": 45,
+                        "end_line": 46,
                         "end_col": 36,
                         "value": "a"
                       }
@@ -931,9 +947,9 @@
                   },
                   {
                     "kind": "text",
-                    "line": 45,
+                    "line": 46,
                     "col": 38,
-                    "end_line": 45,
+                    "end_line": 46,
                     "end_col": 41,
                     "value": "b"
                   }
@@ -944,54 +960,54 @@
         },
         {
           "kind": "for_range",
-          "line": 46,
+          "line": 47,
           "col": 5,
-          "end_line": 48,
+          "end_line": 49,
           "end_col": 27,
           "variable": "n",
           "from": {
             "kind": "integer",
-            "line": 46,
+            "line": 47,
             "col": 21,
-            "end_line": 46,
+            "end_line": 47,
             "end_col": 22,
             "value": 1
           },
           "to": {
             "kind": "name",
-            "line": 46,
+            "line": 47,
             "col": 26,
-            "end_line": 46,
+            "end_line": 47,
             "end_col": 31,
             "name": "count"
           },
           "body": [
             {
               "kind": "repeat_while",
-              "line": 47,
+              "line": 48,
               "col": 9,
-              "end_line": 48,
+              "end_line": 49,
               "end_col": 27,
               "condition": {
                 "kind": "binary",
-                "line": 47,
+                "line": 48,
                 "col": 22,
-                "end_line": 47,
+                "end_line": 48,
                 "end_col": 27,
                 "op": "<",
                 "left": {
                   "kind": "name",
-                  "line": 47,
+                  "line": 48,
                   "col": 22,
-                  "end_line": 47,
+                  "end_line": 48,
                   "end_col": 23,
                   "name": "n"
                 },
                 "right": {
                   "kind": "integer",
-                  "line": 47,
+                  "line": 48,
                   "col": 26,
-                  "end_line": 47,
+                  "end_line": 48,
                   "end_col": 27,
                   "value": 3
                 }
@@ -999,31 +1015,31 @@
               "body": [
                 {
                   "kind": "set",
-                  "line": 48,
+                  "line": 49,
                   "col": 13,
-                  "end_line": 48,
+                  "end_line": 49,
                   "end_col": 27,
                   "name": "n",
                   "value": {
                     "kind": "binary",
-                    "line": 48,
+                    "line": 49,
                     "col": 22,
-                    "end_line": 48,
+                    "end_line": 49,
                     "end_col": 27,
                     "op": "+",
                     "left": {
                       "kind": "name",
-                      "line": 48,
+                      "line": 49,
                       "col": 22,
-                      "end_line": 48,
+                      "end_line": 49,
                       "end_col": 23,
                       "name": "n"
                     },
                     "right": {
                       "kind": "integer",
-                      "line": 48,
+                      "line": 49,
                       "col": 26,
-                      "end_line": 48,
+                      "end_line": 49,
                       "end_col": 27,
                       "value": 1
                     }
@@ -1035,28 +1051,28 @@
         },
         {
           "kind": "set",
-          "line": 49,
+          "line": 50,
           "col": 5,
-          "end_line": 49,
+          "end_line": 50,
           "end_col": 42,
           "name": "prices",
           "value": {
             "kind": "new_table",
-            "line": 49,
+            "line": 50,
             "col": 19,
-            "end_line": 49,
+            "end_line": 50,
             "end_col": 42,
             "item": {
               "kind": "list_type",
-              "line": 49,
+              "line": 50,
               "col": 28,
-              "end_line": 49,
+              "end_line": 50,
               "end_col": 42,
               "item": {
                 "kind": "named_type",
-                "line": 49,
+                "line": 50,
                 "col": 36,
-                "end_line": 49,
+                "end_line": 50,
                 "end_col": 42,
                 "name": "number"
               }
@@ -1065,47 +1081,47 @@
         },
         {
           "kind": "set_entry",
-          "line": 50,
+          "line": 51,
           "col": 5,
-          "end_line": 50,
+          "end_line": 51,
           "end_col": 33,
           "table": "prices",
           "key": {
             "kind": "binary",
-            "line": 50,
+            "line": 51,
             "col": 16,
-            "end_line": 50,
+            "end_line": 51,
             "end_col": 25,
             "op": "+",
             "left": {
               "kind": "text",
-              "line": 50,
+              "line": 51,
               "col": 16,
-              "end_line": 50,
+              "end_line": 51,
               "end_col": 19,
               "value": "a"
             },
             "right": {
               "kind": "name",
-              "line": 50,
+              "line": 51,
               "col": 22,
-              "end_line": 50,
+              "end_line": 51,
               "end_col": 25,
               "name": "tag"
             }
           },
           "value": {
             "kind": "list",
-            "line": 50,
+            "line": 51,
             "col": 30,
-            "end_line": 50,
+            "end_line": 51,
             "end_col": 33,
             "items": [
               {
                 "kind": "integer",
-                "line": 50,
+                "line": 51,
                 "col": 31,
-                "end_line": 50,
+                "end_line": 51,
                 "end_col": 32,
                 "value": 1
               }
@@ -1114,15 +1130,15 @@
         },
         {
           "kind": "remove",
-          "line": 51,
+          "line": 52,
           "col": 5,
-          "end_line": 51,
+          "end_line": 52,
           "end_col": 27,
           "key": {
             "kind": "text",
-            "line": 51,
+            "line": 52,
             "col": 12,
-            "end_line": 51,
+            "end_line": 52,
             "end_col": 15,
             "value": "a"
           },
@@ -1130,29 +1146,29 @@
         },
         {
           "kind": "if",
-          "line": 52,
+          "line": 53,
           "col": 5,
-          "end_line": 53,
+          "end_line": 54,
           "end_col": 29,
           "condition": {
             "kind": "has",
-            "line": 52,
+            "line": 53,
             "col": 8,
-            "end_line": 52,
+            "end_line": 53,
             "end_col": 22,
             "value": {
               "kind": "name",
-              "line": 52,
+              "line": 53,
               "col": 8,
-              "end_line": 52,
+              "end_line": 53,
               "end_col": 14,
               "name": "prices"
             },
             "key": {
               "kind": "text",
-              "line": 52,
+              "line": 53,
               "col": 19,
-              "end_line": 52,
+              "end_line": 53,
               "end_col": 22,
               "value": "b"
             }
@@ -1160,30 +1176,30 @@
           "body": [
             {
               "kind": "set",
-              "line": 53,
+              "line": 54,
               "col": 9,
-              "end_line": 53,
+              "end_line": 54,
               "end_col": 29,
               "name": "p",
               "value": {
                 "kind": "index",
-                "line": 53,
+                "line": 54,
                 "col": 18,
-                "end_line": 53,
+                "end_line": 54,
                 "end_col": 29,
                 "value": {
                   "kind": "name",
-                  "line": 53,
+                  "line": 54,
                   "col": 18,
-                  "end_line": 53,
+                  "end_line": 54,
                   "end_col": 24,
                   "name": "prices"
                 },
                 "index": {
                   "kind": "text",
-                  "line": 53,
+                  "line": 54,
                   "col": 25,
-                  "end_line": 53,
+                  "end_line": 54,
                   "end_col": 28,
                   "value": "b"
                 }
@@ -1194,31 +1210,31 @@
         },
         {
           "kind": "set",
-          "line": 54,
+          "line": 55,
           "col": 5,
-          "end_line": 54,
+          "end_line": 55,
           "end_col": 41,
           "name": "s",
           "value": {
             "kind": "record",
-            "line": 54,
+            "line": 55,
             "col": 14,
-            "end_line": 54,
+            "end_line": 55,
             "end_col": 41,
             "type": "step.question",
             "fields": [
               {
                 "kind": "field_value",
-                "line": 54,
+                "line": 55,
                 "col": 30,
-                "end_line": 54,
+                "end_line": 55,
                 "end_col": 39,
                 "name": "name",
                 "value": {
                   "kind": "text",
-                  "line": 54,
+                  "line": 55,
                   "col": 36,
-                  "end_line": 54,
+                  "end_line": 55,
                   "end_col": 39,
                   "value": "x"
                 }
@@ -1228,88 +1244,186 @@
         },
         {
           "kind": "set",
-          "line": 55,
+          "line": 56,
           "col": 5,
-          "end_line": 55,
-          "end_col": 62,
+          "end_line": 56,
+          "end_col": 29,
+          "name": "tags_2",
+          "value": {
+            "kind": "run",
+            "line": 56,
+            "col": 19,
+            "end_line": 56,
+            "end_col": 29,
+            "target": "b.tags",
+            "arguments": []
+          }
+        },
+        {
+          "kind": "set",
+          "line": 57,
+          "col": 5,
+          "end_line": 57,
+          "end_col": 57,
           "name": "ticket2",
           "value": {
             "kind": "update",
-            "line": 55,
+            "line": 57,
             "col": 20,
-            "end_line": 55,
-            "end_col": 62,
+            "end_line": 57,
+            "end_col": 57,
             "value": {
               "kind": "name",
-              "line": 55,
+              "line": 57,
               "col": 20,
-              "end_line": 55,
+              "end_line": 57,
               "end_col": 26,
               "name": "ticket"
             },
             "fields": [
               {
                 "kind": "field_value",
-                "line": 55,
+                "line": 57,
                 "col": 32,
-                "end_line": 55,
+                "end_line": 57,
                 "end_col": 43,
                 "name": "urgent",
                 "value": {
                   "kind": "yes_no",
-                  "line": 55,
+                  "line": 57,
                   "col": 40,
-                  "end_line": 55,
+                  "end_line": 57,
                   "end_col": 43,
                   "value": true
                 }
               },
               {
                 "kind": "field_value",
-                "line": 55,
+                "line": 57,
                 "col": 45,
-                "end_line": 55,
-                "end_col": 62,
+                "end_line": 57,
+                "end_col": 57,
                 "name": "tags",
                 "value": {
-                  "kind": "run",
-                  "line": 55,
-                  "col": 52,
-                  "end_line": 55,
-                  "end_col": 62,
-                  "target": "b.tags",
-                  "arguments": []
+                  "kind": "name",
+                  "line": 57,
+                  "col": 51,
+                  "end_line": 57,
+                  "end_col": 57,
+                  "name": "tags_2"
                 }
               }
             ]
           }
         },
         {
-          "kind": "finish",
-          "line": 56,
+          "kind": "set",
+          "line": 58,
           "col": 5,
-          "end_line": 57,
+          "end_line": 58,
+          "end_col": 50,
+          "name": "w",
+          "value": {
+            "kind": "call",
+            "line": 58,
+            "col": 14,
+            "end_line": 58,
+            "end_col": 50,
+            "function": {
+              "kind": "name",
+              "line": 58,
+              "col": 39,
+              "end_line": 58,
+              "end_col": 48,
+              "name": "value_or"
+            },
+            "arguments": [
+              {
+                "kind": "binary",
+                "line": 58,
+                "col": 14,
+                "end_line": 58,
+                "end_col": 38,
+                "op": "+",
+                "left": {
+                  "kind": "call",
+                  "line": 58,
+                  "col": 14,
+                  "end_line": 58,
+                  "end_col": 34,
+                  "function": {
+                    "kind": "name",
+                    "line": 58,
+                    "col": 14,
+                    "end_line": 58,
+                    "end_col": 19,
+                    "name": "count"
+                  },
+                  "arguments": [
+                    {
+                      "kind": "field",
+                      "line": 58,
+                      "col": 23,
+                      "end_line": 58,
+                      "end_col": 34,
+                      "value": {
+                        "kind": "name",
+                        "line": 58,
+                        "col": 23,
+                        "end_line": 58,
+                        "end_col": 29,
+                        "name": "ticket"
+                      },
+                      "name": "tags"
+                    }
+                  ]
+                },
+                "right": {
+                  "kind": "integer",
+                  "line": 58,
+                  "col": 37,
+                  "end_line": 58,
+                  "end_col": 38,
+                  "value": 1
+                }
+              },
+              {
+                "kind": "integer",
+                "line": 58,
+                "col": 49,
+                "end_line": 58,
+                "end_col": 50,
+                "value": 0
+              }
+            ]
+          }
+        },
+        {
+          "kind": "finish",
+          "line": 59,
+          "col": 5,
+          "end_line": 60,
           "end_col": 19,
           "value": {
             "kind": "record",
-            "line": 56,
+            "line": 59,
             "col": 17,
-            "end_line": 57,
+            "end_line": 60,
             "end_col": 19,
             "type": "reply",
             "fields": [
               {
                 "kind": "field_value",
-                "line": 57,
+                "line": 60,
                 "col": 9,
-                "end_line": 57,
+                "end_line": 60,
                 "end_col": 19,
                 "name": "text",
                 "value": {
                   "kind": "text",
-                  "line": 57,
+                  "line": 60,
                   "col": 15,
-                  "end_line": 57,
+                  "end_line": 60,
                   "end_col": 19,
                   "value": "ok"
                 }
@@ -1321,40 +1435,40 @@
     },
     {
       "kind": "test",
-      "line": 59,
+      "line": 62,
       "col": 1,
-      "end_line": 66,
+      "end_line": 69,
       "end_col": 41,
       "name": "routes billing",
       "flow_name": "handle",
       "inputs": [
         {
           "kind": "test_input",
-          "line": 60,
+          "line": 63,
           "col": 5,
-          "end_line": 61,
+          "end_line": 64,
           "end_col": 23,
           "name": "ticket",
           "value": {
             "kind": "record",
-            "line": 60,
+            "line": 63,
             "col": 5,
-            "end_line": 61,
+            "end_line": 64,
             "end_col": 23,
             "type": null,
             "fields": [
               {
                 "kind": "field_value",
-                "line": 61,
+                "line": 64,
                 "col": 9,
-                "end_line": 61,
+                "end_line": 64,
                 "end_col": 23,
                 "name": "text",
                 "value": {
                   "kind": "text",
-                  "line": 61,
+                  "line": 64,
                   "col": 15,
-                  "end_line": 61,
+                  "end_line": 64,
                   "end_col": 23,
                   "value": "refund"
                 }
@@ -1364,16 +1478,16 @@
         },
         {
           "kind": "test_input",
-          "line": 62,
+          "line": 65,
           "col": 5,
-          "end_line": 62,
+          "end_line": 65,
           "end_col": 14,
           "name": "đơn",
           "value": {
             "kind": "text",
-            "line": 62,
+            "line": 65,
             "col": 10,
-            "end_line": 62,
+            "end_line": 65,
             "end_col": 14,
             "value": "A1"
           }
@@ -1382,25 +1496,25 @@
       "pretends": [
         {
           "kind": "pretend",
-          "line": 63,
+          "line": 66,
           "col": 5,
-          "end_line": 63,
+          "end_line": 66,
           "end_col": 40,
           "target": "topic",
           "values": [
             {
               "kind": "name",
-              "line": 63,
+              "line": 66,
               "col": 22,
-              "end_line": 63,
+              "end_line": 66,
               "end_col": 29,
               "name": "billing"
             },
             {
               "kind": "name",
-              "line": 63,
+              "line": 66,
               "col": 35,
-              "end_line": 63,
+              "end_line": 66,
               "end_col": 40,
               "name": "other"
             }
@@ -1408,32 +1522,32 @@
         },
         {
           "kind": "pretend",
-          "line": 64,
+          "line": 67,
           "col": 5,
-          "end_line": 65,
+          "end_line": 68,
           "end_col": 16,
           "target": "b.handle.assess",
           "values": [
             {
               "kind": "record",
-              "line": 64,
+              "line": 67,
               "col": 32,
-              "end_line": 65,
+              "end_line": 68,
               "end_col": 16,
               "type": "assessment",
               "fields": [
                 {
                   "kind": "field_value",
-                  "line": 65,
+                  "line": 68,
                   "col": 9,
-                  "end_line": 65,
+                  "end_line": 68,
                   "end_col": 16,
                   "name": "ok",
                   "value": {
                     "kind": "yes_no",
-                    "line": 65,
+                    "line": 68,
                     "col": 13,
-                    "end_line": 65,
+                    "end_line": 68,
                     "end_col": 16,
                     "value": true
                   }
@@ -1445,9 +1559,9 @@
       ],
       "expectation": {
         "kind": "expect_steps",
-        "line": 66,
+        "line": 69,
         "col": 5,
-        "end_line": 66,
+        "end_line": 69,
         "end_col": 41,
         "steps": [
           "topic",
@@ -1458,9 +1572,9 @@
     },
     {
       "kind": "test",
-      "line": 68,
+      "line": 71,
       "col": 1,
-      "end_line": 69,
+      "end_line": 72,
       "end_col": 28,
       "name": "stops",
       "flow_name": null,
@@ -1468,15 +1582,15 @@
       "pretends": [],
       "expectation": {
         "kind": "expect_stop",
-        "line": 69,
+        "line": 72,
         "col": 5,
-        "end_line": 69,
+        "end_line": 72,
         "end_col": 28,
         "message": {
           "kind": "text",
-          "line": 69,
+          "line": 72,
           "col": 18,
-          "end_line": 69,
+          "end_line": 72,
           "end_col": 28,
           "value": "too late"
         }
@@ -1485,24 +1599,24 @@
     },
     {
       "kind": "flow",
-      "line": 71,
+      "line": 74,
       "col": 1,
-      "end_line": 74,
+      "end_line": 77,
       "end_col": 11,
       "name": "maybe",
       "inputs": [
         {
           "kind": "input",
-          "line": 71,
+          "line": 74,
           "col": 12,
-          "end_line": 71,
+          "end_line": 74,
           "end_col": 21,
           "name": "x",
           "type": {
             "kind": "named_type",
-            "line": 71,
+            "line": 74,
             "col": 17,
-            "end_line": 71,
+            "end_line": 74,
             "end_col": 21,
             "name": "text"
           }
@@ -1510,9 +1624,9 @@
       ],
       "gives": {
         "kind": "named_type",
-        "line": 71,
+        "line": 74,
         "col": 29,
-        "end_line": 71,
+        "end_line": 74,
         "end_col": 33,
         "name": "text"
       },
@@ -1521,17 +1635,17 @@
       "body": [
         {
           "kind": "ask",
-          "line": 72,
+          "line": 75,
           "col": 5,
-          "end_line": 73,
+          "end_line": 76,
           "end_col": 18,
           "name": "kind",
           "about": null,
           "answer": {
             "kind": "one_of_type",
-            "line": 72,
+            "line": 75,
             "col": 25,
-            "end_line": 72,
+            "end_line": 75,
             "end_col": 51,
             "options": [
               "needs reply",
@@ -1544,9 +1658,9 @@
         },
         {
           "kind": "finish",
-          "line": 74,
+          "line": 77,
           "col": 5,
-          "end_line": 74,
+          "end_line": 77,
           "end_col": 11,
           "value": null
         }
@@ -1554,25 +1668,25 @@
     },
     {
       "kind": "test",
-      "line": 76,
+      "line": 79,
       "col": 1,
-      "end_line": 80,
+      "end_line": 83,
       "end_col": 27,
       "name": "gives nothing",
       "flow_name": "maybe",
       "inputs": [
         {
           "kind": "test_input",
-          "line": 77,
+          "line": 80,
           "col": 5,
-          "end_line": 77,
+          "end_line": 80,
           "end_col": 11,
           "name": "x",
           "value": {
             "kind": "text",
-            "line": 77,
+            "line": 80,
             "col": 8,
-            "end_line": 77,
+            "end_line": 80,
             "end_col": 11,
             "value": "a"
           }
@@ -1581,17 +1695,17 @@
       "pretends": [
         {
           "kind": "pretend",
-          "line": 78,
+          "line": 81,
           "col": 5,
-          "end_line": 78,
+          "end_line": 81,
           "end_col": 34,
           "target": "kind",
           "values": [
             {
               "kind": "text",
-              "line": 78,
+              "line": 81,
               "col": 21,
-              "end_line": 78,
+              "end_line": 81,
               "end_col": 34,
               "value": "needs reply"
             }
@@ -1600,9 +1714,9 @@
       ],
       "expectation": {
         "kind": "expect_steps",
-        "line": 79,
+        "line": 82,
         "col": 5,
-        "end_line": 79,
+        "end_line": 82,
         "end_col": 23,
         "steps": [
           "kind"
@@ -1610,24 +1724,24 @@
       },
       "result": {
         "kind": "expect_result",
-        "line": 80,
+        "line": 83,
         "col": 5,
-        "end_line": 80,
+        "end_line": 83,
         "end_col": 27,
         "value": {
           "kind": "missing",
-          "line": 80,
+          "line": 83,
           "col": 20,
-          "end_line": 80,
+          "end_line": 83,
           "end_col": 27
         }
       }
     },
     {
       "kind": "test",
-      "line": 82,
+      "line": 85,
       "col": 1,
-      "end_line": 84,
+      "end_line": 87,
       "end_col": 19,
       "name": "gives a record",
       "flow_name": null,
@@ -1636,30 +1750,30 @@
       "expectation": null,
       "result": {
         "kind": "expect_result",
-        "line": 83,
+        "line": 86,
         "col": 5,
-        "end_line": 84,
+        "end_line": 87,
         "end_col": 19,
         "value": {
           "kind": "record",
-          "line": 84,
+          "line": 87,
           "col": 9,
-          "end_line": 84,
+          "end_line": 87,
           "end_col": 19,
           "type": null,
           "fields": [
             {
               "kind": "field_value",
-              "line": 84,
+              "line": 87,
               "col": 9,
-              "end_line": 84,
+              "end_line": 87,
               "end_col": 19,
               "name": "text",
               "value": {
                 "kind": "text",
-                "line": 84,
+                "line": 87,
                 "col": 15,
-                "end_line": 84,
+                "end_line": 87,
                 "end_col": 19,
                 "value": "ok"
               }

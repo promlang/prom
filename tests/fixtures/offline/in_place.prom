@@ -25,15 +25,15 @@ flow walks n as integer, gives list of integer:
     set w to walk { name: "w", vars: table of integer, calls: [], depth: 0 }
     set kept to []
     for each i from 1 to n:
-        set w to run with_var with w: w, name: "v" + text_of(rem(i, 7)), n: i
-        set w to run called with w: w, name: "call number " + text_of(i)
-        if rem(i, 5) is 0:
+        set w to run with_var with w: w, name: "v" + i mod 7 as text, n: i
+        set w to run called with w: w, name: "call number " + i as text
+        if i mod 5 is 0:
             add w to kept
-    set out to [count(w.calls), w.depth, count(keys(w.vars))]
+    set out to [count of w.calls, w.depth, count of keys of w.vars]
     for each k in kept:
-        add count(k.calls) to out
-        add value_or(k.vars["v1"], 0) to out
-        add length(last(k.calls)) to out
+        add count of k.calls to out
+        add k.vars["v1"] otherwise 0 to out
+        add length of last of k.calls to out
     finish with out
 
 # `xs + [x]` adds to `xs` in place when nothing else holds it; a list kept
@@ -43,7 +43,7 @@ flow appended n as integer, gives list of list of integer:
     set kept to []
     for each i from 1 to n:
         set xs to xs + [i, i * 2]
-        if rem(i, 3) is 0:
+        if i mod 3 is 0:
             set ys to xs
             add ys + [0] to kept
             set xs to xs + []
@@ -59,32 +59,35 @@ flow small n as integer, gives integer:
 # Two flows run in place, one inside the other, at every level: run on
 # the typed engine where they would be too deep (spec/typed.md §6.45).
 flow smaller n as integer, gives integer:
-    finish with (run small with n: n) - 1
+    set small to run small with n: n
+    finish with small - 1
 
 flow two n as integer, gives integer:
     set m to run smaller with n: n
     if n is 0:
         finish with m
-    finish with (run two with n: n - 1) + m - n
+    set two to run two with n: n - 1
+    finish with two + m - n
 
 flow down n as integer, gives integer:
     if n is 0:
         finish with 0
     set m to run small with n: n
-    finish with (run down with n: n - 1) + m - n
+    set down to run down with n: n - 1
+    finish with down + m - n
 
 # `split`, `lines`, `trim` and `join` on typed texts: short and long, ASCII
 # and not, `\r\n` ends of lines, empty pieces.
 flow pieces s as text, gives list of text:
-    set out to split(s, ",")
-    for each l in lines(s):
-        add "[" + trim(l) + "]" to out
-    add join(split(s, "é"), "+") to out
-    add join([], "-") + join(["only"], "-") to out
+    set out to s split by ","
+    for each l in lines of s:
+        add "[" + l trimmed + "]" to out
+    add s split by "é" joined with "+" to out
+    add [] joined with "-" + ["only"] joined with "-" to out
     finish with out
 
 flow no_separator s as text, gives list of text:
-    finish with split(s, "")
+    finish with s split by ""
 
 # A record kept in place inside a walk, taken out, changed and put back
 # (spec/typed.md §6.13): its table and list are handed over, not copied,
@@ -101,7 +104,7 @@ deep_walk has:
 flow made w as deep_walk and name as text, gives deep_walk:
     set where to w.where
     set made to where.made
-    set made[name] to value_or(made[name], []) + [where.branch]
+    set made[name] to (made[name] otherwise []) + [where.branch]
     set log to where.log
     if name is not one of log:
         add name to log
@@ -117,15 +120,15 @@ flow deep_walks n as integer, gives list of integer:
     set w to deep_walk { where: where { made: table of list of text, log: [], branch: "a branch longer than fourteen" }, n: 0 }
     set kept to []
     for each i from 1 to n:
-        set w to run made with w: w, name: "name number " + text_of(rem(i, 11))
-        if rem(i, 4) is 0:
+        set w to run made with w: w, name: "name number " + i mod 11 as text
+        if i mod 4 is 0:
             add w to kept
             set w to run again with w: w
-    set out to [w.n, count(w.where.log), count(keys(w.where.made))]
+    set out to [w.n, count of w.where.log, count of keys of w.where.made]
     for each k in kept:
         add k.n to out
-        add count(k.where.log) to out
-        add count(value_or(k.where.made["name number 1"], [])) to out
+        add count of k.where.log to out
+        add count of (k.where.made["name number 1"] otherwise []) to out
     finish with out
 
 # Tables of a few keys and of many: looked through, then hashed.
@@ -133,19 +136,19 @@ flow tables n as integer, gives list of integer:
     set t to table of integer
     set kept to []
     for each i from 1 to n:
-        set t["key " + text_of(i)] to i
-        set t[text_of(rem(i, 3))] to i
-        if rem(i, 5) is 0:
-            remove "key " + text_of(i - 1) from t
+        set t["key " + i as text] to i
+        set t[i mod 3 as text] to i
+        if i mod 5 is 0:
+            remove "key " + (i - 1) as text from t
             add t to kept
-    set out to [count(t), value_or(t["key 1"], -1), value_or(t["key 4"], -1), value_or(t["2"], -1)]
+    set out to [count of t, t["key 1"] otherwise -1, t["key 4"] otherwise -1, t["2"] otherwise -1]
     for each k in kept:
-        add count(k) to out
-        add value_or(k["key " + text_of(n)], -1) to out
-    add value_or(integer_of("1_024"), -1) to out
-    add value_or(integer_of("-7"), -1) to out
-    add value_or(integer_of("1.5"), -1) to out
-    add value_or(integer_of("x"), -1) to out
+        add count of k to out
+        add k["key " + n as text] otherwise -1 to out
+    add "1_024" as integer otherwise -1 to out
+    add "-7" as integer otherwise -1 to out
+    add "1.5" as integer otherwise -1 to out
+    add "x" as integer otherwise -1 to out
     finish with out
 
 test "a walk changed in place, some kept" for walks:

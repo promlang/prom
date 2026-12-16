@@ -1,0 +1,9 @@
+# expect: W0120
+# Built-ins written the old way, as calls, still work for one release, with
+# a warning that names the phrase: `count of x`, `x otherwise d`, ...
+flow f words as list of text, gives text:
+    set n to count(words)
+    set first_word to value_or(first(words), "")
+    if starts_with(first_word, "#"):
+        finish with text_of(n)
+    finish with join(sort(words), ", ")

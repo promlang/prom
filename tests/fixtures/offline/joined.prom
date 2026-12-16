@@ -115,7 +115,7 @@ flow sizes n as integer, gives list of integer:
     finish with out
 
 flow peek codes as list of text and at as integer, gives text:
-    if at > count(codes):
+    if at > count of codes:
         finish with "eof"
     finish with codes[at]
 
@@ -126,9 +126,11 @@ flow words codes as list of text and from as integer, gives list of integer:
     set at to from
     set going to yes
     repeat while going:
-        if (run peek with at: at) is "+":
+        set peek to run peek with at: at
+        if peek is "+":
             add at to out
-        if (run peek with at: at) is not "eof":
+        set peek to run peek with at: at
+        if peek is not "eof":
             set at to at + 1
         else:
             set going to no
@@ -141,7 +143,7 @@ flow parse codes as list of text, gives parsed:
     set p to { ok: yes, next: { at: 1, errors: [] }, word: "start" }
     for each c in codes:
         if c is "x":
-            set p to { ok: no, next: { at: p.next.at + 1, errors: p.next.errors + ["x at " + text_of(p.next.at)] }, word: p.word }
+            set p to { ok: no, next: { at: p.next.at + 1, errors: p.next.errors + ["x at " + p.next.at as text] }, word: p.word }
         else:
             set p to { ok: p.ok, next: { at: p.next.at + 1, errors: p.next.errors }, word: c + p.word }
     finish with p
@@ -157,12 +159,14 @@ flow swaps n as integer, gives list of body:
 # A record type given a field it does not declare (open).
 flow weigh t as tag, gives integer:
     set u to { name: t.name, weight: t.weight + 1 }
-    finish with u.weight + count([t.name, u.name])
+    finish with u.weight + count of [t.name, u.name]
 
 flow tags, gives integer:
     set wide to { name: "a", weight: 1, colour: "red" }
     set narrow to { name: "b", weight: 2 }
-    finish with (run weigh with t: wide) * 10 + (run weigh with t: narrow)
+    set weigh to run weigh with t: wide
+    set weigh_2 to run weigh with t: narrow
+    finish with weigh * 10 + weigh_2
 
 test "ranges" for placed:
     xs: [-9223372036854775807, -2147483648, -6, -5, -1, 0, 1, 2, 3, 5, 6, 10, 11, 2147483646, 2147483647, 9223372036854775807]

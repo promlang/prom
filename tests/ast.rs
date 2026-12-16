@@ -182,7 +182,13 @@ fn every_prom_file_dumps() {
         walk(&v, &mut BTreeSet::new(), &f.display().to_string());
         node_keys_first(&stdout, &f.display().to_string());
         if code == Some(0) {
-            assert!(out.stderr.is_empty(), "{}", f.display());
+            // Warnings only (W0120 in the fixtures that keep old calls).
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                stderr.lines().all(|l| !l.starts_with("error")),
+                "{}",
+                f.display()
+            );
         } else {
             assert!(!out.stderr.is_empty(), "{}", f.display());
         }

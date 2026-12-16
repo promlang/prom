@@ -36,7 +36,7 @@ flow grow p as pair and n as integer, gives pair:
 
 flow grown n as integer, gives text:
     set p to run grow with p: { name: "", items: [], depth: 0, odd: no }, n: n
-    finish with text_of(count(p.items)) + " " + text_of(p.depth) + " " + text_of(p.odd) + " " + part(p.name, 1, 3)
+    finish with count of p.items as text + " " + p.depth as text + " " + p.odd as text + " " + characters 1 to 3 of p.name
 
 # Two flows that run each other, each giving the other's record back.
 flow ping p as pair and n as integer, gives pair:
@@ -53,7 +53,7 @@ flow pong p as pair and n as integer, gives pair:
 
 flow pinged n as integer, gives text:
     set p to run ping with p: { name: "", items: [], depth: 0, odd: yes }, n: n
-    finish with text_of(count(p.items)) + " " + text_of(p.depth) + " " + text_of(p.odd) + " " + part(p.name, 1, 4)
+    finish with count of p.items as text + " " + p.depth as text + " " + p.odd as text + " " + characters 1 to 4 of p.name
 
 # A record of ten integers given back through each level.
 flow spread w as wide and n as integer, gives wide:
@@ -68,42 +68,46 @@ flow spread_sum n as integer, gives integer:
 
 # Each level holds a text and a list when the bottom one fails.
 flow sink n as integer and acc as text, gives integer:
-    set mine to acc + text_of(n)
+    set mine to acc + n as text
     set kept to [mine, acc]
     if n < 1:
-        finish with count(kept) + 9223372036854775807
+        finish with count of kept + 9223372036854775807
     set below to run sink with n: n - 1, acc: mine
-    finish with below + count(kept)
+    finish with below + count of kept
 
 # The same through two flows that run each other.
 flow drain n as integer and held as list of text, gives integer:
-    set mine to held + ["d" + text_of(n)]
+    set mine to held + ["d" + n as text]
     if n < 1:
-        finish with count(mine) + 9223372036854775807
-    finish with (run spill with n: n - 1, held: mine) + 1
+        finish with count of mine + 9223372036854775807
+    set spill to run spill with n: n - 1, held: mine
+    finish with spill + 1
 
 flow spill n as integer and held as list of text, gives integer:
-    set mine to held + ["s" + text_of(n)]
+    set mine to held + ["s" + n as text]
     if n < 1:
-        finish with div(count(mine), 0)
-    finish with (run drain with n: n - 1, held: mine) + 1
+        finish with count of mine div 0
+    set drain to run drain with n: n - 1, held: mine
+    finish with drain + 1
 
 # Runs of a flow that runs itself, from a loop.
 flow down n as integer, gives integer:
     if n < 1:
         finish with 0
-    finish with (run down with n: n - 1) + 1
+    set down to run down with n: n - 1
+    finish with down + 1
 
 flow looped n as integer, gives integer:
     set total to 0
     for each i from 1 to n:
-        set total to total + (run down with n: i)
+        set down to run down with n: i
+        set total to total + down
     finish with total
 
 flow looped_pairs n as integer, gives text:
     set names to ""
     for each i from 1 to n:
-        set p to run ping with p: { name: text_of(i), items: [i], depth: 0, odd: no }, n: i
+        set p to run ping with p: { name: i as text, items: [i], depth: 0, odd: no }, n: i
         set names to names + p.name + ","
     finish with names
 
@@ -111,7 +115,8 @@ flow looped_pairs n as integer, gives text:
 flow looped_deep n as integer, gives integer:
     set total to 0
     for each i from 0 to n:
-        set total to total + (run down with n: 995 + i)
+        set down to run down with n: 995 + i
+        set total to total + down
     finish with total
 
 # Runs from the branches of `together`.
@@ -120,7 +125,7 @@ flow both n as integer, gives text:
         set a to run down with n: n
         set b to run pinged with n: n
         set c to run grown with n: n
-    finish with text_of(a) + " | " + b + " | " + c
+    finish with a as text + " | " + b + " | " + c
 
 test "grow" for grown:
     n: 40

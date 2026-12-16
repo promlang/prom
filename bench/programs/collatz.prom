@@ -5,8 +5,8 @@ flow steps_of start as integer, gives integer:
     set x to start
     set steps to 0
     repeat while x is not 1:
-        if rem(x, 2) is 0:
-            set x to div(x, 2)
+        if x mod 2 is 0:
+            set x to x div 2
         else:
             set x to 3 * x + 1
         set steps to steps + 1
@@ -15,5 +15,6 @@ flow steps_of start as integer, gives integer:
 flow main n as integer, gives integer:
     set total to 0
     for each i from 1 to n:
-        set total to total + (run steps_of with start: i)
+        set steps_of to run steps_of with start: i
+        set total to total + steps_of
     finish with total

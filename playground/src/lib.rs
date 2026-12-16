@@ -865,7 +865,7 @@ mod tests {
     fn a_recursive_input_shows_and_runs() {
         let src = "stmt has:\n    name: text\n    body: list of stmt\n    parent: stmt, optional\n\n\
                    flow size s as stmt, gives integer:\n    set n to 1\n    for each c in s.body:\n        \
-                   set n to n + (run size with s: c)\n    finish with n\n";
+                   set size to run size with s: c\n        set n to n + size\n    finish with n\n";
         let f = flows_json("x.prom", src, &[]);
         assert_eq!(f["ok"], true, "{f}");
         let input = &f["flows"][0]["inputs"][0];
@@ -908,7 +908,7 @@ mod tests {
         let (p, diags) = project::from_memory(&[
             (
                 "main.prom",
-                "knowledge policy from \"policy.md\"\n\nflow f, gives text:\n    set t to read_file(\"policy.md\")\n    finish with t\n",
+                "knowledge policy from \"policy.md\"\n\nflow f, gives text:\n    set t to read file \"policy.md\"\n    finish with t\n",
             ),
             ("policy.md", "Refunds within 30 days."),
         ]);

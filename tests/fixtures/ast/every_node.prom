@@ -33,7 +33,8 @@ flow handle ticket and đơn as b.order, gives reply:
     else if missing is no:
         finish
     else:
-        set r to b.check(1, (run b.score with t: ticket))
+        set score to run b.score with t: ticket
+        set r to b.check(1, score)
     when topic is billing:
         hand over to b.handle with ticket: ticket
     when topic is other or "x": finish
@@ -52,7 +53,9 @@ flow handle ticket and đơn as b.order, gives reply:
     if prices has "b":
         set p to prices["b"]
     set s to step.question { name: "x" }
-    set ticket2 to ticket with urgent: yes, tags: (run b.tags)
+    set tags_2 to run b.tags
+    set ticket2 to ticket with urgent: yes, tags: tags_2
+    set w to count of ticket.tags + 1 otherwise 0
     finish with reply:
         text: "ok"
 

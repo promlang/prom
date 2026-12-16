@@ -4,7 +4,9 @@
 flow fib n as integer, gives integer:
     if n < 2:
         finish with n
-    finish with (run fib with n: n - 1) + (run fib with n: n - 2)
+    set fib to run fib with n: n - 1
+    set fib_2 to run fib with n: n - 2
+    finish with fib + fib_2
 
 flow main n as integer, gives integer:
     finish with run fib

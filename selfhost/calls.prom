@@ -1,13 +1,65 @@
-# The built-in functions, for the checker written in prom (checker.prom):
-# `count(x)`, `part(t, 1, 3)`, `value_or(x, 0)`, ... Each takes values of
+# The built-ins, for the checker written in prom (checker.prom): `count of
+# x`, `characters 1 to 3 of t`, `x otherwise 0`, ... The parser reads each
+# phrase as a call of the built-in it names (`count`, `part`, `value_or`;
+# the old form `count(x)` too). Each takes values of
 # some types and gives a value of a type (src/check.rs, `type_of_call`,
 # `type_of_text_call`, `type_of_sort`, `builtin_arg`).
 #
 # Nothing here asks the AI: every flow is deterministic.
 
-# The built-ins, in the order `prom check` lists them (spec/core.md §5.10).
+# The built-ins, by the names the parser gives them (spec/core.md §5.8).
 flow builtins, gives list of text:
     finish with ["count", "sum", "length", "characters", "part", "starts_with", "ends_with", "contains", "split", "lines", "join", "trim", "lower", "upper", "text_of", "number_of", "integer_of", "item", "first", "last", "read_file", "is_letter", "is_numeric", "is_mark", "normalize", "decompose", "character_of", "keys", "value_or", "sort", "div", "rem"]
+
+# How a message names a built-in: by the words of its phrase (src/check.rs,
+# `builtin_shown`).
+flow shown_builtin name as text, gives text:
+    when name is "count" or "sum" or "length" or "characters" or "lines" or "first" or "last" or "keys":
+        finish with name + " of"
+    when name is "part":
+        finish with "characters a to b of"
+    when name is "starts_with":
+        finish with "starts with"
+    when name is "ends_with":
+        finish with "ends with"
+    when name is "split":
+        finish with "split by"
+    when name is "join":
+        finish with "joined with"
+    when name is "trim":
+        finish with "trimmed"
+    when name is "lower":
+        finish with "lowercased"
+    when name is "upper":
+        finish with "uppercased"
+    when name is "text_of":
+        finish with "as text"
+    when name is "number_of":
+        finish with "as number"
+    when name is "integer_of":
+        finish with "as integer"
+    when name is "read_file":
+        finish with "read file"
+    when name is "is_letter":
+        finish with "is a letter"
+    when name is "is_numeric":
+        finish with "is a digit"
+    when name is "is_mark":
+        finish with "is a mark"
+    when name is "normalize":
+        finish with "normalized"
+    when name is "decompose":
+        finish with "decomposed"
+    when name is "character_of":
+        finish with "character of"
+    when name is "value_or":
+        finish with "otherwise"
+    when name is "sort":
+        finish with "sorted"
+    when name is "rem":
+        finish with "mod"
+    otherwise:
+        finish with name
 
 # How many values a built-in takes.
 flow arity name as text, gives integer:
@@ -29,38 +81,45 @@ flow type_of_call scene as checker.scene and w as statements.walk and value as v
         otherwise:
             set name to ""
         if name is not one of all:
-            set note to "to run a flow, write `run module.flow`; built-ins are " + join(all, ", ")
-            set now to run values.err with scene: scene, w: w, code: "E0253", at: (run values.span_of with scene: scene, value: value.function), message: "unknown function `" + (run values.expr_text with value: value.function) + "`", notes: [note]
+            set note to "to run a flow, write `set result to run module.flow` on a line of its own; built-ins are written as phrases, like `count of x` (spec/core.md §5.8)"
+            set span_of to run values.span_of with scene: scene, value: value.function
+            set expr_text to run values.expr_text with value: value.function
+            set now to run values.err with scene: scene, w: w, code: "E0253", at: span_of, message: "unknown function `" + expr_text + "`", notes: [note]
             for each a in args:
                 set now to run values.type_of with scene: scene, w: now, value: a
             finish with now with ty: "unknown"
         set want to run arity with name: name
-        set fits to count(args) is want
-        set wanted to text_of(want)
+        set fits to count of args is want
+        set wanted to want as text
         if name is "sort":
-            set fits to count(args) is one of 1, 2
+            set fits to count of args is one of 1, 2
             set wanted to "1 or 2"
         if not fits:
-            set message to "`" + name + "` takes " + wanted + " value(s), got " + text_of(count(args))
-            set now to run values.err with scene: scene, w: w, code: "E0253", at: (run values.span_of with scene: scene, value: value), message: message, notes: []
+            set message to "`" + name + "` takes " + wanted + " value(s), got " + count of args as text
+            set span_of to run values.span_of with scene: scene, value: value
+            set now to run values.err with scene: scene, w: w, code: "E0253", at: span_of, message: message, notes: []
             # After the list, `sum` and `sort` take field names.
             set looked to args
-            if name is one of "sum", "sort" and count(args) > 1:
-                set looked to [first(args)]
+            if name is one of "sum", "sort" and count of args > 1:
+                set looked to [first of args]
             for each a in looked:
                 set now to run values.type_of with scene: scene, w: now, value: a
             finish with now with ty: "unknown"
         if name is "count":
-            set now to run values.type_of with scene: scene, w: w, value: first(args)
+            set now to run values.type_of with scene: scene, w: w, value: first of args
             set t to now.ty
-            if not (starts_with(t, "list of ") or starts_with(t, "table of ") or t is one of "text", "unknown"):
-                set now to run values.err with scene: scene, w: now, code: "E0250", at: (run values.span_of with scene: scene, value: first(args)), message: "`count` needs a list, text or a table, found " + (run values.shown with ty: t), notes: []
+            if not (t starts with "list of " or t starts with "table of " or t is one of "text", "unknown"):
+                set span_of to run values.span_of with scene: scene, value: first of args
+                set shown to run values.shown with ty: t
+                set now to run values.err with scene: scene, w: now, code: "E0250", at: span_of, message: "`count of` needs a list, text or a table, found " + shown, notes: []
             finish with now with ty: "integer"
         if name is "keys":
-            set now to run values.type_of with scene: scene, w: w, value: first(args)
+            set now to run values.type_of with scene: scene, w: w, value: first of args
             set t to now.ty
-            if not starts_with(t, "table of ") and t is not "unknown":
-                set now to run values.err with scene: scene, w: now, code: "E0250", at: (run values.span_of with scene: scene, value: first(args)), message: "`keys` needs a table, found " + (run values.shown with ty: t), notes: []
+            if not t starts with "table of " and t is not "unknown":
+                set span_of to run values.span_of with scene: scene, value: first of args
+                set shown to run values.shown with ty: t
+                set now to run values.err with scene: scene, w: now, code: "E0250", at: span_of, message: "`keys of` needs a table, found " + shown, notes: []
             finish with now with ty: "list of text"
         if name is "sum":
             finish with run type_of_sum with scene: scene, w: w, args: args
@@ -76,19 +135,29 @@ flow type_of_sum scene as checker.scene and w as statements.walk and args as lis
     set t to now.ty
     set label to run values.label_of with value: args[2]
     if label is missing:
-        set now to run values.err with scene: scene, w: now, code: "E0250", at: (run values.span_of with scene: scene, value: args[2]), message: "the second value of `sum` is a field name, like `sum(lines, amount)`", notes: []
+        set span_of to run values.span_of with scene: scene, value: args[2]
+        set now to run values.err with scene: scene, w: now, code: "E0250", at: span_of, message: "`sum of` takes a field name, like `sum of amount in lines`", notes: []
         finish with now with ty: "number"
-    set field to value_or(label, "")
-    if starts_with(t, "list of "):
-        set inner to part(t, 9, length(t))
-        if starts_with(inner, "record "):
-            set ft to run values.field_type with fields: (run values.record_fields with symbols: scene.symbols, ty: inner), name: field
+    set field to label otherwise ""
+    if t starts with "list of ":
+        set inner to characters 9 to length of t of t
+        if inner starts with "record ":
+            set record_fields to run values.record_fields with symbols: scene.symbols, ty: inner
+            set ft to run values.field_type with fields: record_fields, name: field
             if ft is "":
-                set now to run values.err with scene: scene, w: now, code: "E0251", at: (run values.span_of with scene: scene, value: args[2]), message: (run values.shown with ty: inner) + " has no field `" + field + "`", notes: []
-            else if not (run values.is_numeric with ty: ft):
-                set now to run values.err with scene: scene, w: now, code: "E0250", at: (run values.span_of with scene: scene, value: args[2]), message: "field `" + field + "` is " + (run values.shown with ty: ft) + ", not a number", notes: []
+                set span_of to run values.span_of with scene: scene, value: args[2]
+                set shown to run values.shown with ty: inner
+                set now to run values.err with scene: scene, w: now, code: "E0251", at: span_of, message: shown + " has no field `" + field + "`", notes: []
+            else:
+                set is_numeric to run values.is_numeric with ty: ft
+                if not is_numeric:
+                    set span_of to run values.span_of with scene: scene, value: args[2]
+                    set shown to run values.shown with ty: ft
+                    set now to run values.err with scene: scene, w: now, code: "E0250", at: span_of, message: "field `" + field + "` is " + shown + ", not a number", notes: []
     else if t is not "unknown":
-        set now to run values.err with scene: scene, w: now, code: "E0250", at: (run values.span_of with scene: scene, value: args[1]), message: "`sum` needs a list, found " + (run values.shown with ty: t), notes: []
+        set span_of to run values.span_of with scene: scene, value: args[1]
+        set shown to run values.shown with ty: t
+        set now to run values.err with scene: scene, w: now, code: "E0250", at: span_of, message: "`sum of` needs a list, found " + shown, notes: []
     finish with now with ty: "number"
 
 # Text, numbers or integers, which `sort` puts in order.
@@ -104,31 +173,41 @@ flow type_of_sort scene as checker.scene and w as statements.walk and args as li
     set list_at to run values.span_of with scene: scene, value: args[1]
     if t is "unknown":
         finish with now
-    if not starts_with(t, "list of "):
-        set now to run values.err with scene: scene, w: now, code: "E0250", at: list_at, message: "`sort` needs a list, found " + (run values.shown with ty: t), notes: []
+    if not t starts with "list of ":
+        set shown to run values.shown with ty: t
+        set now to run values.err with scene: scene, w: now, code: "E0250", at: list_at, message: "`sorted` needs a list, found " + shown, notes: []
         finish with now with ty: "unknown"
-    set inner to part(t, 9, length(t))
-    if count(args) is 1:
-        if not (run sortable with ty: inner):
+    set inner to characters 9 to length of t of t
+    if count of args is 1:
+        set sortable to run sortable with ty: inner
+        if not sortable:
             set notes to []
-            if starts_with(inner, "record "):
-                add "sort records by one of their fields: `sort(" + (run values.arg_text with value: args[1]) + ", <field>)`" to notes
-            set now to run values.err with scene: scene, w: now, code: "E0250", at: list_at, message: "`sort` puts text, numbers or integers in order, found a list of " + (run values.shown with ty: inner), notes: notes
+            if inner starts with "record ":
+                set arg_text to run values.arg_text with value: args[1]
+                add "sort records by one of their fields: `" + arg_text + " sorted by <field>`" to notes
+            set shown to run values.shown with ty: inner
+            set now to run values.err with scene: scene, w: now, code: "E0250", at: list_at, message: "`sorted` puts text, numbers or integers in order, found a list of " + shown, notes: notes
         finish with now with ty: t
     set label to run values.label_of with value: args[2]
     set field_at to run values.span_of with scene: scene, value: args[2]
     if label is missing:
-        set now to run values.err with scene: scene, w: now, code: "E0250", at: field_at, message: "the second value of `sort` is a field name, like `sort(orders, total)`", notes: []
+        set now to run values.err with scene: scene, w: now, code: "E0250", at: field_at, message: "`sorted by` takes a field name, like `orders sorted by total`", notes: []
         finish with now with ty: t
-    set field to value_or(label, "")
-    if starts_with(inner, "record "):
-        set ft to run values.field_type with fields: (run values.record_fields with symbols: scene.symbols, ty: inner), name: field
+    set field to label otherwise ""
+    if inner starts with "record ":
+        set record_fields to run values.record_fields with symbols: scene.symbols, ty: inner
+        set ft to run values.field_type with fields: record_fields, name: field
         if ft is "":
-            set now to run values.err with scene: scene, w: now, code: "E0251", at: field_at, message: (run values.shown with ty: inner) + " has no field `" + field + "`", notes: []
-        else if not (run sortable with ty: ft):
-            set now to run values.err with scene: scene, w: now, code: "E0250", at: field_at, message: "`sort` orders by a field of text, numbers or integers, but `" + field + "` is " + (run values.shown with ty: ft), notes: []
+            set shown to run values.shown with ty: inner
+            set now to run values.err with scene: scene, w: now, code: "E0251", at: field_at, message: shown + " has no field `" + field + "`", notes: []
+        else:
+            set sortable to run sortable with ty: ft
+            if not sortable:
+                set shown to run values.shown with ty: ft
+                set now to run values.err with scene: scene, w: now, code: "E0250", at: field_at, message: "`sorted by` orders by a field of text, numbers or integers, but `" + field + "` is " + shown, notes: []
     else if inner is not "unknown":
-        set now to run values.err with scene: scene, w: now, code: "E0250", at: list_at, message: "`sort` with a field needs a list of records, found a list of " + (run values.shown with ty: inner), notes: []
+        set shown to run values.shown with ty: inner
+        set now to run values.err with scene: scene, w: now, code: "E0250", at: list_at, message: "`sorted by` needs a list of records, found a list of " + shown, notes: []
     finish with now with ty: t
 
 # One value given to a built-in, against the type it needs.
@@ -138,27 +217,38 @@ flow builtin_arg scene as checker.scene and w as statements.walk and name as tex
     if run values.assignable with expected: want, actual: got:
         finish with now
     set notes to []
-    if starts_with(got, "optional ") and (run values.assignable with expected: want, actual: part(got, 10, length(got))):
+    set ok to no
+    if got starts with "optional ":
+        set ok to run values.assignable with expected: want, actual: characters 10 to length of got of got
+    if ok:
         add "the value may be missing; check it with `is not missing` first" to notes
-    else if want is "text" and not starts_with(got, "list of ") and not starts_with(got, "record "):
-        add "turn it into text with `text_of(" + (run values.arg_text with value: arg) + ")`" to notes
-    set message to "`" + name + "` needs " + (run values.shown with ty: want) + " here, found " + (run values.shown with ty: got)
-    finish with run values.err with scene: scene, w: now, code: "E0250", at: (run values.span_of with scene: scene, value: arg), message: message, notes: notes
+    else if want is "text" and not got starts with "list of " and not got starts with "record ":
+        set arg_text to run values.arg_text with value: arg
+        add "turn it into text with `" + arg_text + " as text`" to notes
+    set shown to run values.shown with ty: want
+    set shown_2 to run values.shown with ty: got
+    set words to run shown_builtin
+    set message to "`" + words + "` needs " + shown + " here, found " + shown_2
+    set span_of to run values.span_of with scene: scene, value: arg
+    finish with run values.err with scene: scene, w: now, code: "E0250", at: span_of, message: message, notes: notes
 
 # A value given to a built-in that must be a list: the type of its items,
 # or E0250.
 flow list_arg scene as checker.scene and w as statements.walk and name as text and arg as values.expr, gives statements.walk:
     set now to run values.type_of with scene: scene, w: w, value: arg
     set t to now.ty
-    if starts_with(t, "list of "):
-        finish with now with ty: part(t, 9, length(t))
+    if t starts with "list of ":
+        finish with now with ty: characters 9 to length of t of t
     if t is not "unknown":
-        set now to run values.err with scene: scene, w: now, code: "E0250", at: (run values.span_of with scene: scene, value: arg), message: "`" + name + "` needs a list, found " + (run values.shown with ty: t), notes: []
+        set span_of to run values.span_of with scene: scene, value: arg
+        set shown to run values.shown with ty: t
+        set words to run shown_builtin
+        set now to run values.err with scene: scene, w: now, code: "E0250", at: span_of, message: "`" + words + "` needs a list, found " + shown, notes: []
     finish with now with ty: "unknown"
 
 # The text, list and file built-ins (advanced, spec/core.md §5.10).
 flow type_of_text_call scene as checker.scene and w as statements.walk and name as text and args as list of values.expr, gives statements.walk:
-    set a to first(args)
+    set a to first of args
     if name is "length":
         set now to run builtin_arg with scene: scene, w: w, name: name, arg: a, want: "text"
         finish with now with ty: "integer"
@@ -179,9 +269,11 @@ flow type_of_text_call scene as checker.scene and w as statements.walk and name 
         set t to now.ty
         set now to run builtin_arg with scene: scene, w: now, name: name, arg: args[2], want: "integer"
         set now to run builtin_arg with scene: scene, w: now, name: name, arg: args[3], want: "integer"
-        if t is one of "text", "unknown" or starts_with(t, "list of "):
+        if t is one of "text", "unknown" or t starts with "list of ":
             finish with now with ty: t
-        set now to run values.err with scene: scene, w: now, code: "E0250", at: (run values.span_of with scene: scene, value: a), message: "`part` needs text or a list, found " + (run values.shown with ty: t), notes: []
+        set span_of to run values.span_of with scene: scene, value: a
+        set shown to run values.shown with ty: t
+        set now to run values.err with scene: scene, w: now, code: "E0250", at: span_of, message: "`characters a to b of` needs text or a list, found " + shown, notes: []
         finish with now with ty: "unknown"
     if name is one of "first", "last":
         finish with run list_arg with scene: scene, w: w, name: name, arg: a
@@ -200,12 +292,17 @@ flow type_of_text_call scene as checker.scene and w as statements.walk and name 
     if name is "text_of":
         set now to run values.type_of with scene: scene, w: w, value: a
         set t to now.ty
-        if t is one of "text", "number", "integer", "yes/no", "unknown" or (run values.is_choice with ty: t):
+        set ok to yes
+        if not (t is one of "text", "number", "integer", "yes/no", "unknown"):
+            set ok to run values.is_choice with ty: t
+        if ok:
             finish with now with ty: "text"
         set notes to []
-        if starts_with(t, "optional ") or t is "missing":
+        if t starts with "optional " or t is "missing":
             add "the value may be missing; check it with `is not missing` first" to notes
-        set now to run values.err with scene: scene, w: now, code: "E0250", at: (run values.span_of with scene: scene, value: a), message: "`text_of` needs text, a number, yes/no or an answer, found " + (run values.shown with ty: t), notes: notes
+        set span_of to run values.span_of with scene: scene, value: a
+        set shown to run values.shown with ty: t
+        set now to run values.err with scene: scene, w: now, code: "E0250", at: span_of, message: "`as text` needs text, a number, yes/no or an answer, found " + shown, notes: notes
         finish with now with ty: "text"
     if name is "number_of":
         set now to run builtin_arg with scene: scene, w: w, name: name, arg: a, want: "text"
@@ -220,22 +317,26 @@ flow type_of_text_call scene as checker.scene and w as statements.walk and name 
     if name is "value_or":
         set now to run values.type_of with scene: scene, w: w, value: a
         set t to now.ty
-        if starts_with(t, "optional "):
-            set inner to part(t, 10, length(t))
-            if not (run values.has_unknown with ty: inner):
+        if t starts with "optional ":
+            set inner to characters 10 to length of t of t
+            set has_unknown to run values.has_unknown with ty: inner
+            if not has_unknown:
                 set now to run values.check_expr with scene: scene, w: now, value: args[2], expected: inner
                 finish with now with ty: inner
-        if starts_with(t, "optional ") or t is one of "missing", "unknown":
+        if t starts with "optional " or t is one of "missing", "unknown":
             set now to run values.type_of with scene: scene, w: now, value: args[2]
-            finish with now with ty: (run values.strip_optional with ty: now.ty)
+            set strip_optional to run values.strip_optional with ty: now.ty
+            finish with now with ty: strip_optional
         set now to run values.check_expr with scene: scene, w: now, value: args[2], expected: t
         finish with now with ty: t
     # `item(list, i)`.
     set now to run values.type_of with scene: scene, w: w, value: a
     set t to now.ty
     set now to run builtin_arg with scene: scene, w: now, name: name, arg: args[2], want: "integer"
-    if starts_with(t, "list of "):
-        finish with now with ty: part(t, 9, length(t))
+    if t starts with "list of ":
+        finish with now with ty: characters 9 to length of t of t
     if t is not "unknown":
-        set now to run values.err with scene: scene, w: now, code: "E0250", at: (run values.span_of with scene: scene, value: a), message: "`item` needs a list, found " + (run values.shown with ty: t), notes: []
+        set span_of to run values.span_of with scene: scene, value: a
+        set shown to run values.shown with ty: t
+        set now to run values.err with scene: scene, w: now, code: "E0250", at: span_of, message: "`item` needs a list, found " + shown, notes: []
     finish with now with ty: "unknown"

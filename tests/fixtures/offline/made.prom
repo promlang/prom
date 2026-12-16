@@ -50,7 +50,7 @@ flow advance s as spot and by as integer, gives parsed:
 
 flow advanced at as integer and by as integer, gives text:
     set p to run advance with s: { at: at, errors: ["one", "a message longer than fourteen bytes"] }, by: by
-    finish with text_of(p.ok) + " " + text_of(p.next.at) + " " + text_of(count(p.next.errors)) + " " + p.node.kind + " " + text_of(p.node.at) + " " + text_of(p.node.value)
+    finish with p.ok as text + " " + p.next.at as text + " " + count of p.next.errors as text + " " + p.node.kind + " " + p.node.at as text + " " + p.node.value as text
 
 # A record made again from its own fields in a loop (as a parser's `left`),
 # its node reading the old one's: not made in its room. A sum past the
@@ -62,14 +62,14 @@ flow fold n as integer and step as integer, gives parsed:
     repeat while going:
         set i to i + 1
         set right to run advance with s: left.next, by: 1
-        set left to { ok: yes, next: right.next, node: { kind: "add", at: left.node.at, value: rem(left.node.value + right.node.value * step, 1000003) } }
+        set left to { ok: yes, next: right.next, node: { kind: "add", at: left.node.at, value: (left.node.value + right.node.value * step) mod 1000003 } }
         if i >= n:
             set going to no
     finish with left
 
 flow folded n as integer and step as integer, gives text:
     set p to run fold with n: n, step: step
-    finish with text_of(p.next.at) + " " + p.node.kind + " " + text_of(p.node.at) + " " + text_of(p.node.value)
+    finish with p.next.at as text + " " + p.node.kind + " " + p.node.at as text + " " + p.node.value as text
 
 # Records of constants, fields left out, a yes/no given as a constant.
 flow marks n as integer, gives text:
@@ -78,7 +78,7 @@ flow marks n as integer, gives text:
         set a to marked { label: "a", n: 7, flag: yes }
         set b to marked { label: "a label longer than fourteen bytes", n: i, flag: no, note: "noted" }
         set c to marked { label: "c", n: -1, flag: yes, extra: 9 }
-        set out to out + a.label + text_of(a.n) + text_of(a.flag) + text_of(a.note is missing) + "/" + text_of(b.n) + text_of(b.flag) + value_or(b.note, "-") + text_of(b.extra is missing) + "/" + text_of(value_or(c.extra, 0)) + text_of(c.note is missing) + ";"
+        set out to out + a.label + a.n as text + a.flag as text + (a.note is missing) as text + "/" + b.n as text + b.flag as text + (b.note otherwise "-") + (b.extra is missing) as text + "/" + (c.extra otherwise 0) as text + (c.note is missing) as text + ";"
     finish with out
 
 # Constants added to lists in a row: to two lists in turn, to a list held
@@ -100,7 +100,7 @@ flow constants n as integer, gives text:
     add "end" to codes
     add "x" to kept
     add 4 to values
-    finish with text_of(count(codes)) + " " + text_of(count(kept)) + " " + codes[count(codes)] + " " + kept[count(kept)] + " " + text_of(values[2]) + " " + text_of(count(flags)) + " " + text_of(flags[2])
+    finish with count of codes as text + " " + count of kept as text + " " + codes[count of codes] + " " + kept[count of kept] + " " + values[2] as text + " " + count of flags as text + " " + flags[2] as text
 
 # Values written just before `finish` that it does not give.
 flow finished n as integer, gives integer:
@@ -120,7 +120,7 @@ flow kept n as integer, gives text:
     together:
         set a to run finished with n: n
         set b to run finished with n: n + 1
-    finish with text_of(a) + " " + text_of(b)
+    finish with a as text + " " + b as text
 
 # `repeat while` entered, its first round counted where it starts.
 flow rounds n as integer, gives integer:
@@ -136,9 +136,9 @@ flow rounds n as integer, gives integer:
 # (one past the integers fails on purpose in a test).
 flow moved x as integer and dx as integer, gives text:
     set p to { at: x + dx, errors: [] }
-    set q to spot { at: rem(x + dx, 7), errors: ["e"] }
-    set r to rem(x * dx, 1000003)
-    finish with text_of(p.at) + " " + text_of(q.at) + " " + text_of(r)
+    set q to spot { at: (x + dx) mod 7, errors: ["e"] }
+    set r to (x * dx) mod 1000003
+    finish with p.at as text + " " + q.at as text + " " + r as text
 
 # Integers compared as numbers: past 2^53, two integers may be one number.
 flow compared a as integer and b as integer, gives text:
@@ -167,7 +167,8 @@ flow primary cur as cursor and s as spot, gives parsed:
         set inner to run sum with s: { at: s.at + 1, errors: s.errors }
         if not inner.ok:
             finish with inner
-        if (run peek with at: inner.next.at) is not ")":
+        set peek to run peek with at: inner.next.at
+        if peek is not ")":
             finish with { ok: no, next: { at: inner.next.at, errors: inner.next.errors + ["expected )"] }, node: inner.node }
         finish with { ok: yes, next: { at: inner.next.at + 1, errors: inner.next.errors }, node: inner.node }
     finish with { ok: no, next: { at: s.at, errors: s.errors + ["expected a value"] }, node: { kind: "none", at: s.at, value: 0 } }
@@ -178,7 +179,8 @@ flow product cur as cursor and s as spot, gives parsed:
         finish with left
     set going to yes
     repeat while going:
-        if (run peek with at: left.next.at) is "*":
+        set peek to run peek with at: left.next.at
+        if peek is "*":
             set right to run primary with s: { at: left.next.at + 1, errors: left.next.errors }
             if not right.ok:
                 finish with right
@@ -193,7 +195,8 @@ flow sum cur as cursor and s as spot, gives parsed:
         finish with left
     set going to yes
     repeat while going:
-        if (run peek with at: left.next.at) is "+":
+        set peek to run peek with at: left.next.at
+        if peek is "+":
             set right to run product with s: { at: left.next.at + 1, errors: left.next.errors }
             if not right.ok:
                 finish with right
@@ -206,7 +209,7 @@ flow sum cur as cursor and s as spot, gives parsed:
 flow parse text as text, gives text:
     set codes to []
     set values to []
-    for each ch in characters(text):
+    for each ch in characters of text:
         when ch is "+":
             add "+" to codes
             add 0 to values
@@ -221,9 +224,9 @@ flow parse text as text, gives text:
             add 0 to values
         otherwise:
             add "int" to codes
-            add rem(count(codes) * 7, 10) + 1 to values
-    set p to run sum with cur: { codes: codes, values: values, size: count(codes) }, s: { at: 1, errors: [] }
-    set out to text_of(p.ok) + " " + text_of(p.next.at) + " " + p.node.kind + " " + text_of(p.node.value)
+            add (count of codes * 7) mod 10 + 1 to values
+    set p to run sum with cur: { codes: codes, values: values, size: count of codes }, s: { at: 1, errors: [] }
+    set out to p.ok as text + " " + p.next.at as text + " " + p.node.kind + " " + p.node.value as text
     for each e in p.next.errors:
         set out to out + " / " + e
     finish with out
@@ -240,10 +243,10 @@ flow moved_bodies x as integer and vy as integer, gives text:
         add body { x: x + i, y: i, vx: 1, vy: vy } to bodies
     set next to []
     for each b in bodies:
-        add (run move with b: b) to next
+        add run move with b: b to next
     set out to ""
     for each b in next:
-        set out to out + text_of(b.x) + "," + text_of(b.y) + ";"
+        set out to out + b.x as text + "," + b.y as text + ";"
     finish with out
 
 test "fields made where the record keeps them" for advanced:

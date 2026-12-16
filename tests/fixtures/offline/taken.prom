@@ -70,17 +70,17 @@ held has:
 flow grown depth as integer, gives node:
     set n to node.leaf { text: "ä leaf at the bottom, longer than fourteen bytes", at: depth }
     for each i from 1 to depth:
-        set kids to [node.leaf { text: "l" + text_of(i), at: i }, n]
-        if rem(i, 3) is 0:
-            add node.first { a: i, b: rem(i, 2) is 0 } to kids
-        if rem(i, 4) is 0:
-            add node.last { zz: "zz" + text_of(i), zy: [] } to kids
-        if rem(i, 5) is 0:
+        set kids to [node.leaf { text: "l" + i as text, at: i }, n]
+        if i mod 3 is 0:
+            add node.first { a: i, b: i mod 2 is 0 } to kids
+        if i mod 4 is 0:
+            add node.last { zz: "zz" + i as text, zy: [] } to kids
+        if i mod 5 is 0:
             add node.mark to kids
-        if rem(i, 2) is 0:
-            set n to node.branch { kids: kids, label: "level " + text_of(i) + ", ü", weight: i * 10 }
+        if i mod 2 is 0:
+            set n to node.branch { kids: kids, label: "level " + i as text + ", ü", weight: i * 10 }
         else:
-            set n to node.branch { kids: kids, label: "b" + text_of(i) }
+            set n to node.branch { kids: kids, label: "b" + i as text }
     finish with n
 
 # A forest: its root, the same nodes again in lists (held twice), the
@@ -124,7 +124,7 @@ flow planted depth as integer and with_note as yes/no and tint as colour, gives 
 flow scattered n as integer, gives list of node:
     set out to []
     for each i from 1 to n:
-        set k to rem(i, 5)
+        set k to i mod 5
         if k is 0:
             add node.leaf { text: "", at: -i } to out
         else if k is 1:
@@ -132,7 +132,7 @@ flow scattered n as integer, gives list of node:
         else if k is 2:
             add node.first { a: i, b: yes } to out
         else if k is 3:
-            add node.last { zz: "ẑ" + text_of(i) + " and a text long enough to be shared", zy: ["x", "a longer text, again past fourteen bytes"] } to out
+            add node.last { zz: "ẑ" + i as text + " and a text long enough to be shared", zy: ["x", "a longer text, again past fourteen bytes"] } to out
         else:
             add node.mark to out
     finish with out
@@ -141,7 +141,7 @@ flow scattered n as integer, gives list of node:
 flow spots n as integer, gives list of spot:
     set out to []
     for each i from 1 to n:
-        if rem(i, 3) is 0:
+        if i mod 3 is 0:
             add spot.nowhere to out
         else:
             add spot.here { line: i, col: i * 2 } to out
@@ -159,7 +159,7 @@ flow tagged n as integer, gives held:
     add wide to out
     add { name: "narrow, and a name long enough to be shared", weight: n + 1 } to out
     add wide to out
-    finish with held { tags: out, count: count(out) }
+    finish with held { tags: out, count: count of out }
 
 # A tree held nowhere else, and lists two records deep: taken apart as
 # they are given back; one leaf held twice in them.
@@ -169,9 +169,11 @@ flow packed depth as integer, gives pack:
     add twice to nodes
     add node.branch { kids: [twice, twice], label: "" } to nodes
     set words to ["a", "", "ü", "a word long enough to be a shared string"]
+    set grown to run grown with depth: depth
+    set spots to run spots with n: 4
     finish with pack:
-        top: run grown with depth: depth
-        inner: shelf { spots: (run spots with n: 4), nodes: nodes, words: words }
+        top: grown
+        inner: shelf { spots: spots, nodes: nodes, words: words }
 
 # How many nodes and how much of their text a forest holds, read again
 # after it was given back (it must be whole).
@@ -180,10 +182,10 @@ flow weighed depth as integer and t as colour, gives integer:
     set total to 0
     for each n in f.all:
         when n is branch:
-            set total to total + count(n.kids) + length(n.label)
+            set total to total + count of n.kids + length of n.label
         otherwise:
             set total to total + 1
-    finish with total * 1000 + count(f.names) + count(f.again)
+    finish with total * 1000 + count of f.names + count of f.again
 
 test "a forest three levels deep (fails on purpose: the result shows it)" for planted:
     depth: 3

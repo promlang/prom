@@ -14,13 +14,13 @@ step is one of:
 flow f p as pair and n as integer, gives pair:
     if n > 0:
         finish with p
-        finish with p with a: 1, b: "x" + text_of(n)
+        finish with p with a: 1, b: "x" + n as text
     if n > 1:
         finish with p
         finish with p with a: (n)
     if n > 2:
         finish with p
-        stop with text_of((p with a: 2).a)
+        stop with (p with a: 2).a as text
     if n > 3:
         finish with p
         p with a: 3
@@ -33,6 +33,6 @@ flow f p as pair and n as integer, gives pair:
     if n > 6:
         finish with p
         (step.question) { name: "z" }
-    p with b: (text_of(n))
+    p with b: (n as text)
     step.question { name: "w" }
     finish with p

@@ -12,7 +12,7 @@ flow greet tone as text, gives text:
     finish with run greet with tone: "warm"
 
 flow label text as text, gives text:
-    if length(text) > 100:
+    if length of text > 100:
         finish with "long"
     ask category, answer is text:
         Name a category for: {text}

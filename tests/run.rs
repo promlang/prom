@@ -520,21 +520,21 @@ fn text_builtins() {
         "flow f t as text, gives list of text:
     set out to []
     add \"a\" + \"b\" to out
-    add text_of(length(\"héllo\")) to out
-    add join(characters(\"héllo\"), \"-\") to out
-    add part(\"prompt\", 2, 4) to out
-    add part(\"prompt\", 0, 99) to out
-    add \"[\" + part(\"prompt\", 4, 2) + \"]\" to out
-    add text_of(starts_with(t, \"ke\")) to out
-    add text_of(ends_with(t, \"ue\")) to out
-    add text_of(contains(t, \"y =\")) to out
-    add join(split(\"a,b,,c\", \",\"), \"|\") to out
-    add join(lines(\"one\\ntwo\\nthree\"), \"|\") to out
-    add \"[\" + trim(\"  x y  \") + \"]\" to out
-    add lower(\"ĐƠN\") + upper(\"abc\") to out
-    add text_of(1.5) + text_of(yes) + text_of(no) + text_of(-3) to out
-    add item(split(t, \" \"), 2) to out
-    add split(t, \" \")[3] to out
+    add length of \"héllo\" as text to out
+    add characters of \"héllo\" joined with \"-\" to out
+    add characters 2 to 4 of \"prompt\" to out
+    add characters 0 to 99 of \"prompt\" to out
+    add \"[\" + characters 4 to 2 of \"prompt\" + \"]\" to out
+    add (t starts with \"ke\") as text to out
+    add (t ends with \"ue\") as text to out
+    add (t contains \"y =\") as text to out
+    add \"a,b,,c\" split by \",\" joined with \"|\" to out
+    add lines of \"one\\ntwo\\nthree\" joined with \"|\" to out
+    add \"[\" + \"  x y  \" trimmed + \"]\" to out
+    add \"ĐƠN\" lowercased + \"abc\" uppercased to out
+    add 1.5 as text + yes as text + no as text + -3 as text to out
+    add (t split by \" \")[2] to out
+    add (t split by \" \")[3] to out
     finish with out
 ",
         "f",
@@ -566,9 +566,9 @@ fn text_builtins() {
 #[test]
 fn text_of_an_answer_and_number_of() {
     let flow = "flow f t as text, gives text:
-    set n to number_of(t)
+    set n to t as number
     if n is not missing:
-        finish with text_of(n * 2)
+        finish with (n * 2) as text
     finish with \"not a number\"
 ";
     for (input, want) in [
@@ -589,7 +589,7 @@ fn text_of_an_answer_and_number_of() {
     small
     large
 flow f k as kind, gives text:
-    finish with \"size: \" + text_of(k)
+    finish with \"size: \" + k as text
 ",
         "f",
         &[("k", text("large"))],
@@ -601,20 +601,20 @@ flow f k as kind, gives text:
 fn unicode_character_builtins() {
     let flow = "flow f t as text, gives list of text:
     set out to []
-    for each c in characters(t):
+    for each c in characters of t:
         set kinds to \"\"
-        if is_letter(c):
+        if c is a letter:
             set kinds to kinds + \"L\"
-        if is_numeric(c):
+        if c is a digit:
             set kinds to kinds + \"N\"
-        if is_mark(c):
+        if c is a mark:
             set kinds to kinds + \"M\"
         add c + \"=\" + kinds to out
-    add text_of(is_letter(\"\")) + text_of(is_letter(\"abc\")) + text_of(is_letter(\"ab1\")) to out
-    add text_of(is_numeric(\"2024\")) to out
-    add text_of(length(normalize(t))) + \"/\" + text_of(length(t)) to out
-    add normalize(\"chu\" + character_of(777)) to out
-    add character_of(65) + character_of(7911) + \"[\" + character_of(13) + \"]\" to out
+    add (\"\" is a letter) as text + (\"abc\" is a letter) as text + (\"ab1\" is a letter) as text to out
+    add (\"2024\" is a digit) as text to out
+    add length of (t normalized) as text + \"/\" + length of t as text to out
+    add (\"chu\" + character of 777) normalized to out
+    add character of 65 + character of 7911 + \"[\" + character of 13 + \"]\" to out
     finish with out
 ";
     // a, the Arabic-Indic digit three, a combining hook above, CJK, `_`,
@@ -642,7 +642,7 @@ fn unicode_character_builtins() {
     // Composing a decomposed name makes it shorter.
     let out = run_flow(
         "normalize",
-        "flow f t as text, gives integer:\n    finish with length(normalize(t))\n",
+        "flow f t as text, gives integer:\n    finish with length of (t normalized)\n",
         "f",
         &[("t", text("chu\u{309}_\u{111}e\u{302}\u{300}"))],
     );
@@ -651,7 +651,7 @@ fn unicode_character_builtins() {
     // Decomposing gives each accent as its own character.
     let out = run_flow(
         "decompose",
-        "flow f t as text, gives list of integer:\n    set d to decompose(t)\n    set marks to 0\n    for each c in characters(d):\n        if is_mark(c):\n            set marks to marks + 1\n    finish with [length(t), length(d), marks, length(normalize(d))]\n",
+        "flow f t as text, gives list of integer:\n    set d to t decomposed\n    set marks to 0\n    for each c in characters of d:\n        if c is a mark:\n            set marks to marks + 1\n    finish with [length of t, length of d, marks, length of (d normalized)]\n",
         "f",
         &[("t", text("chủ_đề"))],
     );
@@ -660,7 +660,7 @@ fn unicode_character_builtins() {
         Value::list([6, 9, 3, 6].map(Value::Int).to_vec())
     );
 
-    let flow = "flow f n as integer, gives text:\n    finish with character_of(n)\n";
+    let flow = "flow f n as integer, gives text:\n    finish with character of n\n";
     for bad in [-1, 0xD800, 0x110000] {
         let err = run_flow("character_of", flow, "f", &[("n", Value::Int(bad))]).unwrap_err();
         assert!(
@@ -673,7 +673,7 @@ fn unicode_character_builtins() {
 #[test]
 fn items_are_numbered_from_one() {
     let flow = "flow f i as integer, gives text:
-    finish with item([\"a\", \"b\"], i) + [\"a\", \"b\"][i]
+    finish with [\"a\", \"b\"][i] + [\"a\", \"b\"][i]
 ";
     assert_eq!(
         run_flow("item_ok", flow, "f", &[("i", Value::Int(2))]).unwrap(),
@@ -693,7 +693,7 @@ fn read_file_stays_inside_the_project() {
     let f = temp_file(
         "read_file",
         "flow f path as text, gives list of text:
-    finish with lines(read_file(path))
+    finish with lines of read file path
 ",
     );
     let dir = f.parent().unwrap();
@@ -729,7 +729,7 @@ fn read_file_does_not_follow_links_out_of_the_project() {
     let f = temp_file(
         "read_file_link",
         "flow f path as text, gives text:
-    finish with read_file(path)
+    finish with read file path
 ",
     );
     let dir = f.parent().unwrap();
@@ -752,10 +752,10 @@ const RECURSIVE: &str = "flow countdown n as integer, gives integer:
     finish with rest + 1
 
 flow reverse items as list of text and i as integer, gives list of text:
-    if i > count(items):
+    if i > count of items:
         finish with []
     set rest to run reverse with i: i + 1
-    finish with rest + [item(items, i)]
+    finish with rest + [items[i]]
 
 flow is_even n as integer, gives yes/no:
     if n is 0:
@@ -800,7 +800,10 @@ flow changed, gives integer:
     set p to { left: 1, right: 2 }
     set q to p with left: 10
     set r to q with right: 20
-    finish with (run total with p: p) + (run total with p: q) + (run total with p: r)
+    set total to run total with p: p
+    set total_2 to run total with p: q
+    set total_3 to run total with p: r
+    finish with total + total_2 + total_3
 
 flow wrong, gives integer:
     set p to { left: 1, right: 2 }
@@ -886,8 +889,8 @@ flow both n as integer, gives integer:
 fn counting_loops_include_both_ends() {
     let flow = "flow f items as list of text and from as integer, gives list of text:
     set out to []
-    for each n from from to count(items):
-        add text_of(n) + \"=\" + items[n] to out
+    for each n from from to count of items:
+        add n as text + \"=\" + items[n] to out
     for each n from 3 to 2:
         add \"never\" to out
     finish with out
@@ -1018,7 +1021,7 @@ fn is_one_of_checks_membership() {
     add c is one of brackets to out
     add n is one of 1, 2.0, 3 to out
     add n is not one of [4, 5] to out
-    add contains(\"x\", \"y\") or (c is one of \"a\", \"{\") to out
+    add \"x\" contains \"y\" or (c is one of \"a\", \"{\") to out
     finish with out
 
 flow g, gives text:
@@ -1063,10 +1066,10 @@ flow f t as text and seed as list of token, gives list of token:
     set found to seed
     add to found:
         kind: t
-        col: count(found) + 1
+        col: count of found + 1
     set more to []
     add token to more:
-        kind: upper(t)
+        kind: t uppercased
         col: 9
     finish with found + more
 ";
@@ -1096,10 +1099,10 @@ flow f t as text and seed as list of token, gives list of token:
 fn list_builtins_first_last_and_part() {
     let flow =
         "flow f items as list of text and from as integer and to as integer, gives list of text:
-    finish with [first(items), last(items)] + part(items, from, to)
+    finish with [first of items, last of items] + characters (from) to to of items
 
 flow empty items as list of text, gives text:
-    finish with last(items)
+    finish with last of items
 ";
     let items = texts(&["p", "r", "o", "m"]);
     let run = |from: i64, to: i64| {
@@ -1129,18 +1132,23 @@ flow empty items as list of text, gives text:
 fn run_with_arguments_in_parentheses() {
     let flow = "flow f line as text and level as integer, gives list of yes/no:
     set out to []
-    if (run size with line: line) <= level:
+    set size to run size with line: line
+    if size <= level:
         add yes to out
     if run is_short with line: line:
         add yes to out
-    add (run size with line: line) > level or (run is_short with line: line + \"x\") to out
+    set size to run size with line: line
+    set ok to yes
+    if not (size > level):
+        set ok to run is_short with line: line + \"x\"
+    add ok to out
     finish with out
 
 flow size line as text, gives integer:
-    finish with length(line)
+    finish with length of line
 
 flow is_short line as text, gives yes/no:
-    finish with length(line) < 3
+    finish with length of line < 3
 ";
     let out = run_flow(
         "run_parens",
@@ -1162,7 +1170,7 @@ flow is_short line as text, gives yes/no:
 fn text_escapes_reach_the_value() {
     let out = run_flow(
         "escapes",
-        "flow f, gives list of integer:\n    finish with [length(\"a\\r\\u{1F600}\"), length(\"\\u{41}\\u{e9}\")]\n",
+        "flow f, gives list of integer:\n    finish with [length of \"a\\r\\u{1F600}\", length of \"\\u{41}\\u{e9}\"]\n",
         "f",
         &[],
     );
@@ -1191,7 +1199,7 @@ fn add_to_a_list_is_not_seen_through_other_names() {
     set e to [a]
     add 9 to a
     set grown to run grow with items: b
-    finish with [a, b, c, d, first(e), grown]
+    finish with [a, b, c, d, first of e, grown]
 
 flow grow items as list of integer, gives list of integer:
     set mine to items
@@ -1221,7 +1229,7 @@ fn joining_text_is_not_seen_through_other_names() {
     set a to a + \"c\"
     set c to a
     set a to a + \"é\"
-    set d to part(a, 2, 3)
+    set d to characters 2 to 3 of a
     set a to a + \"!\"
     finish with [a, b, c, d]
 ";
@@ -1247,15 +1255,15 @@ fn for_each_walks_the_list_as_it_was() {
 fn parts_of_parts_count_characters() {
     let flow = "flow f t as text, gives list of text:
     set out to []
-    set all to lines(t)
+    set all to lines of t
     for each line in all:
-        add text_of(length(line)) + \":\" + part(line, 2, 4) to out
-    for each w in split(last(all), \" \"):
-        add join(characters(part(w, 2, 99)), \".\") to out
-    set inner to part(t, 3, 12)
-    add part(inner, 2, 5) to out
-    add trim(\"  ñà ñ \") + \"|\" + text_of(length(trim(\"  ñà ñ \"))) to out
-    add text_of(starts_with(part(t, 4, 9), \"é\")) to out
+        add length of line as text + \":\" + characters 2 to 4 of line to out
+    for each w in last of all split by \" \":
+        add characters of characters 2 to 99 of w joined with \".\" to out
+    set inner to characters 3 to 12 of t
+    add characters 2 to 5 of inner to out
+    add \"  ñà ñ \" trimmed + \"|\" + length of (\"  ñà ñ \" trimmed) as text to out
+    add (characters 4 to 9 of t starts with \"é\") as text to out
     finish with out
 ";
     let out = run_flow(
@@ -1322,9 +1330,9 @@ fn with_finds_a_document_next_to_a_lone_file() {
 #[test]
 fn integer_of_reads_whole_numbers() {
     let flow = "flow f t as text, gives text:
-    set n to integer_of(t)
+    set n to t as integer
     if n is not missing:
-        finish with text_of(n * 2)
+        finish with (n * 2) as text
     finish with \"not an integer\"
 ";
     for (input, want) in [
@@ -1347,7 +1355,7 @@ fn integer_of_reads_whole_numbers() {
         assert_eq!(out.unwrap(), text(want), "integer_of({input:?})");
     }
     let largest = "flow f, gives integer:
-    set n to integer_of(\"9_223_372_036_854_775_807\")
+    set n to \"9_223_372_036_854_775_807\" as integer
     if n is not missing:
         finish with n
     finish with 0
@@ -1361,7 +1369,7 @@ fn a_variable_that_starts_missing_gets_a_value_later() {
     let flow = "flow f words as list of text, gives text:
     set found to missing
     for each w in words:
-        if found is missing and starts_with(w, \"b\"):
+        if found is missing and w starts with \"b\":
             set found to w
     if found is not missing:
         finish with \"found \" + found
@@ -1400,7 +1408,7 @@ flow f, gives list of node:
     set n to { kind: \"name\", line: 3, name: \"x\" }
     set same to run same with n: n
     set opened to run open with b: { inner: n, all: [n, n] }
-    finish with [same, opened.inner, item(opened.all, 2)]
+    finish with [same, opened.inner, opened.all[2]]
 
 flow same n as node, gives node:
     finish with n
@@ -1468,12 +1476,14 @@ flow f, gives integer:
     set items to [{ kind: \"a\" }]
     set total to 0
     for each n from 1 to 3:
-        set total to total + (run size with items: items)
+        set size to run size with items: items
+        set total to total + size
     add { other: \"b\" } to items
-    finish with total + (run size with items: items)
+    set size to run size with items: items
+    finish with total + size
 
 flow size items as list of node, gives integer:
-    finish with count(items)
+    finish with count of items
 ";
     let out = run_flow("checked_again", flow, "f", &[]);
     assert_eq!(
@@ -1493,13 +1503,13 @@ const TABLES: &str = "flow demo, gives text:
     remove \"pear\" from prices
     remove \"not there\" from prices
     set out to \"\"
-    for each name in keys(prices):
+    for each name in keys of prices:
         set p to prices[name]
         if p is not missing:
-            set out to out + name + \"=\" + text_of(p) + \";\"
+            set out to out + name + \"=\" + p as text + \";\"
     if prices[\"pear\"] is missing and prices has \"apple\" and not (prices has \"pear\"):
         set out to out + \"ok;\"
-    finish with out + text_of(count(prices))
+    finish with out + count of prices as text
 
 flow aliasing, gives text:
     set a to table of integer
@@ -1510,15 +1520,15 @@ flow aliasing, gives text:
     remove \"x\" from a
     set c to b
     remove \"y\" from c
-    set out to text_of(count(a)) + text_of(count(b)) + text_of(count(c))
+    set out to count of a as text + count of b as text + count of c as text
     set bx to b[\"x\"]
     if bx is not missing:
-        set out to out + text_of(bx)
+        set out to out + bx as text
     finish with out
 
 flow total prices as table of number, gives number:
     set sum to 0.0
-    for each k in keys(prices):
+    for each k in keys of prices:
         set v to prices[k]
         if v is not missing:
             set sum to sum + v
@@ -1546,7 +1556,7 @@ flow changed_by_another_flow, gives text:
     set t to table of integer
     set t[\"a\"] to 1
     set more to run grow with t: t
-    finish with text_of(count(t)) + text_of(count(more))
+    finish with count of t as text + count of more as text
 
 flow grow t as table of integer, gives table of integer:
     set mine to t
@@ -1642,36 +1652,41 @@ part has:
 flow size s as stmt, gives integer:
     set n to 1
     for each c in s.body:
-        set n to n + (run size with s: c)
+        set size to run size with s: c
+        set n to n + size
     finish with n
 
 flow names s as stmt, gives list of text:
     set out to [s.name]
     for each c in s.body:
-        set out to out + (run names with s: c)
+        set names to run names with s: c
+        set out to out + names
     finish with out
 
 flow grow depth as integer, gives stmt:
     set body to []
     if depth > 0:
-        add (run grow with depth: depth - 1) to body
-        add (run grow with depth: depth - 1) to body
+        add run grow with depth: depth - 1 to body
+        add run grow with depth: depth - 1 to body
     finish with stmt:
-        name: \"d\" + text_of(depth)
+        name: \"d\" + depth as text
         body: body
 
 flow grown depth as integer, gives integer:
-    finish with run size with s: (run grow with depth: depth)
+    set grow to run grow with depth: depth
+    finish with run size with s: grow
 
 flow titles s as section, gives list of text:
     set out to [s.title]
     for each p in s.parts:
         if p.inside is not missing:
-            set out to out + (run titles with s: p.inside)
+            set titles to run titles with s: p.inside
+            set out to out + titles
     finish with out
 
 flow three s as stmt:
-    if (run size with s: s) is 3:
+    set size to run size with s: s
+    if size is 3:
         stop with \"three\"
     stop with \"not three\"
 
@@ -1878,7 +1893,7 @@ const STEPS: &str = "step is one of:
 
 flow describe s as step, gives text:
     when s is question:
-        finish with \"ask \" + s.name + \" \" + value_or(s.prompt, \"-\")
+        finish with \"ask \" + s.name + \" \" + (s.prompt otherwise \"-\")
     when s is \"give up\":
         finish with \"give up: \" + s.reason
     when s is done:
@@ -1978,7 +1993,7 @@ flow make, gives list of text:
         if s is done:
             add \"is done\" to out
         else if s is question and s.name is \"b\":
-            add \"b, \" + value_or(s.prompt, \"-\") to out
+            add \"b, \" + (s.prompt otherwise \"-\") to out
         else:
             add run describe with s: s to out
     finish with out
@@ -2029,18 +2044,18 @@ fn sort_value_or_div_rem() {
 flow f, gives list of text:
     set out to []
     set orders to [{ id: \"a\", total: 3 }, { id: \"b\", total: 1.5 }, { id: \"c\", total: 3 }, { id: \"d\", total: -2 }]
-    for each o in sort(orders, total):
+    for each o in orders sorted by total:
         add o.id to out
-    add join(sort([\"é\", \"z\", \"B\", \"a\", \"\"]), \",\") to out
-    for each n in sort([2.5, -1, 2, 10]):
-        add text_of(n) to out
-    for each n in sort(orders, id):
+    add [\"é\", \"z\", \"B\", \"a\", \"\"] sorted joined with \",\" to out
+    for each n in [2.5, -1, 2, 10] sorted:
+        add n as text to out
+    for each n in orders sorted by id:
         add n.id to out
     set t to table of integer
     set t[\"x\"] to 4
-    add text_of(value_or(t[\"x\"], 0) + value_or(t[\"y\"], 0)) to out
+    add ((t[\"x\"] otherwise 0) + (t[\"y\"] otherwise 0)) as text to out
     for each p in [[7, 2], [-7, 2], [7, -2], [-7, -2], [6, 3]]:
-        add text_of(div(p[1], p[2])) + \" \" + text_of(rem(p[1], p[2])) to out
+        add p[1] div p[2] as text + \" \" + p[1] mod p[2] as text to out
     finish with out
 ",
         "f",
@@ -2071,8 +2086,8 @@ flow f, gives list of text:
         ])
     );
     for (expr, want) in [
-        ("div(1, 0)", "`div`: division by zero"),
-        ("rem(1, 0)", "`rem`: division by zero"),
+        ("1 div 0", "`div`: division by zero"),
+        ("1 mod 0", "`rem`: division by zero"),
     ] {
         let out = run_flow(
             "division_by_zero",
@@ -2082,10 +2097,10 @@ flow f, gives list of text:
         );
         assert_eq!(out, Err(Halt::Error(want.into())), "{expr}");
     }
-    // `value_or` works out its default only when it is needed.
+    // `otherwise` works out its default only when it is needed.
     let out = run_flow(
         "lazy_default",
-        "flow f, gives integer:\n    set t to table of integer\n    set t[\"a\"] to 1\n    finish with value_or(t[\"a\"], div(1, 0))\n",
+        "flow f, gives integer:\n    set t to table of integer\n    set t[\"a\"] to 1\n    finish with t[\"a\"] otherwise 1 div 0\n",
         "f",
         &[],
     );
@@ -2110,7 +2125,7 @@ fn loop_items_hide_names_only_inside_their_loop() {
     for each n from 1 to 2:
         for each n in [\"inner\"]:
             add n to out
-        add text_of(n) to out
+        add n as text to out
     finish with out
 ";
     let out = run_flow("loop_names", flow, "f", &[]);
@@ -2203,15 +2218,17 @@ holder has:
 flow f, gives integer:
     set items to [{ kind: \"a\" }]
     set total to run size with h: { items: items }
-    set total to total + (run size_too with h: { items: items })
+    set size_too to run size_too with h: { items: items }
+    set total to total + size_too
     add { other: \"b\" } to items
-    finish with total + (run size with h: { items: items })
+    set size to run size with h: { items: items }
+    finish with total + size
 
 flow size h as holder, gives integer:
-    finish with count(h.items)
+    finish with count of h.items
 
 flow size_too h as holder, gives integer:
-    finish with count(h.items)
+    finish with count of h.items
 ";
     let out = run_flow("checked_inside", flow, "f", &[]);
     assert_eq!(

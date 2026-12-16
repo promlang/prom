@@ -202,7 +202,7 @@ fn parser_timings() {
     std::fs::write(dir.join("prom.toml"), "").unwrap();
     std::fs::write(
         dir.join("passing.prom"),
-        "flow pass_around source as text, gives integer:\n    set tokens to run lexer.tokens_of\n    set total to 0\n    for each i from 1 to 1000:\n        set total to total + (run size_of with tokens: tokens)\n    finish with total\n\nflow size_of tokens as list of lexer.token, gives integer:\n    finish with count(tokens)\n",
+        "flow pass_around source as text, gives integer:\n    set tokens to run lexer.tokens_of\n    set total to 0\n    for each i from 1 to 1000:\n        set size_of to run size_of with tokens: tokens\n        set total to total + size_of\n    finish with total\n\nflow size_of tokens as list of lexer.token, gives integer:\n    finish with count of tokens\n",
     )
     .unwrap();
     let (p, diags) = project::load(&dir.join("passing.prom"));

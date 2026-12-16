@@ -21,7 +21,7 @@ flow step b as body, gives body:
 flow main n as integer, gives integer:
     set bodies to []
     for each i from 1 to 1000:
-        add body { x: rem(i * 37, 10000), y: rem(i * 91, 10000), vx: rem(i, 41) - 20, vy: rem(i, 29) - 14, bounces: 0 } to bodies
+        add body { x: (i * 37) mod 10000, y: (i * 91) mod 10000, vx: i mod 41 - 20, vy: i mod 29 - 14, bounces: 0 } to bodies
     for each round from 1 to n:
         set next to []
         for each b in bodies:
@@ -30,5 +30,5 @@ flow main n as integer, gives integer:
         set bodies to next
     set total to 0
     for each b in bodies:
-        set total to rem(total * 31 + b.x * 3 + b.y + b.bounces, 1000000007)
+        set total to (total * 31 + b.x * 3 + b.y + b.bounces) mod 1000000007
     finish with total

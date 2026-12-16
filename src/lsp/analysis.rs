@@ -171,40 +171,22 @@ struct Occ<'p> {
     test: Option<&'p TestDecl>,
 }
 
-/// Built-in functions (spec §5.8, §5.10). Kept in step with `check.rs`.
-const BUILTIN_FNS: &[&str] = &[
-    "count",
-    "sum",
-    "length",
-    "characters",
-    "part",
-    "starts_with",
-    "ends_with",
-    "contains",
-    "split",
-    "lines",
-    "join",
-    "trim",
-    "lower",
-    "upper",
-    "text_of",
-    "number_of",
-    "item",
-    "first",
-    "last",
-    "read_file",
-    "is_letter",
-    "is_numeric",
-    "is_mark",
-    "normalize",
-    "decompose",
-    "character_of",
-    "integer_of",
-    "keys",
-    "value_or",
-    "sort",
-    "div",
-    "rem",
+/// The words that start a built-in phrase (spec §5.8), offered by completion
+/// where a value starts, with the phrase they begin. Phrases that follow a
+/// value (`as text`, `sorted`, `starts with`, ...) start with no word of
+/// their own here.
+const BUILTIN_PHRASE_WORDS: &[(&str, &str)] = &[
+    ("count", "count of x"),
+    ("sum", "sum of field in list"),
+    ("length", "length of t"),
+    ("characters", "characters of t, characters a to b of t"),
+    ("items", "items a to b of list"),
+    ("lines", "lines of t"),
+    ("keys", "keys of t"),
+    ("first", "first of list"),
+    ("last", "last of list"),
+    ("character", "character of n"),
+    ("read", "read file path"),
 ];
 
 /// Words offered by completion anywhere (spec §9), reserved words left out.
@@ -1255,8 +1237,8 @@ impl<'p> Index<'p> {
                     out.add(&b.ident().name, CompletionItemKind::VARIABLE, Some(t));
                 }
             });
-            for f in BUILTIN_FNS {
-                out.add(f, CompletionItemKind::FUNCTION, Some("built-in".into()));
+            for (word, phrase) in BUILTIN_PHRASE_WORDS {
+                out.add(word, CompletionItemKind::FUNCTION, Some((*phrase).into()));
             }
             self.add_flows(m, &mut out);
         }

@@ -1,0 +1,1388 @@
+//! `prom fmt`: rewrites the forms prom 0.16 retired into the ones that
+//! replace them (spec/core.md §5.8 and §5.6), leaving every other byte of
+//! the file as it was.
+//!
+//! It works in two passes over each file:
+//!
+//! 1. **`run` inside a value.** A `run` that is part of a larger value
+//!    (`if (run check with x: y) and z:`) moves to a line of its own above
+//!    the statement, `set check to run check with x: y`, and the value uses
+//!    the name. A `run` on the right of `and` or `or` runs only when the
+//!    left side lets it, as before: the two sides go through a yes/no name,
+//!    `set ok to z`, `if ok:` + the `run`. In `repeat while`, the lines
+//!    above the loop are repeated at the end of its body, so the condition
+//!    is worked out again before each round. Three cases are left for a
+//!    person, and reported: a `run` in an `else if` condition, on the right
+//!    of `otherwise`, and inside `together`.
+//! 2. **Old calls.** Each call of a built-in, `count(x)`, becomes its
+//!    phrase, `count of x`, with parentheses only where the phrase would
+//!    otherwise be read differently. `part` becomes `characters a to b of t`
+//!    on text and `items a to b of l` on a list: the checker's types (of the
+//!    whole project, after pass 1) tell which.
+//!
+//! Neither pass changes what a program does.
+
+use crate::ast::*;
+use crate::lexer::{self, Tok, Token};
+use crate::parser;
+use crate::span::{FileId, Span};
+use crate::types::{Type, Types};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+/// What `prom fmt` did to the files of a target.
+pub struct Outcome {
+    /// Each file that changed, with its new text.
+    pub changed: Vec<(PathBuf, String)>,
+    /// What was left for a person: `file:line: why`.
+    pub left: Vec<String>,
+}
+
+/// Rewrite the `.prom` files of `target` (a file, or a project's folder) in
+/// memory. Nothing is written to disk.
+pub fn format_target(target: &Path) -> Result<Outcome, String> {
+    if !target.exists() {
+        return Err(format!("{} does not exist", target.display()));
+    }
+    let (project, _) = crate::project::load(target);
+    let files: Vec<PathBuf> = if target.is_file() {
+        vec![target.to_path_buf()]
+    } else {
+        project.modules.iter().map(|m| m.path.clone()).collect()
+    };
+    let mut left = vec![];
+    // Pass 1, file by file.
+    let mut texts: BTreeMap<PathBuf, (String, String)> = BTreeMap::new();
+    for path in &files {
+        let old = std::fs::read_to_string(path)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        let (new, why) = hoist_runs(&old);
+        for w in why {
+            left.push(format!("{}:{w}", path.display()));
+        }
+        texts.insert(canonical(path), (old, new));
+    }
+    // Pass 2, with the types of the whole project as pass 1 left it.
+    let overlay = |p: &Path| texts.get(&canonical(p)).map(|(_, new)| new.clone());
+    let (project, _) = crate::project::load_with(target, &overlay);
+    let types = crate::check::types(&project);
+    let mut changed = vec![];
+    for path in &files {
+        let key = canonical(path);
+        let (old, new) = &texts[&key];
+        let module = project.modules.iter().find(|m| canonical(&m.path) == key);
+        let (text, why) = match module {
+            Some(m) => rewrite_calls(new, &m.ast, m.file, Some(&types)),
+            None => {
+                let (tokens, _) = lexer::lex(FileId(0), new);
+                let (ast, _) = parser::parse(tokens);
+                rewrite_calls(new, &ast, FileId(0), None)
+            }
+        };
+        for w in why {
+            left.push(format!("{}:{w}", path.display()));
+        }
+        if &text != old {
+            changed.push((path.clone(), text));
+        }
+    }
+    Ok(Outcome { changed, left })
+}
+
+fn canonical(p: &Path) -> PathBuf {
+    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+}
+
+/// Pass 2 on one text alone, without types (`part` becomes `characters`
+/// unless the value is plainly a list). For tests and for a file that is in
+/// no project.
+pub fn format_text(text: &str) -> (String, Vec<String>) {
+    let (text1, mut why) = hoist_runs(text);
+    let (tokens, _) = lexer::lex(FileId(0), &text1);
+    let (ast, _) = parser::parse(tokens);
+    let (text2, more) = rewrite_calls(&text1, &ast, FileId(0), None);
+    why.extend(more);
+    (text2, why)
+}
+
+// ---------- shared ----------
+
+struct Edit {
+    start: usize,
+    end: usize,
+    text: String,
+}
+
+/// `text` with `edits` made; they do not overlap. Insertions at one place
+/// keep their order.
+fn apply(text: &str, base: usize, edits: &mut [Edit]) -> String {
+    edits.sort_by_key(|e| (e.start, e.end));
+    let mut out = String::with_capacity(text.len());
+    let mut at = base;
+    for e in edits.iter() {
+        if e.start < at {
+            continue;
+        }
+        out.push_str(&text[at - base..e.start - base]);
+        out.push_str(&e.text);
+        at = e.end;
+    }
+    out.push_str(&text[at - base..]);
+    out
+}
+
+/// The tokens of a text, to find the parentheses around a value: the
+/// parser keeps none (a value in parentheses has the span of what is
+/// inside them).
+struct Toks {
+    /// (start, end, kind) of each token that holds text.
+    toks: Vec<(usize, usize, char)>,
+}
+
+impl Toks {
+    fn new(tokens: &[Token]) -> Toks {
+        let toks = tokens
+            .iter()
+            .filter(|t| !matches!(t.tok, Tok::Newline | Tok::Indent | Tok::Dedent | Tok::Eof))
+            .map(|t| {
+                let k = match &t.tok {
+                    Tok::LParen => '(',
+                    Tok::RParen => ')',
+                    Tok::RBracket => ']',
+                    // A name a call can follow (not `with`, `to`, ...).
+                    Tok::Ident(w) if !parser::continues_a_value(w) => 'i',
+                    _ => '.',
+                };
+                (t.span.start as usize, t.span.end as usize, k)
+            })
+            .collect();
+        Toks { toks }
+    }
+
+    fn first_at(&self, offset: usize) -> usize {
+        self.toks.partition_point(|t| t.0 < offset)
+    }
+
+    /// The bytes of a value: its span, widened over the parentheses that
+    /// the span cuts through (`(a) + (b)` has the span `a) + (b`).
+    fn balanced(&self, span: Span) -> (usize, usize) {
+        let (s, e) = (span.start as usize, span.end as usize);
+        let i = self.first_at(s);
+        let j = self.first_at(e);
+        let mut depth = 0i32;
+        let mut lowest = 0i32;
+        for t in &self.toks[i..j] {
+            match t.2 {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    lowest = lowest.min(depth);
+                }
+                _ => {}
+            }
+        }
+        let mut start = s;
+        let mut k = i;
+        for _ in 0..(-lowest) {
+            if k == 0 {
+                break;
+            }
+            k -= 1;
+            start = self.toks[k].0;
+        }
+        let mut end = e;
+        for k in (j..self.toks.len()).take((depth - lowest) as usize) {
+            end = self.toks[k].1;
+        }
+        (start, end)
+    }
+
+    /// Whether `(start, end)` is right inside a pair of parentheses.
+    fn wrapped(&self, start: usize, end: usize) -> bool {
+        let i = self.first_at(start);
+        let j = self.first_at(end);
+        i > 0
+            && self.toks[i - 1].2 == '('
+            && j < self.toks.len()
+            && self.toks[j].2 == ')'
+            // Not the parentheses of a call: `count(x)`.
+            && !(i > 1 && matches!(self.toks[i - 2].2, 'i' | ')' | ']'))
+    }
+
+    /// [`Toks::balanced`], with the parentheses around the value too.
+    fn grouped(&self, span: Span) -> (usize, usize) {
+        let (mut s, mut t) = self.balanced(span);
+        while self.wrapped(s, t) {
+            let i = self.first_at(s);
+            let j = self.first_at(t);
+            s = self.toks[i - 1].0;
+            t = self.toks[j].1;
+        }
+        (s, t)
+    }
+}
+
+/// The values right inside a value, in the order they are worked out.
+fn children(e: &Expr) -> Vec<&Expr> {
+    match &e.kind {
+        ExprKind::Field(b, _) => vec![b],
+        ExprKind::Index(b, i) => vec![b, i],
+        ExprKind::Call(f, args) => std::iter::once(&**f).chain(args.iter()).collect(),
+        ExprKind::Run(r) => r.args.iter().map(|(_, v)| v).collect(),
+        ExprKind::Unary(_, v) => vec![v],
+        ExprKind::Binary(_, l, r) => vec![l, r],
+        ExprKind::OneOf { value, items, .. } => {
+            std::iter::once(&**value).chain(items.iter()).collect()
+        }
+        ExprKind::List(items) => items.iter().collect(),
+        ExprKind::Has(a, b) => vec![a, b],
+        ExprKind::Update(b, fields) => std::iter::once(&**b)
+            .chain(fields.iter().map(|(_, v)| v))
+            .collect(),
+        ExprKind::Record { fields, .. } => fields.iter().map(|(_, v)| v).collect(),
+        _ => vec![],
+    }
+}
+
+fn any(e: &Expr, f: &dyn Fn(&Expr) -> bool) -> bool {
+    f(e) || children(e).into_iter().any(|c| any(c, f))
+}
+
+fn has_run(e: &Expr) -> bool {
+    any(e, &|x| matches!(x.kind, ExprKind::Run(_)))
+}
+
+/// The line (1-based) of a byte offset.
+fn line_of(text: &str, offset: usize) -> usize {
+    text[..offset].bytes().filter(|&b| b == b'\n').count() + 1
+}
+
+fn line_start(text: &str, offset: usize) -> usize {
+    text[..offset].rfind('\n').map_or(0, |i| i + 1)
+}
+
+// ---------- pass 1: `run` inside a value ----------
+
+/// Pass 1 on one file: each `run` inside a larger value moves to a line of
+/// its own. Gives the new text and what was left for a person.
+pub fn hoist_runs(text: &str) -> (String, Vec<String>) {
+    let (tokens, lex_diags) = lexer::lex(FileId(0), text);
+    let toks = Toks::new(&tokens);
+    let (ast, diags) = parser::parse_lenient(tokens);
+    if lex_diags
+        .iter()
+        .chain(&diags)
+        .any(|d| d.severity == crate::diag::Severity::Error)
+    {
+        return (
+            text.to_string(),
+            vec![" has syntax errors: fix them, then run `prom fmt` again".to_string()],
+        );
+    }
+    let unit = indent_unit(text);
+    let mut h = Hoister {
+        text,
+        toks: &toks,
+        unit,
+        edits: vec![],
+        left: vec![],
+        names: HashSet::new(),
+        temps: HashMap::new(),
+        in_use: HashSet::new(),
+    };
+    for d in &ast.decls {
+        if let Decl::Flow(f) = d {
+            h.names = flow_names(f);
+            h.temps.clear();
+            h.block(&f.body, false);
+        }
+    }
+    let Hoister {
+        mut edits, left, ..
+    } = h;
+    (apply(text, 0, &mut edits), left)
+}
+
+/// The indentation of one level: that of the first indented line, or 4.
+fn indent_unit(text: &str) -> String {
+    for line in text.lines() {
+        let n = line.len() - line.trim_start_matches(' ').len();
+        if n > 0 && !line.trim().is_empty() && !line.trim_start().starts_with('#') {
+            return " ".repeat(n);
+        }
+    }
+    "    ".to_string()
+}
+
+/// Every name written in a flow: a new name must be none of them.
+fn flow_names(f: &FlowDecl) -> HashSet<String> {
+    let mut names: HashSet<String> = f.inputs.iter().map(|i| i.name.name.clone()).collect();
+    fn expr(e: &Expr, names: &mut HashSet<String>) {
+        if let ExprKind::Var(n) = &e.kind {
+            names.insert(n.clone());
+        }
+        for c in children(e) {
+            expr(c, names);
+        }
+    }
+    fn block(b: &[Stmt], names: &mut HashSet<String>) {
+        for s in b {
+            match s {
+                Stmt::Ask(a) => {
+                    names.insert(a.name.name.clone());
+                }
+                Stmt::Set { name, value } => {
+                    names.insert(name.name.clone());
+                    expr(value, names);
+                }
+                Stmt::Add { value, list, .. } => {
+                    names.insert(list.name.clone());
+                    expr(value, names);
+                }
+                Stmt::SetEntry { key, value, .. } => {
+                    expr(key, names);
+                    expr(value, names);
+                }
+                Stmt::Remove { key, .. } => expr(key, names),
+                Stmt::If {
+                    cond,
+                    then,
+                    otherwise,
+                    ..
+                } => {
+                    expr(cond, names);
+                    block(then, names);
+                    if let Some(o) = otherwise {
+                        block(o, names);
+                    }
+                }
+                Stmt::When(w) => {
+                    for a in &w.arms {
+                        block(&a.body, names);
+                    }
+                    if let Some(o) = &w.otherwise {
+                        block(o, names);
+                    }
+                }
+                Stmt::ForEach {
+                    var, iter, body, ..
+                } => {
+                    names.insert(var.name.clone());
+                    expr(iter, names);
+                    block(body, names);
+                }
+                Stmt::ForRange {
+                    var,
+                    from,
+                    to,
+                    body,
+                    ..
+                } => {
+                    names.insert(var.name.clone());
+                    expr(from, names);
+                    expr(to, names);
+                    block(body, names);
+                }
+                Stmt::RepeatWhile { cond, body, .. } => {
+                    expr(cond, names);
+                    block(body, names);
+                }
+                Stmt::Finish { value, .. } => {
+                    if let Some(v) = value {
+                        expr(v, names);
+                    }
+                }
+                Stmt::Stop { message, .. } => expr(message, names),
+                Stmt::HandOver { run, .. } => {
+                    for (_, v) in &run.args {
+                        expr(v, names);
+                    }
+                }
+                Stmt::Together { branches, .. } => block(branches, names),
+                Stmt::Expr(e) => expr(e, names),
+            }
+        }
+    }
+    block(&f.body, &mut names);
+    names
+}
+
+struct Hoister<'a> {
+    text: &'a str,
+    toks: &'a Toks,
+    unit: String,
+    edits: Vec<Edit>,
+    left: Vec<String>,
+    /// The names written in the current flow.
+    names: HashSet<String>,
+    /// The names this pass made in the current flow, each with the flow
+    /// whose result it holds (`""` for a yes/no name).
+    temps: HashMap<String, String>,
+    /// The names made for the statement at hand: each holds a value until
+    /// the statement reads it, so none is used twice.
+    in_use: HashSet<String>,
+}
+
+/// The lines to put above a statement: (levels deeper than it, text).
+type Lines = Vec<(usize, String)>;
+
+impl Hoister<'_> {
+    fn block(&mut self, body: &[Stmt], in_together: bool) {
+        for s in body {
+            self.stmt(s, in_together);
+        }
+    }
+
+    fn stmt(&mut self, s: &Stmt, in_together: bool) {
+        // The blocks inside, first.
+        match s {
+            Stmt::If {
+                then, otherwise, ..
+            } => {
+                self.block(then, in_together);
+                if let Some(o) = otherwise {
+                    self.block(o, in_together);
+                }
+            }
+            Stmt::When(w) => {
+                for a in &w.arms {
+                    self.block(&a.body, in_together);
+                }
+                if let Some(o) = &w.otherwise {
+                    self.block(o, in_together);
+                }
+            }
+            Stmt::ForEach { body, .. }
+            | Stmt::ForRange { body, .. }
+            | Stmt::RepeatWhile { body, .. } => self.block(body, in_together),
+            Stmt::Together { branches, .. } => self.block(branches, true),
+            _ => {}
+        }
+        let start = self.stmt_start(s);
+        self.in_use.clear();
+        // `set going to c is "_" or (run is_digit with c: c)`: `going` is
+        // worked out in place, by the lines of `lazy`.
+        if let Stmt::Set { name, value } = s
+            && let ExprKind::Binary(op @ (BinOp::And | BinOp::Or), l, r) = &value.kind
+            && has_run(r)
+            && !in_together
+            && !any(
+                value,
+                &|x| matches!(&x.kind, ExprKind::Var(n) if *n == name.name),
+            )
+            && self.text[line_start(self.text, start)..start]
+                .trim()
+                .is_empty()
+        {
+            let mut pre = Lines::new();
+            match self.lazy(*op, l, r, &mut pre, 0, Some(&name.name)) {
+                Ok(_) => {
+                    let indent = self.text[line_start(self.text, start)..start].to_string();
+                    let lines = self.lines(&pre, &indent);
+                    let end = self.toks.grouped(value.span).1;
+                    self.edits.push(Edit {
+                        start,
+                        end,
+                        text: lines
+                            .trim_start_matches(' ')
+                            .trim_end_matches('\n')
+                            .to_string(),
+                    });
+                }
+                Err(why) => {
+                    let line = line_of(self.text, start);
+                    self.left.push(format!("{line}: {why}"));
+                }
+            }
+            return;
+        }
+        let mut pre = Lines::new();
+        let mut edits = vec![];
+        let ok = (|| -> Result<(), String> {
+            match s {
+                Stmt::Set { value, .. } | Stmt::Expr(value) => {
+                    self.whole(value, &mut pre, &mut edits)
+                }
+                Stmt::Add { value, .. } => self.whole(value, &mut pre, &mut edits),
+                Stmt::Finish { value: Some(v), .. } => self.whole(v, &mut pre, &mut edits),
+                Stmt::Stop { message, .. } => self.whole(message, &mut pre, &mut edits),
+                Stmt::SetEntry { key, value, .. } => {
+                    self.collect(key, &mut pre, 0, &mut edits)?;
+                    self.whole(value, &mut pre, &mut edits)
+                }
+                Stmt::Remove { key, .. } => self.collect(key, &mut pre, 0, &mut edits),
+                Stmt::If { cond, .. } | Stmt::RepeatWhile { cond, .. } => {
+                    self.whole(cond, &mut pre, &mut edits)
+                }
+                Stmt::ForEach { iter, .. } => self.whole(iter, &mut pre, &mut edits),
+                Stmt::ForRange { from, to, .. } => {
+                    self.collect(from, &mut pre, 0, &mut edits)?;
+                    self.collect(to, &mut pre, 0, &mut edits)
+                }
+                Stmt::HandOver { run, .. } => {
+                    for (_, v) in &run.args {
+                        self.collect(v, &mut pre, 0, &mut edits)?;
+                    }
+                    Ok(())
+                }
+                _ => Ok(()),
+            }
+        })();
+        let line = line_of(self.text, start);
+        if let Err(why) = ok {
+            self.left.push(format!("{line}: {why}"));
+            return;
+        }
+        if pre.is_empty() {
+            self.edits.extend(edits);
+            return;
+        }
+        let ls = line_start(self.text, start);
+        let prefix = &self.text[ls..start];
+        let keyword_only = prefix.trim().is_empty();
+        if in_together {
+            self.left.push(format!(
+                "{line}: a `run` inside a value in `together`: give its result a name in a flow of its own"
+            ));
+            return;
+        }
+        if prefix.trim() == "else" {
+            self.left.push(format!(
+                "{line}: a `run` inside the condition of `else if`: write `else:`, then the `run` on a line of its own, then `if`"
+            ));
+            return;
+        }
+        let (indent, at, lead) = if keyword_only {
+            (prefix.to_string(), start, String::new())
+        } else if prefix.trim_end().ends_with(':') {
+            // A one-line body (`when c is "(": set ...`) becomes a block.
+            let header_indent: String = prefix.chars().take_while(|c| *c == ' ').collect();
+            let colon = ls + prefix.trim_end().len();
+            let indent = format!("{header_indent}{}", self.unit);
+            self.edits.push(Edit {
+                start: colon,
+                end: start,
+                text: String::new(),
+            });
+            (indent.clone(), start, format!("\n{indent}"))
+        } else {
+            self.left.push(format!(
+                "{line}: a `run` inside a value here: give its result a name on a line of its own"
+            ));
+            return;
+        };
+        let lines = self.lines(&pre, &indent);
+        if lead.is_empty() {
+            self.edits.push(Edit {
+                start: at,
+                end: at,
+                text: format!("{}{indent}", lines.trim_start_matches(' ')),
+            });
+        } else {
+            self.edits.push(Edit {
+                start: at,
+                end: at,
+                text: format!("{lead}{}{indent}", lines.trim_start_matches(' ')),
+            });
+        }
+        self.edits.extend(edits);
+        // `repeat while`: the same lines at the end of the body, so the
+        // condition is worked out again before the next round.
+        if let Stmt::RepeatWhile { body, end, .. } = s {
+            let ends = matches!(
+                body.last(),
+                Some(Stmt::Finish { .. } | Stmt::Stop { .. } | Stmt::HandOver { .. })
+            );
+            if !ends && let Some(first) = body.first() {
+                let fs = self.stmt_start(first);
+                let body_indent = self.text[line_start(self.text, fs)..fs].to_string();
+                if !body_indent.trim().is_empty() {
+                    self.left.push(format!(
+                        "{line}: `repeat while` with its body on the same line: write the body as a block"
+                    ));
+                    return;
+                }
+                let end_of_line = self.text[end.end as usize..]
+                    .find('\n')
+                    .map_or(self.text.len(), |i| end.end as usize + i);
+                let lines = self.lines(&pre, &body_indent);
+                self.edits.push(Edit {
+                    start: end_of_line,
+                    end: end_of_line,
+                    text: format!("\n{}", lines.trim_end_matches('\n')),
+                });
+            }
+        }
+    }
+
+    /// The lines of `pre`, at `indent`, each ending with a new line.
+    fn lines(&self, pre: &Lines, indent: &str) -> String {
+        let mut out = String::new();
+        for (depth, l) in pre {
+            out.push_str(indent);
+            for _ in 0..*depth {
+                out.push_str(&self.unit);
+            }
+            out.push_str(l);
+            out.push('\n');
+        }
+        out
+    }
+
+    /// Where a statement starts: its first word.
+    fn stmt_start(&self, s: &Stmt) -> usize {
+        match s {
+            Stmt::Set { name, .. } => self.word_before(name.span.start as usize),
+            Stmt::Ask(a) => self.word_before(a.name.span.start as usize),
+            Stmt::Expr(e) => self.toks.balanced(e.span).0,
+            other => other.span().start as usize,
+        }
+    }
+
+    fn word_before(&self, offset: usize) -> usize {
+        let i = self.toks.first_at(offset);
+        if i == 0 {
+            offset
+        } else {
+            self.toks.toks[i - 1].0
+        }
+    }
+
+    /// A value that fills a whole position: a `run` that is all of it
+    /// stays (without parentheses); the values given to it are looked at.
+    fn whole(&mut self, e: &Expr, pre: &mut Lines, edits: &mut Vec<Edit>) -> Result<(), String> {
+        if let ExprKind::Run(run) = &e.kind {
+            for (_, v) in &run.args {
+                self.collect(v, pre, 0, edits)?;
+            }
+            // `set x to (run f)`: the parentheses go.
+            let (s, t) = self.toks.balanced(e.span);
+            let (mut s2, mut t2) = (s, t);
+            while self.toks.wrapped(s2, t2) {
+                let i = self.toks.first_at(s2);
+                let j = self.toks.first_at(t2);
+                s2 = self.toks.toks[i - 1].0;
+                t2 = self.toks.toks[j].1;
+            }
+            if (s2, t2) != (s, t) {
+                let inner = self.patched(s, t, edits);
+                edits.push(Edit {
+                    start: s2,
+                    end: t2,
+                    text: inner,
+                });
+            }
+            return Ok(());
+        }
+        self.collect(e, pre, 0, edits)
+    }
+
+    /// The text of `[s, t)` with the edits inside it made; those edits are
+    /// taken out of `edits`.
+    fn patched(&self, s: usize, t: usize, edits: &mut Vec<Edit>) -> String {
+        let mut inside: Vec<Edit> = vec![];
+        let mut rest = vec![];
+        for e in edits.drain(..) {
+            if e.start >= s && e.end <= t {
+                inside.push(e);
+            } else {
+                rest.push(e);
+            }
+        }
+        *edits = rest;
+        apply(&self.text[s..t], s, &mut inside)
+    }
+
+    /// The text of a value with its `run`s replaced, their lines added to
+    /// `pre` at `depth`.
+    fn rewrite(&mut self, e: &Expr, pre: &mut Lines, depth: usize) -> Result<String, String> {
+        let mut edits = vec![];
+        self.collect(e, pre, depth, &mut edits)?;
+        let (s, t) = self.toks.grouped(e.span);
+        Ok(self.patched(s, t, &mut edits))
+    }
+
+    fn collect(
+        &mut self,
+        e: &Expr,
+        pre: &mut Lines,
+        depth: usize,
+        edits: &mut Vec<Edit>,
+    ) -> Result<(), String> {
+        match &e.kind {
+            ExprKind::Run(run) => {
+                let mut args = vec![];
+                for (n, v) in &run.args {
+                    let v = self.rewrite(v, pre, depth)?;
+                    args.push(format!("{}: {v}", n.name));
+                }
+                let target = run.target.text();
+                let name = self.temp(&target);
+                let with = if args.is_empty() {
+                    String::new()
+                } else {
+                    format!(" with {}", args.join(", "))
+                };
+                pre.push((depth, format!("set {name} to run {target}{with}")));
+                let (s, t) = self.toks.grouped(e.span);
+                edits.push(Edit {
+                    start: s,
+                    end: t,
+                    text: name,
+                });
+                Ok(())
+            }
+            ExprKind::Binary(op @ (BinOp::And | BinOp::Or), l, r) if has_run(r) => {
+                let flag = self.lazy(*op, l, r, pre, depth, None)?;
+                let (s, t) = self.toks.grouped(e.span);
+                edits.push(Edit {
+                    start: s,
+                    end: t,
+                    text: flag,
+                });
+                Ok(())
+            }
+            ExprKind::Call(f, args)
+                if matches!(&f.kind, ExprKind::Var(n) if n == "value_or")
+                    && args.len() == 2
+                    && has_run(&args[1]) =>
+            {
+                Err("a `run` on the right of `otherwise` (`value_or`) runs only when the value is missing: write an `if ... is missing:` with the `run` inside it".into())
+            }
+            _ => {
+                for c in children(e) {
+                    self.collect(c, pre, depth, edits)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// `l and r` or `l or r` where `r` has a `run`: lines that work it out
+    /// into a yes/no name (`named`, or a new one), which is given back. The
+    /// right side runs only when the left one lets it. The left side is the
+    /// condition of an `if`, so what it says about a value (`x is not
+    /// missing`, `s is question`) holds for the right side, as in `and` and
+    /// `or`.
+    fn lazy(
+        &mut self,
+        op: BinOp,
+        l: &Expr,
+        r: &Expr,
+        pre: &mut Lines,
+        depth: usize,
+        named: Option<&str>,
+    ) -> Result<String, String> {
+        let left = self.rewrite(l, pre, depth)?;
+        let flag = if named.is_none() && self.temps.get(&left).is_some_and(|t| t.is_empty()) {
+            let not = if op == BinOp::Or { "not " } else { "" };
+            pre.push((depth, format!("if {not}{left}:")));
+            left
+        } else {
+            let flag = match named {
+                Some(n) => n.to_string(),
+                None => self.temp(""),
+            };
+            if op == BinOp::And {
+                pre.push((depth, format!("set {flag} to no")));
+                pre.push((depth, format!("if {left}:")));
+            } else {
+                pre.push((depth, format!("set {flag} to yes")));
+                pre.push((depth, format!("if not ({left}):")));
+            }
+            flag
+        };
+        let right = match &r.kind {
+            // `set ok to run f`: the `run` is all of the value.
+            ExprKind::Run(run) => {
+                let mut args = vec![];
+                for (n, v) in &run.args {
+                    let v = self.rewrite(v, pre, depth + 1)?;
+                    args.push(format!("{}: {v}", n.name));
+                }
+                let with = if args.is_empty() {
+                    String::new()
+                } else {
+                    format!(" with {}", args.join(", "))
+                };
+                format!("run {}{with}", run.target.text())
+            }
+            _ => self.rewrite(r, pre, depth + 1)?,
+        };
+        pre.push((depth + 1, format!("set {flag} to {right}")));
+        Ok(flag)
+    }
+
+    /// A new name for the result of `run target` (the flow's own name), or
+    /// for a yes/no value (`target` empty: `ok`). The same name is used
+    /// again for the same flow; never one written in the flow.
+    fn temp(&mut self, target: &str) -> String {
+        let base = if target.is_empty() {
+            "ok"
+        } else {
+            target.rsplit('.').next().unwrap_or(target)
+        };
+        let mut n = 1;
+        loop {
+            let name = if n == 1 {
+                base.to_string()
+            } else {
+                format!("{base}_{n}")
+            };
+            let free = !self.names.contains(&name)
+                && !crate::lexer::is_keyword(&name)
+                && !self.in_use.contains(&name);
+            match self.temps.get(&name) {
+                // Made before for the same flow, by another statement: its
+                // result has the same type.
+                Some(t) if t == target && !self.in_use.contains(&name) => {
+                    self.in_use.insert(name.clone());
+                    return name;
+                }
+                None if free => {
+                    self.temps.insert(name.clone(), target.to_string());
+                    self.in_use.insert(name.clone());
+                    return name;
+                }
+                _ => n += 1,
+            }
+        }
+    }
+}
+
+// ---------- pass 2: old calls ----------
+
+/// How tightly a value holds together, for parentheses (spec/core.md §5.8):
+/// a value of a lower level needs them where a higher one is wanted.
+const OR: i32 = 0;
+const AND: i32 = 1;
+const NOT: i32 = 2;
+const OTHERWISE: i32 = 3;
+const COMPARISON: i32 = 4;
+const ADDITIVE: i32 = 5;
+const MULTIPLICATIVE: i32 = 6;
+const PHRASE: i32 = 7;
+const UNARY: i32 = 8;
+const OF: i32 = 9;
+const TERM: i32 = 10;
+/// `run ... with` and `w with f: v`: only a whole value.
+const WHOLE: i32 = -1;
+
+fn level(e: &Expr) -> i32 {
+    match &e.kind {
+        ExprKind::Binary(op, _, _) => match op {
+            BinOp::Or => OR,
+            BinOp::And => AND,
+            BinOp::Add | BinOp::Sub => ADDITIVE,
+            BinOp::Mul | BinOp::Div => MULTIPLICATIVE,
+            _ => COMPARISON,
+        },
+        ExprKind::Unary(UnOp::Not, _) => NOT,
+        ExprKind::Unary(UnOp::Neg, _) => UNARY,
+        ExprKind::OneOf { .. } | ExprKind::Has(..) => COMPARISON,
+        ExprKind::Update(..) => WHOLE,
+        ExprKind::Run(r) if !r.args.is_empty() => WHOLE,
+        ExprKind::Call(f, _) => match &f.kind {
+            ExprKind::Var(n) => phrase_level(n),
+            _ => TERM,
+        },
+        _ => TERM,
+    }
+}
+
+/// The level of a built-in's phrase.
+fn phrase_level(name: &str) -> i32 {
+    match name {
+        "value_or" => OTHERWISE,
+        "starts_with" | "ends_with" | "contains" | "is_letter" | "is_numeric" | "is_mark" => {
+            COMPARISON
+        }
+        "text_of" | "number_of" | "integer_of" | "trim" | "lower" | "upper" | "normalize"
+        | "decompose" | "sort" | "split" | "join" | "div" | "rem" => PHRASE,
+        "count" | "length" | "first" | "last" | "keys" | "lines" | "characters"
+        | "character_of" | "sum" | "part" | "read_file" => OF,
+        _ => TERM,
+    }
+}
+
+/// The level each value right inside `e` is read at, in the order of
+/// [`children`].
+fn wanted(e: &Expr) -> Vec<i32> {
+    match &e.kind {
+        ExprKind::Binary(op, _, _) => match op {
+            BinOp::Or => vec![OR, AND],
+            BinOp::And => vec![AND, NOT],
+            BinOp::Add | BinOp::Sub => vec![ADDITIVE, MULTIPLICATIVE],
+            BinOp::Mul | BinOp::Div => vec![MULTIPLICATIVE, PHRASE],
+            _ => vec![ADDITIVE, ADDITIVE],
+        },
+        ExprKind::Unary(UnOp::Not, _) => vec![NOT],
+        ExprKind::Unary(UnOp::Neg, _) => vec![UNARY],
+        ExprKind::Field(..) => vec![TERM],
+        ExprKind::Index(..) => vec![TERM, OR],
+        ExprKind::Has(..) => vec![ADDITIVE, ADDITIVE],
+        ExprKind::OneOf { items, .. } => vec![ADDITIVE; items.len() + 1],
+        ExprKind::Update(_, fields) => {
+            let mut v = vec![TERM];
+            v.extend(std::iter::repeat_n(OR, fields.len()));
+            v
+        }
+        // A list, a record, a call or a `run` reads each of its values whole.
+        _ => vec![OR; children(e).len()],
+    }
+}
+
+struct Phraser<'a> {
+    text: &'a str,
+    toks: Toks,
+    types: Option<&'a Types>,
+    left: Vec<String>,
+}
+
+/// Pass 2 on one file: each call of a built-in becomes its phrase.
+fn rewrite_calls(
+    text: &str,
+    ast: &File,
+    file: FileId,
+    types: Option<&Types>,
+) -> (String, Vec<String>) {
+    let (tokens, _) = lexer::lex(file, text);
+    let mut p = Phraser {
+        text,
+        toks: Toks::new(&tokens),
+        types,
+        left: vec![],
+    };
+    let mut edits = vec![];
+    for d in &ast.decls {
+        match d {
+            Decl::Flow(f) => p.block(&f.body, &mut edits),
+            Decl::Test(t) => {
+                for (_, v) in &t.inputs {
+                    p.patch(v, OR, &mut edits);
+                }
+                for pr in &t.pretends {
+                    for v in &pr.values {
+                        p.patch(v, OR, &mut edits);
+                    }
+                }
+                if let Some(v) = &t.expect_result {
+                    p.patch(v, OR, &mut edits);
+                }
+            }
+            _ => {}
+        }
+    }
+    let Phraser { left, .. } = p;
+    (apply(text, 0, &mut edits), left)
+}
+
+/// Whether a value is a call of a built-in in the old form.
+fn old_call(e: &Expr) -> Option<(&str, &[Expr])> {
+    match &e.kind {
+        ExprKind::Call(f, args) => match &f.kind {
+            ExprKind::Var(n) if parser::builtin_phrase(n).is_some() => Some((n.as_str(), args)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+impl Phraser<'_> {
+    fn block(&mut self, body: &[Stmt], edits: &mut Vec<Edit>) {
+        for s in body {
+            self.stmt(s, edits);
+        }
+    }
+
+    fn stmt(&mut self, s: &Stmt, edits: &mut Vec<Edit>) {
+        match s {
+            Stmt::Ask(a) => {
+                for v in a.about.iter().flatten() {
+                    self.patch(v, TERM, edits);
+                }
+            }
+            Stmt::Set { value, .. } | Stmt::Expr(value) => self.whole(value, false, edits),
+            Stmt::Add { value, .. } => self.whole(value, false, edits),
+            Stmt::SetEntry { key, value, .. } => {
+                self.patch(key, OR, edits);
+                self.whole(value, false, edits);
+            }
+            Stmt::Remove { key, .. } => self.patch(key, OR, edits),
+            Stmt::If {
+                cond,
+                then,
+                otherwise,
+                ..
+            } => {
+                self.whole(cond, true, edits);
+                self.block(then, edits);
+                if let Some(o) = otherwise {
+                    self.block(o, edits);
+                }
+            }
+            Stmt::When(w) => {
+                self.patch(&w.subject, ADDITIVE, edits);
+                for a in &w.arms {
+                    for v in &a.values {
+                        self.patch(v, UNARY, edits);
+                    }
+                    self.block(&a.body, edits);
+                }
+                if let Some(o) = &w.otherwise {
+                    self.block(o, edits);
+                }
+            }
+            Stmt::ForEach { iter, body, .. } => {
+                self.whole(iter, false, edits);
+                self.block(body, edits);
+            }
+            Stmt::ForRange { from, to, body, .. } => {
+                self.patch(from, OR, edits);
+                self.patch(to, OR, edits);
+                self.block(body, edits);
+            }
+            Stmt::RepeatWhile { cond, body, .. } => {
+                self.whole(cond, true, edits);
+                self.block(body, edits);
+            }
+            Stmt::Finish { value, .. } => {
+                if let Some(v) = value {
+                    self.whole(v, false, edits);
+                }
+            }
+            Stmt::Stop { message, .. } => self.whole(message, false, edits),
+            Stmt::HandOver { run, .. } => {
+                for (_, v) in &run.args {
+                    self.patch(v, OR, edits);
+                }
+            }
+            Stmt::Together { branches, .. } => self.block(branches, edits),
+        }
+    }
+
+    /// A value that fills a whole position. The values given to a `run`
+    /// in a condition end before a comparison, `and`, `or`, `otherwise`.
+    fn whole(&mut self, e: &Expr, condition: bool, edits: &mut Vec<Edit>) {
+        if let ExprKind::Run(run) = &e.kind {
+            let at = if condition { ADDITIVE } else { OR };
+            for (_, v) in &run.args {
+                self.patch(v, at, edits);
+            }
+            return;
+        }
+        self.patch(e, WHOLE, edits);
+    }
+
+    /// Rewrite the old calls in `e`, read at level `want`.
+    fn patch(&mut self, e: &Expr, want: i32, edits: &mut Vec<Edit>) {
+        if !any(e, &|x| old_call(x).is_some()) {
+            return;
+        }
+        if old_call(e).is_some() || is_not_call(e) {
+            let (s, t) = self.toks.balanced(e.span);
+            match self.render(e) {
+                Some((text, lvl)) => {
+                    let text = if lvl < want && !self.toks.wrapped(s, t) {
+                        format!("({text})")
+                    } else {
+                        text
+                    };
+                    edits.push(Edit {
+                        start: s,
+                        end: t,
+                        text,
+                    });
+                }
+                None => {
+                    // Left as it is; the values inside may still change.
+                    for c in children(e) {
+                        self.patch(c, OR, edits);
+                    }
+                }
+            }
+            return;
+        }
+        let wants = wanted(e);
+        for (c, w) in children(e).into_iter().zip(wants) {
+            self.patch(c, w, edits);
+        }
+    }
+
+    /// The text of a value with its old calls rewritten, and its level.
+    fn text(&mut self, e: &Expr) -> (String, i32) {
+        if let Some(r) = self.render(e) {
+            return r;
+        }
+        let (s, t) = self.toks.balanced(e.span);
+        let mut edits = vec![];
+        let wants = wanted(e);
+        for (c, w) in children(e).into_iter().zip(wants) {
+            self.patch(c, w, &mut edits);
+        }
+        (apply(&self.text[s..t], s, &mut edits), level(e))
+    }
+
+    /// `text`, in parentheses if its level is below `want`.
+    fn at(&mut self, e: &Expr, want: i32) -> String {
+        let (t, l) = self.text(e);
+        if l < want { format!("({t})") } else { t }
+    }
+
+    fn note(&mut self, e: &Expr, why: String) {
+        let line = line_of(self.text, e.span.start as usize);
+        self.left.push(format!("{line}: {why}"));
+    }
+
+    /// The phrase for an old call (or `not is_letter(c)`), and its level;
+    /// `None` when `e` is neither, or when the call cannot be rewritten
+    /// (it has the wrong number of values: the checker says so).
+    fn render(&mut self, e: &Expr) -> Option<(String, i32)> {
+        if is_not_call(e)
+            && let ExprKind::Unary(_, inner) = &e.kind
+            && let Some((name, args)) = old_call(inner)
+        {
+            let what = match name {
+                "is_letter" => "letter",
+                "is_numeric" => "digit",
+                _ => "mark",
+            };
+            return Some((
+                format!("{} is not a {what}", self.at(&args[0], ADDITIVE)),
+                COMPARISON,
+            ));
+        }
+        let (name, args) = old_call(e)?;
+        let arity_ok = match name {
+            "part" => args.len() == 3,
+            "sort" => matches!(args.len(), 1 | 2),
+            "sum" | "starts_with" | "ends_with" | "contains" | "split" | "join" | "item"
+            | "value_or" | "div" | "rem" => args.len() == 2,
+            _ => args.len() == 1,
+        };
+        if !arity_ok {
+            self.note(
+                e,
+                format!(
+                    "`{name}(...)` with {} value(s) is not a call prom knows: rewrite it by hand",
+                    args.len()
+                ),
+            );
+            return None;
+        }
+        let field = |e: &Expr| match &e.kind {
+            ExprKind::Var(n) => Some(n.clone()),
+            ExprKind::Str(s) if is_name(s) => Some(s.clone()),
+            _ => None,
+        };
+        let lvl = phrase_level(name);
+        let text = match name {
+            "count" | "length" | "first" | "last" | "keys" | "lines" | "characters" => {
+                format!("{name} of {}", self.at(&args[0], OF))
+            }
+            "character_of" => format!("character of {}", self.at(&args[0], OF)),
+            "read_file" => {
+                let mut v = self.at(&args[0], OF);
+                if !starts_value(&v) {
+                    v = format!("({v})");
+                }
+                format!("read file {v}")
+            }
+            "sum" => {
+                let Some(f) = field(&args[1]) else {
+                    self.note(
+                        e,
+                        "`sum` of a field that is not a name: rewrite it by hand".into(),
+                    );
+                    return None;
+                };
+                format!("sum of {f} in {}", self.at(&args[0], OF))
+            }
+            "part" => {
+                let word = if self.is_list(&args[0]) {
+                    "items"
+                } else {
+                    "characters"
+                };
+                let mut from = self.at(&args[1], ADDITIVE);
+                if !starts_range(&from) {
+                    from = format!("({from})");
+                }
+                let to = self.at(&args[2], ADDITIVE);
+                format!("{word} {from} to {to} of {}", self.at(&args[0], OF))
+            }
+            "item" => {
+                let l = self.at(&args[0], TERM);
+                let (i, _) = self.text(&args[1]);
+                return Some((format!("{l}[{i}]"), TERM));
+            }
+            "starts_with" | "ends_with" | "contains" => {
+                let words = match name {
+                    "starts_with" => "starts with",
+                    "ends_with" => "ends with",
+                    _ => "contains",
+                };
+                format!(
+                    "{} {words} {}",
+                    self.at(&args[0], ADDITIVE),
+                    self.at(&args[1], ADDITIVE)
+                )
+            }
+            "is_letter" | "is_numeric" | "is_mark" => {
+                let what = match name {
+                    "is_letter" => "letter",
+                    "is_numeric" => "digit",
+                    _ => "mark",
+                };
+                format!("{} is a {what}", self.at(&args[0], ADDITIVE))
+            }
+            "value_or" => format!(
+                "{} otherwise {}",
+                self.at(&args[0], COMPARISON),
+                self.at(&args[1], OTHERWISE)
+            ),
+            "sort" => {
+                let l = self.at(&args[0], PHRASE);
+                match args.get(1) {
+                    None => format!("{l} sorted"),
+                    Some(a) => {
+                        let Some(f) = field(a) else {
+                            self.note(
+                                e,
+                                "`sort` by a field that is not a name: rewrite it by hand".into(),
+                            );
+                            return None;
+                        };
+                        format!("{l} sorted by {f}")
+                    }
+                }
+            }
+            "split" | "join" | "div" | "rem" => {
+                let words = match name {
+                    "split" => "split by",
+                    "join" => "joined with",
+                    "div" => "div",
+                    _ => "mod",
+                };
+                format!(
+                    "{} {words} {}",
+                    self.at(&args[0], PHRASE),
+                    self.at(&args[1], UNARY)
+                )
+            }
+            _ => {
+                let words = match name {
+                    "text_of" => "as text",
+                    "number_of" => "as number",
+                    "integer_of" => "as integer",
+                    "trim" => "trimmed",
+                    "lower" => "lowercased",
+                    "upper" => "uppercased",
+                    "normalize" => "normalized",
+                    _ => "decomposed",
+                };
+                format!("{} {words}", self.at(&args[0], PHRASE))
+            }
+        };
+        Some((text, lvl))
+    }
+
+    /// Whether the checker found a list here (for `part`).
+    fn is_list(&self, e: &Expr) -> bool {
+        if let ExprKind::List(_) = e.kind {
+            return true;
+        }
+        let Some(types) = self.types else {
+            return false;
+        };
+        let Some(id) = types.expr(e) else {
+            return false;
+        };
+        let mut t = types.get(id);
+        while let Type::Optional(inner) = t {
+            t = types.get(*inner);
+        }
+        matches!(t, Type::List(_))
+    }
+}
+
+/// `not is_letter(c)`, which becomes `c is not a letter`.
+fn is_not_call(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Unary(UnOp::Not, inner) => matches!(
+            old_call(inner),
+            Some(("is_letter" | "is_numeric" | "is_mark", [_]))
+        ),
+        _ => false,
+    }
+}
+
+fn is_name(s: &str) -> bool {
+    let mut cs = s.chars();
+    matches!(cs.next(), Some(c) if c.is_alphabetic() || c == '_')
+        && cs.all(|c| c.is_alphanumeric() || c == '_')
+        && !crate::lexer::is_keyword(s)
+}
+
+/// The first word of a text, if it starts with one.
+fn first_word(t: &str) -> &str {
+    let end = t
+        .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .unwrap_or(t.len());
+    &t[..end]
+}
+
+/// Whether `t`, written after `read file`, is read as its value.
+fn starts_value(t: &str) -> bool {
+    let c = t.chars().next().unwrap_or(' ');
+    if c == '"' || c == '(' || c == '[' || c.is_ascii_digit() {
+        return true;
+    }
+    let w = first_word(t);
+    !w.is_empty() && !parser::continues_a_value(w)
+}
+
+/// Whether `t`, written after `characters` or `items`, starts the range.
+fn starts_range(t: &str) -> bool {
+    let c = t.chars().next().unwrap_or(' ');
+    if c == '(' || c.is_ascii_digit() {
+        return true;
+    }
+    let w = first_word(t);
+    !w.is_empty()
+        && !c.is_ascii_digit()
+        && !parser::continues_a_value(w)
+        && !crate::lexer::is_keyword(w)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_text;
+
+    fn fmt(src: &str) -> String {
+        let (out, left) = format_text(src);
+        assert!(left.is_empty(), "{left:?}");
+        out
+    }
+
+    #[test]
+    fn calls_become_phrases() {
+        let src = "flow f t as text and l as list of text and n as integer, gives text:\n    set a to count(l) + 1\n    set b to text_of(value_or(number_of(t), 0) + 1)\n    set c to join(split(trim(t), \",\"), \" \")\n    set d to first(l).x\n    if starts_with(t, \"#\") and not is_letter(t):\n        finish with part(t, 2, length(t) - 1)\n    set e to div(n * 2, 3) + rem(n, 2)\n    set g to item(sort(l), 1)\n    finish with value_or(t, \"\") + \"!\"\n";
+        let want = "flow f t as text and l as list of text and n as integer, gives text:\n    set a to count of l + 1\n    set b to ((t as number otherwise 0) + 1) as text\n    set c to t trimmed split by \",\" joined with \" \"\n    set d to (first of l).x\n    if t starts with \"#\" and t is not a letter:\n        finish with characters 2 to length of t - 1 of t\n    set e to (n * 2) div 3 + n mod 2\n    set g to (l sorted)[1]\n    finish with (t otherwise \"\") + \"!\"\n";
+        assert_eq!(fmt(src), want);
+    }
+
+    #[test]
+    fn runs_move_to_their_own_lines() {
+        let src = "flow f x as integer, gives integer:\n    if x > 1 and (run g with n: x) > 2:\n        finish with 1 + (run g with n: (run g with n: x))\n    repeat while (run g with n: x) < 3:\n        set x to x + 1\n    finish with (run g with n: x)\n\nflow g n as integer, gives integer:\n    finish with n\n";
+        let want = "flow f x as integer, gives integer:\n    set ok to no\n    if x > 1:\n        set g to run g with n: x\n        set ok to g > 2\n    if ok:\n        set g to run g with n: x\n        set g_2 to run g with n: g\n        finish with 1 + g_2\n    set g to run g with n: x\n    repeat while g < 3:\n        set x to x + 1\n        set g to run g with n: x\n    finish with run g with n: x\n\nflow g n as integer, gives integer:\n    finish with n\n";
+        assert_eq!(fmt(src), want);
+    }
+
+    #[test]
+    fn one_line_bodies_become_blocks() {
+        let src = "flow f c as text, gives integer:\n    set d to 0\n    when c is \"(\": set d to d + (run g)\n    otherwise: set d to 1\n    finish with d\n\nflow g, gives integer:\n    finish with 1\n";
+        let want = "flow f c as text, gives integer:\n    set d to 0\n    when c is \"(\":\n        set g to run g\n        set d to d + g\n    otherwise: set d to 1\n    finish with d\n\nflow g, gives integer:\n    finish with 1\n";
+        assert_eq!(fmt(src), want);
+    }
+}

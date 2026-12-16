@@ -31,7 +31,7 @@ PHP once served the low-cost web: you only needed to understand the structure an
 
 A single `.prom` file runs on its own, with no `prom.toml`. See `examples/reply/reply.prom`, and `examples/shop/shop.prom` for a document.
 
-**Advanced**, as the project grows: record types (`has:`), named choices (`is one of:`), `list of`, `use ... as`, `knowledge` declarations (§4.3), model configuration in `prom.toml`, `run ... with`, `together`, built-ins for text, lists and files (§5.10), `repeat while` (§5.11), lookup tables, `table of` (§5.12), choices whose options carry fields (§5.13), copies of records with `with` (§5.14), and `value_or`, `sort`, `div` and `rem` (§5.15).
+**Advanced**, as the project grows: record types (`has:`), named choices (`is one of:`), `list of`, `use ... as`, `knowledge` declarations (§4.3), model configuration in `prom.toml`, `run ... with`, `together`, built-ins for text, lists and files (§5.10), `repeat while` (§5.11), lookup tables, `table of` (§5.12), choices whose options carry fields (§5.13), copies of records with `with` (§5.14), and `otherwise`, `sorted`, `div` and `mod` (§5.15).
 
 Newcomers do not need the advanced level to get started. The basic level never depends on the advanced level.
 
@@ -285,7 +285,7 @@ ask <name> [about <value> {and <value>}], answer is <type>
 ### 5.2. `set` and `add`
 
 ```prom
-set total to sum(extracted.lines, amount)
+set total to sum of amount in extracted.lines
 set booked to []
 add line to booked
 ```
@@ -320,13 +320,13 @@ add line to booked
   ```prom
   set found to missing
   for each word in words:
-      if found is missing and starts_with(word, "re"):
+      if found is missing and word starts with "re":
           set found to word
   if found is not missing:
       finish with found
   ```
 
-  The rule: when a variable is first set to `missing`, the first `set` after it, in the order the flow is written, that gives it a value decides its type, and the variable is **optional** (it may still be missing). So `found` above is optional text. Read it as any optional value: check `is not missing` first (§5.3), and give it only values of that type or `missing` (E0250). A variable first set to an optional value, like `number_of(t)`, has that optional type from the start.
+  The rule: when a variable is first set to `missing`, the first `set` after it, in the order the flow is written, that gives it a value decides its type, and the variable is **optional** (it may still be missing). So `found` above is optional text. Read it as any optional value: check `is not missing` first (§5.3), and give it only values of that type or `missing` (E0250). A variable first set to an optional value, like `t as number`, has that optional type from the start.
 
 ### 5.3. `if`
 
@@ -415,7 +415,7 @@ for each line in extracted.lines:
 
 Each loop iteration asks the AI once, each time with its own context.
 
-- **Counting:** `for each n from 1 to count(items):` runs the block once for each whole number from the first value to the second, both included. Both values are integers (E0250). If the first is larger than the second, the block does not run.
+- **Counting:** `for each n from 1 to count of items:` runs the block once for each whole number from the first value to the second, both included. Both values are integers (E0250). If the first is larger than the second, the block does not run.
 - The loop's item, or its number, belongs to the loop: it cannot be changed with `set` (E0243).
 - To repeat while a condition holds, see `repeat while` (§5.11, advanced).
 
@@ -431,7 +431,7 @@ hand over to billing.handle
 - **Passing by name:** any input of the called flow that has the same name as a variable in the current flow is passed automatically. To pass something else, write `with name: value`.
 - **Values keep their shape.** A value given to an input is checked against the input's type when the flow starts: a record must have every field of its type, and a value that does not fit stops the run with an error. Nothing is taken away: a record keeps the fields its type does not declare (§4.4), so a flow can take a record with more fields than it needs, and give it back whole. A value that already has the type is shared, not copied, and is not checked again each time it is given to a flow, so passing a long list around costs nothing.
 - `hand over to X` is short for `finish with run X`: it hands the work over to the other flow completely and uses its result as the current flow's result.
-- **Parentheses.** The values after `with` run to the end of the line, so `run ... with` stands on its own only when it is the whole value: of `set ... to`, `finish with`, `add ... to`, `stop with`, `for each ... in`, an `if` or `repeat while` condition, or a line of its own. Anywhere else, inside a larger expression, put it in parentheses: `if (run size with line: x) <= level:`, `set n to 1 + (run size with line: x)`. Without them it is an error (E0117), since `run size with line: x <= level` could mean either thing. A `run` without `with` needs no parentheses.
+- **`run` is a whole value.** The values after `with` run to the end of the line, so `run` stands only as the whole value: of `set ... to`, `finish with`, `add ... to`, `stop with`, `for each ... in`, an `if` or `repeat while` condition, or a line of its own. Anywhere else, inside a larger value, even in parentheses and even without `with`, it is an error (E0117): give its result a name on a line of its own first, `set size to run size with line: x`, then use `size`. A value that calls a flow in the middle reads in two places at once, and the step that may ask the AI is easy to miss; a line of its own puts each step where it is seen. `prom fmt` (§10) moves such a `run` out for you.
 
 ### 5.7. `finish` and `stop`
 
@@ -449,9 +449,73 @@ stop with "Tổng tiền không khớp"
 ### 5.8. Expressions
 
 - Values, variables, fields (`a.b`), items (`a[1]`). Items are numbered from 1: `a[1]` is the first item. On a table, `t["k"]` is the value of a key (§5.12).
-- `+ - * /` for numbers, `+` joins text and joins lists. Text joins only with text: `"Total: " + text_of(total)`.
-- Built-in functions: `count(x)` (the items of a list, the characters of a text, the keys of a table), `sum(list, field)`. More built-ins for text, lists and files are in §5.10 (advanced).
+- `+ - * /` for numbers, `+` joins text and joins lists. Text joins only with text: `"Total: " + total as text`.
+- Built-ins are written as **phrases**: `count of x` (the items of a list, the characters of a text, the keys of a table), `sum of amount in lines` (the field `amount` of each record of `lines`, added up). More built-ins for text, lists and files are in §5.10 and §5.15 (advanced).
 - Expressions never call the AI. Only `ask`, and `run` of a flow that has `ask`, call the AI.
+- Parentheses only group: `count of (a + b)`, `(first of orders).total`.
+
+**How phrases are read** (advanced). Each phrase is a call of a built-in, the same as before it had a phrase, so it runs the same way; only the way it is written is new. The words of a phrase are not reserved: `count`, `first`, `items`, `sorted` and the others are still names a flow can use for its own values. A word starts a phrase only where it is followed by the rest of the phrase (`count of`, `items 1 to`, `is a letter`); anywhere else it is a name.
+
+The phrases, from the ones that hold on tightest:
+
+| Level | Written | Reads as |
+|---|---|---|
+| 1 | `count of x`, `length of t`, `first of l`, `last of l`, `keys of t`, `lines of t`, `characters of t`, `character of n`, `read file p` | the word, then **one value** after `of`: a name, a field or an item (`order.lines`, `l[1]`), a literal, a value in parentheses, or another such phrase. `count of keys of t` is `count of (keys of t)` |
+| 1 | `sum of f in l`, `characters a to b of t`, `items a to b of l` | the same, with a field name after `sum of` and two positions, each a value with `+ - * /`, before `of`: `characters 2 to n - 1 of t` |
+| 2 | `-x` | minus |
+| 3 | `x as text`, `t as number`, `t as integer`, `t trimmed`, `t lowercased`, `t uppercased`, `t normalized`, `t decomposed`, `l sorted`, `l sorted by f`, `t split by s`, `l joined with s`, `a div b`, `a mod b` | after a value, read from the left: `t trimmed split by " "` splits the trimmed text. The value after `by`, `with`, `div` and `mod` is a level 1 or 2 value, as on the left |
+| 4 | `* /`, then `+ -` | arithmetic, as usual |
+| 5 | `t starts with p`, `t ends with p`, `t contains p`, `c is a letter`, `c is a digit`, `c is a mark`, `c is not a letter`, ... | yes/no, at the level of a comparison: `t starts with "a" + b` is `t starts with ("a" + b)`. Like comparisons (§5.3), they do not chain (E0112) |
+| 6 | `x otherwise d` | the lowest, just above `not`, `and` and `or`, and read from the right: `a otherwise b otherwise 0` is `a otherwise (b otherwise 0)` |
+
+Why these levels:
+
+- **`of` takes one value.** A phrase like `count of l + 1` reads as `(count of l) + 1`, the way it is said, and the way `count(l) + 1` was. A longer value goes in parentheses: `count of (a + b)`. The value can itself be a phrase, read from the right, so `count of keys of t` needs no parentheses.
+- **Phrases after a value hold on tighter than arithmetic**, so that `"n = " + n as text` turns only `n` into text, and `n div 2 + 1` divides first. They hold on less tightly than `-`, so `-7 div 2` is `(-7) div 2`, which is -4 as before.
+- **Yes/no phrases sit with the comparisons** because they give yes/no, like `is`: `if t starts with "#" and n > 0` needs no parentheses.
+- **`otherwise` comes last** because its default is often a whole value: `t["x"] otherwise n + 1`. It is still above `and` and `or`, so `x otherwise no and y` gives `(x otherwise no) and y`.
+
+Where a phrase word is also a word of the language, the rule is:
+
+| Word | Elsewhere | How they are told apart |
+|---|---|---|
+| `otherwise` | `otherwise:` after `when` (§5.4) | `otherwise:` stands at the start of a line; the phrase is always after a value. |
+| `as` | inputs (`n as integer`), `use ... as` | those are in declarations, never in a value. In a value, `as` must be followed by `text`, `number` or `integer`. |
+| `in` | `for each x in l` | `for each x in` reads a name, then `in`; `sum of f in l` reads a field name after `sum of`. Neither is inside the other's value. |
+| `with` | `run f with a: x`, copies `r with a: x` (§5.14), `finish with`, `stop with` | the phrases with `with` are `starts with`, `ends with` and `joined with`: `with` comes right after `starts`, `ends` or `joined`. `with` after anything else is the old meaning. |
+| `to` | `set x to`, `for each n from 1 to n` | `characters a to b of t` and `items a to b of l` read the first position, then `to`. In `set characters to ...`, the word after `characters` is `to`, so it is the name `characters`. |
+| `is` | `x is a`, an answer named `a` (§5.4) | `x is a letter`, `x is a digit` and `x is a mark` are the phrases; `x is a` followed by anything else compares `x` with `a`. A choice can have an answer `a`; its comparison is `x is a`, which a phrase never ends with. |
+
+- `characters` and `items` start a range only when the next word can start a value (a number, a name, or parentheses followed by `to`): `characters 1 to 3 of t`, but `set items to [1]` and `items - 1` use the name `items`. Before such a value, a name the flow uses as `items` is read as a range; write `items[i]` or give it another name.
+- `read file p` needs a value after `file`, so `read` and `file` stay usable as names.
+- **Planned (PROM-114).** Fields will be read as phrases too: `lines of invoice` for `invoice.lines`, so that `count of lines of invoice` reads as `count of (lines of invoice)`. This is why `of` reads from the right and takes a value that can itself be a phrase. A built-in phrase word wins over a field of the same name (`count of x` is always the built-in); such a field is still read with `.`: `order.count`.
+
+**`run` stands on its own line.** `run` is never part of a larger value (§5.6). To use its result in one, give it a name first:
+
+```prom
+set size to run size with line: x
+if size <= level:
+    ...
+```
+
+**The old way.** Built-ins were written as calls: `count(x)`, `sum(lines, amount)`, `value_or(x, d)`. They still work in this release, with a warning that names the phrase (W0120), and stop working in a later one. `prom fmt` (§10) rewrites them. The phrase for each built-in:
+
+| Old call | Phrase |
+|---|---|
+| `count(x)`, `length(t)`, `first(l)`, `last(l)`, `keys(t)`, `lines(t)`, `characters(t)` | `count of x`, `length of t`, `first of l`, `last of l`, `keys of t`, `lines of t`, `characters of t` |
+| `character_of(n)` | `character of n` |
+| `sum(lines, amount)` | `sum of amount in lines` |
+| `value_or(x, d)` | `x otherwise d` |
+| `text_of(x)`, `number_of(t)`, `integer_of(t)` | `x as text`, `t as number`, `t as integer` |
+| `starts_with(t, p)`, `ends_with(t, p)`, `contains(t, p)` | `t starts with p`, `t ends with p`, `t contains p` |
+| `split(t, s)`, `join(l, s)` | `t split by s`, `l joined with s` |
+| `trim(t)`, `lower(t)`, `upper(t)`, `normalize(t)`, `decompose(t)` | `t trimmed`, `t lowercased`, `t uppercased`, `t normalized`, `t decomposed` |
+| `sort(l)`, `sort(l, f)` | `l sorted`, `l sorted by f` |
+| `part(t, a, b)` on text, on a list | `characters a to b of t`, `items a to b of l` |
+| `item(l, i)` | `l[i]` |
+| `is_letter(c)`, `is_numeric(c)`, `is_mark(c)` | `c is a letter`, `c is a digit`, `c is a mark` (and `c is not a letter`, ...) |
+| `div(a, b)`, `rem(a, b)` | `a div b`, `a mod b` |
+| `read_file(p)` | `read file p` |
 
 ---
 
@@ -486,10 +550,10 @@ Most flows never need this section: the AI reads and writes text for you. These 
 ```prom
 flow first_words path as text, gives list of text:
     set words to []
-    for each line in lines(read_file(path)):
-        set clean to trim(line)
-        if clean is not "" and not starts_with(clean, "#"):
-            add item(split(clean, " "), 1) to words
+    for each line in lines of read file path:
+        set clean to line trimmed
+        if clean is not "" and not clean starts with "#":
+            add (clean split by " ")[1] to words
     finish with words
 ```
 
@@ -497,19 +561,19 @@ flow first_words path as text, gives list of text:
 
 | Written | Gives | Meaning |
 |---|---|---|
-| `a + b` | text | joins two texts. Text and a number do not mix: write `"n = " + text_of(n)` (E0250) |
-| `length(t)` | integer | number of characters (Unicode characters, so `length("chào")` is 4) |
-| `characters(t)` | list of text | one text per character |
-| `part(t, from, to)` | text | characters `from` to `to`, counted from 1, both included: `part("prompt", 2, 4)` is `"rom"`. Positions outside the text are clamped; `from` after `to` gives `""` |
-| `starts_with(t, p)`, `ends_with(t, p)`, `contains(t, p)` | yes/no | whether `t` starts with, ends with, or contains `p` |
-| `split(t, sep)` | list of text | the pieces of `t` between each `sep`: `split("a,b,,c", ",")` is `["a", "b", "", "c"]`. `sep` cannot be `""`; use `characters(t)` |
-| `lines(t)` | list of text | the lines of `t`. A `\r` at the end of a line is dropped, and so is a final empty line |
-| `join(list, sep)` | text | joins a list of text with `sep` between items |
-| `trim(t)` | text | `t` without spaces, tabs and line breaks at the start and the end |
-| `lower(t)`, `upper(t)` | text | `t` in lowercase or uppercase, for every language |
-| `text_of(x)` | text | text, a number, yes/no or an answer of a choice, written as prom shows it: `42`, `1.5`, `yes`, `billing` |
-| `number_of(t)` | number, optional | the number written in `t` (`42`, `-1.5`, `1_000`), or `missing` if `t` is not a number. Check it with `is not missing` before using it (W0280) |
-| `integer_of(t)` | integer, optional | the whole number written in `t` the way prom writes integers (`42`, `-7`, `1_000`), or `missing` if `t` is anything else: a fraction (`1.5`, `2.0`), spaces, or a number too large for an integer. Check it with `is not missing` before using it |
+| `a + b` | text | joins two texts. Text and a number do not mix: write `"n = " + n as text` (E0250) |
+| `length of t` | integer | number of characters (Unicode characters, so `length of "chào"` is 4) |
+| `characters of t` | list of text | one text per character |
+| `characters a to b of t` | text | characters `a` to `b`, counted from 1, both included: `characters 2 to 4 of "prompt"` is `"rom"`. Positions outside the text are clamped; `a` after `b` gives `""` |
+| `t starts with p`, `t ends with p`, `t contains p` | yes/no | whether `t` starts with, ends with, or contains `p` |
+| `t split by sep` | list of text | the pieces of `t` between each `sep`: `"a,b,,c" split by ","` is `["a", "b", "", "c"]`. `sep` cannot be `""`; use `characters of t` |
+| `lines of t` | list of text | the lines of `t`. A `\r` at the end of a line is dropped, and so is a final empty line |
+| `list joined with sep` | text | joins a list of text with `sep` between items |
+| `t trimmed` | text | `t` without spaces, tabs and line breaks at the start and the end |
+| `t lowercased`, `t uppercased` | text | `t` in lowercase or uppercase, for every language |
+| `x as text` | text | text, a number, yes/no or an answer of a choice, written as prom shows it: `42`, `1.5`, `yes`, `billing` |
+| `t as number` | number, optional | the number written in `t` (`42`, `-1.5`, `1_000`), or `missing` if `t` is not a number. Check it with `is not missing` before using it (W0280) |
+| `t as integer` | integer, optional | the whole number written in `t` the way prom writes integers (`42`, `-7`, `1_000`), or `missing` if `t` is anything else: a fraction (`1.5`, `2.0`), spaces, or a number too large for an integer. Check it with `is not missing` before using it |
 
 **Characters**
 
@@ -517,26 +581,26 @@ Rarely needed: these are for programs that read text one character at a time, li
 
 | Written | Gives | Meaning |
 |---|---|---|
-| `is_letter(t)` | yes/no | whether `t` is not empty and every character is a letter in any script (Unicode `Alphabetic`): `a`, `đ`, `名` |
-| `is_numeric(t)` | yes/no | whether `t` is not empty and every character is a digit or number sign in any script (Unicode `Numeric`): `7`, `٣`, `²`, `½` |
-| `is_mark(t)` | yes/no | whether `t` is not empty and every character is a combining mark (Unicode `Mark`), such as an accent typed as its own character |
-| `normalize(t)` | text | `t` in Unicode NFC, the form prom compares names in (§3.3): an accent typed as its own character is joined to its letter |
-| `decompose(t)` | text | `t` in Unicode NFD, the opposite of `normalize`: a letter with accents is written as the letter followed by each accent as its own character, which `is_mark` finds. Leaving the accents out gives a name without them, as JSON writes names (§3.3): `"đề"` has 2 characters, `decompose("đề")` 4 (`đ` is a letter of its own, not `d` with an accent) |
-| `character_of(code)` | text | the character with that Unicode number: `character_of(13)` is a carriage return, `character_of(65279)` a byte order mark. A number that is not a character stops the run with an error |
+| `t is a letter` | yes/no | whether `t` is not empty and every character is a letter in any script (Unicode `Alphabetic`): `a`, `đ`, `名` |
+| `t is a digit` | yes/no | whether `t` is not empty and every character is a digit or number sign in any script (Unicode `Numeric`): `7`, `٣`, `²`, `½` |
+| `t is a mark` | yes/no | whether `t` is not empty and every character is a combining mark (Unicode `Mark`), such as an accent typed as its own character |
+| `t normalized` | text | `t` in Unicode NFC, the form prom compares names in (§3.3): an accent typed as its own character is joined to its letter |
+| `t decomposed` | text | `t` in Unicode NFD, the opposite of `normalized`: a letter with accents is written as the letter followed by each accent as its own character, which `is a mark` finds. Leaving the accents out gives a name without them, as JSON writes names (§3.3): `"đề"` has 2 characters, `"đề" decomposed` 4 (`đ` is a letter of its own, not `d` with an accent) |
+| `character of code` | text | the character with that Unicode number: `character of 13` is a carriage return, `character of 65279` a byte order mark. A number that is not a character stops the run with an error |
 
 **Lists**
 
 | Written | Gives | Meaning |
 |---|---|---|
-| `item(list, i)` | an item | item number `i`, counted from 1. The same as `list[i]`. A number outside the list stops the run with an error |
-| `first(list)`, `last(list)` | an item | the first or the last item. An empty list stops the run with an error |
-| `part(list, from, to)` | a list | items `from` to `to`, with the same rules as `part` on text: counted from 1, both included, clamped to the list; `from` after `to` gives `[]` |
+| `list[i]` | an item | item number `i`, counted from 1. The same as `list[i]`. A number outside the list stops the run with an error |
+| `first of list`, `last of list` | an item | the first or the last item. An empty list stops the run with an error |
+| `items a to b of list` | a list | items `a` to `b`, with the same rules as `characters a to b of t` on text: counted from 1, both included, clamped to the list; `a` after `b` gives `[]` |
 
 **Files**
 
 | Written | Gives | Meaning |
 |---|---|---|
-| `read_file(path)` | text | the content of a UTF-8 file in the project |
+| `read file path` | text | the content of a UTF-8 file in the project |
 
 - `path` starts at the project root (§2.1), like `knowledge`. It must stay inside the project: an absolute path, a `..`, or a link that leads outside stops the run with an error. So does a file that does not exist or is not UTF-8 text.
 - The AI never sees the file unless you pass the text to a question in `about`.
@@ -563,8 +627,8 @@ When the number of rounds is not known in advance, `repeat while` runs its block
 
 ```prom
 set col to 1
-repeat while col <= length(line):
-    set c to part(line, col, col)
+repeat while col <= length of line:
+    set c to characters col to col of line
     ...
     set col to col + 1
 ```
@@ -594,10 +658,10 @@ if prices has "apple":                 # whether the key is there
     set p to prices["apple"]           # number, optional
     if p is not missing:
         set total to total + p
-for each name in keys(prices):         # "apple", "pear": always sorted
+for each name in keys of prices:       # "apple", "pear": always sorted
     ...
 remove "pear" from prices              # no error if the key is not there
-set n to count(prices)                 # how many keys
+set n to count of prices               # how many keys
 ```
 
 - **Type.** `table of X` is a type like `list of X`, wherever a type is
@@ -622,11 +686,11 @@ set n to count(prices)                 # how many keys
   `k`. It is a comparison like `is`: `if t has "a" and not (t has "b"):`.
   `has` needs a table (E0256); to look for a value in a list, use
   `is one of` (§5.3).
-- **Order.** `keys(t)` gives the keys as a list of text, sorted by Unicode
+- **Order.** `keys of t` gives the keys as a list of text, sorted by Unicode
   code point (so `"B"` before `"a"`, and `"Ä"` after `"z"`). Going through
-  a table is written `for each k in keys(t):`, and the order is the same on
+  a table is written `for each k in keys of t:`, and the order is the same on
   every run. `for each` on the table itself is an error (E0254).
-  `count(t)` is the number of keys.
+  `count of t` is the number of keys.
 - **Values do not change behind your back.** Like lists, tables are values:
   after `set b to a`, `set b["x"] to 1` changes `b` only, and a flow given a
   table cannot change the caller's. Copies are made only when needed, so
@@ -757,16 +821,16 @@ flow's inputs; a copy inside those values needs parentheses.
 
 | Written | Gives | Meaning |
 |---|---|---|
-| `value_or(x, d)` | the type of `x`, not optional | `x` when it is not `missing`, otherwise `d`. `d` must have the type of `x` (E0250), and is only worked out when `x` is missing: `value_or(prices["apple"], 0)` |
-| `sort(list)` | a list | a list of text, numbers or integers in ascending order: text by Unicode code point (as `keys`, §5.12: `"B"` before `"a"`), numbers by value |
-| `sort(list, field)` | a list | a list of records, ordered by a field of text, a number or an integer: `sort(orders, total)` |
-| `div(a, b)` | integer | `a` divided by `b`, rounded down: `div(7, 2)` is 3, `div(-7, 2)` is -4 |
-| `rem(a, b)` | integer | what is left: `a - div(a, b) * b`, with the sign of `b`: `rem(7, 2)` is 1, `rem(-7, 2)` is 1 |
+| `x otherwise d` | the type of `x`, not optional | `x` when it is not `missing`, otherwise `d`. `d` must have the type of `x` (E0250), and is only worked out when `x` is missing: `prices["apple"] otherwise 0` |
+| `list sorted` | a list | a list of text, numbers or integers in ascending order: text by Unicode code point (as `keys`, §5.12: `"B"` before `"a"`), numbers by value |
+| `list sorted by field` | a list | a list of records, ordered by a field of text, a number or an integer: `orders sorted by total` |
+| `a div b` | integer | `a` divided by `b`, rounded down: `7 div 2` is 3, `-7 div 2` is -4 |
+| `a mod b` | integer | what is left: `a - a div b * b`, with the sign of `b`: `7 mod 2` is 1, `-7 mod 2` is 1 |
 
-- `sort` keeps items that are equal in the order they had (it is stable),
+- `sorted` keeps items that are equal in the order they had (it is stable),
   so sorting by one field and then by another orders by the second, then
   the first. The list itself does not change.
-- `div` and `rem` take integers (E0250). Dividing by zero stops the run
+- `div` and `mod` take integers (E0250). Dividing by zero stops the run
   with an error.
 
 ## 6. Execution semantics
@@ -790,7 +854,7 @@ Prom guarantees the path, not the exact words the AI returns. Answers are only g
 So a run is reproduced exactly by giving it the same inputs and the same answers. `prom replay` does this from a saved trace, without calling the AI, and reports the first question where a changed program asks something else ([trace.md](trace.md)).
 
 ### 6.3. AI flows and deterministic flows
-A flow that has `ask`, or calls a flow that has `ask`, is an AI flow. Every other flow is deterministic: the same inputs give the same result. A flow that uses `read_file` also depends on the files it reads: the same inputs and the same files give the same result. `prom check` tells you which kind each flow is.
+A flow that has `ask`, or calls a flow that has `ask`, is an AI flow. Every other flow is deterministic: the same inputs give the same result. A flow that uses `read file` also depends on the files it reads: the same inputs and the same files give the same result. `prom check` tells you which kind each flow is.
 
 ---
 
@@ -873,7 +937,7 @@ each in run hand over then steps from while table remove
 a line when a name or a text follows it, and `has` also between two values
 (`prices has "apple"`, §5.12).
 
-The built-in type names `text`, `number` and `integer` are not keywords, but they cannot be redeclared. Built-in function names (`count`, `split`, `read_file`...) are not keywords either; they are special only when called with `(...)`.
+The built-in type names `text`, `number` and `integer` are not keywords, but they cannot be redeclared. The words of built-in phrases (`count`, `split`, `sorted`, `otherwise` after a value, ...) are not keywords either: they are special only where the rest of the phrase follows (§5.8), and are names everywhere else. So are the old names of built-ins (`count`, `read_file`, ...), special only when called with `(...)`.
 
 ---
 
@@ -893,6 +957,7 @@ The built-in type names `text`, `number` and `integer` are not keywords, but the
 | `prom cache size [folder]` | Shows what the project's `.prom-cache/` holds: this build's entries by kind (`ast`, `asts`, `selfhost`, `selfhost-typed`, `typed`, `native`), other builds' folders, the saved answers, the total and the size limit, and how much the user's cache holds |
 | `prom cache clear [folder]` | Deletes the project's `.prom-cache/` except the saved answers; `--all` (or `--answers`) deletes those too |
 | `prom cache clear-answers [folder]` | Deletes the saved answers of the project (`.prom-cache/answers/`) |
+| `prom fmt [file-or-folder] [--check]` | Rewrites the forms this release retires into the ones that replace them: calls of built-ins become phrases (`count(x)` becomes `count of x`, §5.8), and a `run` inside a larger value moves to a `set` line of its own before it (§5.6). It changes nothing else: comments, spacing and line breaks stay. What it cannot rewrite safely it leaves as it is and says why, with the line (a `run` in an `else if` condition, a call with the wrong number of values, a file with syntax errors). `--check` changes no file: it lists those it would rewrite and exits with 1 if there are any. `prom fmt -` reads a program on stdin and writes it on stdout |
 | `prom tokens <file.prom>` | Prints the tokens of one file as JSON Lines ([tokens.md](tokens.md)) |
 | `prom ast <file.prom>` | Prints the parse tree of one file as JSON ([ast.md](ast.md)) |
 | `prom lsp` | Starts a language server (Language Server Protocol, over stdin and stdout) for editors: the same diagnostics as `prom check` while you type, go to definition, hover, document symbols and completion. See [editors/README.md](../editors/README.md) |
@@ -908,7 +973,7 @@ The native engine keeps the machine code of each flow it compiles in `.prom-cach
 
 **Building an executable (experimental).** `prom build <file-or-folder> [-o out] [--flow name]` checks the project, compiles all its flows to machine code ahead of time, and links them, with the project's files (its modules, `prom.toml` and documents) and the prom runtime, into one executable (named after the file unless `-o` says otherwise). `--flow` picks the flow when there are several; with a folder, it may be the flow of any module, as long as only one module has a flow of that name. The executable runs that flow the way `prom run <file> --flow <name>` does: it takes the same arguments (a text, or `--input <json>`, and `--no-trace`, `--estimate`, `--reuse-answers`), prints the same output with the same exit codes, asks the AI through the same providers ([providers.md](providers.md)), found the same way (`PROM_PROVIDERS`, next to the executable, then `PATH`), and saves the same trace. It does not need prom or the project's files to run. Differences:
 
-- the project is the copy taken when it was built: documents and `read_file` read the copies of the project's `.md` and `.txt` files, and `.prom-traces/` and `.prom-cache/answers/` are in the current folder;
+- the project is the copy taken when it was built: documents and `read file` read the copies of the project's `.md` and `.txt` files, and `.prom-traces/` and `.prom-cache/answers/` are in the current folder;
 - its flows run on the machine code compiled for them from their typed IR; a flow the native engine does not compile (one with `together`) runs on the typed virtual machine, which the executable carries. `PROM_ENGINE=vm` runs every flow on the typed virtual machine. `PROM_BUILD_DYN=1` when building compiles the dynamic IR instead, as before the typed engines (for one release).
 
 It needs a build of prom with the native engine (the default features), the runtime library `libprom_rt.a` of the same build next to the `prom` executable (`cargo build -p prom-rt`, or `PROM_RT_LIB` naming it; the release archives do not hold it, so this means prom built from source), and a C compiler on `PATH` to link with (`cc`, `musl-gcc` for a prom built for musl, or the one `CC` names). An executable is about 5 MB (Apple silicon, release build), most of it the runtime. It runs on the same kind of system and processor as the one that built it. Not on Windows yet. See [ir.md](ir.md) §9.

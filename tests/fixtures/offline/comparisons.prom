@@ -42,11 +42,11 @@ flow below_zero n as integer, gives list of yes/no:
 # Lengths and counts (bounded) against integers that are not.
 flow lengths t as text and n as integer, gives list of yes/no:
     set out to []
-    set size to length(t)
+    set size to length of t
     add size < n to out
     add size is n to out
     add size > n to out
-    add count([1, 2, 3]) + size >= n to out
+    add count of [1, 2, 3] + size >= n to out
     add n - n is size - size to out
     set i to 0
     repeat while i < size:
@@ -70,8 +70,8 @@ flow mixed n as integer, gives list of yes/no:
     add n is 9007199254740992.0 to out
     add n < 9007199254740992.0 to out
     add n > 9007199254740991.5 to out
-    add length("abc") < 3.5 to out
-    add length("abc") is 3.0 to out
+    add length of "abc" < 3.5 to out
+    add length of "abc" is 3.0 to out
     finish with out
 
 # A counter grown through a loop, compared with what it may pass.

@@ -6,7 +6,43 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ## [Unreleased]
 
+### Added
+
+- Built-ins are written as phrases (PROM-113, spec/core.md §5.8):
+  `count of x`, `sum of amount in lines`, `x otherwise d`, `n as text`,
+  `t starts with p`, `t split by ","`, `l joined with ", "`, `t trimmed`,
+  `l sorted by total`, `characters 2 to 4 of t`, `items 1 to 3 of l`,
+  `c is a letter`, `a div b`, `a mod b`, `read file p`, and the others in
+  the table of §5.8. `of` takes one value, and reads from the right
+  (`count of keys of t`); phrases after a value hold on tighter than
+  `+ - * /`; `starts with`, `contains` and `is a letter` sit with the
+  comparisons; `otherwise` is lowest, just above `and` and `or`.
+  Parentheses only group. No word became reserved: each phrase word is
+  still a name where the rest of its phrase does not follow. Each phrase
+  is the call of its built-in, so nothing runs differently and the IR is
+  the same. Both front ends read them alike (`--selfhost=compare`).
+- `prom fmt [file-or-folder] [--check]` rewrites old calls of built-ins
+  as phrases and moves a `run` inside a larger value to a `set` line of
+  its own, keeping comments and layout; it says which lines it left for a
+  person (spec/core.md §10). `prom fmt -` works on stdin. selfhost/,
+  examples/, the benchmarks, the fixtures and the spec were rewritten
+  with it.
+
 ### Changed
+
+- `run` is only ever a whole value (PROM-113, spec/core.md §5.6): in a
+  larger value it is E0117, in parentheses too, and the message shows
+  the rewrite (`set size to run size with ...`, then `size`). Before, a
+  `run` in parentheses was allowed there. `prom fmt` moves it out.
+- The checker's messages name the phrases (`` `count of` needs a list,
+  text or a table ``, `` turn it into text with `n as text` ``).
+
+### Deprecated
+
+- Calls of built-ins (`count(x)`, `value_or(x, d)`, `text_of(n)`, ...)
+  still work in this release, with a new warning, W0120, that names the
+  phrase; they stop working in a later release. `prom fmt` rewrites
+  them. `item(l, i)` is now written `l[i]`.
 
 - The `vm` engine (also the browser playground's) is faster where it
   was furthest from Rust (PROM-107, M9 T46; spec/typed.md §6.46), on an

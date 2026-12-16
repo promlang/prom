@@ -206,7 +206,7 @@ flow f message as text, gives text:
     if message is \"x\":
         ask extra, answer is text:
             More.
-    for each w in split(message, \" \"):
+    for each w in message split by \" \":
         ask word, answer is text:
             Word.
     stop with \"done\"
@@ -325,16 +325,16 @@ fn a_variable_that_starts_missing_takes_its_first_value() {
 flow f words as list of text, gives text:
     set found to missing
     set seen to missing
-    set later to number_of(\"1\")
+    set later to \"1\" as number
     for each w in words:
-        if found is missing and starts_with(w, \"a\"):
+        if found is missing and w starts with \"a\":
             set found to w
         set seen to [w]
     set later to 2
     if found is not missing:
         finish with found + \"!\"
-    if seen is not missing and count(seen) > 0 and later is not missing:
-        finish with text_of(later)
+    if seen is not missing and count of seen > 0 and later is not missing:
+        finish with later as text
     finish with \"none\"
 ";
     assert_eq!(
@@ -375,10 +375,10 @@ flow f, gives integer:
 fn integer_of_gives_an_optional_integer() {
     let src = "\
 flow f t as text, gives integer:
-    set n to integer_of(t)
+    set n to t as integer
     if n is not missing:
         finish with n * 2
-    finish with integer_of(t)
+    finish with t as integer
 ";
     let got = diagnostics_of("integer-of", src);
     assert_eq!(got.len(), 1, "{got:?}");

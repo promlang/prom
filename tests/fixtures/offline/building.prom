@@ -26,13 +26,13 @@ shape is one of:
 flow walk w as text, gives list of text:
     set out to []
     set t to w
-    for each c in characters(t):
+    for each c in characters of t:
         add c to out
         set t to t + "!"
-    for each c in characters(""):
+    for each c in characters of "":
         add "never" to out
-    for each c in characters(t + "é"):
-        if is_letter(c):
+    for each c in characters of (t + "é"):
+        if c is a letter:
             add c to out
     finish with out
 
@@ -41,14 +41,14 @@ flow walk_all, gives list of integer:
     for each t in ["", "a", "abc", "fourteen bytes", "fifteen bytes!!", "naïve café", "日本語のテキスト、長め", "x😀y"]:
         set n to 0
         set letters to 0
-        for each c in characters(t):
+        for each c in characters of t:
             set n to n + 1
-            if is_letter(c):
+            if c is a letter:
                 set letters to letters + 1
         add n to out
         add letters to out
         set walked to run walk with w: t
-        add count(walked) to out
+        add count of walked to out
     finish with out
 
 # A line built with `+` from its own text, pieces of every length; a text
@@ -57,38 +57,38 @@ flow grow n as integer, gives list of text:
     set line to ""
     set twice to "ab"
     for each i from 1 to n:
-        set line to line + text_of(i) + ","
+        set line to line + i as text + ","
         set twice to twice + twice
-        if length(twice) > 64:
-            set twice to part(twice, 1, 3)
+        if length of twice > 64:
+            set twice to characters 1 to 3 of twice
     set copy to line
     set line to line + copy
     set same to line
     set line to line + same + "é"
     set kept to "a constant text longer than fourteen bytes"
     set more to kept + "!"
-    finish with [line, twice, kept, more, part(line, 1, 30)]
+    finish with [line, twice, kept, more, characters 1 to 30 of line]
 
 # `integer_of` and `text_of` at their edges.
 flow numbers, gives list of text:
     set out to []
     for each t in ["0", "-0", "7", "007", "-12", "123456789012345678", "-123456789012345678", "1234567890123456789", "9223372036854775807", "-9223372036854775808", "9223372036854775808", "99999999999999999999", "1_000", "1.5", "-", "", "+5", " 5", "5 ", "٣", "12a"]:
-        set v to integer_of(t)
+        set v to t as integer
         if v is missing:
             add "missing" to out
         else:
-            add text_of(v) to out
+            add v as text to out
     for each n in [0, -1, 9, -9, 10, 99999999999999, -9999999999999, 100000000000000, -10000000000000, 9223372036854775807]:
-        add text_of(n) to out
+        add n as text to out
     set least to -9223372036854775807 - 1
-    add text_of(least) to out
+    add least as text to out
     finish with out
 
 # Options of a choice with fields that have none, among those that do.
 flow shapes n as integer, gives list of integer:
     set all to []
     for each i from 1 to n:
-        set k to rem(i, 3)
+        set k to i mod 3
         when k is 0:
             add shape.dot to all
         when k is 1:
@@ -110,7 +110,7 @@ flow shapes n as integer, gives list of integer:
 flow rounds n as integer, gives list of integer:
     set bodies to []
     for each i from 1 to 300:
-        add body { x: i, y: 0 - i, tag: "a tag longer than fourteen bytes " + text_of(i) } to bodies
+        add body { x: i, y: 0 - i, tag: "a tag longer than fourteen bytes " + i as text } to bodies
     for each round from 1 to n:
         set next to []
         for each b in bodies:
@@ -124,8 +124,8 @@ flow rounds n as integer, gives list of integer:
         set bodies to next
     set total to 0
     for each b in bodies:
-        set total to total + b.x + length(b.tag)
-    finish with [total, count(bodies)]
+        set total to total + b.x + length of b.tag
+    finish with [total, count of bodies]
 
 # A record held when the flow fails, and when it fails too deep.
 flow fails b as body, gives body:

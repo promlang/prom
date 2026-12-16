@@ -132,7 +132,7 @@ labels.
 | `Copy dst src` | `dst` holds what `src` holds, or nothing |
 | `Drop a` | reads `a` (which may fail) and forgets it: a statement that is only a value |
 | `Fail msg` | fails with a message known when lowering (`no flow`, a field of an answer) |
-| `Field dst a name` | a field of a value that is not a variable (`(run f).tree`) |
+| `Field dst a name` | a field of a value that is not a variable (`(first of l).tree`) |
 | `Index dst a b`, `Has dst a b` | `a[b]` (lists and tables), `a has b` |
 | `Neg dst a`, `IsText dst a text eq` | `-a`; `a is "text"` / `a is not "text"` as a value |
 | `Bin op dst a b` | the operators that compare, `-`, `*`, `/` |
@@ -176,7 +176,7 @@ field of a record written without a type the type of that field, `+`,
 declared `integer`, the fields of a record type (`t.line` of a `token`),
 what a `run` gives, what an `ask` answers, an item of a list or a value of
 a table of a known type, what built-ins give at their types
-(`first(list of integer)`), and an optional value checked with
+(`first of` a `list of integer`), and an optional value checked with
 `is not missing`. Where both sides of `+`, `-`, `*` or a comparison are
 integers it uses the typed instruction. A typed instruction checks its
 operands anyway and falls back to the general one, so a wrong guess costs
@@ -297,7 +297,7 @@ For example, this flow:
 flow count_up n as integer, gives integer:
     set total to 0
     for each i from 1 to n:
-        if rem(i, 3) is 0:
+        if i mod 3 is 0:
             set total to total + i
         else:
             set total to total - 1

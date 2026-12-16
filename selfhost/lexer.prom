@@ -82,12 +82,13 @@ prompt_read has:
 # ----- the whole file -----
 
 flow tokens_of source as text, gives list of token:
-    finish with (run lexed_of).tokens
+    set lexed_of to run lexed_of
+    finish with lexed_of.tokens
 
 # The tokens of a file, and the errors found in it.
 flow lexed_of source as text, gives lexed:
-    set all_lines to split(source, "\n")
-    set line_count to count(all_lines)
+    set all_lines to source split by "\n"
+    set line_count to count of all_lines
     set tokens to []
     set levels to [0]          # how far each open block is indented
     set depth to 0             # how many brackets are open
@@ -101,7 +102,7 @@ flow lexed_of source as text, gives lexed:
         # A byte order mark at the start of the file is skipped, but it
         # still counts as a column.
         set first to 1
-        if line_number is 1 and starts_with(line, "\u{feff}"):
+        if line_number is 1 and line starts with "\u{feff}":
             set first to 2
 
         # A new statement starts here unless a bracket or a text is still
@@ -111,13 +112,13 @@ flow lexed_of source as text, gives lexed:
         if depth is 0 and carried.kind is "nothing":
             set shape to run shape_of
             for each tab in shape.tabs:
-                add (run problem with code: "E0003", message: "tab used for indentation", line: line_number, col: tab, end_line: line_number, end_col: tab + 1, label: "", notes: ["prom uses spaces only for indentation"]) to problems
+                add run problem with code: "E0003", message: "tab used for indentation", line: line_number, col: tab, end_line: line_number, end_col: tab + 1, label: "", notes: ["prom uses spaces only for indentation"] to problems
             if shape.blank:
                 set skip to yes
             else:
                 set start to shape.start
                 # A line indented as the innermost block opens and ends none.
-                if shape.width is not last(levels):
+                if shape.width is not last of levels:
                     set change to run open_blocks with width: shape.width
                     set levels to change.levels
                     for each t in change.tokens:
@@ -126,7 +127,7 @@ flow lexed_of source as text, gives lexed:
 
         if not skip:
             if depth is 0 and carried.kind is "nothing":
-                set statement to count(tokens)
+                set statement to count of tokens
             set read to run read_line with has_newline: line_number < line_count
             set tokens to read.tokens
             set depth to read.depth
@@ -134,17 +135,17 @@ flow lexed_of source as text, gives lexed:
             set problems to problems + read.problems
             if read.ended:
                 if run is_prompt_header with from: statement:
-                    set block to run read_prompt with level: last(levels)
+                    set block to run read_prompt with level: last of levels
                     for each t in block.tokens:
                         add t to tokens
                     set line_number to block.last_line
         set line_number to line_number + 1
 
     # The end of the file: close the last line and every open block.
-    set end_col to length(last(all_lines)) + 1
-    if count(tokens) > 0 and last(tokens).kind is not "newline":
+    set end_col to length of last of all_lines + 1
+    if count of tokens > 0 and (last of tokens).kind is not "newline":
         add { kind: "newline", text: "", line: line_count, col: end_col } to tokens
-    for each level from 2 to count(levels):
+    for each level from 2 to count of levels:
         add { kind: "dedent", text: "", line: line_count, col: end_col } to tokens
     add { kind: "eof", text: "", line: line_count, col: end_col } to tokens
     finish with lexed:
@@ -174,8 +175,8 @@ flow problem code as text and message as text and line as integer and col as int
 flow shape_of line as text and first as integer, gives line_shape:
     set width to 0
     set tabs to []
-    for each col from first to length(line):
-        set c to part(line, col, col)
+    for each col from first to length of line:
+        set c to characters col to col of line
         if c is " ":
             set width to width + 1
         else if c is "\t":
@@ -190,7 +191,7 @@ flow shape_of line as text and first as integer, gives line_shape:
     finish with line_shape:
         blank: yes
         width: width
-        start: length(line) + 1
+        start: length of line + 1
         tabs: tabs
 
 # Compare a line's indentation with the open blocks. Blocks indented deeper
@@ -207,9 +208,9 @@ flow open_blocks levels as list of integer and width as integer and line_number 
             add level to kept
         else:
             add { kind: "dedent", text: "", line: line_number, col: start } to found
-    if last(kept) is not width:
-        if count(found) > 0:
-            add (run problem with code: "E0004", message: "indentation does not match any outer block", line: line_number, col: first, end_line: line_number, end_col: start, label: "this line is indented differently from the lines around it", notes: []) to problems
+    if last of kept is not width:
+        if count of found > 0:
+            add run problem with code: "E0004", message: "indentation does not match any outer block", line: line_number, col: first, end_line: line_number, end_col: start, label: "this line is indented differently from the lines around it", notes: [] to problems
         add width to kept
         add { kind: "indent", text: "", line: line_number, col: first } to found
     finish with blocks:
@@ -225,7 +226,7 @@ flow read_line line as text and line_number as integer and start as integer and 
     set found to tokens
     set problems to []
     set brackets to depth
-    set size to length(line)
+    set size to length of line
     set col to start           # the column of the next character to read
 
     # A text left open on the line before goes on here.
@@ -244,19 +245,20 @@ flow read_line line as text and line_number as integer and start as integer and 
         set col to read.length + 1
 
     repeat while col <= size:
-        set c to part(line, col, col)
+        set c to characters col to col of line
         set next to col + 1
         when c is " ":
             # Spaces give no token: a run of them is passed over at once.
-            repeat while part(line, next, next) is " ":
+            repeat while characters next to next of line is " ":
                 set next to next + 1
         when c is "#":
             # A comment: the rest of the line is skipped.
             set next to size + 1
         when c is "\"":
-            set read to run read_text with rest: part(line, col + 1, size), value: ""
+            set read to run read_text with rest: characters col + 1 to size of line, value: ""
             set literal to { kind: "text", text: read.value, line: line_number, col: col }
-            set problems to problems + (run text_problems with read: read, from: col, opened: literal)
+            set text_problems to run text_problems with read: read, from: col, opened: literal
+            set problems to problems + text_problems
             if read.open and has_newline:
                 finish with line_read:
                     tokens: found
@@ -275,18 +277,18 @@ flow read_line line as text and line_number as integer and start as integer and 
             add { kind: "symbol", text: c, line: line_number, col: col } to found
         otherwise:
             # Names first: they are the commonest tokens.
-            if is_letter(c) or c is "_":
+            if c is a letter or c is "_":
                 # The name, as written: letters, digits, `_`, and
                 # combining marks (so a name typed with separate accents
                 # stays whole).
                 set going to yes
                 repeat while going and next <= size:
-                    set d to part(line, next, next)
-                    if is_letter(d) or d is "_" or is_numeric(d) or is_mark(d):
+                    set d to characters next to next of line
+                    if d is a letter or d is "_" or d is a digit or d is a mark:
                         set next to next + 1
                     else:
                         set going to no
-                set word to normalize(part(line, col, next - 1))
+                set word to characters col to next - 1 of line normalized
                 set kind to "name"
                 if run is_keyword with word: word:
                     set kind to "keyword"
@@ -294,29 +296,29 @@ flow read_line line as text and line_number as integer and start as integer and 
             else if run is_digit with c: c:
                 set spelling to run number_at with from: col
                 set kind to "integer"
-                if contains(spelling, "."):
+                if spelling contains ".":
                     set kind to "number"
-                set digits to join(split(spelling, "_"), "")
-                if kind is "integer" and integer_of(digits) is missing:
-                    add (run problem with code: "E0005", message: "integer literal is too large", line: line_number, col: col, end_line: line_number, end_col: col + length(spelling), label: "", notes: []) to problems
+                set digits to spelling split by "_" joined with ""
+                if kind is "integer" and digits as integer is missing:
+                    add run problem with code: "E0005", message: "integer literal is too large", line: line_number, col: col, end_line: line_number, end_col: col + length of spelling, label: "", notes: [] to problems
                 add token to found:
                     kind: kind
                     text: digits
                     line: line_number
                     col: col
-                set next to col + length(spelling)
+                set next to col + length of spelling
             else:
                 # A symbol, or a character that gives no token: a space, or
                 # a character prom does not know (E0001).
-                set symbol to run symbol_at with pair: part(line, col, col + 1)
+                set symbol to run symbol_at with pair: characters col to col + 1 of line
                 if symbol is not "":
                     add { kind: "symbol", text: symbol, line: line_number, col: col } to found
-                    set next to col + length(symbol)
+                    set next to col + length of symbol
                 else if c is not one of " ", "\t", "\r":
                     set notes to []
                     if c is "!":
                         set notes to ["use `not` for negation and `!=` for inequality"]
-                    add (run problem with code: "E0001", message: "unexpected character `" + c + "`", line: line_number, col: col, end_line: line_number, end_col: col + 1, label: "", notes: notes) to problems
+                    add run problem with code: "E0001", message: "unexpected character `" + c + "`", line: line_number, col: col, end_line: line_number, end_col: col + 1, label: "", notes: notes to problems
         set col to next
 
     # The end of the line ends the statement, unless a bracket is still open.
@@ -338,19 +340,19 @@ flow read_line line as text and line_number as integer and start as integer and 
 flow text_problems read as text_read and line as text and line_number as integer and from as integer and opened as token and has_newline as yes/no, gives list of problem:
     set found to []
     for each at in read.bad:
-        add (run problem with code: "E0007", message: "unknown escape sequence", line: line_number, col: from + at, end_line: line_number, end_col: from + at + 2, label: "", notes: []) to found
-    set size to length(line)
+        add run problem with code: "E0007", message: "unknown escape sequence", line: line_number, col: from + at, end_line: line_number, end_col: from + at + 2, label: "", notes: [] to found
+    set size to length of line
     if read.open:
         set end_line to line_number
         set end_col to size + 1
         if has_newline:
             set end_line to line_number + 1
             set end_col to 1
-        add (run problem with code: "E0007", message: "unknown escape sequence", line: line_number, col: size, end_line: end_line, end_col: end_col, label: "", notes: []) to found
+        add run problem with code: "E0007", message: "unknown escape sequence", line: line_number, col: size, end_line: end_line, end_col: end_col, label: "", notes: [] to found
         if has_newline:
             finish with found
     if not read.closed:
-        add (run problem with code: "E0006", message: "unterminated string", line: opened.line, col: opened.col, end_line: line_number, end_col: size + 1, label: "string starts here", notes: []) to found
+        add run problem with code: "E0006", message: "unterminated string", line: opened.line, col: opened.col, end_line: line_number, end_col: size + 1, label: "string starts here", notes: [] to found
     finish with found
 
 
@@ -368,30 +370,35 @@ flow is_keyword word as text, gives yes/no:
 # most one `.` with a digit right after it.
 flow number_at line as text and from as integer, gives text:
     set has_dot to no
-    for each col from from to length(line):
-        set c to part(line, col, col)
-        set fits to c is "_" or (run is_digit with c: c)
-        if c is "." and not has_dot and (run is_digit with c: part(line, col + 1, col + 1)):
+    for each col from from to length of line:
+        set c to characters col to col of line
+        set fits to yes
+        if not (c is "_"):
+            set fits to run is_digit with c: c
+        set ok to no
+        if c is "." and not has_dot:
+            set ok to run is_digit with c: characters col + 1 to col + 1 of line
+        if ok:
             set fits to yes
             set has_dot to yes
         if not fits:
-            finish with part(line, from, col - 1)
-    finish with part(line, from, length(line))
+            finish with characters (from) to col - 1 of line
+    finish with characters (from) to length of line of line
 
 # A text literal. `rest` starts right after the opening quote, or at the
 # start of the line a text goes on to; `value` is what was read before.
 flow read_text rest as text and value as text, gives text_read:
     # Up to the first quote or `\`, the text is as written: taken whole.
     set size to 1
-    repeat while size <= length(rest) and part(rest, size, size) is not one of "\"", "\\":
+    repeat while size <= length of rest and characters size to size of rest is not one of "\"", "\\":
         set size to size + 1
-    set out to part(rest, 1, size - 1)
+    set out to characters 1 to size - 1 of rest
     if value is not "":
         set out to value + out
     set open to no
     set bad to []
-    repeat while size <= length(rest):
-        set c to part(rest, size, size)
+    repeat while size <= length of rest:
+        set c to characters size to size of rest
         set next to size + 1
         if c is "\"":
             finish with text_read:
@@ -404,7 +411,7 @@ flow read_text rest as text and value as text, gives text_read:
             # An escape. With any other character after the `\`, both
             # characters are dropped (E0007); a `\` at the end of the line
             # leaves the text open.
-            set escaped to part(rest, size + 1, size + 1)
+            set escaped to characters size + 1 to size + 1 of rest
             set next to size + 2
             if escaped is one of "\"", "\\":
                 set out to out + escaped
@@ -415,7 +422,7 @@ flow read_text rest as text and value as text, gives text_read:
             else if escaped is "r":
                 set out to out + "\r"
             else if escaped is "u":
-                set code to run unicode_escape with rest: part(rest, size + 2, size + 9)
+                set code to run unicode_escape with rest: characters size + 2 to size + 9 of rest
                 set out to out + code.value
                 set next to next + code.length
                 if code.length is 0:
@@ -429,7 +436,7 @@ flow read_text rest as text and value as text, gives text_read:
         set size to next
     finish with text_read:
         value: out
-        length: length(rest)
+        length: length of rest
         open: open
         closed: no
         bad: bad
@@ -439,17 +446,17 @@ flow read_text rest as text and value as text, gives text_read:
 flow unicode_escape rest as text, gives escape_read:
     set not_valid to { value: "", length: 0 }
     set code to 0
-    if not starts_with(rest, "{"):
+    if not rest starts with "{":
         finish with not_valid
-    for each size from 2 to length(rest):
-        set c to part(rest, size, size)
+    for each size from 2 to length of rest:
+        set c to characters size to size of rest
         if c is "}":
             if size is 2 or code > 1114111 or (code >= 55296 and code <= 57343):
                 finish with not_valid
             finish with escape_read:
-                value: character_of(code)
+                value: character of code
                 length: size
-        set digit to run hex_digit with c: lower(c)
+        set digit to run hex_digit with c: c lowercased
         if digit < 0:
             finish with not_valid
         set code to code * 16 + digit
@@ -457,7 +464,7 @@ flow unicode_escape rest as text, gives escape_read:
 
 flow hex_digit c as text, gives integer:
     for each n from 1 to 16:
-        if part("0123456789abcdef", n, n) is c:
+        if characters n to n of "0123456789abcdef" is c:
             finish with n - 1
     finish with -1
 
@@ -466,7 +473,7 @@ flow hex_digit c as text, gives integer:
 flow symbol_at pair as text, gives text:
     if pair is one of "->", ">=", "<=", "==", "!=":
         finish with pair
-    set first to part(pair, 1, 1)
+    set first to characters 1 to 1 of pair
     if first is one of ",", ":", ".", ">", "<", "=", "+", "-", "*", "/", "?":
         finish with first
     finish with ""
@@ -477,10 +484,10 @@ flow symbol_at pair as text, gives text:
 # A statement that starts with `ask` and ends with `:` is followed by a
 # prompt block. The statement is the tokens after the first `from`.
 flow is_prompt_header tokens as list of token and from as integer, gives yes/no:
-    set size to count(tokens)
+    set size to count of tokens
     if size - from < 2:
         finish with no
-    finish with tokens[from + 1].kind is "keyword" and tokens[from + 1].text is "ask" and tokens[size - 1].text is ":" and tokens[size - 1].kind is "symbol" and last(tokens).kind is "newline"
+    finish with tokens[from + 1].kind is "keyword" and tokens[from + 1].text is "ask" and tokens[size - 1].text is ":" and tokens[size - 1].kind is "symbol" and (last of tokens).kind is "newline"
 
 # The lines after the header, read as they are: one prompt token, then a
 # newline token at the end of its last line.
@@ -490,18 +497,18 @@ flow read_prompt all_lines as list of text and line_number as integer and level 
     set cut to []
     for each line in block:
         set clean to line
-        repeat while ends_with(clean, "\r"):
-            set clean to part(clean, 1, length(clean) - 1)
-        add part(clean, common + 1, length(clean)) to cut
-    set prompt to { kind: "prompt", text: join(cut, "\n"), line: line_number + 1, col: 1 }
-    set size to count(block)
+        repeat while clean ends with "\r":
+            set clean to characters 1 to length of clean - 1 of clean
+        add characters common + 1 to length of clean of clean to cut
+    set prompt to { kind: "prompt", text: cut joined with "\n", line: line_number + 1, col: 1 }
+    set size to count of block
     if size is 0:
         finish with prompt_read:
             tokens: [prompt, { kind: "newline", text: "", line: line_number + 1, col: 1 }]
             last_line: line_number
     set last_line to line_number + size
     finish with prompt_read:
-        tokens: [prompt, { kind: "newline", text: "", line: last_line, col: length(last(block)) + 1 }]
+        tokens: [prompt, { kind: "newline", text: "", line: last_line, col: length of last of block + 1 }]
         last_line: last_line
 
 # The lines of a prompt block: every line after the header up to the first
@@ -510,12 +517,13 @@ flow read_prompt all_lines as list of text and line_number as integer and level 
 flow prompt_lines all_lines as list of text and line_number as integer and level as integer, gives list of text:
     set kept to []
     set waiting to []          # blank lines, kept only if more words follow
-    for each n from line_number + 1 to count(all_lines):
+    for each n from line_number + 1 to count of all_lines:
         set line to all_lines[n]
         if run is_blank_in_prompt with line: line:
             add line to waiting
         else:
-            if (run leading with line: line, blanks: [" ", "\t"]) <= level:
+            set leading to run leading with line: line, blanks: [" ", "\t"]
+            if leading <= level:
                 finish with kept
             set kept to kept + waiting + [line]
             set waiting to []
@@ -524,7 +532,7 @@ flow prompt_lines all_lines as list of text and line_number as integer and level
 # A blank line in a prompt holds only spaces and tabs, then carriage returns.
 flow is_blank_in_prompt line as text, gives yes/no:
     set seen_return to no
-    for each c in characters(line):
+    for each c in characters of line:
         if c is "\r":
             set seen_return to yes
         else if seen_return or c is not one of " ", "\t":
@@ -533,17 +541,17 @@ flow is_blank_in_prompt line as text, gives yes/no:
 
 # How many characters at the start of `line` are one of `blanks`.
 flow leading line as text and blanks as list of text, gives integer:
-    for each size from 1 to length(line):
-        if part(line, size, size) is not one of blanks:
+    for each size from 1 to length of line:
+        if characters size to size of line is not one of blanks:
             finish with size - 1
-    finish with length(line)
+    finish with length of line
 
 # The indentation every line with words on it shares: the fewest leading
 # spaces among them, or 0 when there is none.
 flow common_indent block as list of text, gives integer:
     set smallest to -1
     for each line in block:
-        if trim(line) is not "":
+        if line trimmed is not "":
             set spaces to run leading with line: line, blanks: [" "]
             if smallest < 0 or spaces < smallest:
                 set smallest to spaces

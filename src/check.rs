@@ -3293,7 +3293,7 @@ impl<'a> Checker<'a> {
                             );
                         } else {
                             d.notes.push(format!(
-                                "turn it into text first: `text_of({})`",
+                                "turn it into text first: `{} as text`",
                                 arg_text(bad)
                             ));
                         }
@@ -3404,10 +3404,10 @@ impl<'a> Checker<'a> {
                 let shown = expr_text(callee);
                 self.err("E0253", callee.span, format!("unknown function `{shown}`"))
                     .notes
-                    .push(format!(
-                        "to run a flow, write `run module.flow`; built-ins are {}",
-                        BUILTIN_FNS.join(", ")
-                    ));
+                    .push(
+                        "to run a flow, write `set result to run module.flow` on a line of its own; built-ins are written as phrases, like `count of x` (spec/core.md §5.8)"
+                            .to_string(),
+                    );
                 for a in args {
                     self.type_of(ctx, a);
                 }
@@ -3449,7 +3449,7 @@ impl<'a> Checker<'a> {
                 self.err(
                     "E0250",
                     args[0].span,
-                    format!("`count` needs a list, text or a table, found {shown}"),
+                    format!("`count of` needs a list, text or a table, found {shown}"),
                 );
             }
             return Ty::Int;
@@ -3461,7 +3461,7 @@ impl<'a> Checker<'a> {
                 self.err(
                     "E0250",
                     args[0].span,
-                    format!("`keys` needs a table, found {shown}"),
+                    format!("`keys of` needs a table, found {shown}"),
                 );
             }
             return Ty::List(Box::new(Ty::Text));
@@ -3474,7 +3474,7 @@ impl<'a> Checker<'a> {
                 self.err(
                     "E0250",
                     args[1].span,
-                    "the second value of `sum` is a field name, like `sum(lines, amount)`",
+                    "`sum of` takes a field name, like `sum of amount in lines`",
                 );
                 return Ty::Num;
             }
@@ -3510,7 +3510,7 @@ impl<'a> Checker<'a> {
                 self.err(
                     "E0250",
                     args[0].span,
-                    format!("`sum` needs a list, found {shown}"),
+                    format!("`sum of` needs a list, found {shown}"),
                 );
             }
         }
@@ -3554,7 +3554,7 @@ impl<'a> Checker<'a> {
                         self.err(
                             "E0250",
                             args[0].span,
-                            format!("`part` needs text or a list, found {shown}"),
+                            format!("`characters a to b of` needs text or a list, found {shown}"),
                         );
                         Ty::Unknown
                     }
@@ -3568,7 +3568,7 @@ impl<'a> Checker<'a> {
                     self.err(
                         "E0250",
                         args[0].span,
-                        format!("`{name}` needs a list, found {shown}"),
+                        format!("`{}` needs a list, found {shown}", builtin_shown(name)),
                     );
                     Ty::Unknown
                 }
@@ -3598,7 +3598,7 @@ impl<'a> Checker<'a> {
                             "E0250",
                             args[0].span,
                             format!(
-                                "`text_of` needs text, a number, yes/no or an answer, found {shown}"
+                                "`as text` needs text, a number, yes/no or an answer, found {shown}"
                             ),
                         );
                         if matches!(other, Ty::Opt(_) | Ty::Null) {
@@ -3674,7 +3674,7 @@ impl<'a> Checker<'a> {
                 self.err(
                     "E0250",
                     args[0].span,
-                    format!("`sort` needs a list, found {shown}"),
+                    format!("`sorted` needs a list, found {shown}"),
                 );
                 return Ty::Unknown;
             }
@@ -3686,12 +3686,12 @@ impl<'a> Checker<'a> {
                     "E0250",
                     args[0].span,
                     format!(
-                        "`sort` puts text, numbers or integers in order, found a list of {shown}"
+                        "`sorted` puts text, numbers or integers in order, found a list of {shown}"
                     ),
                 );
                 if matches!(inner, Ty::Record(_)) {
                     d.notes.push(format!(
-                        "sort records by one of their fields: `sort({}, <field>)`",
+                        "sort records by one of their fields: `{} sorted by <field>`",
                         arg_text(&args[0])
                     ));
                 }
@@ -3704,7 +3704,7 @@ impl<'a> Checker<'a> {
                 self.err(
                     "E0250",
                     field_arg.span,
-                    "the second value of `sort` is a field name, like `sort(orders, total)`",
+                    "`sorted by` takes a field name, like `orders sorted by total`",
                 );
                 return t;
             }
@@ -3719,7 +3719,7 @@ impl<'a> Checker<'a> {
                         self.err(
                             "E0250",
                             field_arg.span,
-                            format!("`sort` orders by a field of text, numbers or integers, but `{field}` is {shown}"),
+                            format!("`sorted by` orders by a field of text, numbers or integers, but `{field}` is {shown}"),
                         );
                     }
                     None => {
@@ -3738,7 +3738,7 @@ impl<'a> Checker<'a> {
                 self.err(
                     "E0250",
                     args[0].span,
-                    format!("`sort` with a field needs a list of records, found a list of {shown}"),
+                    format!("`sorted by` needs a list of records, found a list of {shown}"),
                 );
             }
         }
@@ -3755,7 +3755,7 @@ impl<'a> Checker<'a> {
         let d = self.err(
             "E0250",
             arg.span,
-            format!("`{name}` needs {a} here, found {b}"),
+            format!("`{}` needs {a} here, found {b}", builtin_shown(name)),
         );
         if let Ty::Opt(inner) = &got
             && assignable(want, inner)
@@ -3764,7 +3764,7 @@ impl<'a> Checker<'a> {
                 .push("the value may be missing; check it with `is not missing` first".into());
         } else if *want == Ty::Text && !matches!(got, Ty::List(_) | Ty::Record(_)) {
             d.notes.push(format!(
-                "turn it into text with `text_of({})`",
+                "turn it into text with `{} as text`",
                 arg_text(arg)
             ));
         }
@@ -4377,6 +4377,42 @@ const BUILTIN_FNS: &[&str] = &[
     "div",
     "rem",
 ];
+
+/// How a message names a built-in: by the words of its phrase.
+fn builtin_shown(name: &str) -> &str {
+    match name {
+        "count" => "count of",
+        "sum" => "sum of",
+        "length" => "length of",
+        "characters" => "characters of",
+        "part" => "characters a to b of",
+        "starts_with" => "starts with",
+        "ends_with" => "ends with",
+        "lines" => "lines of",
+        "split" => "split by",
+        "join" => "joined with",
+        "trim" => "trimmed",
+        "lower" => "lowercased",
+        "upper" => "uppercased",
+        "text_of" => "as text",
+        "number_of" => "as number",
+        "integer_of" => "as integer",
+        "first" => "first of",
+        "last" => "last of",
+        "read_file" => "read file",
+        "is_letter" => "is a letter",
+        "is_numeric" => "is a digit",
+        "is_mark" => "is a mark",
+        "normalize" => "normalized",
+        "decompose" => "decomposed",
+        "character_of" => "character of",
+        "keys" => "keys of",
+        "value_or" => "otherwise",
+        "sort" => "sorted",
+        "rem" => "mod",
+        other => other,
+    }
+}
 
 fn builtin_fn(name: &str) -> bool {
     BUILTIN_FNS.contains(&name)

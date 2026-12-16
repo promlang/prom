@@ -5,11 +5,11 @@
 # (E0264). Its problems are its own (E0211, E0240); nothing is reported
 # about whether the list could take it.
 flow f message as text and items as list of text, gives text:
-    add text_of(count(table of nowhere)) to items
+    add count of table of nowhere as text to items
     add unknown_name to items
     set total to 3
-    add text_of(count(table of elsewhere)) to total
-    when message is text_of(count(table of anywhere)):
+    add count of table of elsewhere as text to total
+    when message is (count of table of anywhere as text):
         finish with "same"
     otherwise:
         finish with message

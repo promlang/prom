@@ -27,7 +27,7 @@ flow step b as body, gives body:
 flow bodies n as integer, gives list of body:
     set out to []
     for each i from 1 to n:
-        add body { x: rem(i * 37, 100), y: rem(i * 11, 50), vx: rem(i, 7) - 3, vy: rem(i, 5) - 2, bounces: 0 } to out
+        add body { x: (i * 37) mod 100, y: (i * 11) mod 50, vx: i mod 7 - 3, vy: i mod 5 - 2, bounces: 0 } to out
     finish with out
 
 flow moved n as integer and rounds as integer, gives list of integer:
@@ -35,14 +35,14 @@ flow moved n as integer and rounds as integer, gives list of integer:
     for each round from 1 to rounds:
         set next to []
         for each b in all:
-            add (run step with b: b) to next
+            add run step with b: b to next
         set all to next
     set total to 0
     set bounces to 0
     for each b in all:
-        set total to rem(total * 31 + b.x * 3 + b.y, 1000000007)
+        set total to (total * 31 + b.x * 3 + b.y) mod 1000000007
         set bounces to bounces + b.bounces
-    finish with [total, bounces, count(all)]
+    finish with [total, bounces, count of all]
 
 # Each kind of range, its ends and the integers' ends: which values of
 # `xs` each test lets through.
@@ -117,7 +117,7 @@ flow overflow_in_loop n as integer, gives integer:
     set total to 0
     for each b in all:
         set c to b with x: b.x + n
-        set total to total + c.x + count(name)
+        set total to total + c.x + count of name
     finish with total
 
 flow index_in_loop n as integer, gives integer:
@@ -133,16 +133,16 @@ flow index_in_loop n as integer, gives integer:
 flow wide n as integer, gives list of integer:
     set all to []
     for each i from 1 to n:
-        add { x: i, y: i * 2, vx: 1, vy: -1, bounces: 0, tag: "wide " + text_of(i) } to all
+        add { x: i, y: i * 2, vx: 1, vy: -1, bounces: 0, tag: "wide " + i as text } to all
     for each round from 1 to 3:
         set next to []
         for each b in all:
-            add (run step with b: b) to next
+            add run step with b: b to next
         set all to next
     set total to 0
     for each b in all:
         set total to total + b.x * 3 + b.y
-    finish with [total, count(all)]
+    finish with [total, count of all]
 
 # A list held twice while a loop adds to it (copied on the first `add`),
 # and one grown past its room.
@@ -151,7 +151,7 @@ flow shared n as integer, gives list of integer:
     set b to a
     for each i from 1 to n:
         add i to a
-    finish with [count(a), count(b), a[n + 2]]
+    finish with [count of a, count of b, a[n + 2]]
 
 test "bodies moved and bounced" for moved:
     n: 50

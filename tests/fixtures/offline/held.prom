@@ -38,19 +38,19 @@ over has:
 # A recursive descent over codes, as bench/typed/kernels.prom's `descend`:
 # `parsed` made and given back by every call.
 flow primary codes as list of text and s as spot, gives parsed:
-    if s.at > count(codes):
+    if s.at > count of codes:
         finish with { ok: no, next: { at: s.at, errors: s.errors + ["the end, too soon for a value"] }, node: { kind: "none", at: s.at, value: 0 } }
     set c to codes[s.at]
     if c is "(":
         set inner to run sum with s: { at: s.at + 1, errors: s.errors }
         if not inner.ok:
             finish with inner
-        if inner.next.at > count(codes) or codes[inner.next.at] is not ")":
+        if inner.next.at > count of codes or codes[inner.next.at] is not ")":
             finish with { ok: no, next: { at: inner.next.at, errors: inner.next.errors + ["expected ) to close a group"] }, node: inner.node }
         finish with { ok: yes, next: { at: inner.next.at + 1, errors: inner.next.errors }, node: inner.node }
     if c is "+" or c is "*" or c is ")":
         finish with { ok: no, next: { at: s.at, errors: s.errors + ["expected a value, found " + c] }, node: { kind: "none", at: s.at, value: 0 } }
-    finish with { ok: yes, next: { at: s.at + 1, errors: s.errors }, node: { kind: "a number written out long", at: s.at, value: length(c) } }
+    finish with { ok: yes, next: { at: s.at + 1, errors: s.errors }, node: { kind: "a number written out long", at: s.at, value: length of c } }
 
 flow product codes as list of text and s as spot, gives parsed:
     set left to run primary
@@ -58,7 +58,7 @@ flow product codes as list of text and s as spot, gives parsed:
         finish with left
     set going to yes
     repeat while going:
-        if left.next.at <= count(codes) and codes[left.next.at] is "*":
+        if left.next.at <= count of codes and codes[left.next.at] is "*":
             set right to run primary with s: { at: left.next.at + 1, errors: left.next.errors }
             if not right.ok:
                 finish with right
@@ -73,7 +73,7 @@ flow sum codes as list of text and s as spot, gives parsed:
         finish with left
     set going to yes
     repeat while going:
-        if left.next.at <= count(codes) and codes[left.next.at] is "+":
+        if left.next.at <= count of codes and codes[left.next.at] is "+":
             set right to run product with s: { at: left.next.at + 1, errors: left.next.errors }
             if not right.ok:
                 finish with right
@@ -90,7 +90,7 @@ flow parse_all inputs as list of list of text, gives list of text:
     set out to []
     for each codes in inputs:
         set p to run parse with codes: codes
-        set line to p.node.kind + " " + text_of(p.node.value) + " at " + text_of(p.next.at)
+        set line to p.node.kind + " " + p.node.value as text + " at " + p.next.at as text
         if not p.ok:
             set line to line + ": " + p.next.errors[1]
         add line to out
@@ -101,23 +101,23 @@ flow held n as integer, gives list of text:
     set all to []
     set by to table of parsed
     for each i from 1 to n:
-        set p to { ok: rem(i, 3) is not 0, next: { at: i, errors: [] }, node: { kind: "k" + text_of(rem(i, 4)), at: i, value: i * i } }
-        if rem(i, 5) is 0:
+        set p to { ok: i mod 3 is not 0, next: { at: i, errors: [] }, node: { kind: "k" + i mod 4 as text, at: i, value: i * i } }
+        if i mod 5 is 0:
             set p to p with node: { kind: "changed to a longer kind than fits", at: i, value: 0 }
-        if rem(i, 2) is 0:
+        if i mod 2 is 0:
             set p to p with next: { at: i + 1, errors: ["even", "kept with it"] }
         add p to all
-        set by["p" + text_of(rem(i, 3))] to p
+        set by["p" + i mod 3 as text] to p
     set same to 0
     for each p in all:
         for each q in all:
             if p is q:
                 set same to same + 1
-    set out to [text_of(count(all)), text_of(same)]
+    set out to [count of all as text, same as text]
     for each p in all:
         if p.ok:
-            add p.node.kind + "/" + text_of(count(p.next.errors)) to out
-    for each k in keys(by):
+            add p.node.kind + "/" + count of p.next.errors as text to out
+    for each k in keys of by:
         set p to by[k]
         if p is not missing:
             add k + "=" + p.node.kind to out
@@ -128,10 +128,10 @@ flow held n as integer, gives list of text:
 flow edges n as integer, gives list of edge:
     set out to []
     for each i from 1 to n:
-        set e to { a: "a" + text_of(i), b: "a text longer than fourteen bytes " + text_of(i), d: i }
-        if rem(i, 2) is 0:
-            set e to e with c: "c" + text_of(i)
-        if rem(i, 3) is 0:
+        set e to { a: "a" + i as text, b: "a text longer than fourteen bytes " + i as text, d: i }
+        if i mod 2 is 0:
+            set e to e with c: "c" + i as text
+        if i mod 3 is 0:
             set e to e with c: missing
         add e to out
     finish with out
@@ -139,8 +139,8 @@ flow edges n as integer, gives list of edge:
 flow overs n as integer, gives list of text:
     set out to []
     for each e in run edges with n: n:
-        set o to over { a: e.a, b: e.b, c: e.c, d: e.d, e: rem(e.d, 2) is 0 }
-        set t to o.a + "|" + text_of(o.e)
+        set o to over { a: e.a, b: e.b, c: e.c, d: e.d, e: e.d mod 2 is 0 }
+        set t to o.a + "|" + o.e as text
         if o.c is not missing:
             set t to t + "|" + o.c
         add t to out
@@ -156,7 +156,7 @@ flow optional_held n as integer, gives list of integer:
         set last to h.last
         if last is not missing:
             add last.node.value to out
-        if rem(i, 3) is 0:
+        if i mod 3 is 0:
             set h to h with last: missing
         else:
             set h to h with last: { ok: yes, next: { at: i, errors: ["held"] }, node: { kind: "kept in an optional value", at: i, value: i } }
@@ -167,10 +167,10 @@ flow fails n as integer, gives integer:
     set p to { ok: yes, next: { at: n, errors: ["one", "two"] }, node: { kind: "held when it fails, longer", at: n, value: n } }
     set q to p with node: { kind: "another one held when it fails", at: 0, value: 0 }
     set all to [p, q]
-    finish with count(all) + p.next.errors[n]
+    finish with count of all + p.next.errors[n]
 
 flow given p as parsed and e as edge, gives parsed:
-    finish with p with node: { kind: e.b, at: e.d, value: p.node.value + count(p.next.errors) }
+    finish with p with node: { kind: e.b, at: e.d, value: p.node.value + count of p.next.errors }
 
 test "a recursive descent giving them back" for parse_all:
     inputs: [["1"], ["1", "+", "22", "*", "(", "333", "+", "4444", ")"], ["(", "1", "+"], ["1", "*", ")"], ["(", "1", "1"], []]

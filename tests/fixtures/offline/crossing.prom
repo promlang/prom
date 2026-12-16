@@ -43,7 +43,7 @@ lists has:
 # the file so far, then this line's; notes joined line by line with `+`
 # (most lines add none).
 flow read_all source as text, gives read:
-    set lines to split(source, "\n")
+    set lines to source split by "\n"
     set words to []
     set notes to []
     set n to 0
@@ -51,10 +51,10 @@ flow read_all source as text, gives read:
         set n to n + 1
         set mine to []
         set col to 1
-        for each w in split(line, " "):
+        for each w in line split by " ":
             if w is not "":
                 add { kind: "name", text: w, line: n, col: col } to words
-            set col to col + length(w) + 1
+            set col to col + length of w + 1
             if w is "!":
                 add { code: "E1", line: n, label: missing, notes: [] } to mine
             if w is "?":
@@ -64,7 +64,7 @@ flow read_all source as text, gives read:
         words: words
         notes: notes
         last_line: n
-        ok: count(notes) is 0
+        ok: count of notes is 0
 
 # `x + y` of lists, one side empty or not, and what each holds after both
 # are added to.
@@ -90,38 +90,38 @@ flow joined_texts x as list of text and y as list of text, gives text:
     add "ü" to both
     set again to both + []
     add "z" to again
-    finish with join(both, ",") + "|" + join(again, ",") + "|" + join(x, ",") + "|" + join(y, ",")
+    finish with both joined with "," + "|" + again joined with "," + "|" + x joined with "," + "|" + y joined with ","
 
 # Notes joined over many lines, as the lexer's problems.
 flow many_notes n as integer, gives integer:
     set all to []
     for each i from 1 to n:
         set mine to []
-        if rem(i, 97) is 0:
-            add { code: "E" + text_of(i), line: i, label: missing, notes: ["n" + text_of(i)] } to mine
+        if i mod 97 is 0:
+            add { code: "E" + i as text, line: i, label: missing, notes: ["n" + i as text] } to mine
         set all to all + mine
     set total to 0
     for each x in all:
         set total to total + x.line
-    finish with total * 1000 + count(all)
+    finish with total * 1000 + count of all
 
 # `first` and `last` of lists of integers, texts and records.
 flow ends xs as list of integer and ts as list of text and ws as list of word, gives text:
-    set out to text_of(first(xs)) + " " + text_of(last(xs)) + " " + first(ts) + " " + last(ts)
-    set w to last(ws)
-    set v to first(ws)
-    finish with out + " " + w.text + text_of(w.col) + " " + v.kind + " " + text_of(length(last(ts)))
+    set out to first of xs as text + " " + last of xs as text + " " + first of ts + " " + last of ts
+    set w to last of ws
+    set v to first of ws
+    finish with out + " " + w.text + w.col as text + " " + v.kind + " " + length of last of ts as text
 
 # `last` of an empty list fails while texts and lists are held.
 flow last_of_empty n as integer, gives integer:
-    set held to ["kept " + text_of(n), "ä long text held across the failure, well over fourteen bytes"]
+    set held to ["kept " + n as text, "ä long text held across the failure, well over fourteen bytes"]
     set levels to [0]
     for each i from 1 to n:
         add i to levels
     set empty to []
     if n > 2:
         set levels to empty
-    finish with last(levels) + count(held)
+    finish with last of levels + count of held
 
 flow first_of_empty n as integer, gives text:
     set words to [{ kind: "name", text: "a", line: 1, col: 1 }]
@@ -129,15 +129,15 @@ flow first_of_empty n as integer, gives text:
     for each w in words:
         if n > 0:
             add w to none
-    set w to first(none)
-    finish with w.text + text_of(count(words))
+    set w to first of none
+    finish with w.text + count of words as text
 
 # Lengths of texts cut out of a longer one: views, ASCII or not, empty.
 flow lengths source as text, gives text:
     set out to ""
-    for each line in split(source, "\n"):
-        set rest to part(line, 2, length(line))
-        set out to out + text_of(length(line)) + "/" + text_of(length(rest)) + " "
+    for each line in source split by "\n":
+        set rest to characters 2 to length of line of line
+        set out to out + length of line as text + "/" + length of rest as text + " "
     finish with out
 
 # A record with a field its type does not declare, given where a `tag`
@@ -148,8 +148,8 @@ flow heavier t as tag, gives tag:
 flow heavy_list n as integer, gives list of tag:
     set out to []
     set wide to { name: "a", weight: n, colour: "red" }
-    add (run heavier with t: wide) to out
-    add (run heavier with t: { name: "b", weight: n + 1 }) to out
+    add run heavier with t: wide to out
+    add run heavier with t: { name: "b", weight: n + 1 } to out
     finish with out
 
 test "a file read, words and notes" for read_all:

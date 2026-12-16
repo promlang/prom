@@ -27,7 +27,7 @@ flow make_tokens n as integer, gives list of token:
     set line to 1
     set col to 1
     for each i from 1 to n:
-        set r to rem(i, 7)
+        set r to i mod 7
         when r is 0:
             add { kind: "newline", text: "", line: line, col: col } to out
             set line to line + 1
@@ -46,10 +46,10 @@ flow make_tokens n as integer, gives list of token:
 # Where a token ends (as `end_of` in selfhost/parser.prom).
 flow end_of t as token, gives place:
     if t.kind is "keyword" or t.kind is "symbol":
-        finish with { line: t.line, col: t.col + length(t.text) }
+        finish with { line: t.line, col: t.col + length of t.text }
     if t.kind is "newline":
         finish with { line: t.line, col: t.col }
-    finish with { line: t.line, col: t.col + length(t.text) }
+    finish with { line: t.line, col: t.col + length of t.text }
 
 # Kernel 1: make `n` tokens, then where each ends, and sum those places.
 flow scan n as integer, gives integer:
@@ -91,7 +91,7 @@ flow make_cursor n as integer, gives cursor:
         add "+" to codes
         add 0 to values
         add "int" to codes
-        add rem(i, 10) to values
+        add i mod 10 to values
         add "*" to codes
         add 0 to values
         add "(" to codes
@@ -108,7 +108,7 @@ flow make_cursor n as integer, gives cursor:
         add 0 to values
     add "int" to codes
     add 1 to values
-    finish with { codes: codes, values: values, size: count(codes) }
+    finish with { codes: codes, values: values, size: count of codes }
 
 flow peek cur as cursor and at as integer, gives text:
     if at > cur.size:
@@ -123,7 +123,8 @@ flow primary cur as cursor and s as spot, gives parsed:
         set inner to run sum with s: { at: s.at + 1, errors: s.errors }
         if not inner.ok:
             finish with inner
-        if (run peek with at: inner.next.at) is not ")":
+        set peek to run peek with at: inner.next.at
+        if peek is not ")":
             finish with { ok: no, next: { at: inner.next.at, errors: inner.next.errors + ["expected )"] }, node: inner.node }
         finish with { ok: yes, next: { at: inner.next.at + 1, errors: inner.next.errors }, node: inner.node }
     finish with { ok: no, next: { at: s.at, errors: s.errors + ["expected a value"] }, node: { kind: "none", at: s.at, value: 0 } }
@@ -134,11 +135,12 @@ flow product cur as cursor and s as spot, gives parsed:
         finish with left
     set going to yes
     repeat while going:
-        if (run peek with at: left.next.at) is "*":
+        set peek to run peek with at: left.next.at
+        if peek is "*":
             set right to run primary with s: { at: left.next.at + 1, errors: left.next.errors }
             if not right.ok:
                 finish with right
-            set left to { ok: yes, next: right.next, node: { kind: "mul", at: left.node.at, value: rem(left.node.value * right.node.value, 1000003) } }
+            set left to { ok: yes, next: right.next, node: { kind: "mul", at: left.node.at, value: (left.node.value * right.node.value) mod 1000003 } }
         else:
             set going to no
     finish with left
@@ -149,11 +151,12 @@ flow sum cur as cursor and s as spot, gives parsed:
         finish with left
     set going to yes
     repeat while going:
-        if (run peek with at: left.next.at) is "+":
+        set peek to run peek with at: left.next.at
+        if peek is "+":
             set right to run product with s: { at: left.next.at + 1, errors: left.next.errors }
             if not right.ok:
                 finish with right
-            set left to { ok: yes, next: right.next, node: { kind: "add", at: left.node.at, value: rem(left.node.value + right.node.value, 1000003) } }
+            set left to { ok: yes, next: right.next, node: { kind: "add", at: left.node.at, value: (left.node.value + right.node.value) mod 1000003 } }
         else:
             set going to no
     finish with left
@@ -173,11 +176,11 @@ flow descend n as integer, gives integer:
 flow names n as integer, gives integer:
     set seen to table of integer
     for each i from 1 to n:
-        set k to "name_" + text_of(rem(i * 7919, 500))
-        set seen[k] to value_or(seen[k], 0) + 1
+        set k to "name_" + (i * 7919) mod 500 as text
+        set seen[k] to (seen[k] otherwise 0) + 1
     set total to 0
     for each i from 1 to n:
-        set k to "name_" + text_of(rem(i, 600))
+        set k to "name_" + i mod 600 as text
         if seen has k:
-            set total to total + value_or(seen[k], 0)
+            set total to total + (seen[k] otherwise 0)
     finish with total

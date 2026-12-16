@@ -11,13 +11,13 @@ line has:
 # Items of a declared type, a field kept with `with`, a structural record.
 flow totals lines as list of line, gives integer:
     set total to 0
-    set first_qty to first(lines).qty
+    set first_qty to (first of lines).qty
     for each l in lines:
         set total to total + l.qty
         set l2 to l with qty: l.qty * 2
         if l2.qty > first_qty:
             set total to total + 1
-    set summary to { count: count(lines), total: total }
+    set summary to { count: count of lines, total: total }
     finish with summary.total + summary.count
 
 # An optional value known to be there; a variable set in one branch only.
@@ -27,7 +27,7 @@ flow narrowed n as integer, gives integer:
         set best to n
     if best is not missing:
         set seen to best + 1
-    set out to value_or(best, 0)
+    set out to best otherwise 0
     finish with out - n
 
 # The values of a table, and the keys of one.
@@ -36,7 +36,7 @@ flow from_tables, gives integer:
     set t["a"] to 1
     set t["b"] to 2
     set sum to 0
-    for each k in keys(t):
+    for each k in keys of t:
         set v to t[k]
         if v is not missing:
             set sum to sum + v

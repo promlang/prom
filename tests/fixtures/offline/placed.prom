@@ -36,13 +36,13 @@ flow area s as shape, gives integer:
         finish with 1
 
 flow make i as integer, gives shape:
-    set k to rem(i, 4)
+    set k to i mod 4
     when k is 0:
         finish with shape.circle { r: i }
     when k is 1:
         finish with shape.rect { w: i, h: i + 1, weight: 2.5 }
     when k is 2:
-        finish with shape.circle { r: i, filled: rem(i, 3) is 0 }
+        finish with shape.circle { r: i, filled: i mod 3 is 0 }
     otherwise:
         finish with shape.dot
 
@@ -56,12 +56,13 @@ flow listed n as integer, gives list of integer:
     set same to 0
     set probe to run make with i: 4
     for each s in all:
-        set total to total + (run area with s: s)
+        set area to run area with s: s
+        set total to total + area
         if s is probe or s is dot:
             set same to same + 1
         if s is circle:
             add s to kept
-    set out to [count(all), count(kept), total, same]
+    set out to [count of all, count of kept, total, same]
     for each s in kept:
         when s is circle:
             add s.r to out
@@ -73,10 +74,12 @@ flow listed n as integer, gives list of integer:
 flow records n as integer, gives list of placed:
     set out to []
     for each i from 1 to n:
-        set p to placed { at: (run make with i: i), label: "p" + text_of(i) }
-        if rem(i, 2) is 0:
-            set p to p with other: (run make with i: i + 1)
-        if rem(i, 3) is 0:
+        set make to run make with i: i
+        set p to placed { at: make, label: "p" + i as text }
+        if i mod 2 is 0:
+            set make to run make with i: i + 1
+            set p to p with other: make
+        if i mod 3 is 0:
             set p to p with at: shape.rect { w: 2, h: 2 }
         add p to out
     set twins to 0
@@ -108,14 +111,15 @@ flow nested n as integer, gives list of integer:
         for each j from 1 to i:
             add run make with i: i * j to row
         add row to rows
-        set by_name["s" + text_of(rem(i, 5))] to run make with i: i
+        set by_name["s" + i mod 5 as text] to run make with i: i
     set out to []
     for each row in rows:
         set t to 0
         for each s in row:
-            set t to t + (run area with s: s)
+            set area to run area with s: s
+            set t to t + area
         add t to out
-    for each k in keys(by_name):
+    for each k in keys of by_name:
         set s to by_name[k]
         if s is not missing:
             add run area with s: s to out
@@ -125,14 +129,14 @@ flow nested n as integer, gives list of integer:
 flow blocks n as integer, gives list of integer:
     set all to []
     for each i from 1 to n:
-        if rem(i, 2) is 0:
-            add tagged.named { name: "n" + text_of(i), size: i } to all
+        if i mod 2 is 0:
+            add tagged.named { name: "n" + i as text, size: i } to all
         else:
             add tagged.blank to all
     set out to []
     for each t in all:
         when t is named:
-            add t.size + length(t.name) to out
+            add t.size + length of t.name to out
         when t is blank:
             add 0 to out
     finish with out
@@ -142,16 +146,18 @@ flow measured, gives text:
     ask measure, answer is shape:
         Measure the shape.
     when measure is circle:
-        finish with "circle " + text_of(measure.r)
+        finish with "circle " + measure.r as text
     when measure is rect:
-        finish with "rect " + text_of(measure.w * measure.h)
+        finish with "rect " + (measure.w * measure.h) as text
     when measure is dot:
         finish with "dot"
     otherwise:
         finish with "something else"
 
 flow given s as shape and p as placed, gives list of integer:
-    finish with [(run area with s: s), (run area with s: p.at)]
+    set area to run area with s: s
+    set area_2 to run area with s: p.at
+    finish with [area, area_2]
 
 test "lists of choices kept in place" for listed:
     n: 40

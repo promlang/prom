@@ -31,7 +31,7 @@ Messages are printed in English so they are easy to search for. Each message com
 | E0114 | `ask`, `set`, `when`... placed outside a flow |
 | E0115 | `one of` used somewhere other than `answer is` |
 | E0116 | `when` does not test a name |
-| E0117 | `run ... with` inside a larger expression without parentheses: write `(run f with a: x) <= level` |
+| E0117 | `run` inside a larger value, in parentheses or not: `run` is only ever a whole value (core.md §5.6). Give its result a name first: `set size to run size with line: x`, then `if size <= level:`. `prom fmt` does this for you |
 | E0118 | `... with field: value` (a copy of a record) inside a larger value without parentheses: write `[(w with depth: 1)]`, `run f with w: (w with depth: 1)` |
 
 ## Project and declarations (E02xx)
@@ -107,6 +107,7 @@ Messages are printed in English so they are easy to search for. Each message com
 
 | Code | Meaning |
 |---|---|
+| W0120 | A built-in written the old way, as a call: `count(x)`, `value_or(x, d)`. The message names its phrase (`count of x`, `x otherwise d`, core.md §5.8). Old calls stop working in a later release; `prom fmt` rewrites them |
 | W0245 | A question, input or variable is named `answer`, which reads like `answer is ...`; pick a name that says what it holds |
 | W0262 | An answer is handled twice in `when` |
 | W0271 | Line after `finish` or `stop` that can never be reached |

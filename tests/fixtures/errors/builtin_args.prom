@@ -1,17 +1,17 @@
-# expect: E0250 E0253
+# expect: E0250 E0253 W0120
 # Built-ins for text, lists and files check how many values they get and what
 # type each one is.
 flow tidy source as text and n as integer, gives text:
-    set a to length(n)
+    set a to length of n
     set b to part(source, 1)
-    set c to join([1, 2], ",")
-    set d to item(source, 1)
+    set c to [1, 2] joined with ","
+    set d to source[1]
     set e to starts_with(source)
-    set f to read_file(n)
-    set g to text_of([source])
+    set f to read file n
+    set g to [source] as text
     set h to shout(source)
-    set i to is_letter(n)
-    set j to character_of(source)
+    set i to n is a letter
+    set j to character of source
     set k to normalize(source, source)
-    set l to integer_of(n)
-    finish with trim(source)
+    set l to n as integer
+    finish with source trimmed

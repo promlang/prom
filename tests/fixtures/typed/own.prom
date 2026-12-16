@@ -46,9 +46,9 @@ flow tally items as list of item, gives integer:
         when i.name is "skip":
             set total to total + 0
         otherwise:
-            set seen[i.name] to count(i.tags)
-            set total to total + count(i.tags)
-    finish with total + count(seen)
+            set seen[i.name] to count of i.tags
+            set total to total + count of i.tags
+    finish with total + count of seen
 
 # A list grown in a loop, left early by `stop`, `finish`, or a failure
 # (an index out of the list).
@@ -56,9 +56,9 @@ flow early items as list of item and n as integer, gives text:
     set names to []
     for each i in items:
         add i.name to names
-        if count(names) > 3:
+        if count of names > 3:
             stop with "too many"
-    if count(names) is 0:
+    if count of names is 0:
         finish with "none"
     set first to names[n]
     finish with first
@@ -69,7 +69,7 @@ flow both a as list of text, gives integer:
     together:
         set x to a + extra
         set y to extra
-    finish with count(x) + count(y)
+    finish with count of x + count of y
 
 # `with` on a boxed record made by the flow and moved: held once.
 flow with_once s as text, gives big:

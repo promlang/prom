@@ -407,6 +407,26 @@ const INLINE: &[(&str, &str)] = &[
         "flow f:\n    set a to s.a { x: 1, y: [b.c {}] }\n    set b to reply { m: \"x\" }.m\n    set c to (s.a) { x: 1 }\n    set d to f(x) { y: 1 }\n    set e to s.a { x: 1 } { y: 2 }\n    add s.b { } to list\n    finish with s.a {\n",
     ),
     (
+        "phrases for built-ins",
+        "flow f:\n    set a to count of l + 1\n    set b to sum of amount in order.lines\n    set c to t trimmed split by \" \" joined with \", \"\n    set d to characters 2 to length of t - 1 of t\n    set e to items (i + 1) to count of l of l\n    set g to n div 2 + n mod 3 * -k div (2)\n    set h to \"n = \" + n as text + x as number + y as integer\n    set i to l sorted by name\n    set j to (l sorted)[1] + first of l + last of keys of t\n    set k to t[\"a\"] otherwise u otherwise 0\n    set m to read file \"a.txt\" + read file p lowercased uppercased normalized decomposed\n    set o to character of 65 + lines of t + characters of t\n    if t starts with \"x\" and not t ends with y + z or t contains \"y\":\n        finish\n    if c is a letter or c is not a digit or c is a mark and c is not a mark:\n        finish\n    set p to (first of l).name + count of (a + b)\n    set q to not x otherwise no\n",
+    ),
+    (
+        "phrase words as names",
+        "flow f:\n    set items to [1]\n    set characters to items\n    set count to items - 1 + items[1] + characters(x) + items(2)\n    set read to file\n    set a to x is a\n    set b to x is a letter\n    set c to sorted + trimmed\n    set d to count + first + last\n    set e to items to\n    set f to read file to\n    set g to x as y\n    set h to x split y\n    set i to x joined y\n    set j to x starts y\n",
+    ),
+    (
+        "errors: phrases",
+        "flow f:\n    set a to sum of 1 in x\n    set b to sum of x on y\n    set c to characters 1 of t\n    set d to characters 1 to 2 t\n    set e to x sorted by 1\n    set g to x split by\n    set h to count of\n    set i to a starts with b is c\n    set j to x is a letter is y\n    set k to x is not a mark < 2\n    set m to a contains\n    set n to x otherwise\n    set o to items 1 to of l\n    set p to read file\n",
+    ),
+    (
+        "old calls of built-ins",
+        "flow f:\n    set a to count(x) + value_or(a, b) + shout(x) + part(t, 1)\n    set b to count(first(l))\n    set c to x.count(1)\n    set d to (count)(x)\n",
+    ),
+    (
+        "run inside a value",
+        "flow f:\n    set x to (run g)\n    set x to run g + 1\n    set x to run g.h with a: 1, b: 2\n    if (run g) and x:\n        finish\n    if run g with a: 1:\n        finish\n    finish with [run g]\n    set y to count of run g\n    set z to (run g with a: 1).b\n    add run g with a: 1 to l\n    for each i in run g:\n        finish\n    stop with run g\n    run g with a: (run h)\n",
+    ),
+    (
         "copies of records with `with`",
         "flow f:\n    set w to w with a: 1, b: c + 1\n    set w to (w with a: 1).b\n    finish with w.x with a: run g with b: 1\n    set y to -w with a: 1\n    set y to 1 + w with a: 1\n    if w with a: 1:\n        finish\n    set z to [(w with a: [1, 2]), w with a: 1]\n    stop with w with a: \"x\"\n    w with a: 1\n    add w with a: 1 to list\n    set q to w with\n    set q to w with a\n    set q to w with a:\n    set q to w with a: 1,\n    set q to run g with x: w with a: 1\n    pretend x is w with a: 1\n",
     ),
@@ -473,7 +493,7 @@ fn compare_all() {
     for code in [
         "E0001", "E0003", "E0004", "E0005", "E0006", "E0007", "E0100", "E0102", "E0103", "E0104",
         "E0107", "E0108", "E0109", "E0110", "E0112", "E0113", "E0114", "E0115", "E0116", "E0117",
-        "E0118",
+        "E0118", "W0120",
     ] {
         assert!(codes.contains_key(code), "no input has {code}");
     }

@@ -20,7 +20,7 @@ flow grown n as integer, gives list of integer:
     set total to 0
     for each x in xs:
         set total to total + x
-    finish with [count(xs), item(xs, 1), item(xs, 262144), item(xs, 262145), item(xs, n), total]
+    finish with [count of xs, xs[1], xs[262144], xs[262145], xs[n], total]
 
 # Lists held twice while they grow past 2 MB: each holder keeps what it
 # had; the copy made by adding to a held list is a list of its own.
@@ -33,7 +33,7 @@ flow held n as integer, gives list of integer:
         add 0 - i to a
     set again to a
     add 7 to again
-    finish with [count(kept), last(kept), count(a), last(a), count(again), last(again)]
+    finish with [count of kept, last of kept, count of a, last of a, count of again, last of again]
 
 # Large lists of texts and of records, made and let go round after round:
 # each round's list is made in the block the last let go, and must hold
@@ -43,19 +43,19 @@ flow rounds n as integer, gives list of integer:
     for each round from 1 to 4:
         set words to []
         set points to []
-        for each i from 1 to div(n, round):
-            add "word " + text_of(i + round) to words
+        for each i from 1 to n div round:
+            add "word " + (i + round) as text to words
             add point { x: i * round, tag: "a tag longer than fourteen bytes" } to points
         set letters to 0
         for each w in words:
-            set letters to letters + length(w)
+            set letters to letters + length of w
         set xs to 0
         for each p in points:
             set xs to xs + p.x
-        add count(words) to out
+        add count of words to out
         add letters to out
         add xs to out
-        add length(item(points, count(points)).tag) to out
+        add length of points[count of points].tag to out
     finish with out
 
 # A loop that stops while its list is past 2 MB.

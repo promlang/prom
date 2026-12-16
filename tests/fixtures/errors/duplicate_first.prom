@@ -16,5 +16,5 @@ flow g b as integer, gives integer:
 
 flow f t as ticket, gives text:
     set s to run g with a: t.subject
-    set u to run g with a: text_of(count(table of nowhere))
+    set u to run g with a: count of table of nowhere as text
     finish with s

@@ -20,13 +20,13 @@ box has:
 
 # Rounded down, by powers of two and others, on numbers below zero too.
 flow by_constants x as integer, gives list of integer:
-    set out to [div(x, 1), rem(x, 1), div(x, 2), rem(x, 2), div(x, 8), rem(x, 8)]
-    add div(x, 7) to out
-    add rem(x, 7) to out
-    add div(x, 1000) to out
-    add rem(x, 1000) to out
-    add div(x, 0 - 7) to out
-    add rem(x, 0 - 7) to out
+    set out to [x div 1, x mod 1, x div 2, x mod 2, x div 8, x mod 8]
+    add x div 7 to out
+    add x mod 7 to out
+    add x div 1000 to out
+    add x mod 1000 to out
+    add x div (0 - 7) to out
+    add x mod (0 - 7) to out
     finish with out
 
 flow all_by_constants, gives list of integer:
@@ -58,11 +58,11 @@ flow plus_minus_three x as integer, gives integer:
 # Many values given: past what machine registers hold, some through an
 # array of their addresses.
 flow many a1 as integer and a2 as text and a3 as point and a4 as yes/no and a5 as integer and a6 as point and a7 as point and a8 as text and a9 as integer and a10 as integer and a11 as box and a12 as integer and a13 as integer and a14 as text and a15 as integer and a16 as integer and a17 as point and a18 as integer, gives text:
-    set n to a1 + a3.x + a5 + a6.y + a7.vx + a9 + a10 + a12 + a13 + a15 + a16 + a17.vy + a18 + count(a11.items) + a11.corner.x
+    set n to a1 + a3.x + a5 + a6.y + a7.vx + a9 + a10 + a12 + a13 + a15 + a16 + a17.vy + a18 + count of a11.items + a11.corner.x
     set t to a2 + a8 + a14 + a3.tag + a6.tag + a7.tag + a17.tag + a11.name
     if a4:
-        finish with t + " " + text_of(n)
-    finish with text_of(n) + " " + t
+        finish with t + " " + n as text
+    finish with n as text + " " + t
 
 flow many_calls n as integer, gives list of text:
     set out to []
@@ -70,7 +70,7 @@ flow many_calls n as integer, gives list of text:
     set q to point { x: 10, y: 20, vx: 30, vy: 40, tag: "a tag longer than twenty-four bytes, kept apart" }
     set b to box { name: "bé", items: [1, 2, 3], corner: q }
     for each i from 1 to n:
-        add run many with a1: i, a2: "x", a3: p, a4: rem(i, 2) is 0, a5: i * 2, a6: q, a7: p, a8: "é", a9: 9, a10: 10, a11: b, a12: 12, a13: 13, a14: "fourteen", a15: 15, a16: 16, a17: q, a18: i to out
+        add run many with a1: i, a2: "x", a3: p, a4: i mod 2 is 0, a5: i * 2, a6: q, a7: p, a8: "é", a9: 9, a10: 10, a11: b, a12: 12, a13: 13, a14: "fourteen", a15: 15, a16: 16, a17: q, a18: i to out
     finish with out
 
 # Records given and given back, changed with `with`.
@@ -83,7 +83,7 @@ flow moved p as point, gives point:
 flow moves n as integer, gives list of integer:
     set ps to []
     for each i from 1 to 20:
-        add point { x: rem(i * 37, 100), y: i, vx: rem(i, 7) - 3, vy: 1, tag: "t" } to ps
+        add point { x: (i * 37) mod 100, y: i, vx: i mod 7 - 3, vy: 1, tag: "t" } to ps
     for each round from 1 to n:
         set next to []
         for each p in ps:
@@ -92,7 +92,7 @@ flow moves n as integer, gives list of integer:
     set out to []
     for each p in ps:
         add p.x * 1000 + p.y to out
-        add length(p.tag) to out
+        add length of p.tag to out
     finish with out
 
 flow is_big x as integer, gives yes/no:
@@ -109,23 +109,26 @@ flow bigs n as integer, gives integer:
 # deep.
 flow down_with xs as list of integer and n as integer, gives integer:
     if n is 0:
-        finish with count(xs)
-    finish with (run down_with with xs: xs + [n], n: n - 1) + 1
+        finish with count of xs
+    set down_with to run down_with with xs: xs + [n], n: n - 1
+    finish with down_with + 1
 
 flow fib n as integer, gives integer:
     if n < 2:
         finish with n
-    finish with (run fib with n: n - 1) + (run fib with n: n - 2)
+    set fib to run fib with n: n - 1
+    set fib_2 to run fib with n: n - 2
+    finish with fib + fib_2
 
 flow sorted_all, gives list of text:
-    set ints to sort([5, 0 - 3, 12, 5, 0, 9223372036854775807, 0 - 9223372036854775807, 7])
+    set ints to [5, 0 - 3, 12, 5, 0, 9223372036854775807, 0 - 9223372036854775807, 7] sorted
     set out to []
     for each i in ints:
-        add text_of(i) to out
-    for each t in sort(["pear", "Apple", "apple", "é", "e", "", "pear", "a text longer than twenty-four bytes"]):
+        add i as text to out
+    for each t in ["pear", "Apple", "apple", "é", "e", "", "pear", "a text longer than twenty-four bytes"] sorted:
         add "[" + t + "]" to out
     set none to []
-    add text_of(count(sort(none + [1]))) to out
+    add count of ((none + [1]) sorted) as text to out
     finish with out
 
 test "div and rem by constants, rounded down" for all_by_constants:

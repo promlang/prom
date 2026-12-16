@@ -21,7 +21,7 @@ flow step b as body, gives body:
 flow rounds n as integer, gives list of integer:
     set bodies to []
     for each i from 1 to 9:
-        add body { x: i * 11, y: i, vx: rem(i, 5) - 2, bounces: 0 } to bodies
+        add body { x: i * 11, y: i, vx: i mod 5 - 2, bounces: 0 } to bodies
     set a to { x: 50, y: 0, vx: 7, bounces: 0, colour: "red" }
     set b to { x: 3, y: 1, vx: -9, bounces: 2, size: 4, label: "a label longer than fourteen bytes" }
     add a to bodies
@@ -72,12 +72,12 @@ flow holders n as integer, gives list of list of integer:
         add i * i to b
         add i to twice
         add 0 - i to twice
-        if rem(i, 3) is 0:
+        if i mod 3 is 0:
             add i to some
     set chars to []
-    for each c in characters("añb"):
+    for each c in characters of "añb":
         add c to chars
-    finish with [kept, a, b, twice, some, [count(chars)]]
+    finish with [kept, a, b, twice, some, [count of chars]]
 
 # A loop that stops partway, its list made with room for every round.
 flow partway n as integer, gives list of integer:
@@ -123,11 +123,11 @@ flow roomy n as integer, gives list of integer:
     set d to []
     for each i from 1 to n:
         add i to d
-        if rem(i, 2) is 0:
+        if i mod 2 is 0:
             add 0 - i to d
     set ta to run total with xs: a
     set td to run total with xs: d
-    finish with [count(none), count(a), ta, count(b), count(kept)] + c + [count(d), td]
+    finish with [count of none, count of a, ta, count of b, count of kept] + c + [count of d, td]
 
 flow roomy_fails n as integer, gives list of integer:
     set out to []
