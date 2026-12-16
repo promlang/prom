@@ -11,7 +11,7 @@ line has:
 invoice has:
     vendor: text
     tax_code: text, optional   "Mã số thuế người bán"
-    lines: list of line
+    items: list of line
     subtotal: number      "Cộng tiền hàng chưa VAT"
     vat: number           "Tiền thuế GTGT"
     total: number         "Tổng tiền thanh toán"
@@ -39,20 +39,20 @@ flow process document as text, gives result:
         Trường nào không có trên hóa đơn thì để trống.
 
     # Fixed checks: no AI call, the same result on every run.
-    if sum of amount in extracted.lines is not extracted.subtotal:
+    if sum of amount in items of extracted is not subtotal of extracted:
         stop with "Tổng các dòng không khớp với cộng tiền hàng"
-    if extracted.subtotal + extracted.vat is not extracted.total:
+    if subtotal of extracted + vat of extracted is not total of extracted:
         stop with "Cộng tiền hàng và thuế không khớp với tổng thanh toán"
 
-    set booked to []
-    for each item in extracted.lines:
-        ask account about item and extracted.vendor, answer is account_type, using fast:
+    set booked to an empty list
+    for each item in items of extracted:
+        ask account about item and vendor of extracted, answer is account_type, using fast:
             Xếp dòng hàng này vào tài khoản chi phí phù hợp nhất.
         add { line: item, account: account } to booked
 
     finish with result:
-        vendor: extracted.vendor
-        total: extracted.total
+        vendor: vendor of extracted
+        total: total of extracted
         booked: booked
 
 
@@ -61,7 +61,7 @@ test "an invoice whose lines do not add up is rejected (offline)":
     pretend extracted is invoice:
         vendor: "Công ty A"
         tax_code: missing
-        lines: [{ description: "Giấy A4", quantity: 10, unit_price: 50_000, amount: 500_000 }]
+        items: [{ description: "Giấy A4", quantity: 10, unit_price: 50_000, amount: 500_000 }]
         subtotal: 600_000
         vat: 60_000
         total: 660_000
@@ -72,7 +72,7 @@ test "a two-line invoice asks for an account twice (offline)":
     pretend extracted is invoice:
         vendor: "Công ty B"
         tax_code: "0101234567"
-        lines: [
+        items: [
             { description: "Giấy A4", quantity: 10, unit_price: 50_000, amount: 500_000 },
             { description: "Bản quyền phần mềm 1 năm", quantity: 1, unit_price: 2_000_000, amount: 2_000_000 }
         ]

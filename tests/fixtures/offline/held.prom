@@ -38,70 +38,70 @@ over has:
 # A recursive descent over codes, as bench/typed/kernels.prom's `descend`:
 # `parsed` made and given back by every call.
 flow primary codes as list of text and s as spot, gives parsed:
-    if s.at > count of codes:
-        finish with { ok: no, next: { at: s.at, errors: s.errors + ["the end, too soon for a value"] }, node: { kind: "none", at: s.at, value: 0 } }
-    set c to codes[s.at]
+    if at of s is more than count of codes:
+        finish with { ok: no, next: { at: at of s, errors: errors of s + ["the end, too soon for a value"] }, node: { kind: "none", at: at of s, value: 0 } }
+    set c to item (at of s) of codes
     if c is "(":
-        set inner to run sum with s: { at: s.at + 1, errors: s.errors }
-        if not inner.ok:
+        set inner to run sum with s: { at: at of s + 1, errors: errors of s }
+        if not ok of inner:
             finish with inner
-        if inner.next.at > count of codes or codes[inner.next.at] is not ")":
-            finish with { ok: no, next: { at: inner.next.at, errors: inner.next.errors + ["expected ) to close a group"] }, node: inner.node }
-        finish with { ok: yes, next: { at: inner.next.at + 1, errors: inner.next.errors }, node: inner.node }
+        if at of next of inner is more than count of codes or item (at of next of inner) of codes is not ")":
+            finish with { ok: no, next: { at: at of next of inner, errors: errors of next of inner + ["expected ) to close a group"] }, node: node of inner }
+        finish with { ok: yes, next: { at: at of next of inner + 1, errors: errors of next of inner }, node: node of inner }
     if c is "+" or c is "*" or c is ")":
-        finish with { ok: no, next: { at: s.at, errors: s.errors + ["expected a value, found " + c] }, node: { kind: "none", at: s.at, value: 0 } }
-    finish with { ok: yes, next: { at: s.at + 1, errors: s.errors }, node: { kind: "a number written out long", at: s.at, value: length of c } }
+        finish with { ok: no, next: { at: at of s, errors: errors of s + ["expected a value, found " + c] }, node: { kind: "none", at: at of s, value: 0 } }
+    finish with { ok: yes, next: { at: at of s + 1, errors: errors of s }, node: { kind: "a number written out long", at: at of s, value: length of c } }
 
 flow product codes as list of text and s as spot, gives parsed:
     set left to run primary
-    if not left.ok:
+    if not ok of left:
         finish with left
     set going to yes
     repeat while going:
-        if left.next.at <= count of codes and codes[left.next.at] is "*":
-            set right to run primary with s: { at: left.next.at + 1, errors: left.next.errors }
-            if not right.ok:
+        if at of next of left is at most count of codes and item (at of next of left) of codes is "*":
+            set right to run primary with s: { at: at of next of left + 1, errors: errors of next of left }
+            if not ok of right:
                 finish with right
-            set left to { ok: yes, next: right.next, node: { kind: "mul", at: left.node.at, value: left.node.value * right.node.value } }
+            set left to { ok: yes, next: next of right, node: { kind: "mul", at: at of node of left, value: value of node of left * value of node of right } }
         else:
             set going to no
     finish with left
 
 flow sum codes as list of text and s as spot, gives parsed:
     set left to run product
-    if not left.ok:
+    if not ok of left:
         finish with left
     set going to yes
     repeat while going:
-        if left.next.at <= count of codes and codes[left.next.at] is "+":
-            set right to run product with s: { at: left.next.at + 1, errors: left.next.errors }
-            if not right.ok:
+        if at of next of left is at most count of codes and item (at of next of left) of codes is "+":
+            set right to run product with s: { at: at of next of left + 1, errors: errors of next of left }
+            if not ok of right:
                 finish with right
-            set left to { ok: yes, next: right.next, node: { kind: "add", at: left.node.at, value: left.node.value + right.node.value } }
+            set left to { ok: yes, next: next of right, node: { kind: "add", at: at of node of left, value: value of node of left + value of node of right } }
         else:
             set going to no
     finish with left
 
 flow parse codes as list of text, gives parsed:
-    finish with run sum with s: { at: 1, errors: [] }
+    finish with run sum with s: { at: 1, errors: an empty list }
 
 # The value of each, its kind and where it stopped, as text.
 flow parse_all inputs as list of list of text, gives list of text:
-    set out to []
+    set out to an empty list
     for each codes in inputs:
         set p to run parse with codes: codes
-        set line to p.node.kind + " " + p.node.value as text + " at " + p.next.at as text
-        if not p.ok:
-            set line to line + ": " + p.next.errors[1]
+        set line to kind of node of p + " " + value of node of p as text + " at " + at of next of p as text
+        if not ok of p:
+            set line to line + ": " + item 1 of errors of next of p
         add line to out
     finish with out
 
 # Kept in lists and a table, compared with `is`, changed with `with`.
 flow held n as integer, gives list of text:
-    set all to []
+    set all to an empty list
     set by to table of parsed
     for each i from 1 to n:
-        set p to { ok: i mod 3 is not 0, next: { at: i, errors: [] }, node: { kind: "k" + i mod 4 as text, at: i, value: i * i } }
+        set p to { ok: i mod 3 is not 0, next: { at: i, errors: an empty list }, node: { kind: "k" + i mod 4 as text, at: i, value: i * i } }
         if i mod 5 is 0:
             set p to p with node: { kind: "changed to a longer kind than fits", at: i, value: 0 }
         if i mod 2 is 0:
@@ -113,20 +113,20 @@ flow held n as integer, gives list of text:
         for each q in all:
             if p is q:
                 set same to same + 1
-    set out to [count of all as text, same as text]
+    set out to count of all as text, same as text
     for each p in all:
-        if p.ok:
-            add p.node.kind + "/" + count of p.next.errors as text to out
+        if ok of p:
+            add kind of node of p + "/" + count of errors of next of p as text to out
     for each k in keys of by:
         set p to by[k]
         if p is not missing:
-            add k + "=" + p.node.kind to out
+            add k + "=" + kind of node of p to out
     finish with out
 
 # Exactly 80 bytes, and a byte more: an optional text left out, given,
 # and `missing`.
 flow edges n as integer, gives list of edge:
-    set out to []
+    set out to an empty list
     for each i from 1 to n:
         set e to { a: "a" + i as text, b: "a text longer than fourteen bytes " + i as text, d: i }
         if i mod 2 is 0:
@@ -137,12 +137,12 @@ flow edges n as integer, gives list of edge:
     finish with out
 
 flow overs n as integer, gives list of text:
-    set out to []
+    set out to an empty list
     for each e in run edges with n: n:
-        set o to over { a: e.a, b: e.b, c: e.c, d: e.d, e: e.d mod 2 is 0 }
-        set t to o.a + "|" + o.e as text
-        if o.c is not missing:
-            set t to t + "|" + o.c
+        set o to over { a: a of e, b: b of e, c: c of e, d: d of e, e: d of e mod 2 is 0 }
+        set t to a of o + "|" + e of o as text
+        if c of o is not missing:
+            set t to t + "|" + c of o
         add t to out
     finish with out
 
@@ -150,12 +150,12 @@ holder has:
     last: parsed, optional
 
 flow optional_held n as integer, gives list of integer:
-    set out to []
+    set out to an empty list
     set h to holder {}
     for each i from 1 to n:
         set last to h.last
         if last is not missing:
-            add last.node.value to out
+            add value of node of last to out
         if i mod 3 is 0:
             set h to h with last: missing
         else:
@@ -166,31 +166,31 @@ flow optional_held n as integer, gives list of integer:
 flow fails n as integer, gives integer:
     set p to { ok: yes, next: { at: n, errors: ["one", "two"] }, node: { kind: "held when it fails, longer", at: n, value: n } }
     set q to p with node: { kind: "another one held when it fails", at: 0, value: 0 }
-    set all to [p, q]
-    finish with count of all + p.next.errors[n]
+    set all to p, q
+    finish with count of all + item n of errors of next of p
 
 flow given p as parsed and e as edge, gives parsed:
-    finish with p with node: { kind: e.b, at: e.d, value: p.node.value + count of p.next.errors }
+    finish with p with node: { kind: b of e, at: d of e, value: value of node of p + count of errors of next of p }
 
 test "a recursive descent giving them back" for parse_all:
-    inputs: [["1"], ["1", "+", "22", "*", "(", "333", "+", "4444", ")"], ["(", "1", "+"], ["1", "*", ")"], ["(", "1", "1"], []]
-    expect result: ["a number written out long 1 at 2", "add 15 at 10", "none 0 at 4: the end, too soon for a value", "none 0 at 3: expected a value, found )", "a number written out long 1 at 3: expected ) to close a group", "none 0 at 1: the end, too soon for a value"]
+    inputs: ["1"], ["1", "+", "22", "*", "(", "333", "+", "4444", ")"], ["(", "1", "+"], ["1", "*", ")"], ["(", "1", "1"] and an empty list
+    expect result: "a number written out long 1 at 2", "add 15 at 10", "none 0 at 4: the end, too soon for a value", "none 0 at 3: expected a value, found )", "a number written out long 1 at 3: expected ) to close a group" and "none 0 at 1: the end, too soon for a value"
 
 test "held in lists and a table, compared and changed" for held:
     n: 12
-    expect result: ["12", "12", "k1/0", "k2/2", "k0/2", "changed to a longer kind than fits/0", "k3/0", "k0/2", "changed to a longer kind than fits/2", "k3/0", "p0=k0", "p1=changed to a longer kind than fits", "p2=k3"]
+    expect result: "12", "12", "k1/0", "k2/2", "k0/2", "changed to a longer kind than fits/0", "k3/0", "k0/2", "changed to a longer kind than fits/2", "k3/0", "p0=k0", "p1=changed to a longer kind than fits" and "p2=k3"
 
 test "exactly 80 bytes" for edges:
     n: 3
-    expect result: [{ a: "a1", b: "a text longer than fourteen bytes 1", d: 1 }, { a: "a2", b: "a text longer than fourteen bytes 2", c: "c2", d: 2 }, { a: "a3", b: "a text longer than fourteen bytes 3", c: missing, d: 3 }]
+    expect result: { a: "a1", b: "a text longer than fourteen bytes 1", d: 1 }, { a: "a2", b: "a text longer than fourteen bytes 2", c: "c2", d: 2 } and { a: "a3", b: "a text longer than fourteen bytes 3", c: missing, d: 3 }
 
 test "a byte more" for overs:
     n: 6
-    expect result: ["a1|no", "a2|yes|c2", "a3|no", "a4|yes|c4", "a5|no", "a6|yes"]
+    expect result: "a1|no", "a2|yes|c2", "a3|no", "a4|yes|c4", "a5|no" and "a6|yes"
 
 test "in an optional value" for optional_held:
     n: 8
-    expect result: [1, 2, 4, 5, 7]
+    expect result: 1, 2, 4, 5 and 7
 
 test "dropped when the flow fails (fails on purpose)" for fails:
     n: 3

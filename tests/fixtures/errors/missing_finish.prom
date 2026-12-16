@@ -1,4 +1,4 @@
 # expect: E0270
 flow f amount as number, gives text:
-    if amount > 10:
+    if amount is more than 10:
         finish with "big"

@@ -20,20 +20,20 @@ spot has:
 
 # Each comparison of `a` and `b` in a branch of its own.
 flow branches a as integer and b as integer, gives list of text:
-    set out to []
-    if a < b:
+    set out to an empty list
+    if a is less than b:
         add "<" to out
-    if a <= b:
+    if a is at most b:
         add "<=" to out
-    if a > b:
+    if a is more than b:
         add ">" to out
-    if a >= b:
+    if a is at least b:
         add ">=" to out
     if a is b:
         add "is" to out
     if a is not b:
         add "is not" to out
-    if not (a < b):
+    if not (a is less than b):
         add "not <" to out
     finish with out
 
@@ -44,44 +44,44 @@ flow walked a as integer and b as integer, gives list of integer:
     set above to 0
     set x to b
     for each i from 1 to 5:
-        if x < a:
+        if x is less than a:
             set below to below + 1
         if x is a:
             set same to same + 1
-        if x > a:
+        if x is more than a:
             set above to above + 1
         set x to x + 1
-    finish with [below, same, above]
+    finish with below, same and above
 
 # A spot threaded through flows, its list of errors empty almost always:
 # the empty list given, kept in records and lists, copied and let go many
 # times, and added to now and then (a list of its own each time).
 flow step s as spot and i as integer, gives spot:
     if i mod 7 is 0:
-        finish with { at: s.at + 1, errors: s.errors + ["seven " + i as text] }
-    finish with { at: s.at + 1, errors: s.errors }
+        finish with { at: at of s + 1, errors: errors of s + ["seven " + i as text] }
+    finish with { at: at of s + 1, errors: errors of s }
 
 flow empties n as integer, gives list of integer:
-    set s to spot { at: 0, errors: [] }
-    set kept to []
-    set fresh to []
+    set s to spot { at: 0, errors: an empty list }
+    set kept to an empty list
+    set fresh to an empty list
     for each i from 1 to n:
         set s to run step with s: s, i: i
         add s to kept
-        add spot { at: i, errors: [] } to fresh
+        add spot { at: i, errors: an empty list } to fresh
     set errors to 0
     for each k in kept:
-        set errors to errors + count of k.errors
+        set errors to errors + count of errors of k
     set grown to 0
     for each f in fresh:
-        set e to f.errors
+        set e to errors of f
         add "one" to e
-        set grown to grown + count of e + count of f.errors
-    finish with [count of kept, errors, count of s.errors, s.at, grown]
+        set grown to grown + count of e + count of errors of f
+    finish with count of kept, errors, count of errors of s, at of s and grown
 
 # Options without fields among options with them, held in lists and let go.
 flow dots n as integer, gives list of integer:
-    set all to []
+    set all to an empty list
     for each i from 1 to n:
         set k to i mod 2
         when k is 0:
@@ -95,14 +95,14 @@ flow dots n as integer, gives list of integer:
         when s is dot:
             set dots to dots + 1
         when s is circle:
-            set rs to rs + s.r
-    finish with [count of all, dots, rs]
+            set rs to rs + r of s
+    finish with count of all, dots and rs
 
 # Two lists grown past 2 MB by runs of `add`s, texts short and long and
 # integers, then read back whole.
 flow quarters n as integer, gives list of integer:
-    set codes to []
-    set values to []
+    set codes to an empty list
+    set values to an empty list
     for each i from 1 to n:
         add "int" to codes
         add i to values
@@ -112,71 +112,71 @@ flow quarters n as integer, gives list of integer:
         add i * 2 to values
     set long to 0
     for each c in codes:
-        if length of c > 14:
+        if length of c is more than 14:
             set long to long + 1
     set total to 0
     for each v in values:
         set total to total + v
-    finish with [count of codes, count of values, long, total, length of codes[3 * n], values[3 * n - 2]]
+    finish with count of codes, count of values, long, total, length of item 3 * n of codes and item 3 * n - 2 of values
 
 test "2^53 + 1 and 2^53: the same number" for branches:
     a: 9007199254740993
     b: 9007199254740992
-    expect result: ["<=", ">=", "is", "not <"]
+    expect result: "<=", ">=", "is" and "not <"
 
 test "2^53 and 2^53 + 1: the same number" for branches:
     a: 9007199254740992
     b: 9007199254740993
-    expect result: ["<=", ">=", "is", "not <"]
+    expect result: "<=", ">=", "is" and "not <"
 
 test "2^53 + 2 and 2^53" for branches:
     a: 9007199254740994
     b: 9007199254740992
-    expect result: [">", ">=", "is not", "not <"]
+    expect result: ">", ">=", "is not" and "not <"
 
 test "below -2^53: the same number" for branches:
     a: -9007199254740993
     b: -9007199254740992
-    expect result: ["<=", ">=", "is", "not <"]
+    expect result: "<=", ">=", "is" and "not <"
 
 test "the largest integers: the same number" for branches:
     a: 9223372036854775807
     b: 9223372036854775806
-    expect result: ["<=", ">=", "is", "not <"]
+    expect result: "<=", ">=", "is" and "not <"
 
 test "the smallest and the largest" for branches:
     a: -9223372036854775807
     b: 9223372036854775807
-    expect result: ["<", "<=", "is not"]
+    expect result: "<", "<=" and "is not"
 
 test "small integers" for branches:
     a: 3
     b: 5
-    expect result: ["<", "<=", "is not"]
+    expect result: "<", "<=" and "is not"
 
 test "equal integers" for branches:
     a: 5
     b: 5
-    expect result: ["<=", ">=", "is", "not <"]
+    expect result: "<=", ">=", "is" and "not <"
 
 test "walked past a small integer" for walked:
     a: 10
     b: 8
-    expect result: [2, 1, 2]
+    expect result: 2, 1 and 2
 
 test "walked past 2^53" for walked:
     a: 9007199254740993
     b: 9007199254740990
-    expect result: [2, 2, 1]
+    expect result: 2, 2 and 1
 
 test "the empty list given around" for empties:
     n: 50
-    expect result: [50, 161, 7, 50, 50]
+    expect result: 50, 161, 7, 50 and 50
 
 test "options without fields" for dots:
     n: 1000
-    expect result: [1000, 500, 250000]
+    expect result: 1000, 500 and 250000
 
 test "large lists grown by runs of adds" for quarters:
     n: 150000
-    expect result: [450000, 450000, 150000, 33750225000, 33, 150000]
+    expect result: 450000, 450000, 150000, 33750225000, 33 and 150000

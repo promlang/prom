@@ -1,14 +1,17 @@
 //! `prom fmt`: rewrites the forms prom 0.16 retired into the ones that
-//! replace them (spec/core.md §5.8 and §5.6), leaving every other byte of
-//! the file as it was.
+//! replace them (spec/core.md §5.8 and §5.6), and the symbols into their
+//! words, leaving every other byte of the file as it was.
 //!
 //! It works in two passes over each file:
 //!
 //! 1. **`run` inside a value.** A `run` that is part of a larger value
 //!    (`if (run check with x: y) and z:`) moves to a line of its own above
-//!    the statement, `set check to run check with x: y`, and the value uses
-//!    the name. A `run` on the right of `and` or `or` runs only when the
-//!    left side lets it, as before: the two sides go through a yes/no name,
+//!    the statement, `set total to run total_of with x: y` (named with the
+//!    noun of the flow's name, [`noun_of`]), and the value uses the name. A
+//!    `run` on the right of `and` or `or` runs only when the left side lets
+//!    it, as before: in an `if` with no `else`, `if a and (run g) > 1:`
+//!    becomes `if a:`, the `run`, then `if g > 1:` around the block, one
+//!    level deeper; elsewhere the two sides go through a yes/no name,
 //!    `set ok to z`, `if ok:` + the `run`. In `repeat while`, the lines
 //!    above the loop are repeated at the end of its body, so the condition
 //!    is worked out again before each round. Three cases are left for a
@@ -18,9 +21,14 @@
 //!    phrase, `count of x`, with parentheses only where the phrase would
 //!    otherwise be read differently. `part` becomes `characters a to b of t`
 //!    on text and `items a to b of l` on a list: the checker's types (of the
-//!    whole project, after pass 1) tell which.
+//!    whole project, after pass 1) tell which. The same pass writes the
+//!    symbols in words (PROM-114): `a.b` as `b of a`, `l[i]` as `item i of
+//!    l` (on a list), `[]` as `an empty list`, `[a, b]` as `a, b` where it is
+//!    the whole value of a line, and `> < >= <= == !=` as `is more than`,
+//!    ... A field named like a phrase word, a module path, a table's key and
+//!    the fields of a test keep their symbols.
 //!
-//! Neither pass changes what a program does.
+//! Neither pass changes what a program does: a word form is the same tree.
 
 use crate::ast::*;
 use crate::lexer::{self, Tok, Token};
@@ -207,6 +215,14 @@ impl Toks {
             && self.toks[j].2 == ')'
             // Not the parentheses of a call: `count(x)`.
             && !(i > 1 && matches!(self.toks[i - 2].2, 'i' | ')' | ']'))
+    }
+
+    /// Whether `(start, end)` is right inside a pair of parentheses, those
+    /// of a call too.
+    fn in_parens(&self, start: usize, end: usize) -> bool {
+        let i = self.first_at(start);
+        let j = self.first_at(end);
+        i > 0 && self.toks[i - 1].2 == '(' && j < self.toks.len() && self.toks[j].2 == ')'
     }
 
     /// [`Toks::balanced`], with the parentheses around the value too.
@@ -460,6 +476,9 @@ impl Hoister<'_> {
         }
         let start = self.stmt_start(s);
         self.in_use.clear();
+        if !in_together && self.nested_if(s, start) {
+            return;
+        }
         // `set going to c is "_" or (run is_digit with c: c)`: `going` is
         // worked out in place, by the lines of `lazy`.
         if let Stmt::Set { name, value } = s
@@ -613,6 +632,102 @@ impl Hoister<'_> {
                 });
             }
         }
+    }
+
+    /// `if a and (run g) > 1:` with no `else`, its block on the lines
+    /// below: the `run` goes inside an `if a:`, and the block one level
+    /// deeper, under `if g > 1:`. This keeps the right side from running
+    /// when the left one is `no`, as `and` does, without a yes/no name.
+    /// Gives `false`, changing nothing, when the statement is not such an
+    /// `if`, or when a line of its block changes too.
+    fn nested_if(&mut self, s: &Stmt, start: usize) -> bool {
+        let Stmt::If {
+            cond,
+            then,
+            otherwise: None,
+            end,
+            ..
+        } = s
+        else {
+            return false;
+        };
+        let ExprKind::Binary(BinOp::And, l, r) = &cond.kind else {
+            return false;
+        };
+        let ls = line_start(self.text, start);
+        let indent = &self.text[ls..start];
+        if !has_run(r) || has_run(l) || !indent.trim().is_empty() {
+            return false;
+        }
+        let (cs, ce) = self.toks.grouped(cond.span);
+        // The `:` right after the condition, then the end of the line.
+        let rest = &self.text[ce..];
+        let colon = ce + rest.len() - rest.trim_start_matches(' ').len();
+        if !self.text[colon..].starts_with(':')
+            || !self.text[colon + 1..]
+                .trim_start_matches(' ')
+                .starts_with(['\n', '\r', '#'])
+        {
+            return false;
+        }
+        if then.is_empty() {
+            return false;
+        }
+        let body_start = self.text[colon..]
+            .find('\n')
+            .map_or(self.text.len(), |i| colon + i + 1);
+        let body_end = end.end as usize;
+        if body_start >= body_end
+            || self
+                .edits
+                .iter()
+                .any(|e| e.end > body_start && e.start < body_end)
+        {
+            return false;
+        }
+        let mut pre = Lines::new();
+        let Ok(right) = self.rewrite(r, &mut pre, 0) else {
+            return false;
+        };
+        let (l_start, l_end) = self.toks.grouped(l.span);
+        let left = self.text[l_start..l_end].to_string();
+        let inner = format!("{indent}{}", self.unit);
+        let mut lines = String::new();
+        for (depth, l) in &pre {
+            lines.push('\n');
+            lines.push_str(&inner);
+            for _ in 0..*depth {
+                lines.push_str(&self.unit);
+            }
+            lines.push_str(l);
+        }
+        lines.push_str(&format!("\n{inner}if {right}:"));
+        self.edits.push(Edit {
+            start: cs,
+            end: ce,
+            text: left,
+        });
+        self.edits.push(Edit {
+            start: colon + 1,
+            end: colon + 1,
+            text: lines,
+        });
+        // The block, one level deeper.
+        let mut at = body_start;
+        while at < body_end {
+            let line_end = self.text[at..]
+                .find('\n')
+                .map_or(self.text.len(), |i| at + i);
+            if !self.text[at..line_end].trim().is_empty() {
+                self.edits.push(Edit {
+                    start: at,
+                    end: at,
+                    text: self.unit.clone(),
+                });
+            }
+            at = line_end + 1;
+        }
+        true
     }
 
     /// The lines of `pre`, at `indent`, each ending with a new line.
@@ -813,14 +928,17 @@ impl Hoister<'_> {
         Ok(flag)
     }
 
-    /// A new name for the result of `run target` (the flow's own name), or
-    /// for a yes/no value (`target` empty: `ok`). The same name is used
-    /// again for the same flow; never one written in the flow.
+    /// A new name for the result of `run target` (a noun from the flow's
+    /// name, [`noun_of`]), or for a yes/no value (`target` empty: `ok`).
+    /// The same name is used again for the same flow; never one written in
+    /// the flow.
     fn temp(&mut self, target: &str) -> String {
+        let noun;
         let base = if target.is_empty() {
             "ok"
         } else {
-            target.rsplit('.').next().unwrap_or(target)
+            noun = noun_of(target.rsplit('.').next().unwrap_or(target));
+            &noun
         };
         let mut n = 1;
         loop {
@@ -850,6 +968,72 @@ impl Hoister<'_> {
     }
 }
 
+/// A name for the result of the flow `flow`: the noun in its name, so
+/// that the line reads `set total to run total_of`, `set step to run
+/// find_step`. Words before or after it that say what the flow does
+/// (`_of`, `check_`, `find_`, ...) are left out; a name that would read
+/// as a phrase word (`first`, `count`), a type (`text`) or that is empty
+/// keeps the flow's name.
+fn noun_of(flow: &str) -> String {
+    const AFTER: &[&str] = &["_of", "_at", "_for", "_in", "_from", "_with"];
+    const BEFORE: &[&str] = &[
+        "get_",
+        "make_",
+        "find_",
+        "read_",
+        "check_",
+        "parse_",
+        "build_",
+        "compute_",
+        "load_",
+        "fetch_",
+        "look_up_",
+        "work_out_",
+        "count_",
+        "list_",
+    ];
+    let mut noun = flow;
+    for a in AFTER {
+        if let Some(x) = noun.strip_suffix(a) {
+            noun = x;
+            break;
+        }
+    }
+    for b in BEFORE {
+        if let Some(x) = noun.strip_prefix(b) {
+            noun = x;
+            break;
+        }
+    }
+    let usable = !noun.is_empty()
+        && !noun.starts_with(|c: char| c.is_ascii_digit())
+        && !crate::lexer::is_keyword(noun)
+        && !parser::continues_a_value(noun)
+        && !matches!(
+            noun,
+            "count"
+                | "length"
+                | "first"
+                | "last"
+                | "keys"
+                | "lines"
+                | "characters"
+                | "character"
+                | "sum"
+                | "item"
+                | "items"
+                | "read"
+                | "table"
+                | "run"
+                | "an"
+                | "text"
+                | "number"
+                | "integer"
+                | "list"
+        );
+    if usable { noun } else { flow }.to_string()
+}
+
 // ---------- pass 2: old calls ----------
 
 /// How tightly a value holds together, for parentheses (spec/core.md §5.8):
@@ -867,9 +1051,15 @@ const OF: i32 = 9;
 const TERM: i32 = 10;
 /// `run ... with` and `w with f: v`: only a whole value.
 const WHOLE: i32 = -1;
+/// A position of `item i of l` or `characters a to b of t`: a value with
+/// `+ - * /` where a name before `of` is a name, so a field written in
+/// words needs parentheses there (spec/core.md §5.8).
+const POSITION: i32 = 11;
 
 fn level(e: &Expr) -> i32 {
     match &e.kind {
+        ExprKind::Field(b, f) if f.span.start < b.span.start => OF,
+        ExprKind::Index(b, _) if e.span.start < b.span.start => OF,
         ExprKind::Binary(op, _, _) => match op {
             BinOp::Or => OR,
             BinOp::And => AND,
@@ -918,6 +1108,9 @@ fn wanted(e: &Expr) -> Vec<i32> {
         },
         ExprKind::Unary(UnOp::Not, _) => vec![NOT],
         ExprKind::Unary(UnOp::Neg, _) => vec![UNARY],
+        // `name of x`, `item i of l`: in words.
+        ExprKind::Field(b, f) if f.span.start < b.span.start => vec![OF],
+        ExprKind::Index(b, _) if e.span.start < b.span.start => vec![OF, POSITION],
         ExprKind::Field(..) => vec![TERM],
         ExprKind::Index(..) => vec![TERM, OR],
         ExprKind::Has(..) => vec![ADDITIVE, ADDITIVE],
@@ -937,6 +1130,13 @@ struct Phraser<'a> {
     toks: Toks,
     types: Option<&'a Types>,
     left: Vec<String>,
+    /// The names the current flow makes values with (inputs, `set`,
+    /// `ask`, loops): a field of one of them is written in words, a
+    /// dotted name that starts with anything else (`step.done`, an option
+    /// of a choice) is not.
+    values: HashSet<String>,
+    /// In a test: only comparisons and lists are written in words there.
+    in_test: bool,
 }
 
 /// Pass 2 on one file: each call of a built-in becomes its phrase.
@@ -952,14 +1152,22 @@ fn rewrite_calls(
         toks: Toks::new(&tokens),
         types,
         left: vec![],
+        values: HashSet::new(),
+        in_test: false,
     };
     let mut edits = vec![];
     for d in &ast.decls {
         match d {
-            Decl::Flow(f) => p.block(&f.body, &mut edits),
+            Decl::Flow(f) => {
+                p.values = value_names(f);
+                p.in_test = false;
+                p.block(&f.body, &mut edits);
+            }
             Decl::Test(t) => {
+                p.values.clear();
+                p.in_test = true;
                 for (_, v) in &t.inputs {
-                    p.patch(v, OR, &mut edits);
+                    p.line_value(v, &mut edits);
                 }
                 for pr in &t.pretends {
                     for v in &pr.values {
@@ -967,7 +1175,7 @@ fn rewrite_calls(
                     }
                 }
                 if let Some(v) = &t.expect_result {
-                    p.patch(v, OR, &mut edits);
+                    p.line_value(v, &mut edits);
                 }
             }
             _ => {}
@@ -999,14 +1207,15 @@ impl Phraser<'_> {
         match s {
             Stmt::Ask(a) => {
                 for v in a.about.iter().flatten() {
-                    self.patch(v, TERM, edits);
+                    self.patch(v, OF, edits);
                 }
             }
-            Stmt::Set { value, .. } | Stmt::Expr(value) => self.whole(value, false, edits),
+            Stmt::Set { value, .. } => self.line_value(value, edits),
+            Stmt::Expr(value) => self.whole(value, false, edits),
             Stmt::Add { value, .. } => self.whole(value, false, edits),
             Stmt::SetEntry { key, value, .. } => {
                 self.patch(key, OR, edits);
-                self.whole(value, false, edits);
+                self.line_value(value, edits);
             }
             Stmt::Remove { key, .. } => self.patch(key, OR, edits),
             Stmt::If {
@@ -1034,7 +1243,7 @@ impl Phraser<'_> {
                 }
             }
             Stmt::ForEach { iter, body, .. } => {
-                self.whole(iter, false, edits);
+                self.line_value(iter, edits);
                 self.block(body, edits);
             }
             Stmt::ForRange { from, to, body, .. } => {
@@ -1048,7 +1257,7 @@ impl Phraser<'_> {
             }
             Stmt::Finish { value, .. } => {
                 if let Some(v) = value {
-                    self.whole(v, false, edits);
+                    self.line_value(v, edits);
                 }
             }
             Stmt::Stop { message, .. } => self.whole(message, false, edits),
@@ -1074,32 +1283,70 @@ impl Phraser<'_> {
         self.patch(e, WHOLE, edits);
     }
 
-    /// Rewrite the old calls in `e`, read at level `want`.
+    /// Whether `e` itself changes, read at level `want`: an old call, or a
+    /// form with symbols that has words. A field or an item becomes a
+    /// phrase only where no parentheses are needed around it.
+    fn rewrites(&self, e: &Expr, want: i32) -> bool {
+        old_call(e).is_some()
+            || is_not_call(e)
+            || self.bracket_empty(e)
+            || (want <= OF && (self.dotted_field(e).is_some() || self.bracket_item(e).is_some()))
+    }
+
+    /// Whether anything in `e` changes.
+    fn changes(&self, e: &Expr) -> bool {
+        self.rewrites(e, OF)
+            || self.symbol_comparison(e).is_some()
+            || self.line_list(e)
+            || children(e).into_iter().any(|c| self.changes(c))
+    }
+
+    /// Rewrite the old calls and symbols in `e`, read at level `want`.
     fn patch(&mut self, e: &Expr, want: i32, edits: &mut Vec<Edit>) {
-        if !any(e, &|x| old_call(x).is_some()) {
+        if want == POSITION {
+            self.patch_position(e, edits);
             return;
         }
-        if old_call(e).is_some() || is_not_call(e) {
+        if !self.changes(e) {
+            return;
+        }
+        if self.rewrites(e, want) {
             let (s, t) = self.toks.balanced(e.span);
-            match self.render(e) {
-                Some((text, lvl)) => {
-                    let text = if lvl < want && !self.toks.wrapped(s, t) {
-                        format!("({text})")
-                    } else {
-                        text
-                    };
-                    edits.push(Edit {
-                        start: s,
-                        end: t,
-                        text,
-                    });
-                }
-                None => {
-                    // Left as it is; the values inside may still change.
-                    for c in children(e) {
-                        self.patch(c, OR, edits);
-                    }
-                }
+            if let Some((text, lvl)) = self.render(e) {
+                let text = if lvl < want && !self.toks.wrapped(s, t) {
+                    format!("({text})")
+                } else {
+                    text
+                };
+                edits.push(Edit {
+                    start: s,
+                    end: t,
+                    text,
+                });
+                return;
+            }
+            // Left as it is; the values inside may still change.
+            for c in children(e) {
+                self.patch(c, OR, edits);
+            }
+            return;
+        }
+        self.inside(e, edits);
+    }
+
+    /// The changes inside `e`, which itself stays: its comparison symbol,
+    /// the values right inside it, the lines of a record block.
+    fn inside(&mut self, e: &Expr, edits: &mut Vec<Edit>) {
+        if let Some(edit) = self.symbol_comparison(e) {
+            edits.push(edit);
+        }
+        if let ExprKind::Record { fields, .. } = &e.kind
+            && let Some((first, _)) = fields.first()
+            && !self.text[e.span.start as usize..first.span.start as usize].contains('{')
+        {
+            // A record written as a block: each field is a line of its own.
+            for (_, v) in fields {
+                self.line_value(v, edits);
             }
             return;
         }
@@ -1109,24 +1356,170 @@ impl Phraser<'_> {
         }
     }
 
-    /// The text of a value with its old calls rewritten, and its level.
-    fn text(&mut self, e: &Expr) -> (String, i32) {
-        if let Some(r) = self.render(e) {
+    /// A position (`item i of l`, `characters a to b of t`): a field
+    /// written in words there goes in parentheses.
+    fn patch_position(&mut self, e: &Expr, edits: &mut Vec<Edit>) {
+        let mut mine = vec![];
+        self.patch(e, ADDITIVE, &mut mine);
+        let (s, t) = self.toks.balanced(e.span);
+        if self.toks.in_parens(s, t) {
+            edits.extend(mine);
+            return;
+        }
+        let inner = apply(&self.text[s..t], s, &mut mine);
+        if needs_group(&inner) {
+            edits.push(Edit {
+                start: s,
+                end: t,
+                text: format!("({inner})"),
+            });
+        } else {
+            edits.extend(mine);
+        }
+    }
+
+    /// The text of a value with its old calls and symbols rewritten, and
+    /// its level, read at level `want`.
+    fn text(&mut self, e: &Expr, want: i32) -> (String, i32) {
+        if self.rewrites(e, want)
+            && let Some(r) = self.render(e)
+        {
             return r;
         }
         let (s, t) = self.toks.balanced(e.span);
         let mut edits = vec![];
-        let wants = wanted(e);
-        for (c, w) in children(e).into_iter().zip(wants) {
-            self.patch(c, w, &mut edits);
-        }
+        self.inside(e, &mut edits);
         (apply(&self.text[s..t], s, &mut edits), level(e))
     }
 
     /// `text`, in parentheses if its level is below `want`.
     fn at(&mut self, e: &Expr, want: i32) -> String {
-        let (t, l) = self.text(e);
+        let (t, l) = self.text(e, want);
         if l < want { format!("({t})") } else { t }
+    }
+
+    /// The text of a position: in parentheses when it holds an `of` (a
+    /// field written in words must, and a phrase reads better so), or when
+    /// it does not start like a position.
+    fn position(&mut self, e: &Expr, starts: fn(&str) -> bool) -> String {
+        let t = self.at(e, ADDITIVE);
+        if (needs_group(&t) || !starts(&t)) && !one_group(&t) {
+            format!("({t})")
+        } else {
+            t
+        }
+    }
+
+    /// A value that fills a line (`set`, `finish with`, `for each ...
+    /// in`, a field of a block, a test's input): a list of two values or
+    /// more, written on one line in brackets, is written in words there,
+    /// `"a", "b" and "c"` (spec/core.md §3.4).
+    fn line_value(&mut self, e: &Expr, edits: &mut Vec<Edit>) {
+        if self.line_list(e)
+            && let ExprKind::List(items) = &e.kind
+        {
+            let mut parts = vec![];
+            for it in items {
+                let (t, l) = self.text(it, NOT);
+                // `is one of` would take the commas of the list.
+                let alone = l >= NOT && !matches!(it.kind, ExprKind::OneOf { .. });
+                parts.push(if alone || one_group(&t) {
+                    t
+                } else {
+                    format!("({t})")
+                });
+            }
+            let last = parts.pop().unwrap_or_default();
+            let text = if parts.len() == 1 {
+                format!("{}, {last}", parts[0])
+            } else {
+                format!("{} and {last}", parts.join(", "))
+            };
+            let (s, t) = self.toks.balanced(e.span);
+            edits.push(Edit {
+                start: s,
+                end: t,
+                text,
+            });
+            return;
+        }
+        self.whole(e, false, edits);
+    }
+
+    /// Whether `e` is a list of two values or more in brackets on one
+    /// line, which a line can hold in words.
+    fn line_list(&self, e: &Expr) -> bool {
+        let ExprKind::List(items) = &e.kind else {
+            return false;
+        };
+        let (s, t) = (e.span.start as usize, e.span.end as usize);
+        items.len() >= 2 && self.text[s..].starts_with('[') && !self.text[s..t].contains('\n')
+    }
+
+    /// `[]`, which is written `an empty list`.
+    fn bracket_empty(&self, e: &Expr) -> bool {
+        matches!(&e.kind, ExprKind::List(items) if items.is_empty())
+            && self.text[e.span.start as usize..].starts_with('[')
+    }
+
+    /// `base.name`, a field that can be written in words, `name of base`:
+    /// not in a test, not a dotted name that does not start with a value
+    /// (`step.done`), and not a field whose name is a word of a phrase
+    /// (`order.count`: `count of order` is the built-in).
+    fn dotted_field<'e>(&self, e: &'e Expr) -> Option<(&'e Expr, &'e Ident)> {
+        let ExprKind::Field(base, f) = &e.kind else {
+            return None;
+        };
+        if self.in_test || f.span.start < base.span.start || !field_in_words(&f.name) {
+            return None;
+        }
+        // `line of from` would not read `from` as a value.
+        if let Some(root) = value_root(base)
+            && (!self.values.contains(root) || parser::continues_a_value(root))
+        {
+            return None;
+        }
+        Some((base, f))
+    }
+
+    /// `list[i]` on a list, which is written `item i of list`. Keys of a
+    /// table keep their brackets: `prices["apple"]`.
+    fn bracket_item<'e>(&self, e: &'e Expr) -> Option<(&'e Expr, &'e Expr)> {
+        let ExprKind::Index(base, i) = &e.kind else {
+            return None;
+        };
+        if self.in_test || e.span.start < base.span.start || !self.is_list(base) {
+            return None;
+        }
+        Some((base, i))
+    }
+
+    /// The edit that writes the symbol of a comparison in words: `>` is
+    /// `is more than`, `<=` `is at most`, `==` `is`, `!=` `is not`.
+    fn symbol_comparison(&self, e: &Expr) -> Option<Edit> {
+        let ExprKind::Binary(op, l, r) = &e.kind else {
+            return None;
+        };
+        let words = match op {
+            BinOp::Gt => "is more than",
+            BinOp::Lt => "is less than",
+            BinOp::Ge => "is at least",
+            BinOp::Le => "is at most",
+            BinOp::Eq => "is",
+            BinOp::Ne => "is not",
+            _ => return None,
+        };
+        let from = self.toks.balanced(l.span).1;
+        let to = self.toks.balanced(r.span).0;
+        let i = self.toks.first_at(from);
+        let j = self.toks.first_at(to);
+        self.toks.toks[i..j].iter().find_map(|&(a, b, _)| {
+            matches!(&self.text[a..b], ">" | "<" | ">=" | "<=" | "==" | "!=").then(|| Edit {
+                start: a,
+                end: b,
+                text: words.to_string(),
+            })
+        })
     }
 
     fn note(&mut self, e: &Expr, why: String) {
@@ -1138,6 +1531,18 @@ impl Phraser<'_> {
     /// `None` when `e` is neither, or when the call cannot be rewritten
     /// (it has the wrong number of values: the checker says so).
     fn render(&mut self, e: &Expr) -> Option<(String, i32)> {
+        if let Some((base, f)) = self.dotted_field(e) {
+            let b = self.at(base, OF);
+            return Some((format!("{} of {b}", f.name), OF));
+        }
+        if let Some((base, i)) = self.bracket_item(e) {
+            let at = self.position(i, starts_item);
+            let l = self.at(base, OF);
+            return Some((format!("item {at} of {l}"), OF));
+        }
+        if self.bracket_empty(e) {
+            return Some(("an empty list".into(), TERM));
+        }
         if is_not_call(e)
             && let ExprKind::Unary(_, inner) = &e.kind
             && let Some((name, args)) = old_call(inner)
@@ -1204,16 +1609,17 @@ impl Phraser<'_> {
                 } else {
                     "characters"
                 };
-                let mut from = self.at(&args[1], ADDITIVE);
-                if !starts_range(&from) {
-                    from = format!("({from})");
-                }
-                let to = self.at(&args[2], ADDITIVE);
+                let from = self.position(&args[1], starts_range);
+                let to = self.position(&args[2], |_| true);
                 format!("{word} {from} to {to} of {}", self.at(&args[0], OF))
+            }
+            "item" if !self.in_test && self.is_list(&args[0]) => {
+                let at = self.position(&args[1], starts_item);
+                format!("item {at} of {}", self.at(&args[0], OF))
             }
             "item" => {
                 let l = self.at(&args[0], TERM);
-                let (i, _) = self.text(&args[1]);
+                let (i, _) = self.text(&args[1], OR);
                 return Some((format!("{l}[{i}]"), TERM));
             }
             "starts_with" | "ends_with" | "contains" => {
@@ -1342,10 +1748,181 @@ fn starts_value(t: &str) -> bool {
     !w.is_empty() && !parser::continues_a_value(w)
 }
 
+/// Whether `t` is one value in parentheses: `(a + 1)`, not `(a) + (b)`.
+fn one_group(t: &str) -> bool {
+    if !t.starts_with('(') {
+        return false;
+    }
+    let mut depth = 0i32;
+    let mut in_text = false;
+    let mut escaped = false;
+    for (i, c) in t.char_indices() {
+        if in_text {
+            match c {
+                _ if escaped => escaped = false,
+                '\\' => escaped = true,
+                '"' => in_text = false,
+                _ => {}
+            }
+            continue;
+        }
+        match c {
+            '"' => in_text = true,
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return i == t.len() - 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Whether `t` has the word `of` outside parentheses, brackets, braces
+/// and texts.
+fn has_of(t: &str) -> bool {
+    let mut depth = 0i32;
+    let mut in_text = false;
+    let mut escaped = false;
+    let b = t.as_bytes();
+    for (i, &c) in b.iter().enumerate() {
+        if in_text {
+            match c {
+                _ if escaped => escaped = false,
+                b'\\' => escaped = true,
+                b'"' => in_text = false,
+                _ => {}
+            }
+            continue;
+        }
+        match c {
+            b'"' => in_text = true,
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth -= 1,
+            b'o' if depth == 0
+                && t[i..].starts_with("of")
+                && (i == 0 || b[i - 1] == b' ')
+                && b.get(i + 2).is_none_or(|&n| n == b' ') =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Whether a position needs parentheses: it holds an `of`, or it ends
+/// with a word that `of` would make a phrase of (`item first of l` reads
+/// `first of l`).
+fn needs_group(t: &str) -> bool {
+    let end = t.trim_end();
+    let word = &end[end
+        .rfind(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .map_or(0, |i| i + 1)..];
+    has_of(t)
+        || matches!(
+            word,
+            "count"
+                | "length"
+                | "first"
+                | "last"
+                | "keys"
+                | "lines"
+                | "characters"
+                | "character"
+                | "sum"
+        )
+}
+
+/// Whether `t`, written after `item`, starts its position.
+fn starts_item(t: &str) -> bool {
+    t.starts_with('"') || starts_range(t)
+}
+
+/// Field names that cannot be written `name of x`: the words of a phrase
+/// of one value, which always mean the built-in (`count of order`), and
+/// words that end or go on a value.
+fn field_in_words(name: &str) -> bool {
+    !(parser::continues_a_value(name)
+        || matches!(
+            name,
+            "count"
+                | "length"
+                | "first"
+                | "last"
+                | "keys"
+                | "lines"
+                | "characters"
+                | "character"
+                | "sum"
+                | "table"
+                | "one"
+                | "run"
+                | "read"
+        ))
+}
+
+/// The name a value is read from, through its fields and items (`o` for
+/// `o.lines[1].x`); `None` for a value worked out another way.
+fn value_root(e: &Expr) -> Option<&str> {
+    match &e.kind {
+        ExprKind::Var(n) => Some(n),
+        ExprKind::Field(b, _) | ExprKind::Index(b, _) => value_root(b),
+        _ => None,
+    }
+}
+
+/// The names a flow makes values with: its inputs, and the names of
+/// `set`, `ask` and loops.
+fn value_names(f: &FlowDecl) -> HashSet<String> {
+    let mut names: HashSet<String> = f.inputs.iter().map(|i| i.name.name.clone()).collect();
+    fn block(b: &[Stmt], names: &mut HashSet<String>) {
+        for s in b {
+            match s {
+                Stmt::Ask(a) => {
+                    names.insert(a.name.name.clone());
+                }
+                Stmt::Set { name, .. } => {
+                    names.insert(name.name.clone());
+                }
+                Stmt::If {
+                    then, otherwise, ..
+                } => {
+                    block(then, names);
+                    if let Some(o) = otherwise {
+                        block(o, names);
+                    }
+                }
+                Stmt::When(w) => {
+                    for a in &w.arms {
+                        block(&a.body, names);
+                    }
+                    if let Some(o) = &w.otherwise {
+                        block(o, names);
+                    }
+                }
+                Stmt::ForEach { var, body, .. } | Stmt::ForRange { var, body, .. } => {
+                    names.insert(var.name.clone());
+                    block(body, names);
+                }
+                Stmt::RepeatWhile { body, .. } => block(body, names),
+                Stmt::Together { branches, .. } => block(branches, names),
+                _ => {}
+            }
+        }
+    }
+    block(&f.body, &mut names);
+    names
+}
+
 /// Whether `t`, written after `characters` or `items`, starts the range.
 fn starts_range(t: &str) -> bool {
     let c = t.chars().next().unwrap_or(' ');
-    if c == '(' || c.is_ascii_digit() {
+    if one_group(t) || c.is_ascii_digit() {
         return true;
     }
     let w = first_word(t);
@@ -1368,15 +1945,48 @@ mod tests {
     #[test]
     fn calls_become_phrases() {
         let src = "flow f t as text and l as list of text and n as integer, gives text:\n    set a to count(l) + 1\n    set b to text_of(value_or(number_of(t), 0) + 1)\n    set c to join(split(trim(t), \",\"), \" \")\n    set d to first(l).x\n    if starts_with(t, \"#\") and not is_letter(t):\n        finish with part(t, 2, length(t) - 1)\n    set e to div(n * 2, 3) + rem(n, 2)\n    set g to item(sort(l), 1)\n    finish with value_or(t, \"\") + \"!\"\n";
-        let want = "flow f t as text and l as list of text and n as integer, gives text:\n    set a to count of l + 1\n    set b to ((t as number otherwise 0) + 1) as text\n    set c to t trimmed split by \",\" joined with \" \"\n    set d to (first of l).x\n    if t starts with \"#\" and t is not a letter:\n        finish with characters 2 to length of t - 1 of t\n    set e to (n * 2) div 3 + n mod 2\n    set g to (l sorted)[1]\n    finish with (t otherwise \"\") + \"!\"\n";
+        let want = "flow f t as text and l as list of text and n as integer, gives text:\n    set a to count of l + 1\n    set b to ((t as number otherwise 0) + 1) as text\n    set c to t trimmed split by \",\" joined with \" \"\n    set d to x of first of l\n    if t starts with \"#\" and t is not a letter:\n        finish with characters 2 to (length of t - 1) of t\n    set e to (n * 2) div 3 + n mod 2\n    set g to (l sorted)[1]\n    finish with (t otherwise \"\") + \"!\"\n";
         assert_eq!(fmt(src), want);
     }
 
     #[test]
     fn runs_move_to_their_own_lines() {
         let src = "flow f x as integer, gives integer:\n    if x > 1 and (run g with n: x) > 2:\n        finish with 1 + (run g with n: (run g with n: x))\n    repeat while (run g with n: x) < 3:\n        set x to x + 1\n    finish with (run g with n: x)\n\nflow g n as integer, gives integer:\n    finish with n\n";
-        let want = "flow f x as integer, gives integer:\n    set ok to no\n    if x > 1:\n        set g to run g with n: x\n        set ok to g > 2\n    if ok:\n        set g to run g with n: x\n        set g_2 to run g with n: g\n        finish with 1 + g_2\n    set g to run g with n: x\n    repeat while g < 3:\n        set x to x + 1\n        set g to run g with n: x\n    finish with run g with n: x\n\nflow g n as integer, gives integer:\n    finish with n\n";
+        let want = "flow f x as integer, gives integer:\n    set ok to no\n    if x is more than 1:\n        set g to run g with n: x\n        set ok to g is more than 2\n    if ok:\n        set g to run g with n: x\n        set g_2 to run g with n: g\n        finish with 1 + g_2\n    set g to run g with n: x\n    repeat while g is less than 3:\n        set x to x + 1\n        set g to run g with n: x\n    finish with run g with n: x\n\nflow g n as integer, gives integer:\n    finish with n\n";
         assert_eq!(fmt(src), want);
+    }
+
+    #[test]
+    fn a_run_after_and_goes_in_a_nested_if() {
+        let src = "flow f x as integer, gives integer:\n    if x > 1 and (run total_of with n: x) > 2:\n        # big\n        set x to 2\n\n        set x to 3\n    finish with x\n\nflow total_of n as integer, gives integer:\n    finish with n\n";
+        let want = "flow f x as integer, gives integer:\n    if x is more than 1:\n        set total to run total_of with n: x\n        if total is more than 2:\n            # big\n            set x to 2\n\n            set x to 3\n    finish with x\n\nflow total_of n as integer, gives integer:\n    finish with n\n";
+        assert_eq!(fmt(src), want);
+        // With `else`, the yes/no name stays: the `else` needs it.
+        let src = "flow f x as integer, gives integer:\n    if x > 1 and (run total_of with n: x) > 2:\n        finish with 1\n    else:\n        finish with 2\n\nflow total_of n as integer, gives integer:\n    finish with n\n";
+        assert!(fmt(src).contains("set ok to no"));
+    }
+
+    #[test]
+    fn results_are_named_with_a_noun() {
+        for (flow, want) in [
+            ("total_of", "total"),
+            ("check_declarations", "declarations"),
+            ("find_step", "step"),
+            ("text_at", "text_at"),
+            ("first_of", "first_of"),
+            ("peek", "peek"),
+            ("of", "of"),
+        ] {
+            assert_eq!(super::noun_of(flow), want, "{flow}");
+        }
+    }
+
+    #[test]
+    fn symbols_become_words() {
+        let src = "flow f o as list of integer and t as table of integer, gives list of integer:\n    set a to []\n    set b to [1, 2, 3]\n    set c to [[1], [2, 3]]\n    set d to [x is one of 1, 2, 3]\n    if o[1] > 2 or o[2] <= 3 and o[1] == o[2] and o[1] != 1:\n        set e to t[\"k\"] otherwise 0\n    for each i in [4, 5]:\n        add i to a\n    finish with [a[1], (a[2] > 1) and yes]\n\ntest \"t\":\n    o: [1, 2]\n    expect result: []\n";
+        let want = "flow f o as list of integer and t as table of integer, gives list of integer:\n    set a to an empty list\n    set b to 1, 2 and 3\n    set c to [1], [2, 3]\n    set d to (x is one of 1), 2 and 3\n    if o[1] is more than 2 or o[2] is at most 3 and o[1] is o[2] and o[1] is not 1:\n        set e to t[\"k\"] otherwise 0\n    for each i in 4, 5:\n        add i to a\n    finish with a[1], ((a[2] is more than 1) and yes)\n\ntest \"t\":\n    o: 1, 2\n    expect result: an empty list\n";
+        assert_eq!(fmt(src), want);
+        assert_eq!(fmt(&fmt(src)), want, "a second run changes nothing");
     }
 
     #[test]

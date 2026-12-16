@@ -422,13 +422,13 @@ walked has:
 # says, and the summary of its modules.
 flow check project as project, gives report:
     set w to run walk with project: project
-    set syms to w.symbols
-    set units to w.units
-    set found to w.diagnostics
-    set steps to w.steps
-    set calls to w.calls
-    set bodies to w.bodies
-    set uses to w.uses
+    set syms to symbols of w
+    set units to units of w
+    set found to diagnostics of w
+    set steps to steps of w
+    set calls to calls of w
+    set bodies to bodies of w
+    set uses to uses of w
 
     # The tests.
     set world to offline.world:
@@ -437,14 +437,14 @@ flow check project as project, gives report:
     set tests to table of integer
     set offline_tests to table of integer
     for each unit in units:
-        for each d in unit.declarations:
+        for each d in declarations of unit:
             if d is "test":
-                set t to run check_test with scene: unit.scene, steps: steps, world: world, t: d
-                set found to found + t.diagnostics
-                if t.flow_name is not "":
-                    set key to unit.scene.module + " " + t.flow_name
+                set t to run check_test with scene: scene of unit, steps: steps, world: world, t: d
+                set found to found + diagnostics of t
+                if flow_name of t is not "":
+                    set key to module of scene of unit + " " + flow_name of t
                     set tests[key] to (tests[key] otherwise 0) + 1
-                    if t.offline:
+                    if offline of t:
                         set offline_tests[key] to (offline_tests[key] otherwise 0) + 1
                     else:
                         set offline_tests[key] to offline_tests[key] otherwise 0
@@ -453,46 +453,46 @@ flow check project as project, gives report:
     # that does, at any depth.
     set ai to table of yes/no
     for each key in keys of steps:
-        if count of (steps[key] otherwise []) > 0:
+        if count of (steps[key] otherwise an empty list) is more than 0:
             set ai[key] to yes
     set growing to yes
     repeat while growing:
         set growing to no
         for each key in keys of calls:
             if not (ai has key):
-                for each c in calls[key] otherwise []:
+                for each c in calls[key] otherwise an empty list:
                     if ai has c:
                         set ai[key] to yes
                         set growing to yes
 
     # The modules reported on, and their problems.
     set focus to run focus with project: project, uses: uses
-    set summaries to []
+    set summaries to an empty list
     for each unit in units:
-        set module to unit.scene.module
+        set module to module of scene of unit
         if focus has module:
-            set flows to []
-            for each d in unit.declarations:
+            set flows to an empty list
+            for each d in declarations of unit:
                 if d is "flow":
-                    set key to module + " " + d.name
-                    set names to []
-                    for each s in steps[key] otherwise []:
-                        if not (s.name is one of names):
-                            add s.name to names
-                    add { name: d.name, uses_ai: ai has key, steps: names, tests: tests[key] otherwise 0, offline_tests: offline_tests[key] otherwise 0 } to flows
-            add { name: module, file: unit.scene.book.file, flows: flows } to summaries
-    set syntax to []
-    for each m in project.modules:
-        for each p in m.problems:
-            add run syntax_error with problem: p, file: m.file to syntax
-    set problems to run in_order with project: project, focus: focus, found: project.earlier + syntax + found
+                    set key to module + " " + name of d
+                    set names to an empty list
+                    for each s in steps[key] otherwise an empty list:
+                        if not (name of s is one of names):
+                            add name of s to names
+                    add { name: name of d, uses_ai: ai has key, steps: names, tests: tests[key] otherwise 0, offline_tests: offline_tests[key] otherwise 0 } to flows
+            add { name: module, file: file of book of scene of unit, flows: flows } to summaries
+    set syntax to an empty list
+    for each m in modules of project:
+        for each p in problems of m:
+            add run syntax_error with problem: p, file: file of m to syntax
+    set problems to run in_order with project: project, focus: focus, found: earlier of project + syntax + found
     set errors to 0
     for each d in problems:
-        if d.severity is "error":
+        if severity of d is "error":
             set errors to errors + 1
     finish with report:
-        root: project.shown_root
-        has_config: project.has_config
+        root: shown_root of project
+        has_config: has_config of project
         errors: errors
         warnings: count of problems - errors
         diagnostics: problems
@@ -507,22 +507,22 @@ flow check project as project, gives report:
 # keep. With `hold`, the files' tokens and trees are given back rather than
 # let go of here, at the end of the run.
 flow check_sources project as project and sources as list of source_file and give_reads as yes/no and hold as yes/no, gives checked:
-    set modules to []
-    set reads to []
+    set modules to an empty list
+    set reads to an empty list
     for each f in sources:
         if f.read is not missing:
             add run source_module_of with f: f, read: f.read to modules
         else:
-            set read to run parser.read_of with source: f.source
+            set read to run parser.read_of with source: source of f
             add run source_module_of with f: f, read: read to modules
             if give_reads:
                 # The lines are the file's text again: not kept.
                 add (read with lines: missing) to reads
     set whole to project with modules: modules
     set report to run check with project: whole
-    set held to []
+    set held to an empty list
     if hold:
-        set held to whole.modules
+        set held to modules of whole
     finish with checked:
         report: report
         reads: reads
@@ -530,13 +530,13 @@ flow check_sources project as project and sources as list of source_file and giv
 
 flow source_module_of f as source_file and read as parser.file_read, gives source_module:
     finish with source_module:
-        name: f.name
-        short: f.short
-        file: f.file
-        source: f.source
-        tree: read.tree
-        tokens: read.tokens
-        problems: read.problems
+        name: name of f
+        short: short of f
+        file: file of f
+        source: source of f
+        tree: tree of read
+        tokens: tokens of read
+        problems: problems of read
         lines: read.lines
 
 # For each flow of a project, the flows it runs or hands over to, in the
@@ -544,28 +544,28 @@ flow source_module_of f as source_file and read as parser.file_read, gives sourc
 # follows from a flow (src/estimate.rs) with `--selfhost`.
 flow calls_of project as project, gives table of list of text:
     set w to run walk with project: project
-    finish with w.calls
+    finish with calls of w
 
 # Every declaration of a project checked, and every flow walked.
 flow walk project as project, gives walked:
     # The lines of each file are split once, for both passes.
-    set books to []
-    for each m in project.modules:
+    set books to an empty list
+    for each m in modules of project:
         if m.lines is missing:
-            add { file: m.file, tokens: m.tokens, lines: lines of m.source } to books
+            add { file: file of m, tokens: tokens of m, lines: lines of source of m } to books
         else:
-            add { file: m.file, tokens: m.tokens, lines: m.lines otherwise [] } to books
+            add { file: file of m, tokens: tokens of m, lines: m.lines otherwise an empty list } to books
     set collected to run collect with project: project, books: books
-    set syms to collected.symbols
-    set found to collected.diagnostics
-    set units to []
+    set syms to symbols of collected
+    set found to diagnostics of collected
+    set units to an empty list
     set nth to 0
-    for each m in project.modules:
+    for each m in modules of project:
         set nth to nth + 1
-        set book to books[nth]
-        set here to { module: m.name, book: book, symbols: syms }
-        add unit { scene: here, declarations: m.tree.declarations } to units
-        set check_declarations to run check_declarations with scene: here, tree: m.tree
+        set book to item nth of books
+        set here to { module: name of m, book: book, symbols: syms }
+        add unit { scene: here, declarations: declarations of tree of m } to units
+        set check_declarations to run check_declarations with scene: here, tree: tree of m
         set found to found + check_declarations
 
     # The flows, and what each one asks and runs. A flow declared twice:
@@ -575,25 +575,25 @@ flow walk project as project, gives walked:
     set bodies to table of list of statements.statement
     set uses to table of list of text
     for each unit in units:
-        set here to unit.scene
-        set used to []
-        set aliases to syms.aliases[here.module] otherwise table of text
+        set here to scene of unit
+        set used to an empty list
+        set aliases to syms.aliases[module of here] otherwise table of text
         for each a in keys of aliases:
             set target to aliases[a]
             if target is not missing:
                 add target to used
-        for each d in unit.declarations:
+        for each d in declarations of unit:
             if d is "flow":
                 set w to run statements.check_flow with scene: here, f: d
-                set found to found + w.diagnostics
-                set key to here.module + " " + d.name
+                set found to found + diagnostics of w
+                set key to module of here + " " + name of d
                 if not (steps has key):
-                    set steps[key] to w.steps
-                    set calls[key] to w.calls
-                    set bodies[key] to d.body
-                    for each c in w.calls:
+                    set steps[key] to steps of w
+                    set calls[key] to calls of w
+                    set bodies[key] to body of d
+                    for each c in calls of w:
                         add first of (c split by " ") to used
-        set uses[here.module] to used
+        set uses[module of here] to used
     finish with walked:
         symbols: syms
         units: units
@@ -610,18 +610,18 @@ flow walk project as project, gives walked:
 # module.
 flow focus project as project and uses as table of list of text, gives table of yes/no:
     set seen to table of yes/no
-    set entry to project.entry
-    if not project.has_config and entry is not missing:
+    set entry to entry of project
+    if not has_config of project and entry is not missing:
         set todo to [entry]
-        repeat while count of todo > 0:
+        repeat while count of todo is more than 0:
             set m to last of todo
-            set todo to items 1 to count of todo - 1 of todo
+            set todo to items 1 to (count of todo - 1) of todo
             if not (seen has m):
                 set seen[m] to yes
-                set todo to todo + (uses[m] otherwise [])
+                set todo to todo + (uses[m] otherwise an empty list)
     else:
-        for each m in project.modules:
-            set seen[m.name] to yes
+        for each m in modules of project:
+            set seen[name of m] to yes
     finish with seen
 
 # The problems in the modules reported on, and those in no module (in
@@ -629,22 +629,22 @@ flow focus project as project and uses as table of list of text, gives table of 
 # twice listed once (spec/diagnostics.md §4).
 flow in_order project as project and focus as table of yes/no and found as list of diagnostic, gives list of diagnostic:
     set module_of to table of text
-    for each m in project.modules:
-        set module_of[m.file] to m.name
+    for each m in modules of project:
+        set module_of[file of m] to name of m
     set sorted to table of diagnostic
     for each d in found:
         # A problem in no file comes first.
-        set file to d.file otherwise ""
+        set file to file of d otherwise ""
         set m to module_of[file]
         if m is missing or (focus has (m otherwise "")):
-            set padded to run padded with n: d.line otherwise 0
-            set padded_2 to run padded with n: d.col otherwise 0
-            set padded_3 to run padded with n: d.end_line otherwise 0
-            set padded_4 to run padded with n: d.end_col otherwise 0
-            set key to file + "\u{1}" + padded + padded_2 + d.code + padded_3 + padded_4 + d.message
+            set padded to run padded with n: line of d otherwise 0
+            set padded_2 to run padded with n: col of d otherwise 0
+            set padded_3 to run padded with n: end_line of d otherwise 0
+            set padded_4 to run padded with n: end_col of d otherwise 0
+            set key to file + "\u{1}" + padded + padded_2 + code of d + padded_3 + padded_4 + message of d
             if not (sorted has key):
                 set sorted[key] to d
-    set out to []
+    set out to an empty list
     for each key in keys of sorted:
         set d to sorted[key]
         if d is not missing:
@@ -654,7 +654,7 @@ flow in_order project as project and focus as table of yes/no and found as list 
 # A number in 9 digits, so that texts sort like the numbers.
 flow padded n as integer, gives text:
     set t to "000000000" + n as text
-    finish with characters length of t - 8 to length of t of t
+    finish with characters (length of t - 8) to (length of t) of t
 
 
 # ----- collecting the names -----
@@ -662,17 +662,17 @@ flow padded n as integer, gives text:
 # The types, flows, `use` and `knowledge` lines of every file (src/check.rs,
 # `collect`): E0201, E0204, E0210, E0212, E0213 and E0207 for choices.
 flow collect project as project and books as list of places.book, gives collection:
-    set found to []
-    set names to []
+    set found to an empty list
+    set names to an empty list
     set shorts to table of list of text
-    for each m in project.modules:
-        add m.name to names
-        set shorts[m.short] to (shorts[m.short] otherwise []) + [m.name]
+    for each m in modules of project:
+        add name of m to names
+        set shorts[short of m] to (shorts[short of m] otherwise an empty list) + [name of m]
     set documents to table of list of text
-    for each doc in project.documents:
-        set documents[doc.key] to (documents[doc.key] otherwise []) + [doc.file]
+    for each doc in documents of project:
+        set documents[key of doc] to (documents[key of doc] otherwise an empty list) + [file of doc]
     set files to table of yes/no
-    for each f in project.files:
+    for each f in files of project:
         set files[f] to yes
 
     set types to table of table of text
@@ -682,71 +682,71 @@ flow collect project as project and books as list of places.book, gives collecti
     set declared to table of table of text
     set records to table of list of field_decl
     set choices to table of list of option
-    set choice_order to []
+    set choice_order to an empty list
     set nth to 0
-    for each m in project.modules:
+    for each m in modules of project:
         set nth to nth + 1
-        set book to books[nth]
+        set book to item nth of books
         set local_types to table of text
         set local_aliases to table of text
         set local_flows to table of flow_info
         set local_knowledge to table of text
-        for each d in m.tree.declarations:
+        for each d in declarations of tree of m:
             set type_name to ""
             if d is "use":
-                set at to run use_span with book: book, line: d.line, col: d.col
-                if d.path is one of names:
-                    set local to d.alias otherwise last of (d.path split by "/")
+                set at to run use_span with book: book, line: line of d, col: col of d
+                if path of d is one of names:
+                    set local to alias of d otherwise last of (path of d split by "/")
                     if local_aliases has local:
-                        add run problem with book: book, code: "E0204", at: at, message: "`" + local + "` is already used for another module", notes: [] to found
-                    set local_aliases[local] to d.path
+                        add run problem with book: book, code: "E0204", at: at, message: "`" + local + "` is already used for another module", notes: an empty list to found
+                    set local_aliases[local] to path of d
                 else:
-                    add run problem with book: book, code: "E0201", at: at, message: "no module " + d.path + " in this project", notes: ["looked for " + project.root + d.path + ".prom"] to found
+                    add run problem with book: book, code: "E0201", at: at, message: "no module " + path of d + " in this project", notes: ["looked for " + root of project + path of d + ".prom"] to found
             else if d is record_type:
-                set type_name to d.name
-                set sym to "record " + m.name + " " + d.name + " " + d.line as text
-                set records[sym] to d.fields
+                set type_name to name of d
+                set sym to "record " + name of m + " " + name of d + " " + line of d as text
+                set records[sym] to fields of d
             else if d is choice_type:
-                set type_name to d.name
-                set sym to "choice " + m.name + " " + d.name + " " + d.line as text
-                set choices[sym] to d.options
+                set type_name to name of d
+                set sym to "choice " + name of m + " " + name of d + " " + line of d as text
+                set choices[sym] to options of d
                 add sym to choice_order
-                set check_options to run check_options with book: book, name: d.name, line: d.line, col: d.col, options: d.options
+                set check_options to run check_options with book: book, name: name of d, line: line of d, col: col of d, options: options of d
                 set found to found + check_options
             else if d is "knowledge":
-                if local_knowledge has d.name:
-                    set at to run places.word_span with book: book, line: d.line, col: d.col, steps: 1
-                    add run problem with book: book, code: "E0210", at: at, message: "knowledge `" + d.name + "` is declared twice in this file", notes: [] to found
+                if local_knowledge has name of d:
+                    set at to run places.word_span with book: book, line: line of d, col: col of d, steps: 1
+                    add run problem with book: book, code: "E0210", at: at, message: "knowledge `" + name of d + "` is declared twice in this file", notes: an empty list to found
                 else:
-                    set local_knowledge[d.name] to d.path
+                    set local_knowledge[name of d] to path of d
             else if d is "flow":
-                if local_flows has d.name:
-                    set at to run places.word_span with book: book, line: d.line, col: d.col, steps: 1
-                    add run problem with book: book, code: "E0210", at: at, message: "flow `" + d.name + "` is declared twice in this file", notes: [] to found
+                if local_flows has name of d:
+                    set at to run places.word_span with book: book, line: line of d, col: col of d, steps: 1
+                    add run problem with book: book, code: "E0210", at: at, message: "flow `" + name of d + "` is declared twice in this file", notes: an empty list to found
                 else:
-                    set inputs to []
-                    for each i in d.inputs:
-                        add i.name to inputs
-                    set local_flows[d.name] to { inputs: inputs, input_types: [], gives_type: "", input_at: table of integer, line: d.line }
+                    set inputs to an empty list
+                    for each i in inputs of d:
+                        add name of i to inputs
+                    set local_flows[name of d] to { inputs: inputs, input_types: an empty list, gives_type: "", input_at: table of integer, line: line of d }
             if type_name is not "":
                 if type_name is one of "text", "number", "integer":
-                    set at to run places.word_span with book: book, line: d.line, col: d.col, steps: 0
-                    add run problem with book: book, code: "E0210", at: at, message: "`" + type_name + "` is a built-in type", notes: [] to found
+                    set at to run places.word_span with book: book, line: line of d, col: col of d, steps: 0
+                    add run problem with book: book, code: "E0210", at: at, message: "`" + type_name + "` is a built-in type", notes: an empty list to found
                 else if local_types has type_name:
                     # The first declaration is the one used, here as in the
                     # other files.
-                    set at to run places.word_span with book: book, line: d.line, col: d.col, steps: 0
-                    add run problem with book: book, code: "E0210", at: at, message: "`" + type_name + "` is declared twice in this file", notes: [] to found
+                    set at to run places.word_span with book: book, line: line of d, col: col of d, steps: 0
+                    add run problem with book: book, code: "E0210", at: at, message: "`" + type_name + "` is declared twice in this file", notes: an empty list to found
                 else:
                     set local_types[type_name] to sym
-                    set owners[type_name] to (owners[type_name] otherwise []) + [m.name]
-        set types[m.name] to local_types
-        set aliases[m.name] to local_aliases
-        set flows[m.name] to local_flows
-        set declared[m.name] to local_knowledge
+                    set owners[type_name] to (owners[type_name] otherwise an empty list) + [name of m]
+        set types[name of m] to local_types
+        set aliases[name of m] to local_aliases
+        set flows[name of m] to local_flows
+        set declared[name of m] to local_knowledge
 
     set syms to symbols:
-        root: project.root
+        root: root of project
         modules: names
         shorts: shorts
         types: types
@@ -761,7 +761,7 @@ flow collect project as project and books as list of places.book, gives collecti
         fields: table of list of values.typed_field
         variants: table of yes/no
         choice_order: choice_order
-        models: project.models
+        models: models of project
     set resolve_declared to run resolve_declared with project: project, symbols: syms
     finish with collection:
         symbols: resolve_declared
@@ -773,58 +773,58 @@ flow collect project as project and books as list of places.book, gives collecti
 flow resolve_declared project as project and symbols as symbols, gives symbols:
     set fields to table of list of values.typed_field
     set variants to table of yes/no
-    set flows to symbols.flows
-    for each m in project.modules:
+    set flows to flows of symbols
+    for each m in modules of project:
         # No tokens: resolving quietly reports nothing, so needs no places.
         set light to scene:
-            module: m.name
-            book: { file: m.file, tokens: [], lines: [] }
+            module: name of m
+            book: { file: file of m, tokens: an empty list, lines: an empty list }
             symbols: symbols
         set done to table of yes/no
-        set local_flows to flows[m.name] otherwise table of flow_info
-        for each d in m.tree.declarations:
+        set local_flows to flows[name of m] otherwise table of flow_info
+        for each d in declarations of tree of m:
             if d is record_type:
-                set fields["record " + m.name + " " + d.name + " " + d.line as text] to run typed_fields with scene: light, fields: d.fields
+                set fields["record " + name of m + " " + name of d + " " + line of d as text] to run typed_fields with scene: light, fields: fields of d
             else if d is choice_type:
-                set sym to "choice " + m.name + " " + d.name + " " + d.line as text
-                for each o in d.options:
+                set sym to "choice " + name of m + " " + name of d + " " + line of d as text
+                for each o in options of d:
                     # The first option of a name is the one used.
-                    if not (fields has sym + "\u{1}" + o.name):
-                        set fields[sym + "\u{1}" + o.name] to run typed_fields with scene: light, fields: o.fields otherwise []
-                    if o.fields is not missing:
+                    if not (fields has sym + "\u{1}" + name of o):
+                        set fields[sym + "\u{1}" + name of o] to run typed_fields with scene: light, fields: fields of o otherwise an empty list
+                    if fields of o is not missing:
                         set variants[sym] to yes
             else if d is "flow":
                 # A flow declared twice: the first one is the flow of that name.
-                if not (done has d.name):
-                    set done[d.name] to yes
-                    set names to []
-                    set types to []
+                if not (done has name of d):
+                    set done[name of d] to yes
+                    set names to an empty list
+                    set types to an empty list
                     set input_at to table of integer
-                    for each i in d.inputs:
-                        add i.name to names
-                        if not (input_at has i.name):
-                            set input_at[i.name] to count of names
+                    for each i in inputs of d:
+                        add name of i to names
+                        if not (input_at has name of i):
+                            set input_at[name of i] to count of names
                         set input_type to run input_type with scene: light, i: i, quiet: yes
-                        add input_type.ty to types
+                        add ty of input_type to types
                     set gives_type to ""
-                    if d.gives is not missing:
-                        set resolve_type to run resolve_type with scene: light, type: d.gives, quiet: yes
-                        set gives_type to resolve_type.ty
-                        if d.gives_optional:
+                    if gives of d is not missing:
+                        set resolve_type to run resolve_type with scene: light, type: gives of d, quiet: yes
+                        set gives_type to ty of resolve_type
+                        if gives_optional of d:
                             set gives_type to "optional " + gives_type
-                    set local_flows[d.name] to { inputs: names, input_types: types, gives_type: gives_type, input_at: input_at, line: d.line }
-        set flows[m.name] to local_flows
+                    set local_flows[name of d] to { inputs: names, input_types: types, gives_type: gives_type, input_at: input_at, line: line of d }
+        set flows[name of m] to local_flows
     finish with symbols with fields: fields, variants: variants, flows: flows
 
 # Fields of a record or an option, with their types resolved quietly.
 flow typed_fields scene as scene and fields as list of field_decl, gives list of values.typed_field:
-    set out to []
+    set out to an empty list
     for each f in fields:
-        set resolve_type to run resolve_type with scene: scene, type: f.type, quiet: yes
-        set ty to resolve_type.ty
-        if f.optional:
+        set resolve_type to run resolve_type with scene: scene, type: type of f, quiet: yes
+        set ty to ty of resolve_type
+        if optional of f:
             set ty to "optional " + ty
-        add { name: f.name, ty: ty, optional: f.optional } to out
+        add { name: name of f, ty: ty, optional: optional of f } to out
     finish with out
 
 # The span of a `use` line: from `use` to the end of its path or name.
@@ -835,21 +835,21 @@ flow use_span book as places.book and line as integer and col as integer, gives 
 
 # The options of `name is one of:` (E0212, E0213, E0207).
 flow check_options book as places.book and name as text and line as integer and col as integer and options as list of option, gives list of diagnostic:
-    set found to []
+    set found to an empty list
     set seen to table of yes/no
-    set named to []
+    set named to an empty list
     for each o in options:
-        if seen has o.name:
-            set at to run places.word_span with book: book, line: o.line, col: o.col, steps: 0
-            set label_text to run label_text with label: o.name
-            add run problem with book: book, code: "E0212", at: at, message: "option `" + label_text + "` is listed twice", notes: [] to found
-        set seen[o.name] to yes
-        add { name: o.name, line: o.line, col: o.col, steps: 0 } to named
+        if seen has name of o:
+            set at to run places.word_span with book: book, line: line of o, col: col of o, steps: 0
+            set label_text to run label_text with label: name of o
+            add run problem with book: book, code: "E0212", at: at, message: "option `" + label_text + "` is listed twice", notes: an empty list to found
+        set seen[name of o] to yes
+        add { name: name of o, line: line of o, col: col of o, steps: 0 } to named
     if count of options is 0:
         set at to run places.word_span with book: book, line: line, col: col, steps: 0
-        add run problem with book: book, code: "E0213", at: at, message: "`" + name + "` has no options", notes: [] to found
-    set check_slugs to run check_slugs with book: book, names: named
-    finish with found + check_slugs
+        add run problem with book: book, code: "E0213", at: at, message: "`" + name + "` has no options", notes: an empty list to found
+    set slugs to run check_slugs with book: book, names: named
+    finish with found + slugs
 
 
 # ----- declarations -----
@@ -858,45 +858,45 @@ flow check_options book as places.book and name as text and line as integer and 
 # `check_declarations`): E0212 and E0207 for fields, the types of fields,
 # E0214 and E0231.
 flow check_declarations scene as scene and tree as tree, gives list of diagnostic:
-    set book to scene.book
-    set found to []
-    for each d in tree.declarations:
+    set book to book of scene
+    set found to an empty list
+    for each d in declarations of tree:
         if d is record_type:
-            set check_fields to run check_fields with scene: scene, fields: d.fields, choice: "", option: ""
+            set check_fields to run check_fields with scene: scene, fields: fields of d, choice: "", option: ""
             set found to found + check_fields
         else if d is choice_type:
-            for each o in d.options:
-                if o.fields is not missing:
-                    set check_fields to run check_fields with scene: scene, fields: o.fields, choice: d.name, option: o.name
+            for each o in options of d:
+                if fields of o is not missing:
+                    set check_fields to run check_fields with scene: scene, fields: fields of o, choice: name of d, option: name of o
                     set found to found + check_fields
         else if d is "knowledge":
-            if not (scene.symbols.files has d.path):
-                set at to run places.word_span with book: book, line: d.line, col: d.col, steps: 3
-                add run problem with book: book, code: "E0231", at: at, message: "document not found: " + d.path, notes: ["paths are relative to the project root"] to found
+            if not (files of symbols of scene has path of d):
+                set at to run places.word_span with book: book, line: line of d, col: col of d, steps: 3
+                add run problem with book: book, code: "E0231", at: at, message: "document not found: " + path of d, notes: ["paths are relative to the project root"] to found
     finish with found
 
 # The fields of a record, or of option `option` of the choice `choice`:
 # E0212, E0207, their types, and no field called `kind` in an option
 # (E0214), since `kind` names the option in JSON.
 flow check_fields scene as scene and fields as list of field_decl and choice as text and option as text, gives list of diagnostic:
-    set book to scene.book
-    set found to []
+    set book to book of scene
+    set found to an empty list
     set seen to table of yes/no
-    set named to []
+    set named to an empty list
     for each f in fields:
-        if seen has f.name:
-            set at to run places.word_span with book: book, line: f.line, col: f.col, steps: 0
-            add run problem with book: book, code: "E0212", at: at, message: "field `" + f.name + "` is declared twice", notes: [] to found
-        set seen[f.name] to yes
-        if f.name is "kind" and choice is not "":
-            set at to run places.word_span with book: book, line: f.line, col: f.col, steps: 0
+        if seen has name of f:
+            set at to run places.word_span with book: book, line: line of f, col: col of f, steps: 0
+            add run problem with book: book, code: "E0212", at: at, message: "field `" + name of f + "` is declared twice", notes: an empty list to found
+        set seen[name of f] to yes
+        if name of f is "kind" and choice is not "":
+            set at to run places.word_span with book: book, line: line of f, col: col of f, steps: 0
             set note to "a value of `" + choice + "` is written `{\"kind\": \"" + option + "\", ...}` in JSON; give the field another name"
             add run problem with book: book, code: "E0214", at: at, message: "an option cannot have a field called `kind`: in JSON, `kind` says which option of `" + choice + "` a value is", notes: [note] to found
-        set resolve_type to run resolve_type with scene: scene, type: f.type, quiet: no
-        set found to found + resolve_type.diagnostics
-        add { name: f.name, line: f.line, col: f.col, steps: 0 } to named
-    set check_slugs to run check_slugs with book: book, names: named
-    finish with found + check_slugs
+        set resolve_type to run resolve_type with scene: scene, type: type of f, quiet: no
+        set found to found + diagnostics of resolve_type
+        add { name: name of f, line: line of f, col: col of f, steps: 0 } to named
+    set slugs to run check_slugs with book: book, names: named
+    finish with found + slugs
 
 
 # ----- names without accents -----
@@ -916,17 +916,17 @@ flow slug name as text, gives text:
 
 # Two different names that become the same without accents (E0207).
 flow check_slugs book as places.book and names as list of written_name, gives list of diagnostic:
-    set found to []
+    set found to an empty list
     set seen to table of text
     for each n in names:
-        set s to run slug with name: n.name
+        set s to run slug with name: name of n
         set before to seen[s]
         if before is not missing:
-            if before is not n.name:
-                set at to run places.word_span with book: book, line: n.line, col: n.col, steps: n.steps
-                add run problem with book: book, code: "E0207", at: at, message: "`" + n.name + "` and `" + before + "` both become `" + s + "` without accents", notes: ["names are written without accents in JSON and APIs; pick names that stay different"] to found
+            if before is not name of n:
+                set at to run places.word_span with book: book, line: line of n, col: col of n, steps: steps of n
+                add run problem with book: book, code: "E0207", at: at, message: "`" + name of n + "` and `" + before + "` both become `" + s + "` without accents", notes: ["names are written without accents in JSON and APIs; pick names that stay different"] to found
         else:
-            set seen[s] to n.name
+            set seen[s] to name of n
     finish with found
 
 
@@ -938,12 +938,12 @@ flow resolve_module symbols as symbols and module as text and name as text, give
     set aliases to symbols.aliases[module] otherwise table of text
     set alias to aliases[name]
     if alias is not missing:
-        finish with { kind: "found", value: alias, places: [] }
-    set hits to symbols.shorts[name split by "-" joined with "_"] otherwise []
+        finish with { kind: "found", value: alias, places: an empty list }
+    set hits to symbols.shorts[name split by "-" joined with "_"] otherwise an empty list
     if count of hits is 1:
-        finish with { kind: "found", value: first of hits, places: [] }
+        finish with { kind: "found", value: first of hits, places: an empty list }
     if count of hits is 0:
-        finish with { kind: "missing", value: "", places: [] }
+        finish with { kind: "missing", value: "", places: an empty list }
     finish with { kind: "ambiguous", value: "", places: hits }
 
 # A type by its written name: `ticket` (this file, then the only file that
@@ -954,49 +954,49 @@ flow resolve_name symbols as symbols and module as text and name as text, gives 
         set local to symbols.types[module] otherwise table of text
         set sym to local[name]
         if sym is not missing:
-            finish with { kind: "found", value: sym, places: [] }
-        set owners to symbols.owners[name] otherwise []
+            finish with { kind: "found", value: sym, places: an empty list }
+        set owners to symbols.owners[name] otherwise an empty list
         if count of owners is 1:
             set theirs to symbols.types[first of owners] otherwise table of text
             set sym to theirs[name]
             if sym is not missing:
-                finish with { kind: "found", value: sym, places: [] }
-        if count of owners > 1:
+                finish with { kind: "found", value: sym, places: an empty list }
+        if count of owners is more than 1:
             finish with { kind: "ambiguous", value: "", places: owners }
-        finish with { kind: "missing", value: "", places: [] }
+        finish with { kind: "missing", value: "", places: an empty list }
     if count of parts is 2:
-        set m to run resolve_module with symbols: symbols, module: module, name: parts[1]
-        if m.kind is "found":
-            set theirs to symbols.types[m.value] otherwise table of text
-            set sym to theirs[parts[2]]
+        set m to run resolve_module with symbols: symbols, module: module, name: item 1 of parts
+        if kind of m is "found":
+            set theirs to symbols.types[value of m] otherwise table of text
+            set sym to theirs[item 2 of parts]
             if sym is not missing:
-                finish with { kind: "found", value: sym, places: [] }
-            finish with { kind: "missing", value: "", places: [] }
+                finish with { kind: "found", value: sym, places: an empty list }
+            finish with { kind: "missing", value: "", places: an empty list }
         finish with m
-    finish with { kind: "missing", value: "", places: [] }
+    finish with { kind: "missing", value: "", places: an empty list }
 
 # `node.ask`, the type of a record written out: the symbol of the choice
 # `node` when it has options with fields and `ask` is one of them; empty
 # otherwise.
 flow variant_choice symbols as symbols and module as text and name as text, gives text:
     set parts to name split by "."
-    if count of parts < 2:
+    if count of parts is less than 2:
         finish with ""
-    set r to run resolve_name with symbols: symbols, module: module, name: items 1 to count of parts - 1 of parts joined with "."
-    if r.kind is not "found" or not r.value starts with "choice ":
+    set r to run resolve_name with symbols: symbols, module: module, name: items 1 to (count of parts - 1) of parts joined with "."
+    if kind of r is not "found" or not value of r starts with "choice ":
         finish with ""
-    for each o in symbols.choices[r.value] otherwise []:
-        if o.fields is not missing:
-            finish with r.value
+    for each o in symbols.choices[value of r] otherwise an empty list:
+        if fields of o is not missing:
+            finish with value of r
     finish with ""
 
 # An answer of a choice as prom source writes it: the bare name when it is
 # a name, in quotes otherwise (`"needs reply"`).
 flow label_text label as text, gives text:
     set tokens to run lexer.tokens_of with source: label
-    set plain to count of tokens > 0 and tokens[1].kind is "name" and tokens[1].text is label
+    set plain to count of tokens is more than 0 and kind of item 1 of tokens is "name" and text of item 1 of tokens is label
     for each n from 2 to count of tokens:
-        if tokens[n].kind is not one of "newline", "eof":
+        if kind of item n of tokens is not one of "newline", "eof":
             set plain to no
     if plain:
         finish with label
@@ -1005,52 +1005,52 @@ flow label_text label as text, gives text:
 # A written type (spec/ast.md §4.3), resolved. Problems are reported unless
 # `quiet`: E0211, E0206, and E0212 and E0207 for the choices of `one of`.
 flow resolve_type scene as scene and type as type_node and quiet as yes/no, gives typed:
-    set book to scene.book
+    set book to book of scene
     when type is yes_no_type:
-        finish with { ty: "yes/no", diagnostics: [] }
+        finish with { ty: "yes/no", diagnostics: an empty list }
     when type is list_type:
-        set inner to run resolve_type with scene: scene, type: type.item, quiet: quiet
-        finish with { ty: "list of " + inner.ty, diagnostics: inner.diagnostics }
+        set inner to run resolve_type with scene: scene, type: item of type, quiet: quiet
+        finish with { ty: "list of " + ty of inner, diagnostics: diagnostics of inner }
     when type is table_type:
-        set inner to run resolve_type with scene: scene, type: type.item, quiet: quiet
-        finish with { ty: "table of " + inner.ty, diagnostics: inner.diagnostics }
+        set inner to run resolve_type with scene: scene, type: item of type, quiet: quiet
+        finish with { ty: "table of " + ty of inner, diagnostics: diagnostics of inner }
     when type is one_of_type:
-        set found to []
+        set found to an empty list
         if not quiet:
             set seen to table of yes/no
-            set options to []
+            set options to an empty list
             set n to 0
-            for each o in type.options:
+            for each o in options of type:
                 set n to n + 1
                 if seen has o:
-                    set at to run places.option_span with book: book, line: type.line, col: type.col, n: n
+                    set at to run places.option_span with book: book, line: line of type, col: col of type, n: n
                     set label_text to run label_text with label: o
-                    add run problem with book: book, code: "E0212", at: at, message: "option `" + label_text + "` is listed twice", notes: [] to found
+                    add run problem with book: book, code: "E0212", at: at, message: "option `" + label_text + "` is listed twice", notes: an empty list to found
                 set seen[o] to yes
                 # Option `n` is the token 2n after the type's first.
-                add { name: o, line: type.line, col: type.col, steps: 2 * n } to options
-            set check_slugs to run check_slugs with book: book, names: options
-            set found to found + check_slugs
+                add { name: o, line: line of type, col: col of type, steps: 2 * n } to options
+            set slugs to run check_slugs with book: book, names: options
+            set found to found + slugs
         # Two `ask` lines with the same answers have two types: the place
         # of the type tells them apart.
-        set ty to "one of " + type.line as text + ":" + type.col as text
-        for each o in type.options:
+        set ty to "one of " + line of type as text + ":" + col of type as text
+        for each o in options of type:
             set ty to ty + "\u{1}" + o
         finish with { ty: ty, diagnostics: found }
     when type is named_type:
-        if type.name is one of "text", "number", "integer":
-            finish with { ty: type.name, diagnostics: [] }
-        set r to run resolve_name with symbols: scene.symbols, module: scene.module, name: type.name
-        if r.kind is "found":
-            finish with { ty: r.value, diagnostics: [] }
+        if name of type is one of "text", "number", "integer":
+            finish with { ty: name of type, diagnostics: an empty list }
+        set r to run resolve_name with symbols: symbols of scene, module: module of scene, name: name of type
+        if kind of r is "found":
+            finish with { ty: value of r, diagnostics: an empty list }
         if quiet:
-            finish with { ty: "unknown", diagnostics: [] }
+            finish with { ty: "unknown", diagnostics: an empty list }
         set at to run places.type_span with book: book, type: type
-        if r.kind is "ambiguous":
-            set start to run places.token_at with book: book, line: type.line, col: type.col
-            set d to run ambiguous_type with scene: scene, name: type.name, found_in: r.places, start: start, at: at
+        if kind of r is "ambiguous":
+            set start to run places.token_at with book: book, line: line of type, col: col of type
+            set d to run ambiguous_type with scene: scene, name: name of type, found_in: places of r, start: start, at: at
             finish with { ty: "unknown", diagnostics: [d] }
-        set d to run problem with book: book, code: "E0211", at: at, message: "unknown type `" + type.name + "`", notes: ["built-in types are text, number, integer and yes/no"]
+        set d to run problem with book: book, code: "E0211", at: at, message: "unknown type `" + name of type + "`", notes: ["built-in types are text, number, integer and yes/no"]
         finish with { ty: "unknown", diagnostics: [d] }
 
 # E0206 for a written type that names more than one declaration
@@ -1058,18 +1058,18 @@ flow resolve_type scene as scene and type as type_node and quiet as yes/no, give
 # `billing.ticket`, with several modules called `billing`. `start` is the
 # type's first token, `at` its span.
 flow ambiguous_type scene as scene and name as text and found_in as list of text and start as integer and at as places.span, gives diagnostic:
-    set book to scene.book
+    set book to book of scene
     set parts to name split by "."
     if count of parts is 2:
         set at_module to run places.token_span with book: book, first: start, last: start
-        finish with run ambiguous_module with book: book, name: parts[1], found_in: found_in, at: at_module
+        finish with run ambiguous_module with book: book, name: item 1 of parts, found_in: found_in, at: at_module
     set short to last of (first of found_in split by "/")
     set listed to found_in joined with ", "
     # `billing.ticket` is a way to say which one only when `billing` names
     # that module.
-    set m to run resolve_module with symbols: scene.symbols, module: scene.module, name: short
+    set m to run resolve_module with symbols: symbols of scene, module: module of scene, name: short
     set note to "write which one: add `use " + first of found_in + " as <name>` at the top of the file, then write `<name>." + name + "` (found in " + listed + ")"
-    if m.kind is "found" and m.value is first of found_in:
+    if kind of m is "found" and value of m is first of found_in:
         set note to "write which one, e.g. `" + short + "." + name + "` (found in " + listed + ")"
     finish with run problem with book: book, code: "E0206", at: at, message: "`" + name + "` is declared in more than one file", notes: [note]
 
@@ -1081,20 +1081,20 @@ flow ambiguous_module book as places.book and name as text and found_in as list 
 # The type of an input of a flow: written after `as`, or the type with the
 # input's name (spec/core.md §4.4).
 flow input_type scene as scene and i as input and quiet as yes/no, gives typed:
-    if i.type is not missing:
-        finish with run resolve_type with scene: scene, type: i.type, quiet: quiet
-    set r to run resolve_name with symbols: scene.symbols, module: scene.module, name: i.name
-    if r.kind is "found":
-        finish with { ty: r.value, diagnostics: [] }
+    if type of i is not missing:
+        finish with run resolve_type with scene: scene, type: type of i, quiet: quiet
+    set r to run resolve_name with symbols: symbols of scene, module: module of scene, name: name of i
+    if kind of r is "found":
+        finish with { ty: value of r, diagnostics: an empty list }
     if quiet:
-        finish with { ty: "unknown", diagnostics: [] }
-    set at to run places.word_span with book: scene.book, line: i.line, col: i.col, steps: 0
-    if r.kind is "ambiguous":
-        set note to "write `" + i.name + " as <module>." + i.name + "` (found in " + r.places joined with ", " + ")"
-        set d to run problem with book: scene.book, code: "E0206", at: at, message: "type `" + i.name + "` is declared in more than one file", notes: [note]
+        finish with { ty: "unknown", diagnostics: an empty list }
+    set at to run places.word_span with book: book of scene, line: line of i, col: col of i, steps: 0
+    if kind of r is "ambiguous":
+        set note to "write `" + name of i + " as <module>." + name of i + "` (found in " + places of r joined with ", " + ")"
+        set d to run problem with book: book of scene, code: "E0206", at: at, message: "type `" + name of i + "` is declared in more than one file", notes: [note]
         finish with { ty: "unknown", diagnostics: [d] }
-    set note to "write `" + i.name + " as text` (or number, yes/no), or declare `" + i.name + " has:` with its fields"
-    set d to run problem with book: scene.book, code: "E0211", at: at, message: "input `" + i.name + "` has no type", notes: [note]
+    set note to "write `" + name of i + " as text` (or number, yes/no), or declare `" + name of i + " has:` with its fields"
+    set d to run problem with book: book of scene, code: "E0211", at: at, message: "input `" + name of i + "` has no type", notes: [note]
     finish with { ty: "unknown", diagnostics: [d] }
 
 # Where a table is inside a type, in words for E0257 (src/check.rs,
@@ -1105,29 +1105,29 @@ flow table_inside scene as scene and ty as text and seen as list of text, gives 
         set shown to run values.shown with ty: ty
         finish with { where: "`" + shown + "` is one", seen: seen }
     if ty starts with "list of ":
-        finish with run table_inside with scene: scene, ty: characters 9 to length of ty of ty, seen: seen
+        finish with run table_inside with scene: scene, ty: characters 9 to (length of ty) of ty, seen: seen
     if ty starts with "optional ":
-        finish with run table_inside with scene: scene, ty: characters 10 to length of ty of ty, seen: seen
+        finish with run table_inside with scene: scene, ty: characters 10 to (length of ty) of ty, seen: seen
     if ty starts with "choice " and not (ty is one of seen):
         finish with run table_in_options with scene: scene, ty: ty, seen: seen
     if not ty starts with "record " or ty is one of seen:
         finish with { where: "", seen: seen }
     set now_seen to seen + [ty]
     set parts to ty split by " "
-    finish with run table_in_fields with scene: scene, fields: scene.symbols.records[ty] otherwise [], owner: parts[3], module: parts[2], seen: now_seen
+    finish with run table_in_fields with scene: scene, fields: scene.symbols.records[ty] otherwise an empty list, owner: item 3 of parts, module: item 2 of parts, seen: now_seen
 
 # A table in a field of an option of a choice with fields (see
 # `table_inside`).
 flow table_in_options scene as scene and ty as text and seen as list of text, gives table_found:
     set now_seen to seen + [ty]
     set parts to ty split by " "
-    for each o in scene.symbols.choices[ty] otherwise []:
-        if o.fields is not missing:
-            set label_text to run label_text with label: o.name
-            set owner to parts[3] + "." + label_text
-            set inside to run table_in_fields with scene: scene, fields: o.fields, owner: owner, module: parts[2], seen: now_seen
-            set now_seen to inside.seen
-            if inside.where is not "":
+    for each o in scene.symbols.choices[ty] otherwise an empty list:
+        if fields of o is not missing:
+            set label_text to run label_text with label: name of o
+            set owner to item 3 of parts + "." + label_text
+            set inside to run table_in_fields with scene: scene, fields: fields of o, owner: owner, module: item 2 of parts, seen: now_seen
+            set now_seen to seen of inside
+            if where of inside is not "":
                 finish with inside
     finish with { where: "", seen: now_seen }
 
@@ -1136,47 +1136,47 @@ flow table_in_options scene as scene and ty as text and seen as list of text, gi
 flow table_in_fields scene as scene and fields as list of field_decl and owner as text and module as text and seen as list of text, gives table_found:
     set now_seen to seen
     set home to scene
-    if module is not scene.module:
+    if module is not module of scene:
         set home to scene with module: module
     for each f in fields:
-        set resolve_type to run resolve_type with scene: home, type: f.type, quiet: yes
-        set ft to resolve_type.ty
-        if f.optional:
+        set resolve_type to run resolve_type with scene: home, type: type of f, quiet: yes
+        set ft to ty of resolve_type
+        if optional of f:
             set ft to "optional " + ft
         set inside to run table_inside with scene: scene, ty: ft, seen: now_seen
-        set now_seen to inside.seen
-        if inside.where is not "":
+        set now_seen to seen of inside
+        if where of inside is not "":
             if ft starts with "table of ":
-                finish with { where: "field `" + f.name + "` of `" + owner + "` is one", seen: now_seen }
-            finish with { where: inside.where + ", in field `" + f.name + "` of `" + owner + "`", seen: now_seen }
+                finish with { where: "field `" + name of f + "` of `" + owner + "` is one", seen: now_seen }
+            finish with { where: where of inside + ", in field `" + name of f + "` of `" + owner + "`", seen: now_seen }
     finish with { where: "", seen: now_seen }
 
 # The documents of `ask ..., with a and b.c` (E0232, E0206).
 flow check_documents scene as scene and line as integer and col as integer, gives list of diagnostic:
-    set found to []
-    set book to scene.book
-    set syms to scene.symbols
-    set mine to syms.declared[scene.module] otherwise table of text
+    set found to an empty list
+    set book to book of scene
+    set syms to symbols of scene
+    set mine to syms.declared[module of scene] otherwise table of text
     for each w in run places.with_spans with book: book, line: line, col: col:
-        set parts to w.name split by "."
+        set parts to name of w split by "."
         if count of parts is 1:
-            if not (mine has w.name):
-                set hits to syms.documents[w.name split by "-" joined with "_"] otherwise []
+            if not (mine has name of w):
+                set hits to syms.documents[name of w split by "-" joined with "_"] otherwise an empty list
                 if count of hits is 0:
-                    set note to "add a file `" + w.name split by "_" joined with "-" + ".md` to the project, or declare `knowledge " + w.name + " from \"path/to/file.md\"`"
-                    add run problem with book: book, code: "E0232", at: w.at, message: "no document named `" + w.name + "`", notes: [note] to found
-                else if count of hits > 1:
-                    set note to "found " + hits joined with ", " + "; declare which one with `knowledge " + w.name + " from \"...\"`"
-                    add run problem with book: book, code: "E0206", at: w.at, message: "more than one document is named `" + w.name + "`", notes: [note] to found
+                    set note to "add a file `" + name of w split by "_" joined with "-" + ".md` to the project, or declare `knowledge " + name of w + " from \"path/to/file.md\"`"
+                    add run problem with book: book, code: "E0232", at: at of w, message: "no document named `" + name of w + "`", notes: [note] to found
+                else if count of hits is more than 1:
+                    set note to "found " + hits joined with ", " + "; declare which one with `knowledge " + name of w + " from \"...\"`"
+                    add run problem with book: book, code: "E0206", at: at of w, message: "more than one document is named `" + name of w + "`", notes: [note] to found
         else:
             set known to no
             if count of parts is 2:
-                set m to run resolve_module with symbols: syms, module: scene.module, name: parts[1]
-                if m.kind is "found":
-                    set theirs to syms.declared[m.value] otherwise table of text
-                    set known to theirs has parts[2]
+                set m to run resolve_module with symbols: syms, module: module of scene, name: item 1 of parts
+                if kind of m is "found":
+                    set theirs to syms.declared[value of m] otherwise table of text
+                    set known to theirs has item 2 of parts
             if not known:
-                add run problem with book: book, code: "E0232", at: w.at, message: "unknown document `" + w.name + "`", notes: [] to found
+                add run problem with book: book, code: "E0232", at: at of w, message: "unknown document `" + name of w + "`", notes: an empty list to found
     finish with found
 
 
@@ -1186,26 +1186,26 @@ flow check_documents scene as scene and line as integer and col as integer, give
 # offline.
 flow check_test scene as scene and steps as table of list of step and world as offline.world and t as declaration, gives test_checked:
     when t is "test":
-        set book to scene.book
-        set syms to scene.symbols
-        set found to []
-        set name_at to run places.word_span with book: book, line: t.line, col: t.col, steps: 1
-        set flows to syms.flows[scene.module] otherwise table of flow_info
+        set book to book of scene
+        set syms to symbols of scene
+        set found to an empty list
+        set name_at to run places.word_span with book: book, line: line of t, col: col of t, steps: 1
+        set flows to syms.flows[module of scene] otherwise table of flow_info
         set tested to ""
-        if t.flow_name is not missing:
-            if flows has t.flow_name:
-                set tested to t.flow_name
+        if flow_name of t is not missing:
+            if flows has flow_name of t:
+                set tested to flow_name of t
             else:
-                set at to run places.word_span with book: book, line: t.line, col: t.col, steps: 3
-                set problem to run problem with book: book, code: "E0296", at: at, message: "no flow `" + t.flow_name + "` in this file", notes: []
+                set at to run places.word_span with book: book, line: line of t, col: col of t, steps: 3
+                set problem to run problem with book: book, code: "E0296", at: at, message: "no flow `" + flow_name of t + "` in this file", notes: an empty list
                 finish with { diagnostics: [problem], flow_name: "", offline: no }
         else if count of flows is 1:
             set tested to first of keys of flows
         else if count of flows is 0:
-            set problem to run problem with book: book, code: "E0296", at: name_at, message: "this file has no flow to test", notes: []
+            set problem to run problem with book: book, code: "E0296", at: name_at, message: "this file has no flow to test", notes: an empty list
             finish with { diagnostics: [problem], flow_name: "", offline: no }
         else:
-            set problem to run problem with book: book, code: "E0296", at: name_at, message: "this file has several flows; say which one: `test \"...\" for <flow>:`", notes: []
+            set problem to run problem with book: book, code: "E0296", at: name_at, message: "this file has several flows; say which one: `test \"...\" for <flow>:`", notes: an empty list
             finish with { diagnostics: [problem], flow_name: "", offline: no }
 
         # Values in a test are compared with what the flow gives and asks.
@@ -1213,109 +1213,109 @@ flow check_test scene as scene and steps as table of list of step and world as o
         set w to blank_walk with comparing: yes
 
         # Inputs.
-        set info to flows[tested] otherwise { inputs: [], input_types: [], gives_type: "", input_at: table of integer, line: 0 }
-        set names to info.inputs
-        set given to []
-        for each i in t.inputs:
-            if i.name is one of names:
-                add i.name to given
+        set info to flows[tested] otherwise { inputs: an empty list, input_types: an empty list, gives_type: "", input_at: table of integer, line: 0 }
+        set names to inputs of info
+        set given to an empty list
+        for each i in inputs of t:
+            if name of i is one of names:
+                add name of i to given
                 set ty to "unknown"
                 for each n from 1 to count of names:
-                    if names[count of names - n + 1] is i.name:
-                        set ty to info.input_types[count of names - n + 1]
-                set w to run values.check_given with scene: scene, w: w, value: i.value, expected: ty
+                    if item (count of names - n + 1) of names is name of i:
+                        set ty to item (count of names - n + 1) of input_types of info
+                set w to run values.check_given with scene: scene, w: w, value: value of i, expected: ty
             else:
-                set at to run places.word_span with book: book, line: i.line, col: i.col, steps: 0
-                add run problem with book: book, code: "E0290", at: at, message: "`" + tested + "` has no input `" + i.name + "`", notes: ["inputs: " + names joined with ", "] to found
+                set at to run places.word_span with book: book, line: line of i, col: col of i, steps: 0
+                add run problem with book: book, code: "E0290", at: at, message: "`" + tested + "` has no input `" + name of i + "`", notes: ["inputs: " + names joined with ", "] to found
         for each n in names:
             if n is not one of given:
-                add run problem with book: book, code: "E0290", at: name_at, message: "test \"" + t.name + "\" does not give input `" + n + "`", notes: [] to found
+                add run problem with book: book, code: "E0290", at: name_at, message: "test \"" + name of t + "\" does not give input `" + n + "`", notes: an empty list to found
 
         # Pretended answers. One answer to a question asked once picks a
         # `when` branch.
-        set pinned to []
+        set pinned to an empty list
         set answers to table of values.expr
-        for each p in t.pretends:
-            set first_word to run places.token_after with book: book, line: p.line, col: p.col, steps: 1
+        for each p in pretends of t:
+            set first_word to run places.token_after with book: book, line: line of p, col: col of p, steps: 1
             set at to run places.dotted_span with book: book, i: first_word
-            set s to run find_step with symbols: syms, steps: steps, module: scene.module, flow_name: tested, target: p.target
-            if s.found:
-                if not s.step.in_loop and count of p.values > 1:
-                    add run problem with book: book, code: "E0294", at: at, message: "`" + p.target + "` is asked once, so it takes one answer", notes: [] to found
-                for each v in p.values:
+            set s to run find_step with symbols: syms, steps: steps, module: module of scene, flow_name: tested, target: target of p
+            if found of s:
+                if not in_loop of step of s and count of values of p is more than 1:
+                    add run problem with book: book, code: "E0294", at: at, message: "`" + target of p + "` is asked once, so it takes one answer", notes: an empty list to found
+                for each v in values of p:
                     # Quoted text stands for an answer outside the list, to
                     # test the `otherwise` that catches it.
-                    set is_choice to run values.is_choice with ty: s.step.ty
+                    set is_choice to run values.is_choice with ty: ty of step of s
                     if not (is_choice and v is "text"):
-                        set w to run values.check_expr with scene: scene, w: w, value: v, expected: s.step.ty
-                if count of p.values is 1 and not s.step.in_loop:
-                    set answers[s.key] to first of p.values
-                add s.key to pinned
+                        set w to run values.check_expr with scene: scene, w: w, value: v, expected: ty of step of s
+                if count of values of p is 1 and not in_loop of step of s:
+                    set answers[key of s] to first of values of p
+                add key of s to pinned
             else:
-                add run problem with book: book, code: "E0291", at: at, message: "no question `" + p.target + "` to pretend", notes: ["write the `ask` name, or `module.name` for a question in another file"] to found
+                add run problem with book: book, code: "E0291", at: at, message: "no question `" + target of p + "` to pretend", notes: ["write the `ask` name, or `module.name` for a question in another file"] to found
 
         # The result the test expects, against what the flow gives.
-        if t.result is not missing:
-            set r to t.result.value
-            set expected to t.expectation
+        if result of t is not missing:
+            set r to value of result of t
+            set expected to expectation of t
             if expected is not missing:
                 when expected is expect_stop:
-                    set at to run places.word_span with book: book, line: t.result.line, col: t.result.col, steps: 0
+                    set at to run places.word_span with book: book, line: line of result of t, col: col of result of t, steps: 0
                     add run problem with book: book, code: "E0297", at: at, message: "a test that expects a stop has no result to check", notes: ["keep `expect stop: ...` or `expect result: ...`, not both"] to found
                 otherwise:
                     set found to found
-            if info.gives_type is not "":
-                set w to run values.check_expr with scene: scene, w: w, value: r, expected: info.gives_type
+            if gives_type of info is not "":
+                set w to run values.check_expr with scene: scene, w: w, value: r, expected: gives_type of info
             else if r is not "missing":
-                set span_of to run values.span_of with scene: scene, value: r
-                set w to run values.err with scene: scene, w: w, code: "E0250", at: span_of, message: "`" + tested + "` gives nothing, so its result is `missing`", notes: []
-        set found to found + w.diagnostics
+                set span to run values.span_of with scene: scene, value: r
+                set w to run values.err with scene: scene, w: w, code: "E0250", at: span, message: "`" + tested + "` gives nothing, so its result is `missing`", notes: an empty list
+        set found to found + diagnostics of w
 
         # The expected outcome. A test may expect only a result. It runs
         # offline when every question it may reach is pinned.
-        set cx to { answers: answers, target: missing, visiting: [scene.module + " " + tested] }
-        set body to world.bodies[scene.module + " " + tested] otherwise []
+        set cx to { answers: answers, target: missing, visiting: [module of scene + " " + tested] }
+        set body to world.bodies[module of scene + " " + tested] otherwise an empty list
         set runs_offline to no
-        if t.expectation is not missing:
-            set e to t.expectation
+        if expectation of t is not missing:
+            set e to expectation of t
             when e is expect_steps:
                 # `expect steps: a, b.c`: each step is a dotted name after `,`.
                 set runs_offline to yes
-                set i to run places.token_after with book: book, line: e.line, col: e.col, steps: 3
-                for each q in e.steps:
+                set i to run places.token_after with book: book, line: line of e, col: col of e, steps: 3
+                for each q in steps of e:
                     set q_last to run places.dotted_last with book: book, i: i
-                    set s to run find_step with symbols: syms, steps: steps, module: scene.module, flow_name: tested, target: q
-                    if not s.found:
+                    set s to run find_step with symbols: syms, steps: steps, module: module of scene, flow_name: tested, target: q
+                    if not found of s:
                         set at to run places.token_span with book: book, first: i, last: q_last
-                        add run problem with book: book, code: "E0292", at: at, message: "no question `" + q + "`", notes: [] to found
+                        add run problem with book: book, code: "E0292", at: at, message: "no question `" + q + "`", notes: an empty list to found
                         set runs_offline to no
-                    else if not (s.key is one of pinned):
+                    else if not (key of s is one of pinned):
                         set runs_offline to no
                     set i to q_last + 2
             when e is expect_stop:
-                set message to e.message
+                set message to message of e
                 when message is "text":
                     # Only the questions on a path to this stop need a
                     # `pretend`.
-                    set cx to cx with target: message.value
+                    set cx to cx with target: value of message
                 otherwise:
-                    set at to run places.value_span with book: book, value: e.message
-                    add run problem with book: book, code: "E0295", at: at, message: "write the expected message in quotes", notes: [] to found
-                set runs_offline to run all_pinned with world: world, cx: cx, module: scene.module, flow_name: tested, body: body, pinned: pinned
-        else if t.result is missing:
-            add run problem with book: book, code: "E0293", at: name_at, message: "test \"" + t.name + "\" has no `expect` line", notes: ["add `expect steps: ...`, `expect result: ...` or `expect stop: \"...\"`"] to found
+                    set at to run places.value_span with book: book, value: message of e
+                    add run problem with book: book, code: "E0295", at: at, message: "write the expected message in quotes", notes: an empty list to found
+                set runs_offline to run all_pinned with world: world, cx: cx, module: module of scene, flow_name: tested, body: body, pinned: pinned
+        else if result of t is missing:
+            add run problem with book: book, code: "E0293", at: name_at, message: "test \"" + name of t + "\" has no `expect` line", notes: ["add `expect steps: ...`, `expect result: ...` or `expect stop: \"...\"`"] to found
         else:
             # Every question the flow may ask needs a `pretend`.
-            set runs_offline to run all_pinned with world: world, cx: cx, module: scene.module, flow_name: tested, body: body, pinned: pinned
+            set runs_offline to run all_pinned with world: world, cx: cx, module: module of scene, flow_name: tested, body: body, pinned: pinned
         finish with { diagnostics: found, flow_name: tested, offline: runs_offline }
     otherwise:
-        finish with { diagnostics: [], flow_name: "", offline: no }
+        finish with { diagnostics: an empty list, flow_name: "", offline: no }
 
 # Whether every question a test may reach in the flow it tests is pinned
 # with `pretend` (offline.prom).
 flow all_pinned world as offline.world and cx as offline.path_cx and module as text and flow_name as text and body as list of statements.statement and pinned as list of text, gives yes/no:
-    set p to run offline.paths with world: world, cx: cx, module: module, flow_name: flow_name, body: body, acc: []
-    for each k in p.hit:
+    set p to run offline.paths with world: world, cx: cx, module: module, flow_name: flow_name, body: body, acc: an empty list
+    for each k in hit of p:
         if not (k is one of pinned):
             finish with no
     finish with yes
@@ -1327,34 +1327,34 @@ flow find_step symbols as symbols and steps as table of list of step and module 
     if count of parts is 1:
         finish with run step_in with steps: steps, module: module, flow_name: flow_name, name: target
     if count of parts is 2:
-        set m to run resolve_module with symbols: symbols, module: module, name: parts[1]
-        if m.kind is "found":
-            set hits to []
-            for each f in keys of (symbols.flows[m.value] otherwise table of flow_info):
-                set s to run step_in with steps: steps, module: m.value, flow_name: f, name: parts[2]
-                if s.found:
+        set m to run resolve_module with symbols: symbols, module: module, name: item 1 of parts
+        if kind of m is "found":
+            set hits to an empty list
+            for each f in keys of (symbols.flows[value of m] otherwise table of flow_info):
+                set s to run step_in with steps: steps, module: value of m, flow_name: f, name: item 2 of parts
+                if found of s:
                     add s to hits
             if count of hits is 1:
                 finish with first of hits
-        finish with run step_in with steps: steps, module: module, flow_name: parts[1], name: parts[2]
+        finish with run step_in with steps: steps, module: module, flow_name: item 1 of parts, name: item 2 of parts
     if count of parts is 3:
-        set m to run resolve_module with symbols: symbols, module: module, name: parts[1]
-        if m.kind is "found":
-            finish with run step_in with steps: steps, module: m.value, flow_name: parts[2], name: parts[3]
+        set m to run resolve_module with symbols: symbols, module: module, name: item 1 of parts
+        if kind of m is "found":
+            finish with run step_in with steps: steps, module: value of m, flow_name: item 2 of parts, name: item 3 of parts
     finish with { found: no, key: "", step: { name: "", ty: "unknown", in_loop: no, at: { line: 0, col: 0, end_line: 0, end_col: 0 } } }
 
 # The first question called `name` in a flow. A name asked in branches
 # that never both run is asked in a loop if either one is.
 flow step_in steps as table of list of step and module as text and flow_name as text and name as text, gives step_found:
     set key to module + " " + flow_name
-    set all to steps[key] otherwise []
+    set all to steps[key] otherwise an empty list
     for each s in all:
-        if s.name is name:
+        if name of s is name:
             set in_loop to no
             for each other in all:
-                if other.name is name and other.in_loop:
+                if name of other is name and in_loop of other:
                     set in_loop to yes
-            finish with { found: yes, key: key + " " + name, step: { name: s.name, ty: s.ty, in_loop: in_loop, at: s.at } }
+            finish with { found: yes, key: key + " " + name, step: { name: name of s, ty: ty of s, in_loop: in_loop, at: at of s } }
     finish with { found: no, key: "", step: { name: "", ty: "unknown", in_loop: no, at: { line: 0, col: 0, end_line: 0, end_col: 0 } } }
 
 
@@ -1364,19 +1364,19 @@ flow step_in steps as table of list of step and module as text and flow_name as 
 # the parser (W0120, a built-in written the old way).
 flow syntax_error problem as lexer.problem and file as text, gives diagnostic:
     set severity to "error"
-    if problem.code starts with "W":
+    if code of problem starts with "W":
         set severity to "warning"
     finish with diagnostic:
         severity: severity
-        code: problem.code
-        message: problem.message
+        code: code of problem
+        message: message of problem
         file: file
-        line: problem.line
-        col: problem.col
-        end_line: problem.end_line
-        end_col: problem.end_col
-        label: problem.label
-        notes: problem.notes
+        line: line of problem
+        col: col of problem
+        end_line: end_line of problem
+        end_col: end_col of problem
+        label: label of problem
+        notes: notes of problem
 
 # A problem at a span of a file. Codes that start with W are warnings.
 flow problem book as places.book and code as text and at as places.span and message as text and notes as list of text, gives diagnostic:
@@ -1387,11 +1387,11 @@ flow problem book as places.book and code as text and at as places.span and mess
         severity: severity
         code: code
         message: message
-        file: book.file
-        line: at.line
-        col: at.col
-        end_line: at.end_line
-        end_col: at.end_col
+        file: file of book
+        line: line of at
+        col: col of at
+        end_line: end_line of at
+        end_col: end_col of at
         label: missing
         notes: notes
 

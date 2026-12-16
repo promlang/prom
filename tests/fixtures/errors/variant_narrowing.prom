@@ -10,14 +10,14 @@ step is one of:
     done
 
 flow describe s as step, gives text:
-    set before to s.name
-    if s is question and s.prompt is not "":
-        set p to s.prompt
+    set before to name of s
+    if s is question and prompt of s is not "":
+        set p to prompt of s
     when s is question:
-        set n to s.size
-        finish with s.name
+        set n to size of s
+        finish with name of s
     when s is result or done:
-        set v to s.value
+        set v to value of s
         finish with "other"
 
 flow make, gives step:

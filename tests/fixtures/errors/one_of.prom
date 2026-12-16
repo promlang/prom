@@ -4,7 +4,7 @@
 flow f c as text and n as integer, gives yes/no:
     ask kind, answer is one of question, complaint:
         Classify.
-    set digits to ["1", "2"]
+    set digits to "1", "2"
     if c is one of 1, 2:
         finish with yes
     if n is one of digits:

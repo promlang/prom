@@ -21,14 +21,14 @@ flow check document as text, gives text:
     # Change this number to your own approval limit.
     set limit to 1000
 
-    if details.total > limit:
+    if total of details is more than limit:
         ask note about details and limit, answer is text:
             Write a two-line note asking the manager to approve this invoice,
             because its total is over the approval limit. Mention the vendor,
             the date and the total.
         finish with "Needs approval. " + note
 
-    finish with "OK to pay: " + details.vendor + ", dated " + details.date
+    finish with "OK to pay: " + vendor of details + ", dated " + date of details
 
 
 test "a small invoice is OK to pay":

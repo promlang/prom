@@ -30,6 +30,7 @@ fn parse_with(tokens: Vec<Token>, lenient: bool) -> (File, Vec<Diagnostic>) {
         parens: 0,
         whole_run: None,
         lenient,
+        no_field_of: false,
     };
     let file = p.file();
     (file, p.diags)
@@ -140,6 +141,11 @@ struct Parser {
     whole_run: Option<(Span, String, bool)>,
     /// Read a `run` inside a larger value without an error ([`parse_lenient`]).
     lenient: bool,
+    /// Inside a position of `item i of l` or `characters a to b of t`: a
+    /// name followed by `of` is a name there, the `of` ends the position.
+    /// A field written in words needs parentheses there: `item (pos of p)
+    /// of l`. Parentheses, `[...]` and `{...}` read field phrases again.
+    no_field_of: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -850,7 +856,7 @@ impl Parser {
                 if !self.eat_word("in") {
                     return Err(self.error_here("`in` or `from`"));
                 }
-                let iter = self.whole_expr()?;
+                let iter = self.whole_list()?;
                 let span = start.to(iter.span);
                 self.expect(Tok::Colon)?;
                 let body = self.body()?;
@@ -939,9 +945,9 @@ impl Parser {
         self.expect_kw(Kw::Ask)?;
         let name = self.ident()?;
         let about = if self.eat_word("about") {
-            let mut vals = vec![self.postfix()?];
+            let mut vals = vec![self.of_phrase()?];
             while self.eat_kw(Kw::And) {
-                vals.push(self.postfix()?);
+                vals.push(self.of_phrase()?);
             }
             Some(vals)
         } else {
@@ -1168,7 +1174,7 @@ impl Parser {
         if let Some(e) = self.try_record_block()? {
             return Ok(e);
         }
-        let e = self.whole_expr()?;
+        let e = self.whole_list()?;
         self.end_of_line()?;
         Ok(e)
     }
@@ -1178,21 +1184,34 @@ impl Parser {
     fn whole_expr(&mut self) -> PResult<Expr> {
         self.whole_at = Some((self.pos, Whole::Value));
         self.in_list = false;
-        self.whole_value()
+        self.whole_value(false)
+    }
+
+    /// [`Parser::whole_expr`], where a list may also be written in words:
+    /// the value of `set`, `finish with`, `for each ... in`, a field of a
+    /// record block, a test's input or `expect result` (spec §3.4).
+    fn whole_list(&mut self) -> PResult<Expr> {
+        self.whole_at = Some((self.pos, Whole::Value));
+        self.in_list = false;
+        self.whole_value(true)
     }
 
     /// The condition of `if` or `repeat while`.
     fn condition(&mut self) -> PResult<Expr> {
         self.whole_at = Some((self.pos, Whole::Condition));
         self.in_list = false;
-        self.whole_value()
+        self.whole_value(false)
     }
 
     /// A value that fills a whole position. A `run` at its start must be
     /// all of it (E0117): `set n to run size + 1` is not clear.
-    fn whole_value(&mut self) -> PResult<Expr> {
+    fn whole_value(&mut self, list: bool) -> PResult<Expr> {
         let outer = self.whole_run.take();
-        let e = self.expr();
+        let e = if list {
+            self.list_or_expr()
+        } else {
+            self.expr()
+        };
         let found = std::mem::replace(&mut self.whole_run, outer);
         let e = e?;
         if let Some((span, target, has_args)) = found
@@ -1202,6 +1221,15 @@ impl Parser {
             return Err(Bail);
         }
         Ok(e)
+    }
+
+    /// `read` inside `(...)`, `[...]` or `{...}`, where a field phrase is
+    /// read again, also within a position (`item (pos of p) of l`).
+    fn grouped<T>(&mut self, read: impl FnOnce(&mut Self) -> T) -> T {
+        let was = std::mem::replace(&mut self.no_field_of, false);
+        let r = read(self);
+        self.no_field_of = was;
+        r
     }
 
     /// One value of a list separated by commas.
@@ -1448,7 +1476,12 @@ impl Parser {
     }
 
     fn or_expr(&mut self) -> PResult<Expr> {
-        let mut l = self.and_expr()?;
+        let l = self.and_expr()?;
+        self.or_rest(l)
+    }
+
+    /// The rest of an `or` value whose first part `l` is read.
+    fn or_rest(&mut self, mut l: Expr) -> PResult<Expr> {
         while self.eat_kw(Kw::Or) {
             let r = self.and_expr()?;
             l = bin(BinOp::Or, l, r);
@@ -1457,12 +1490,51 @@ impl Parser {
     }
 
     fn and_expr(&mut self) -> PResult<Expr> {
-        let mut l = self.not_expr()?;
+        let l = self.not_expr()?;
+        self.and_rest(l)
+    }
+
+    /// The rest of an `and` value whose first part `l` is read.
+    fn and_rest(&mut self, mut l: Expr) -> PResult<Expr> {
         while self.eat_kw(Kw::And) {
             let r = self.not_expr()?;
             l = bin(BinOp::And, l, r);
         }
         Ok(l)
+    }
+
+    /// A value, or a list written in words: `"red", "green" and "blue"`
+    /// (spec §3.4). A comma after the first value makes it a list; its
+    /// values are separated by commas, and the last one may be joined with
+    /// `and` instead. Each value is read without `and` and `or` (they
+    /// separate or join values there): a yes/no value with them goes in
+    /// parentheses, and so does one with `is one of`, whose commas would
+    /// belong to the list.
+    fn list_or_expr(&mut self) -> PResult<Expr> {
+        let first = self.not_expr()?;
+        if !self.at(&Tok::Comma) {
+            let l = self.and_rest(first)?;
+            return self.or_rest(l);
+        }
+        let mut items = vec![first];
+        let was = std::mem::replace(&mut self.in_list, true);
+        let mut read = || -> PResult<()> {
+            while self.eat(&Tok::Comma) {
+                items.push(self.not_expr()?);
+            }
+            if self.eat_kw(Kw::And) {
+                items.push(self.not_expr()?);
+            }
+            Ok(())
+        };
+        let r = read();
+        self.in_list = was;
+        r?;
+        let span = items[0].span.to(items.last().unwrap().span);
+        Ok(Expr {
+            kind: ExprKind::List(items),
+            span,
+        })
     }
 
     fn not_expr(&mut self) -> PResult<Expr> {
@@ -1509,15 +1581,37 @@ impl Parser {
         Some(negated)
     }
 
-    fn cmp_op(&mut self) -> Option<BinOp> {
+    /// `more than`, `less than`, `at least` or `at most` at `n` from here:
+    /// the comparison it names after `is` (spec §5.3).
+    fn word_comparison(&self, n: usize) -> Option<BinOp> {
+        let Tok::Ident(w) = self.peek_at(n) else {
+            return None;
+        };
+        let Tok::Ident(w2) = self.peek_at(n + 1) else {
+            return None;
+        };
+        match (w.as_str(), w2.as_str()) {
+            ("more", "than") => Some(BinOp::Gt),
+            ("less", "than") => Some(BinOp::Lt),
+            ("at", "least") => Some(BinOp::Ge),
+            ("at", "most") => Some(BinOp::Le),
+            _ => None,
+        }
+    }
+
+    /// The comparison after a value, and whether it is negated: `is not
+    /// more than` is `not (a > b)`, as it is said.
+    fn cmp_op(&mut self) -> Option<(BinOp, bool)> {
         let op = match self.peek() {
             Tok::Kw(Kw::Is) => {
                 self.bump();
-                return Some(if self.eat_kw(Kw::Not) {
-                    BinOp::Ne
-                } else {
-                    BinOp::Eq
-                });
+                let negated = self.eat_kw(Kw::Not);
+                if let Some(op) = self.word_comparison(0) {
+                    self.bump();
+                    self.bump();
+                    return Some((op, negated));
+                }
+                return Some((if negated { BinOp::Ne } else { BinOp::Eq }, false));
             }
             Tok::EqEq => BinOp::Eq,
             Tok::Ne => BinOp::Ne,
@@ -1528,7 +1622,7 @@ impl Parser {
             _ => return None,
         };
         self.bump();
-        Some(op)
+        Some((op, false))
     }
 
     fn comparison(&mut self) -> PResult<Expr> {
@@ -1601,7 +1695,7 @@ impl Parser {
                 span,
             });
         }
-        let Some(op) = self.cmp_op() else {
+        let Some((op, negated)) = self.cmp_op() else {
             return Ok(l);
         };
         let r = self.additive()?;
@@ -1615,7 +1709,15 @@ impl Parser {
             );
             return Err(Bail);
         }
-        Ok(bin(op, l, r))
+        let e = bin(op, l, r);
+        if !negated {
+            return Ok(e);
+        }
+        let span = e.span;
+        Ok(Expr {
+            kind: ExprKind::Unary(UnOp::Not, Box::new(e)),
+            span,
+        })
     }
 
     fn additive(&mut self) -> PResult<Expr> {
@@ -1751,14 +1853,21 @@ impl Parser {
     /// to b of t`, `items a to b of l` and `read file p`. After `of` comes
     /// one value: a name, a field, an item, a literal, something in
     /// parentheses, or another such phrase (`count of keys of t`).
+    ///
+    /// A name followed by `of` and a value that is none of these is a field
+    /// written in words: `lines of invoice` is `invoice.lines` (spec
+    /// §5.8), and `item 2 of l` is `l[2]`.
     #[inline]
     fn of_phrase(&mut self) -> PResult<Expr> {
         let Tok::Ident(w) = self.peek() else {
             return self.postfix();
         };
-        // Only `of`, a number, `(` or a name can follow the first word of a
-        // phrase.
-        if !matches!(self.peek_at(1), Tok::Ident(_) | Tok::Int(_) | Tok::LParen) {
+        // Only `of`, a number, a text, `(` or a name can follow the first
+        // word of a phrase.
+        if !matches!(
+            self.peek_at(1),
+            Tok::Ident(_) | Tok::Int(_) | Tok::LParen | Tok::Str(_) | Tok::Float(_)
+        ) {
             return self.postfix();
         }
         let of_next = self.word_at(1, "of");
@@ -1769,7 +1878,12 @@ impl Parser {
             "character" if of_next => "character_of".to_string(),
             "sum" if of_next => return self.sum_phrase(),
             "characters" | "items" if self.range_follows() => return self.range_phrase(),
+            "item" if self.item_follows() => return self.item_phrase(),
             "read" if self.word_at(1, "file") && self.value_starts(2) => "read_file".to_string(),
+            "table" => return self.postfix(),
+            _ if of_next && !self.no_field_of && self.value_starts(2) => {
+                return self.field_phrase();
+            }
             _ => return self.postfix(),
         };
         let word = self.bump().span;
@@ -1777,6 +1891,54 @@ impl Parser {
         let value = self.of_phrase()?;
         let span = word.to(value.span);
         Ok(builtin_call(&name, word, span, vec![value]))
+    }
+
+    /// `lines of invoice`: the field `lines` of `invoice`, the same as
+    /// `invoice.lines`. Read from the right, like the phrases: `name of
+    /// customer of order` is `order.customer.name`.
+    fn field_phrase(&mut self) -> PResult<Expr> {
+        let word = self.bump();
+        let Tok::Ident(name) = word.tok else {
+            unreachable!("a field phrase starts with a name")
+        };
+        self.bump();
+        let base = self.of_phrase()?;
+        let span = word.span.to(base.span);
+        Ok(Expr {
+            kind: ExprKind::Field(
+                Box::new(base),
+                Ident {
+                    name,
+                    span: word.span,
+                },
+            ),
+            span,
+        })
+    }
+
+    /// `item 2 of l`, `item n - 1 of l`: the item at a position of a list
+    /// (or the value of a key of a table), the same as `l[2]`. The
+    /// position is a value with `+ - * /`, as in `characters a to b of t`.
+    fn item_phrase(&mut self) -> PResult<Expr> {
+        let word = self.bump().span;
+        let at = self.position()?;
+        self.expect_word("of")?;
+        let list = self.of_phrase()?;
+        let span = word.to(list.span);
+        Ok(Expr {
+            kind: ExprKind::Index(Box::new(list), Box::new(at)),
+            span,
+        })
+    }
+
+    /// A position of `item i of l` or `characters a to b of t`: a value
+    /// with `+ - * /`, where a name followed by `of` is a name (the `of`
+    /// ends the position).
+    fn position(&mut self) -> PResult<Expr> {
+        let was = std::mem::replace(&mut self.no_field_of, true);
+        let e = self.additive();
+        self.no_field_of = was;
+        e
     }
 
     /// `sum of amount in lines`.
@@ -1798,9 +1960,9 @@ impl Parser {
     /// `part`). The two positions are values with `+ - * /`.
     fn range_phrase(&mut self) -> PResult<Expr> {
         let word = self.bump().span;
-        let from = self.additive()?;
+        let from = self.position()?;
         self.expect_word("to")?;
-        let to = self.additive()?;
+        let to = self.position()?;
         self.expect_word("of")?;
         let value = self.of_phrase()?;
         let span = word.to(value.span);
@@ -1826,25 +1988,42 @@ impl Parser {
         match self.peek_at(1) {
             Tok::Int(_) => true,
             Tok::Ident(w) => !continues_a_value(w),
-            Tok::LParen => {
-                let mut depth = 0usize;
-                let mut i = 1;
-                loop {
-                    match self.peek_at(i) {
-                        Tok::LParen => depth += 1,
-                        Tok::RParen => {
-                            depth -= 1;
-                            if depth == 0 {
-                                return self.word_at(i + 1, "to");
-                            }
-                        }
-                        Tok::Newline | Tok::Eof => return false,
-                        _ => {}
-                    }
-                    i += 1;
-                }
-            }
+            Tok::LParen => self.word_after_parens(1, "to"),
             _ => false,
+        }
+    }
+
+    /// After `item`: whether a position and `of` follow, rather than the
+    /// word being a name (`for each item in l`, `add item to l`, `item -
+    /// 1`). The position is a number, a text, a name, or a value in
+    /// parentheses that `of` follows (`item(l, 1)` is the old call).
+    fn item_follows(&self) -> bool {
+        match self.peek_at(1) {
+            Tok::Int(_) | Tok::Float(_) | Tok::Str(_) => true,
+            Tok::Ident(w) => !continues_a_value(w),
+            Tok::LParen => self.word_after_parens(1, "of"),
+            _ => false,
+        }
+    }
+
+    /// Whether the parentheses that open at `n` from here are followed by
+    /// the word `w`.
+    fn word_after_parens(&self, n: usize, w: &str) -> bool {
+        let mut depth = 0usize;
+        let mut i = n;
+        loop {
+            match self.peek_at(i) {
+                Tok::LParen => depth += 1,
+                Tok::RParen => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return self.word_at(i + 1, w);
+                    }
+                }
+                Tok::Newline | Tok::Eof => return false,
+                _ => {}
+            }
+            i += 1;
         }
     }
 
@@ -1880,7 +2059,7 @@ impl Parser {
                 }
                 Tok::LBracket => {
                     self.bump();
-                    let idx = self.expr()?;
+                    let idx = self.grouped(|p| p.expr())?;
                     let end = self.expect(Tok::RBracket)?;
                     let span = e.span.to(end);
                     e = Expr {
@@ -1892,7 +2071,7 @@ impl Parser {
                     self.bump();
                     let mut args = vec![];
                     while !self.at(&Tok::RParen) {
-                        args.push(self.in_list(&mut |p| p.expr())?);
+                        args.push(self.grouped(|p| p.in_list(&mut |p| p.expr()))?);
                         if !self.eat(&Tok::Comma) {
                             break;
                         }
@@ -1988,7 +2167,7 @@ impl Parser {
         while !self.at(&Tok::RBrace) {
             let key = self.ident()?;
             self.expect(Tok::Colon)?;
-            let value = self.in_list(&mut |p| p.expr())?;
+            let value = self.grouped(|p| p.in_list(&mut |p| p.expr()))?;
             fields.push((key, value));
             if !self.eat(&Tok::Comma) {
                 break;
@@ -2022,12 +2201,22 @@ impl Parser {
                     span,
                 });
             }
+            // `an empty list`: the list with no items, `[]` (spec §3.4).
+            Tok::Ident(n) if n == "an" && self.word_at(1, "empty") && self.word_at(2, "list") => {
+                self.bump();
+                self.bump();
+                let end = self.bump().span;
+                return Ok(Expr {
+                    kind: ExprKind::List(vec![]),
+                    span: span.to(end),
+                });
+            }
             Tok::Ident(n) => ExprKind::Var(n),
             Tok::LParen => {
                 self.bump();
                 let was = self.in_list;
                 self.parens += 1;
-                let e = self.whole_expr();
+                let e = self.grouped(|p| p.whole_expr());
                 self.parens -= 1;
                 self.in_list = was;
                 let e = e?;
@@ -2038,7 +2227,7 @@ impl Parser {
                 self.bump();
                 let mut items = vec![];
                 while !self.at(&Tok::RBracket) {
-                    items.push(self.in_list(&mut |p| p.expr())?);
+                    items.push(self.grouped(|p| p.in_list(&mut |p| p.expr()))?);
                     if !self.eat(&Tok::Comma) {
                         break;
                     }
@@ -2216,6 +2405,14 @@ mod tests {
                 ExprKind::Unary(UnOp::Not, v) => format!("(not {})", show(v)),
                 ExprKind::Unary(UnOp::Neg, v) => format!("(- {})", show(v)),
                 ExprKind::Binary(op, l, r) => format!("({op:?} {} {})", show(l), show(r)),
+                ExprKind::List(items) => {
+                    let items: Vec<String> = items.iter().map(show).collect();
+                    format!("[{}]", items.join(", "))
+                }
+                ExprKind::OneOf { value, items, .. } => {
+                    let items: Vec<String> = items.iter().map(show).collect();
+                    format!("({} one of {})", show(value), items.join(" "))
+                }
                 other => format!("{other:?}"),
             }
         }
@@ -2271,6 +2468,86 @@ mod tests {
         ] {
             assert_eq!(shape(src), want, "{src}");
         }
+    }
+
+    #[test]
+    fn fields_items_comparisons_and_lists_in_words() {
+        for (src, want) in [
+            // Fields: `b of a` is `a.b`, read from the right.
+            ("lines of invoice", "(lines invoice)"),
+            ("vendor of invoice", "invoice.vendor"),
+            ("name of customer of order", "order.customer.name"),
+            ("count of items of invoice", "(count invoice.items)"),
+            ("total of first of orders", "(first orders).total"),
+            ("amount of line + 1", "(Add line.amount 1)"),
+            ("n of t as text", "(text_of t.n)"),
+            (
+                "sum of amount in items of invoice",
+                "(sum invoice.items amount)",
+            ),
+            ("name of x.y", "x.y.name"),
+            ("name of (a otherwise b)", "(value_or a b).name"),
+            // Items.
+            ("item 2 of l", "l[2]"),
+            ("item n - 1 of items of x", "x.items[(Sub n 1)]"),
+            ("item 1 of item 2 of grid", "grid[2][1]"),
+            ("item \"apple\" of prices", "prices[\"apple\"]"),
+            ("kind of item i of tokens", "tokens[i].kind"),
+            // In a position, a name before `of` is a name.
+            ("item pos of p", "p[pos]"),
+            ("item (pos of p) of toks of p", "p.toks[p.pos]"),
+            ("characters 1 to n of t", "(part t 1 n)"),
+            ("characters 1 to count of x of t", "(part t 1 (count x))"),
+            (
+                "characters (a of r) to b of text of r",
+                "(part r.text r.a b)",
+            ),
+            ("items 1 to (n of r) of l", "(part l 1 r.n)"),
+            // Names.
+            ("item - 1", "(Sub item 1)"),
+            ("item", "item"),
+            ("table", "table"),
+            // Comparisons.
+            ("a is more than b", "(Gt a b)"),
+            ("a is less than b", "(Lt a b)"),
+            ("a is at least b + 1", "(Ge a (Add b 1))"),
+            ("count of l is at most 3", "(Le (count l) 3)"),
+            ("a is not more than b", "(not (Gt a b))"),
+            ("a is not at least b", "(not (Ge a b))"),
+            ("x is more", "(Eq x more)"),
+            ("x is at", "(Eq x at)"),
+            // Lists.
+            (
+                "\"red\", \"green\" and \"blue\"",
+                "[\"red\", \"green\", \"blue\"]",
+            ),
+            ("1, 2, 3", "[1, 2, 3]"),
+            ("a, b", "[a, b]"),
+            ("a and b", "(And a b)"),
+            ("a, b and c or d", "[a, b, c]"),
+            ("x is one of 1, 2", "(x one of 1 2)"),
+            ("a, (x is one of 1, 2)", "[a, (x one of 1 2)]"),
+            ("an empty list", "[]"),
+            ("[an empty list, [1]]", "[[], [1]]"),
+        ] {
+            if src == "a, b and c or d" {
+                let codes = codes(&format!("flow f:\n    set r to {src}\n"));
+                assert_eq!(codes, ["E0100"], "{src}");
+                continue;
+            }
+            assert_eq!(shape(src), want, "{src}");
+        }
+        // A list in words only where a value fills a line.
+        assert_eq!(
+            codes("flow f:\n    add 1, 2 to l\n"),
+            ["E0100"],
+            "add takes one value"
+        );
+        assert!(codes("flow f:\n    for each c in \"a\", \"b\":\n        finish\n").is_empty());
+        assert_eq!(codes("flow f:\n    set r to (1, 2)\n"), ["E0100"]);
+        assert_eq!(codes("flow f:\n    set r to run g, 1\n"), ["E0117"]);
+        // `item(l, 1)` is still the old call.
+        assert_eq!(codes("flow f:\n    set r to item(l, 1)\n"), ["W0120"]);
     }
 
     #[test]

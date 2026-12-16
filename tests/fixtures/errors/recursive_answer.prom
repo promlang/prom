@@ -22,4 +22,4 @@ flow f s as stmt, gives integer:
         Give an outline.
     ask piece, answer is part:
         Give a part.
-    finish with count of s.body + count of tree.body + count of outline + length of piece.text
+    finish with count of body of s + count of body of tree + count of outline + length of text of piece

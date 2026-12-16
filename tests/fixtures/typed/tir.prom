@@ -25,13 +25,13 @@ flow ends tokens as list of token, gives integer:
     set total to 0
     set last to missing
     for each t in tokens:
-        set moved to t with col: t.col + length of t.text
-        set total to total + moved.col
+        set moved to t with col: col of t + length of text of t
+        set total to total + col of moved
         set last to moved
     set summary to { count: count of tokens, total: total }
     if last is not missing:
-        finish with summary.total + last.line
-    finish with summary.total
+        finish with total of summary + line of last
+    finish with total of summary
 
 # A table counted into, a loop over its keys, an optional value read.
 flow tally words as list of text, gives integer:
@@ -47,14 +47,14 @@ flow tally words as list of text, gives integer:
 # A choice with fields: `when` on its options, a field every option has,
 # fields of the option known, a counting loop.
 flow area s as shape, gives integer:
-    set where to s.line
+    set where to line of s
     when s is circle:
         set sum to 0
-        for each i from 1 to s.radius:
+        for each i from 1 to radius of s:
             set sum to sum + 3 * i
         finish with sum + where
     when s is square:
-        finish with s.side * s.side + where
+        finish with side of s * side of s + where
     otherwise:
         finish with where
 
@@ -62,7 +62,7 @@ flow area s as shape, gives integer:
 flow classify text as text, gives text:
     set n to 0
     set out to ""
-    repeat while n < length of text:
+    repeat while n is less than length of text:
         set n to n + 1
         set c to characters n to n of text
         when c is "(" or "[":
@@ -91,11 +91,11 @@ flow feel note as text, gives text:
         finish with "upset"
 
 test "ends" for ends:
-    tokens: [{ kind: "name", text: "ab", line: 1, col: 1 }, { kind: "name", text: "c", line: 2, col: 4 }]
+    tokens: { kind: "name", text: "ab", line: 1, col: 1 }, { kind: "name", text: "c", line: 2, col: 4 }
     expect result: 10
 
 test "tally" for tally:
-    words: ["a", "b", "a", "skip"]
+    words: "a", "b", "a" and "skip"
     expect result: 22
 
 test "area" for area:

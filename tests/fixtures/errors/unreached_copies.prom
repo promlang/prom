@@ -12,25 +12,25 @@ step is one of:
     done
 
 flow f p as pair and n as integer, gives pair:
-    if n > 0:
+    if n is more than 0:
         finish with p
         finish with p with a: 1, b: "x" + n as text
-    if n > 1:
+    if n is more than 1:
         finish with p
         finish with p with a: (n)
-    if n > 2:
+    if n is more than 2:
         finish with p
-        stop with (p with a: 2).a as text
-    if n > 3:
+        stop with a of (p with a: 2) as text
+    if n is more than 3:
         finish with p
         p with a: 3
-    if n > 4:
+    if n is more than 4:
         finish with p
         step.question { name: "x" }
-    if n > 5:
+    if n is more than 5:
         finish with p
         finish with pair { a: 1, b: "y" }
-    if n > 6:
+    if n is more than 6:
         finish with p
         (step.question) { name: "z" }
     p with b: (n as text)

@@ -1,6 +1,6 @@
 //! `prom fmt [file-or-folder] [--check]`: rewrite the forms prom 0.16
 //! retired (calls of built-ins, `run` inside a value) into the ones that
-//! replace them (`crate::fmt`). `prom fmt -` reads a program on stdin and
+//! replace them, and symbols into words (`crate::fmt`). `prom fmt -` reads a program on stdin and
 //! writes it on stdout, for editors.
 
 use std::io::{Read, Write};

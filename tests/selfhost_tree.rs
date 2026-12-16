@@ -67,6 +67,10 @@ const CASES: &[(&str, &str)] = &[
         "use /support/refund-policy-2/v2 as rp\nuse /a/007\nknowledge policy from \"docs/policy.md\"\n\nticket has:\n    a: text, optional \"the a\"\n    b: list of table of yes/no \"the b\"\n\nkind is one of:\n    a \"first\", \"b c\"\n    d has:\n        e: text\n\nflow f t as ticket and n, gives text, optional:\n    set p to table of number\n    set p[\"a\"] to 1\n    remove \"a\" from p\n    for each i in t.b:\n        set x to i\n    for each i from 1 to count of t.b:\n        set x to i\n    repeat while n < 3 and not (n is one of 1, 2):\n        set n to n + 1\n    if p has \"a\":\n        finish\n    else if n is not one of 4:\n        stop with \"x\" + n as text\n    else:\n        finish with \"y\"\n    when t.a is \"x\" or y:\n        finish with run g with a: 1, b: [1, -2, n * 3 / 4]\n    when t.a is z:\n        set h to run h\n        hand over to billing.g with a: h\n    otherwise:\n        together:\n            set q to run h\n            set r to t with a: \"b\", b: []\n    set w to node.question { name: \"x\" }\n    finish with t.b[1]\n",
     ),
     (
+        "fields, items, comparisons and lists in words",
+        "flow f o as order and l as list of text, gives text:\n    set a to name of customer of o\n    set b to item 2 of l + item (count of l) of l\n    if count of lines of o is more than 2 and a is not at most 3:\n        set c to \"x\", \"y\" and \"z\"\n    set d to an empty list\n    ask q about name of o and l, answer is text:\n        Hi.\n    for each x in 1, 2:\n        set e to kind of item x of l\n    finish with text of first of l\n",
+    ),
+    (
         "carriage returns and a byte order mark",
         "\u{feff}flow f:\r\n    set r to reply:\r\n        a: 1\r\n    ask q, answer is text:\r\n        Hi.\r\n    finish\r\n",
     ),

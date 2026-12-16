@@ -51,6 +51,8 @@ Like PHP on cheap hosting, the basics are enough to build real things:
 | `when ... is ...` / `otherwise` | branch on an answer |
 | `if` / `else` | branch on a condition |
 | `set ... to ...` | keep a value |
+| `total of order`, `item 1 of lines`, `"a", "b" and "c"` | read a field, an item of a list; make a list |
+| `is more than`, `is at most`, ... | compare numbers |
 | `for each ... in ...`, `for each n from 1 to 10` | repeat for each item, or count |
 | `finish with` / `finish` / `stop with` | end with a result, end without one, or stop with an error |
 | `hand over to` | pass the work to a flow in another file |

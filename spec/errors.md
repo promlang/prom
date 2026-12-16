@@ -62,10 +62,10 @@ Messages are printed in English so they are easy to search for. Each message com
 | E0241 | Name already used in the flow (an `ask` or `set` in a branch that never runs with the one that made it is not a second use: core.md §5.2) |
 | E0242 | Two `ask` with the same name in one flow, unless they are in branches that never both run (core.md §5.2) |
 | E0243 | Changing the value of an input, an `ask` answer, or a loop variable; or `add` to a list, `set t[k] to` or `remove ... from` a table, that has not been created |
-| E0244 | `about` given something that is not a name, or two values with the same name |
+| E0244 | `about` given something that is not a name or a field (`ticket`, `items of order`), or two values with the same name |
 | E0246 | Two `ask` or `set` lines in branches that never both run make the same name with different types; the message names both |
 | E0247 | `with` gives a field the record's type does not have, or is used on something that is not a record |
-| E0250 | Wrong type, including a value of the wrong type given to a built-in, text joined with a number by `+` (use `text_of`), a `for each ... from ... to` with values that are not integers, or a bare answer (`done`) where a value of a choice with fields is made: write `step.done` |
+| E0250 | Wrong type, including a value of the wrong type given to a built-in, text joined with a number by `+` (use `n as text`), a `for each ... from ... to` with values that are not integers, or a bare answer (`done`) where a value of a choice with fields is made: write `step.done`. A phrase word given a record that has a field of that name (`lines of invoice`, where `invoice` has `lines`) gets a note: the phrase is always the built-in, and the field is read with a dot, `invoice.lines` |
 | E0251 | Field does not exist, including a field the option of a choice with fields known here does not have |
 | E0252 | Record is missing a required field, has an extra field, or sets a field twice; also a value of an option of a choice with fields (`step.question { ... }`) |
 | E0253 | Call to a flow or function that does not exist, missing input, or a built-in given the wrong number of values |

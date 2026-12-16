@@ -20,23 +20,23 @@ size is one of:
 
 flow area s as shape, gives integer:
     when s is circle:
-        finish with 3 * s.r * s.r
+        finish with 3 * r of s * r of s
     when s is rect:
-        finish with s.w * s.h
+        finish with w of s * h of s
     when s is tri:
-        finish with (s.b * s.h) div 2
+        finish with (b of s * h of s) div 2
     when s is dot:
         finish with 1
 
 flow size_of a as integer, gives size:
-    if a < 1000:
+    if a is less than 1000:
         finish with small
-    if a < 5000:
+    if a is less than 5000:
         finish with medium
     finish with large
 
 flow main n as integer, gives integer:
-    set shapes to []
+    set shapes to an empty list
     for each i from 1 to n:
         set k to i mod 4
         when k is 0:

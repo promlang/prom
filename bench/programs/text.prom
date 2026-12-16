@@ -3,7 +3,7 @@
 # with `when`, as a lexer does. Rust: bench/rust/src/bin/text.rs.
 
 flow main n as integer, gives integer:
-    set rows to []
+    set rows to an empty list
     for each i from 1 to n:
         set line to i as text
         for each j from 1 to 9:

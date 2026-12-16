@@ -86,6 +86,12 @@ the exceptions marked as quirks below. Concretely:
 - Binary operators, `is one of`, `has`, field access (`.x`), indexing (`[i]`),
   calls (`(...)`) and copies with `with` start where their **left-hand**
   value starts: `a.b + c` starts at `a`, `w with a: 1` at `w`.
+- The same nodes written in words (core.md §5.8) start at their first word:
+  a `field` written `b of a` starts at `b`, an `index` written `item i of l`
+  at `item`, a `list` written `a, b and c` at its first item, an empty
+  `list` written `an empty list` at `an`, and a `binary` comparison written
+  `a is more than b` at `a`. `a is not more than b` is a `unary` `not`
+  around that `binary`, both from `a` to `b`.
 - `-x` and `not x` start at the operator. `[...]` and `{...}` start at the
   bracket, and a record of a type written on one line at the type:
   `node.ask {...}` starts at `node`. `run` starts at `run`.
@@ -189,8 +195,8 @@ Where each kind ends, in short:
 | `list_type`, `table_type`, `new_table` | the item type |
 | `one_of_type` | the last option |
 | `integer`, `number`, `text`, `yes_no`, `missing`, `name` | the token |
-| `field` | the field's name |
-| `index`, `list` | the `]` |
+| `field` | the field's name; written `b of a`, the end of `a` |
+| `index`, `list` | the `]`; written `item i of l`, the end of `l`; written `a, b and c`, the end of `c`; `an empty list`, `list` |
 | `call` | the `)` |
 | `record` | the `}`, or the last token of its block |
 | `run` | the last token it reads (above) |
@@ -447,15 +453,15 @@ Example: `when kind is spam or junk: stop with "no"` + `otherwise: finish`
 | `yes_no` | `yes`, `no`, `true`, `false` | `value`: boolean |
 | `missing` | `missing` | (none) |
 | `name` | `ticket` | `name` |
-| `field` | `ticket.text` | `value`: *expr* (the left side); `name`: the field name |
-| `index` | `items[0]` | `value`: *expr*; `index`: *expr* |
+| `field` | `text of ticket`, `ticket.text` | `value`: *expr* (the record); `name`: the field name |
+| `index` | `item 1 of items`, `items[1]` | `value`: *expr*; `index`: *expr* |
 | `call` | `count of items`, `b.check(1, 2)` | `function`: *expr* (usually a `name`, a `field` for `b.check`); `arguments`: list of *expr* |
 | `run` | `run billing.handle with ticket: t` | `target`: dotted name; `arguments`: list of `argument` |
 | `argument` | `ticket: t` in `run` or `hand over` | `name`; `value`: *expr* |
 | `unary` | `-x`, `not done` | `op`: `"-"` or `"not"`; `value`: *expr* |
 | `binary` | `a + b`, `x is not y` | `op`: see below; `left`: *expr*; `right`: *expr* |
 | `one_of` | `c is one of "(", "["`, `c is not one of blanks` | `value`: *expr*; `items`: list of *expr*; `negated`: boolean (`true` for `is not one of`) |
-| `list` | `[1, 2]` | `items`: list of *expr* |
+| `list` | `1, 2 and 3`, `[1, 2]`, `an empty list` | `items`: list of *expr* |
 | `new_table` | `table of number` | `item`: *type* |
 | `has` | `prices has "apple"` | `value`: *expr* (the table); `key`: *expr* |
 | `record` | `{k: 1}`, `reply {k: 1}`, `node.ask {k: 1}`, or a block of `field: value` lines | `type`: dotted name or `null`; `fields`: list of `field_value` |
@@ -464,7 +470,8 @@ Example: `when kind is spam or junk: stop with "no"` + `otherwise: finish`
 
 `op` of `binary`: `"or"`, `"and"`, `"=="`, `"!="`, `"<"`, `"<="`, `">"`,
 `">="`, `"+"`, `"-"`, `"*"`, `"/"`. `is` and `==` are both `"=="`; `is not`
-and `!=` are both `"!="`.
+and `!=` are both `"!="`; `is more than` is `">"`, `is less than` `"<"`,
+`is at least` `">="` and `is at most` `"<="`.
 
 Precedence, loosest first: `or`; `and`; `not`; comparison (`is`, `is not`,
 `==`, `!=`, `<`, `<=`, `>`, `>=`, `is one of`, `is not one of`, `has`; at

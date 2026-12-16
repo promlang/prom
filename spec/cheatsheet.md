@@ -52,6 +52,8 @@ A comment cannot go inside a prompt: a line like `# TODO` there is sent to the A
 | `..., with prices` | gives this question the document `prices.md` next to the file; nothing to declare |
 | `..., with policy and faq` | adds several documents |
 | `set total to sum of amount in lines` | assigns a variable |
+| `set colors to "red", "green" and "blue"` | a list, when it is the whole value of the line (`["red", "green"]` anywhere) |
+| `set found to an empty list` | an empty list (`[]` also works) |
 | `set found to missing` | a variable with no value yet; the first value set later gives its type, and it stays optional |
 | `add item to booked` | appends to the end of a list |
 | `add to tokens:` + fields | appends a record written as a block (advanced) |
@@ -64,9 +66,9 @@ A comment cannot go inside a prompt: a line like `# TODO` there is sent to the A
 | `when kind is "needs reply": ...` | a quoted answer |
 | `when c is "(" or "[": ...` | branch on text or a number; needs `otherwise:` |
 | `otherwise:` | all remaining cases, and any answer the AI gives outside the list |
-| `for each line in invoice.lines:` | loop over a list |
+| `for each line in items of invoice:` | loop over a list |
 | `for each n from 1 to count of items:` | count from 1 to `count of items`, both included |
-| `repeat while col <= size:` | repeat while the condition is yes, at most 1,000,000 rounds (advanced) |
+| `repeat while col is at most size:` | repeat while the condition is yes, at most 1,000,000 rounds (advanced) |
 | `set r to run billing.handle` | runs another flow, passing inputs with the same name automatically |
 | `run billing.handle with ticket: t` | passes an input with a different name |
 | `set size to run size with line: x` | a `run` is always a whole value; to use its result in a larger one, name it first |
@@ -77,8 +79,8 @@ A comment cannot go inside a prompt: a line like `# TODO` there is sent to the A
 | `ask draft` in two branches of one `when` (or `if`/`else`) | allowed: only one of them runs; same answer type; after the branches, usable if every branch that goes on makes it |
 | `stop with "Reason"` | stops with an error |
 | `set s to step.question { name: "x" }`, `step.done` | a value of a choice with fields: the option and its fields (advanced) |
-| `when s is question:` + `s.name` | the fields of an option are read where the option is known; also after `if s is question` (advanced) |
-| `set w to w with depth: w.depth + 1` | a copy of a record with some fields replaced; inside a larger value, in parentheses: `[(w with depth: 1)]` (advanced) |
+| `when s is question:` + `name of s` | the fields of an option are read where the option is known; also after `if s is question` (advanced) |
+| `set w to w with depth: depth of w + 1` | a copy of a record with some fields replaced; inside a larger value, in parentheses: `[(w with depth: 1)]` (advanced) |
 
 ## Conditions
 
@@ -89,7 +91,8 @@ A comment cannot go inside a prompt: a line like `# TODO` there is sent to the A
 | `a is one of "x", "y"`, `a is not one of ...` | equal to one of the values, or to none |
 | `a is one of names` | `a` is an item of the list `names` |
 | `prices has "apple"` | the table `prices` has the key `"apple"` (advanced) |
-| `> < >= <=` | number comparison |
+| `a is more than b`, `a is less than b` | larger, smaller (`>`, `<` also work) |
+| `a is at least b`, `a is at most b` | larger or the same, smaller or the same (`>=`, `<=` also work) |
 | `and or not` | and, or, negation |
 
 ## Types and values
@@ -99,10 +102,11 @@ A comment cannot go inside a prompt: a line like `# TODO` there is sent to the A
 | `text` | `"Xin chào"`; escapes `\" \\ \n \t \r \u{1F600}` |
 | `number`, `integer` | `1.5`, `42`, `1_000_000` |
 | `yes/no` | `yes`, `no` |
-| `list of X` | `["a", "b"]` |
+| `list of X` | `"a", "b" and "c"` as the whole value of a line, `["a", "b"]` anywhere, `an empty list` |
 | `table of X` | `table of X` makes an empty one; text keys, values of type `X` (advanced) |
 | empty | `missing` |
 | record | an indented block under the type name, `{ a: 1, b: "x" }`, or `reply { a: 1, b: "x" }` |
+| a field | `vendor of invoice`, `name of customer of order` (`invoice.vendor` also works). A field named like a phrase word (`lines`, `count`, `first`, ...) is read with a dot: `invoice.lines` |
 | choice with fields | `step.question { name: "x" }`, `step.done`; JSON `{"kind": "question", "name": "x"}` (advanced) |
 
 ## Text, lists, tables and files (advanced)
@@ -126,7 +130,7 @@ Never call the AI. See [`core.md` §5.10](core.md). Built-ins are phrases: `of` 
 | `t normalized` | `t` in Unicode NFC, the form names are compared in |
 | `t decomposed` | `t` in Unicode NFD: each accented letter as its letter and its accents |
 | `character of 13` | the character with that Unicode number |
-| `list[i]` | item number `i`, counted from 1 |
+| `item i of list` | item number `i`, counted from 1 (`list[i]` also works); a field or phrase as the number goes in parentheses: `item (count of l) of l` |
 | `first of list`, `last of list` | the first or last item |
 | `items a to b of list` | items `a` to `b`, like `characters a to b of t` on text |
 | `prices["apple"]` | the value of a key of a table, or `missing`: check `is not missing` |
@@ -160,7 +164,7 @@ Never call the AI. See [`core.md` §5.10](core.md). Built-ins are phrases: `of` 
 | `prom run <file.prom> "text"` | runs the file's flow with one text input |
 | `prom run <file.prom> --input '{"a": 1}' [--flow name]` | runs a flow with inputs given as JSON |
 | `prom test [--offline]` | runs tests |
-| `prom fmt [file-or-folder] [--check]` | rewrites old calls of built-ins as phrases, and moves a `run` inside a value to its own line |
+| `prom fmt [file-or-folder] [--check]` | rewrites old calls of built-ins as phrases, moves a `run` inside a value to its own line, and writes fields, items, lists and comparisons in words |
 | `prom tokens <file>`, `prom ast <file>` | prints the tokens or the parse tree as JSON |
 | `prom run ... --no-trace` | runs without saving the trace in `.prom-traces/` |
 | `prom run ... --estimate` | prints the questions the run could ask, estimated tokens and a price range; calls no AI |

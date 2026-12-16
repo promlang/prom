@@ -499,7 +499,7 @@ fn to_test_names_questions_in_other_files() {
 
 #[test]
 fn to_test_joins_answers_in_a_loop_with_then() {
-    let invoice = r#"{"vendor":"B","tax_code":null,"lines":[{"description":"Paper","quantity":10,"unit_price":50000,"amount":500000},{"description":"License","quantity":1,"unit_price":2000000,"amount":2000000}],"subtotal":2500000,"vat":250000,"total":2750000}"#;
+    let invoice = r#"{"vendor":"B","tax_code":null,"items":[{"description":"Paper","quantity":10,"unit_price":50000,"amount":500000},{"description":"License","quantity":1,"unit_price":2000000,"amount":2000000}],"subtotal":2500000,"vat":250000,"total":2750000}"#;
     let test = to_test(
         "to_test_invoice",
         "invoice",

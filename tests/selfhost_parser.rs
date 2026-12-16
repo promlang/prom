@@ -427,6 +427,22 @@ const INLINE: &[(&str, &str)] = &[
         "flow f:\n    set x to (run g)\n    set x to run g + 1\n    set x to run g.h with a: 1, b: 2\n    if (run g) and x:\n        finish\n    if run g with a: 1:\n        finish\n    finish with [run g]\n    set y to count of run g\n    set z to (run g with a: 1).b\n    add run g with a: 1 to l\n    for each i in run g:\n        finish\n    stop with run g\n    run g with a: (run h)\n",
     ),
     (
+        "fields, items and lists in words",
+        "flow f:\n    set a to name of customer of order + count of lines of t\n    set b to item 2 of l + item n - 1 of items of x + item (pos of p) of toks of p\n    set c to characters 1 to count of x of t + characters (a of r) to b of text of r\n    set d to kind of item i of tokens + item \"k\" of prices + item 1.5 of l\n    set e to \"red\", \"green\" and \"blue\"\n    set g to 1, -2, not x, (a and b)\n    set h to an empty list\n    set i to [an empty list, a, (x is one of 1, 2)]\n    set j to x is one of 1, 2\n    set k to total of (first of orders) + name of x.y + n of t as text\n    set m to sum of amount in lines of invoice\n    ask q about vendor of invoice and t, answer is text:\n        hi\n    when kind of t is a: finish\n    when kind of t is b: finish\n    otherwise: finish\n    for each c in \"a\", \"b\":\n        finish\n    finish with x, y and z\ntest \"t\":\n    tags: \"a\", \"b\"\n    r:\n        k: 1, 2\n    expect result: 1, 2\n",
+    ),
+    (
+        "comparisons in words",
+        "flow f:\n    if a is more than b and a is less than c or a is at least 1 + d and count of l is at most 3:\n        finish\n    set x to a is not more than b\n    set y to x is more\n    set z to x is at\n    set w to a is at most b is c\n    set v to a is not at least b == c\n    set u to a is more than\n",
+    ),
+    (
+        "item, empty and of as names",
+        "flow f:\n    add item to l\n    set item to item - 1 + item[1]\n    set x to item(l, 1)\n    set y to table of number\n    set an to empty\n    set z to an empty\n    set t to x of\n    set u to item of x\n    set v to an empty list of\n    set w to steps of w + gives of d + list of s + one of x + run of y\n    set w to with of x\n",
+    ),
+    (
+        "errors: lists and items in words",
+        "flow f:\n    set a to 1, 2 or 3\n    set b to 1, 2 and 3 and 4\n    add 1, 2 to l\n    stop with 1, 2\n    set c to item 1 l\n    set d to (1, 2)\n    set e to run g, 1\n    set f to 1,\n    set g to a and b, c\n    set h to item (1) to\n    set i to x, run g\n",
+    ),
+    (
         "copies of records with `with`",
         "flow f:\n    set w to w with a: 1, b: c + 1\n    set w to (w with a: 1).b\n    finish with w.x with a: run g with b: 1\n    set y to -w with a: 1\n    set y to 1 + w with a: 1\n    if w with a: 1:\n        finish\n    set z to [(w with a: [1, 2]), w with a: 1]\n    stop with w with a: \"x\"\n    w with a: 1\n    add w with a: 1 to list\n    set q to w with\n    set q to w with a\n    set q to w with a:\n    set q to w with a: 1,\n    set q to run g with x: w with a: 1\n    pretend x is w with a: 1\n",
     ),

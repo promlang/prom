@@ -2,7 +2,7 @@
 # a flow. Rust: bench/rust/src/bin/fib.rs.
 
 flow fib n as integer, gives integer:
-    if n < 2:
+    if n is less than 2:
         finish with n
     set fib to run fib with n: n - 1
     set fib_2 to run fib with n: n - 2

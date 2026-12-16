@@ -25,10 +25,10 @@ flow left_out, gives list of node:
     set n to { kind: "a" }
     set one to run same with n: n
     set all to run many with all: [node { kind: "b" }]
-    finish with [one, all[1]]
+    finish with one, item 1 of all
 
 flow total p as pair, gives integer:
-    finish with p.left + p.right
+    finish with left of p + right of p
 
 # `with` gives a field a value of another type: caught when the record is
 # given to a flow, with today's message.
@@ -38,7 +38,7 @@ flow wrong_with, gives integer:
     finish with run total with p: q
 
 flow size h as holder, gives integer:
-    finish with count of h.items
+    finish with count of items of h
 
 # A record without a field its type needs, added to a list: caught when
 # the list is given to a flow inside a record, with today's message.
@@ -53,7 +53,7 @@ flow wrong_item, gives integer:
 # the message of the run's error) is what every engine must give alike. A
 # field left out compares as `missing`, so a passing test would not tell.
 test "an optional field left out stays left out (fails, showing it)" for left_out:
-    expect result: []
+    expect result: an empty list
 
 test "with of a value of another type (fails, with today's message)" for wrong_with:
     expect result: 3

@@ -155,7 +155,7 @@ Two modules may refer to each other, because name lookup uses the name table of 
 | Number | `42`, `1.5`, `1_000_000` |
 | Yes/no | `yes`, `no` (`true`, `false` also work) |
 | No value | `missing` |
-| List | `["a", "b"]` |
+| List | `"a", "b" and "c"` when the list is the whole value of a line (§5.8), or `["a", "b", "c"]` anywhere. An empty list is `an empty list` (or `[]`) |
 | Record | an indented block (§4.5), or `{ message: "Hi", escalate: no }`, or with its type: `reply { message: "Hi", escalate: no }` |
 | Table (advanced) | `table of number` makes an empty one; keys are added with `set t["k"] to v` (§5.12) |
 
@@ -274,7 +274,7 @@ ask <name> [about <value> {and <value>}], answer is <type>
 ```
 
 - `<name>` is both the name of the question (used in tests and traces) and the name of the variable that holds the answer.
-- `about` lists the values the AI can see: variables (`ticket`) or fields (`extracted.vendor`, which the AI sees under the name `vendor`). Without `about`, the AI sees all inputs of the flow.
+- `about` lists the values the AI can see: variables (`ticket`) or fields (`vendor of extracted`, which the AI sees under the name `vendor`). Without `about`, the AI sees all inputs of the flow.
 - `answer is` is the answer type. The most common is **a set of choices written on the same line**: `answer is one of approve, reject`. Other options are built-in types (`text`, `yes/no`...), declared record types, and `list of X`.
 - **Answers with spaces** are written in quotes: `answer is one of "needs reply", spam, "follow up"`. A quoted answer is used exactly as written everywhere: in `when kind is "needs reply":`, in `pretend kind is "needs reply"`, in `expect result: "needs reply"`, and in the list of answers sent to the AI. Quoted text spelled like an answer *is* that answer (`"spam"` and `spam` are the same); in a test, any other quoted text is an answer outside the list (§5.4).
 - `using` picks a model from `prom.toml`. The default is `default`.
@@ -285,8 +285,8 @@ ask <name> [about <value> {and <value>}], answer is <type>
 ### 5.2. `set` and `add`
 
 ```prom
-set total to sum of amount in extracted.lines
-set booked to []
+set total to sum of amount in items of extracted
+set booked to an empty list
 add line to booked
 ```
 
@@ -331,9 +331,9 @@ add line to booked
 ### 5.3. `if`
 
 ```prom
-if assess.eligible and assess.amount is not missing and assess.amount > 5_000_000:
+if eligible of assess and amount of assess is not missing and amount of assess is more than 5_000_000:
     hand over to accounting.review
-else if assess.eligible:
+else if eligible of assess:
     ...
 else:
     ...
@@ -347,19 +347,21 @@ Comparisons:
 | `a is missing`, `a is not missing` | has no value, has a value |
 | `a is one of x, y, z`, `a is not one of x, y, z` | equal to one of the values, or to none of them. Works for text, numbers and answers of a choice |
 | `a is one of names` | `names` is a list: whether `a` is an item of it |
-| `>`, `<`, `>=`, `<=` | number comparison |
+| `a is more than b`, `a is less than b` | larger, smaller (numbers) |
+| `a is at least b`, `a is at most b` | larger or the same, smaller or the same (numbers) |
+| `a is not more than b`, ... | the same as `not (a is more than b)` |
 | `and`, `or`, `not` | and, or, negation |
 
-`==` and `!=` are also accepted and mean the same as `is` and `is not`.
+The symbols `>`, `<`, `>=`, `<=`, `==` and `!=` are also accepted (advanced): `a > b` is `a is more than b`, `a >= b` is `a is at least b`, `a == b` is `a is b`. `prom fmt` (§10) writes them in words.
 
 The values after `is one of` run to the end of the condition, separated by commas. Inside the values of a call, a list `[...]` or a record `{...}`, the comma belongs to them, so put the condition in parentheses there: `[(c is one of "a", "b"), yes]`.
 
 **Checking first, then going on.** A value that may be missing is read only where a check says it has a value (W0280): inside `if x is not missing:`, in the rest of an `and` after `x is not missing`, or in the rest of an `or` after `x is missing`. When one branch of an `if` always ends the flow (`finish`, `stop`, `hand over to`), what the other branch knows holds for the rest of the block, so there is no need to nest:
 
 ```prom
-if order.customer is missing:
+if customer of order is missing:
     finish with "no customer"
-set name to order.customer.name     # no warning: the value is there
+set name to name of customer of order     # no warning: the value is there
 ```
 
 The same goes for an `else:` that ends the flow, and for `is not <option>` on a choice with fields (§5.13). Setting the value again (`set x to ...`) cancels what was known about it, and a check inside a loop says nothing after the loop.
@@ -407,8 +409,8 @@ A test reaches that branch by pretending an answer in quotes that is not in the 
 ### 5.5. `for each`
 
 ```prom
-for each line in extracted.lines:
-    ask account about line and extracted.vendor, answer is account_type, using fast:
+for each line in items of extracted:
+    ask account about line and vendor of extracted, answer is account_type, using fast:
         Xếp dòng hàng này vào tài khoản chi phí phù hợp nhất.
     add { line: line, account: account } to booked
 ```
@@ -448,11 +450,11 @@ stop with "Tổng tiền không khớp"
 
 ### 5.8. Expressions
 
-- Values, variables, fields (`a.b`), items (`a[1]`). Items are numbered from 1: `a[1]` is the first item. On a table, `t["k"]` is the value of a key (§5.12).
+- Values, variables, fields (`vendor of invoice`), items (`item 1 of lines`). Items are numbered from 1: `item 1 of l` is the first item. Fields and items have a shorter form too (advanced): `invoice.vendor`, `lines[1]`. On a table, `t["k"]` is the value of a key (§5.12).
 - `+ - * /` for numbers, `+` joins text and joins lists. Text joins only with text: `"Total: " + total as text`.
 - Built-ins are written as **phrases**: `count of x` (the items of a list, the characters of a text, the keys of a table), `sum of amount in lines` (the field `amount` of each record of `lines`, added up). More built-ins for text, lists and files are in §5.10 and §5.15 (advanced).
 - Expressions never call the AI. Only `ask`, and `run` of a flow that has `ask`, call the AI.
-- Parentheses only group: `count of (a + b)`, `(first of orders).total`.
+- Parentheses only group: `count of (a + b)`, `item (n + 1) of l`.
 
 **How phrases are read** (advanced). Each phrase is a call of a built-in, the same as before it had a phrase, so it runs the same way; only the way it is written is new. The words of a phrase are not reserved: `count`, `first`, `items`, `sorted` and the others are still names a flow can use for its own values. A word starts a phrase only where it is followed by the rest of the phrase (`count of`, `items 1 to`, `is a letter`); anywhere else it is a name.
 
@@ -460,7 +462,8 @@ The phrases, from the ones that hold on tightest:
 
 | Level | Written | Reads as |
 |---|---|---|
-| 1 | `count of x`, `length of t`, `first of l`, `last of l`, `keys of t`, `lines of t`, `characters of t`, `character of n`, `read file p` | the word, then **one value** after `of`: a name, a field or an item (`order.lines`, `l[1]`), a literal, a value in parentheses, or another such phrase. `count of keys of t` is `count of (keys of t)` |
+| 1 | `count of x`, `length of t`, `first of l`, `last of l`, `keys of t`, `lines of t`, `characters of t`, `character of n`, `read file p` | the word, then **one value** after `of`: a name, a literal, a value in parentheses, or another such phrase. `count of keys of t` is `count of (keys of t)` |
+| 1 | `name of customer`, `item i of l` | a field and an item, read the same way: `count of items of order` is `count of (items of order)`, `name of customer of order` is `name of (customer of order)` |
 | 1 | `sum of f in l`, `characters a to b of t`, `items a to b of l` | the same, with a field name after `sum of` and two positions, each a value with `+ - * /`, before `of`: `characters 2 to n - 1 of t` |
 | 2 | `-x` | minus |
 | 3 | `x as text`, `t as number`, `t as integer`, `t trimmed`, `t lowercased`, `t uppercased`, `t normalized`, `t decomposed`, `l sorted`, `l sorted by f`, `t split by s`, `l joined with s`, `a div b`, `a mod b` | after a value, read from the left: `t trimmed split by " "` splits the trimmed text. The value after `by`, `with`, `div` and `mod` is a level 1 or 2 value, as on the left |
@@ -485,16 +488,35 @@ Where a phrase word is also a word of the language, the rule is:
 | `with` | `run f with a: x`, copies `r with a: x` (§5.14), `finish with`, `stop with` | the phrases with `with` are `starts with`, `ends with` and `joined with`: `with` comes right after `starts`, `ends` or `joined`. `with` after anything else is the old meaning. |
 | `to` | `set x to`, `for each n from 1 to n` | `characters a to b of t` and `items a to b of l` read the first position, then `to`. In `set characters to ...`, the word after `characters` is `to`, so it is the name `characters`. |
 | `is` | `x is a`, an answer named `a` (§5.4) | `x is a letter`, `x is a digit` and `x is a mark` are the phrases; `x is a` followed by anything else compares `x` with `a`. A choice can have an answer `a`; its comparison is `x is a`, which a phrase never ends with. |
+| `is more than`, `is less than`, `is at least`, `is at most` | an answer named `more`, `less` or `at` | only `more than`, `less than`, `at least` and `at most`, two words, make a comparison; `x is more` alone compares `x` with the answer `more`. |
+| `of` | the phrases above | after a built-in phrase word it is that phrase (`first of l`); after any other name followed by a value it is a field (`total of order`). In the position of `item ... of` or `characters ... to ... of`, `of` ends the position: put a field there in parentheses. |
+| `item` | a name of the flow's own (`for each item in l`) | `item` starts an item only before a number, a text, a name that is not a word of the language, or parentheses followed by `of`. `item and x`, `item,` and `item + 1` use the name. |
+| `and`, `,` | `a and b` (yes/no), the values of `run f with a: x, b: y`, `is one of x, y` | a list in words is only the whole value of a line and needs a comma; `with` and `is one of` take the commas after them, as before. |
+| `an` | a name `an` | `an empty list` is the three words together; `an` followed by anything else is a name. |
 
 - `characters` and `items` start a range only when the next word can start a value (a number, a name, or parentheses followed by `to`): `characters 1 to 3 of t`, but `set items to [1]` and `items - 1` use the name `items`. Before such a value, a name the flow uses as `items` is read as a range; write `items[i]` or give it another name.
 - `read file p` needs a value after `file`, so `read` and `file` stay usable as names.
-- **Planned (PROM-114).** Fields will be read as phrases too: `lines of invoice` for `invoice.lines`, so that `count of lines of invoice` reads as `count of (lines of invoice)`. This is why `of` reads from the right and takes a value that can itself be a phrase. A built-in phrase word wins over a field of the same name (`count of x` is always the built-in); such a field is still read with `.`: `order.count`.
+
+**Fields, items and lists in words.** The dots, brackets and symbols have words too. They read and run the same as the symbols (the same tree, the same steps), so the two can be mixed; the words are the form to write, and `prom fmt` (§10) writes them.
+
+| Words | Symbols (advanced) |
+|---|---|
+| `vendor of invoice`, `name of customer of order` | `invoice.vendor`, `order.customer.name` |
+| `item 2 of lines`, `item n - 1 of lines`, `item (count of l) of l` | `lines[2]`, `lines[n - 1]`, `l[count of l]` |
+| `set colors to "red", "green" and "blue"` | `set colors to ["red", "green", "blue"]` |
+| `set found to an empty list` | `set found to []` |
+| `a is more than b`, `a is less than b`, `a is at least b`, `a is at most b` | `a > b`, `a < b`, `a >= b`, `a <= b` |
+
+- **A field is `<name> of <value>`**, read from the right like the phrases: `count of lines of invoice` is `count of (lines of invoice)`. A built-in phrase word always wins over a field of the same name: `count of x`, `length of x`, `first of x`, `last of x`, `keys of x`, `lines of x`, `characters of x`, `character of x` are always the built-in, whatever `x` is, so the meaning of a line never depends on the types. Such a field is read with a dot: `invoice.lines`. The checker says so when it sees a record there (E0250, with a note). A module path keeps its dot: `billing.handle`, `billing.ticket`.
+- **An item is `item <position> of <list>`.** The position is a value with `+ - * /`, as in `characters a to b of t`. A name followed by `of` inside a position is not read as a field (`item n of l` is the item numbered `n`, not the field `n` of `l`): a field or a phrase in a position goes in parentheses, `item (count of l) of l`, `item (pos of p) of tokens of p`. `item` starts an item only when what follows can be a position and then `of`; anywhere else `item` is a name, so `for each item in lines` and `add item to found` still work.
+- **Lists in words.** Where a value is the whole rest of a line (`set ... to`, `finish with`, `for each ... in`, a field of a record block, the values of a test), items separated by commas are a list, with `and` before the last one if you like: `"a", "b" and "c"`, or `"a", "b", "c"`. A list of one item, and a list inside another value, keep the brackets: `["a"]`, `count of ["a", "b"]`, `add [1, 2] to rows`. Two items need a comma: `a and b` alone is yes/no, `a, b` is a list. The items are read without `and` and `or`, so an item that uses them goes in parentheses: `(a and b), c`. `is one of` reads commas too, so it goes in parentheses inside such a list: `(x is one of 1, 2), y`.
+- **Tables keep their brackets.** `t["apple"]` is the value of the key `"apple"`; a key is not a position, and `set t["apple"] to 3` writes it. `item "apple" of t` reads the same value, but the bracket is the form to write for tables (advanced, §5.12).
 
 **`run` stands on its own line.** `run` is never part of a larger value (§5.6). To use its result in one, give it a name first:
 
 ```prom
 set size to run size with line: x
-if size <= level:
+if size is at most level:
     ...
 ```
 
@@ -512,7 +534,7 @@ if size <= level:
 | `trim(t)`, `lower(t)`, `upper(t)`, `normalize(t)`, `decompose(t)` | `t trimmed`, `t lowercased`, `t uppercased`, `t normalized`, `t decomposed` |
 | `sort(l)`, `sort(l, f)` | `l sorted`, `l sorted by f` |
 | `part(t, a, b)` on text, on a list | `characters a to b of t`, `items a to b of l` |
-| `item(l, i)` | `l[i]` |
+| `item(l, i)` | `item i of l` |
 | `is_letter(c)`, `is_numeric(c)`, `is_mark(c)` | `c is a letter`, `c is a digit`, `c is a mark` (and `c is not a letter`, ...) |
 | `div(a, b)`, `rem(a, b)` | `a div b`, `a mod b` |
 | `read_file(p)` | `read file p` |
@@ -549,11 +571,11 @@ Most flows never need this section: the AI reads and writes text for you. These 
 
 ```prom
 flow first_words path as text, gives list of text:
-    set words to []
+    set words to an empty list
     for each line in lines of read file path:
         set clean to line trimmed
         if clean is not "" and not clean starts with "#":
-            add (clean split by " ")[1] to words
+            add first of (clean split by " ") to words
     finish with words
 ```
 
@@ -611,8 +633,8 @@ A flow can `run` itself, and two flows can run each other. This is how you repea
 
 ```prom
 flow count_down n as integer, gives list of integer:
-    if n <= 0:
-        finish with []
+    if n is at most 0:
+        finish with an empty list
     set rest to run count_down with n: n - 1
     finish with [n] + rest
 ```
@@ -627,7 +649,7 @@ When the number of rounds is not known in advance, `repeat while` runs its block
 
 ```prom
 set col to 1
-repeat while col <= length of line:
+repeat while col is at most length of line:
     set c to characters col to col of line
     ...
     set col to col + 1
@@ -717,7 +739,7 @@ set n to count of prices               # how many keys
       List every product and price in the message.
   set prices to table of number
   for each item in found:
-      set prices[item.name] to item.amount
+      set prices[name of item] to amount of item
   ```
 
 ### 5.13. Choices with fields (advanced)
@@ -760,17 +782,17 @@ depends on what it is, like the nodes of a tree or the steps of a plan.
   its fields are read where the option is known: inside
   `when s is question:`, or after `if s is question` (also in the rest of
   an `and`), or after `if s is not question:` with a branch that ends the
-  flow (§5.3). There, `s.name` is text and `s.size` is an error (E0251).
+  flow (§5.3). There, `name of s` is text and `size of s` is an error (E0251).
   Anywhere else, reading a field is an error (E0259), except a field that
   every option has with the same type, which can be read whatever the
-  option is (`s.line`, when every option has a `line`).
+  option is (`line of s`, when every option has a `line`).
 
   ```prom
   flow describe s as step, gives text:
       when s is question:
-          finish with "ask: " + s.name
+          finish with "ask: " + name of s
       when s is result:
-          finish with "result: " + s.value
+          finish with "result: " + value of s
       when s is done:
           finish with "done"
   ```
@@ -798,13 +820,13 @@ depends on what it is, like the nodes of a tree or the steps of a plan.
 
 ### 5.14. Copying a record: `with` (advanced)
 
-`w with ends: yes, depth: w.depth + 1` is a copy of the record `w` with
+`w with ends: yes, depth: depth of w + 1` is a copy of the record `w` with
 those fields replaced; `w` itself does not change. Only fields of `w`'s
 type can be given (E0247). On a choice with fields, it works where the
 option is known (§5.13).
 
 ```prom
-set w to w with depth: w.depth + 1
+set w to w with depth: depth of w + 1
 finish with w with ends: yes
 ```
 
@@ -937,7 +959,7 @@ each in run hand over then steps from while table remove
 a line when a name or a text follows it, and `has` also between two values
 (`prices has "apple"`, §5.12).
 
-The built-in type names `text`, `number` and `integer` are not keywords, but they cannot be redeclared. The words of built-in phrases (`count`, `split`, `sorted`, `otherwise` after a value, ...) are not keywords either: they are special only where the rest of the phrase follows (§5.8), and are names everywhere else. So are the old names of built-ins (`count`, `read_file`, ...), special only when called with `(...)`.
+The built-in type names `text`, `number` and `integer` are not keywords, but they cannot be redeclared. The words of built-in phrases (`count`, `split`, `sorted`, `otherwise` after a value, ...) are not keywords either: they are special only where the rest of the phrase follows (§5.8), and are names everywhere else. So are the old names of built-ins (`count`, `read_file`, ...), special only when called with `(...)`, and the words of fields, items, comparisons and lists (`item`, `of`, `more`, `less`, `than`, `at`, `least`, `most`, `an`, `empty`): `item` is special only before a position and `of`, the comparison words only after `is` and in pairs, and `an empty list` only as the three words together.
 
 ---
 
@@ -957,7 +979,7 @@ The built-in type names `text`, `number` and `integer` are not keywords, but the
 | `prom cache size [folder]` | Shows what the project's `.prom-cache/` holds: this build's entries by kind (`ast`, `asts`, `selfhost`, `selfhost-typed`, `typed`, `native`), other builds' folders, the saved answers, the total and the size limit, and how much the user's cache holds |
 | `prom cache clear [folder]` | Deletes the project's `.prom-cache/` except the saved answers; `--all` (or `--answers`) deletes those too |
 | `prom cache clear-answers [folder]` | Deletes the saved answers of the project (`.prom-cache/answers/`) |
-| `prom fmt [file-or-folder] [--check]` | Rewrites the forms this release retires into the ones that replace them: calls of built-ins become phrases (`count(x)` becomes `count of x`, §5.8), and a `run` inside a larger value moves to a `set` line of its own before it (§5.6). It changes nothing else: comments, spacing and line breaks stay. What it cannot rewrite safely it leaves as it is and says why, with the line (a `run` in an `else if` condition, a call with the wrong number of values, a file with syntax errors). `--check` changes no file: it lists those it would rewrite and exits with 1 if there are any. `prom fmt -` reads a program on stdin and writes it on stdout |
+| `prom fmt [file-or-folder] [--check]` | Rewrites the forms this release retires into the ones that replace them: calls of built-ins become phrases (`count(x)` becomes `count of x`, §5.8), and a `run` inside a larger value moves to a `set` line of its own before it (§5.6), named after what the flow gives (`set total to run total_of`); a `run` on the right of `and` in an `if` with no `else` moves into an `if` of its own, inside the first. It also writes the symbols in words (§5.8): `a.b` becomes `b of a`, `l[i]` becomes `item i of l`, `[]` becomes `an empty list`, `[a, b]` as the whole value of a line becomes `a, b`, and `>`, `<`, `>=`, `<=`, `==`, `!=` become `is more than`, `is less than`, `is at least`, `is at most`, `is`, `is not`. It keeps the symbol where the words would read differently: a field named like a phrase word (`invoice.lines`), a module path (`billing.handle`), a table's key (`t["k"]`), and fields and items inside a test, where `a.b` can name a question in another module. It changes nothing else: comments, spacing and line breaks stay. What it cannot rewrite safely it leaves as it is and says why, with the line (a `run` in an `else if` condition, a call with the wrong number of values, a file with syntax errors). `--check` changes no file: it lists those it would rewrite and exits with 1 if there are any. `prom fmt -` reads a program on stdin and writes it on stdout |
 | `prom tokens <file.prom>` | Prints the tokens of one file as JSON Lines ([tokens.md](tokens.md)) |
 | `prom ast <file.prom>` | Prints the parse tree of one file as JSON ([ast.md](ast.md)) |
 | `prom lsp` | Starts a language server (Language Server Protocol, over stdin and stdout) for editors: the same diagnostics as `prom check` while you type, go to definition, hover, document symbols and completion. See [editors/README.md](../editors/README.md) |

@@ -12,42 +12,42 @@ walk has:
 # A field of a record held once, changed and put back: handed over (the
 # table is not copied) unless the record is held twice.
 flow with_var w as walk and name as text and n as integer, gives walk:
-    set vars to w.vars
+    set vars to vars of w
     set vars[name] to n
     finish with w with vars: vars
 
 flow called w as walk and name as text, gives walk:
-    finish with w with calls: w.calls + [name], depth: w.depth + 1
+    finish with w with calls: calls of w + [name], depth: depth of w + 1
 
 # Walks kept along the way hold the table and the list too: those are
 # copied when changed, and every walk kept shows what it had then.
 flow walks n as integer, gives list of integer:
-    set w to walk { name: "w", vars: table of integer, calls: [], depth: 0 }
-    set kept to []
+    set w to walk { name: "w", vars: table of integer, calls: an empty list, depth: 0 }
+    set kept to an empty list
     for each i from 1 to n:
         set w to run with_var with w: w, name: "v" + i mod 7 as text, n: i
         set w to run called with w: w, name: "call number " + i as text
         if i mod 5 is 0:
             add w to kept
-    set out to [count of w.calls, w.depth, count of keys of w.vars]
+    set out to count of calls of w, depth of w and count of keys of vars of w
     for each k in kept:
-        add count of k.calls to out
+        add count of calls of k to out
         add k.vars["v1"] otherwise 0 to out
-        add length of last of k.calls to out
+        add length of last of calls of k to out
     finish with out
 
 # `xs + [x]` adds to `xs` in place when nothing else holds it; a list kept
 # meanwhile is not changed.
 flow appended n as integer, gives list of list of integer:
-    set xs to []
-    set kept to []
+    set xs to an empty list
+    set kept to an empty list
     for each i from 1 to n:
         set xs to xs + [i, i * 2]
         if i mod 3 is 0:
             set ys to xs
             add ys + [0] to kept
-            set xs to xs + []
-            set xs to [] + xs
+            set xs to xs + an empty list
+            set xs to an empty list + xs
     add xs to kept
     finish with kept
 
@@ -83,7 +83,7 @@ flow pieces s as text, gives list of text:
     for each l in lines of s:
         add "[" + l trimmed + "]" to out
     add s split by "é" joined with "+" to out
-    add [] joined with "-" + ["only"] joined with "-" to out
+    add an empty list joined with "-" + ["only"] joined with "-" to out
     finish with out
 
 flow no_separator s as text, gives list of text:
@@ -102,13 +102,13 @@ deep_walk has:
     n: integer
 
 flow made w as deep_walk and name as text, gives deep_walk:
-    set where to w.where
-    set made to where.made
-    set made[name] to (made[name] otherwise []) + [where.branch]
-    set log to where.log
+    set where to where of w
+    set made to made of where
+    set made[name] to (made[name] otherwise an empty list) + [branch of where]
+    set log to log of where
     if name is not one of log:
         add name to log
-    finish with w with where: (where with made: made, log: log), n: w.n + 1
+    finish with w with where: (where with made: made, log: log), n: n of w + 1
 
 # An input copied whole, then changed: taken, not borrowed.
 flow again w as deep_walk, gives deep_walk:
@@ -117,31 +117,31 @@ flow again w as deep_walk, gives deep_walk:
     finish with now
 
 flow deep_walks n as integer, gives list of integer:
-    set w to deep_walk { where: where { made: table of list of text, log: [], branch: "a branch longer than fourteen" }, n: 0 }
-    set kept to []
+    set w to deep_walk { where: where { made: table of list of text, log: an empty list, branch: "a branch longer than fourteen" }, n: 0 }
+    set kept to an empty list
     for each i from 1 to n:
         set w to run made with w: w, name: "name number " + i mod 11 as text
         if i mod 4 is 0:
             add w to kept
             set w to run again with w: w
-    set out to [w.n, count of w.where.log, count of keys of w.where.made]
+    set out to n of w, count of log of where of w and count of keys of made of where of w
     for each k in kept:
-        add k.n to out
-        add count of k.where.log to out
-        add count of (k.where.made["name number 1"] otherwise []) to out
+        add n of k to out
+        add count of log of where of k to out
+        add count of (k.where.made["name number 1"] otherwise an empty list) to out
     finish with out
 
 # Tables of a few keys and of many: looked through, then hashed.
 flow tables n as integer, gives list of integer:
     set t to table of integer
-    set kept to []
+    set kept to an empty list
     for each i from 1 to n:
         set t["key " + i as text] to i
         set t[i mod 3 as text] to i
         if i mod 5 is 0:
             remove "key " + (i - 1) as text from t
             add t to kept
-    set out to [count of t, t["key 1"] otherwise -1, t["key 4"] otherwise -1, t["2"] otherwise -1]
+    set out to count of t, t["key 1"] otherwise -1, t["key 4"] otherwise -1 and t["2"] otherwise -1
     for each k in kept:
         add count of k to out
         add k["key " + n as text] otherwise -1 to out
@@ -153,11 +153,11 @@ flow tables n as integer, gives list of integer:
 
 test "a walk changed in place, some kept" for walks:
     n: 40
-    expect result: [40, 40, 7, 5, 1, 13, 10, 8, 14, 15, 15, 14, 20, 15, 14, 25, 22, 14, 30, 29, 14, 35, 29, 14, 40, 36, 14]
+    expect result: 40, 40, 7, 5, 1, 13, 10, 8, 14, 15, 15, 14, 20, 15, 14, 25, 22, 14, 30, 29, 14, 35, 29, 14, 40, 36 and 14
 
 test "lists added to in place, some kept" for appended:
     n: 7
-    expect result: [[1, 2, 2, 4, 3, 6, 0], [1, 2, 2, 4, 3, 6, 4, 8, 5, 10, 6, 12, 0], [1, 2, 2, 4, 3, 6, 4, 8, 5, 10, 6, 12, 7, 14]]
+    expect result: [1, 2, 2, 4, 3, 6, 0], [1, 2, 2, 4, 3, 6, 4, 8, 5, 10, 6, 12, 0] and [1, 2, 2, 4, 3, 6, 4, 8, 5, 10, 6, 12, 7, 14]
 
 test "a flow run in place, not too deep" for down:
     n: 990
@@ -185,16 +185,16 @@ test "two flows run in place one level too deep (fails on purpose)" for two:
 
 test "texts cut into pieces" for pieces:
     s: "a,bé, longer than fourteen bytes ,\r\n  x \nlast line with é and more,"
-    expect result: ["a", "bé", " longer than fourteen bytes ", "\r\n  x \nlast line with é and more", "", "[a,bé, longer than fourteen bytes ,]", "[x]", "[last line with é and more,]", "a,b+, longer than fourteen bytes ,\r\n  x \nlast line with + and more,", "only"]
+    expect result: "a", "bé", " longer than fourteen bytes ", "\r\n  x \nlast line with é and more", "", "[a,bé, longer than fourteen bytes ,]", "[x]", "[last line with é and more,]", "a,b+, longer than fourteen bytes ,\r\n  x \nlast line with + and more," and "only"
 
 test "split needs a separator (fails on purpose)" for no_separator:
     s: "abc"
-    expect result: []
+    expect result: an empty list
 
 test "a record kept in place changed inside a walk, some kept" for deep_walks:
     n: 20
-    expect result: [25, 12, 12, 4, 4, 1, 9, 9, 1, 14, 12, 2, 19, 12, 2, 24, 12, 2]
+    expect result: 25, 12, 12, 4, 4, 1, 9, 9, 1, 14, 12, 2, 19, 12, 2, 24, 12 and 2
 
 test "tables of a few keys and of many" for tables:
     n: 20
-    expect result: [19, 1, -1, 20, 7, -1, 11, -1, 15, -1, 19, 20, 1024, -7, -1, -1]
+    expect result: 19, 1, -1, 20, 7, -1, 11, -1, 15, -1, 19, 20, 1024, -7, -1 and -1

@@ -18,88 +18,88 @@ step is one of:
     done
 
 flow early_finish b as box, gives text:
-    if b.who is missing:
+    if who of b is missing:
         finish with "nobody"
-    finish with b.who.name
+    finish with name of who of b
 
 flow early_stop b as box, gives text:
-    if b.who is missing:
+    if who of b is missing:
         stop with "no one is in the box"
-    finish with b.who.name
+    finish with name of who of b
 
 flow early_hand_over b as box, gives text:
-    if b.who is missing:
+    if who of b is missing:
         hand over to early_finish
-    finish with b.who.name
+    finish with name of who of b
 
 flow in_else b as box, gives text:
-    if b.who is not missing:
+    if who of b is not missing:
         set greeting to "hello"
     else:
         finish with "nobody"
-    finish with greeting + " " + b.who.name
+    finish with greeting + " " + name of who of b
 
 flow joined_with_or b as box, gives text:
-    if b.who is missing or b.note is missing:
+    if who of b is missing or note of b is missing:
         finish with "incomplete"
-    finish with b.who.name + ": " + b.note
+    finish with name of who of b + ": " + note of b
 
 flow the_rest_of_or b as box, gives text:
-    if b.who is missing or b.who.name is "":
+    if who of b is missing or name of who of b is "":
         finish with "nobody"
-    finish with b.who.name
+    finish with name of who of b
 
 flow with_not b as box, gives text:
-    if not (b.who is not missing):
+    if not (who of b is not missing):
         finish with "nobody"
-    finish with b.who.name
+    finish with name of who of b
 
 flow nested b as box, gives text:
-    if b.who is missing:
+    if who of b is missing:
         finish with "nobody"
-    if b.who.nickname is missing:
-        finish with b.who.name
-    finish with b.who.nickname
+    if nickname of who of b is missing:
+        finish with name of who of b
+    finish with nickname of who of b
 
 flow inside_a_branch b as box and flag as yes/no, gives text:
     if flag:
-        if b.who is missing:
+        if who of b is missing:
             finish with "nobody"
-        set name to b.who.name
+        set name to name of who of b
         finish with name
     finish with "flag is off"
 
 flow both_branches_check b as box and flag as yes/no, gives text:
     if flag:
-        if b.who is missing:
+        if who of b is missing:
             finish with "nobody"
     else:
-        if b.who is missing:
+        if who of b is missing:
             stop with "nobody"
-    finish with b.who.name
+    finish with name of who of b
 
 flow in_a_when b as box and s as step, gives text:
     when s is done:
         finish with "done"
     otherwise:
-        if b.who is missing:
+        if who of b is missing:
             finish with "nobody"
-        finish with b.who.name
+        finish with name of who of b
 
 flow variant s as step, gives text:
     if s is not question:
         finish with "not a question"
-    finish with s.name
+    finish with name of s
 
 flow variant_or s as step, gives text:
-    if s is not result or s.value is "":
+    if s is not result or value of s is "":
         finish with "other"
-    finish with s.value
+    finish with value of s
 
 flow in_a_loop b as box and items as list of text, gives text:
-    if b.who is missing:
+    if who of b is missing:
         finish with "nobody"
     set out to ""
     for each item in items:
-        set out to out + item + b.who.name
+        set out to out + item + name of who of b
     finish with out

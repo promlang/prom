@@ -29,48 +29,48 @@ wide has:
 # Runs itself, given a record of a text, a list, an integer and a yes/no,
 # and gives it back grown.
 flow grow p as pair and n as integer, gives pair:
-    if n < 1:
+    if n is less than 1:
         finish with p
-    set next to { name: p.name + ".", items: p.items + [n], depth: p.depth + 1, odd: not p.odd }
+    set next to { name: name of p + ".", items: items of p + [n], depth: depth of p + 1, odd: not odd of p }
     finish with run grow with p: next, n: n - 1
 
 flow grown n as integer, gives text:
-    set p to run grow with p: { name: "", items: [], depth: 0, odd: no }, n: n
-    finish with count of p.items as text + " " + p.depth as text + " " + p.odd as text + " " + characters 1 to 3 of p.name
+    set p to run grow with p: { name: "", items: an empty list, depth: 0, odd: no }, n: n
+    finish with count of items of p as text + " " + depth of p as text + " " + odd of p as text + " " + characters 1 to 3 of name of p
 
 # Two flows that run each other, each giving the other's record back.
 flow ping p as pair and n as integer, gives pair:
-    if n < 1:
+    if n is less than 1:
         finish with p
-    set back to run pong with p: { name: p.name + "i", items: p.items, depth: p.depth + 1, odd: p.odd }, n: n - 1
-    finish with { name: back.name, items: back.items + [n], depth: back.depth, odd: not back.odd }
+    set back to run pong with p: { name: name of p + "i", items: items of p, depth: depth of p + 1, odd: odd of p }, n: n - 1
+    finish with { name: name of back, items: items of back + [n], depth: depth of back, odd: not odd of back }
 
 flow pong p as pair and n as integer, gives pair:
-    if n < 1:
+    if n is less than 1:
         finish with p
-    set back to run ping with p: { name: p.name + "o", items: p.items, depth: p.depth + 1, odd: p.odd }, n: n - 1
-    finish with { name: back.name, items: [n] + back.items, depth: back.depth, odd: back.odd }
+    set back to run ping with p: { name: name of p + "o", items: items of p, depth: depth of p + 1, odd: odd of p }, n: n - 1
+    finish with { name: name of back, items: [n] + items of back, depth: depth of back, odd: odd of back }
 
 flow pinged n as integer, gives text:
-    set p to run ping with p: { name: "", items: [], depth: 0, odd: yes }, n: n
-    finish with count of p.items as text + " " + p.depth as text + " " + p.odd as text + " " + characters 1 to 4 of p.name
+    set p to run ping with p: { name: "", items: an empty list, depth: 0, odd: yes }, n: n
+    finish with count of items of p as text + " " + depth of p as text + " " + odd of p as text + " " + characters 1 to 4 of name of p
 
 # A record of ten integers given back through each level.
 flow spread w as wide and n as integer, gives wide:
-    if n < 1:
+    if n is less than 1:
         finish with w
-    set back to run spread with w: { a: w.b, b: w.c, c: w.d, d: w.e, e: w.f, f: w.g, g: w.h, h: w.i, i: w.j, j: w.a + n }, n: n - 1
-    finish with { a: back.a, b: back.b, c: back.c, d: back.d, e: back.e, f: back.f, g: back.g, h: back.h, i: back.i, j: back.j + 1 }
+    set back to run spread with w: { a: b of w, b: c of w, c: d of w, d: e of w, e: f of w, f: g of w, g: h of w, h: i of w, i: j of w, j: a of w + n }, n: n - 1
+    finish with { a: a of back, b: b of back, c: c of back, d: d of back, e: e of back, f: f of back, g: g of back, h: h of back, i: i of back, j: j of back + 1 }
 
 flow spread_sum n as integer, gives integer:
     set w to run spread with w: { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, i: 9, j: 10 }, n: n
-    finish with w.a + w.b * 10 + w.c * 100 + w.d * 1000 + w.e * 10000 + w.j
+    finish with a of w + b of w * 10 + c of w * 100 + d of w * 1000 + e of w * 10000 + j of w
 
 # Each level holds a text and a list when the bottom one fails.
 flow sink n as integer and acc as text, gives integer:
     set mine to acc + n as text
-    set kept to [mine, acc]
-    if n < 1:
+    set kept to mine, acc
+    if n is less than 1:
         finish with count of kept + 9223372036854775807
     set below to run sink with n: n - 1, acc: mine
     finish with below + count of kept
@@ -78,21 +78,21 @@ flow sink n as integer and acc as text, gives integer:
 # The same through two flows that run each other.
 flow drain n as integer and held as list of text, gives integer:
     set mine to held + ["d" + n as text]
-    if n < 1:
+    if n is less than 1:
         finish with count of mine + 9223372036854775807
     set spill to run spill with n: n - 1, held: mine
     finish with spill + 1
 
 flow spill n as integer and held as list of text, gives integer:
     set mine to held + ["s" + n as text]
-    if n < 1:
+    if n is less than 1:
         finish with count of mine div 0
     set drain to run drain with n: n - 1, held: mine
     finish with drain + 1
 
 # Runs of a flow that runs itself, from a loop.
 flow down n as integer, gives integer:
-    if n < 1:
+    if n is less than 1:
         finish with 0
     set down to run down with n: n - 1
     finish with down + 1
@@ -108,7 +108,7 @@ flow looped_pairs n as integer, gives text:
     set names to ""
     for each i from 1 to n:
         set p to run ping with p: { name: i as text, items: [i], depth: 0, odd: no }, n: i
-        set names to names + p.name + ","
+        set names to names + name of p + ","
     finish with names
 
 # A loop whose runs go deeper each round, past the limit at the end.
@@ -175,7 +175,7 @@ test "a failure past the limit under levels holding texts and lists (fails on pu
 
 test "a failure under two flows holding lists (fails on purpose)" for drain:
     n: 301
-    held: []
+    held: an empty list
     expect result: 0
 
 test "the other failure under two flows holding lists (fails on purpose)" for drain:

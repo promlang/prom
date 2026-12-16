@@ -2,6 +2,6 @@
 # `[run] max_repeat` in prom.toml is a whole number above 0.
 flow f n as integer, gives integer:
     set i to 0
-    repeat while i < n:
+    repeat while i is less than n:
         set i to i + 1
     finish with i

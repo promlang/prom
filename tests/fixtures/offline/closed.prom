@@ -75,15 +75,15 @@ flow make_pair n as integer, gives pair:
     finish with { first: { x: n, y: n + 1 }, second: { x: n * 2, y: 0 }, label: "p" + n as text }
 
 flow swap p as pair, gives pair:
-    finish with p with first: p.second, second: p.first
+    finish with p with first: second of p, second: p.first
 
 flow area p as point, gives integer:
-    finish with p.x * p.y
+    finish with x of p * y of p
 
 flow sum_points ps as list of point, gives integer:
     set total to 0
     for each p in ps:
-        set total to total + p.x + p.y
+        set total to total + x of p + y of p
     finish with total
 
 flow make_big n as integer, gives big:
@@ -92,39 +92,39 @@ flow make_big n as integer, gives big:
 # Lists, tables and optional values of closed records, compared and
 # changed.
 flow pairs n as integer, gives pairs_seen:
-    set all to []
+    set all to an empty list
     set by to table of pair
     for each i from 1 to n:
         set p to run make_pair with n: i
         add p to all
-        set by[p.label] to p
+        set by[label of p] to p
     set make_pair to run make_pair with n: 2
-    set same to make_pair is all[2]
+    set same to make_pair is item 2 of all
     set make_pair to run make_pair with n: 2
-    set other to make_pair is not all[3]
-    set swapped to run swap with p: all[1]
+    set other to make_pair is not item 3 of all
+    set swapped to run swap with p: item 1 of all
     set back to run swap with p: swapped
-    set kept to by["p3"] otherwise all[1]
-    set gone to by["nope"] otherwise all[1]
-    set firsts to []
+    set kept to by["p3"] otherwise item 1 of all
+    set gone to by["nope"] otherwise item 1 of all
+    set firsts to an empty list
     for each p in all:
         add p.first to firsts
     set s to { x: 4, y: 5 }
     set a to run area with p: s
     set total to run sum_points with ps: firsts
-    finish with { same: same, other: other, swapped: swapped, back: back is all[1], kept: kept.label, gone: gone.label, total: total, area: a, count: count of all }
+    finish with { same: same, other: other, swapped: swapped, back: back is item 1 of all, kept: label of kept, gone: label of gone, total: total, area: a, count: count of all }
 
 flow bigs n as integer, gives bigs_seen:
-    set out to []
+    set out to an empty list
     for each i from 1 to n:
         add run make_big with n: i to out
     set changed to out[1] with c: "changed", n: 0
-    finish with { last: out[n], changed: changed, same: out[1] is out[1], other: changed is out[1], count: count of out }
+    finish with { last: item n of out, changed: changed, same: item 1 of out is item 1 of out, other: changed is item 1 of out, count: count of out }
 
 # `tag` is open: a record with a field it does not declare is given where
 # one is wanted, and keeps it.
 flow weigh t as tag, gives tag:
-    finish with t with weight: t.weight + 1
+    finish with t with weight: weight of t + 1
 
 flow tags, gives tags_seen:
     set wide to { name: "a", weight: 1, colour: "red" }
@@ -133,7 +133,7 @@ flow tags, gives tags_seen:
     set t2 to run weigh with t: narrow
     set h to holder { t: t1, n: 3 }
     set h2 to h with best: { x: 1, y: 2 }
-    finish with { t1: t1, t2: t2, h: h, h2: h2, same: t1 is t2, held: h is h, best: h2.best }
+    finish with { t1: t1, t2: t2, h: h, h2: h2, same: t1 is t2, held: h is h, best: best of h2 }
 
 flow asked, gives guess:
     ask g, answer is guess:
@@ -143,7 +143,7 @@ flow asked, gives guess:
 flow fails_holding n as integer, gives integer:
     set p to run make_pair with n: n
     set b to run make_big with n: n
-    set total to p.first.x + b.n
+    set total to x of p.first + n of b
     for each i from 1 to 70:
         set total to total * 2
     finish with total
@@ -161,21 +161,21 @@ moved has:
     value: integer
 
 flow advance s as step, gives moved:
-    if s.at > 3:
-        finish with { ok: no, next: { at: s.at, seen: s.seen + ["end"] }, value: 0 }
-    finish with { ok: yes, next: { at: s.at + 1, seen: s.seen + [s.at as text] }, value: s.at }
+    if at of s is more than 3:
+        finish with { ok: no, next: { at: at of s, seen: seen of s + ["end"] }, value: 0 }
+    finish with { ok: yes, next: { at: at of s + 1, seen: seen of s + [at of s as text] }, value: at of s }
 
 flow walk n as integer, gives integer:
-    set wide to { at: 1, seen: [], more: n }
+    set wide to { at: 1, seen: an empty list, more: n }
     set total to 0
     set r to run advance with s: wide
-    repeat while r.ok:
-        set total to total + r.value
-        set r to run advance with s: r.next
-    finish with total * 10 + count of r.next.seen
+    repeat while ok of r:
+        set total to total + value of r
+        set r to run advance with s: next of r
+    finish with total * 10 + count of seen of next of r
 
 flow pick ps as list of pair and at as integer, gives pair:
-    finish with ps[at]
+    finish with item at of ps
 
 test "closed records in lists, tables and optional values" for pairs:
     n: 5
@@ -203,7 +203,7 @@ test "a closed type given from outside" for swap:
     expect result: { first: { x: 3, y: 4 }, second: { x: 1, y: 2 }, label: "q" }
 
 test "a list of a closed type" for sum_points:
-    ps: [{ x: 1, y: 2 }, { x: 3, y: 4 }]
+    ps: { x: 1, y: 2 }, { x: 3, y: 4 }
     expect result: 10
 
 # Fails on purpose, as the next one: the run fails.

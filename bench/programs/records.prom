@@ -10,25 +10,25 @@ body has:
     bounces: integer
 
 flow step b as body, gives body:
-    set x to b.x + b.vx
-    set y to b.y + b.vy
-    if x < 0 or x > 10000:
-        finish with b with vx: 0 - b.vx, bounces: b.bounces + 1
-    if y < 0 or y > 10000:
-        finish with b with vy: 0 - b.vy, bounces: b.bounces + 1
+    set x to x of b + vx of b
+    set y to y of b + vy of b
+    if x is less than 0 or x is more than 10000:
+        finish with b with vx: 0 - vx of b, bounces: bounces of b + 1
+    if y is less than 0 or y is more than 10000:
+        finish with b with vy: 0 - vy of b, bounces: bounces of b + 1
     finish with b with x: x, y: y
 
 flow main n as integer, gives integer:
-    set bodies to []
+    set bodies to an empty list
     for each i from 1 to 1000:
         add body { x: (i * 37) mod 10000, y: (i * 91) mod 10000, vx: i mod 41 - 20, vy: i mod 29 - 14, bounces: 0 } to bodies
     for each round from 1 to n:
-        set next to []
+        set next to an empty list
         for each b in bodies:
             set moved to run step with b: b
             add moved to next
         set bodies to next
     set total to 0
     for each b in bodies:
-        set total to (total * 31 + b.x * 3 + b.y + b.bounces) mod 1000000007
+        set total to (total * 31 + x of b * 3 + y of b + bounces of b) mod 1000000007
     finish with total

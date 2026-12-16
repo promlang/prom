@@ -2,10 +2,10 @@
 assessment has:
     amount: number, optional
 flow risky assessment, gives yes/no:
-    finish with assessment.amount > 5
+    finish with amount of assessment is more than 5
 flow safe assessment, gives yes/no:
-    finish with assessment.amount is not missing and assessment.amount > 5
+    finish with amount of assessment is not missing and amount of assessment is more than 5
 flow safe_if assessment, gives number:
-    if assessment.amount is not missing:
-        finish with assessment.amount + 1
+    if amount of assessment is not missing:
+        finish with amount of assessment + 1
     finish with 0

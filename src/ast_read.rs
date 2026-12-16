@@ -750,13 +750,23 @@ impl<'a> Reader<'a> {
             "yes_no" => ExprKind::Bool(bool_field(n, "value")?),
             "missing" => ExprKind::Missing,
             "name" => ExprKind::Var(str_field(n, "name")?.to_string()),
-            "field" => ExprKind::Field(
-                self.boxed(n, "value")?,
-                Ident {
-                    name: str_field(n, "name")?.to_string(),
-                    span: self.last(e)?,
-                },
-            ),
+            "field" => {
+                let base = self.boxed(n, "value")?;
+                // `name of base` starts with the field's name, before its
+                // record; `base.name` ends with it.
+                let span = if s < base.span.start as usize {
+                    self.tok_span(self.at(s)?)?
+                } else {
+                    self.last(e)?
+                };
+                ExprKind::Field(
+                    base,
+                    Ident {
+                        name: str_field(n, "name")?.to_string(),
+                        span,
+                    },
+                )
+            }
             "index" => ExprKind::Index(self.boxed(n, "value")?, self.boxed(n, "index")?),
             "call" => ExprKind::Call(
                 self.boxed(n, "function")?,

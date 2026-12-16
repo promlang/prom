@@ -114,7 +114,7 @@ test "an option without fields" for pick:
     expect result: "done"
 
 test "a loop asks again" for loop:
-    items: ["a", "b"]
+    items: "a", "b"
     pretend score is 1 then 2
     pretend note is "n"
     expect result: 3

@@ -35,18 +35,18 @@ shape is one of:
 # More than 24 instructions, and `with` on a record kept in place: put in
 # place where it runs in a loop, not elsewhere.
 flow step b as body, gives body:
-    set x to b.x + b.vx
-    set y to b.y + 1
-    if x < 0 or x > 100:
-        finish with b with vx: 0 - b.vx, bounces: b.bounces + 1
-    if y > 50:
-        finish with b with y: 0, bounces: b.bounces + 1
+    set x to x of b + vx of b
+    set y to y of b + 1
+    if x is less than 0 or x is more than 100:
+        finish with b with vx: 0 - vx of b, bounces: bounces of b + 1
+    if y is more than 50:
+        finish with b with y: 0, bounces: bounces of b + 1
     finish with b with x: x, y: y
 
 flow move all as list of body and n as integer, gives list of body:
     set bodies to all
     for each round from 1 to n:
-        set next to []
+        set next to an empty list
         for each b in bodies:
             add run step with b: b to next
         set bodies to next
@@ -56,7 +56,7 @@ flow once b as body, gives body:
     finish with run step with b: b
 
 flow starting n as integer, gives list of body:
-    set out to []
+    set out to an empty list
     for each i from 1 to n:
         add body { x: (i * 37) mod 100, y: (i * 11) mod 50, vx: i mod 7 - 3, bounces: 0 } to out
     finish with out
@@ -67,9 +67,9 @@ flow moved n as integer, gives list of integer:
     set total to 0
     set bounces to 0
     for each b in bodies:
-        set total to (total * 31 + b.x * 3 + b.y) mod 1000000007
-        set bounces to bounces + b.bounces
-    finish with [total, bounces, count of bodies]
+        set total to (total * 31 + x of b * 3 + y of b) mod 1000000007
+        set bounces to bounces + bounces of b
+    finish with total, bounces and count of bodies
 
 # Flows run in place inside flows that run each other deep: too deep where
 # the call would be (997: `step` is the thousandth level; 998: one past).
@@ -82,11 +82,11 @@ flow deep all as list of body and n as integer, gives integer:
 # Records made again where others were let go: what a field left out, a
 # field `missing`, a yes/no and the padding after it hold.
 flow made n as integer, gives list of tagged:
-    set junk to []
+    set junk to an empty list
     for each i from 1 to n:
         add { name: "a name longer than fourteen bytes " + i as text, big: i, seen: yes, note: "n" + i as text, count: i, at: { line: i, col: i } } to junk
-    set junk to []
-    set out to []
+    set junk to an empty list
+    set out to an empty list
     for each i from 1 to n:
         if i mod 2 is 0:
             add tagged { name: "t", big: 0 - i, seen: no, at: { line: 1, col: 2 } } to out
@@ -98,20 +98,20 @@ flow made_alike n as integer, gives list of yes/no:
     set all to run made with n: n
     set fresh to tagged { name: "t", big: -2, seen: no, at: { line: 1, col: 2 } }
     set other to tagged { name: "u", big: 1, seen: yes, note: missing, count: missing, at: { line: 3, col: 4 } }
-    finish with [all[2] is fresh, all[1] is other, all[1] is all[3], all[2] is all[1]]
+    finish with item 2 of all is fresh, item 1 of all is other, item 1 of all is item 3 of all and item 2 of all is item 1 of all
 
 # Many blocks alive at once: more than a chunk of the arena holds.
 flow many n as integer, gives list of integer:
-    set all to []
+    set all to an empty list
     for each i from 1 to n:
         add tagged { name: "x", big: i, seen: i mod 3 is 0, count: i, at: { line: i, col: 0 - i } } to all
     set total to 0
     set seen to 0
     for each t in all:
-        set total to (total * 7 + t.big + t.at.line - t.at.col) mod 1000000007
-        if t.seen:
+        set total to (total * 7 + big of t + line of at of t - col of at of t) mod 1000000007
+        if seen of t:
             set seen to seen + 1
-    set shapes to []
+    set shapes to an empty list
     for each i from 1 to n:
         set k to i mod 3
         when k is 0:
@@ -122,12 +122,12 @@ flow many n as integer, gives list of integer:
             add shape.dot to shapes
     for each s in shapes:
         when s is circle:
-            set total to (total + s.r) mod 1000000007
+            set total to (total + r of s) mod 1000000007
         when s is rect:
-            set total to (total + s.w * s.h + length of s.label) mod 1000000007
+            set total to (total + w of s * h of s + length of label of s) mod 1000000007
         when s is dot:
             set total to total + 1
-    finish with [total, seen, count of all, count of shapes]
+    finish with total, seen, count of all and count of shapes
 
 # Lists of choices with fields let go: options that hold a text, options
 # that hold none, options without fields.
@@ -135,15 +135,15 @@ flow areas all as list of shape, gives integer:
     set total to 0
     for each s in all:
         when s is circle:
-            set total to total + 3 * s.r * s.r
+            set total to total + 3 * r of s * r of s
         when s is rect:
-            set total to total + s.w * s.h + length of s.label
+            set total to total + w of s * h of s + length of label of s
         when s is dot:
             set total to total + 1
     finish with total
 
 flow kept all as list of shape, gives list of shape:
-    set out to []
+    set out to an empty list
     for each s in all:
         add s to out
     finish with out
@@ -154,7 +154,7 @@ flow wider, gives list of body:
     finish with run move with all: [a, b], n: 2
 
 flow shapes_wider, gives list of shape:
-    set all to [shape.circle { r: 2 }, shape.dot]
+    set all to shape.circle { r: 2 }, shape.dot
     add shape.rect { w: 2, h: 3, label: "ab" } to all
     add shape.rect { w: 2, h: 3, label: "a label longer than fourteen bytes" } to all
     add shape.dot to all
@@ -166,15 +166,15 @@ flow shapes_area, gives integer:
 
 test "a flow put in place in a loop" for moved:
     n: 50
-    expect result: [423714821, 70, 50]
+    expect result: 423714821, 70 and 50
 
 test "a flow put in place, its records with extra fields (fails, showing them)" for wider:
-    expect result: []
+    expect result: an empty list
 
 test "a flow put in place that fails (fails on purpose)" for move:
-    all: [{ x: 1, y: 2, vx: 3, bounces: 0 }, { x: 9223372036854775800, y: 2, vx: 30, bounces: 0 }]
+    all: { x: 1, y: 2, vx: 3, bounces: 0 }, { x: 9223372036854775800, y: 2, vx: 30, bounces: 0 }
     n: 2
-    expect result: []
+    expect result: an empty list
 
 test "a flow run alone" for once:
     b: { x: 100, y: 50, vx: 5, bounces: 7 }
@@ -192,18 +192,18 @@ test "flows put in place, too deep (fails on purpose)" for deep:
 
 test "records made again where others were let go (fails, showing them)" for made:
     n: 6
-    expect result: []
+    expect result: an empty list
 
 test "records made again compare as made anew" for made_alike:
     n: 40
-    expect result: [yes, yes, no, no]
+    expect result: yes, yes, no and no
 
 test "many blocks at once" for many:
     n: 30000
-    expect result: [529212758, 10000, 30000, 30000]
+    expect result: 529212758, 10000, 30000 and 30000
 
 test "choices let go" for shapes_area:
     expect result: 62
 
 test "choices kept (fails, showing them)" for shapes_wider:
-    expect result: []
+    expect result: an empty list

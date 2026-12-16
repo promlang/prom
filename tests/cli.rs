@@ -365,8 +365,9 @@ fn build_with_the_front_end_written_in_prom() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// `prom fmt` rewrites old calls of built-ins as phrases and moves a `run`
-/// inside a value to a line of its own; `--check` only says what it would
+/// `prom fmt` rewrites old calls of built-ins as phrases, moves a `run`
+/// inside a value to a line of its own and writes symbols in words;
+/// `--check` only says what it would
 /// rewrite (core.md §10).
 #[test]
 fn fmt_rewrites_old_forms() {
@@ -384,7 +385,7 @@ fn fmt_rewrites_old_forms() {
     let new = std::fs::read_to_string(dir.join("main.prom")).unwrap();
     assert_eq!(
         new,
-        "flow main words as list of text, gives text:\n    # the first word, or nothing\n    set ok to no\n    if count of words > 0:\n        set size to run size with w: first of words\n        set ok to size > 2\n    if ok:\n        finish with count of words as text\n    finish with \"\" otherwise \"x\"\n\nflow size w as text, gives integer:\n    finish with length of w\n"
+        "flow main words as list of text, gives text:\n    # the first word, or nothing\n    if count of words is more than 0:\n        set size to run size with w: first of words\n        if size is more than 2:\n            finish with count of words as text\n    finish with \"\" otherwise \"x\"\n\nflow size w as text, gives integer:\n    finish with length of w\n"
     );
     let (out, stdout, stderr) = prom(&dir, &["check", "main.prom"]);
     assert!(out.status.success(), "{stdout}{stderr}");

@@ -8,7 +8,7 @@
 # and views, at their ends and past them.
 
 flow characters s as text, gives list of text:
-    set out to []
+    set out to an empty list
     for each i from -1 to length of s + 2:
         add characters i to i of s to out
     add characters 2 to 3 of s to out
@@ -18,16 +18,16 @@ flow characters s as text, gives list of text:
 # A text made longer in place (its string may move), read after each step.
 flow grown n as integer, gives list of text:
     set t to "start"
-    set out to []
+    set out to an empty list
     for each i from 1 to n:
         set t to t + "ab" + i as text
-        add characters length of t to length of t of t to out
+        add characters (length of t) to (length of t) of t to out
         add characters 7 to 7 of t to out
     add characters 1 to 5 of t to out
     finish with out
 
 flow normalized words as list of text, gives list of text:
-    set out to []
+    set out to an empty list
     for each w in words:
         add w normalized to out
     finish with out
@@ -47,7 +47,7 @@ flow kind c as text, gives text:
         finish with "other"
 
 flow kinds words as list of text, gives list of text:
-    set out to []
+    set out to an empty list
     for each w in words:
         add run kind with c: w to out
     finish with out
@@ -55,10 +55,10 @@ flow kinds words as list of text, gives list of text:
 # The lines of a text, some long and not ASCII, each read a character at a
 # time where it is not blank.
 flow line_starts s as text, gives list of text:
-    set out to []
+    set out to an empty list
     for each l in s split by "\n":
         set k to 1
-        repeat while k <= length of l and characters k to k of l is " ":
+        repeat while k is at most length of l and characters k to k of l is " ":
             set k to k + 1
         add characters k to k of l + characters k + 1 to k + 1 of l + ":" + length of l as text to out
     finish with out
@@ -67,7 +67,7 @@ flow line_starts s as text, gives list of text:
 # to past its end, against the same part put together a character at a
 # time: the parts that differ (none).
 flow pieces s as text, gives list of text:
-    set out to []
+    set out to an empty list
     for each l in s split by "\n":
         for each from from -1 to length of l + 2:
             for each size from 0 to 17:
@@ -82,11 +82,11 @@ flow pieces s as text, gives list of text:
 
 # A few characters cut out of lines, as the lexer cuts names.
 flow names s as text, gives list of text:
-    set out to []
+    set out to an empty list
     for each l in s split by "\n":
         add characters 1 to 4 of l to out
-        add characters length of l - 3 to length of l of l to out
-        add characters 2 to length of l of l to out
+        add characters (length of l - 3) to (length of l) of l to out
+        add characters 2 to (length of l) of l to out
     finish with out
 
 # Names read as the lexer reads them (spec/typed.md §6.48): a character
@@ -95,9 +95,9 @@ flow names s as text, gives list of text:
 # in one word in native code), chosen by `when`, measured, joined and
 # added to a list; out of range too (no character).
 flow words_read s as text, gives list of text:
-    set out to []
+    set out to an empty list
     set col to 0
-    repeat while col <= length of s + 1:
+    repeat while col is at most length of s + 1:
         set c to characters col to col of s
         set next to col + 1
         when c is " ":
@@ -106,7 +106,7 @@ flow words_read s as text, gives list of text:
             add "[" + c + "]" + length of c as text to out
         otherwise:
             set going to yes
-            repeat while going and next <= length of s + 1:
+            repeat while going and next is at most length of s + 1:
                 set d to characters next to next of s
                 if d is a letter or d is "_" or d is a digit or d is a mark:
                     set next to next + 1
@@ -119,48 +119,48 @@ flow words_read s as text, gives list of text:
 
 test "parts of texts kept in place and of views" for pieces:
     s: "abc é\nshort\na view longer than fourteen bytes\nñandú, a longer text\n0123456789abcdefghij\nends at the very end of its string"
-    expect result: []
+    expect result: an empty list
 
 test "names cut out of lines" for names:
     s: "set name to value\nabcdefghijklmnopq\nxy\nñandú, and a longer text"
-    expect result: ["set ", "alue", "et name to value", "abcd", "nopq", "bcdefghijklmnopq", "xy", "xy", "y", "ñand", "text", "andú, and a longer text"]
+    expect result: "set ", "alue", "et name to value", "abcd", "nopq", "bcdefghijklmnopq", "xy", "xy", "y", "ñand", "text" and "andú, and a longer text"
 
 test "one character at a time, ASCII and not, short and long" for characters:
     s: "abc é"
-    expect result: ["", "", "a", "b", "c", " ", "é", "", "", "bc", ""]
+    expect result: "", "", "a", "b", "c", " ", "é", "", "", "bc" and ""
 
 test "one character of a long view" for characters:
     s: "a view longer than fourteen bytes"
-    expect result: ["", "", "a", " ", "v", "i", "e", "w", " ", "l", "o", "n", "g", "e", "r", " ", "t", "h", "a", "n", " ", "f", "o", "u", "r", "t", "e", "e", "n", " ", "b", "y", "t", "e", "s", "", "", " v", ""]
+    expect result: "", "", "a", " ", "v", "i", "e", "w", " ", "l", "o", "n", "g", "e", "r", " ", "t", "h", "a", "n", " ", "f", "o", "u", "r", "t", "e", "e", "n", " ", "b", "y", "t", "e", "s", "", "", " v" and ""
 
 test "one character of a long view, not ASCII" for characters:
     s: "ñandú, a longer text"
-    expect result: ["", "", "ñ", "a", "n", "d", "ú", ",", " ", "a", " ", "l", "o", "n", "g", "e", "r", " ", "t", "e", "x", "t", "", "", "an", ""]
+    expect result: "", "", "ñ", "a", "n", "d", "ú", ",", " ", "a", " ", "l", "o", "n", "g", "e", "r", " ", "t", "e", "x", "t", "", "", "an" and ""
 
 test "a text grown in place, read as it grows" for grown:
     n: 12
-    expect result: ["1", "b", "2", "b", "3", "b", "4", "b", "5", "b", "6", "b", "7", "b", "8", "b", "9", "b", "0", "b", "1", "b", "2", "b", "start"]
+    expect result: "1", "b", "2", "b", "3", "b", "4", "b", "5", "b", "6", "b", "7", "b", "8", "b", "9", "b", "0", "b", "1", "b", "2", "b" and "start"
 
 test "normalize of ASCII and of other texts" for normalized:
-    words: ["name", "a much longer name than fourteen bytes", "e\u{301}", "café", "", "x\u{301} and a longer text after it"]
-    expect result: ["name", "a much longer name than fourteen bytes", "é", "café", "", "x́ and a longer text after it"]
+    words: "name", "a much longer name than fourteen bytes", "e\u{301}", "café", "" and "x\u{301} and a longer text after it"
+    expect result: "name", "a much longer name than fourteen bytes", "é", "café", "" and "x́ and a longer text after it"
 
 test "texts against many cases" for kinds:
-    words: ["a", "e", "é", "ñandú", "über", "a much longer case than fourteen bytes", "keyword", "otherwise", "k", "to", "steps", "optional", "zz", "zzz", "", "ab", "é "]
-    expect result: ["early", "early", "accented", "accented", "accented", "long", "long", "long", "late", "word", "word", "word", "word", "other", "other", "other", "other"]
+    words: "a", "e", "é", "ñandú", "über", "a much longer case than fourteen bytes", "keyword", "otherwise", "k", "to", "steps", "optional", "zz", "zzz", "", "ab" and "é "
+    expect result: "early", "early", "accented", "accented", "accented", "long", "long", "long", "late", "word", "word", "word", "word", "other", "other", "other" and "other"
 
 test "long lines, some not ASCII" for line_starts:
     s: "  plain ASCII line that is long enough\n    ñandú — a line that is not ASCII and long\n\nshort\n  é\n  the last line, ASCII again"
-    expect result: ["pl:38", "ña:45", ":0", "sh:5", "é:3", "th:28"]
+    expect result: "pl:38", "ña:45", ":0", "sh:5", "é:3" and "th:28"
 
 test "names read a character at a time, from a text kept in place" for words_read:
     s: "a_b c9"
-    expect result: ["[]0", "1:a_b", "space", "5:c9", "[]0"]
+    expect result: "[]0", "1:a_b", "space", "5:c9" and "[]0"
 
 test "names read a character at a time, from a long view" for words_read:
     s: "set name_2 to value_of x"
-    expect result: ["[]0", "1:set", "space", "5:name_2", "space", "12:to", "space", "15:value_of", "space", "24:x", "[]0"]
+    expect result: "[]0", "1:set", "space", "5:name_2", "space", "12:to", "space", "15:value_of", "space", "24:x" and "[]0"
 
 test "names read a character at a time, not ASCII" for words_read:
     s: "_ñandú é x\u{301}y z"
-    expect result: ["[]0", "[_]1", "2:ñandú", "space", "[é]1", "space", "10:x́y", "space", "14:z", "[]0"]
+    expect result: "[]0", "[_]1", "2:ñandú", "space", "[é]1", "space", "10:x́y", "space", "14:z" and "[]0"

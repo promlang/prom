@@ -1,0 +1,10 @@
+# expect: E0250 E0250
+# `lines of`, `count of`, `first of`, ... always mean the built-in phrase:
+# a field with the same name is read with a dot, `invoice.lines`.
+invoice has:
+    lines: list of text
+    first: text
+
+flow f invoice, gives text:
+    set n to count of lines of invoice
+    finish with first of invoice + n as text

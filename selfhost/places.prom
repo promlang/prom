@@ -42,11 +42,11 @@ named has:
 # the first `low` tokens do and the ones after `high` do not.
 flow tokens_before book as book and line as integer and col as integer, gives integer:
     set low to 0
-    set high to count of book.tokens
-    repeat while low < high:
+    set high to count of tokens of book
+    repeat while low is less than high:
         set middle to (low + high + 1) div 2
-        set t to book.tokens[middle]
-        if t.line < line or (t.line is line and t.col < col):
+        set t to item middle of tokens of book
+        if line of t is less than line or (line of t is line and col of t is less than col):
             set low to middle
         else:
             set high to middle - 1
@@ -57,10 +57,10 @@ flow tokens_before book as book and line as integer and col as integer, gives in
 # empty prompt of an `ask` with none, which can share their place with the
 # token after them).
 flow token_at book as book and line as integer and col as integer, gives integer:
-    set size to count of book.tokens
+    set size to count of tokens of book
     set tokens_before to run tokens_before with book: book, line: line, col: col
     set at to tokens_before + 1
-    repeat while at < size and book.tokens[at].kind is one of "newline", "indent", "dedent", "prompt":
+    repeat while at is less than size and kind of item at of tokens of book is one of "newline", "indent", "dedent", "prompt":
         set at to at + 1
     finish with at
 
@@ -68,49 +68,49 @@ flow token_at book as book and line as integer and col as integer, gives integer
 # not layout: the last token of a node that ends there.
 flow token_before book as book and line as integer and col as integer, gives integer:
     set at to run tokens_before with book: book, line: line, col: col
-    repeat while at > 1 and book.tokens[at].kind is one of "newline", "indent", "dedent", "prompt":
+    repeat while at is more than 1 and kind of item at of tokens of book is one of "newline", "indent", "dedent", "prompt":
         set at to at - 1
     finish with at
 
 # The token `steps` tokens after the one at a place.
 flow token_after book as book and line as integer and col as integer and steps as integer, gives integer:
-    set token_at to run token_at with book: book, line: line, col: col
-    finish with token_at + steps
+    set token to run token_at with book: book, line: line, col: col
+    finish with token + steps
 
 # Where token `i` ends: the place just after its last character.
 flow token_end book as book and i as integer, gives place:
-    set t to book.tokens[i]
-    if t.kind is one of "newline", "indent", "dedent", "eof", "prompt":
-        finish with { line: t.line, col: t.col }
-    if t.kind is one of "keyword", "symbol":
-        finish with { line: t.line, col: t.col + length of t.text }
+    set t to item i of tokens of book
+    if kind of t is one of "newline", "indent", "dedent", "eof", "prompt":
+        finish with { line: line of t, col: col of t }
+    if kind of t is one of "keyword", "symbol":
+        finish with { line: line of t, col: col of t + length of text of t }
     # Names, numbers and texts can be written longer than their `text`: a
     # name typed decomposed, `1_000`, a text with escapes. Read the source.
-    set line to book.lines[t.line]
-    set size to length of t.text
+    set line to item (line of t) of book.lines
+    set size to length of text of t
     # Most are written as their text.
-    if t.kind is "name" and characters t.col to t.col + size - 1 of line is t.text:
-        finish with { line: t.line, col: t.col + size }
-    if t.kind is "text" and characters t.col to t.col + size + 1 of line is "\"" + t.text + "\"":
-        finish with { line: t.line, col: t.col + size + 2 }
-    set col to t.col + 1
-    if t.kind is "text":
+    if kind of t is "name" and characters (col of t) to (col of t + size - 1) of line is text of t:
+        finish with { line: line of t, col: col of t + size }
+    if kind of t is "text" and characters (col of t) to (col of t + size + 1) of line is "\"" + text of t + "\"":
+        finish with { line: line of t, col: col of t + size + 2 }
+    set col to col of t + 1
+    if kind of t is "text":
         set closed to no
-        repeat while not closed and col <= length of line:
+        repeat while not closed and col is at most length of line:
             set c to characters col to col of line
             if c is "\\":
                 set col to col + 2
             else:
                 set col to col + 1
                 set closed to c is "\""
-        finish with { line: t.line, col: col }
+        finish with { line: line of t, col: col }
     set dotted to no
     set going to yes
-    repeat while going and col <= length of line:
+    repeat while going and col is at most length of line:
         set c to characters col to col of line
-        if t.kind is "name":
+        if kind of t is "name":
             set going to c is "_" or c is a letter or c is a digit or c is a mark
-        else if c is "." and t.kind is "number" and not dotted:
+        else if c is "." and kind of t is "number" and not dotted:
             set dotted to yes
         else:
             set going to yes
@@ -118,13 +118,13 @@ flow token_end book as book and i as integer, gives place:
                 set going to run lexer.is_digit with c: c
         if going:
             set col to col + 1
-    finish with { line: t.line, col: col }
+    finish with { line: line of t, col: col }
 
 # The span from the token at `first` to the token at `last`.
 flow token_span book as book and first as integer and last as integer, gives span:
-    set start to book.tokens[first]
+    set start to item (first) of tokens of book
     set after to run token_end with book: book, i: last
-    finish with { line: start.line, col: start.col, end_line: after.line, end_col: after.col }
+    finish with { line: line of start, col: col of start, end_line: line of after, end_col: col of after }
 
 # The span of the token `steps` tokens after the one at a node's place: the
 # name after `flow`, `ask` or `set` is 1 token after the node.
@@ -136,7 +136,7 @@ flow word_span book as book and line as integer and col as integer and steps as 
 # token `i`.
 flow dotted_last book as book and i as integer, gives integer:
     set at to i
-    repeat while at + 2 <= count of book.tokens and book.tokens[at + 1].text is "." and book.tokens[at + 1].kind is "symbol" and book.tokens[at + 2].kind is "name":
+    repeat while at + 2 is at most count of tokens of book and text of item at + 1 of tokens of book is "." and kind of item at + 1 of tokens of book is "symbol" and kind of item at + 2 of tokens of book is "name":
         set at to at + 2
     finish with at
 
@@ -148,17 +148,17 @@ flow dotted_span book as book and i as integer, gives span:
 # The first token after token `i` that ends a line.
 flow line_end book as book and i as integer, gives integer:
     set at to i
-    repeat while at < count of book.tokens and book.tokens[at].kind is not one of "newline", "eof":
+    repeat while at is less than count of tokens of book and kind of item at of tokens of book is not one of "newline", "eof":
         set at to at + 1
     finish with at
 
 # The first block end at or after a place, where a block that ends there
 # is closed: the end of a record written as a block, after its last token.
 flow dedent_after book as book and line as integer and col as integer, gives integer:
-    set size to count of book.tokens
+    set size to count of tokens of book
     set tokens_before to run tokens_before with book: book, line: line, col: col
     set at to tokens_before + 1
-    repeat while at < size and book.tokens[at].kind is not "dedent":
+    repeat while at is less than size and kind of item at of tokens of book is not "dedent":
         set at to at + 1
     finish with at
 
@@ -175,30 +175,28 @@ flow dedent_after book as book and line as integer and col as integer, gives int
 # block runs on to the end of its block, where the next line starts, while
 # the node ends at its last token.
 flow value_span book as book and value as values.expr, gives span:
-    set ok to no
     if value is "record":
-        set ok to run block_record with book: book, value: value
-    if ok:
-        set dedent_after to run dedent_after with book: book, line: value.end_line, col: value.end_col
-        set d to book.tokens[dedent_after]
-        finish with { line: value.line, col: value.col, end_line: d.line, end_col: d.col }
-    finish with { line: value.line, col: value.col, end_line: value.end_line, end_col: value.end_col }
+        if run block_record with book: book, value: value:
+            set dedent_after to run dedent_after with book: book, line: end_line of value, col: end_col of value
+            set d to item dedent_after of tokens of book
+            finish with { line: line of value, col: col of value, end_line: line of d, end_col: col of d }
+    finish with { line: line of value, col: col of value, end_line: end_line of value, end_col: end_col of value }
 
 # Whether a record is written as a block of fields: not `{ ... }`, nor
 # `node.ask { ... }`, with braces after its type.
 flow block_record book as book and value as values.expr, gives yes/no:
-    set first to run token_at with book: book, line: value.line, col: value.col
-    if book.tokens[first].text is "{" and book.tokens[first].kind is "symbol":
+    set first to run token_at with book: book, line: line of value, col: col of value
+    if text of item (first) of tokens of book is "{" and kind of item (first) of tokens of book is "symbol":
         finish with no
     set dotted_last to run dotted_last with book: book, i: first
     set after to dotted_last + 1
-    repeat while book.tokens[after].text is ")" and book.tokens[after].kind is "symbol":
+    repeat while text of item after of tokens of book is ")" and kind of item after of tokens of book is "symbol":
         set after to after + 1
-    finish with not (book.tokens[after].text is "{" and book.tokens[after].kind is "symbol")
+    finish with not (text of item after of tokens of book is "{" and kind of item after of tokens of book is "symbol")
 
 # The span of a type.
 flow type_span book as book and type as checker.type_node, gives span:
-    finish with { line: type.line, col: type.col, end_line: type.end_line, end_col: type.end_col }
+    finish with { line: line of type, col: col of type, end_line: end_line of type, end_col: end_col of type }
 
 # The span of option `n` of `one of a, b, c` at `line` and `col`, counted
 # from 1.
@@ -212,38 +210,38 @@ flow option_span book as book and line as integer and col as integer and n as in
 flow statement_span book as book and statement as statements.statement, gives span:
     set s to statement
     when s is "ask" or "set":
-        finish with run word_span with book: book, line: s.line, col: s.col, steps: 1
+        finish with run word_span with book: book, line: line of s, col: col of s, steps: 1
     when s is "add" or remove:
-        set first to run token_at with book: book, line: s.line, col: s.col
-        set last_word to run last_word with book: book, line: s.line, col: s.col
+        set first to run token_at with book: book, line: line of s, col: col of s
+        set last_word to run last_word with book: book, line: line of s, col: col of s
         finish with run token_span with book: book, first: first, last: last_word
     when s is "if":
-        finish with run up_to with book: book, line: s.line, col: s.col, value: s.condition
+        finish with run up_to with book: book, line: line of s, col: col of s, value: condition of s
     when s is repeat_while:
-        finish with run up_to with book: book, line: s.line, col: s.col, value: s.condition
+        finish with run up_to with book: book, line: line of s, col: col of s, value: condition of s
     when s is "when":
-        finish with run up_to with book: book, line: s.line, col: s.col, value: s.subject
+        finish with run up_to with book: book, line: line of s, col: col of s, value: subject of s
     when s is for_each:
-        finish with run up_to with book: book, line: s.line, col: s.col, value: s.in
+        finish with run up_to with book: book, line: line of s, col: col of s, value: s.in
     when s is for_range:
-        finish with run up_to with book: book, line: s.line, col: s.col, value: s.to
+        finish with run up_to with book: book, line: line of s, col: col of s, value: s.to
     when s is "finish":
-        if s.value is not missing:
-            finish with run up_to with book: book, line: s.line, col: s.col, value: s.value
+        if value of s is not missing:
+            finish with run up_to with book: book, line: line of s, col: col of s, value: value of s
     when s is "stop":
-        finish with run up_to with book: book, line: s.line, col: s.col, value: s.message
+        finish with run up_to with book: book, line: line of s, col: col of s, value: message of s
     when s is hand_over:
-        finish with { line: s.line, col: s.col, end_line: s.end_line, end_col: s.end_col }
+        finish with { line: line of s, col: col of s, end_line: end_line of s, end_col: end_col of s }
     when s is expression:
-        finish with run value_span with book: book, value: s.value
+        finish with run value_span with book: book, value: value of s
     otherwise:
         set s to statement
-    finish with run word_span with book: book, line: s.line, col: s.col, steps: 0
+    finish with run word_span with book: book, line: line of s, col: col of s, steps: 0
 
 # From a place to the end of the span of a value.
 flow up_to book as book and line as integer and col as integer and value as values.expr, gives span:
     set until to run value_span with book: book, value: value
-    finish with { line: line, col: col, end_line: until.end_line, end_col: until.end_col }
+    finish with { line: line, col: col, end_line: end_line of until, end_col: end_col of until }
 
 # The list a line `add ... to list` adds to, or the table of `remove ...
 # from table`: the last word of the line, before the `:` of a block.
@@ -251,7 +249,7 @@ flow last_word book as book and line as integer and col as integer, gives intege
     set first to run token_at with book: book, line: line, col: col
     set line_end to run line_end with book: book, i: first
     set i to line_end - 1
-    if book.tokens[i].text is ":" and book.tokens[i].kind is "symbol":
+    if text of item i of tokens of book is ":" and kind of item i of tokens of book is "symbol":
         set i to i - 1
     finish with i
 
@@ -265,22 +263,22 @@ flow last_word_span book as book and line as integer and col as integer, gives s
 flow with_spans book as book and line as integer and col as integer, gives list of named:
     set i to run token_at with book: book, line: line, col: col
     set stop_at to run line_end with book: book, i: i
-    set found to []
-    repeat while i < stop_at and not (book.tokens[i].text is "," and book.tokens[i + 1].text is "with" and book.tokens[i + 1].kind is "name"):
+    set found to an empty list
+    repeat while i is less than stop_at and not (text of item i of tokens of book is "," and text of item i + 1 of tokens of book is "with" and kind of item i + 1 of tokens of book is "name"):
         set i to i + 1
-    if i >= stop_at:
+    if i is at least stop_at:
         finish with found
     set i to i + 2
     set going to yes
     repeat while going:
         set last_part to run dotted_last with book: book, i: i
-        set words to []
+        set words to an empty list
         set k to i
-        repeat while k <= last_part:
-            add book.tokens[k].text to words
+        repeat while k is at most last_part:
+            add text of item k of tokens of book to words
             set k to k + 2
         set token_span to run token_span with book: book, first: i, last: last_part
         add { name: words joined with ".", at: token_span } to found
-        set going to book.tokens[last_part + 1].text is "and" and book.tokens[last_part + 1].kind is "keyword"
+        set going to text of item last_part + 1 of tokens of book is "and" and kind of item last_part + 1 of tokens of book is "keyword"
         set i to last_part + 2
     finish with found

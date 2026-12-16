@@ -8,14 +8,14 @@
 
 # One run of itself: `n + 1` levels.
 flow down n as integer, gives integer:
-    if n < 1:
+    if n is less than 1:
         finish with 0
     set down to run down with n: n - 1
     finish with down + 1
 
 # Two runs of itself (as `fib`): deep through the first or the second.
 flow zig n as integer and second as yes/no, gives integer:
-    if n < 1:
+    if n is less than 1:
         finish with 0
     if second:
         set zig to run zig with n: 0, second: second
@@ -26,7 +26,7 @@ flow zig n as integer and second as yes/no, gives integer:
     finish with zig + zig_2 + 1
 
 flow fib n as integer, gives integer:
-    if n < 2:
+    if n is less than 2:
         finish with n
     set fib to run fib with n: n - 1
     set fib_2 to run fib with n: n - 2
@@ -44,14 +44,14 @@ flow middle x as integer, gives integer:
     finish with leaf + 1
 
 flow chain n as integer, gives integer:
-    if n < 1:
+    if n is less than 1:
         finish with run middle with x: n
     set chain to run chain with n: n - 1
     finish with chain + 1
 
 # Failing deep inside: what each level holds is let go.
 flow held n as integer, gives list of text:
-    if n < 1:
+    if n is less than 1:
         finish with ["end"]
     set rest to run held with n: n - 1
     finish with rest + [n as text]
@@ -61,7 +61,7 @@ flow held_count n as integer, gives integer:
     finish with count of held
 
 flow overflow n as integer, gives integer:
-    if n < 1:
+    if n is less than 1:
         finish with 9223372036854775807
     set overflow to run overflow with n: n - 1
     finish with overflow + 1

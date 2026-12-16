@@ -27,6 +27,25 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   person (spec/core.md §10). `prom fmt -` works on stdin. selfhost/,
   examples/, the benchmarks, the fixtures and the spec were rewritten
   with it.
+- Fields, items, lists and comparisons in words (PROM-114, spec/core.md
+  §5.8): `vendor of invoice` (`invoice.vendor`), `name of customer of
+  order`, `item 2 of lines` (`lines[2]`), `item (count of l) of l`,
+  `set colors to "red", "green" and "blue"` as the whole value of a line
+  (`["red", "green", "blue"]`), `an empty list` (`[]`), and `a is more
+  than b`, `is less than`, `is at least`, `is at most` (`> < >= <=`).
+  The symbols still work, as the advanced form, with no warning. A word
+  form is the same node of the tree as its symbol, so nothing runs
+  differently. A built-in phrase word wins over a field of the same name
+  (`lines of x` is always the built-in); the checker's message says to
+  write `x.lines` for the field. Tables keep `t["k"]`. Both front ends
+  read the new forms alike (`--selfhost=compare`).
+- `prom fmt` writes the symbols in words, and names the result of a
+  `run` it moves out after the flow's noun (`set total to run total_of`,
+  not `set total_of to run total_of`); a `run` on the right of `and` in
+  an `if` with no `else` goes into an `if` of its own instead of a
+  yes/no name. selfhost/, examples/, the benchmarks, the fixtures and the
+  spec were rewritten with it; examples/invoice's field `lines` is now
+  `items`, since `lines of` is a phrase.
 
 ### Changed
 
@@ -42,7 +61,7 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 - Calls of built-ins (`count(x)`, `value_or(x, d)`, `text_of(n)`, ...)
   still work in this release, with a new warning, W0120, that names the
   phrase; they stop working in a later release. `prom fmt` rewrites
-  them. `item(l, i)` is now written `l[i]`.
+  them. `item(l, i)` is now written `item i of l`.
 
 - The `vm` engine (also the browser playground's) is faster where it
   was furthest from Rust (PROM-107, M9 T46; spec/typed.md §6.46), on an

@@ -8,17 +8,17 @@ flow f items as list of text, gives integer:
     finish with total
 
 test "unknown input":
-    things: []
+    things: an empty list
     expect steps: kind
 test "unknown pretend":
-    items: []
+    items: an empty list
     pretend nope is a
     expect steps: kind
 test "unknown step in expect":
-    items: []
+    items: an empty list
     expect steps: kind, ghost
 test "no expect":
-    items: []
+    items: an empty list
 test "two answers for a single ask":
     items: ["x"]
     pretend total is 1 then 2

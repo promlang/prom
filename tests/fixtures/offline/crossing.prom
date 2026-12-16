@@ -44,19 +44,19 @@ lists has:
 # (most lines add none).
 flow read_all source as text, gives read:
     set lines to source split by "\n"
-    set words to []
-    set notes to []
+    set words to an empty list
+    set notes to an empty list
     set n to 0
     for each line in lines:
         set n to n + 1
-        set mine to []
+        set mine to an empty list
         set col to 1
         for each w in line split by " ":
             if w is not "":
                 add { kind: "name", text: w, line: n, col: col } to words
             set col to col + length of w + 1
             if w is "!":
-                add { code: "E1", line: n, label: missing, notes: [] } to mine
+                add { code: "E1", line: n, label: missing, notes: an empty list } to mine
             if w is "?":
                 add { code: "E2", line: n, label: "here: " + line, notes: ["a note", "é" + w] } to mine
         set notes to notes + mine
@@ -73,9 +73,9 @@ flow joined x as list of integer and y as list of integer, gives lists:
     add 7 to both
     set left to x
     add 8 to left
-    set right to y + []
+    set right to y + an empty list
     add 9 to right
-    set none to [] + []
+    set none to an empty list + an empty list
     add 1 to none
     finish with lists:
         both: both
@@ -88,21 +88,21 @@ flow joined x as list of integer and y as list of integer, gives lists:
 flow joined_texts x as list of text and y as list of text, gives text:
     set both to y + x
     add "ü" to both
-    set again to both + []
+    set again to both + an empty list
     add "z" to again
     finish with both joined with "," + "|" + again joined with "," + "|" + x joined with "," + "|" + y joined with ","
 
 # Notes joined over many lines, as the lexer's problems.
 flow many_notes n as integer, gives integer:
-    set all to []
+    set all to an empty list
     for each i from 1 to n:
-        set mine to []
+        set mine to an empty list
         if i mod 97 is 0:
             add { code: "E" + i as text, line: i, label: missing, notes: ["n" + i as text] } to mine
         set all to all + mine
     set total to 0
     for each x in all:
-        set total to total + x.line
+        set total to total + line of x
     finish with total * 1000 + count of all
 
 # `first` and `last` of lists of integers, texts and records.
@@ -110,43 +110,43 @@ flow ends xs as list of integer and ts as list of text and ws as list of word, g
     set out to first of xs as text + " " + last of xs as text + " " + first of ts + " " + last of ts
     set w to last of ws
     set v to first of ws
-    finish with out + " " + w.text + w.col as text + " " + v.kind + " " + length of last of ts as text
+    finish with out + " " + text of w + col of w as text + " " + kind of v + " " + length of last of ts as text
 
 # `last` of an empty list fails while texts and lists are held.
 flow last_of_empty n as integer, gives integer:
-    set held to ["kept " + n as text, "ä long text held across the failure, well over fourteen bytes"]
+    set held to "kept " + n as text, "ä long text held across the failure, well over fourteen bytes"
     set levels to [0]
     for each i from 1 to n:
         add i to levels
-    set empty to []
-    if n > 2:
+    set empty to an empty list
+    if n is more than 2:
         set levels to empty
     finish with last of levels + count of held
 
 flow first_of_empty n as integer, gives text:
     set words to [{ kind: "name", text: "a", line: 1, col: 1 }]
-    set none to []
+    set none to an empty list
     for each w in words:
-        if n > 0:
+        if n is more than 0:
             add w to none
     set w to first of none
-    finish with w.text + count of words as text
+    finish with text of w + count of words as text
 
 # Lengths of texts cut out of a longer one: views, ASCII or not, empty.
 flow lengths source as text, gives text:
     set out to ""
     for each line in source split by "\n":
-        set rest to characters 2 to length of line of line
+        set rest to characters 2 to (length of line) of line
         set out to out + length of line as text + "/" + length of rest as text + " "
     finish with out
 
 # A record with a field its type does not declare, given where a `tag`
 # is wanted (so `tag` is open), and given back with the others.
 flow heavier t as tag, gives tag:
-    finish with t with weight: t.weight + 1
+    finish with t with weight: weight of t + 1
 
 flow heavy_list n as integer, gives list of tag:
-    set out to []
+    set out to an empty list
     set wide to { name: "a", weight: n, colour: "red" }
     add run heavier with t: wide to out
     add run heavier with t: { name: "b", weight: n + 1 } to out
@@ -154,44 +154,44 @@ flow heavy_list n as integer, gives list of tag:
 
 test "a file read, words and notes" for read_all:
     source: "set x to 1\n! here\n\nwhat ? ünï ?\nlast line"
-    expect result: { words: [{ kind: "name", text: "set", line: 1, col: 1 }, { kind: "name", text: "x", line: 1, col: 5 }, { kind: "name", text: "to", line: 1, col: 7 }, { kind: "name", text: "1", line: 1, col: 10 }, { kind: "name", text: "!", line: 2, col: 1 }, { kind: "name", text: "here", line: 2, col: 3 }, { kind: "name", text: "what", line: 4, col: 1 }, { kind: "name", text: "?", line: 4, col: 6 }, { kind: "name", text: "ünï", line: 4, col: 8 }, { kind: "name", text: "?", line: 4, col: 12 }, { kind: "name", text: "last", line: 5, col: 1 }, { kind: "name", text: "line", line: 5, col: 6 }], notes: [{ code: "E1", line: 2, notes: [] }, { code: "E2", line: 4, label: "here: what ? ünï ?", notes: ["a note", "é?"] }, { code: "E2", line: 4, label: "here: what ? ünï ?", notes: ["a note", "é?"] }], last_line: 5, ok: no }
+    expect result: { words: [{ kind: "name", text: "set", line: 1, col: 1 }, { kind: "name", text: "x", line: 1, col: 5 }, { kind: "name", text: "to", line: 1, col: 7 }, { kind: "name", text: "1", line: 1, col: 10 }, { kind: "name", text: "!", line: 2, col: 1 }, { kind: "name", text: "here", line: 2, col: 3 }, { kind: "name", text: "what", line: 4, col: 1 }, { kind: "name", text: "?", line: 4, col: 6 }, { kind: "name", text: "ünï", line: 4, col: 8 }, { kind: "name", text: "?", line: 4, col: 12 }, { kind: "name", text: "last", line: 5, col: 1 }, { kind: "name", text: "line", line: 5, col: 6 }], notes: [{ code: "E1", line: 2, notes: an empty list }, { code: "E2", line: 4, label: "here: what ? ünï ?", notes: ["a note", "é?"] }, { code: "E2", line: 4, label: "here: what ? ünï ?", notes: ["a note", "é?"] }], last_line: 5, ok: no }
 
 test "an empty file" for read_all:
     source: ""
-    expect result: { words: [], notes: [], last_line: 1, ok: yes }
+    expect result: { words: an empty list, notes: an empty list, last_line: 1, ok: yes }
 
 test "a long line" for read_all:
     source: "ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé ? ascii words after the long one, ascii words after the long one"
     expect result: { words: [{ kind: "name", text: "ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé", line: 1, col: 1 }, { kind: "name", text: "?", line: 1, col: 79 }, { kind: "name", text: "ascii", line: 1, col: 81 }, { kind: "name", text: "words", line: 1, col: 87 }, { kind: "name", text: "after", line: 1, col: 93 }, { kind: "name", text: "the", line: 1, col: 99 }, { kind: "name", text: "long", line: 1, col: 103 }, { kind: "name", text: "one,", line: 1, col: 108 }, { kind: "name", text: "ascii", line: 1, col: 113 }, { kind: "name", text: "words", line: 1, col: 119 }, { kind: "name", text: "after", line: 1, col: 125 }, { kind: "name", text: "the", line: 1, col: 131 }, { kind: "name", text: "long", line: 1, col: 135 }, { kind: "name", text: "one", line: 1, col: 140 }], notes: [{ code: "E2", line: 1, label: "here: ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé ? ascii words after the long one, ascii words after the long one", notes: ["a note", "é?"] }], last_line: 1, ok: no }
 
 test "lists joined, the right one empty" for joined:
-    x: [1, 2]
-    y: []
-    expect result: { both: [1, 2, 7], x: [1, 2], y: [], left: [1, 2, 8], right: [9], none: [1] }
+    x: 1, 2
+    y: an empty list
+    expect result: { both: [1, 2, 7], x: [1, 2], y: an empty list, left: [1, 2, 8], right: [9], none: [1] }
 
 test "lists joined, the left one empty" for joined:
-    x: []
+    x: an empty list
     y: [3]
-    expect result: { both: [3, 7], x: [], y: [3], left: [8], right: [3, 9], none: [1] }
+    expect result: { both: [3, 7], x: an empty list, y: [3], left: [8], right: [3, 9], none: [1] }
 
 test "lists joined, both empty" for joined:
-    x: []
-    y: []
-    expect result: { both: [7], x: [], y: [], left: [8], right: [9], none: [1] }
+    x: an empty list
+    y: an empty list
+    expect result: { both: [7], x: an empty list, y: an empty list, left: [8], right: [9], none: [1] }
 
 test "lists joined, neither empty" for joined:
     x: [1]
-    y: [2, 3]
+    y: 2, 3
     expect result: { both: [1, 2, 3, 7], x: [1], y: [2, 3], left: [1, 8], right: [2, 3, 9], none: [1] }
 
 test "lists of texts joined" for joined_texts:
-    x: ["a long text, longer than fourteen bytes", "ß"]
-    y: []
+    x: "a long text, longer than fourteen bytes", "ß"
+    y: an empty list
     expect result: "a long text, longer than fourteen bytes,ß,ü|a long text, longer than fourteen bytes,ß,ü,z|a long text, longer than fourteen bytes,ß|"
 
 test "lists of texts joined, the left one empty" for joined_texts:
-    x: []
-    y: ["", "ŷ"]
+    x: an empty list
+    y: "", "ŷ"
     expect result: ",ŷ,ü|,ŷ,ü,z||,ŷ"
 
 test "notes joined over many lines" for many_notes:
@@ -199,9 +199,9 @@ test "notes joined over many lines" for many_notes:
     expect result: 5335010
 
 test "first and last" for ends:
-    xs: [5, 6, 7]
-    ts: ["", "a text not ASCII: ñ, and long enough to be a view"]
-    ws: [{ kind: "keyword", text: "set", line: 1, col: 1 }, { kind: "name", text: "ünï", line: 2, col: 9 }]
+    xs: 5, 6 and 7
+    ts: "", "a text not ASCII: ñ, and long enough to be a view"
+    ws: { kind: "keyword", text: "set", line: 1, col: 1 }, { kind: "name", text: "ünï", line: 2, col: 9 }
     expect result: "5 7  a text not ASCII: ñ, and long enough to be a view ünï9 keyword 49"
 
 test "first and last of one item" for ends:
@@ -232,4 +232,4 @@ test "lengths of lines and their rests" for lengths:
 
 test "records with a field their type does not declare (fails on purpose: the result shows it)" for heavy_list:
     n: 1
-    expect result: [{ name: "a", weight: 2 }, { name: "b", weight: 3 }]
+    expect result: { name: "a", weight: 2 }, { name: "b", weight: 3 }

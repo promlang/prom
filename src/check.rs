@@ -1855,7 +1855,7 @@ impl<'a> Checker<'a> {
                         self.err(
                             "E0244",
                             e.span,
-                            "`about` takes names, like `ticket` or `order.items`",
+                            "`about` takes names, like `ticket` or `items of order`",
                         )
                         .notes
                         .push("compute the value first with `set`, then pass its name".into());
@@ -3446,11 +3446,14 @@ impl<'a> Checker<'a> {
             let t = self.type_of(ctx, &args[0]);
             if !matches!(t, Ty::List(_) | Ty::Text | Ty::Table(_) | Ty::Unknown) {
                 let shown = self.show(&t);
+                let note = self.field_note(name, &args[0], &t);
                 self.err(
                     "E0250",
                     args[0].span,
                     format!("`count of` needs a list, text or a table, found {shown}"),
-                );
+                )
+                .notes
+                .extend(note);
             }
             return Ty::Int;
         }
@@ -3458,11 +3461,14 @@ impl<'a> Checker<'a> {
             let t = self.type_of(ctx, &args[0]);
             if !matches!(t, Ty::Table(_) | Ty::Unknown) {
                 let shown = self.show(&t);
+                let note = self.field_note(name, &args[0], &t);
                 self.err(
                     "E0250",
                     args[0].span,
                     format!("`keys of` needs a table, found {shown}"),
-                );
+                )
+                .notes
+                .extend(note);
             }
             return Ty::List(Box::new(Ty::Text));
         }
@@ -3565,11 +3571,14 @@ impl<'a> Checker<'a> {
                 Ty::Unknown => Ty::Unknown,
                 other => {
                     let shown = self.show(&other);
+                    let note = self.field_note(name, &args[0], &other);
                     self.err(
                         "E0250",
                         args[0].span,
                         format!("`{}` needs a list, found {shown}", builtin_shown(name)),
-                    );
+                    )
+                    .notes
+                    .extend(note);
                     Ty::Unknown
                 }
             },
@@ -3752,6 +3761,7 @@ impl<'a> Checker<'a> {
             return;
         }
         let (a, b) = (self.show(want), self.show(&got));
+        let note = self.field_note(name, arg, &got);
         let d = self.err(
             "E0250",
             arg.span,
@@ -3768,6 +3778,29 @@ impl<'a> Checker<'a> {
                 arg_text(arg)
             ));
         }
+        d.notes.extend(note);
+    }
+
+    /// A phrase of one value (`lines of order`) given a record that has a
+    /// field of the same name: the note that says how to read that field.
+    /// The phrase word always means the built-in (spec/core.md §5.8).
+    fn field_note(&mut self, name: &str, arg: &Expr, got: &Ty) -> Option<String> {
+        let Ty::Record(idx) = got else {
+            return None;
+        };
+        if !matches!(
+            name,
+            "count" | "length" | "first" | "last" | "keys" | "lines" | "characters"
+        ) {
+            return None;
+        }
+        if !self.record_fields(*idx).iter().any(|(n, _, _)| n == name) {
+            return None;
+        }
+        let a = arg_text(arg);
+        Some(format!(
+            "`{name} of` always means the built-in; to read the field `{name}` of `{a}`, write `{a}.{name}`"
+        ))
     }
 
     // ----- tests -----

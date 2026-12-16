@@ -16,50 +16,50 @@ step is one of:
     done
 
 flow no_exit b as box, gives text:
-    if b.who is missing:
+    if who of b is missing:
         set note to "nobody"
-    finish with b.who.name
+    finish with name of who of b
 
 flow exit_when_present b as box, gives text:
-    if b.who is not missing:
+    if who of b is not missing:
         finish with "somebody"
-    finish with b.who.name
+    finish with name of who of b
 
 flow joined_with_and b as box, gives text:
-    if b.who is missing and b.other is missing:
+    if who of b is missing and other of b is missing:
         finish with "nobody"
-    finish with b.who.name
+    finish with name of who of b
 
 flow set_again b as box, gives text:
-    set p to b.who
+    set p to who of b
     if p is missing:
         finish with "nobody"
-    set p to b.other
-    finish with p.name
+    set p to other of b
+    finish with name of p
 
 flow out_of_a_loop b as box and items as list of text, gives text:
     for each item in items:
-        if b.who is missing:
+        if who of b is missing:
             finish with item
-    finish with b.who.name
+    finish with name of who of b
 
 flow out_of_a_branch b as box and flag as yes/no, gives text:
     if flag:
-        if b.who is missing:
+        if who of b is missing:
             finish with "nobody"
-    finish with b.who.name
+    finish with name of who of b
 
 flow set_in_a_loop b as box and items as list of text, gives text:
-    set p to b.who
+    set p to who of b
     if p is missing:
         finish with "nobody"
     set out to ""
     for each item in items:
-        set out to out + p.name
-        set p to b.other
+        set out to out + name of p
+        set p to other of b
     finish with out
 
 flow variant_and s as step, gives text:
     if s is not question and s is not result:
         finish with "done"
-    finish with s.name
+    finish with name of s

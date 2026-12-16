@@ -23,7 +23,7 @@ place has:
 
 # A list of `n` tokens, as the lexer makes them.
 flow make_tokens n as integer, gives list of token:
-    set out to []
+    set out to an empty list
     set line to 1
     set col to 1
     for each i from 1 to n:
@@ -45,11 +45,11 @@ flow make_tokens n as integer, gives list of token:
 
 # Where a token ends (as `end_of` in selfhost/parser.prom).
 flow end_of t as token, gives place:
-    if t.kind is "keyword" or t.kind is "symbol":
-        finish with { line: t.line, col: t.col + length of t.text }
-    if t.kind is "newline":
-        finish with { line: t.line, col: t.col }
-    finish with { line: t.line, col: t.col + length of t.text }
+    if kind of t is "keyword" or kind of t is "symbol":
+        finish with { line: line of t, col: col of t + length of text of t }
+    if kind of t is "newline":
+        finish with { line: line of t, col: col of t }
+    finish with { line: line of t, col: col of t + length of text of t }
 
 # Kernel 1: make `n` tokens, then where each ends, and sum those places.
 flow scan n as integer, gives integer:
@@ -57,7 +57,7 @@ flow scan n as integer, gives integer:
     set total to 0
     for each t in tokens:
         set p to run end_of with t: t
-        set total to total + p.line + p.col
+        set total to total + line of p + col of p
     finish with total
 
 # ----- kernel 2: a recursive descent threading a state record -----
@@ -83,8 +83,8 @@ parsed has:
 
 # The tokens of `1 + 1 * (3 + 4) + 2 + 2 * (3 + 4) + ... + 1`: `n` groups.
 flow make_cursor n as integer, gives cursor:
-    set codes to []
-    set values to []
+    set codes to an empty list
+    set values to an empty list
     for each i from 1 to n:
         add "int" to codes
         add i to values
@@ -111,52 +111,52 @@ flow make_cursor n as integer, gives cursor:
     finish with { codes: codes, values: values, size: count of codes }
 
 flow peek cur as cursor and at as integer, gives text:
-    if at > cur.size:
+    if at is more than size of cur:
         finish with "eof"
-    finish with cur.codes[at]
+    finish with item at of codes of cur
 
 flow primary cur as cursor and s as spot, gives parsed:
-    set c to run peek with at: s.at
+    set c to run peek with at: at of s
     if c is "int":
-        finish with { ok: yes, next: { at: s.at + 1, errors: s.errors }, node: { kind: "int", at: s.at, value: cur.values[s.at] } }
+        finish with { ok: yes, next: { at: at of s + 1, errors: errors of s }, node: { kind: "int", at: at of s, value: item (at of s) of values of cur } }
     if c is "(":
-        set inner to run sum with s: { at: s.at + 1, errors: s.errors }
-        if not inner.ok:
+        set inner to run sum with s: { at: at of s + 1, errors: errors of s }
+        if not ok of inner:
             finish with inner
-        set peek to run peek with at: inner.next.at
+        set peek to run peek with at: at of next of inner
         if peek is not ")":
-            finish with { ok: no, next: { at: inner.next.at, errors: inner.next.errors + ["expected )"] }, node: inner.node }
-        finish with { ok: yes, next: { at: inner.next.at + 1, errors: inner.next.errors }, node: inner.node }
-    finish with { ok: no, next: { at: s.at, errors: s.errors + ["expected a value"] }, node: { kind: "none", at: s.at, value: 0 } }
+            finish with { ok: no, next: { at: at of next of inner, errors: errors of next of inner + ["expected )"] }, node: node of inner }
+        finish with { ok: yes, next: { at: at of next of inner + 1, errors: errors of next of inner }, node: node of inner }
+    finish with { ok: no, next: { at: at of s, errors: errors of s + ["expected a value"] }, node: { kind: "none", at: at of s, value: 0 } }
 
 flow product cur as cursor and s as spot, gives parsed:
     set left to run primary
-    if not left.ok:
+    if not ok of left:
         finish with left
     set going to yes
     repeat while going:
-        set peek to run peek with at: left.next.at
+        set peek to run peek with at: at of next of left
         if peek is "*":
-            set right to run primary with s: { at: left.next.at + 1, errors: left.next.errors }
-            if not right.ok:
+            set right to run primary with s: { at: at of next of left + 1, errors: errors of next of left }
+            if not ok of right:
                 finish with right
-            set left to { ok: yes, next: right.next, node: { kind: "mul", at: left.node.at, value: (left.node.value * right.node.value) mod 1000003 } }
+            set left to { ok: yes, next: next of right, node: { kind: "mul", at: at of node of left, value: (value of node of left * value of node of right) mod 1000003 } }
         else:
             set going to no
     finish with left
 
 flow sum cur as cursor and s as spot, gives parsed:
     set left to run product
-    if not left.ok:
+    if not ok of left:
         finish with left
     set going to yes
     repeat while going:
-        set peek to run peek with at: left.next.at
+        set peek to run peek with at: at of next of left
         if peek is "+":
-            set right to run product with s: { at: left.next.at + 1, errors: left.next.errors }
-            if not right.ok:
+            set right to run product with s: { at: at of next of left + 1, errors: errors of next of left }
+            if not ok of right:
                 finish with right
-            set left to { ok: yes, next: right.next, node: { kind: "add", at: left.node.at, value: (left.node.value + right.node.value) mod 1000003 } }
+            set left to { ok: yes, next: next of right, node: { kind: "add", at: at of node of left, value: (value of node of left + value of node of right) mod 1000003 } }
         else:
             set going to no
     finish with left
@@ -164,10 +164,10 @@ flow sum cur as cursor and s as spot, gives parsed:
 # Kernel 2: parse `n` groups and give the value of the expression.
 flow descend n as integer, gives integer:
     set cur to run make_cursor
-    set p to run sum with s: { at: 1, errors: [] }
-    if not p.ok:
+    set p to run sum with s: { at: 1, errors: an empty list }
+    if not ok of p:
         finish with -1
-    finish with p.node.value
+    finish with value of node of p
 
 # ----- kernel 3: a table of names -----
 

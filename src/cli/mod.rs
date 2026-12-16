@@ -91,7 +91,10 @@ Usage:
   prom fmt [file-or-folder] [--check]   Rewrite what prom 0.16 retired: built-ins
                                         called as `count(x)` become phrases
                                         (`count of x`), and a `run` inside a value
-                                        moves to a `set` line of its own. --check
+                                        moves to a `set` line of its own; fields,
+                                        items, lists and comparisons are written
+                                        in words (`total of o`, `item 1 of l`,
+                                        `a is more than b`). --check
                                         only lists the files it would rewrite;
                                         `prom fmt -` reads stdin, writes stdout
   prom lsp                              Start the language server on stdin/stdout

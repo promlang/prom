@@ -13,19 +13,19 @@ pair has:
 
 # A variable given away for the last time, and one still read after.
 flow aliases n as integer, gives list of integer:
-    set xs to []
+    set xs to an empty list
     set ys to xs
     for each i from 1 to n:
         add i to xs
     set zs to xs
     add 99 to zs
-    finish with [count of xs, count of ys, count of zs]
+    finish with count of xs, count of ys and count of zs
 
 # `w with ...` whose fields read `w`: `w` is still the record it was.
 flow grow w as walk, gives walk:
     set now to w
-    set now to now with seen: now.seen + [now.ty], depth: now.depth + 1
-    finish with now with ty: w.ty + "!"
+    set now to now with seen: seen of now + [ty of now], depth: depth of now + 1
+    finish with now with ty: ty of w + "!"
 
 flow deeper w as walk and times as integer, gives walk:
     set now to w
@@ -35,11 +35,11 @@ flow deeper w as walk and times as integer, gives walk:
 
 flow keep_old w as walk, gives list of integer:
     set later to run deeper with w: w, times: 3
-    finish with [w.depth, later.depth, count of w.seen, count of later.seen]
+    finish with depth of w, depth of later, count of seen of w and count of seen of later
 
 # A record that keeps its shape across `with`, and one that loses it.
 flow sum_pair p as pair, gives integer:
-    finish with p.left + p.right
+    finish with left of p + right of p
 
 flow shapes, gives integer:
     set p to { left: 1, right: 2 }
@@ -59,7 +59,7 @@ flow texts, gives list of text:
     set joined to ""
     for each c in chars:
         set joined to joined + c
-    finish with [short, non_ascii, chars[2], chars[8], joined, characters 40 to 60 of long, "  x  " trimmed]
+    finish with short, non_ascii, item 2 of chars, item 8 of chars, joined, characters 40 to 60 of long and "  x  " trimmed
 
 # Tables keyed by short and long texts, some of them parts of a longer one.
 flow tables, gives list of text:
@@ -82,12 +82,12 @@ flow table_orders, gives list of text:
     set backward to table of integer
     set scattered to table of integer
     for each i from 1 to n:
-        set forward[words[i]] to length of words[i]
-        set w to words[n + 1 - i]
+        set forward[item i of words] to length of item i of words
+        set w to item n + 1 - i of words
         set backward[w] to 0
         remove w from backward
         set backward[w] to length of w
-        set v to words[(i * 5) mod n + 1]
+        set v to item ((i * 5) mod n + 1) of words
         set scattered["gone"] to 1
         set scattered[v] to length of v
         remove "gone" from scattered
@@ -97,7 +97,7 @@ flow table_orders, gives list of text:
     finish with keys of forward + keys of backward + keys of scattered + [same]
 
 test "tables show their keys sorted whatever the order they were made in" for table_orders:
-    expect result: ["", "Fig", "a long key, kept apart from the table", "apple", "banana", "kiwi", "pear", "é", "", "Fig", "a long key, kept apart from the table", "apple", "banana", "kiwi", "pear", "é", "", "Fig", "a long key, kept apart from the table", "apple", "banana", "kiwi", "pear", "é", "same"]
+    expect result: "", "Fig", "a long key, kept apart from the table", "apple", "banana", "kiwi", "pear", "é", "", "Fig", "a long key, kept apart from the table", "apple", "banana", "kiwi", "pear", "é", "", "Fig", "a long key, kept apart from the table", "apple", "banana", "kiwi", "pear", "é" and "same"
 
 # Flows that run each other until they are too deep.
 flow down n as integer, gives integer:
@@ -108,20 +108,20 @@ flow down n as integer, gives integer:
 
 test "a value given away does not change the one kept" for aliases:
     n: 3
-    expect result: [3, 0, 4]
+    expect result: 3, 0 and 4
 
 test "with reads the record as it was" for keep_old:
     w: { seen: ["a"], depth: 0, ty: "t" }
-    expect result: [0, 3, 1, 4]
+    expect result: 0, 3, 1 and 4
 
 test "a record changed with with is checked when it is given" for shapes:
     expect result: 45
 
 test "short and long texts" for texts:
-    expect result: ["longer", "ith é ", "é", "ö", "héllo wörld", "ords after", "x"]
+    expect result: "longer", "ith é ", "é", "ö", "héllo wörld", "ords after" and "x"
 
 test "tables keyed by texts" for tables:
-    expect result: ["second", "the first key that is quite long", "second", "the first key that is quite long", "third key, also long enough", "7", "0"]
+    expect result: "second", "the first key that is quite long", "second", "the first key that is quite long", "third key, also long enough", "7" and "0"
 
 test "deep runs" for down:
     n: 900

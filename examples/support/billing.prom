@@ -20,7 +20,7 @@ flow handle ticket, gives reply:
         to decide (for example no order number), mark it as not eligible and say what is missing.
 
     # Large refunds always go to a person. This is a fixed rule, not an AI decision.
-    if assess.eligible and assess.amount is not missing and assess.amount > 5_000_000:
+    if eligible of assess and amount of assess is not missing and amount of assess is more than 5_000_000:
         finish with reply:
             message: "Yêu cầu của bạn đã được chuyển cho bộ phận kế toán."
             escalate: yes

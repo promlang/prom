@@ -38,7 +38,7 @@ flow steps_of n as integer, gives integer:
     finish with steps
 
 flow walks n as integer, gives list of integer:
-    set out to []
+    set out to an empty list
     set total to 0
     for each i from 1 to n:
         set steps_of to run steps_of with n: i
@@ -55,17 +55,17 @@ flow grown x as integer, gives integer:
     finish with 3 * x + 1 + count of held
 
 flow size_of a as integer, gives size:
-    if a < 10:
+    if a is less than 10:
         finish with small
-    if a < 20:
+    if a is less than 20:
         finish with medium
     finish with large
 
 # Records made in the list's room and without room (the first item, a
 # list held twice), a field holding a text given in place.
 flow made n as integer and p as point, gives list of point:
-    set out to []
-    set kept to []
+    set out to an empty list
+    set kept to an empty list
     for each i from 1 to n:
         add point { x: i, y: 2 * i } to out
         add p with x: i, label: "label number " + i as text to kept
@@ -83,17 +83,17 @@ flow made n as integer and p as point, gives list of point:
     finish with out + kept
 
 flow read h as holder, gives list of integer:
-    set out to []
+    set out to an empty list
     for each k from 1 to 3:
-        add h.at.y + k to out
-        add h.at.x + count of h.more to out
-    if h.at.label is missing:
+        add y of at of h + k to out
+        add x of at of h + count of more of h to out
+    if label of at of h is missing:
         add -1 to out
     finish with out
 
 # A flow put in place in a loop, run as deep as flows may go.
 flow down n as integer, gives integer:
-    if n <= 0:
+    if n is at most 0:
         finish with 0
     set total to 0
     for each i from 1 to 2:
@@ -107,7 +107,7 @@ flow step i as integer, gives integer:
 
 test "Collatz's walks" for walks:
     n: 30
-    expect result: [441, 3, 11, 19, 27]
+    expect result: 441, 3, 11, 19 and 27
 
 test "3x + 1 past the largest (fails on purpose)" for grown:
     x: 3074457345618258602
@@ -120,11 +120,11 @@ test "3x + 1 at the largest" for grown:
 test "made in their lists" for made:
     n: 8
     p: { x: 5, y: 6 }
-    expect result: [{ x: 1, y: 2 }, { x: 0, y: 1 }, { x: 2, y: 4 }, { x: 0, y: 2 }, { x: 5, y: 0 }, { x: 3, y: 6 }, { x: 0, y: 3 }, { x: 4, y: 8 }, { x: 1, y: 4 }, { x: 5, y: 10 }, { x: 1, y: 5 }, { x: 6, y: 12 }, { x: 1, y: 6 }, { x: 7, y: 14 }, { x: 2, y: 7 }, { x: 8, y: 16 }, { x: 2, y: 8 }, { label: "label number 1", x: 1, y: 6 }, { label: "label number 2", x: 2, y: 6 }, { label: "label number 3", x: 3, y: 6 }, { label: "label number 4", x: 4, y: 6 }, { label: "label number 5", x: 5, y: 6 }, { label: "label number 6", x: 6, y: 6 }, { label: "label number 7", x: 7, y: 6 }, { label: "label number 8", x: 8, y: 6 }]
+    expect result: { x: 1, y: 2 }, { x: 0, y: 1 }, { x: 2, y: 4 }, { x: 0, y: 2 }, { x: 5, y: 0 }, { x: 3, y: 6 }, { x: 0, y: 3 }, { x: 4, y: 8 }, { x: 1, y: 4 }, { x: 5, y: 10 }, { x: 1, y: 5 }, { x: 6, y: 12 }, { x: 1, y: 6 }, { x: 7, y: 14 }, { x: 2, y: 7 }, { x: 8, y: 16 }, { x: 2, y: 8 }, { label: "label number 1", x: 1, y: 6 }, { label: "label number 2", x: 2, y: 6 }, { label: "label number 3", x: 3, y: 6 }, { label: "label number 4", x: 4, y: 6 }, { label: "label number 5", x: 5, y: 6 }, { label: "label number 6", x: 6, y: 6 }, { label: "label number 7", x: 7, y: 6 } and { label: "label number 8", x: 8, y: 6 }
 
 test "fields read from the block" for read:
     h: { name: "holder", at: { x: 4, y: 7 }, more: [1, 2, 3], tag: "t", n: 1 }
-    expect result: [8, 7, 9, 7, 10, 7, -1]
+    expect result: 8, 7, 9, 7, 10, 7 and -1
 
 test "as deep as flows go" for down:
     n: 900

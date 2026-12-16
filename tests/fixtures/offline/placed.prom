@@ -29,9 +29,9 @@ tagged is one of:
 
 flow area s as shape, gives integer:
     when s is circle:
-        finish with 3 * s.r * s.r
+        finish with 3 * r of s * r of s
     when s is rect:
-        finish with s.w * s.h
+        finish with w of s * h of s
     when s is dot:
         finish with 1
 
@@ -48,10 +48,10 @@ flow make i as integer, gives shape:
 
 # A list of them made, read, compared and summed; some kept twice.
 flow listed n as integer, gives list of integer:
-    set all to []
+    set all to an empty list
     for each i from 1 to n:
         add run make with i: i to all
-    set kept to []
+    set kept to an empty list
     set total to 0
     set same to 0
     set probe to run make with i: 4
@@ -62,17 +62,17 @@ flow listed n as integer, gives list of integer:
             set same to same + 1
         if s is circle:
             add s to kept
-    set out to [count of all, count of kept, total, same]
+    set out to count of all, count of kept, total and same
     for each s in kept:
         when s is circle:
-            add s.r to out
+            add r of s to out
         otherwise:
             add -1 to out
     finish with out
 
 # Records holding them, changed with `with`, compared and kept.
 flow records n as integer, gives list of placed:
-    set out to []
+    set out to an empty list
     for each i from 1 to n:
         set make to run make with i: i
         set p to placed { at: make, label: "p" + i as text }
@@ -85,7 +85,7 @@ flow records n as integer, gives list of placed:
     set twins to 0
     for each p in out:
         for each q in out:
-            if p.at is q.at:
+            if at of p is at of q:
                 set twins to twins + 1
     add placed { at: shape.circle { r: twins }, label: "twins" } to out
     finish with out
@@ -94,7 +94,7 @@ flow records n as integer, gives list of placed:
 flow changed s as shape, gives list of shape:
     set out to [s]
     when s is circle:
-        add s with r: s.r + 1 to out
+        add s with r: r of s + 1 to out
     when s is rect:
         add s with h: 0 to out
         add s with weight: 1.5 to out
@@ -104,15 +104,15 @@ flow changed s as shape, gives list of shape:
 
 # Lists of lists of them, and a table of them, made and let go.
 flow nested n as integer, gives list of integer:
-    set rows to []
+    set rows to an empty list
     set by_name to table of shape
     for each i from 1 to n:
-        set row to []
+        set row to an empty list
         for each j from 1 to i:
             add run make with i: i * j to row
         add row to rows
         set by_name["s" + i mod 5 as text] to run make with i: i
-    set out to []
+    set out to an empty list
     for each row in rows:
         set t to 0
         for each s in row:
@@ -127,16 +127,16 @@ flow nested n as integer, gives list of integer:
 
 # Kept in a block, beside the ones in place.
 flow blocks n as integer, gives list of integer:
-    set all to []
+    set all to an empty list
     for each i from 1 to n:
         if i mod 2 is 0:
             add tagged.named { name: "n" + i as text, size: i } to all
         else:
             add tagged.blank to all
-    set out to []
+    set out to an empty list
     for each t in all:
         when t is named:
-            add t.size + length of t.name to out
+            add size of t + length of name of t to out
         when t is blank:
             add 0 to out
     finish with out
@@ -146,9 +146,9 @@ flow measured, gives text:
     ask measure, answer is shape:
         Measure the shape.
     when measure is circle:
-        finish with "circle " + measure.r as text
+        finish with "circle " + r of measure as text
     when measure is rect:
-        finish with "rect " + (measure.w * measure.h) as text
+        finish with "rect " + (w of measure * h of measure) as text
     when measure is dot:
         finish with "dot"
     otherwise:
@@ -156,36 +156,36 @@ flow measured, gives text:
 
 flow given s as shape and p as placed, gives list of integer:
     set area to run area with s: s
-    set area_2 to run area with s: p.at
-    finish with [area, area_2]
+    set area_2 to run area with s: at of p
+    finish with area, area_2
 
 test "lists of choices kept in place" for listed:
     n: 40
-    expect result: [40, 20, 39570, 11, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 32, 34, 36, 38, 40]
+    expect result: 40, 20, 39570, 11, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 32, 34, 36, 38 and 40
 
 test "records holding them, changed and compared" for records:
     n: 7
-    expect result: [{ at: { h: 2, kind: rect, w: 1, weight: 2.5 }, label: "p1" }, { at: { filled: no, kind: circle, r: 2 }, label: "p2", other: { kind: dot } }, { at: { h: 2, kind: rect, w: 2 }, label: "p3" }, { at: { kind: circle, r: 4 }, label: "p4", other: { h: 6, kind: rect, w: 5, weight: 2.5 } }, { at: { h: 6, kind: rect, w: 5, weight: 2.5 }, label: "p5" }, { at: { h: 2, kind: rect, w: 2 }, label: "p6", other: { kind: dot } }, { at: { kind: dot }, label: "p7" }, { at: { kind: circle, r: 9 }, label: "twins" }]
+    expect result: { at: { h: 2, kind: rect, w: 1, weight: 2.5 }, label: "p1" }, { at: { filled: no, kind: circle, r: 2 }, label: "p2", other: { kind: dot } }, { at: { h: 2, kind: rect, w: 2 }, label: "p3" }, { at: { kind: circle, r: 4 }, label: "p4", other: { h: 6, kind: rect, w: 5, weight: 2.5 } }, { at: { h: 6, kind: rect, w: 5, weight: 2.5 }, label: "p5" }, { at: { h: 2, kind: rect, w: 2 }, label: "p6", other: { kind: dot } }, { at: { kind: dot }, label: "p7" } and { at: { kind: circle, r: 9 }, label: "twins" }
 
 test "a circle changed" for changed:
     s: { kind: circle, r: 4 }
-    expect result: [{ kind: circle, r: 4 }, { kind: circle, r: 5 }]
+    expect result: { kind: circle, r: 4 }, { kind: circle, r: 5 }
 
 test "a rect changed" for changed:
     s: { kind: rect, w: 2, h: 3, weight: 1 }
-    expect result: [{ h: 3, kind: rect, w: 2, weight: 1 }, { h: 0, kind: rect, w: 2, weight: 1 }, { h: 3, kind: rect, w: 2, weight: 1.5 }]
+    expect result: { h: 3, kind: rect, w: 2, weight: 1 }, { h: 0, kind: rect, w: 2, weight: 1 } and { h: 3, kind: rect, w: 2, weight: 1.5 }
 
 test "a dot changed" for changed:
     s: { kind: dot }
-    expect result: [{ kind: dot }, { kind: circle, r: 0 }]
+    expect result: { kind: dot }, { kind: circle, r: 0 }
 
 test "lists of lists and a table of them" for nested:
     n: 6
-    expect result: [2, 60, 199, 1440, 2181, 9828, 30, 108, 12, 1, 48]
+    expect result: 2, 60, 199, 1440, 2181, 9828, 30, 108, 12, 1 and 48
 
 test "kept in a block beside them" for blocks:
     n: 6
-    expect result: [0, 4, 0, 6, 0, 8]
+    expect result: 0, 4, 0, 6, 0 and 8
 
 test "an answer of the choice" for measured:
     pretend measure is { kind: rect, w: 3, h: 4 }
@@ -198,4 +198,4 @@ test "an answer without fields" for measured:
 test "given as inputs" for given:
     s: { kind: circle, r: 2, filled: yes }
     p: { at: { kind: rect, w: 2, h: 5 }, label: "x" }
-    expect result: [12, 10]
+    expect result: 12, 10

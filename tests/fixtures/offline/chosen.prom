@@ -29,7 +29,7 @@ shape is one of:
 flow walk start as integer, gives integer:
     set x to start
     set steps to 0
-    repeat while x > 1:
+    repeat while x is more than 1:
         if x mod 2 is 0:
             set x to x div 2
         else:
@@ -38,7 +38,7 @@ flow walk start as integer, gives integer:
     finish with steps
 
 flow walks n as integer, gives list of integer:
-    set out to []
+    set out to an empty list
     for each i from 1 to n:
         add run walk with start: i to out
     finish with out
@@ -46,20 +46,20 @@ flow walks n as integer, gives list of integer:
 # Each kind of way: added, taken away, multiplied, divided, a remainder, a
 # bit kept, a copy, a constant, on tests of integers and of yes/no.
 flow ways xs as list of integer, gives list of integer:
-    set out to []
+    set out to an empty list
     for each x in xs:
         set y to 0
-        if x < 0:
+        if x is less than 0:
             set y to x + 5
         else:
             set y to x - 3
         add y to out
-        if x >= 10:
+        if x is at least 10:
             set y to x * 7
         else:
             set y to x * 2
         add y to out
-        if x < 5:
+        if x is less than 5:
             set y to x div 3
         else:
             set y to 3 * x + 2
@@ -69,7 +69,7 @@ flow ways xs as list of integer, gives list of integer:
         else:
             set y to x mod 3
         add y to out
-        set big to x > 100
+        set big to x is more than 100
         if big:
             set y to x
         else:
@@ -94,7 +94,7 @@ flow untaken x as integer, gives integer:
 # A division by zero where a way divides by a register.
 flow by x as integer and z as integer, gives integer:
     set y to 0
-    if x > 0:
+    if x is more than 0:
         set y to x div z
     else:
         set y to x mod z
@@ -104,7 +104,7 @@ flow by x as integer and z as integer, gives integer:
 # then shared, held elsewhere (which must not change), not ASCII, and a
 # text appended to itself.
 flow appended n as integer, gives list of text:
-    set out to []
+    set out to an empty list
     set line to ""
     set kept to ""
     for each i from 1 to n:
@@ -124,14 +124,14 @@ flow appended n as integer, gives list of text:
 
 # One character, at each place and past both ends.
 flow chars t as text, gives list of text:
-    set out to []
+    set out to an empty list
     for each i from -1 to length of t + 1:
         add characters i to i of t to out
     finish with out
 
 flow chars_of_parts t as text, gives list of text:
-    set out to []
-    set inner to characters 3 to length of t of t
+    set out to an empty list
+    set inner to characters 3 to (length of t) of t
     for each i from 0 to length of inner + 1:
         add characters i to i of inner to out
     finish with out
@@ -174,7 +174,7 @@ flow many c as text, gives integer:
         finish with 0
 
 flow switched words as list of text, gives list of integer:
-    set out to []
+    set out to an empty list
     for each w in words:
         set few to run few with c: w
         set many to run many with c: w
@@ -188,13 +188,13 @@ flow switched words as list of text, gives list of integer:
 
 flow area s as shape, gives integer:
     when s is circle:
-        finish with 3 * s.r * s.r
+        finish with 3 * r of s * r of s
     when s is rect:
-        finish with s.w * s.h
+        finish with w of s * h of s
     when s is tri:
-        finish with (s.b * s.h) div 2
+        finish with (b of s * h of s) div 2
     when s is line:
-        finish with s.n
+        finish with n of s
     when s is dot:
         finish with 1
     otherwise:
@@ -223,29 +223,29 @@ flow areas n as integer, gives integer:
 
 # Two runs of itself, each call's value given back through returns.
 flow fib n as integer, gives integer:
-    if n < 2:
+    if n is less than 2:
         finish with n
     set fib to run fib with n: n - 1
     set fib_2 to run fib with n: n - 2
     finish with fib + fib_2
 
 flow down n as integer, gives integer:
-    if n <= 0:
+    if n is at most 0:
         finish with 0
     set down to run down with n: n - 1
     finish with 1 + down
 
 test "Collatz's walks" for walks:
     n: 12
-    expect result: [0, 1, 7, 2, 5, 8, 16, 3, 19, 6, 14, 9]
+    expect result: 0, 1, 7, 2, 5, 8, 16, 3, 19, 6, 14 and 9
 
 test "each kind of way" for ways:
-    xs: [-4611686018427387903, -9, -1, 0, 1, 3, 5, 9, 10, 11, 101, 1317624576693539401]
-    expect result: [-4611686018427387898, -9223372036854775806, -1537228672809129301, 0, 42, -288230376151711744, -4, -18, -3, -3, 42, -1, 4, -2, -1, -1, 42, -1, -3, 0, 0, 0, 42, 0, -2, 2, 0, 1, 42, 0, 0, 6, 1, 0, 42, 3, 2, 10, 17, 2, 42, 0, 6, 18, 29, 0, 42, 0, 7, 70, 32, 2, 42, 0, 8, 77, 35, 2, 42, 0, 98, 707, 305, 2, 101, 6, 1317624576693539398, 9223372036854775807, 3952873730080618205, 1, 1317624576693539401, 82351536043346212]
+    xs: -4611686018427387903, -9, -1, 0, 1, 3, 5, 9, 10, 11, 101 and 1317624576693539401
+    expect result: -4611686018427387898, -9223372036854775806, -1537228672809129301, 0, 42, -288230376151711744, -4, -18, -3, -3, 42, -1, 4, -2, -1, -1, 42, -1, -3, 0, 0, 0, 42, 0, -2, 2, 0, 1, 42, 0, 0, 6, 1, 0, 42, 3, 2, 10, 17, 2, 42, 0, 6, 18, 29, 0, 42, 0, 7, 70, 32, 2, 42, 0, 8, 77, 35, 2, 42, 0, 98, 707, 305, 2, 101, 6, 1317624576693539398, 9223372036854775807, 3952873730080618205, 1, 1317624576693539401 and 82351536043346212
 
 test "a way taken past the integers (fails on purpose)" for ways:
-    xs: [1, -4611686018427387905]
-    expect result: []
+    xs: 1, -4611686018427387905
+    expect result: an empty list
 
 test "the way not taken past the integers" for untaken:
     x: 9223372036854775806
@@ -271,35 +271,35 @@ test "a remainder by zero on the other way (fails on purpose)" for by:
 
 test "texts appended to" for appended:
     n: 12
-    expect result: ["1", "12", "123", "1234", "12345", "123456", "1234567", "12345678", "123456789", "12345678910", "1234567891011", "123456789101112", "123456789101112é,ü", "1234", "123456789101112é,ü123456789101112é,ü", "abab"]
+    expect result: "1", "12", "123", "1234", "12345", "123456", "1234567", "12345678", "123456789", "12345678910", "1234567891011", "123456789101112", "123456789101112é,ü", "1234", "123456789101112é,ü123456789101112é,ü" and "abab"
 
 test "characters of a short text" for chars:
     t: "ab"
-    expect result: ["", "", "a", "b", ""]
+    expect result: "", "", "a", "b" and ""
 
 test "characters of a text of fourteen" for chars:
     t: "abcdefghijklmn"
-    expect result: ["", "", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", ""]
+    expect result: "", "", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n" and ""
 
 test "characters of a long text" for chars:
     t: "abcdefghijklmnopqrstu"
-    expect result: ["", "", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s", "t", "u", ""]
+    expect result: "", "", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s", "t", "u" and ""
 
 test "characters not ASCII" for chars:
     t: "aé€😀"
-    expect result: ["", "", "a", "é", "€", "😀", ""]
+    expect result: "", "", "a", "é", "€", "😀" and ""
 
 test "characters of a long text not ASCII" for chars:
     t: "été à la plage, près de la mer"
-    expect result: ["", "", "é", "t", "é", " ", "à", " ", "l", "a", " ", "p", "l", "a", "g", "e", ",", " ", "p", "r", "è", "s", " ", "d", "e", " ", "l", "a", " ", "m", "e", "r", ""]
+    expect result: "", "", "é", "t", "é", " ", "à", " ", "l", "a", " ", "p", "l", "a", "g", "e", ",", " ", "p", "r", "è", "s", " ", "d", "e", " ", "l", "a", " ", "m", "e", "r" and ""
 
 test "characters of a part" for chars_of_parts:
     t: "xyabcdefghijklmnopqrstuvwxyz"
-    expect result: ["", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z", ""]
+    expect result: "", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z" and ""
 
 test "switches on texts" for switched:
-    words: ["", "a", "b", "bc", "cc", "ddd", "dddd", "eeeeeee", "ffffffff", "cdefghijklmno", "cdefghijklmnop", "cdefghijklmnopq", "gggggggggggggg", "ggggggggggggggg", "gggggggggggggggg", "é", "ééé", "e"]
-    expect result: [0, 101, 2, 200, 3, 4, 0, 7, 8, 0, 1400, 1500, 14, 15, 0, 900, 6, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 9, 9, 1, 0, 4, 0, 6]
+    words: "", "a", "b", "bc", "cc", "ddd", "dddd", "eeeeeee", "ffffffff", "cdefghijklmno", "cdefghijklmnop", "cdefghijklmnopq", "gggggggggggggg", "ggggggggggggggg", "gggggggggggggggg", "é", "ééé" and "e"
+    expect result: 0, 101, 2, 200, 3, 4, 0, 7, 8, 0, 1400, 1500, 14, 15, 0, 900, 6, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 9, 9, 1, 0, 4, 0 and 6
 
 test "switches on choices" for areas:
     n: 30

@@ -2,4 +2,4 @@
 order has:
     total: number
 flow f order, gives number:
-    finish with order.amount
+    finish with amount of order

@@ -81,6 +81,7 @@ for it, and the lexer now uses them (`spec/core.md` §5):
 | `set size to run f with a: x` | a `run` on a line of its own, its result used after |
 | `"\r"`, `"\u{feff}"` | a carriage return and a byte order mark, instead of `character of 13` |
 | `first of list`, `last of list` | the innermost block, the last line, the last token |
+| `kind of item i of tokens`, `width of shape is more than 0`, `an empty list` | fields, items, comparisons and lists in words (PROM-114); `prom fmt` rewrote the dots and brackets |
 
 Speed: the whole test takes about 0.4 s in a debug build. `lexer.prom`
 itself (18 KB, about 3,200 tokens) lexes in about 0.12 s in a debug build and

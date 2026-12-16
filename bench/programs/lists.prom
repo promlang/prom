@@ -2,10 +2,10 @@
 # walk it by item and by position. Rust: bench/rust/src/bin/lists.rs.
 
 flow main n as integer, gives integer:
-    set xs to []
+    set xs to an empty list
     for each i from 1 to n:
         add (i * 7919) mod 100003 to xs
-    set ys to []
+    set ys to an empty list
     for each x in xs:
         if x mod 3 is not 0:
             add x * 2 to ys
@@ -15,5 +15,5 @@ flow main n as integer, gives integer:
     set sorted to ys sorted
     set m to count of sorted
     for each i from 1 to m:
-        set total to (total + sorted[i] * i mod 97 + ys[m - i + 1]) mod 1000000007
+        set total to (total + item i of sorted * i mod 97 + item m - i + 1 of ys) mod 1000000007
     finish with total

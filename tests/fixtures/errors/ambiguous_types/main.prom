@@ -14,4 +14,4 @@ flow f t as orders.ticket, gives text:
     set c to table of billing.invoice
     set d to later.invoice:
         total: 2
-    finish with t.subject
+    finish with subject of t
