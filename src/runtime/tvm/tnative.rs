@@ -233,13 +233,21 @@ pub(crate) struct Native {
     #[allow(dead_code)]
     pools: Vec<Pool>,
     /// Each flow's instructions, all blocks in turn: an instruction the
-    /// code runs through the kernel is found by its number here.
-    insts: Vec<Box<[Inst]>>,
+    /// code runs through the kernel is found by its number here. Made the
+    /// first time the flow's code runs one ([`Native::insts`]): most flows
+    /// of a large program never run in a short command.
+    insts: Box<[OnceLock<Box<[Inst]>>]>,
     /// For each flow, how its inputs are given to its code, how many words
     /// of arguments that takes, and whether what it gives is returned in a
     /// machine register (spec/typed.md §6.20).
     calls: Vec<(Vec<Pass>, usize, bool)>,
     module: Mutex<Option<JITModule>>,
+    /// For each flow, its machine code read from the cache ([`TFn`] as a
+    /// word) while the flow is not verified yet; 0 for none. Put in place
+    /// the first time the flow is to run, once the verifier has admitted it
+    /// ([`Native::take_pending`], spec/typed.md §6.50): until then its
+    /// `Env` runs it through [`INTERP`], which asks.
+    pending: Box<[AtomicUsize]>,
     /// The thread compiling the code, while it does ([`compile_program`]).
     worker: Mutex<Option<std::thread::JoinHandle<()>>>,
     /// Set to stop compiling (the project is going).
@@ -267,6 +275,34 @@ impl Native {
 }
 
 impl Native {
+    /// The instructions of flow `k` of `prog`, all blocks in turn
+    /// ([`Native::insts`]).
+    #[inline]
+    fn insts(&self, prog: &Program, k: usize) -> &[Inst] {
+        self.insts[k].get_or_init(|| {
+            prog.flows[k]
+                .tir
+                .blocks
+                .iter()
+                .flat_map(|b| b.code.iter().copied())
+                .collect()
+        })
+    }
+
+    /// The machine code of flow `k` read from the cache and not in place
+    /// yet ([`Native::pending`]), put in place: for a flow the verifier has
+    /// admitted ([`Program::admits`]). `None` when there is none.
+    fn take_pending(&self, k: usize) -> Option<TFn> {
+        let f = self.pending[k].swap(0, Ordering::AcqRel);
+        if f == 0 {
+            return None;
+        }
+        // SAFETY: stored from a `TFn` (`put_in_place`).
+        let f = unsafe { std::mem::transmute::<usize, TFn>(f) };
+        self.envs[k].install(f);
+        Some(f)
+    }
+
     /// Waits for the thread that compiles flows meanwhile, if there is one,
     /// to finish: every flow's code in place and the program's pack
     /// written, for the next process to read whole.
@@ -479,7 +515,7 @@ unsafe extern "C" fn k_slow(ctx: *mut Ctx, env: *const Env, fr: *mut u8, i: u64)
     // SAFETY: called by generated code with its context and env.
     let o = unsafe { on(ctx, env) };
     let fl = o.flow();
-    let inst = &o.native.insts[o.k][i as usize];
+    let inst = &o.native.insts(o.prog, o.k)[i as usize];
     let (rt, prog) = (o.rt, o.prog);
     status(o.c, || rt.tn_inst(prog, fl, fr, inst))
 }
@@ -872,6 +908,17 @@ unsafe fn interp(ctx: *mut Ctx, env: *const Env, d: u64, out: *mut u8, args: &[u
     // SAFETY: as the caller promises.
     let o = unsafe { on(ctx, env) };
     let fl = o.flow();
+    // Verified before it runs (spec/typed.md §6.50); once it is, its code
+    // read from the cache is put in place and runs from here on.
+    if !o.prog.admits(fl) {
+        o.c.halt = Some(super::refused(fl));
+        o.c.failed = 1;
+        return 0;
+    }
+    if let Some(f) = o.native.take_pending(o.k) {
+        // SAFETY: the flow's code, which takes the words this was given.
+        return unsafe { call_code(f, ctx, env, d, out, args) };
+    }
     let (passes, _, word) = &o.native.calls[o.k];
     let (rt, prog) = (o.rt, o.prog);
     // SAFETY: the runtime's stack, which only this thread uses.
@@ -1174,7 +1221,14 @@ impl<'p> Runtime<'p, '_> {
 
     /// The compiled flows of the project, compiled the first time.
     pub(in crate::runtime) fn tn_native(&self, prog: &'p Program) -> &'p Native {
-        self.p.shapes.typed_native.get_or_init(|| {
+        let shapes = &self.p.shapes;
+        // The program made again after one read from the cache was refused
+        // (`Runtime::typed_program`) has code of its own.
+        let slot = match shapes.remade.get() {
+            Some(again) if std::ptr::eq(&**again, prog) => &shapes.remade_native,
+            _ => &shapes.typed_native,
+        };
+        slot.get_or_init(|| {
             // The code is kept apart for a project that says so (the
             // selfhost programs), else where the process says.
             let root = match self.p.shapes.code_cache() {
@@ -1209,7 +1263,13 @@ impl<'p> Runtime<'p, '_> {
         // SAFETY: a flow of the program.
         let k = unsafe { (fl as *const Flow).offset_from(prog.flows.as_ptr()) } as usize;
         let env = &native.envs[k];
-        let code = env.code()?;
+        // Its code read from the cache, put in place the first time: the
+        // flow was admitted before its frame was made (`t_enter`, `t_call`).
+        let code = match env.code() {
+            Some(code) => code,
+            None if prog.admits(fl) => native.take_pending(k)?,
+            None => return None,
+        };
         // The stack's first chunk, made once (its top is never null after).
         let st = &mut self.tvm.native;
         if st.cur.is_null() {
@@ -1661,10 +1721,15 @@ pub(crate) fn fingerprint(prog: &Program, k: usize) -> u128 {
 /// a change of any layout is a miss).
 pub(crate) fn layouts_fingerprint(l: &Layouts) -> u128 {
     use std::fmt::Write;
-    let mut h = Fp::new("typed-native layouts");
+    // Written out first, then hashed in one go: the same as hashing each
+    // piece as it is written (the hashers take bytes as a stream), in a
+    // fraction of the time.
+    let mut out = String::with_capacity(l.len() * 64);
     for t in 0..l.len() {
-        let _ = writeln!(h, "{:?}", l.get(TypeId(t as u32)));
+        let _ = writeln!(out, "{:?}", l.get(TypeId(t as u32)));
     }
+    let mut h = Fp::new("typed-native layouts");
+    let _ = h.write_str(&out);
     h.finish()
 }
 
@@ -2056,11 +2121,16 @@ fn load_pack(
 
 /// Reads the code of the program whose types have layouts `layouts` from
 /// its pack under `root` on a thread of its own, while the program is
-/// made ([`Runtime::read_code_ahead`]).
-fn load_pack_ahead(
+/// made ([`Runtime::read_code_ahead`], `KeptAhead::start`). `None` when
+/// code made ahead of time is used (`prom build`) or no thread can be
+/// started.
+pub(super) fn load_pack_ahead(
     layouts: Arc<Layouts>,
     root: PathBuf,
 ) -> Option<std::thread::JoinHandle<Option<LoadedPack>>> {
+    if AHEAD.get().is_some() {
+        return None;
+    }
     std::thread::Builder::new()
         .name("prom-code-ahead".into())
         .spawn(move || {
@@ -2171,6 +2241,20 @@ fn compile_all(prog: &Program, native: &Native, root: Option<PathBuf>, ahead: Op
             let mut loaded = (bound != 0).then(&mut take_pack).flatten();
             let made = match &loaded {
                 Some(l) if l.bound_to(prog) => None,
+                // Code is made only of TIR the verifier admitted, and the
+                // fingerprints read all of it: a program read from the
+                // cache has every flow verified first, here, on threads.
+                // One refused, none is compiled (the flows run on the typed
+                // engine, which asks before each runs).
+                _ if !prog.admits_all() => {
+                    if let Some(l) = loaded.take() {
+                        l.free();
+                    }
+                    why.push("a flow kept with the program is refused by the verifier".into());
+                    native.ready.store(true, Ordering::Release);
+                    note_compiled(prog, (0, 0, 0, 0), &why, false, started);
+                    return;
+                }
                 _ => {
                     let mut fps: FlowCode = vec![None; n];
                     super::super::tir::par_each(&mut fps, |k, out| {
@@ -2239,7 +2323,12 @@ enum PackAhead {
 /// instructions their code makes inline and through the kernel.
 fn put_in_place(prog: &Program, native: &Native, l: LoadedPack) -> (usize, usize, usize, usize) {
     for (&(k, ..), &f) in l.flows.iter().zip(&l.code) {
-        native.envs[k].install(f);
+        // A flow not verified yet gets its code when it first runs, once
+        // the verifier has admitted it (spec/typed.md §6.50).
+        match prog.flows[k].is_verified() {
+            true => native.envs[k].install(f),
+            false => native.pending[k].store(f as usize, Ordering::Release),
+        }
     }
     perf_map(
         prog,
@@ -2441,17 +2530,7 @@ fn make_native(prog: &Program) -> Native {
         .iter()
         .map(|f| codegen::pool_of(&f.tir.consts))
         .collect();
-    let insts: Vec<Box<[Inst]>> = prog
-        .flows
-        .iter()
-        .map(|f| {
-            f.tir
-                .blocks
-                .iter()
-                .flat_map(|b| b.code.iter().copied())
-                .collect()
-        })
-        .collect();
+    let insts = prog.flows.iter().map(|_| OnceLock::new()).collect();
     let calls: Vec<(Vec<Pass>, usize, bool)> = prog
         .flows
         .iter()
@@ -2496,6 +2575,7 @@ fn make_native(prog: &Program) -> Native {
         insts,
         calls,
         module: Mutex::new(None),
+        pending: prog.flows.iter().map(|_| AtomicUsize::new(0)).collect(),
         worker: Mutex::new(None),
         stop: AtomicBool::new(false),
         ready: AtomicBool::new(false),

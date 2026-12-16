@@ -45,8 +45,11 @@ pub(crate) struct Flows {
     pub unsound: Vec<bool>,
     /// How each runs ([`super::super::tvm::modes`]).
     pub modes: Vec<super::super::tvm::Mode>,
-    #[cfg_attr(not(test), allow(dead_code))]
     pub sigs: Signatures,
+    /// Whether every flow passed the verifier ([`verify_flows`]); else
+    /// none is verified yet, and each is when it is first to run
+    /// (`tvm::Program::admits`, spec/typed.md §6.50).
+    pub verified: bool,
 }
 
 /// The bytes of a typed program: `types`, which record types are closed
@@ -188,22 +191,19 @@ pub(crate) fn types_declared(p: &Project, types: &Types) -> bool {
 /// [`decode_types`] says they start, `types` and `layouts` what it read
 /// and their layouts. Checked as the module says, and the record types
 /// closed in `layouts` are those the flows close (`closed`); `None` when
-/// they are not the project's.
+/// they are not the project's or not sound (every flow verified).
+#[cfg(test)]
 pub(crate) fn decode_flows(
     rt: &Runtime,
     types: &Types,
     layouts: &Layouts,
     bytes: &[u8],
 ) -> Option<Flows> {
-    flows_of_project(
-        rt,
-        types,
-        layouts,
-        decode_flows_alone(types, layouts, bytes)?,
-    )
+    let alone = verify_flows(decode_flows_alone(types, bytes)?, types, layouts)?;
+    flows_of_project(rt, types, layouts, alone)
 }
 
-/// The flows of a typed program read and verified without the project
+/// The flows of a typed program read without the project
 /// ([`decode_flows_alone`]): which flows they say they are, their TIR (the
 /// shapes of their inputs left out: [`Bridge::inputs`] has `None` for
 /// each), whether each input has a shape, which flows' types may not hold
@@ -217,34 +217,18 @@ pub(crate) struct FlowsAlone {
     together: Vec<bool>,
     unsound: Vec<bool>,
     sigs: Signatures,
+    /// Whether every flow passed the verifier ([`verify_flows`]).
+    verified: bool,
 }
 
-/// [`decode_flows`] without the project: every flow read and verified
-/// (the verifier needs only the types, their layouts and the signatures),
-/// so that it is done on a thread of its own while the project's trees are
-/// made (`tvm::KeptAhead`). What needs the project is checked by
+/// [`decode_flows`] without the project: every flow read, not verified
+/// ([`verify_flows`] verifies them all; a project whose runs may start
+/// before has each verified the first time it is to run instead,
+/// `tvm::Program::admits`, spec/typed.md §6.50), so that it is done on a
+/// thread of its own while the project's trees are made
+/// (`tvm::KeptAhead`). What needs the project is checked by
 /// [`flows_of_project`].
-pub(crate) fn decode_flows_alone(
-    types: &Types,
-    layouts: &Layouts,
-    bytes: &[u8],
-) -> Option<FlowsAlone> {
-    verify_flows(read_flows(types, bytes)?, types, layouts)
-}
-
-/// The flows of a typed program read, not yet verified ([`read_flows`]).
-pub(crate) struct FlowsRead {
-    want: Vec<(usize, usize)>,
-    tirs: Vec<(Tir, Box<[bool]>)>,
-    unsound: Vec<bool>,
-    sigs: Signatures,
-}
-
-/// Reads each flow of a typed program (`bytes` from where
-/// [`decode_types`] says they start) on threads, the largest first, without
-/// verifying it: that needs the layouts of the types, made meanwhile
-/// (`tvm::KeptAhead`); [`verify_flows`] does it.
-pub(crate) fn read_flows(types: &Types, bytes: &[u8]) -> Option<FlowsRead> {
+pub(crate) fn decode_flows_alone(types: &Types, bytes: &[u8]) -> Option<FlowsAlone> {
     let mut r = Reader::new(bytes);
     let n = r.len()?;
     let mut want = Vec::with_capacity(room(n));
@@ -266,50 +250,22 @@ pub(crate) fn read_flows(types: &Types, bytes: &[u8]) -> Option<FlowsRead> {
     if !r.at_end() {
         return None;
     }
-    // Each flow read on threads, as lowering makes them, the largest first.
-    let mut made: Vec<Option<(Tir, Box<[bool]>)>> = blobs.iter().map(|_| None).collect();
+    // Each flow read on threads, as lowering makes them, the largest first;
+    // only checked to be well formed, and whether it runs branches together
+    // found while it is at hand.
+    type Read = (Tir, Box<[bool]>, bool);
+    let mut made: Vec<Option<Read>> = blobs.iter().map(|_| None).collect();
     let cost: Vec<usize> = blobs.iter().map(|b| b.len()).collect();
     par_each_costed(&mut made, &cost, |k, out| {
         let (m, d) = want[k];
-        *out = read_tir(types, m, d, blobs[k]);
+        *out = read_tir(types, m, d, blobs[k])
+            .filter(|(t, _)| well_formed(t, types))
+            .map(|(t, shaped)| {
+                let together = super::super::tvm::runs_together(&t);
+                (t, shaped, together)
+            });
     });
-    Some(FlowsRead {
-        want,
-        tirs: made.into_iter().collect::<Option<_>>()?,
-        unsound,
-        sigs,
-    })
-}
-
-/// The flows read by [`read_flows`], each verified on threads, the largest
-/// first (as `Runtime::verify_owned` verifies each), and whether it runs
-/// branches together found while it is at hand.
-pub(crate) fn verify_flows(
-    read: FlowsRead,
-    types: &Types,
-    layouts: &Layouts,
-) -> Option<FlowsAlone> {
-    let FlowsRead {
-        want,
-        tirs: read,
-        unsound,
-        sigs,
-    } = read;
-    let cost: Vec<usize> = read.iter().map(|(t, _)| t.blocks.len()).collect();
-    // Each flow with whether its inputs have shapes and whether it runs
-    // branches together; `None` once the verifier refuses it.
-    type Checked = (Tir, Box<[bool]>, bool);
-    let mut made: Vec<Option<Checked>> =
-        read.into_iter().map(|(t, s)| Some((t, s, false))).collect();
-    let shared = super::SharedLayouts(layouts);
-    par_each_costed(&mut made, &cost, |_, out| {
-        let Some((t, _, together)) = out else { return };
-        match Runtime::verify_one(t, &sigs, types, shared.get()) {
-            Ok(()) => *together = super::super::tvm::runs_together(t),
-            Err(_) => *out = None,
-        }
-    });
-    let made: Vec<Checked> = made.into_iter().collect::<Option<_>>()?;
+    let made: Vec<Read> = made.into_iter().collect::<Option<_>>()?;
     let mut tirs = Vec::with_capacity(made.len());
     let mut shaped = Vec::with_capacity(made.len());
     let mut together = Vec::with_capacity(made.len());
@@ -325,7 +281,64 @@ pub(crate) fn verify_flows(
         together,
         unsound,
         sigs,
+        verified: false,
     })
+}
+
+/// The flows read by [`decode_flows_alone`], each verified on threads, the
+/// largest first, as `Runtime::verify_owned` verifies each: `None` when the
+/// verifier refuses one.
+pub(crate) fn verify_flows(
+    mut alone: FlowsAlone,
+    types: &Types,
+    layouts: &Layouts,
+) -> Option<FlowsAlone> {
+    if !alone.verified {
+        let mut ok: Vec<bool> = vec![false; alone.tirs.len()];
+        let cost: Vec<usize> = alone.tirs.iter().map(|t| t.blocks.len()).collect();
+        let shared = super::SharedLayouts(layouts);
+        let (tirs, sigs) = (&alone.tirs, &alone.sigs);
+        par_each_costed(&mut ok, &cost, |k, out| {
+            *out = Runtime::verify_one(&tirs[k], sigs, types, shared.get()).is_ok();
+        });
+        if !ok.into_iter().all(|ok| ok) {
+            return None;
+        }
+        alone.verified = true;
+    }
+    Some(alone)
+}
+
+/// Whether the TIR of a flow read back names only what is there: every
+/// register's type in the table `types`, every register an instruction,
+/// an input or a call names among the flow's, every call among its calls,
+/// the types its calls give and take and the type it gives in the table.
+/// The verifier checks the rest the first time the flow is to run
+/// (spec/typed.md §6.50); this is what is read of every flow before that
+/// (the layouts of its registers, its modes, the record types it closes,
+/// how its code is called), so that a flow that is not sound and never
+/// runs is never verified, never run, and never makes prom panic.
+fn well_formed(t: &Tir, types: &Types) -> bool {
+    let ty = |x: TypeId| (x.0 as usize) < types.len();
+    let reg = |r: Reg| (r as usize) < t.regs.len();
+    let mut ok = t.regs.iter().all(|r| ty(r.ty))
+        && ty(t.gives)
+        && ty(t.dyn_ty)
+        && t.inputs.iter().all(|&r| reg(r))
+        && t.calls.iter().all(|c| {
+            ty(c.gives) && c.inputs.iter().all(|&x| ty(x)) && c.args.iter().all(|&r| reg(r))
+        });
+    for b in &t.blocks {
+        for i in &b.code {
+            if let Inst::Call { call, .. } = *i {
+                ok &= (call as usize) < t.calls.len();
+            }
+            let mut i = *i;
+            super::lower::inst_regs(&mut i, &mut |r| ok &= reg(*r));
+        }
+        super::lower::term_regs(&b.end, &mut |r| ok &= reg(r));
+    }
+    ok
 }
 
 /// The flows read by [`decode_flows_alone`] as the flows of the project of
@@ -362,6 +375,7 @@ pub(crate) fn flows_of_project(
         together,
         unsound,
         sigs,
+        verified,
     } = alone;
     if read != want {
         return None;
@@ -408,6 +422,7 @@ pub(crate) fn flows_of_project(
         unsound,
         modes,
         sigs,
+        verified,
     })
 }
 

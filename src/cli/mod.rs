@@ -604,7 +604,8 @@ fn load_checked_with(
             let report = check_json::run_cached_then(path, &parse_cache(use_cache), |p| {
                 if keeps(p) && crate::runtime::Engine::default_engine().takes_typed() {
                     let key = project_program_key(p);
-                    let read = crate::runtime::KeptAhead::start(p.root.clone(), key.clone());
+                    let read =
+                        crate::runtime::KeptAhead::start(p.root.clone(), key.clone(), false, None);
                     ahead = Some((key, read));
                 }
             });

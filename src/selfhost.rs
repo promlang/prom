@@ -106,7 +106,9 @@ fn load_selfhost(cache: &ParseCache) -> Selfhost {
     #[cfg(not(target_arch = "wasm32"))]
     let ahead = match &dir {
         Some(d) if Engine::default_engine().takes_typed() => {
-            crate::runtime::KeptAhead::start(d.clone(), program_key())
+            // The machine code is kept there too (`keep_code_in` below).
+            let code = (Engine::default_engine() == Engine::Native).then(|| d.clone());
+            crate::runtime::KeptAhead::start(d.clone(), program_key(), true, code)
         }
         _ => None,
     };
@@ -130,6 +132,11 @@ fn load_selfhost(cache: &ParseCache) -> Selfhost {
     if let Some(dir) = dir {
         project.shapes.keep_code_in(dir.clone());
         project.shapes.keep_program_in(dir, program_key());
+        // Their runs only give a value (a report, trees): a run that comes
+        // to a flow the verifier refuses is made again from the start on
+        // the program made here, so each flow is verified when it is first
+        // to run (spec/typed.md §6.50).
+        project.shapes.verify_when_run();
     }
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(ahead) = ahead {
@@ -847,6 +854,8 @@ fn front_end(
             .collect();
         Ok((doc, read))
     });
+    // What is made ahead and not needed by now is not made.
+    selfhost().project.shapes.stop_ahead();
     if let Ok(p) = prepared {
         let _ = p.join();
     }

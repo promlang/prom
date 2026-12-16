@@ -187,6 +187,9 @@ pub struct Shapes {
     /// `typed` until it is stopped.
     #[cfg(prom_native)]
     typed_native: std::sync::OnceLock<Box<tvm::Native>>,
+    /// The same for `remade`.
+    #[cfg(prom_native)]
+    remade_native: std::sync::OnceLock<Box<tvm::Native>>,
     /// The machine code of `typed`, read from the cache and loaded while
     /// `typed` is made, when its types are known before ([`Runtime::prepare`],
     /// spec/typed.md §6.12): taken by the first that makes `typed_native`.
@@ -194,6 +197,11 @@ pub struct Shapes {
     code_ahead: Mutex<Option<std::thread::JoinHandle<Option<tvm::LoadedPack>>>>,
     /// The flows ready for the typed engine (`PROM_ENGINE=vm`).
     typed: std::sync::OnceLock<Box<tvm::Program>>,
+    /// When `typed` was read from where the project keeps it and the
+    /// verifier refused one of its flows when it was to run: the program
+    /// made in this process, which the runs that start after run
+    /// (`Runtime::typed_program`, spec/typed.md §6.50).
+    remade: std::sync::OnceLock<Box<tvm::Program>>,
     /// Where the native engines (`native`, `native-dyn`) keep the code
     /// of this project's flows whatever [`set_native_cache`] says: the
     /// built-in selfhost programs keep theirs in the user's cache
@@ -216,6 +224,15 @@ pub struct Shapes {
     /// program, when it was made here rather than read
     /// ([`Runtime::keep_program`]).
     to_keep: Mutex<Option<tvm::ToKeep>>,
+    /// Whether the flows of a typed program read from `program_cache` are
+    /// each verified the first time it is to run rather than all when it
+    /// is read ([`Shapes::verify_when_run`]).
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    when_run: std::sync::atomic::AtomicBool,
+    /// Set when the runs of the command are over ([`Shapes::stop_ahead`]):
+    /// what `Runtime::prepare` makes meanwhile on threads (the virtual
+    /// machine's operations, flows verified) stops there.
+    ahead_stop: std::sync::atomic::AtomicBool,
 }
 
 impl Shapes {
@@ -228,6 +245,7 @@ impl Shapes {
         #[cfg(prom_native)]
         {
             self.typed_native.take();
+            self.remade_native.take();
             let ahead = self
                 .code_ahead
                 .get_mut()
@@ -238,6 +256,7 @@ impl Shapes {
             }
         }
         self.typed.take();
+        self.remade.take();
         self.kept.take();
         self.to_keep
             .get_mut()
@@ -252,8 +271,42 @@ impl Shapes {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn stop_workers(&self) {
         #[cfg(prom_native)]
-        if let Some(native) = self.typed_native.get() {
+        for native in [self.typed_native.get(), self.remade_native.get()]
+            .into_iter()
+            .flatten()
+        {
             native.stop_worker();
+        }
+    }
+
+    /// Has the flows of the typed program read from where this project
+    /// keeps it ([`Shapes::keep_program_in`]) verified each the first time
+    /// it is to run, not all when the program is read (spec/typed.md
+    /// §6.50): for a project whose runs may be made again from the start,
+    /// on the program made in this process, should the verifier refuse a
+    /// flow they come to (they do nothing else but give a value: the
+    /// selfhost programs). Set before the program is made.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) fn verify_when_run(&self) {
+        self.when_run
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether [`Shapes::verify_when_run`] was set.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) fn verifies_when_run(&self) -> bool {
+        self.when_run.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Stops what `Runtime::prepare` makes ahead on threads (the virtual
+    /// machine's operations, the flows of a program read from the cache
+    /// verified, spec/typed.md §6.50) at the next flow: the command's runs
+    /// are over, and what is not made yet is not needed.
+    pub fn stop_ahead(&self) {
+        self.ahead_stop
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        for prog in [self.typed.get(), self.remade.get()].into_iter().flatten() {
+            prog.stop_ahead();
         }
     }
 
@@ -265,7 +318,10 @@ impl Shapes {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn finish_workers(&self) {
         #[cfg(prom_native)]
-        if let Some(native) = self.typed_native.get() {
+        for native in [self.typed_native.get(), self.remade_native.get()]
+            .into_iter()
+            .flatten()
+        {
             native.finish_worker();
         }
     }
@@ -456,7 +512,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 let prog = self.typed_program();
                 self.keep_program();
                 // The run may start now: what it runs is made meanwhile.
-                Runtime::ops_ahead(prog);
+                Runtime::ops_ahead(prog, &self.p.shapes.ahead_stop);
             }
             Engine::Native => {
                 #[cfg(prom_native)]
@@ -466,8 +522,12 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 // would leave the writing to a thread of its own, which the
                 // process may not wait for.
                 self.keep_program();
+                // Its flows verified meanwhile, when it was read from the
+                // cache (spec/typed.md §6.50).
                 #[cfg(prom_native)]
-                self.tn_native(prog);
+                Runtime::verify_ahead(prog, || {
+                    self.tn_native(prog);
+                });
                 #[cfg(not(prom_native))]
                 let _ = prog;
             }

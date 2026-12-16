@@ -774,7 +774,7 @@ fn run_on(
 
 /// Whether two results are the same: the same value (down to whole or
 /// not and the order of fields), or the same failure.
-fn same(a: &Result<Value, Halt>, b: &Result<Value, Halt>) -> bool {
+pub(super) fn same(a: &Result<Value, Halt>, b: &Result<Value, Halt>) -> bool {
     match (a, b) {
         (Ok(x), Ok(y)) => same_value(x, y),
         (Err(x), Err(y)) => x == y,

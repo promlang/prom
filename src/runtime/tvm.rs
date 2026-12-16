@@ -194,6 +194,11 @@ pub(crate) struct Flow {
     /// The size of a frame, in words.
     words: usize,
     pub mode: Mode,
+    /// Whether its TIR passed the verifier: set when the program is made
+    /// for a program made in this process, the first time the flow is to
+    /// run for one read from where the project keeps it
+    /// ([`Program::admits`], spec/typed.md §6.50).
+    verified: std::sync::OnceLock<bool>,
 }
 
 impl Flow {
@@ -203,10 +208,22 @@ impl Flow {
 
     /// The operations of the flow, made the first time (`prog` is the
     /// program it is a flow of: the layouts, and where each flow it runs
-    /// keeps its inputs).
+    /// keeps its inputs); `None` when its TIR is refused by the verifier
+    /// ([`Program::admits`]), which runs first.
     #[inline]
-    fn code(&self, prog: &Program) -> &ops::Code {
-        self.code.get_or_init(|| {
+    fn code(&self, prog: &Program) -> Option<&ops::Code> {
+        match self.code.get() {
+            Some(code) => Some(code),
+            None => self.make_code(prog),
+        }
+    }
+
+    #[cold]
+    fn make_code(&self, prog: &Program) -> Option<&ops::Code> {
+        if !prog.admits(self) {
+            return None;
+        }
+        Some(self.code.get_or_init(|| {
             let callees: Vec<ops::Callee> = self
                 .callees
                 .iter()
@@ -244,7 +261,14 @@ impl Flow {
                 }
             }
             code
-        })
+        }))
+    }
+
+    /// Whether the verifier has admitted it ([`Program::admits`]), without
+    /// asking.
+    #[cfg_attr(not(prom_native), allow(dead_code))]
+    pub(crate) fn is_verified(&self) -> bool {
+        self.verified.get() == Some(&true)
     }
 
     /// The bytes of a new frame of the flow to zero.
@@ -281,9 +305,159 @@ pub(crate) struct Program {
     /// The crossings ([`crate::typed::Crossings`]) runs of the project
     /// keep from one to the next.
     crossings: std::sync::Mutex<crate::typed::Crossings>,
+    /// For a program read from where the project keeps it: what verifying
+    /// each flow the first time it is to run takes ([`Program::admits`]).
+    /// `None` when every flow was verified as the program was made.
+    unverified: Option<Unverified>,
+    /// Set once the verifier refused a flow of it: no run starts on it
+    /// after that; it is made again in this process
+    /// ([`Runtime::typed_program`]).
+    refused: std::sync::atomic::AtomicBool,
+}
+
+/// What the verifier needs of a program read from where the project keeps
+/// it, to verify each of its flows when it is first to run
+/// ([`Program::admits`]): the type table its TIR names (the layouts are the
+/// program's) and the signatures ownership gave its flows.
+struct Unverified {
+    types: Arc<crate::types::Types>,
+    sigs: super::tir::Signatures,
+    /// The flows to verify ahead of their first run
+    /// ([`Runtime::verify_ahead`]): those the flows verified run, as they
+    /// are, so that what a run comes to next is verified first; and
+    /// whether the command's runs are over ([`Program::stop_ahead`]).
+    next: Mutex<(std::collections::VecDeque<u32>, bool)>,
+    /// Wakes the threads that wait for flows to verify.
+    wake: std::sync::Condvar,
+    /// Whether each flow was put in `next` (once).
+    queued: Box<[std::sync::atomic::AtomicBool]>,
+}
+
+impl Unverified {
+    fn new(types: Arc<crate::types::Types>, sigs: super::tir::Signatures, flows: usize) -> Self {
+        Unverified {
+            types,
+            sigs,
+            next: Mutex::new((std::collections::VecDeque::new(), false)),
+            wake: std::sync::Condvar::new(),
+            queued: (0..flows)
+                .map(|_| std::sync::atomic::AtomicBool::new(false))
+                .collect(),
+        }
+    }
+}
+
+/// The message of a run stopped because the verifier refused a flow it
+/// was to run ([`Program::admits`]); the run is made again on the program
+/// made in this process (`crate::selfhost`), so it is never shown there.
+pub(crate) fn refused(fl: &Flow) -> Halt {
+    Halt::Error(format!(
+        "the typed IR kept for flow `{}` is not sound",
+        fl.tir.name
+    ))
 }
 
 impl Program {
+    /// Whether flow `fl` (one of its flows) may run: its TIR verified,
+    /// once, the first time this is asked (spec/typed.md §6.50). Every
+    /// engine asks before it makes a frame of the flow or runs its code,
+    /// so no flow of a program read from where the project keeps it runs
+    /// unverified, and a flow that never runs is never verified. A flow
+    /// the verifier refuses never runs; the program is then refused as a
+    /// whole ([`Program::refused`]).
+    #[inline]
+    pub(crate) fn admits(&self, fl: &Flow) -> bool {
+        match fl.verified.get() {
+            Some(&ok) => ok,
+            None => self.verify(fl),
+        }
+    }
+
+    #[cold]
+    fn verify(&self, fl: &Flow) -> bool {
+        *fl.verified.get_or_init(|| {
+            let Some(u) = &self.unverified else {
+                return true;
+            };
+            match Runtime::verify_one(&fl.tir, &u.sigs, &u.types, &self.layouts) {
+                Ok(()) => {
+                    // The flows it runs are verified next, ahead of it.
+                    let mut more = fl.callees.iter().filter(|&&c| {
+                        !u.queued[c as usize].swap(true, std::sync::atomic::Ordering::Relaxed)
+                    });
+                    if let Some(&first) = more.next() {
+                        let mut next = u.next.lock().unwrap_or_else(|e| e.into_inner());
+                        next.0.push_back(first);
+                        next.0.extend(more);
+                        drop(next);
+                        u.wake.notify_all();
+                    }
+                    true
+                }
+                Err(e) => {
+                    self.refused
+                        .store(true, std::sync::atomic::Ordering::Release);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if std::env::var_os("PROM_TYPED_STATS").is_some() {
+                        eprintln!(
+                            "typed: the flow `{}` kept with the program refused by the verifier: {e}",
+                            fl.tir.name
+                        );
+                    }
+                    let _ = e;
+                    false
+                }
+            }
+        })
+    }
+
+    /// The next flow to verify ahead of its first run, waited for:
+    /// `None` once the runs are over ([`Program::stop_ahead`]), or when
+    /// none has come for a while (a run that comes to a flow not verified
+    /// verifies it itself).
+    fn next_to_verify(&self, u: &Unverified) -> Option<&Flow> {
+        const IDLE: std::time::Duration = std::time::Duration::from_millis(20);
+        let mut next = u.next.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if next.1 {
+                return None;
+            }
+            if let Some(k) = next.0.pop_front() {
+                return Some(&self.flows[k as usize]);
+            }
+            let (again, waited) = u
+                .wake
+                .wait_timeout(next, IDLE)
+                .unwrap_or_else(|e| e.into_inner());
+            next = again;
+            if waited.timed_out() && next.0.is_empty() {
+                return None;
+            }
+        }
+    }
+
+    /// Stops the threads that verify its flows ahead of their first run
+    /// ([`Runtime::verify_ahead`]): the command's runs are over.
+    pub(crate) fn stop_ahead(&self) {
+        if let Some(u) = &self.unverified {
+            u.next.lock().unwrap_or_else(|e| e.into_inner()).1 = true;
+            u.wake.notify_all();
+        }
+    }
+
+    /// Whether every flow is admitted by the verifier
+    /// ([`Program::admits`]), each verified on threads if it is not yet.
+    pub(crate) fn admits_all(&self) -> bool {
+        let mut ok = vec![false; self.flows.len()];
+        super::tir::par_each(&mut ok, |k, out| *out = self.admits(&self.flows[k]));
+        ok.into_iter().all(|ok| ok)
+    }
+
+    /// Whether the verifier refused one of its flows ([`Program::admits`]).
+    pub(crate) fn refused(&self) -> bool {
+        self.refused.load(std::sync::atomic::Ordering::Acquire)
+    }
+
     /// The type table its TIR names.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) fn types<'p>(&self, rt: &Runtime<'p, '_>) -> &'p crate::types::Types {
@@ -324,7 +498,7 @@ pub(crate) struct KeptProgram {
 
 /// The flows of a typed program kept between processes: the entry's bytes
 /// and where they start in them, read when the program is made; or the
-/// thread that has been reading and verifying them since the process
+/// thread that has been reading them since the process
 /// started ([`KeptAhead`]), checked against the project when the program
 /// is made.
 #[cfg(not(target_arch = "wasm32"))]
@@ -342,6 +516,9 @@ pub(crate) struct KeptRead {
     layouts: Arc<Layouts>,
     sum: u64,
     flows: KeptFlows,
+    /// Its machine code, being loaded ([`KeptAhead::start`]).
+    #[cfg_attr(not(prom_native), allow(dead_code))]
+    code: Option<CodeAhead>,
 }
 
 /// The typed program kept under `root` with `key`, read: its entry whole
@@ -354,6 +531,7 @@ fn read_kept(root: &std::path::Path, key: &str) -> Option<KeptRead> {
         types: Arc::new(types),
         sum: payload.sum(),
         flows: KeptFlows::Bytes(payload, at),
+        code: None,
     })
 }
 
@@ -373,19 +551,32 @@ fn read_kept_types(
 /// The types of a typed program read ahead ([`KeptAhead`]): the table, its
 /// layouts and the checksum of the entry's payload.
 #[cfg(not(target_arch = "wasm32"))]
-type TypesRead = (Arc<crate::types::Types>, Arc<Layouts>, u64);
+type TypesRead = (
+    Arc<crate::types::Types>,
+    Arc<Layouts>,
+    u64,
+    Option<CodeAhead>,
+);
+
+/// The machine code of a typed program being read from its pack and
+/// loaded on a thread of its own (`tnative::load_pack_ahead`).
+#[cfg(prom_native)]
+pub(crate) type CodeAhead = std::thread::JoinHandle<Option<LoadedPack>>;
+/// No machine code without the native engine.
+#[cfg(all(not(prom_native), not(target_arch = "wasm32")))]
+pub(crate) type CodeAhead = std::convert::Infallible;
 
 /// A typed program being read on a thread of its own before the project
 /// it is for is made ([`KeptAhead::start`]), so that its types are ready
-/// when the trees are and its flows are read and verified meanwhile: the
-/// selfhost programs' (`crate::selfhost`).
+/// when the trees are and its flows are read meanwhile: the selfhost
+/// programs' (`crate::selfhost`), a project's (`prom run`).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct KeptAhead {
     root: std::path::PathBuf,
     key: String,
     /// The types, given as soon as they are read.
     types: std::sync::mpsc::Receiver<Option<TypesRead>>,
-    /// The same thread, which then reads and verifies the flows.
+    /// The same thread, which then reads the flows (and verifies them).
     flows: std::thread::JoinHandle<Option<super::tir::keep::FlowsAlone>>,
 }
 
@@ -396,10 +587,21 @@ impl KeptAhead {
     /// [`Shapes::read_program_ahead`], it is used only when the project
     /// keeps its program there with that key ([`Shapes::keep_program_in`]),
     /// and checked against its declarations then. Once its types are
-    /// given, the thread reads and verifies its flows, which needs no
+    /// given, the thread reads its flows and verifies them, which needs no
     /// project (`tir::keep::decode_flows_alone`, spec/typed.md §6.49); what
-    /// does is checked when the program is made of them.
-    pub(crate) fn start(root: std::path::PathBuf, key: String) -> Option<KeptAhead> {
+    /// does is checked when the program is made of them. With `when_run`
+    /// (the project's [`Shapes::verify_when_run`]), the flows are not
+    /// verified here, each is the first time it is to run (§6.50). With
+    /// `code`, where the project keeps its machine code (`native`), the
+    /// program's code is read from its pack and loaded on a thread of its
+    /// own as soon as the layouts are made, for `Runtime::tn_native` to put
+    /// in place if it is the code of the program made (§6.36).
+    pub(crate) fn start(
+        root: std::path::PathBuf,
+        key: String,
+        when_run: bool,
+        code: Option<std::path::PathBuf>,
+    ) -> Option<KeptAhead> {
         let (r, k) = (root.clone(), key.clone());
         let (give, types) = std::sync::mpsc::sync_channel(1);
         let flows = std::thread::Builder::new()
@@ -410,24 +612,36 @@ impl KeptAhead {
                     return None;
                 };
                 // The flows are read on threads while the layouts are made
-                // here; they are verified once the layouts are there.
+                // here, then verified with them (or each when it is first
+                // to run, `when_run`, spec/typed.md §6.50).
                 let types = Arc::new(types);
-                let flows = std::thread::scope(|scope| {
+                std::thread::scope(|scope| {
                     let read = std::thread::Builder::new()
                         .name("prom-kept-read".into())
                         .spawn_scoped(scope, || {
-                            super::tir::keep::read_flows(&types, &payload[at..])
+                            super::tir::keep::decode_flows_alone(&types, &payload[at..])
                         });
                     let layouts = Arc::new(Layouts::with_closed(&types, &closed));
-                    let _ = give.send(Some((types.clone(), layouts.clone(), payload.sum())));
+                    // The machine code loaded meanwhile (its key needs the
+                    // layouts).
+                    #[cfg(prom_native)]
+                    let code =
+                        code.and_then(|root| tnative::load_pack_ahead(layouts.clone(), root));
+                    #[cfg(not(prom_native))]
+                    let code = code.and(None);
+                    let _ = give.send(Some((types.clone(), layouts.clone(), payload.sum(), code)));
                     let read = match read {
                         Ok(h) => h.join().ok().flatten(),
-                        Err(_) => super::tir::keep::read_flows(&types, &payload[at..]),
+                        Err(_) => super::tir::keep::decode_flows_alone(&types, &payload[at..]),
                     };
-                    Some((read?, layouts))
-                });
-                let (read, layouts) = flows?;
-                super::tir::keep::verify_flows(read, &types, &layouts)
+                    // Verified now, unless each is when it first runs.
+                    match when_run {
+                        true => read,
+                        false => {
+                            read.and_then(|f| super::tir::keep::verify_flows(f, &types, &layouts))
+                        }
+                    }
+                })
             })
             .ok()?;
         Some(KeptAhead {
@@ -440,20 +654,31 @@ impl KeptAhead {
 
     /// What was read: the types once they are, the flows read on meanwhile.
     fn read(self) -> Option<KeptRead> {
-        let (types, layouts, sum) = self.types.recv().ok()??;
+        let (types, layouts, sum, code) = self.types.recv().ok()??;
         Some(KeptRead {
             types,
             layouts,
             sum,
             flows: KeptFlows::Ahead(self.flows),
+            code,
         })
     }
 }
 
 /// The flows of a typed program kept between processes, read and checked
-/// ([`Runtime::kept_flows`]): the TIR of each, which ones' types may not
-/// hold, and how each runs ([`modes`]).
-type KeptTirs = (Vec<Tir>, Vec<bool>, Vec<Mode>);
+/// ([`Runtime::kept_flows`]).
+#[cfg(not(target_arch = "wasm32"))]
+type KeptTirs = super::tir::keep::Flows;
+
+/// None in the browser: nothing is kept there.
+#[cfg(target_arch = "wasm32")]
+struct KeptTirs {
+    tirs: Vec<Tir>,
+    unsound: Vec<bool>,
+    modes: Vec<Mode>,
+    sigs: super::tir::Signatures,
+    verified: bool,
+}
 
 /// What writing a typed program made in this process needs besides it: the
 /// signatures ownership gave its flows, and which flows' types may not hold.
@@ -556,7 +781,7 @@ pub(crate) struct GivenTyped {
 
 impl GivenTyped {
     /// Puts each value, made a `Value`, in its item of `inputs[k]`.
-    fn into_values(self, k: usize, inputs: &mut [Option<Value>]) {
+    fn put_values(&self, k: usize, inputs: &mut [Option<Value>]) {
         let Some(Some(Value::List(list))) = inputs.get(k) else {
             return;
         };
@@ -580,7 +805,7 @@ enum Entered {
     Ran(Result<Value, Halt>),
     /// Did not run it: a value given holds a field a closed record type
     /// does not declare (spec/typed.md §6.35). The values given, back.
-    Closed(Vec<Option<Value>>, Option<(usize, GivenTyped)>),
+    Closed(Vec<Option<Value>>),
 }
 
 /// A flow the loop of the typed engine runs another one in
@@ -1205,7 +1430,7 @@ impl<'p> Runtime<'p, '_> {
         if let Some(g) = self.tvm.given.take()
             && let Some(k) = flow.inputs.iter().position(|i| i.name.name == g.input)
         {
-            g.into_values(k, inputs);
+            g.put_values(k, inputs);
         }
     }
 
@@ -1279,10 +1504,30 @@ impl<'p> Runtime<'p, '_> {
             .take()
             .filter(|a| a.root == *root && a.key == *key)
             .map(KeptAhead::read);
-        let read = match ahead {
+        #[cfg_attr(not(prom_native), allow(unused_mut))]
+        let mut read = match ahead {
             Some(read) => read,
             None => read_kept(root, key),
         };
+        // Its machine code, being loaded: put in place by `tn_native` if
+        // it is the code of the program made, freed otherwise.
+        #[cfg(prom_native)]
+        if let Some(code) = read.as_mut().and_then(|r| r.code.take()) {
+            let mut ahead = self
+                .p
+                .shapes
+                .code_ahead
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            match ahead.is_none() {
+                true => *ahead = Some(code),
+                false => {
+                    if let Ok(Some(code)) = code.join() {
+                        code.free();
+                    }
+                }
+            }
+        }
         let kept = read
             .filter(|r| super::tir::keep::types_declared(self.p, &r.types))
             .map(|r| KeptProgram {
@@ -1308,38 +1553,43 @@ impl<'p> Runtime<'p, '_> {
     }
 
     /// The flows kept with the program's types ([`Runtime::kept_program`]),
-    /// read and checked, once: the TIR of each and which flows' types may
-    /// not hold. `None` when there are none, or they are not the project's
-    /// or not sound: then the program is made in this process.
+    /// read and checked against the project, once: the TIR of each and
+    /// which flows' types may not hold. `None` when there are none, or they
+    /// are not the project's, not well formed or not sound: then the
+    /// program is made in this process. Verified, every one, unless each is
+    /// the first time it is to run ([`Shapes::verify_when_run`],
+    /// [`Program::admits`]).
     #[cfg(not(target_arch = "wasm32"))]
     fn kept_flows(&self, k: &KeptProgram) -> Option<KeptTirs> {
         let flows = k.flows.lock().unwrap_or_else(|e| e.into_inner()).take()?;
         let started = std::time::Instant::now();
         use super::tir::keep;
-        let flows = match flows {
-            KeptFlows::Bytes(payload, at) => {
-                keep::decode_flows(self, &k.types, &k.layouts, &payload[at..])
-            }
-            // Read and verified since the process started: what needs the
-            // project is checked now.
-            KeptFlows::Ahead(h) => h
-                .join()
-                .ok()
-                .flatten()
-                .and_then(|f| keep::flows_of_project(self, &k.types, &k.layouts, f)),
+        let alone = match flows {
+            KeptFlows::Bytes(payload, at) => keep::decode_flows_alone(&k.types, &payload[at..]),
+            // Read since the process started (verified too, unless the
+            // project has them verified when they first run).
+            KeptFlows::Ahead(h) => h.join().ok().flatten(),
         };
+        // Verified now, every one, unless each is to be verified when it
+        // first runs (spec/typed.md §6.50); what needs the project is
+        // checked now.
+        let flows = match self.p.shapes.verifies_when_run() {
+            true => alone,
+            false => alone.and_then(|f| keep::verify_flows(f, &k.types, &k.layouts)),
+        }
+        .and_then(|f| keep::flows_of_project(self, &k.types, &k.layouts, f));
         if std::env::var_os("PROM_TYPED_STATS").is_some() {
             eprintln!(
                 "typed: the flows kept with the program: {} in {} us",
-                if flows.is_some() {
-                    "read and verified"
-                } else {
-                    "not sound"
+                match &flows {
+                    Some(f) if f.verified => "read and verified",
+                    Some(_) => "read (each verified when it first runs)",
+                    None => "not sound",
                 },
                 started.elapsed().as_micros()
             );
         }
-        flows.map(|f| (f.tirs, f.unsound, f.modes))
+        flows
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -1370,7 +1620,8 @@ impl<'p> Runtime<'p, '_> {
             let Some((root, key)) = self.p.shapes.program_cache.get() else {
                 return;
             };
-            let Some(prog) = self.p.shapes.typed.get() else {
+            let shapes = &self.p.shapes;
+            let Some(prog) = shapes.remade.get().or_else(|| shapes.typed.get()) else {
                 return;
             };
             let Some(k) = self
@@ -1499,22 +1750,82 @@ impl<'p> Runtime<'p, '_> {
     }
 
     /// The operations of every flow of `prog` and the bytes of its frames
-    /// to zero ([`Flow::code`], [`Flow::zero`]), made on threads, the
+    /// to zero ([`Flow::code`], [`Flow::zero`]), each flow verified first
+    /// when it is not yet ([`Program::admits`]), made on threads, the
     /// longest flows first: `Runtime::prepare` makes them meanwhile for the
     /// virtual machine, whose runs would otherwise make each the first time
-    /// it runs (a run that comes to one being made waits for it).
-    pub(super) fn ops_ahead(prog: &Program) {
+    /// it runs (a run that comes to one being made waits for it). Stops
+    /// when `stop` is set ([`Runtime::ahead`]).
+    pub(super) fn ops_ahead(prog: &Program, stop: &std::sync::atomic::AtomicBool) {
+        Runtime::ahead(
+            prog,
+            stop,
+            || {},
+            |f| {
+                // A flow refused gets neither.
+                if f.runs_typed() && f.code(prog).is_some() {
+                    f.zero();
+                }
+            },
+        );
+    }
+
+    /// For `native`, a program read from where the project keeps it and
+    /// not verified yet: on a few threads, the flows that the flows
+    /// verified run are verified, in the order they are found, while
+    /// `meanwhile` runs here (its machine code put in place), so that a run
+    /// finds most of the flows it comes to verified (spec/typed.md §6.50).
+    /// Stops when the runs are over ([`Program::stop_ahead`]), or when no
+    /// flow has been found for a while: a flow not verified then is
+    /// verified when it is first to run. Nothing to verify for a program
+    /// made in this process: only `meanwhile`.
+    #[cfg_attr(not(prom_native), allow(dead_code))]
+    pub(super) fn verify_ahead(prog: &Program, meanwhile: impl FnOnce()) {
+        let Some(u) = &prog.unverified else {
+            return meanwhile();
+        };
+        // A few threads: the run verifies the flow it comes to itself,
+        // while they verify the flows it may come to next; the process has
+        // other work meanwhile (its machine code put in place).
+        let threads = std::thread::available_parallelism()
+            .map_or(1, |n| n.get() / 2)
+            .min(4);
+        let work = || {
+            while let Some(f) = prog.next_to_verify(u) {
+                prog.admits(f);
+            }
+        };
+        std::thread::scope(|scope| {
+            for _ in 1..threads {
+                let _ = std::thread::Builder::new()
+                    .name("prom-ahead".into())
+                    .spawn_scoped(scope, work);
+            }
+            meanwhile();
+            work();
+        });
+    }
+
+    /// `each` on every flow of `prog` on threads (up to 8 with this one),
+    /// the longest flows first, `meanwhile` run here first; each thread
+    /// stops at the next flow once `stop` is set (the command's runs are
+    /// over: what is left is not needed, and the process would wait for
+    /// it).
+    fn ahead(
+        prog: &Program,
+        stop: &std::sync::atomic::AtomicBool,
+        meanwhile: impl FnOnce(),
+        each: impl Fn(&Flow) + Sync,
+    ) {
+        use std::sync::atomic::Ordering::Relaxed;
         let mut order: Vec<usize> = (0..prog.flows.len()).collect();
         order.sort_by_key(|&k| std::cmp::Reverse(prog.flows[k].tir.size()));
         let next = std::sync::atomic::AtomicUsize::new(0);
         let work = || {
-            while let Some(&k) = order.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+            while !stop.load(Relaxed)
+                && let Some(&k) = order.get(next.fetch_add(1, Relaxed))
             {
-                let f = &prog.flows[k];
-                if f.runs_typed() {
-                    f.code(prog);
-                    f.zero();
-                }
+                each(&prog.flows[k]);
             }
         };
         let threads = std::thread::available_parallelism()
@@ -1523,25 +1834,40 @@ impl<'p> Runtime<'p, '_> {
         std::thread::scope(|scope| {
             for _ in 1..threads {
                 let _ = std::thread::Builder::new()
-                    .name("prom-ops".into())
+                    .name("prom-ahead".into())
                     .spawn_scoped(scope, work);
             }
+            meanwhile();
             work();
         });
     }
 
     /// The flows of the project ready for the typed engine, made the first
-    /// time a flow of it runs there.
+    /// time a flow of it runs there. Once the verifier has refused a flow
+    /// of a program read from where the project keeps it
+    /// ([`Program::admits`]), the runs that start after run the program
+    /// made in this process instead, as when none is kept (spec/typed.md
+    /// §6.50).
     pub(super) fn typed_program(&self) -> &'p Program {
-        self.p
-            .shapes
+        let shapes = &self.p.shapes;
+        let prog = shapes
             .typed
-            .get_or_init(|| Box::new(self.make_program()))
+            .get_or_init(|| Box::new(self.make_program(true)));
+        if prog.refused() && self.depth == 0 {
+            let again = shapes
+                .remade
+                .get_or_init(|| Box::new(self.make_program(false)));
+            // Written where the one refused was read, as on a miss (once).
+            self.keep_program();
+            return again;
+        }
+        prog
     }
 
-    /// Makes the [`Program`] of the project: lowering every flow, making its
-    /// ownership explicit and verifying it.
-    fn make_program(&self) -> Program {
+    /// Makes the [`Program`] of the project: its flows read from where the
+    /// project keeps them when there are any and `kept` says so, else
+    /// lowering every flow, making its ownership explicit and verifying it.
+    pub(super) fn make_program(&self, kept: bool) -> Program {
         #[cfg(not(target_arch = "wasm32"))]
         let started = std::time::Instant::now();
         let lap = |what: &str| {
@@ -1551,18 +1877,22 @@ impl<'p> Runtime<'p, '_> {
             }
             let _ = what;
         };
-        let kept = self.kept_program();
+        let kept = self.kept_program().filter(|_| kept);
         let flows = kept.and_then(|k| self.kept_flows(k));
         lap("kept");
-        let (types, layouts, tirs, unsound, modes, from_kept) = match (kept, flows) {
-            (Some(k), Some((tirs, unsound, modes))) => (
-                &*k.types,
-                k.layouts.clone(),
-                tirs,
-                unsound,
-                Some(modes),
-                true,
-            ),
+        let (types, layouts, tirs, unsound, modes, unverified) = match (kept, flows) {
+            (Some(k), Some(f)) => {
+                let n = f.tirs.len();
+                let unverified = (!f.verified).then(|| Unverified::new(k.types.clone(), f.sigs, n));
+                (
+                    &*k.types,
+                    k.layouts.clone(),
+                    f.tirs,
+                    f.unsound,
+                    Some(f.modes),
+                    Some(unverified),
+                )
+            }
             _ => {
                 let types = self.checked_types();
                 lap("types");
@@ -1582,9 +1912,14 @@ impl<'p> Runtime<'p, '_> {
                     });
                 }
                 lap("tir");
-                (types, layouts, tirs, unsound, None, false)
+                (types, layouts, tirs, unsound, None, None)
             }
         };
+        // `Some` for a program read from where the project keeps it, with
+        // what verifying its flows when they first run needs when they are
+        // not verified yet.
+        let from_kept = unverified.is_some();
+        let unverified = unverified.flatten();
         // Debugging aids (spec/ir.md §7): the typed IR and the checker's
         // types of the flows named, as the dynamic engines print them when
         // they lower a flow.
@@ -1607,9 +1942,16 @@ impl<'p> Runtime<'p, '_> {
             }
         }
         #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
-        let mut prog = self.program_of(types, layouts, tirs, &unsound, modes);
+        let mut prog = self.program_of(types, layouts, tirs, &unsound, modes, unverified);
         prog.kept = from_kept;
         prog.kept_sum = kept.filter(|_| from_kept).map(|k| k.sum);
+        // A run is made again when the verifier refuses a flow it comes to
+        // only from a flow that runs typed (`Runtime::typed_run`): with a
+        // flow that does not, every flow is verified now, as when the
+        // program is read (the selfhost programs' all run typed).
+        if prog.unverified.is_some() && prog.flows.iter().any(|f| !f.runs_typed()) {
+            prog.admits_all();
+        }
         lap("code");
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -1690,6 +2032,7 @@ impl<'p> Runtime<'p, '_> {
         tirs: Vec<Tir>,
         unsound: &[bool],
         modes: Option<Vec<Mode>>,
+        unverified: Option<Unverified>,
     ) -> Program {
         let p = self.p;
         let by_decl: HashMap<(usize, usize), u32> = tirs
@@ -1741,6 +2084,12 @@ impl<'p> Runtime<'p, '_> {
                     code: std::sync::OnceLock::new(),
                     zero: std::sync::OnceLock::new(),
                     mode,
+                    // A program made here was verified whole as it was
+                    // made (`Runtime::tir_closed_all`).
+                    verified: match unverified {
+                        Some(_) => std::sync::OnceLock::new(),
+                        None => std::sync::OnceLock::from(true),
+                    },
                 }
             })
             .collect();
@@ -1753,6 +2102,8 @@ impl<'p> Runtime<'p, '_> {
             kept: false,
             kept_sum: None,
             crossings: Default::default(),
+            unverified,
+            refused: Default::default(),
         }
     }
 
@@ -1787,7 +2138,7 @@ impl<'p> Runtime<'p, '_> {
                     Some((k, g))
                 }
                 Some(k) => {
-                    g.into_values(k, &mut inputs);
+                    g.put_values(k, &mut inputs);
                     None
                 }
                 None => None,
@@ -1799,6 +2150,10 @@ impl<'p> Runtime<'p, '_> {
         }
         self.tvm.layouts = Some(std::ptr::NonNull::from(&*prog.layouts));
         let outer = self.depth == 0;
+        // A program read from where the project keeps it verifies each
+        // flow when it is first to run (spec/typed.md §6.50): what the run
+        // is given is kept, to run it again should the verifier refuse one.
+        let again = (outer && prog.unverified.is_some()).then(|| (inputs.clone(), take));
         let count = outer && counting() && !track::counting();
         if outer {
             // The crossings of the runs of the project before (a value a
@@ -1817,15 +2172,16 @@ impl<'p> Runtime<'p, '_> {
         if count {
             track::start();
         }
-        let out = match self.t_enter(prog, fl, inputs, given, take) {
+        let given_ref = given.as_ref().map(|(k, g)| (*k, g));
+        let out = match self.t_enter(prog, fl, inputs, given_ref, take) {
             Entered::Ran(out) => out,
             // A value given holds a field a closed record type does not
             // declare (spec/typed.md §6.35): no typed value is that value,
             // so the flow runs on the dynamic engine, which gives what the
             // typed engines would.
-            Entered::Closed(mut inputs, given) => {
-                if let Some((k, g)) = given {
-                    g.into_values(k, &mut inputs);
+            Entered::Closed(mut inputs) => {
+                if let Some((k, g)) = &given {
+                    g.put_values(*k, &mut inputs);
                 }
                 if std::env::var_os("PROM_TYPED_STATS").is_some() {
                     eprintln!(
@@ -1852,6 +2208,19 @@ impl<'p> Runtime<'p, '_> {
             // What another runtime kept meanwhile goes.
             self.tvm.cx.clear(&prog.layouts);
         }
+        // The verifier refused a flow the run was to run: it did not run,
+        // and the run stopped there. The program is made in this process,
+        // as when none is kept (`typed_program`), and the run made again
+        // on it from the start, so that it gives what it would have.
+        if let (Err(_), Some((mut inputs, take))) = (&out, again)
+            && prog.refused()
+        {
+            if let Some((k, g)) = &given {
+                g.put_values(*k, &mut inputs);
+            }
+            self.tvm.take = take;
+            return self.typed_run(m, flow, inputs);
+        }
         out
     }
 
@@ -1863,7 +2232,7 @@ impl<'p> Runtime<'p, '_> {
         prog: &'p Program,
         fl: &'p Flow,
         inputs: Vec<Option<Value>>,
-        given: Option<(usize, GivenTyped)>,
+        given: Option<(usize, &GivenTyped)>,
         take: Option<&'static str>,
     ) -> Entered {
         if self.depth >= MAX_DEPTH {
@@ -1878,6 +2247,10 @@ impl<'p> Runtime<'p, '_> {
                     bridge.flow
                 ))));
             }
+        }
+        // Verified before its frame is made ([`Program::admits`]).
+        if !prog.admits(fl) {
+            return Entered::Ran(Err(refused(fl)));
         }
         let mark = self.tvm.mark();
         let fr = self.tvm.push(fl.words, fl.zero());
@@ -1946,7 +2319,7 @@ impl<'p> Runtime<'p, '_> {
                 }
                 self.tvm.pop(mark);
                 if closed {
-                    return Entered::Closed(inputs, given);
+                    return Entered::Closed(inputs);
                 }
                 return Entered::Ran(Err(Halt::Error(format!("input `{name}`: {e}"))));
             }
@@ -2012,7 +2385,10 @@ impl<'p> Runtime<'p, '_> {
     /// back. A failure unwinds each flow it went through.
     fn t_exec(&mut self, prog: &'p Program, fl: &'p Flow, fr: *mut u8, entry: BlockId) -> Out {
         let (mut fl, mut fr) = (fl, fr);
-        let mut code = fl.code(prog);
+        // Its frame is made: the flow was admitted ([`Program::admits`]).
+        let Some(mut code) = fl.code(prog) else {
+            return Err(refused(fl));
+        };
         // The operations, held here: the frame's words are written through
         // raw pointers, which could otherwise be `code`'s.
         let mut ops: *const Op = code.ops.as_ptr();
@@ -2734,17 +3110,18 @@ impl<'p> Runtime<'p, '_> {
                         // SAFETY: a flow of the program, which outlives the run.
                         let callee: &'p Flow = &*plan.flow.0;
                         // `native`: the callee may be compiled by now
-                        // (`t_call` runs its code).
-                        if !callee.runs_typed()
+                        // (`t_call` runs its code). Its operations are made
+                        // the first time, the flow verified first: one the
+                        // verifier refuses goes the way of `t_call`, which
+                        // fails.
+                        let inline = match !callee.runs_typed()
                             || self.depth + plan.more as usize >= MAX_DEPTH
                             || native
                         {
-                            match self.t_call(prog, fl, fr, call) {
-                                Ok(()) => continue,
-                                Err(h) => h,
-                            }
-                        } else {
-                            let cc = callee.code(prog);
+                            true => None,
+                            false => callee.code(prog),
+                        };
+                        if let Some(cc) = inline {
                             let mark = self.tvm.mark();
                             let nf = self.tvm.push_linked(callee.words, &cc.zero);
                             for &(from, to, size) in plan.args.iter() {
@@ -2770,6 +3147,10 @@ impl<'p> Runtime<'p, '_> {
                             ops = code.ops.as_ptr();
                             pc = ops.add(code.entry(self.depth));
                             continue;
+                        }
+                        match self.t_call(prog, fl, fr, call) {
+                            Ok(()) => continue,
+                            Err(h) => h,
                         }
                     }
                     Op::CallOwn { call } => {
@@ -3133,7 +3514,9 @@ impl<'p> Runtime<'p, '_> {
                 self.tvm.pop(back.mark);
                 // SAFETY: a flow of the program, which outlives the run.
                 let caller: &'p Flow = unsafe { &*back.fl };
-                let cc = caller.code(prog);
+                let Some(cc) = caller.code(prog) else {
+                    unreachable!("a flow that ran was admitted")
+                };
                 // SAFETY: an operation of the caller, after its `Call`.
                 let at = unsafe { back.pc.offset_from(cc.ops.as_ptr()) } as usize;
                 let u = cc.unwind[at - 1];
@@ -4029,13 +4412,33 @@ impl<'p> Runtime<'p, '_> {
         fr: *mut u8,
         call: u32,
     ) -> Result<(), Halt> {
-        let plan = &fl.code(prog).plans[call as usize];
+        let Some(code) = fl.code(prog) else {
+            unreachable!("a flow that runs was admitted")
+        };
+        let plan = &code.plans[call as usize];
         // SAFETY: a flow of `prog`, which outlives the run.
         let callee: &'p Flow = unsafe { &*plan.flow.0 };
         // SAFETY: the offset of the call's register in `fr`.
         let out = unsafe { fr.add(plan.out as usize) };
         // A call made below the flow's own level: as from there.
         let more = plan.more as usize;
+        // Given the inputs the callee takes, when it does not run: drops
+        // them.
+        let not_run = |h: Halt| {
+            let l = &prog.layouts;
+            let c = &fl.tir.calls[call as usize];
+            for (k, &r) in c.args.iter().enumerate() {
+                if c.owned.get(k) == Some(&true) {
+                    // SAFETY: given to the call.
+                    unsafe { l.drop_value(fl.ty(r), fl.at(fr, r)) };
+                }
+            }
+            Err(h)
+        };
+        // Verified before it runs, on any engine ([`Program::admits`]).
+        if !prog.admits(callee) {
+            return not_run(refused(callee));
+        }
         if !callee.runs_typed() {
             self.depth += more;
             let res = self.t_call_dyn(prog, fl, fr, call, out);
@@ -4043,16 +4446,7 @@ impl<'p> Runtime<'p, '_> {
             return res;
         }
         if self.depth + more >= MAX_DEPTH {
-            let l = &prog.layouts;
-            let c = &fl.tir.calls[call as usize];
-            // Given the inputs the callee takes: drops them.
-            for (k, &r) in c.args.iter().enumerate() {
-                if c.owned.get(k) == Some(&true) {
-                    // SAFETY: given to the call.
-                    unsafe { l.drop_value(fl.ty(r), fl.at(fr, r)) };
-                }
-            }
-            return Err(too_deep());
+            return not_run(too_deep());
         }
         let mark = self.tvm.mark();
         let nf = self.tvm.push(callee.words, callee.zero());

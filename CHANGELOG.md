@@ -98,6 +98,26 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   reached (5.3 ms over it here): reading and verifying the selfhost
   program's 327 kept flows, which stays, is most of what is left. The
   cache's formats are unchanged.
+- `prom check --selfhost` verifies each flow of the selfhost programs
+  read from the cache the first time it is to run, not all 327 before
+  the first run (PROM-115, M9 T50; spec/typed.md §6.50). Nothing of a
+  flow runs, and none of its machine code is put in place, before it
+  passes the verifier, as before; a flow refused (never one prom wrote)
+  stops the run, which is made again on the program made in the
+  process. The flows that the flows verified call are verified ahead on
+  a few threads, the code is loaded as soon as the layouts are made, and
+  each flow's instructions are copied for the kernel only when it first
+  needs them. On an Apple M1 Max, `native`, warm: `examples/shop` 9.80
+  → 9.50 ms (median of 61; the best runs unchanged, 8.74 and 8.76),
+  `examples/` 10.73 → 10.37, `selfhost/` 19.32 → 19.20; from an empty
+  user cache, the 24 commands after the first on `examples/shop` 10.25 →
+  9.83 ms (median), the first not slower; `vm` and the programs of
+  `scripts/bench.py` within noise.
+
+  The target of 3 ms over the Rust front end on a small project is not
+  reached (5.0 ms over it in the best runs): reading the 327 kept flows
+  and verifying those the run reaches is most of what is left. The
+  cache's formats are unchanged.
 
 ## [0.15.0] - 2026-12-15
 

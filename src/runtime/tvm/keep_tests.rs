@@ -568,7 +568,7 @@ fn fingerprints_tell_flows_apart_as_their_text_did() {
         }
         // Each flow changed in one thing at a time: a fingerprint of its
         // own each time.
-        let mut changed = rt.make_program();
+        let mut changed = rt.make_program(true);
         let before = seen.len();
         let n = changed.flows.len();
         for k in 0..n {
@@ -752,7 +752,7 @@ fn zeroing_is_the_same_as_before() {
 /// and verified meanwhile (`KeptAhead`, as `crate::selfhost` reads the
 /// selfhost programs', spec/typed.md §6.49).
 fn read_ahead(src: &str, dir: &std::path::Path) -> Project {
-    let ahead = KeptAhead::start(dir.to_path_buf(), KEY.into()).expect("a thread");
+    let ahead = KeptAhead::start(dir.to_path_buf(), KEY.into(), false, None).expect("a thread");
     let p = project(src);
     p.shapes.keep_program_in(dir.to_path_buf(), KEY.into());
     p.shapes.read_program_ahead(ahead);
@@ -773,7 +773,7 @@ fn a_program_read_ahead_is_the_program_made() {
     assert!(was_read(&p));
     assert_eq!(flows(&p), want);
     // Read ahead for another key: not used, read here.
-    let ahead = KeptAhead::start(dir.to_path_buf(), "another key".into()).unwrap();
+    let ahead = KeptAhead::start(dir.to_path_buf(), "another key".into(), false, None).unwrap();
     let p = project(&src);
     p.shapes.keep_program_in(dir.to_path_buf(), KEY.into());
     p.shapes.read_program_ahead(ahead);
@@ -843,5 +843,168 @@ fn a_program_read_ahead_that_is_not_sound_is_not_read() {
     let p = read_ahead(&src, &dir);
     assert!(!was_read(&p));
     assert_eq!(flows(&p), want);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The entry of the program of `src` in `dir`, written again with the TIR
+/// of flow `name` not sound (a drop more on every path: the counts do not
+/// balance), as no entry prom writes has it; well formed, so that only the
+/// verifier refuses it.
+fn write_unsound(src: &str, dir: &std::path::Path, name: &str) {
+    let good = payload(src, dir);
+    let p = project(src);
+    let (types, closed, at) = keep::decode_types(&p, &good).unwrap();
+    let layouts = Layouts::with_closed(&types, &closed);
+    let rt = Runtime::new(&p, &NoAi);
+    let mut f = keep::decode_flows(&rt, &types, &layouts, &good[at..]).unwrap();
+    let k = f.tirs.iter().position(|t| t.name == name).unwrap();
+    let input = f.tirs[k].inputs[0];
+    for b in &mut f.tirs[k].blocks {
+        b.code.push(Inst::Drop { src: input });
+        b.unwind.push(0);
+    }
+    let tirs: Vec<(&Tir, bool)> = f
+        .tirs
+        .iter()
+        .zip(&f.unsound)
+        .map(|(t, &u)| (t, u))
+        .collect();
+    let bytes = keep::encode(&types, layouts.closed(), &tirs, &f.sigs).unwrap();
+    crate::cache::write_entry(&entry(dir), KEY, KEPT_TEXT, &bytes);
+}
+
+/// The project of `src`, keeping its typed program in `dir` and having
+/// each flow of it verified the first time it is to run, as the selfhost
+/// programs do (spec/typed.md §6.50): read ahead (`KeptAhead`) or when the
+/// program is made.
+fn verified_when_run(src: &str, dir: &std::path::Path, ahead: bool) -> Project {
+    let p = project(src);
+    p.shapes.keep_program_in(dir.to_path_buf(), KEY.into());
+    p.shapes.verify_when_run();
+    if ahead {
+        let read = KeptAhead::start(dir.to_path_buf(), KEY.into(), true, None).unwrap();
+        p.shapes.read_program_ahead(read);
+    }
+    p
+}
+
+/// The run of flow `name` with `inputs` on `engine`.
+fn run_flow(
+    p: &Project,
+    engine: Engine,
+    name: &str,
+    inputs: &[(&str, Value)],
+) -> Result<Value, Halt> {
+    let mut rt = Runtime::new(p, &NoAi);
+    rt.engine = engine;
+    let f = rt.flow(0, name).expect("a flow");
+    rt.run(
+        0,
+        f,
+        inputs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.clone()))
+            .collect(),
+    )
+}
+
+/// A flow verified the first time it is to run (spec/typed.md §6.50) that
+/// is not sound and never runs: it is never verified, nothing of it runs,
+/// and the runs of the others give what they give, on the program read.
+#[test]
+fn a_flow_not_sound_that_never_runs_is_never_verified() {
+    let dir = folder("when-run-never");
+    let src = source();
+    let want = run_flow(
+        &project(&src),
+        Engine::Vm,
+        "int_sub",
+        &[("a", Value::Int(7)), ("b", Value::Int(3))],
+    );
+    assert!(matches!(want, Ok(Value::Int(4))), "{want:?}");
+    for ahead in [false, true] {
+        write_unsound(&src, &dir, "int_add");
+        let p = verified_when_run(&src, &dir, ahead);
+        let got = run_flow(
+            &p,
+            Engine::Vm,
+            "int_sub",
+            &[("a", Value::Int(7)), ("b", Value::Int(3))],
+        );
+        assert!(super::tests::same(&got, &want), "{got:?}");
+        let rt = Runtime::new(&p, &NoAi);
+        let prog = rt.typed_program();
+        assert!(prog.kept && !prog.refused(), "ahead: {ahead}");
+        let k = prog
+            .flows
+            .iter()
+            .position(|f| f.tir.name == "int_add")
+            .unwrap();
+        assert_eq!(prog.flows[k].verified.get(), None, "ahead: {ahead}");
+        let k = prog
+            .flows
+            .iter()
+            .position(|f| f.tir.name == "int_sub")
+            .unwrap();
+        assert_eq!(prog.flows[k].verified.get(), Some(&true), "ahead: {ahead}");
+        // What is made ahead for the virtual machine verifies each flow
+        // first: the program is then refused, and made again.
+        let mut rt = Runtime::new(&p, &NoAi);
+        rt.engine = Engine::Vm;
+        rt.prepare();
+        assert!(prog.refused(), "ahead: {ahead}");
+        assert!(!rt.typed_program().kept, "ahead: {ahead}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A flow verified the first time it is to run that is not sound, run
+/// there or from another flow, deep in the run: the verifier refuses it
+/// before any of it runs, the run is made again from the start on the
+/// program made in the process, and gives what it gives without the
+/// cache, on every engine; the entry is written again, sound.
+#[test]
+fn a_flow_not_sound_is_refused_when_it_is_to_run() {
+    let dir = folder("when-run-refused");
+    let src = source();
+    let p = project(&src);
+    // The flow not sound, the flow run and its inputs.
+    type Case<'a> = (&'a str, &'a str, Vec<(&'a str, Value)>);
+    let cases: [Case; 2] = [
+        (
+            "int_add",
+            "int_add",
+            vec![("a", Value::Int(2)), ("b", Value::Int(3))],
+        ),
+        (
+            "t39_ping",
+            "t39",
+            vec![("n", Value::Int(6)), ("t", Value::text("x"))],
+        ),
+    ];
+    let mut engines = vec![Engine::Vm];
+    if Engine::native_available() {
+        engines.push(Engine::Native);
+    }
+    for (unsound, name, inputs) in &cases {
+        for &engine in &engines {
+            for ahead in [false, true] {
+                let want = run_flow(&p, engine, name, inputs);
+                assert!(want.is_ok(), "{want:?}");
+                write_unsound(&src, &dir, unsound);
+                let q = verified_when_run(&src, &dir, ahead);
+                let got = run_flow(&q, engine, name, inputs);
+                let what = format!("{unsound} in {name} on {engine:?}, ahead: {ahead}");
+                assert!(super::tests::same(&got, &want), "{what}: {got:?}");
+                let rt = Runtime::new(&q, &NoAi);
+                assert!(!rt.typed_program().kept, "{what}");
+                // A run after runs the program made here.
+                let again = run_flow(&q, engine, name, inputs);
+                assert!(super::tests::same(&again, &want), "{what}: {again:?}");
+                // Written again, sound.
+                assert!(was_read(&prepared(&src, &dir)), "{what}");
+            }
+        }
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

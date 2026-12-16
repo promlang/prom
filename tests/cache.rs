@@ -468,8 +468,8 @@ fn bad_typed_program_entries_are_misses() {
             .env("PROM_TYPED_STATS", "1")
             .output()
             .unwrap();
-        let read = String::from_utf8_lossy(&out.stderr)
-            .contains("the flows kept with the program: read and verified");
+        let read =
+            String::from_utf8_lossy(&out.stderr).contains("the flows kept with the program: read");
         ((out.stdout, out.status.code()), read)
     };
     let typed = || {
