@@ -300,8 +300,8 @@ fn path_from<'s>(
 #[inline(never)]
 fn no_field(v: &Value, name: &str) -> Halt {
     match v {
-        Value::Missing => Halt::Error(format!("cannot read `.{name}` of a missing value")),
-        other => Halt::Error(format!("{} has no field `{name}`", other.kind())),
+        Value::Missing => Halt::Error(says::field_of_missing(name)),
+        other => Halt::Error(says::no_field(other.kind(), name)),
     }
 }
 
@@ -524,10 +524,7 @@ fn put(slot: &mut Option<Value>, v: Value) {
 fn condition(v: &Value) -> Result<bool, Halt> {
     match v {
         Value::Bool(b) => Ok(*b),
-        other => Err(Halt::Error(format!(
-            "a condition must be yes/no, got {}",
-            other.kind()
-        ))),
+        other => Err(Halt::Error(says::not_yes_no(other.kind()))),
     }
 }
 
@@ -544,14 +541,11 @@ fn fits_as_is(fits: Fits, key: Option<u64>, v: &Value) -> bool {
 }
 
 fn too_deep() -> Halt {
-    Halt::Error(format!(
-        "flows called each other more than {MAX_DEPTH} levels deep"
-    ))
+    Halt::Error(says::too_deep(MAX_DEPTH))
 }
 
 fn checked(r: Option<i64>) -> Result<Value, Halt> {
-    r.map(Value::Int)
-        .ok_or_else(|| Halt::Error("number too large".into()))
+    r.map(Value::Int).ok_or_else(too_large)
 }
 
 impl<'p, 'a> Runtime<'p, 'a> {
@@ -1367,15 +1361,10 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 let v = match look!(ta, a) {
                     Value::Record(r) => r.get_name(name).cloned().unwrap_or(Value::Missing),
                     Value::Missing => {
-                        return Err(Halt::Error(format!(
-                            "cannot read `.{name}` of a missing value"
-                        )));
+                        return Err(Halt::Error(says::field_of_missing(name)));
                     }
                     other => {
-                        return Err(Halt::Error(format!(
-                            "{} has no field `{name}`",
-                            other.kind()
-                        )));
+                        return Err(Halt::Error(says::no_field(other.kind(), name)));
                     }
                 };
                 set!(dst, v);
@@ -1403,9 +1392,10 @@ impl<'p, 'a> Runtime<'p, 'a> {
                     match t {
                         Value::Table(t) => Value::Bool(t.contains_key(key.as_str())),
                         other => {
-                            return Err(Halt::Error(format!(
-                                "`has` needs a table, got {}",
-                                other.kind()
+                            return Err(Halt::Error(says::works_on(
+                                "has",
+                                "a table",
+                                other.kind(),
                             )));
                         }
                     }
@@ -1420,10 +1410,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                     Value::Int(n) => checked(n.checked_neg())?,
                     Value::Num(n) => Value::Num(-n),
                     other => {
-                        return Err(Halt::Error(format!(
-                            "`-` needs a number, got {}",
-                            other.kind()
-                        )));
+                        return Err(Halt::Error(says::works_on("-", "a number", other.kind())));
                     }
                 };
                 set!(dst, v);
@@ -1522,9 +1509,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 let v = own!(a);
                 let name = &ir.texts[name as usize];
                 if matches!(v, Value::Missing) {
-                    return Err(Halt::Error(format!(
-                        "cannot keep `missing` in table `{name}` (key \"{key}\"); use `remove` to take a key out"
-                    )));
+                    return Err(Halt::Error(says::missing_in_table(name, &key)));
                 }
                 match table.and_then(|s| self.stack[base + s as usize].as_mut()) {
                     // Copies the entries first if another name shares them.
@@ -1558,12 +1543,12 @@ impl<'p, 'a> Runtime<'p, 'a> {
             Ins::Together { t } => self.vm_together(ir, base, t)?,
             Ins::NoMatch { a } => {
                 let subject = rd!(a);
-                return Err(Halt::Error(format!("no `when` matched `{subject}`")));
+                return Err(Halt::Error(says::no_when(subject)));
             }
             Ins::IterStart { list, at, a } => {
                 let v = own!(a);
                 if !matches!(v, Value::List(_)) {
-                    return Err(Halt::Error("`for each` needs a list".into()));
+                    return Err(Halt::Error(says::works_on("for each", "a list", v.kind())));
                 }
                 set!(list, v);
                 set!(at, Value::Int(0));
@@ -1697,9 +1682,10 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 Value::List(items) => Ok(Value::Int(items.len() as i64)),
                 Value::Text(s) => Ok(Value::Int(s.char_len() as i64)),
                 Value::Table(t) => Ok(Value::Int(t.len() as i64)),
-                other => Err(Halt::Error(format!(
-                    "`count` needs a list, text or a table, got {}",
-                    other.kind()
+                other => Err(Halt::Error(says::works_on(
+                    "count",
+                    "a list, text or a table",
+                    other.kind(),
                 ))),
             },
             // The keys in Unicode code point order.
@@ -1707,14 +1693,12 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 Value::Table(t) => Ok(Value::list(
                     t.keys().map(|k| Value::Text(k.clone())).collect(),
                 )),
-                other => Err(Halt::Error(format!(
-                    "`keys` needs a table, got {}",
-                    other.kind()
-                ))),
+                other => Err(Halt::Error(says::works_on("keys", "a table", other.kind()))),
             },
             Builtin::Sum(field) => {
-                let Value::List(items) = look(&ta, a)? else {
-                    return Err(Halt::Error("`sum` needs a list".into()));
+                let v = look(&ta, a)?;
+                let Value::List(items) = v else {
+                    return Err(Halt::Error(says::works_on("sum", "a list", v.kind())));
                 };
                 let field = &*ir.texts[field as usize];
                 let mut total = Value::Int(0);
@@ -1744,14 +1728,10 @@ impl<'p, 'a> Runtime<'p, 'a> {
                         } else {
                             items.last()
                         };
-                        pick.cloned().ok_or_else(|| {
-                            Halt::Error(format!("`{name}` of an empty list: the list has no items"))
-                        })
+                        pick.cloned()
+                            .ok_or_else(|| Halt::Error(says::empty_list(name)))
                     }
-                    other => Err(Halt::Error(format!(
-                        "`{name}` needs a list, got {}",
-                        other.kind()
-                    ))),
+                    other => Err(Halt::Error(says::works_on(name, "a list", other.kind()))),
                 }
             }
             Builtin::Part => {
@@ -1763,10 +1743,10 @@ impl<'p, 'a> Runtime<'p, 'a> {
                     Value::List(items) => Ok(Value::list(
                         items.iter().skip(skip).take(take).cloned().collect(),
                     )),
-                    other => {
-                        let t = text_ref("part", other)?;
+                    Value::Text(t) => {
                         Ok(Value::Text(t.chars_range(skip, skip.saturating_add(take))))
                     }
+                    other => Err(not_part(other)),
                 }
             }
             Builtin::Item => {
@@ -1774,8 +1754,9 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 item(list, look(&tb, b)?)
             }
             Builtin::Sort(field) => {
-                let Value::List(items) = look(&ta, a)? else {
-                    return Err(Halt::Error("`sort` needs a list".into()));
+                let v = look(&ta, a)?;
+                let Value::List(items) = v else {
+                    return Err(Halt::Error(says::works_on("sort", "a list", v.kind())));
                 };
                 sort(items, field.map(|f| &*ir.texts[f as usize])).map(Value::list)
             }

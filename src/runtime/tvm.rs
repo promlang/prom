@@ -788,9 +788,7 @@ fn counting() -> bool {
 }
 
 fn too_deep() -> Halt {
-    Halt::Error(format!(
-        "flows called each other more than {MAX_DEPTH} levels deep"
-    ))
+    Halt::Error(says::too_deep(MAX_DEPTH))
 }
 
 /// A word copied as it is, pointers with their provenance.
@@ -2208,7 +2206,7 @@ impl<'p> Runtime<'p, '_> {
                             wr(fr, dst, v as u64);
                             continue;
                         }
-                        None => Halt::Error("number too large".into()),
+                        None => too_large(),
                     },
                     // In turn, as the two `IAdd`s (the second may read
                     // what the first wrote).
@@ -2220,24 +2218,24 @@ impl<'p> Runtime<'p, '_> {
                                     wr(fr, dst + 8, v as u64);
                                     continue;
                                 }
-                                None => Halt::Error("number too large".into()),
+                                None => too_large(),
                             }
                         }
-                        None => Halt::Error("number too large".into()),
+                        None => too_large(),
                     },
                     Op::ISub { dst, a, b } => match int(fr, a).checked_sub(int(fr, b)) {
                         Some(v) => {
                             wr(fr, dst, v as u64);
                             continue;
                         }
-                        None => Halt::Error("number too large".into()),
+                        None => too_large(),
                     },
                     Op::IMul { dst, a, b } => match int(fr, a).checked_mul(int(fr, b)) {
                         Some(v) => {
                             wr(fr, dst, v as u64);
                             continue;
                         }
-                        None => Halt::Error("number too large".into()),
+                        None => too_large(),
                     },
                     Op::ICmp { op, dst, a, b } => {
                         // As today: by value, as numbers.
@@ -2301,7 +2299,7 @@ impl<'p> Runtime<'p, '_> {
                                 pc = ops.add(way(x <= n, body, exit));
                                 continue;
                             }
-                            None => Halt::Error("number too large".into()),
+                            None => too_large(),
                         }
                     }
                     Op::IAddK { dst, a, k } => match int(fr, a).checked_add(i64::from(k)) {
@@ -2309,21 +2307,21 @@ impl<'p> Runtime<'p, '_> {
                             wr(fr, dst, v as u64);
                             continue;
                         }
-                        None => Halt::Error("number too large".into()),
+                        None => too_large(),
                     },
                     Op::ISubK { dst, a, k } => match int(fr, a).checked_sub(i64::from(k)) {
                         Some(v) => {
                             wr(fr, dst, v as u64);
                             continue;
                         }
-                        None => Halt::Error("number too large".into()),
+                        None => too_large(),
                     },
                     Op::IMulK { dst, a, k } => match int(fr, a).checked_mul(k) {
                         Some(v) => {
                             wr(fr, dst, v as u64);
                             continue;
                         }
-                        None => Halt::Error("number too large".into()),
+                        None => too_large(),
                     },
                     Op::IDiv { dst, a, b } => {
                         let (x, y) = (int(fr, a), int(fr, b));
@@ -2384,7 +2382,7 @@ impl<'p> Runtime<'p, '_> {
                                 wr(fr, dst, (if r < 0 { r + k } else { r }) as u64);
                                 continue;
                             }
-                            None => Halt::Error("number too large".into()),
+                            None => too_large(),
                         }
                     }
                     Op::IAddKCopy {
@@ -2408,7 +2406,7 @@ impl<'p> Runtime<'p, '_> {
                             }
                             continue;
                         }
-                        None => Halt::Error("number too large".into()),
+                        None => too_large(),
                     },
                     Op::Word2 { d1, d2, w1, w2 } => {
                         wr(fr, d1, u64::from(w1));
@@ -2547,7 +2545,7 @@ impl<'p> Runtime<'p, '_> {
                                 wr(fr, dst, v as u64);
                                 continue;
                             }
-                            None => Halt::Error("number too large".into()),
+                            None => too_large(),
                         }
                     }
                     Op::TextEqK { dst, a, k, ne } => {
@@ -2897,7 +2895,7 @@ impl<'p> Runtime<'p, '_> {
                         // After the way's operation, whose unwind is the
                         // failure's.
                         pc = ops.add(if c { t } else { f } as usize + 1);
-                        Halt::Error("number too large".into())
+                        too_large()
                     }
                     Op::Record2 { a, b } => {
                         for plan in [a, b] {
@@ -3254,7 +3252,7 @@ impl<'p> Runtime<'p, '_> {
                     l.drop_value(ty, p);
                     v
                 };
-                Halt::Error(format!("no `when` matched `{v}`"))
+                Halt::Error(says::no_when(&v))
             }
             ref other => unreachable!("not an end: {other:?}"),
         }
@@ -3457,7 +3455,7 @@ impl<'p> Runtime<'p, '_> {
                     let s = fl.at(fr, src);
                     if l.is_missing_at(t, s) {
                         return Err(Halt::Error(match why {
-                            0 => "a value the checker found is there is missing".into(),
+                            0 => says::THERE.into(),
                             k => tir.texts[k as usize].to_string(),
                         }));
                     }
@@ -3560,10 +3558,9 @@ impl<'p> Runtime<'p, '_> {
                     let o = &v.options[option as usize];
                     let f = &o.body.fields[field as usize];
                     if check && at != Some(option as usize) {
-                        return Err(Halt::Error(format!(
-                            "cannot read `.{}`: the value is not `{}`",
+                        return Err(Halt::Error(says::not_that_option(
                             f.name.as_str(),
-                            o.name.as_str()
+                            o.name.as_str(),
                         )));
                     }
                     copy_bytes(
@@ -3602,9 +3599,7 @@ impl<'p> Runtime<'p, '_> {
                     let n = list_len(b);
                     let i = fl.int(fr, at);
                     if i < 1 || i as u64 > n as u64 {
-                        return Err(Halt::Error(format!(
-                            "no item number {i}: the list has {n} item(s), numbered from 1"
-                        )));
+                        return Err(index_failure(i, n));
                     }
                     let size = fl.slot(dst).size as usize;
                     copy_bytes(fl.at(fr, dst), b.add(24 + (i - 1) as usize * size), size);
@@ -3826,28 +3821,20 @@ impl<'p> Runtime<'p, '_> {
         let name = |k: u32| fl.tir.texts[k as usize].as_str();
         match why {
             Why::Condition if !matches!(v, Value::Bool(_)) => {
-                return Err(Halt::Error(format!(
-                    "a condition must be yes/no, got {}",
-                    v.kind()
-                )));
+                return Err(Halt::Error(says::not_yes_no(v.kind())));
             }
             Why::Need(k) => {
                 let name = name(k);
                 let wrong = match (&l.get(ty).kind, v) {
                     (Kind::Integer, Value::Int(_)) => None,
-                    (Kind::Integer, _) if name == "item" => Some(
-                        "only lists have numbered items, and the number must be whole".to_string(),
-                    ),
-                    (Kind::Integer, other) => Some(format!(
-                        "`{name}` needs a whole number, got {}",
-                        other.kind()
-                    )),
+                    (Kind::Integer, _) if name == "item" => Some(says::NOT_AN_ITEM.to_string()),
+                    (Kind::Integer, other) => Some(says::needs_whole_number(name, other.kind())),
                     (Kind::Text, Value::Text(_)) => None,
-                    (Kind::Text, other) => {
-                        Some(format!("`{name}` needs text, got {}", other.kind()))
-                    }
+                    (Kind::Text, other) => Some(says::needs_text(name, other.kind())),
                     (Kind::List { .. }, Value::List(_)) => None,
-                    (Kind::List { .. }, _) => Some("`for each` needs a list".to_string()),
+                    (Kind::List { .. }, other) => {
+                        Some(says::works_on("for each", "a list", other.kind()))
+                    }
                     _ => None,
                 };
                 if let Some(e) = wrong {
@@ -3934,10 +3921,9 @@ impl<'p> Runtime<'p, '_> {
                 if l.is_missing_at(fl.ty(val), vp) {
                     // Given the table and the value: drops them.
                     l.release_block(fl.ty(table), tp.read());
-                    return Err(Halt::Error(format!(
-                        "cannot keep `missing` in table `{}` (key \"{}\"); use `remove` to take a key out",
+                    return Err(Halt::Error(says::missing_in_table(
                         fl.tir.texts[name as usize].as_str(),
-                        fl.text(fr, key).as_str()
+                        fl.text(fr, key).as_str(),
                     )));
                 }
                 if let Kind::Optional {
@@ -4508,24 +4494,17 @@ unsafe fn fr_int(fr: *mut u8, at: u32) -> i64 {
 #[cold]
 #[inline(never)]
 fn index_failure(i: i64, n: usize) -> Halt {
-    Halt::Error(format!(
-        "no item number {i}: the list has {n} item(s), numbered from 1"
-    ))
+    Halt::Error(says::no_item(i, n))
 }
 
-/// The failure of integer arithmetic past the integers.
 /// How `div` or `rem` by `y` fails: by zero, or the least integer by -1.
 #[cold]
 #[inline(never)]
 fn div_rem_failure(name: &str, y: i64) -> Halt {
     match y {
-        0 => Halt::Error(format!("`{name}`: division by zero")),
-        _ => Halt::Error("number too large".into()),
+        0 => Halt::Error(says::divide_by_zero(name)),
+        _ => too_large(),
     }
-}
-
-fn too_large() -> Halt {
-    Halt::Error("number too large".into())
 }
 
 /// For each comparison, whether it holds when the first is less (bit 0),

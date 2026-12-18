@@ -31,7 +31,7 @@
 //! read it, it is only when nothing in between can fail or do anything.
 
 use super::code::TextFn;
-use super::{Runtime, has_fallback};
+use super::{Runtime, has_fallback, says};
 use crate::ast::*;
 use crate::types::{Type, TypeId, Types};
 use crate::value::{FieldSchema, Name, Schema, Text, Value, name};
@@ -2456,7 +2456,7 @@ impl<'p> Lower<'_, 'p, '_> {
                             "kind".to_string(),
                             Value::Choice(kind.into()),
                         )]))),
-                        None => Err(format!("cannot read `.{}` of an answer", f.name)),
+                        None => Err(says::field_of_answer(&f.name)),
                     };
                     match self.lookup(root) {
                         Some(slot) => {
@@ -3309,7 +3309,7 @@ impl<'p> Lower<'_, 'p, '_> {
                     let f = self.text(f);
                     one(self, Builtin::Sum(f), list)
                 }
-                None => self.fail("`sum` needs a field name"),
+                None => self.fail(says::needs_field_name("sum")),
             },
             ("read_file", [path]) => one(self, Builtin::ReadFile, path),
             ("first", [list]) => one(self, Builtin::First, list),
@@ -3363,9 +3363,9 @@ impl<'p> Lower<'_, 'p, '_> {
                     [] => None,
                     [f] => match field(f) {
                         Some(f) => Some(self.text(f)),
-                        None => return self.fail("`sort` needs a field name"),
+                        None => return self.fail(says::needs_field_name("sort")),
                     },
-                    _ => return self.fail("`sort` takes 1 or 2 values"),
+                    _ => return self.fail(says::SORT_VALUES),
                 };
                 one(self, Builtin::Sort(f), list)
             }

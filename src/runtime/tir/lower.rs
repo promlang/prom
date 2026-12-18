@@ -8,7 +8,7 @@
 //! the checker's, and where the type an operation gives and the type a
 //! place holds differ, the conversion is explicit ([`L::coerce`]).
 
-use super::super::{Runtime, has_fallback};
+use super::super::{Runtime, has_fallback, says};
 use super::*;
 use crate::ast::*;
 use crate::types::FlowTypes;
@@ -1908,7 +1908,7 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
     fn not_a_value(&mut self, e: &Expr, field: &str) -> Reg {
         let kind = e.as_qual().and_then(|q| self.rt.variant_kind(self.m, &q));
         let Some(kind) = kind else {
-            let msg = format!("cannot read `.{field}` of an answer");
+            let msg = says::field_of_answer(field);
             return self.fail(&msg, self.b.dyn_);
         };
         if let Some(t) = self.checked(e)
@@ -2009,7 +2009,7 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
                 self.dyn_op(DynOp::Field(k), vec![d], self.b.dyn_, why)
             }
             (Type::Optional(_), _) => {
-                let msg = self.text(&format!("cannot read `.{name}` of a missing value"));
+                let msg = self.text(&says::field_of_missing(name));
                 let n = self.narrow(b, msg);
                 self.field(n, name)
             }
@@ -2459,8 +2459,7 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
             ("sum" | "sort", [list, f]) => {
                 let a = self.expr(list);
                 let Some(name) = field(f) else {
-                    let msg = format!("`{fname}` needs a field name");
-                    return self.fail(&msg, self.b.dyn_);
+                    return self.fail(says::needs_field_name(fname), self.b.dyn_);
                 };
                 if let Type::List(item) = self.tyof(a)
                     && let Kind::Record { body, .. } = &self.layouts.get(*item).kind

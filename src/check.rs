@@ -4411,40 +4411,10 @@ const BUILTIN_FNS: &[&str] = &[
     "rem",
 ];
 
-/// How a message names a built-in: by the words of its phrase.
+/// How a message names a built-in: by the words of its phrase, as the
+/// errors of a run do.
 fn builtin_shown(name: &str) -> &str {
-    match name {
-        "count" => "count of",
-        "sum" => "sum of",
-        "length" => "length of",
-        "characters" => "characters of",
-        "part" => "characters a to b of",
-        "starts_with" => "starts with",
-        "ends_with" => "ends with",
-        "lines" => "lines of",
-        "split" => "split by",
-        "join" => "joined with",
-        "trim" => "trimmed",
-        "lower" => "lowercased",
-        "upper" => "uppercased",
-        "text_of" => "as text",
-        "number_of" => "as number",
-        "integer_of" => "as integer",
-        "first" => "first of",
-        "last" => "last of",
-        "read_file" => "read file",
-        "is_letter" => "is a letter",
-        "is_numeric" => "is a digit",
-        "is_mark" => "is a mark",
-        "normalize" => "normalized",
-        "decompose" => "decomposed",
-        "character_of" => "character of",
-        "keys" => "keys of",
-        "value_or" => "otherwise",
-        "sort" => "sorted",
-        "rem" => "mod",
-        other => other,
-    }
+    crate::runtime::says::phrase_words(name)
 }
 
 fn builtin_fn(name: &str) -> bool {

@@ -33,6 +33,7 @@ macro_rules! value {
 mod code;
 mod ir;
 mod native;
+pub(crate) mod says;
 pub mod tir;
 mod tvm;
 mod vm;
@@ -996,9 +997,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
             return self.vm_run(m, flow, inputs);
         }
         if self.depth >= MAX_DEPTH {
-            return Err(Halt::Error(format!(
-                "flows called each other more than {MAX_DEPTH} levels deep"
-            )));
+            return Err(Halt::Error(says::too_deep(MAX_DEPTH)));
         }
         for (i, v) in flow.inputs.iter().zip(&inputs) {
             if v.is_none() {
@@ -1122,9 +1121,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 let key = text_arg("set ...[...] to", self.eval(fr, key)?)?;
                 let v = self.eval(fr, value)?;
                 if matches!(v, Value::Missing) {
-                    return Err(Halt::Error(format!(
-                        "cannot keep `missing` in table `{name}` (key \"{key}\"); use `remove` to take a key out"
-                    )));
+                    return Err(Halt::Error(says::missing_in_table(name, &key)));
                 }
                 match slot.and_then(|s| fr.slots[s].as_mut()) {
                     // Copies the entries first if another name shares them.
@@ -1177,15 +1174,16 @@ impl<'p, 'a> Runtime<'p, 'a> {
                     match (matched, otherwise) {
                         (Some(b), _) | (None, Some(b)) => b,
                         (None, None) => {
-                            return Err(Halt::Error(format!("no `when` matched `{subject}`")));
+                            return Err(Halt::Error(says::no_when(subject)));
                         }
                     }
                 };
                 return self.block(fr, body);
             }
             St::ForEach { slot, iter, body } => {
-                let Value::List(items) = self.eval(fr, iter)? else {
-                    return Err(Halt::Error("`for each` needs a list".into()));
+                let v = self.eval(fr, iter)?;
+                let Value::List(items) = v else {
+                    return Err(Halt::Error(says::works_on("for each", "a list", v.kind())));
                 };
                 for item in items.iter() {
                     if let Next::Done(v) = self.round(fr, *slot, item.clone(), body)? {
@@ -1551,10 +1549,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
         let held;
         match value!(self, fr, e, held) {
             Value::Bool(b) => Ok(*b),
-            other => Err(Halt::Error(format!(
-                "a condition must be yes/no, got {}",
-                other.kind()
-            ))),
+            other => Err(Halt::Error(says::not_yes_no(other.kind()))),
         }
     }
 
@@ -1579,15 +1574,10 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 match value!(self, fr, base, held) {
                     Value::Record(r) => r.get_name(name).cloned().unwrap_or(Value::Missing),
                     Value::Missing => {
-                        return Err(Halt::Error(format!(
-                            "cannot read `.{name}` of a missing value"
-                        )));
+                        return Err(Halt::Error(says::field_of_missing(name)));
                     }
                     other => {
-                        return Err(Halt::Error(format!(
-                            "{} has no field `{name}`",
-                            other.kind()
-                        )));
+                        return Err(Halt::Error(says::no_field(other.kind(), name)));
                     }
                 }
             }
@@ -1613,10 +1603,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 match t {
                     Value::Table(t) => Value::Bool(t.contains_key(key.as_str())),
                     other => {
-                        return Err(Halt::Error(format!(
-                            "`has` needs a table, got {}",
-                            other.kind()
-                        )));
+                        return Err(Halt::Error(says::works_on("has", "a table", other.kind())));
                     }
                 }
             }
@@ -1628,16 +1615,10 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 match value!(self, fr, inner, held) {
                     // The least integer has no opposite: too large, as `-`
                     // of two integers says.
-                    Value::Int(n) => n
-                        .checked_neg()
-                        .map(Value::Int)
-                        .ok_or_else(|| Halt::Error("number too large".into()))?,
+                    Value::Int(n) => n.checked_neg().map(Value::Int).ok_or_else(too_large)?,
                     Value::Num(n) => Value::Num(-n),
                     other => {
-                        return Err(Halt::Error(format!(
-                            "`-` needs a number, got {}",
-                            other.kind()
-                        )));
+                        return Err(Halt::Error(says::works_on("-", "a number", other.kind())));
                     }
                 }
             }
@@ -1651,10 +1632,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
             Ex::Binary(BinOp::Add, l, r) => {
                 // Counting: two integers, nothing to take.
                 if let (Some(Value::Int(x)), Some(Value::Int(y))) = (lend(fr, l), lend(fr, r)) {
-                    return x
-                        .checked_add(*y)
-                        .map(Value::Int)
-                        .ok_or_else(|| Halt::Error("number too large".into()));
+                    return x.checked_add(*y).map(Value::Int).ok_or_else(too_large);
                 }
                 let a = self.eval(fr, l)?;
                 let held;
@@ -1725,9 +1703,10 @@ impl<'p, 'a> Runtime<'p, 'a> {
                     Value::List(items) => Ok(Value::Int(items.len() as i64)),
                     Value::Text(s) => Ok(Value::Int(s.char_len() as i64)),
                     Value::Table(t) => Ok(Value::Int(t.len() as i64)),
-                    other => Err(Halt::Error(format!(
-                        "`count` needs a list, text or a table, got {}",
-                        other.kind()
+                    other => Err(Halt::Error(says::works_on(
+                        "count",
+                        "a list, text or a table",
+                        other.kind(),
                     ))),
                 }
             }
@@ -1739,16 +1718,14 @@ impl<'p, 'a> Runtime<'p, 'a> {
                     Value::Table(t) => Ok(Value::list(
                         t.keys().map(|k| Value::Text(k.clone())).collect(),
                     )),
-                    other => Err(Halt::Error(format!(
-                        "`keys` needs a table, got {}",
-                        other.kind()
-                    ))),
+                    other => Err(Halt::Error(says::works_on("keys", "a table", other.kind()))),
                 }
             }
             Call::Sum(list, field) => {
                 let held;
-                let Value::List(items) = value!(self, fr, list, held) else {
-                    return Err(Halt::Error("`sum` needs a list".into()));
+                let v = value!(self, fr, list, held);
+                let Value::List(items) = v else {
+                    return Err(Halt::Error(says::works_on("sum", "a list", v.kind())));
                 };
                 let mut total = Value::Int(0);
                 for it in items.iter() {
@@ -1780,14 +1757,9 @@ impl<'p, 'a> Runtime<'p, 'a> {
                             items.last()
                         };
                         let pick = pick.cloned();
-                        pick.ok_or_else(|| {
-                            Halt::Error(format!("`{name}` of an empty list: the list has no items"))
-                        })
+                        pick.ok_or_else(|| Halt::Error(says::empty_list(name)))
                     }
-                    other => Err(Halt::Error(format!(
-                        "`{name}` needs a list, got {}",
-                        other.kind()
-                    ))),
+                    other => Err(Halt::Error(says::works_on(name, "a list", other.kind()))),
                 }
             }
             Call::Part(args) => {
@@ -1801,10 +1773,10 @@ impl<'p, 'a> Runtime<'p, 'a> {
                     Value::List(items) => Ok(Value::list(
                         items.iter().skip(skip).take(take).cloned().collect(),
                     )),
-                    other => {
-                        let t = text_ref("part", other)?;
+                    Value::Text(t) => {
                         Ok(Value::Text(t.chars_range(skip, skip.saturating_add(take))))
                     }
+                    other => Err(not_part(other)),
                 }
             }
             Call::Item(list, i) => {
@@ -1819,8 +1791,9 @@ impl<'p, 'a> Runtime<'p, 'a> {
             },
             Call::Sort(list, field) => {
                 let held;
-                let Value::List(items) = value!(self, fr, list, held) else {
-                    return Err(Halt::Error("`sort` needs a list".into()));
+                let v = value!(self, fr, list, held);
+                let Value::List(items) = v else {
+                    return Err(Halt::Error(says::works_on("sort", "a list", v.kind())));
                 };
                 sort(items, *field).map(Value::list)
             }
@@ -1960,11 +1933,7 @@ fn compare(op: BinOp, a: &Value, b: &Value) -> Result<bool, Halt> {
         BinOp::Ne => a != b,
         _ => {
             let (Some(x), Some(y)) = (a.as_f64(), b.as_f64()) else {
-                return Err(Halt::Error(format!(
-                    "cannot compare {} and {}",
-                    a.kind(),
-                    b.kind()
-                )));
+                return Err(Halt::Error(says::cannot_compare(a.kind(), b.kind())));
             };
             match op {
                 BinOp::Lt => x < y,
@@ -2010,18 +1979,12 @@ fn sort(items: &[Value], field: Option<&str>) -> Result<Vec<Value>, Halt> {
             (None, v) => v.clone(),
             (Some(f), Value::Record(r)) => r.get(f).cloned().unwrap_or(Value::Missing),
             (Some(_), other) => {
-                return Err(Halt::Error(format!(
-                    "`sort` with a field needs records, got {}",
-                    other.kind()
-                )));
+                return Err(Halt::Error(says::sort_needs_records(other.kind())));
             }
         };
         match k {
             Value::Text(_) | Value::Choice(_) | Value::Int(_) | Value::Num(_) => Ok(k),
-            other => Err(Halt::Error(format!(
-                "`sort` puts text or numbers in order, got {}",
-                other.kind()
-            ))),
+            other => Err(Halt::Error(says::sort_what(other.kind()))),
         }
     };
     let mut keyed = Vec::with_capacity(items.len());
@@ -2043,21 +2006,33 @@ fn sort(items: &[Value], field: Option<&str>) -> Result<Vec<Value>, Halt> {
         },
     });
     if mixed {
-        return Err(Halt::Error(
-            "`sort` cannot put text and numbers in one order".into(),
-        ));
+        return Err(Halt::Error(says::SORT_MIXED.into()));
     }
     Ok(keyed.into_iter().map(|(_, v)| v).collect())
+}
+
+/// Whole-number arithmetic past the whole numbers.
+#[cold]
+#[inline(never)]
+pub(crate) fn too_large() -> Halt {
+    Halt::Error(says::TOO_LARGE.into())
+}
+
+/// `characters a to b of x` where `x` is not text or a list.
+#[cold]
+#[inline(never)]
+pub(crate) fn not_part(v: &Value) -> Halt {
+    Halt::Error(says::works_on("part", "text or a list", v.kind()))
 }
 
 /// `div(a, b)` and `rem(a, b)` on integers, rounding down: `div(-7, 2)` is
 /// -4 and `rem(-7, 2)` is 1, so `a` is always `div(a, b) * b + rem(a, b)`.
 fn div_rem(name: &str, a: i64, b: i64) -> Result<Value, Halt> {
     if b == 0 {
-        return Err(Halt::Error(format!("`{name}`: division by zero")));
+        return Err(Halt::Error(says::divide_by_zero(name)));
     }
     let (Some(q), Some(r)) = (a.checked_div(b), a.checked_rem(b)) else {
-        return Err(Halt::Error("number too large".into()));
+        return Err(too_large());
     };
     let (q, r) = if r != 0 && ((r < 0) != (b < 0)) {
         (q - 1, r + b)
@@ -2097,20 +2072,14 @@ fn add(a: Value, b: &Value) -> Result<Value, Halt> {
 fn text_arg(name: &str, v: Value) -> Result<Text, Halt> {
     match v {
         Value::Text(s) => Ok(s),
-        other => Err(Halt::Error(format!(
-            "`{name}` needs text, got {}",
-            other.kind()
-        ))),
+        other => Err(Halt::Error(says::needs_text(name, other.kind()))),
     }
 }
 
 fn text_ref<'v>(name: &str, v: &'v Value) -> Result<&'v Text, Halt> {
     match v {
         Value::Text(s) => Ok(s),
-        other => Err(Halt::Error(format!(
-            "`{name}` needs text, got {}",
-            other.kind()
-        ))),
+        other => Err(Halt::Error(says::needs_text(name, other.kind()))),
     }
 }
 
@@ -2121,10 +2090,7 @@ fn int_arg(name: &str, v: Value) -> Result<i64, Halt> {
 fn int_ref(name: &str, v: &Value) -> Result<i64, Halt> {
     match v {
         Value::Int(n) => Ok(*n),
-        other => Err(Halt::Error(format!(
-            "`{name}` needs a whole number, got {}",
-            other.kind()
-        ))),
+        other => Err(Halt::Error(says::needs_whole_number(name, other.kind()))),
     }
 }
 
@@ -2136,20 +2102,14 @@ fn text_list(items: impl Iterator<Item = Text>) -> Value {
 /// `list[i]`.
 fn item(list: &Value, i: &Value) -> Result<Value, Halt> {
     let (Value::List(items), &Value::Int(i)) = (list, i) else {
-        return Err(Halt::Error(
-            "only lists have numbered items, and the number must be whole".into(),
-        ));
+        return Err(Halt::Error(says::NOT_AN_ITEM.into()));
     };
     let n = items.len();
     usize::try_from(i)
         .ok()
         .and_then(|i| i.checked_sub(1))
         .and_then(|i| items.get(i).cloned())
-        .ok_or_else(|| {
-            Halt::Error(format!(
-                "no item number {i}: the list has {n} item(s), numbered from 1"
-            ))
-        })
+        .ok_or_else(|| Halt::Error(says::no_item(i, n)))
 }
 
 /// How many items to skip and take for `part(x, from, to)`, on text or a
@@ -2219,9 +2179,7 @@ fn text_builtin(name: &str, f: TextFn, args: &[&Value]) -> Result<Value, Halt> {
         TextFn::Split => {
             let (t, sep) = (text(0)?, text(1)?);
             if sep.is_empty() {
-                return Err(Halt::Error(
-                    "`split` needs a separator that is not empty; use `characters(t)` to split into characters".into(),
-                ));
+                return Err(Halt::Error(says::SPLIT_BY_EMPTY.into()));
             }
             match sep.as_bytes() {
                 // One ASCII character (most separators): one pass.
@@ -2231,7 +2189,11 @@ fn text_builtin(name: &str, f: TextFn, args: &[&Value]) -> Result<Value, Halt> {
         }
         TextFn::Join => {
             let Value::List(items) = arg(0) else {
-                return Err(Halt::Error("`join` needs a list of text".into()));
+                return Err(Halt::Error(says::works_on(
+                    "join",
+                    "a list of text",
+                    arg(0).kind(),
+                )));
             };
             let parts = items
                 .iter()
@@ -2246,9 +2208,10 @@ fn text_builtin(name: &str, f: TextFn, args: &[&Value]) -> Result<Value, Halt> {
             Value::Int(n) => Value::Text(Text::of_int(*n)),
             v @ (Value::Num(_) | Value::Bool(_)) => Value::text(v.to_string()),
             other => {
-                return Err(Halt::Error(format!(
-                    "`text_of` needs text, a number, yes/no or an answer, got {}",
-                    other.kind()
+                return Err(Halt::Error(says::works_on(
+                    "text_of",
+                    "text, a number, yes/no or an answer",
+                    other.kind(),
                 )));
             }
         },
@@ -2285,9 +2248,7 @@ fn text_builtin(name: &str, f: TextFn, args: &[&Value]) -> Result<Value, Halt> {
             match ch {
                 Some(c) => Value::text(c.to_string()),
                 None => {
-                    return Err(Halt::Error(format!(
-                        "`character_of`: {code} is not the number of a Unicode character"
-                    )));
+                    return Err(Halt::Error(says::not_a_character(code)));
                 }
             }
         }
@@ -2323,7 +2284,7 @@ fn char_test(f: TextFn, t: &str) -> bool {
 /// through a link) are refused, so a flow only ever sees its own project.
 fn read_project_file(p: &Project, rel: &str) -> Result<String, Halt> {
     let root = p.root.as_path();
-    let refuse = |why: &str| Halt::Error(format!("`read_file(\"{rel}\")`: {why}"));
+    let refuse = |why: &str| Halt::Error(says::read_file(rel, why));
     let given = Path::new(rel);
     if rel.is_empty() {
         return Err(refuse("the path is empty"));
@@ -2350,8 +2311,8 @@ fn read_project_file(p: &Project, rel: &str) -> Result<String, Halt> {
     if !real.starts_with(&real_root) {
         return Err(refuse("the path leads outside the project"));
     }
-    let bytes = std::fs::read(&real).map_err(|e| refuse(&format!("cannot read it: {e}")))?;
-    String::from_utf8(bytes).map_err(|_| refuse("the file is not UTF-8 text"))
+    let bytes = std::fs::read(&real).map_err(|e| refuse(&format!("can't read it: {e}")))?;
+    String::from_utf8(bytes).map_err(|_| refuse("the file is not text in UTF-8"))
 }
 
 /// The text of a file of the project: from memory for a project built in
@@ -2375,16 +2336,10 @@ fn arith(op: BinOp, a: &Value, b: &Value) -> Result<Value, Halt> {
             BinOp::Sub => x.checked_sub(*y),
             _ => x.checked_mul(*y),
         };
-        return r
-            .map(Value::Int)
-            .ok_or_else(|| Halt::Error("number too large".into()));
+        return r.map(Value::Int).ok_or_else(too_large);
     }
     let (Some(x), Some(y)) = (a.as_f64(), b.as_f64()) else {
-        return Err(Halt::Error(format!(
-            "cannot do arithmetic with {} and {}",
-            a.kind(),
-            b.kind()
-        )));
+        return Err(Halt::Error(says::cannot_count(op, a.kind(), b.kind())));
     };
     Ok(Value::Num(match op {
         BinOp::Add => x + y,
@@ -2392,7 +2347,7 @@ fn arith(op: BinOp, a: &Value, b: &Value) -> Result<Value, Halt> {
         BinOp::Mul => x * y,
         _ => {
             if y == 0.0 {
-                return Err(Halt::Error("division by zero".into()));
+                return Err(Halt::Error(says::divide_by_zero("/")));
             }
             x / y
         }

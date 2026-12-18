@@ -37,15 +37,10 @@ impl<'p> Runtime<'p, '_> {
                 let v = match lent(0) {
                     Value::Record(r) => r.get(name).cloned().unwrap_or(Value::Missing),
                     Value::Missing => {
-                        return Err(Halt::Error(format!(
-                            "cannot read `.{name}` of a missing value"
-                        )));
+                        return Err(Halt::Error(says::field_of_missing(name)));
                     }
                     other => {
-                        return Err(Halt::Error(format!(
-                            "{} has no field `{name}`",
-                            other.kind()
-                        )));
+                        return Err(Halt::Error(says::no_field(other.kind(), name)));
                     }
                 };
                 put(v);
@@ -65,10 +60,7 @@ impl<'p> Runtime<'p, '_> {
                 let v = match lent(0) {
                     Value::Table(t) => t.contains_key(key.as_str()),
                     other => {
-                        return Err(Halt::Error(format!(
-                            "`has` needs a table, got {}",
-                            other.kind()
-                        )));
+                        return Err(Halt::Error(says::works_on("has", "a table", other.kind())));
                     }
                 };
                 fl.set_bool(fr, dst, v);
@@ -76,10 +68,9 @@ impl<'p> Runtime<'p, '_> {
             DynOp::Add => {
                 let (x, y) = (lent(0), lent(1));
                 let v = match (x, y) {
-                    (Value::Int(x), Value::Int(y)) => x
-                        .checked_add(*y)
-                        .map(Value::Int)
-                        .ok_or_else(|| Halt::Error("number too large".into()))?,
+                    (Value::Int(x), Value::Int(y)) => {
+                        x.checked_add(*y).map(Value::Int).ok_or_else(too_large)?
+                    }
                     _ => add(x.clone(), y)?,
                 };
                 put(v);
@@ -89,16 +80,10 @@ impl<'p> Runtime<'p, '_> {
                 let v = match lent(0) {
                     // The least integer has no opposite: too large, as `-`
                     // of two integers says.
-                    Value::Int(n) => n
-                        .checked_neg()
-                        .map(Value::Int)
-                        .ok_or_else(|| Halt::Error("number too large".into()))?,
+                    Value::Int(n) => n.checked_neg().map(Value::Int).ok_or_else(too_large)?,
                     Value::Num(n) => Value::Num(-n),
                     other => {
-                        return Err(Halt::Error(format!(
-                            "`-` needs a number, got {}",
-                            other.kind()
-                        )));
+                        return Err(Halt::Error(says::works_on("-", "a number", other.kind())));
                     }
                 };
                 put(v);
@@ -168,9 +153,7 @@ impl<'p> Runtime<'p, '_> {
                 let name = text(k);
                 let key = text_ref("set ...[...] to", lent(0))?.clone();
                 if matches!(v, Value::Missing) {
-                    return Err(Halt::Error(format!(
-                        "cannot keep `missing` in table `{name}` (key \"{key}\"); use `remove` to take a key out"
-                    )));
+                    return Err(Halt::Error(says::missing_in_table(name, &key)));
                 }
                 match table {
                     Value::Table(mut t) => {
@@ -206,23 +189,21 @@ impl<'p> Runtime<'p, '_> {
                 Value::List(items) => Ok(Value::Int(items.len() as i64)),
                 Value::Text(s) => Ok(Value::Int(s.char_len() as i64)),
                 Value::Table(t) => Ok(Value::Int(t.len() as i64)),
-                other => Err(Halt::Error(format!(
-                    "`count` needs a list, text or a table, got {}",
-                    other.kind()
+                other => Err(Halt::Error(says::works_on(
+                    "count",
+                    "a list, text or a table",
+                    other.kind(),
                 ))),
             },
             ("keys", [x]) => match x {
                 Value::Table(t) => Ok(Value::list(
                     t.keys().map(|k| Value::Text(k.clone())).collect(),
                 )),
-                other => Err(Halt::Error(format!(
-                    "`keys` needs a table, got {}",
-                    other.kind()
-                ))),
+                other => Err(Halt::Error(says::works_on("keys", "a table", other.kind()))),
             },
             ("sum", [list, field]) => {
                 let Value::List(items) = list else {
-                    return Err(Halt::Error("`sum` needs a list".into()));
+                    return Err(Halt::Error(says::works_on("sum", "a list", list.kind())));
                 };
                 let field = text_ref("sum", field)?.as_str();
                 let mut total = Value::Int(0);
@@ -246,14 +227,10 @@ impl<'p> Runtime<'p, '_> {
                     } else {
                         items.last()
                     };
-                    pick.cloned().ok_or_else(|| {
-                        Halt::Error(format!("`{name}` of an empty list: the list has no items"))
-                    })
+                    pick.cloned()
+                        .ok_or_else(|| Halt::Error(says::empty_list(name)))
                 }
-                other => Err(Halt::Error(format!(
-                    "`{name}` needs a list, got {}",
-                    other.kind()
-                ))),
+                other => Err(Halt::Error(says::works_on(name, "a list", other.kind()))),
             },
             ("part", [v, from, to]) => {
                 let from = int_ref("part", from)?;
@@ -263,16 +240,16 @@ impl<'p> Runtime<'p, '_> {
                     Value::List(items) => Ok(Value::list(
                         items.iter().skip(skip).take(take).cloned().collect(),
                     )),
-                    other => {
-                        let t = text_ref("part", other)?;
+                    Value::Text(t) => {
                         Ok(Value::Text(t.chars_range(skip, skip.saturating_add(take))))
                     }
+                    other => Err(not_part(other)),
                 }
             }
             ("item", [list, i]) => item(list, i),
             ("sort", [list, rest @ ..]) if rest.len() <= 1 => {
                 let Value::List(items) = list else {
-                    return Err(Halt::Error("`sort` needs a list".into()));
+                    return Err(Halt::Error(says::works_on("sort", "a list", list.kind())));
                 };
                 let field = match rest {
                     [f] => Some(text_ref("sort", f)?.as_str()),

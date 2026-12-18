@@ -664,7 +664,7 @@ fn unicode_character_builtins() {
     for bad in [-1, 0xD800, 0x110000] {
         let err = run_flow("character_of", flow, "f", &[("n", Value::Int(bad))]).unwrap_err();
         assert!(
-            matches!(&err, Halt::Error(e) if e.contains("not the number of a Unicode character")),
+            matches!(&err, Halt::Error(e) if *e == format!("`character of`: {bad} is not the number of any Unicode character")),
             "{bad}: {err:?}"
         );
     }
@@ -682,7 +682,7 @@ fn items_are_numbered_from_one() {
     for i in [0, 3, -1] {
         let err = run_flow("item_bad", flow, "f", &[("i", Value::Int(i))]).unwrap_err();
         assert!(
-            matches!(&err, Halt::Error(e) if e.contains(&format!("no item number {i}")) && e.contains("numbered from 1")),
+            matches!(&err, Halt::Error(e) if *e == format!("there is no item {i}: the list has 2 items, numbered from 1 to 2")),
             "{err:?}"
         );
     }
@@ -712,7 +712,10 @@ fn read_file_stays_inside_the_project() {
         ("data/../../outside.txt", "no `..`"),
         ("/etc/hosts", "not absolute"),
         ("data/nothing.txt", "no such file"),
-        ("bad.bin", "not UTF-8"),
+        (
+            "bad.bin",
+            "`read file \"bad.bin\"`: the file is not text in UTF-8",
+        ),
         ("", "empty"),
     ] {
         let err = run(path).unwrap_err();
@@ -1123,7 +1126,7 @@ flow empty items as list of text, gives text:
     assert_eq!(run(3, 2), texts(&["p", "m"]));
     let err = run_flow("list_part", flow, "empty", &[("items", texts(&[]))]).unwrap_err();
     assert!(
-        matches!(&err, Halt::Error(e) if e.contains("empty list")),
+        matches!(&err, Halt::Error(e) if e.contains("the list is empty")),
         "{err:?}"
     );
 }
@@ -2086,8 +2089,14 @@ flow f, gives list of text:
         ])
     );
     for (expr, want) in [
-        ("1 div 0", "`div`: division by zero"),
-        ("1 mod 0", "`rem`: division by zero"),
+        (
+            "1 div 0",
+            "`a div b`: can't divide by zero (the number after `div` is 0)",
+        ),
+        (
+            "1 mod 0",
+            "`a mod b`: can't divide by zero (the number after `mod` is 0)",
+        ),
     ] {
         let out = run_flow(
             "division_by_zero",

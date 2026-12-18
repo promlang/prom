@@ -15,7 +15,7 @@
 //! Nothing here changes what a program does: errors are the same, at the
 //! same moment, with the same message.
 
-use super::{Runtime, has_fallback};
+use super::{Runtime, has_fallback, says};
 use crate::ast::*;
 use crate::value::{Name, Schema, Value, name};
 use std::collections::{BTreeMap, HashMap};
@@ -624,7 +624,7 @@ impl<'p> Compiler<'_, 'p, '_> {
                             "kind".to_string(),
                             Value::Choice(kind.into()),
                         )]))),
-                        None => Err(format!("cannot read `.{}` of an answer", f.name)),
+                        None => Err(says::field_of_answer(&f.name)),
                     };
                     match self.lookup(root) {
                         Some(slot) => Ex::Field {
@@ -746,7 +746,7 @@ impl<'p> Compiler<'_, 'p, '_> {
             ("keys", [x]) => Call::Keys(self.boxed(x)),
             ("sum", [list, f]) => match field(f) {
                 Some(f) => Call::Sum(self.boxed(list), f),
-                None => return Ex::Fail("`sum` needs a field name".into()),
+                None => return Ex::Fail(says::needs_field_name("sum").into()),
             },
             ("read_file", [path]) => Call::ReadFile(self.boxed(path)),
             ("first", [list]) => Call::First(self.boxed(list)),
@@ -761,9 +761,9 @@ impl<'p> Compiler<'_, 'p, '_> {
                     [] => None,
                     [f] => match field(f) {
                         Some(f) => Some(f),
-                        None => return Ex::Fail("`sort` needs a field name".into()),
+                        None => return Ex::Fail(says::needs_field_name("sort").into()),
                     },
-                    _ => return Ex::Fail("`sort` takes 1 or 2 values".into()),
+                    _ => return Ex::Fail(says::SORT_VALUES.into()),
                 };
                 Call::Sort(self.boxed(list), f)
             }

@@ -526,11 +526,11 @@ unsafe extern "C" fn k_fail(ctx: *mut Ctx, env: *const Env, what: i64, a: i64, b
     let fl = o.flow();
     let l = &o.prog.layouts;
     let msg = match what {
-        fail::TOO_LARGE => "number too large".to_string(),
-        fail::INDEX => format!("no item number {a}: the list has {b} item(s), numbered from 1"),
+        fail::TOO_LARGE => says::TOO_LARGE.to_string(),
+        fail::INDEX => says::no_item(a, b as usize),
         fail::TEXT => fl.tir.texts[a as usize].to_string(),
-        fail::THERE => "a value the checker found is there is missing".to_string(),
-        fail::DIV_ZERO => format!("`{}`: division by zero", if a == 0 { "div" } else { "rem" }),
+        fail::THERE => says::THERE.to_string(),
+        fail::DIV_ZERO => says::divide_by_zero(if a == 0 { "div" } else { "rem" }),
         fail::DEEP => return o.c.halt = Some(too_deep()),
         fail::OPTION => {
             let Kind::Variant(v) = &l.get(fl.ty(a as Reg)).kind else {
@@ -538,11 +538,7 @@ unsafe extern "C" fn k_fail(ctx: *mut Ctx, env: *const Env, what: i64, a: i64, b
             };
             let opt = &v.options[(b >> 32) as usize];
             let f = &opt.body.fields[(b & 0xffff_ffff) as usize];
-            format!(
-                "cannot read `.{}`: the value is not `{}`",
-                f.name.as_str(),
-                opt.name.as_str()
-            )
+            says::not_that_option(f.name.as_str(), opt.name.as_str())
         }
         _ => unreachable!("a failure of generated code"),
     };

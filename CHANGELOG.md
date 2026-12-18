@@ -55,6 +55,21 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   `run` in parentheses was allowed there. `prom fmt` moves it out.
 - The checker's messages name the phrases (`` `count of` needs a list,
   text or a table ``, `` turn it into text with `n as text` ``).
+- A run that stops with an error says so in plain words and names the
+  phrase the program wrote, not the built-in's name inside prom
+  (PROM-117, spec/errors.md "When a run stops"): `` `a mod b`: can't
+  divide by zero (the number after `mod` is 0) `` (was `` `rem`: division
+  by zero ``), `` `first of`: the list is empty, so it has no first item
+  ``, `there is no item 4: the list has 3 items, numbered from 1 to 3`,
+  `` `split by`: the separator is empty text ("") ... use `characters of
+  t` ``, `` `read file "x.txt"`: ... `` (was `` `read_file("x.txt")` ``),
+  `` `sorted` works on a list, but this is a whole number `` (was `` `sort`
+  needs a list ``), `` `as text` works on ... `` (was `` `text_of` needs
+  ... ``), and the others. Every engine (`vm`, `native`, `vm-dyn`,
+  `native-dyn`, `tree`, the playground) takes the text from one place,
+  `src/runtime/says.rs`; native code gets it from the kernel, never from
+  text in the generated code. The checker names the phrases from the
+  same table. Only the paths that fail changed: no change of speed.
 - The selfhost programs are compiled when prom is built and linked into
   the binary (PROM-116, spec/typed.md §6.50): their typed program and, for
   `native`, their machine code, made by `build.rs` with the sources of

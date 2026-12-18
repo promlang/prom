@@ -138,7 +138,7 @@ ok: 0 errors, 0 warnings
 - [`spec/core.md`](spec/core.md): core specification (spec version 0.1)
 - [`spec/stability.md`](spec/stability.md): what stays compatible during 0.x, how breaking changes are made, and reserved words
 - [`spec/cheatsheet.md`](spec/cheatsheet.md): quick reference
-- [`spec/errors.md`](spec/errors.md): `prom check` error codes
+- [`spec/errors.md`](spec/errors.md): `prom check` error codes, and what a run says when it stops
 - [`spec/providers.md`](spec/providers.md): how prom talks to AI providers
 - [`spec/trace.md`](spec/trace.md): trace files, `prom trace` and `prom replay`
 - [`spec/serve.md`](spec/serve.md): `prom serve`, the flows of a project over HTTP

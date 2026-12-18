@@ -173,9 +173,7 @@ impl<'p> Runtime<'p, '_> {
                     let n = list_len(b);
                     if n == 0 {
                         let name = if f == KFn::First { "first" } else { "last" };
-                        return Err(Halt::Error(format!(
-                            "`{name}` of an empty list: the list has no items"
-                        )));
+                        return Err(Halt::Error(says::empty_list(name)));
                     }
                     let k = if f == KFn::First { 0 } else { n - 1 };
                     let size = l.get(item).size;
