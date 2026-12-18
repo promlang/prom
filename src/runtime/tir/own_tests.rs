@@ -602,8 +602,9 @@ fn the_count_balance_refuses_one_count_changed() {
         }
     };
     with_fixture(|_, layouts, tirs| each(&tirs, layouts, usize::MAX));
-    let sh = crate::selfhost::selfhost();
-    let rt = Runtime::new(&sh.project, &NoAi);
+    // The selfhost programs with their flows' bodies (the project they
+    // run in has only their declarations).
+    let rt = Runtime::new(crate::selfhost::whole(), &NoAi);
     let layouts = Layouts::new(rt.checked_types());
     let (tirs, _) = rt.tir_owned_all(&layouts);
     let limit = if cfg!(debug_assertions) {

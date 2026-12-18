@@ -30,9 +30,11 @@ cranelift-native = { version = "0.138", optional = true }
 # `prom build`: native code written to an object file, linked by `cc`.
 cranelift-object = { version = "0.138", optional = true }
 
-# `build.rs` reads the selfhost programs with the lexer of `src/`.
+# `build.rs` compiles the selfhost programs with the sources of `src/`,
+# built for the machine that builds prom, and links them into `prom`
+# (spec/typed.md §6.50).
 [build-dependencies]
-unicode-normalization = "0.1.26"
+prom-stage0 = { path = "stage0" }
 
 [features]
 default = ["native"]
@@ -51,6 +53,9 @@ members = [".", "providers/anthropic", "providers/claude-code", "playground", "r
 # `rt` (libprom_rt.a, the runtime `prom build` links) is built on demand:
 # `cargo build -p prom-rt`. It is a large static library, so plain builds skip it.
 default-members = [".", "providers/anthropic", "providers/claude-code"]
+# `stage0` builds the library's own sources again, for `build.rs`: not a
+# member, so `--workspace` does not check or test them twice.
+exclude = ["stage0"]
 
 [profile.release]
 lto = true

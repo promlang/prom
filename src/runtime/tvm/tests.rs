@@ -717,7 +717,11 @@ flow held_parse codes as list of text, gives list of text:
 "#;
 
 fn project() -> Project {
-    let (p, diags) = from_memory(&[("main.prom", SRC)]);
+    project_of(SRC)
+}
+
+fn project_of(src: &str) -> Project {
+    let (p, diags) = from_memory(&[("main.prom", src)]);
     assert!(
         diags.is_empty(),
         "{:?}",
@@ -1147,10 +1151,12 @@ fn operations_are_small() {
 /// and shared, lists grown, tables, a widened structural record, choices
 /// with fields in place and in blocks, texts long and short, calls and a
 /// failure that unwinds,
-/// flows that run themselves.
+/// flows that run themselves. Each runs too on the program linked as
+/// `build.rs` links the selfhost programs' into prom (spec/typed.md §6.50).
 #[test]
 fn miri_flows_run_typed() {
     let p = project();
+    let linked = linked_project();
     let int = |n: i64| Value::Int(n);
     let text = |s: &str| Value::text(s);
     let rec = |f: Vec<(&str, Value)>| {
@@ -1383,7 +1389,42 @@ fn miri_flows_run_typed() {
         let want = run(&p, Engine::VmDyn, flow, &inputs, true);
         let got = run(&p, Engine::Vm, flow, &inputs, true);
         assert!(same(&want, &got), "{flow}: {want:?} / {got:?}");
+        if flow != "together_ask" {
+            let got = run(&linked, Engine::Vm, flow, &inputs, true);
+            assert!(same(&want, &got), "{flow} linked: {want:?} / {got:?}");
+        }
     }
+}
+
+/// The project of [`SRC`] but `together_ask` (a program that asks is not
+/// linked) on its program written by `linked::write` and read back, as
+/// `build.rs` links the selfhost programs' into prom (spec/typed.md
+/// §6.50). The bytes are kept in a static, as in the binary.
+fn linked_project() -> Project {
+    fn src() -> String {
+        let at = SRC.find("flow together_ask").expect("the flow that asks");
+        let end = at + SRC[at..].find("\n\n").expect("its end");
+        format!("{}{}", &SRC[..at], &SRC[end..])
+    }
+    fn whole() -> &'static Project {
+        static WHOLE: std::sync::OnceLock<Project> = std::sync::OnceLock::new();
+        WHOLE.get_or_init(|| project_of(&src()))
+    }
+    static BYTES: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    let bytes = BYTES.get_or_init(|| {
+        let made = project_of(&src());
+        let rt = Runtime::new(&made, &FirstOption);
+        super::linked::write(&rt, rt.typed_program()).expect("a program to link")
+    });
+    let p = project_of(&src());
+    p.shapes
+        .link(crate::runtime::Linked::new(bytes, &[], None, whole));
+    let linked = Runtime::new(&p, &FirstOption)
+        .typed_program()
+        .linked
+        .is_some();
+    assert!(linked, "the program read, not made");
+    p
 }
 
 /// Lists of records given back by runs of one runtime, each run on a

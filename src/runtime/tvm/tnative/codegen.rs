@@ -5346,6 +5346,16 @@ fn float_cc(op: CmpOp) -> FloatCC {
 /// The words of the flow's constants that are not plain bytes (a long
 /// text, a `dyn` value, `missing` as a `dyn`): views of the TIR's
 /// constants, made again where the code runs (they hold its addresses).
+/// Whether constant `c` is in its flow's pool ([`pool_of`]): one whose
+/// words hold a pointer.
+pub(super) fn pooled(c: &Konst) -> bool {
+    match c {
+        Konst::Text(t) => t.words().is_none(),
+        Konst::Dyn(_) | Konst::Missing => true,
+        _ => false,
+    }
+}
+
 pub(super) fn pool_of(consts: &[Konst]) -> Pool {
     type W = std::mem::MaybeUninit<u64>;
     let mut words: Vec<W> = vec![];

@@ -48,6 +48,8 @@ pub(crate) use tvm::KeptAhead;
 pub use tvm::compile_in_background;
 pub use tvm::count_blocks;
 #[cfg(not(target_arch = "wasm32"))]
+pub(crate) use tvm::linked::{Built as LinkedBuilt, build as build_linked};
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use tvm::{GivenTyped, TakenTyped};
 pub use vm::Engine;
 
@@ -216,6 +218,54 @@ pub struct Shapes {
     /// program, when it was made here rather than read
     /// ([`Runtime::keep_program`]).
     to_keep: Mutex<Option<tvm::ToKeep>>,
+    /// The program of this project linked into prom, when it is (the
+    /// selfhost programs', [`Shapes::link`], spec/typed.md §6.50).
+    linked: std::sync::OnceLock<Linked>,
+}
+
+/// A project's program linked into prom (spec/typed.md §6.50; never in
+/// the WebAssembly playground, which reads none): the bytes
+/// of its typed program (`tvm::linked`), of what its machine code needs
+/// and where that code is (`native` only), and the project with every
+/// tree, for a run that leaves the typed engines.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub(crate) struct Linked {
+    pub program: &'static [u8],
+    #[cfg_attr(not(prom_native), allow(dead_code))]
+    pub native: &'static [u8],
+    /// The first byte of the machine code linked into prom, if any.
+    #[cfg_attr(not(prom_native), allow(dead_code))]
+    pub code: Option<&'static u8>,
+    pub whole: fn() -> &'static Project,
+    /// The program read (and its code put in place) on a thread of its
+    /// own while the project is made.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub ahead: tvm::linked::Ahead,
+    /// The code put in place by `ahead`, until the engine takes it.
+    #[cfg(prom_native)]
+    pub native_read: Mutex<Option<Box<tvm::Native>>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Linked {
+    /// The program of `program`, its machine code (`native`, `code`) and
+    /// the project with every tree (`whole`): starts reading the program.
+    pub fn new(
+        program: &'static [u8],
+        native: &'static [u8],
+        code: Option<&'static u8>,
+        whole: fn() -> &'static Project,
+    ) -> Linked {
+        Linked {
+            program,
+            native,
+            code,
+            whole,
+            ahead: tvm::linked::Ahead::start(program, native, code),
+            #[cfg(prom_native)]
+            native_read: Mutex::new(None),
+        }
+    }
 }
 
 impl Shapes {
@@ -295,6 +345,19 @@ impl Shapes {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn read_program_ahead(&self, ahead: tvm::KeptAhead) {
         *self.kept_ahead.lock().unwrap_or_else(|e| e.into_inner()) = Some(ahead);
+    }
+
+    /// Runs this project on the program `linked` into prom, not one made
+    /// from its trees (spec/typed.md §6.50): the selfhost programs'. Set
+    /// before the first run; a later call changes nothing.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) fn link(&self, linked: Linked) {
+        let _ = self.linked.set(linked);
+    }
+
+    /// The program of this project linked into prom, if it is.
+    pub(crate) fn linked(&self) -> Option<&Linked> {
+        self.linked.get()
     }
 
     /// Where the code of this project's flows is kept, if it is kept apart
@@ -873,6 +936,25 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 .join()
                 .unwrap_or_else(|_| Err(Halt::Error("the run crashed".into())))
         })
+    }
+
+    /// [`Runtime::run`] on this thread, for a caller on a thread with at
+    /// least as much stack as `run` gives its own (the selfhost programs',
+    /// `selfhost::on_large_stack`): no thread is started.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn run_here(
+        &mut self,
+        m: usize,
+        flow: &'p FlowDecl,
+        given: HashMap<String, Value>,
+    ) -> Result<Value, Halt> {
+        let inputs: Vec<Option<Value>> = flow
+            .inputs
+            .iter()
+            .map(|i| given.get(&i.name.name).cloned())
+            .collect();
+        drop(given);
+        self.run_flow(m, flow, inputs)
     }
 
     /// `flow` made ready to run, the first time it runs.

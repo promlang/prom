@@ -55,6 +55,18 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   `run` in parentheses was allowed there. `prom fmt` moves it out.
 - The checker's messages name the phrases (`` `count of` needs a list,
   text or a table ``, `` turn it into text with `n as text` ``).
+- The selfhost programs are compiled when prom is built and linked into
+  the binary (PROM-116, spec/typed.md §6.50): their typed program and, for
+  `native`, their machine code, made by `build.rs` with the sources of
+  `src/` (`stage0/`). `prom check --selfhost` reads nothing from the user's
+  cache for them and verifies and compiles nothing: on `examples/shop`
+  (M1 Max, best of 31) 11.4 → 7.6 ms warm (the Rust front end 4.1), the
+  first command with an empty user cache 139 → 7.0 ms, `vm` 12.2 → 10.8
+  ms. The binary is 2.0 MB larger (12.0 MB) and a clean release build
+  12 s longer (86 → 99 s). On a target that is not 64-bit little-endian,
+  without `native`, or with debug assertions set otherwise than the build
+  script's, a build warning says what is not linked and prom makes it
+  when it first runs, as before; `PROM_SELFHOST_LINKED=0` does the same.
 
 ### Deprecated
 

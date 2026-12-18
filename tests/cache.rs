@@ -450,81 +450,48 @@ fn processes_filling_one_cache_at_once_leave_it_whole() {
     }
 }
 
-/// The selfhost programs' typed program in the user's cache (spec/typed.md
-/// §6.10): a missing, cut, changed, old or another build's entry is a miss
-/// on the typed engines, the report is the same as without it, and the
-/// entry is written again, the same bytes; a good one is read.
+/// The selfhost programs' typed program and machine code, linked into prom
+/// when it was built (spec/typed.md §6.50): `prom check --selfhost` reads
+/// nothing from the user's cache and writes nothing to it, from its first
+/// run, on `vm` and on `native`; its report is the dynamic engine's, and
+/// the one of the program made and compiled when it runs
+/// (`PROM_SELFHOST_LINKED=0`).
 #[test]
-fn bad_typed_program_entries_are_misses() {
+fn the_selfhost_programs_linked_into_prom_need_no_cache() {
     let dir = support();
-    let user = TempDir::new_in(Path::new(env!("CARGO_TARGET_TMPDIR")), "prom-typed-program");
-    let run = |engine: &str| {
-        let out = Command::new(env!("CARGO_BIN_EXE_prom"))
-            .args(["check", "--selfhost", "--json", "--no-cache", "."])
+    let user = TempDir::new_in(Path::new(env!("CARGO_TARGET_TMPDIR")), "prom-linked");
+    let run = |engine: &str, linked: bool| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_prom"));
+        c.args(["check", "--selfhost", "--json", "--no-cache", "."])
             .current_dir(&dir)
             .env("NO_COLOR", "1")
             .env("PROM_ENGINE", engine)
             .env("PROM_CACHE_DIR", &user)
-            .env("PROM_TYPED_STATS", "1")
-            .output()
-            .unwrap();
-        let read = String::from_utf8_lossy(&out.stderr)
-            .contains("the flows kept with the program: read and verified");
-        ((out.stdout, out.status.code()), read)
+            .env("PROM_NATIVE_BACKGROUND", "0")
+            .env("PROM_TYPED_STATS", "1");
+        if !linked {
+            c.env("PROM_SELFHOST_LINKED", "0");
+        }
+        let out = c.output().unwrap();
+        let stats = String::from_utf8_lossy(&out.stderr).to_string();
+        ((out.stdout, out.status.code()), stats)
     };
-    let typed = || {
-        let mut e: Vec<PathBuf> = entries(&user)
-            .into_iter()
-            .filter(|e| {
-                e.parent()
-                    .and_then(|d| d.parent())
-                    .is_some_and(|d| d.ends_with("typed"))
-            })
-            .collect();
-        e.sort();
-        e
-    };
-    let (want, _) = run("vm-dyn");
+    let (want, _) = run("vm-dyn", true);
     for engine in ["vm", "native"] {
         let _ = std::fs::remove_dir_all(&user);
-        assert_eq!(run(engine), (want.clone(), false), "{engine}, none kept");
-        let e = typed();
-        assert_eq!(e.len(), 1, "{engine}: one entry");
-        let good = std::fs::read(&e[0]).unwrap();
-        assert_eq!(run(engine), (want.clone(), true), "{engine}, kept");
-        for how in 0..8 {
-            match how {
-                6 => {
-                    let mut b = good.clone();
-                    b[11] = b'3';
-                    std::fs::write(&e[0], b).unwrap();
-                }
-                7 => {
-                    // Another build of prom: another key, in the entry.
-                    let mut b = good.clone();
-                    let at = b.windows(7).position(|w| w == b"sources").unwrap();
-                    b[at] = b'S';
-                    std::fs::write(&e[0], b).unwrap();
-                }
-                _ => corrupt(&e[0], how),
-            }
-            assert_eq!(
-                run(engine),
-                (want.clone(), false),
-                "{engine}, broken with {how}"
-            );
-            if how == 4 {
-                std::fs::remove_dir(&e[0]).unwrap();
-                std::fs::write(&e[0], &good).unwrap();
-                continue;
-            }
-            assert_eq!(
-                std::fs::read(&e[0]).unwrap(),
-                good,
-                "{engine}: written again after {how}"
-            );
-            assert_eq!(run(engine), (want.clone(), true), "{engine}, after {how}");
+        let (got, stats) = run(engine, true);
+        assert_eq!(got, want, "{engine}, linked");
+        assert!(
+            stats.contains("flows linked into prom"),
+            "{engine}: {stats}"
+        );
+        if engine == "native" && cfg!(feature = "native") {
+            assert!(stats.contains("linked into prom) in"), "{engine}: {stats}");
         }
+        assert!(entries(&user).is_empty(), "{engine}: nothing kept");
+        let (got, stats) = run(engine, false);
+        assert_eq!(got, want, "{engine}, made when it runs");
+        assert!(!stats.contains("linked into prom"), "{engine}: {stats}");
     }
     let _ = std::fs::remove_dir_all(&user);
 }
@@ -548,6 +515,9 @@ fn bad_native_code_packs_are_misses() {
             .env("PROM_NATIVE_BACKGROUND", "0")
             .env("PROM_CACHE_DIR", &user)
             .env("PROM_TYPED_STATS", "1")
+            // Their code compiled when they run, not the code linked into
+            // prom (spec/typed.md §6.50).
+            .env("PROM_SELFHOST_LINKED", "0")
             .output()
             .unwrap();
         let whole = String::from_utf8_lossy(&out.stderr).contains("the program's code read whole");
@@ -635,6 +605,9 @@ fn the_first_selfhost_check_keeps_the_whole_code() {
             .env_remove("PROM_NATIVE_BACKGROUND")
             .env("PROM_CACHE_DIR", &user)
             .env("PROM_TYPED_STATS", "1")
+            // Their code compiled when they run, not the code linked into
+            // prom (spec/typed.md §6.50).
+            .env("PROM_SELFHOST_LINKED", "0")
             .output()
             .unwrap();
         let stats = String::from_utf8_lossy(&out.stderr).to_string();

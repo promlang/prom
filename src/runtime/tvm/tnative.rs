@@ -58,6 +58,7 @@ use std::time::Instant;
 
 mod align;
 mod codegen;
+pub(crate) mod linked;
 
 /// A word kept as it is, pointers with their provenance.
 type W = std::mem::MaybeUninit<u64>;
@@ -233,8 +234,13 @@ pub(crate) struct Native {
     #[allow(dead_code)]
     pools: Vec<Pool>,
     /// Each flow's instructions, all blocks in turn: an instruction the
-    /// code runs through the kernel is found by its number here.
-    insts: Vec<Box<[Inst]>>,
+    /// code runs through the kernel is found by its number here. Made the
+    /// first time the kernel runs one of the flow's.
+    insts: Box<[OnceLock<Box<[Inst]>>]>,
+    /// The constants of the flows whose pools point into them, when they
+    /// were read apart from the flows' TIR (code linked into prom).
+    #[allow(dead_code)]
+    consts: Vec<Vec<crate::runtime::tir::Konst>>,
     /// For each flow, how its inputs are given to its code, how many words
     /// of arguments that takes, and whether what it gives is returned in a
     /// machine register (spec/typed.md §6.20).
@@ -254,6 +260,18 @@ unsafe impl Send for Native {}
 unsafe impl Sync for Native {}
 
 impl Native {
+    /// The instructions of flow `k` of `prog`, all blocks in turn.
+    fn insts(&self, prog: &Program, k: usize) -> &[Inst] {
+        self.insts[k].get_or_init(|| {
+            prog.flows[k]
+                .tir
+                .blocks
+                .iter()
+                .flat_map(|b| b.code.iter().copied())
+                .collect()
+        })
+    }
+
     /// Stops the thread that compiles flows meanwhile, if there is one,
     /// and waits for it (what it was writing to the cache is written
     /// whole or not at all).
@@ -479,7 +497,7 @@ unsafe extern "C" fn k_slow(ctx: *mut Ctx, env: *const Env, fr: *mut u8, i: u64)
     // SAFETY: called by generated code with its context and env.
     let o = unsafe { on(ctx, env) };
     let fl = o.flow();
-    let inst = &o.native.insts[o.k][i as usize];
+    let inst = &o.native.insts(o.prog, o.k)[i as usize];
     let (rt, prog) = (o.rt, o.prog);
     status(o.c, || rt.tn_inst(prog, fl, fr, inst))
 }
@@ -1175,6 +1193,22 @@ impl<'p> Runtime<'p, '_> {
     /// The compiled flows of the project, compiled the first time.
     pub(in crate::runtime) fn tn_native(&self, prog: &'p Program) -> &'p Native {
         self.p.shapes.typed_native.get_or_init(|| {
+            // The code linked into prom (spec/typed.md §6.50).
+            if let Some(l) = self.p.shapes.linked()
+                && prog.linked.is_some()
+            {
+                let read = l
+                    .native_read
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .take();
+                if let Some(native) = read.or_else(|| linked::read(l.native, l.code?).map(Box::new))
+                    && native.envs.len() == prog.flows.len()
+                {
+                    linked::perf_map(prog, &native);
+                    return native;
+                }
+            }
             // The code is kept apart for a project that says so (the
             // selfhost programs), else where the process says.
             let root = match self.p.shapes.code_cache() {
@@ -1414,10 +1448,25 @@ pub(crate) fn generate(
     cx: &mut Context,
     fctx: &mut FunctionBuilderContext,
 ) -> Result<Machine, String> {
+    let speed = speed_isa(isa.flags().is_pic());
+    generate_at(isa, speed, prog, k, cx, fctx)
+}
+
+/// [`generate`], a flow [`at_speed`] optimized for `speed` (when there is
+/// one) and every flow lowered for `isa`: the same target at Cranelift's
+/// levels `speed` and `none`.
+fn generate_at(
+    isa: &dyn TargetIsa,
+    speed: Option<&dyn TargetIsa>,
+    prog: &Program,
+    k: usize,
+    cx: &mut Context,
+    fctx: &mut FunctionBuilderContext,
+) -> Result<Machine, String> {
     let fl = &prog.flows[k];
     let base = isa;
     let isa = match at_speed(fl) {
-        true => speed_isa(isa.flags().is_pic()).unwrap_or(isa),
+        true => speed.unwrap_or(isa),
         false => isa,
     };
     let pool = codegen::pool_of(&fl.tir.consts);
@@ -2441,17 +2490,6 @@ fn make_native(prog: &Program) -> Native {
         .iter()
         .map(|f| codegen::pool_of(&f.tir.consts))
         .collect();
-    let insts: Vec<Box<[Inst]>> = prog
-        .flows
-        .iter()
-        .map(|f| {
-            f.tir
-                .blocks
-                .iter()
-                .flat_map(|b| b.code.iter().copied())
-                .collect()
-        })
-        .collect();
     let calls: Vec<(Vec<Pass>, usize, bool)> = prog
         .flows
         .iter()
@@ -2460,26 +2498,40 @@ fn make_native(prog: &Program) -> Native {
             (passes, arity, codegen::gives_word(&prog.layouts, f))
         })
         .collect();
-    let mut envs: Box<[Env]> = prog
-        .flows
+    let code = vec![None; prog.flows.len()];
+    let flows: Vec<(usize, &[u32])> = prog.flows.iter().map(|f| (f.words, &*f.callees)).collect();
+    native_of(&flows, pools, calls, code, vec![])
+}
+
+/// The compiled program of `prog`, its flows' pools and calls made, and
+/// the code of each flow `code` has in place: the others run with
+/// [`k_interpreted`] until theirs is.
+fn native_of(
+    flows: &[(usize, &[u32])],
+    pools: Vec<Pool>,
+    calls: Vec<(Vec<Pass>, usize, bool)>,
+    code: Vec<Option<TFn>>,
+    consts: Vec<Vec<crate::runtime::tir::Konst>>,
+) -> Native {
+    let mut envs: Box<[Env]> = flows
         .iter()
         .enumerate()
-        .map(|(k, f)| Env {
-            code: AtomicUsize::new(INTERP[calls[k].1] as usize),
-            words: f.words as u64,
+        .map(|(k, &(words, _))| Env {
+            code: AtomicUsize::new(code[k].unwrap_or(INTERP[calls[k].1]) as usize),
+            words: words as u64,
             pool: pools[k].words.as_ptr(),
             callees: std::ptr::null(),
             flow: k as u32,
-            compiled: AtomicBool::new(false),
+            compiled: AtomicBool::new(code[k].is_some()),
             interp: INTERP[calls[k].1],
         })
         .collect();
+    let insts = flows.iter().map(|_| OnceLock::new()).collect();
     let base = envs.as_ptr();
-    let callees: Vec<Box<[*const Env]>> = prog
-        .flows
+    let callees: Vec<Box<[*const Env]>> = flows
         .iter()
-        .map(|f| {
-            f.callees
+        .map(|&(_, callees)| {
+            callees
                 .iter()
                 // SAFETY: a flow of the program.
                 .map(|&g| unsafe { base.add(g as usize) })
@@ -2494,6 +2546,7 @@ fn make_native(prog: &Program) -> Native {
         callees,
         pools,
         insts,
+        consts,
         calls,
         module: Mutex::new(None),
         worker: Mutex::new(None),

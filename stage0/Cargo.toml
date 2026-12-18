@@ -1,0 +1,38 @@
+[package]
+name = "prom-stage0"
+version = "0.15.0"
+edition = "2024"
+description = "The prom compiler as `build.rs` runs it: compiles the selfhost programs when prom is built"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/promlang/prom"
+publish = false
+
+# The very sources of the `prom` library, built a second time, for the
+# machine that builds prom: the root package's `build.rs` runs the front
+# end, the typed engines' lowering and Cranelift on the selfhost programs
+# with them, and links what they make into `prom` (spec/typed.md §6.50).
+[lib]
+name = "prom_stage0"
+path = "../src/lib.rs"
+test = false
+doctest = false
+
+# The dependencies of the `prom` library, the native engine on, with code
+# generators for both 64-bit targets the release binaries are built for
+# (`x86_64-apple-darwin` is built on an arm64 Mac).
+[dependencies]
+serde_json = "1.0.154"
+toml = "0.9"
+unicode-normalization = "0.1.26"
+lsp-server = "0.10"
+lsp-types = "0.97"
+cranelift-codegen = { version = "0.138", features = ["x86", "arm64"] }
+cranelift-frontend = "0.138"
+cranelift-jit = "0.138"
+cranelift-module = "0.138"
+cranelift-native = "0.138"
+cranelift-object = "0.138"
+
+[features]
+default = ["native"]
+native = []

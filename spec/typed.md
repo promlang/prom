@@ -9544,6 +9544,225 @@ without default features, and for the playground in WebAssembly; Miri
 on `tvm::tests::miri`, Stacked and Tree Borrows, and on `typed::tests`
 (values laid out with the layouts made without copies).
 
+### 6.50. The selfhost programs compiled when prom is built, and linked into it, as built (T50, PROM-116)
+
+After T49 the start of `prom check --selfhost` was still about 5 ms more
+than the Rust front end's on any project: each command read the selfhost
+programs' typed program from the user's cache, verified its 327 flows,
+loaded their machine code, and made the trees of 7,000 lines of
+`selfhost/`. The Rust front end does none of that: it is compiled and
+linked into `prom`. T50 does the same for the selfhost programs: they
+are compiled when prom is built, and their typed program and machine
+code are part of the binary. The targets: `examples/shop` warm and cold
+on `native` within 0.5 ms of the Rust front end; the first command with
+an empty user cache as fast as the ones after it; no output changed;
+`vm` not slower; every CI target built.
+
+**How prom is built.** `build.rs` depends on `prom-stage0` (`stage0/`),
+a package whose library is the very sources of `src/` (`path =
+"../src/lib.rs"`), built for the machine that builds prom; its own
+`build.rs` gives them empty selfhost files, so nothing of it is linked
+twice. The root `build.rs` calls `selfhost::linking::build` with the
+target cargo builds for (its triple, its target features, its pointer
+width and byte order, whether it has `native` and debug assertions):
+
+1. the selfhost programs are read with the Rust lexer and parser and
+   checked by the Rust checker, as when they ran in a process; their
+   trees go into `selfhost.ast` as before (`ParseCache::prebuilt`);
+2. their typed program is made as in a process (`typed_program`: the
+   checker's types, lowering, ownership, the verifier of §2.5) and
+   written (`tvm::linked::write`): the type table and the record types
+   it closes, then for each flow its mode, the flows it calls, the size
+   of its frame and its TIR in the form of the kept program (§6.10), and
+   which record types get a shape for their inputs;
+3. for `native`, each flow that runs typed is compiled by Cranelift for
+   the target (`tnative::linked::compile`, the flows on threads), at the
+   level a process compiles it at (`none`, or `speed` for the flows with
+   loops, §6.2.1), with the target's baseline features (those cargo builds
+   prom for: SSE2 on x86-64, NEON on arm64, not the machine's); the code
+   of all flows is laid out one after the other (`selfhost.code`, 1.3 MB),
+   and for each flow where its code starts, how it is called and the
+   constants it needs (only those kept in pools: long texts and `dyn`
+   values; the rest are in the code);
+4. `selfhost.image` holds, in this order, the trees of the files with
+   their declarations only (no flow's body: the program replaces them),
+   the program, the section of the code, and whether every flow runs
+   typed (556 KB on arm64).
+
+The code goes into prom's text by a `global_asm!` that `build.rs` writes
+(`selfhost_code.rs`): `.incbin` of `selfhost.code` at a symbol of its own
+(`prom_selfhost_code`, hidden), aligned as the flows ask, in `__TEXT` on
+Apple targets, `.text` on Windows, `.text.prom_selfhost` elsewhere. It
+needs no relocation: the code Cranelift makes for prom's flows calls the
+kernel, its constants and the flows it calls through the context and
+each flow's `Env`, never by an address in the code, which is why
+the code cache can already copy it to any address (§6.36). So
+the linker only places the bytes; the code is read-only and executable
+as the rest of prom's text, and no page is mapped or made executable at
+run time.
+
+**At run time** (`selfhost::load_selfhost`), on the typed engines:
+
+- a thread (`prom-linked`) reads the type table, makes the layouts and
+  reads each flow's mode, callees and frame; a flow's TIR and its
+  registers' slots are read the first time they are needed (`LazyTir`,
+  `LazySlots`): the typed VM needs the TIR of the flows it runs, the
+  native engine only that of the instructions it runs through the kernel
+  (about 30 flows on `examples/shop`);
+- for `native`, another thread (`prom-linked-code`) makes each flow's
+  `Env` point at its code in the binary and its constants' pools;
+- meanwhile the project the program runs in is made from the trees of
+  the declarations (`project::from_memory_trees`): its modules, records,
+  choices and the flows' signatures, which the program's types name and
+  the run's values are given by; the bodies are never decoded;
+- once the program is there, the shapes of the record types the flows'
+  inputs need are made from those declarations (`Read::program`).
+
+Nothing is read from or written to the user's cache for the selfhost
+programs, nothing is parsed, lowered, verified or compiled. The project
+with every tree (`selfhost::whole`, from `selfhost.ast`) is made only
+when something needs it: the dynamic engines (`vm-dyn`, `interp`), a
+flow that leaves the typed engines (`Entered::Closed`), which runs on
+the same declaration of that project (`dyn_run`), and tests.
+
+**Why trusting the linked program is sound.** The verifier (§2.5) and
+the checks of a kept program (§6.10) are there because the user's cache
+is outside the binary: another process, another build or a disk can
+change it, and a checksum only tells a cut or changed file from a whole
+one. The linked program is not read from outside: it is bytes of the
+binary, made by the same sources (`prom-stage0` is `src/` built for the
+building machine), verified once when they were made (step 2 runs the
+verifier, as for any program made in a process), and placed by the
+linker in read-only data and text, as the code of the Rust front end
+is. Anyone who can change them can change any instruction of prom. The
+same holds for the machine code: it is what the JIT would make of the
+same TIR for the same target, and it is trusted as the JIT's is. What
+the build could get wrong is what makes the code differ between the
+building machine and the target, and the build refuses those cases:
+
+- layouts are made by the build script with the building machine's
+  sizes: nothing is linked unless both the building machine and the
+  target are 64-bit and little-endian (every target the typed engines
+  run on); otherwise a `cargo:warning` says so and the selfhost
+  programs are made when they first run, as before T50;
+- code made with debug assertions checks more (`K::Track`):
+  machine code is linked only when the build script and prom are both
+  built with or both without them (a warning otherwise; the program is
+  still linked, its code compiled when it first runs);
+- no code is linked without the `native` feature, for a target that is
+  not 64-bit, under Miri, or when a flow cannot be compiled (a warning
+  names it); prom then compiles the code when the selfhost programs first
+  run and keeps it in the user's cache, as before (§6.49);
+- the WebAssembly playground links nothing (it has no selfhost programs).
+
+The verifier stays for everything that comes from a cache: kept
+programs of a user's projects (§6.10) and the packs of their machine
+code (§6.36) are read and verified as before, and so are the selfhost
+programs' when nothing is linked or `PROM_SELFHOST_LINKED=0`.
+
+**`PROM_SELFHOST_LINKED=0`** ignores what is linked: the program is
+made from the trees when the selfhost programs first run, the code
+compiled then and kept in the user's cache (§6.49). Tests use it to keep
+the cache's paths tested; `--selfhost=compare` gives the same with and
+without it. `PROM_NATIVE_OPT` set when prom runs changes only the code
+compiled then; set when prom is built, the linked code is compiled at
+that level (the build script runs again when it changes).
+
+**What was removed.** The selfhost programs' kept program and the
+thread that wrote it (`program_key`, `program_to_keep`), and the
+selfhost path of reading it ahead: the machinery stays for the user's
+own projects. `ParseCache::prebuilt` and the trees in `selfhost.ast`
+stay for the whole project.
+
+**Measured** against main (e5e5545), Apple M1 Max (10 cores), load 7,
+alternated, best and median of 31 (15 for an empty user cache), ms:
+
+| `prom check examples/shop` | main | T50 |
+|---|---|---|
+| Rust front end, warm | 4.14 / 4.62 | 4.13 / 4.76 |
+| `--selfhost`, `native`, warm | 11.36 / 12.25 | 7.64 / 8.49 |
+| `--selfhost`, `native`, empty user cache | 138.78 / 142.57 | 6.99 / 7.87 |
+| `--selfhost --no-cache`, `native`, empty user cache | 138.78 / 145.22 | 7.22 / 7.97 |
+| Rust front end, `--no-cache` | 4.11 / 4.51 | 3.87 / 4.61 |
+| `--selfhost`, `vm`, warm | 12.16 / 13.31 | 10.82 / 12.27 |
+| `--selfhost`, `vm`, empty user cache | 39.75 / 40.31 | 10.28 / 11.15 |
+| `prom --version` | 3.36 / 4.00 | 3.30 / 3.94 |
+
+The first command with an empty user cache is now the same as the ones
+after it (it was the slowest, compiling every flow); `vm` is faster.
+
+`scripts/bench.py` (`native` and `vm`, two rounds each, best): `prom
+check --selfhost --no-cache selfhost` 27.2 → 22.9 ms on `native` (the
+first run 163 → 25 ms) and 70.7 → 67.2 on `vm`, the Rust front end 19.0
+to 20.0. The 12 programs within 3% but `startup` on `native` (+15%),
+`records` on `native` (+7%) and `scan`, `descend`, `choices` (-4 to
+-10%); `startup` on both engines, `records` and `fib` on `native` timed
+again alternated (41 runs): within 1% (`startup` 6.07 → 6.00 ms,
+`records` 20.14 → 20.32, `fib` 32.38 → 32.35, best). The programs'
+own code is compiled and run as before.
+
+**Not reached**: `native` warm is 7.6 ms against 4.1, 3.5 ms more, not
+0.5. Profiled (`samply`, 300 commands, processor time per command): the
+run of the check 0.94 ms (of it 0.43 reading the TIR of the flows whose
+instructions run through the kernel, 0.11 the tables of `TypedReads`),
+the program read 0.82 (the layouts 0.44, the type table 0.23), the
+project of the declarations 0.58 (decoding the trees 0.50), the code put
+in place 0.39; the rest is threads started and joined and the process's
+own start, which grows with the work done. What is left, not done here:
+
+- the layouts and the type table as constant data, made by the build
+  script (a format of their own for `Layouts`, whose builder now makes
+  them from the types);
+- the instructions the kernel runs kept apart from the TIR, so the run
+  needs no TIR at all;
+- the declarations as constant data rather than trees decoded (the
+  types of the inputs and the records and choices are all the run
+  needs);
+- one thread fewer (the code put in place on the thread that reads the
+  program).
+
+**Build.** A clean `cargo build --release` (load 7): 86.3 → 98.6 s
+(+12.3 s; processor time 159 → 224 s); after touching `src/lib.rs`:
+70.9 → 79.5 s (the library is built twice, once for the
+target and once for the build script, and the build script compiles the
+selfhost programs: 0.3 s for the program and about 0.8 s for the code on
+threads, built with the build script's default `opt-level` 0). The
+binary: 10,040,272 → 12,040,720 bytes (+2.0 MB: 1.33 MB of code and the
+image of 0.56 MB). The playground builds `prom-stage0` too (a build
+dependency is built for every target) but links nothing.
+
+**Targets.** Built and run here: macOS arm64 (debug and release),
+macOS x86-64 cross-built on arm64 and run under Rosetta (code linked;
+`--selfhost=compare` the same on `selfhost/` and `examples/shop`,
+`scripts/native-smoke.sh` passes); `cargo build --lib` for
+`x86_64-unknown-linux-gnu` and `x86_64-pc-windows-msvc` (the
+`global_asm!` assembled, the code in the library); the playground
+(`wasm32-unknown-unknown`, nothing linked). Linux musl and arm64 and
+Windows linked and run in CI.
+
+**Tested.** `tvm::keep_tests`: a program written by `linked::write`
+and read back is the program made, flow for flow (the shapes of the
+inputs made later, so left out), and its flows run the same on `vm`
+and `native` on values made from their inputs' types; the selfhost
+programs' program linked into prom is the one made from `whole()`, and
+the project of their declarations has the declarations of the whole
+one. `tvm::tests::miri_flows_run_typed` runs its flows on a linked
+program too (Miri, Stacked Borrows). `tests/cache.rs`: the selfhost
+programs linked into prom write nothing to the user's cache and give the
+same report as `vm-dyn`; with `PROM_SELFHOST_LINKED=0` the kept program
+and packs are tested as before. `scripts/native-smoke.sh` checks the
+linked code first, then the cache's paths with `PROM_SELFHOST_LINKED=0`.
+`--selfhost=compare` (`check` and `test --offline`) on `selfhost/`,
+`examples/` and each example, `native` and `vm`, linked and with
+`PROM_SELFHOST_LINKED=0`, with an empty, filled and no user cache (172
+runs, all the same); the whole suite through `scripts/temp-check.sh`;
+fmt; clippy by default, without default features, and for the
+playground.
+
+**Version.** No format of the cache changed (`prom-cache 21`); the
+image has its own (`IMAGE_FORMAT` 1), only ever read by the binary it
+is in.
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged
@@ -9728,3 +9947,4 @@ cargo test --release --test typed_proto -- --ignored --nocapture --test-threads=
 | T44 | Pages faulted in ahead, bounded | §6.43 kept up to a quarter of a large list's room faulted in and never written (`scan`'s largest memory 190 → 224 MB, `choices` 160 → 181, `lists` 45 → 51). Built: on macOS, a large list grows by at most 512 KB at a time (a quarter of its room, or what it needs when more), and a block that grows has 512 KB past its new end faulted in ahead, the mapping's head saying how far was asked for. Dropped: a window with growth by a quarter (the same memory), small steps without a window (`scan` loses a third of the gain), steps and windows of 1-4 MB (the same time, more memory) (§6.44). | T43 | `a_large_list_grows_by_a_step`; `--selfhost=compare` cold, warm and without the cache; the offline fixtures alike on all five engines; Miri on `tvm::tests::miri` and the typed tests of blocks, Stacked and Tree Borrows; `scripts/bench.py` checksums | largest memory against before §6.43 at most +2.9% (`lists`), `scan` +0.5%, `choices` +0.6%, `descend` +2.1%; `native` `descend` 26.6 → 26.3 ms and `scan` 30.1 → 29.3 (all of §6.43's gain kept); `vm` `descend` and `scan` 94-95% of it (measured) |
 | T45 | Loops whose lists have room, and flows that check their depth once | `records` on `native` profiled: of 69.8 M cycles, the start 10.9 M (Rust 5.4 M), the loop the rest at about 8 instructions a cycle, 46 instructions a round against Rust's 22, of which the depth compared for `step` put in place and the `add`'s tests that the list is held once and has room; all three left out 57.4 M cycles. Built: a loop that makes room in its lists, steps its counter by one and only adds to them runs a copy whose `add`s check nothing when a test before it finds each list held once with room for every round (the length in a variable, the ways out through cold blocks, the values it never writes given to it anew, the loop it copies cold, the copy aligned); a flow with flows put in place checks its depth once at its start and runs on the typed engine where one of them would be too deep. Dropped: the deep path through the kernel (`fib` +18%), the copy's ways out on its own edges, values defined again at each block, the head's branch turned, the code after the loop cold, the cold loop aligned (§6.45). | T44 | `tests/fixtures/offline/reserved.prom` and `in_place.prom` alike on every engine (no rounds, two lists, a list held twice, a counter at the end of the integers, `add`s on some rounds, a failure partway; two flows in place at, below and past the limit); `--selfhost=compare` cold, warm and without the cache; Miri on `tvm::tests::miri`, Stacked and Tree Borrows (no unsafe Rust changed); `scripts/bench.py` checksums | `native` `records` 23.5 → 18.9 ms (`bench.py`, median of four rounds; 1.8x → 1.4x Rust; 69.8 → 56.0 M cycles, 495 → 385 M instructions); every other program and `vm` within noise; largest memory the same (measured) |
 | T49 | The selfhost program's code kept whole by the first command, and its flows read before the project | The start of `prom check --selfhost` profiled: a process 3.7 ms, Rust's work 0.2, the prom check's 5.8 (the run 0.4), the rest reading (0.7 ms on threads, 1.7 on one) and verifying (1.1, 4.4 on one; the count balance 52%) the 327 kept flows, the trees 2.2, the code 1.7; and on a small project the code never kept whole, each command compiling again. Built: the first command waits, after its report, for the code to be compiled and kept whole; the kept flows read and verified before the project is there, what needs it checked when the program is made; a pack bound to the program put in place before the run; less copying (layouts, block states); an instruction table found by a search dropped (`tables`, `names` 9-12% slower). Not reached: 3 ms over Rust (5.3 left; verification stays, §6.10) (§6.49). | T48 | `tvm::keep_tests` (read ahead: the program made, another key or project, bad entries, unsound TIR); `tests/cache.rs` (the first command keeps the code whole); `--selfhost=compare` on every example and `selfhost/`, cached, `--no-cache` and with an empty user cache, `native` and `vm`; Miri on `tvm::tests::miri` | `examples/shop` warm 9.59 → 9.14 ms; from an empty cache, the commands after the first 13 → 10 ms (median), the first +100 ms once; `vm` and `scripts/bench.py` within noise |
+| T50 | The selfhost programs compiled when prom is built, and linked into it | `build.rs` builds `src/` for the building machine (`prom-stage0`) and with it makes the selfhost programs' typed program (verified once there) and, for `native`, their machine code for the target, compiled by Cranelift with the target's baseline features; both are linked into `prom` (the code by `global_asm!` and `.incbin`, needing no relocation), with the trees of the declarations. At run time nothing is read from the user's cache, verified or compiled for them; a flow's TIR is read when first needed; the project with every tree only for the dynamic engines. Nothing linked (and a warning) for a target that is not 64-bit little-endian, code not linked without `native`, under Miri, or with debug assertions set otherwise than the build script's; `PROM_SELFHOST_LINKED=0` makes them at run time as before. Not reached: `native` within 0.5 ms of Rust (3.5 ms left: the layouts, the declarations' trees, TIR read for kernel calls) (§6.50). | T49 | `tvm::keep_tests` (a linked program is the program made, flow for flow, and runs the same; the selfhost program linked is the one made); `tvm::tests::miri_flows_run_typed` on a linked program (Miri); `tests/cache.rs` (nothing written to the user's cache; the cache's paths with `PROM_SELFHOST_LINKED=0`); `scripts/native-smoke.sh`; `--selfhost=compare` (`check`, `test --offline`) on every example and `selfhost/`, linked and not, `native` and `vm`, empty, filled and no user cache; x86-64 macOS under Rosetta | `examples/shop` warm 11.4 → 7.6 ms (Rust 4.1); empty user cache 139 → 7.0 ms; `vm` 12.2 → 10.8 ms; binary +2.0 MB, clean release build +12 s |

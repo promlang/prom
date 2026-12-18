@@ -70,6 +70,17 @@ fn entry(dir: &std::path::Path) -> std::path::PathBuf {
 /// Every flow as the engines see it: its TIR (all of it), how it runs and
 /// its code's fingerprint.
 fn flows(p: &Project) -> Vec<String> {
+    flows_with(p, true)
+}
+
+/// [`flows`], the shapes of the inputs of the bridges left out: a program
+/// linked into prom has none, the selfhost programs being given what they
+/// made (spec/typed.md §6.50).
+fn flows_without_shapes(p: &Project) -> Vec<String> {
+    flows_with(p, false)
+}
+
+fn flows_with(p: &Project, shapes: bool) -> Vec<String> {
     let rt = Runtime::new(p, &NoAi);
     let prog = rt.typed_program();
     (0..prog.flows.len())
@@ -79,9 +90,15 @@ fn flows(p: &Project) -> Vec<String> {
             let fp = tnative::fingerprint(prog, k);
             #[cfg(not(prom_native))]
             let fp = 0;
+            let mut tir = (*f.tir).clone();
+            if !shapes {
+                for (_, _, schema) in tir.bridge.inputs.iter_mut() {
+                    *schema = None;
+                }
+            }
             format!(
                 "{:?} {:?} {:?} {fp:x}\n{}",
-                f.tir,
+                tir,
                 f.mode,
                 f.zero(),
                 f.tir.dump(prog.types(&rt), &prog.layouts, p)
@@ -547,9 +564,8 @@ fn fingerprint_of_text(prog: &Program, k: usize) -> u128 {
 #[cfg(prom_native)]
 #[test]
 fn fingerprints_tell_flows_apart_as_their_text_did() {
-    let sh = crate::selfhost::selfhost();
     let own = project(&source());
-    for p in [&sh.project, &own] {
+    for p in [crate::selfhost::whole(), &own] {
         let rt = Runtime::new(p, &NoAi);
         let prog = rt.typed_program();
         let mut seen: HashMap<u128, u128> = HashMap::new();
@@ -731,9 +747,8 @@ fn a_pack_is_read_whole_and_only_for_its_program() {
 /// the typed engine's tests.
 #[test]
 fn zeroing_is_the_same_as_before() {
-    let sh = crate::selfhost::selfhost();
     let own = project(&source());
-    for p in [&sh.project, &own] {
+    for p in [crate::selfhost::whole(), &own] {
         let rt = Runtime::new(p, &NoAi);
         let prog = rt.typed_program();
         for f in &prog.flows {
@@ -844,4 +859,138 @@ fn a_program_read_ahead_that_is_not_sound_is_not_read() {
     assert!(!was_read(&p));
     assert_eq!(flows(&p), want);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The project of [`source`] running on its program as `build.rs` links
+/// the selfhost programs' into prom (spec/typed.md §6.50): written by
+/// `linked::write` from the program made, read back by `linked::read`;
+/// the flows that do not run typed run in the project made whole.
+fn linked(src: &str) -> Project {
+    fn whole() -> &'static Project {
+        static WHOLE: std::sync::OnceLock<Project> = std::sync::OnceLock::new();
+        WHOLE.get_or_init(|| project(&source()))
+    }
+    let made = project(src);
+    let bytes = {
+        let rt = Runtime::new(&made, &NoAi);
+        linked::write(&rt, rt.typed_program()).expect("a program to link")
+    };
+    let p = project(src);
+    let bytes: &'static [u8] = Box::leak(bytes.into_boxed_slice());
+    p.shapes
+        .link(crate::runtime::Linked::new(bytes, &[], None, whole));
+    p
+}
+
+#[test]
+fn a_linked_program_is_the_program_made() {
+    let src = source();
+    let (made, read) = (project(&src), linked(&src));
+    assert!(Runtime::new(&read, &NoAi).typed_program().linked.is_some());
+    same_flows(&flows_without_shapes(&made), &flows_without_shapes(&read));
+    let schemas = |p: &Project| {
+        let rt = Runtime::new(p, &NoAi);
+        let prog = rt.typed_program();
+        (prog.layouts.len(), format!("{:?}", prog.schemas))
+    };
+    assert_eq!(schemas(&made), schemas(&read));
+    // And it runs as the one made, on `vm` and `native`, on values made
+    // from the inputs' types.
+    let rt = Runtime::new(&made, &NoAi);
+    let types = rt.checked_types();
+    let layouts = crate::typed::Layouts::new(types);
+    let mut runs = 0;
+    for flow in rt.flows(0) {
+        let ft = types.flow(flow).expect("typed");
+        for seed in 0..3u64 {
+            let mut g = Gen::new(&layouts, seed * 31 + 7);
+            let inputs: HashMap<String, Value> = ft
+                .inputs
+                .iter()
+                .map(|(n, t)| (n.clone(), g.value(&layouts, *t)))
+                .collect();
+            for engine in [Engine::Vm, Engine::Native] {
+                let run = |p: &Project| {
+                    let mut rt = Runtime::new(p, &NoAi);
+                    rt.engine = engine;
+                    let f = rt.flow(0, &flow.name.name).expect("a flow");
+                    rt.run(0, f, inputs.clone())
+                };
+                let (a, b) = (run(&made), run(&read));
+                let same = match (&a, &b) {
+                    (Ok(x), Ok(y)) => crate::typed::same_value(x, y),
+                    (Err(x), Err(y)) => x == y,
+                    _ => false,
+                };
+                assert!(
+                    same,
+                    "flow `{}` on {engine:?}: {a:?} / {b:?}",
+                    flow.name.name
+                );
+                runs += 1;
+            }
+        }
+    }
+    assert!(runs > 100);
+}
+
+/// The selfhost programs' program linked into prom is the one the Rust
+/// front end makes of their sources when prom runs, flow for flow, and the
+/// project they run in has the declarations of the whole one.
+#[test]
+fn the_selfhost_programs_linked_into_prom_are_the_ones_made() {
+    let sh = crate::selfhost::selfhost();
+    if Runtime::new(sh.project, &NoAi).p.shapes.linked().is_none() {
+        // Nothing linked for this target, or an engine that does not take
+        // typed programs: nothing to compare.
+        return;
+    }
+    let whole = crate::selfhost::whole();
+    let decls = |p: &Project| -> Vec<Vec<String>> {
+        p.modules
+            .iter()
+            .map(|m| {
+                m.ast
+                    .decls
+                    .iter()
+                    .map(|d| match d {
+                        Decl::Flow(f) => format!(
+                            "flow {} {:?}",
+                            f.name.name,
+                            f.inputs.iter().map(|i| &i.name.name).collect::<Vec<_>>()
+                        ),
+                        Decl::Record(r) => format!("record {}", r.name.name),
+                        Decl::Choice(c) => format!("choice {}", c.name.name),
+                        _ => "other".to_string(),
+                    })
+                    .collect()
+            })
+            .collect()
+    };
+    assert_eq!(decls(sh.project), decls(whole));
+    same_flows(
+        &flows_without_shapes(whole),
+        &flows_without_shapes(sh.project),
+    );
+}
+
+/// `want` and `got` are the same, flow for flow: else where the first
+/// that differs does.
+fn same_flows(want: &[String], got: &[String]) {
+    assert_eq!(want.len(), got.len(), "as many flows");
+    for (w, g) in want.iter().zip(got) {
+        if w != g {
+            let at = w
+                .bytes()
+                .zip(g.bytes())
+                .position(|(a, b)| a != b)
+                .unwrap_or(0);
+            let from = at.saturating_sub(300);
+            panic!(
+                "a flow differs at {at}:\nwant …{}\ngot  …{}",
+                &w[from..(at + 200).min(w.len())],
+                &g[from..(at + 200).min(g.len())]
+            );
+        }
+    }
 }

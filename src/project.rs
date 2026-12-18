@@ -492,14 +492,26 @@ pub fn from_memory_cached(
     cache: &ParseCache,
     cache_root: &Path,
 ) -> (Project, Vec<Diagnostic>) {
-    from_memory_parts(files, cache, cache_root, None)
+    from_memory_parts(files, cache, cache_root, None, None)
+}
+
+/// The tree and syntax errors of a `.prom` file of a project in memory,
+/// by its path, given the id the file gets ([`from_memory_trees`]).
+pub type Trees<'t> = &'t (dyn Fn(&str, FileId) -> Option<crate::cache::Parsed> + Sync);
+
+/// [`from_memory`], with the tree of each `.prom` file `trees` gives
+/// instead of reading it (a file it gives none for is read), on this
+/// thread: for trees that take less time to decode than threads take to
+/// start (the selfhost programs' declarations, `crate::selfhost`).
+pub fn from_memory_trees(files: &[(&str, &str)], trees: Trees) -> (Project, Vec<Diagnostic>) {
+    from_memory_parts(files, &ParseCache::off(), Path::new(""), None, Some(trees))
 }
 
 /// [`from_memory`], with `entry` (one of the `.prom` files) as the entry
 /// instead of the first: the project of an executable made by
 /// `prom build`, whose files were copied into it.
 pub fn from_memory_with_entry(files: &[(&str, &str)], entry: &str) -> (Project, Vec<Diagnostic>) {
-    from_memory_parts(files, &ParseCache::off(), Path::new(""), Some(entry))
+    from_memory_parts(files, &ParseCache::off(), Path::new(""), Some(entry), None)
 }
 
 /// The tree and syntax errors of each of `files` (its id and its text), in
@@ -610,6 +622,7 @@ fn from_memory_parts(
     cache: &ParseCache,
     cache_root: &Path,
     entry_file: Option<&str>,
+    trees: Option<Trees>,
 ) -> (Project, Vec<Diagnostic>) {
     let mut diags = vec![];
     let mut sources = SourceMap::default();
@@ -655,14 +668,28 @@ fn from_memory_parts(
         .filter(|(_, p, _)| p.extension().is_some_and(|e| e == "prom"))
         .filter_map(|(.., f)| *f)
         .collect();
-    let (parsed, ()) = parse_all(cache, cache_root, &prom, || {
+    let mut add = || {
         for (_, rel_path, file) in &files {
             if let Some((id, text)) = file {
                 let added = sources.add(rel_path.clone(), text.to_string());
                 debug_assert_eq!(added, *id, "files are added in order");
             }
         }
-    });
+    };
+    let parsed = match trees {
+        Some(trees) => {
+            add();
+            files
+                .iter()
+                .filter(|(_, p, _)| p.extension().is_some_and(|e| e == "prom"))
+                .filter_map(|(path, _, f)| Some((*path, (*f)?)))
+                .map(|(path, (id, text))| {
+                    trees(path, id).unwrap_or_else(|| cache.parse(cache_root, id, text))
+                })
+                .collect()
+        }
+        None => parse_all(cache, cache_root, &prom, add).0,
+    };
     let mut parsed = parsed.into_iter();
     let (mut modules, mut knowledge, mut entry) = (vec![], vec![], None);
     for (path, rel_path, file) in files {

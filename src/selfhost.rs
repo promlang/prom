@@ -1,11 +1,18 @@
 //! `prom check --selfhost`: check a project with the checker written in prom.
 //!
 //! The lexer, the parser and the checker written in prom (`selfhost/`) are
-//! built into the binary, with their syntax trees: `build.rs` reads them
-//! with the Rust lexer and parser when prom is built, so loading them
-//! (once per process, from memory) decodes those trees instead of reading
-//! 7,000 lines again ([`ParseCache::prebuilt`]). They run on the engine
-//! `PROM_ENGINE` picks, in one run of `checker.check_sources`:
+//! built into the binary, compiled: `build.rs` reads them with the Rust
+//! front end when prom is built, makes their typed program and, for
+//! `native`, its machine code, and links both into prom ([`IMAGE`], the
+//! code in prom's text; spec/typed.md §6.50). On the typed engines,
+//! loading them (once per process) reads that program and puts that code
+//! in place: nothing is parsed, lowered, verified, compiled or read from a
+//! cache. The project they run in then has the declarations of their
+//! flows without the flows' bodies, which the program replaces; the
+//! project with every tree ([`whole`], decoded from trees `build.rs` read
+//! too, [`ParseCache::prebuilt`]) is made only for what needs them: the
+//! dynamic engines, a run that leaves the typed ones, tests. They run on
+//! the engine `PROM_ENGINE` picks, in one run of `checker.check_sources`:
 //! `parser.read_of` reads each file of the project (tokens, tree and syntax
 //! errors) and `checker.check` gives the whole document of `prom check
 //! --json` (`spec/diagnostics.md`), the trees going from one to the other
@@ -24,7 +31,9 @@ use crate::cache::{self, ParseCache, SelfhostCache};
 use crate::check_json;
 use crate::diag::{Diagnostic, Severity};
 use crate::project::{self, Project};
-use crate::runtime::{Ai, Answer, AskRequest, Engine, GivenTyped, Halt, Runtime, TakenTyped};
+use crate::runtime::{
+    Ai, Answer, AskRequest, Engine, GivenTyped, Halt, Linked, Runtime, TakenTyped,
+};
 use crate::span::{FileId, SourceFile, Span};
 use crate::typed::Layouts;
 use crate::typed::image::{self, Loaded};
@@ -37,7 +46,7 @@ use std::sync::Arc;
 use std::sync::OnceLock;
 
 /// The selfhost project, as it is in `selfhost/`.
-const SOURCES: &[(&str, &str)] = &[
+pub(crate) const SOURCES: &[(&str, &str)] = &[
     ("prom.toml", include_str!("../selfhost/prom.toml")),
     ("calls.prom", include_str!("../selfhost/calls.prom")),
     ("checker.prom", include_str!("../selfhost/checker.prom")),
@@ -56,6 +65,17 @@ const SOURCES: &[(&str, &str)] = &[
 /// by `build.rs` when prom was built, each with the text it was read from.
 const PREBUILT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/selfhost.ast"));
 
+/// The selfhost programs as `build.rs` compiled them when prom was built
+/// ([`linking::build`]): the trees of their declarations without the
+/// flows' bodies, their typed program and what their machine code needs.
+/// Empty in the copy of these sources `build.rs` runs (`prom-stage0`).
+const IMAGE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/selfhost.image"));
+
+// `linked_code`: the first byte of the selfhost programs' machine code,
+// linked into prom's text by `build.rs` (spec/typed.md §6.50), or `None`
+// when it was not (another target than the machine's, no `native`).
+include!(concat!(env!("OUT_DIR"), "/selfhost_code.rs"));
+
 /// How much stack the prom lexer, parser and checker get: they recurse
 /// deeply, and so does the interpreter running them.
 pub const STACK_BYTES: usize = 512 * 1024 * 1024;
@@ -63,7 +83,10 @@ pub const STACK_BYTES: usize = 512 * 1024 * 1024;
 /// The selfhost project, loaded from the sources built into the binary, and
 /// where its lexer, parser and checker are.
 pub struct Selfhost {
-    pub project: Project,
+    /// What the selfhost programs run in: on the typed engines, with the
+    /// program linked into prom, the declarations without the flows'
+    /// bodies ([`whole`] has them).
+    pub project: &'static Project,
     pub lexer: usize,
     pub parser: usize,
     pub checker: usize,
@@ -76,11 +99,67 @@ pub struct Selfhost {
 static LOADED: OnceLock<Selfhost> = OnceLock::new();
 
 /// The selfhost project, loaded on first use and kept for the rest of the
-/// process. Its trees are the ones built into prom ([`PREBUILT`]); a file
+/// process: on the typed engines, run on the program linked into prom
+/// (spec/typed.md §6.50); else [`whole`].
+pub fn selfhost() -> &'static Selfhost {
+    LOADED.get_or_init(load_selfhost)
+}
+
+static WHOLE: OnceLock<(Project, Vec<Diagnostic>)> = OnceLock::new();
+
+/// The selfhost project with every tree, made the first time it is
+/// needed, and the problems the Rust loader, lexer and parser found in it
+/// (none). Its trees are the ones built into prom ([`PREBUILT`]); a file
 /// whose text is not the one they were read from (never, in a binary built
 /// by cargo) is read again with the Rust lexer and parser.
-pub fn selfhost() -> &'static Selfhost {
-    LOADED.get_or_init(|| load_selfhost(&ParseCache::prebuilt(PREBUILT)))
+pub fn whole() -> &'static Project {
+    &whole_and_problems().0
+}
+
+fn whole_and_problems() -> &'static (Project, Vec<Diagnostic>) {
+    WHOLE.get_or_init(|| {
+        project::from_memory_cached(SOURCES, &ParseCache::prebuilt(PREBUILT), Path::new(""))
+    })
+}
+
+/// The parts of [`IMAGE`] ([`linking::build`] writes them): the trees of
+/// the selfhost programs' declarations without the bodies of their flows,
+/// whether every flow runs typed, the typed program and what its machine
+/// code needs (empty without it).
+struct Image {
+    /// For each file of [`SOURCES`], in turn: the bytes of its tree
+    /// (`ast_codec`), empty for a file that is not a `.prom` one.
+    skeleton: Vec<&'static [u8]>,
+    all_typed: bool,
+    program: &'static [u8],
+    native: &'static [u8],
+}
+
+/// The version of [`IMAGE`]'s layout.
+const IMAGE_FORMAT: u64 = 1;
+
+fn linked_image() -> Option<Image> {
+    let mut r = cache::bytes::Reader::new(IMAGE);
+    if r.uint()? != IMAGE_FORMAT {
+        return None;
+    }
+    let mut part = || -> Option<&'static [u8]> {
+        let n = r.len()?;
+        r.bytes(n)
+    };
+    let mut skeleton = Vec::with_capacity(SOURCES.len());
+    for _ in SOURCES {
+        skeleton.push(part()?);
+    }
+    let program = part()?;
+    let native = part()?;
+    let all_typed = r.bool()?;
+    r.at_end().then_some(Image {
+        skeleton,
+        all_typed,
+        program,
+        native,
+    })
 }
 
 /// Before a process that ran the selfhost programs ends, once what it
@@ -98,19 +177,36 @@ pub fn wait_for_native_code() {
     }
 }
 
-fn load_selfhost(cache: &ParseCache) -> Selfhost {
-    let dir = cache::user_dir();
-    // The typed program kept in the user's cache needs no tree to be
-    // read: it is read while the trees are made, and checked against
-    // them once they are (spec/typed.md §6.14).
-    #[cfg(not(target_arch = "wasm32"))]
-    let ahead = match &dir {
-        Some(d) if Engine::default_engine().takes_typed() => {
-            crate::runtime::KeptAhead::start(d.clone(), program_key())
+fn load_selfhost() -> Selfhost {
+    // `PROM_SELFHOST_LINKED=0`: the program made from the trees when the
+    // selfhost programs first run, and its code compiled then, as on a
+    // target nothing is linked for (for tests, and to compare).
+    let image = linked_image().filter(|_| {
+        Engine::default_engine().takes_typed()
+            && std::env::var_os("PROM_SELFHOST_LINKED").is_none_or(|v| v != "0")
+    });
+    let code = image.as_ref().and_then(|_| linked_code());
+    // The program is read while the project is made.
+    let linked = image
+        .as_ref()
+        .map(|i| Linked::new(i.program, i.native, code, whole));
+    let (project, problems): (&'static Project, Vec<Diagnostic>) = match &image {
+        // Every flow runs typed: the program never needs their bodies, and
+        // the declarations are all the project needs.
+        Some(i) if i.all_typed => {
+            let (p, problems) = project::from_memory_trees(SOURCES, &|path, id| {
+                let at = SOURCES.iter().position(|(p, _)| *p == path)?;
+                let bytes = i.skeleton.get(at)?;
+                let (tree, diags) = cache::decode_part(id, bytes)?;
+                Some((Arc::new(tree), diags))
+            });
+            (Box::leak(Box::new(p)), problems)
         }
-        _ => None,
+        _ => {
+            let (p, problems) = whole_and_problems();
+            (p, problems.clone())
+        }
     };
-    let (project, problems) = project::from_memory_cached(SOURCES, cache, Path::new(""));
     let at = |rel: &str| {
         project
             .modules
@@ -119,21 +215,17 @@ fn load_selfhost(cache: &ParseCache) -> Selfhost {
             .unwrap_or_else(|| panic!("the selfhost project has no module {rel}"))
     };
     let (lexer, parser, checker) = (at("/lexer"), at("/parser"), at("/checker"));
-    // The native code of the selfhost programs is the same for every
-    // project they check, so it is kept in the user's cache, `--no-cache`
-    // or not: an entry is found only by the build of prom, the layouts of
-    // the types and the flow's typed IR, so it cannot be another's.
-    // So is their typed program (the type table and the TIR of every flow,
-    // spec/typed.md §6.10), found by the build of prom (its sources, the
-    // selfhost programs among them, and how it was compiled) and the
-    // selfhost sources.
-    if let Some(dir) = dir {
-        project.shapes.keep_code_in(dir.clone());
-        project.shapes.keep_program_in(dir, program_key());
+    if let Some(linked) = linked {
+        project.shapes.link(linked);
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    if let Some(ahead) = ahead {
-        project.shapes.read_program_ahead(ahead);
+    // Without machine code linked into prom (`native` on a target the
+    // selfhost programs could not be compiled for when prom was built):
+    // compiled when they first run, and kept in the user's cache, the same
+    // for every project they check (spec/typed.md §6.49).
+    if code.is_none()
+        && let Some(dir) = cache::user_dir()
+    {
+        project.shapes.keep_code_in(dir);
     }
     Selfhost {
         project,
@@ -163,13 +255,22 @@ pub fn on_large_stack<T: Send>(f: impl FnOnce() -> T + Send) -> T {
         let run = std::thread::Builder::new()
             .name("prom-selfhost".into())
             .stack_size(STACK_BYTES)
-            .spawn_scoped(scope, f)
+            .spawn_scoped(scope, || {
+                LARGE_STACK.set(true);
+                f()
+            })
             .expect("cannot start a thread for the prom checker");
         match run.join() {
             Ok(v) => v,
             Err(e) => std::panic::resume_unwind(e),
         }
     })
+}
+
+thread_local! {
+    /// Whether this thread is one [`on_large_stack`] started: the selfhost
+    /// programs run on it as they are, without a thread of their own.
+    static LARGE_STACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// A hash of the selfhost sources built into prom: part of the key of what
@@ -183,16 +284,6 @@ pub fn sources_hash() -> u64 {
         Err(_) => panic!("PROM_SELFHOST_SOURCES_HASH is a hexadecimal number"),
     };
     HASH
-}
-
-/// The key of the selfhost programs' typed program in the user's cache.
-fn program_key() -> String {
-    format!(
-        "{} typed program {} selfhost {:016x}",
-        cache::build_key(),
-        env!("PROM_NATIVE_BUILD"),
-        sources_hash()
-    )
 }
 
 /// Runs the selfhost programs, and keeps what `parser.read_of` gives for
@@ -295,7 +386,7 @@ impl Session {
         take: Option<&'static str>,
     ) -> Result<(Value, Option<TakenTyped>), String> {
         let sh = selfhost();
-        let mut rt = Runtime::new(&sh.project, &NoAi);
+        let mut rt = Runtime::new(sh.project, &NoAi);
         rt.trusted = true;
         if let Some(g) = given {
             rt.give_typed(g);
@@ -310,17 +401,13 @@ impl Session {
             .into_iter()
             .map(|(k, v)| (k.to_string(), v))
             .collect::<HashMap<_, _>>();
-        let out = rt.run(m, f, inputs).map_err(|h| match h {
+        let out = match LARGE_STACK.get() {
+            true => rt.run_here(m, f, inputs),
+            false => rt.run(m, f, inputs),
+        };
+        let out = out.map_err(|h| match h {
             Halt::Stop(m) | Halt::Error(m) | Halt::NeedsAi(m) => m,
         });
-        // A typed program made by this run, not by `Runtime::prepare` (`prom
-        // lsp --selfhost`, tests), is written to the user's cache on a thread
-        // of its own (once; the entry appears whole or not at all).
-        if rt.program_to_keep() {
-            let _ = std::thread::Builder::new()
-                .name("prom-keep".into())
-                .spawn(|| Runtime::new(&selfhost().project, &NoAi).keep_program());
-        }
         let taken = rt.taken_typed();
         out.map(|v| (v, taken))
     }
@@ -481,7 +568,7 @@ impl Session {
         ahead.sort_by_key(|(n, _)| std::cmp::Reverse(*n));
         let ahead: Vec<Value> = ahead.into_iter().map(|(_, v)| v.clone()).collect();
         let sh = selfhost();
-        Runtime::new(&sh.project, &NoAi).adopt_ahead(sh.parser, "file_read", &ahead);
+        Runtime::new(sh.project, &NoAi).adopt_ahead(sh.parser, "file_read", &ahead);
         drop(ahead);
         let mut sources = vec![];
         for (m, read) in p.modules.iter().zip(&known) {
@@ -680,7 +767,7 @@ impl TypedReads {
     /// Waits for the layouts of the selfhost program.
     fn new() -> Option<TypedReads> {
         let sh = selfhost();
-        let rt = Runtime::new(&sh.project, &NoAi);
+        let rt = Runtime::new(sh.project, &NoAi);
         let (t, layouts) = rt.typed_record(sh.parser, "file_read")?;
         Some(TypedReads {
             t,
@@ -824,7 +911,7 @@ fn front_end(
     let prepared = std::thread::Builder::new()
         .name("prom-prepare".into())
         .stack_size(64 << 20)
-        .spawn(|| Runtime::new(&selfhost().project, &NoAi).prepare());
+        .spawn(|| Runtime::new(selfhost().project, &NoAi).prepare());
     let (project, earlier, _) = project::load_apart_cached(target, &ParseCache::unread());
     let root = shown_root(&project);
     // The native code of the checker's flows is kept in the user's cache
@@ -1068,6 +1155,204 @@ pub fn differences(want: &Json, got: &Json) -> Option<String> {
         }
     }
     Some(out.join("\n"))
+}
+
+/// What `build.rs` makes of the selfhost programs when prom is built,
+/// through `prom-stage0` (these sources, built for the machine that builds
+/// prom): spec/typed.md §6.50. Not for anything else.
+#[doc(hidden)]
+#[cfg(not(target_arch = "wasm32"))]
+pub mod linking {
+    use super::*;
+
+    /// The target prom is being built for, as cargo tells `build.rs`.
+    pub struct Target<'a> {
+        pub triple: &'a str,
+        /// `CARGO_CFG_TARGET_FEATURE`, split.
+        pub features: Vec<&'a str>,
+        /// Whether its native engine is built (`cfg(prom_native)` there).
+        pub native: bool,
+        pub pointer_width: &'a str,
+        pub endian: &'a str,
+        /// Whether it is built with debug assertions: the machine code
+        /// generated differs with them.
+        pub debug_assertions: bool,
+    }
+
+    /// What is linked into prom: the trees of the selfhost programs
+    /// (`selfhost.ast`), the image ([`IMAGE`]), and the machine code with
+    /// the alignment it needs, when there is code; with why there is no
+    /// code (or no image) when there is not.
+    pub struct Built {
+        pub trees: Vec<u8>,
+        pub image: Vec<u8>,
+        pub code: Option<(Vec<u8>, u64)>,
+        pub notes: Vec<String>,
+    }
+
+    /// The tree of `text` as the typed engines need it when they run the
+    /// program linked into prom, and its syntax errors (`ast_codec`): the
+    /// flows' names and the names of their inputs, the records and choices
+    /// whole. What the program says instead (the flows' bodies and types)
+    /// is left out. Empty if it cannot be kept (never), and the file is
+    /// then read when prom runs.
+    pub(crate) fn declarations(text: &str) -> Vec<u8> {
+        let file = FileId(0);
+        let (mut tree, diags) = cache::parse(file, text);
+        for d in &mut tree.decls {
+            if let crate::ast::Decl::Flow(f) = d {
+                f.body.clear();
+                f.gives = None;
+                for i in &mut f.inputs {
+                    i.ty = None;
+                }
+            }
+        }
+        cache::ast_codec::encode(file, &tree, &diags).unwrap_or_default()
+    }
+
+    /// The trees of the `.prom` files of [`SOURCES`], read with the Rust
+    /// lexer and parser, in the format of [`ParseCache::prebuilt`]: for
+    /// each file, its text and the bytes of its tree and syntax errors in
+    /// parts of about 16 KB (`ast_codec::encode_parts`), decoded on
+    /// threads.
+    fn trees() -> Vec<u8> {
+        let mut entries = vec![];
+        for (path, text) in SOURCES {
+            if !path.ends_with(".prom") {
+                continue;
+            }
+            let file = FileId(0);
+            let (tree, diags) = cache::parse(file, text);
+            // `None` (a span in another file) never happens; such a file
+            // is left out, and read at run time.
+            if let Some(parts) = cache::ast_codec::encode_parts(file, &tree, &diags, 16 << 10) {
+                entries.push((*text, parts));
+            }
+        }
+        let mut w = cache::bytes::Writer::default();
+        w.len(entries.len());
+        for (text, parts) in &entries {
+            w.str(text);
+            w.len(parts.len());
+            for part in parts {
+                w.len(part.len());
+                w.buf.extend_from_slice(part);
+            }
+        }
+        w.buf
+    }
+
+    /// Everything linked into prom for `target`.
+    pub fn build(target: &Target) -> Built {
+        let mut notes = vec![];
+        let all_trees = trees();
+        let (whole, problems) = project::from_memory(SOURCES);
+        if !problems.is_empty() {
+            notes.push(format!(
+                "the selfhost programs have problems: {problems:?}; nothing linked"
+            ));
+            return Built {
+                trees: all_trees,
+                image: vec![],
+                code: None,
+                notes,
+            };
+        }
+        // The typed program says where values are in frames as the
+        // machine that made it lays them out: the same as the target's
+        // only on 64-bit little-endian machines (every target prom's typed
+        // engines are built for).
+        let fits = |width: &str, endian: &str| width == "64" && endian == "little";
+        let here = fits(
+            if cfg!(target_pointer_width = "64") {
+                "64"
+            } else {
+                ""
+            },
+            if cfg!(target_endian = "little") {
+                "little"
+            } else {
+                ""
+            },
+        );
+        if !here || !fits(target.pointer_width, target.endian) {
+            notes.push(format!(
+                "nothing linked for {}: not a 64-bit little-endian target, or not built on one; \
+                 the selfhost programs are made when they first run",
+                target.triple
+            ));
+            return Built {
+                trees: all_trees,
+                image: vec![],
+                code: None,
+                notes,
+            };
+        }
+        let native = match target.native {
+            false => None,
+            true if target.debug_assertions != cfg!(debug_assertions) => {
+                notes.push(
+                    "no machine code linked: prom is built with debug assertions set otherwise \
+                     than the build script (set `debug-assertions` alike in \
+                     `[profile.*.build-override]`)"
+                        .to_string(),
+                );
+                None
+            }
+            true => Some((target.triple, target.features.as_slice())),
+        };
+        let Some(built) = crate::runtime::build_linked(&whole, native) else {
+            notes.push("the selfhost programs' typed program is not one to link".into());
+            return Built {
+                trees: all_trees,
+                image: vec![],
+                code: None,
+                notes,
+            };
+        };
+        let crate::runtime::LinkedBuilt {
+            program,
+            all_typed,
+            native,
+            no_code,
+        } = built;
+        if target.native
+            && let Some(why) = no_code
+        {
+            notes.push(format!(
+                "no machine code linked for {}: {why}",
+                target.triple
+            ));
+        }
+        let mut w = cache::bytes::Writer::default();
+        w.uint(IMAGE_FORMAT);
+        // The trees without the flows' bodies, when the program never
+        // needs them.
+        for (path, text) in SOURCES {
+            let tree = match all_typed && path.ends_with(".prom") {
+                true => declarations(text),
+                false => vec![],
+            };
+            w.len(tree.len());
+            w.buf.extend_from_slice(&tree);
+        }
+        let (section, code) = match native {
+            Some((section, code, align)) => (section, Some((code, align))),
+            None => (vec![], None),
+        };
+        for part in [&program, &section] {
+            w.len(part.len());
+            w.buf.extend_from_slice(part);
+        }
+        w.bool(all_typed);
+        Built {
+            trees: all_trees,
+            image: w.buf,
+            code,
+            notes,
+        }
+    }
 }
 
 #[cfg(test)]

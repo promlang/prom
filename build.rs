@@ -5,48 +5,20 @@
 //! selfhost programs never reads what another build wrote, even when the
 //! version has not changed yet.
 //!
-//! It also reads the selfhost programs (`selfhost/*.prom`) with the Rust
-//! lexer and parser, the very files of `src/` included below, and writes
-//! their trees and syntax errors to `selfhost.ast` in `OUT_DIR`, in the
-//! format of the parse cache (`src/cache/ast_codec.rs`). The binary
-//! decodes them when it starts the front end written in prom
-//! (`src/selfhost.rs`) instead of lexing and parsing 7,000 lines on every
-//! `--selfhost` run. Each tree is kept with the text it was read from, and
-//! used only for that very text (see `ParseCache::prebuilt`).
+//! It also compiles the selfhost programs (`selfhost/*.prom`) and links
+//! them into `prom` (spec/typed.md §6.50), with `prom-stage0`, the very
+//! sources of the library built for the machine that runs this script:
+//! their trees and syntax errors, read with the Rust lexer and parser
+//! (`selfhost.ast`, in the format of the parse cache, decoded instead of
+//! parsing 7,000 lines when the whole project is needed, see
+//! `ParseCache::prebuilt`); their typed program, made by the Rust front
+//! end, lowering and ownership (`selfhost.image`); and, for the native
+//! engine, their machine code, compiled by Cranelift for the target and
+//! put in `prom`'s text by a `global_asm!` (`selfhost.code`,
+//! `selfhost_code.rs`). When the code cannot be made for the target, a
+//! warning says why and prom compiles it when it runs, as before.
 
 use std::path::{Path, PathBuf};
-
-// The lexer, the parser and the codec of the parse cache, as the crate has
-// them: each names the others by `crate::`, which is this build script.
-#[allow(dead_code)]
-#[path = "src/ast.rs"]
-mod ast;
-#[allow(dead_code)]
-#[path = "src/cache/ast_codec.rs"]
-mod ast_codec;
-#[allow(dead_code)]
-#[path = "src/cache/bytes.rs"]
-mod bytes;
-#[allow(dead_code)]
-#[path = "src/diag.rs"]
-mod diag;
-#[allow(dead_code)]
-#[path = "src/lexer.rs"]
-mod lexer;
-#[allow(dead_code)]
-#[path = "src/parser.rs"]
-mod parser;
-#[allow(dead_code)]
-#[path = "src/span.rs"]
-mod span;
-
-/// `ast::label_text` quotes with `crate::trace::quote`; nothing here calls
-/// it, and the real one needs the whole runtime.
-mod trace {
-    pub fn quote(_: &str) -> String {
-        unreachable!("the build script never shows a label")
-    }
-}
 
 fn main() {
     let root = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("set by cargo"));
@@ -86,7 +58,6 @@ fn main() {
     }
     println!("cargo:rustc-env=PROM_SOURCE_HASH={h:016x}");
 
-    prebuild_selfhost(&root, &files);
     selfhost_sources_hash(&root);
 
     // `PROM_NATIVE_BUILD`: what else machine code compiled by this build
@@ -131,48 +102,93 @@ fn main() {
     {
         println!("cargo:rustc-cfg=prom_native");
     }
+
+    link_selfhost();
 }
 
-/// `selfhost.ast` in `OUT_DIR`: for each `.prom` file at the top of
-/// `selfhost/`, its text and the bytes of its tree and syntax errors in
-/// parts of about 16 KB (`ast_codec::encode_parts`), decoded on threads
-/// at the start of a `--selfhost` run; as `cache::bytes` writes them: the
-/// number of files, then each text, the number of its parts and each part,
-/// as a length and the bytes.
-fn prebuild_selfhost(root: &Path, files: &[PathBuf]) {
-    let mut entries = vec![];
-    for f in files {
-        if f.parent() != Some(&root.join("selfhost"))
-            || f.extension().and_then(|e| e.to_str()) != Some("prom")
-        {
-            continue;
-        }
-        let Ok(text) = std::fs::read_to_string(f) else {
-            continue;
-        };
-        let file = span::FileId(0);
-        let (tokens, mut diags) = lexer::lex(file, &text);
-        let (tree, mut more) = parser::parse(tokens);
-        diags.append(&mut more);
-        // `None` (a span in another file) never happens; such a file is
-        // left out, and read at run time as before.
-        if let Some(parts) = ast_codec::encode_parts(file, &tree, &diags, 16 << 10) {
-            entries.push((text, parts));
-        }
-    }
-    let mut w = bytes::Writer::default();
-    w.len(entries.len());
-    for (text, parts) in &entries {
-        w.str(text);
-        w.len(parts.len());
-        for part in parts {
-            w.len(part.len());
-            w.buf.extend_from_slice(part);
-        }
-    }
+/// The selfhost programs compiled for the target and linked into `prom`
+/// (see the top of this file), written to `OUT_DIR`.
+fn link_selfhost() {
+    // What the code generator's level of each flow depends on.
+    println!("cargo:rerun-if-env-changed=PROM_NATIVE_OPT");
+    let var = |k: &str| std::env::var(k).unwrap_or_default();
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("set by cargo"));
-    std::fs::write(out.join("selfhost.ast"), &w.buf).expect("cannot write selfhost.ast");
+    let write = |name: &str, bytes: &[u8]| {
+        std::fs::write(out.join(name), bytes).unwrap_or_else(|e| panic!("cannot write {name}: {e}"))
+    };
+    if var("CARGO_CFG_TARGET_ARCH") == "wasm32" {
+        // No selfhost programs in the browser playground.
+        write("selfhost.ast", &[0]);
+        write("selfhost.image", &[]);
+        write("selfhost_code.rs", NO_CODE.as_bytes());
+        return;
+    }
+    // Miri runs no machine code; the typed program is linked as for any
+    // other target.
+    let miri = std::env::var_os("CARGO_CFG_MIRI").is_some();
+    let triple = var("TARGET");
+    let features = var("CARGO_CFG_TARGET_FEATURE");
+    let target = prom_stage0::selfhost::linking::Target {
+        triple: &triple,
+        features: features.split(',').filter(|f| !f.is_empty()).collect(),
+        native: std::env::var_os("CARGO_FEATURE_NATIVE").is_some()
+            && var("CARGO_CFG_TARGET_POINTER_WIDTH") == "64"
+            && !miri,
+        pointer_width: &var("CARGO_CFG_TARGET_POINTER_WIDTH"),
+        endian: &var("CARGO_CFG_TARGET_ENDIAN"),
+        debug_assertions: std::env::var_os("CARGO_CFG_DEBUG_ASSERTIONS").is_some(),
+    };
+    let built = prom_stage0::selfhost::linking::build(&target);
+    for note in &built.notes {
+        println!("cargo:warning=selfhost: {note}");
+    }
+    write("selfhost.ast", &built.trees);
+    write("selfhost.image", &built.image);
+    let Some((code, align)) = built.code else {
+        write("selfhost_code.rs", NO_CODE.as_bytes());
+        return;
+    };
+    write("selfhost.code", &code);
+    // The code in the text of `prom`, at a symbol of its own, aligned as
+    // its flows ask. The path with `/` only: the assembler reads `\` in a
+    // string as an escape (Windows takes either).
+    let path = out
+        .join("selfhost.code")
+        .display()
+        .to_string()
+        .replace('\\', "/");
+    let os = var("CARGO_CFG_TARGET_OS");
+    let (section, symbol, hide) = match () {
+        _ if var("CARGO_CFG_TARGET_VENDOR") == "apple" => (
+            ".section __TEXT,__text,regular,pure_instructions",
+            "_prom_selfhost_code",
+            ".private_extern _prom_selfhost_code",
+        ),
+        _ if os == "windows" => (".section .text,\"xr\"", "prom_selfhost_code", ""),
+        _ => (
+            ".section .text.prom_selfhost,\"ax\",%progbits",
+            "prom_selfhost_code",
+            ".hidden prom_selfhost_code",
+        ),
+    };
+    let asm = format!(
+        "{section}\n.balign {align}\n.globl {symbol}\n{hide}\n{symbol}:\n.incbin \"{path}\"\n.text\n"
+    );
+    let rust = format!(
+        "// Written by build.rs: the selfhost programs' machine code.\n\
+         std::arch::global_asm!({asm:?});\n\
+         unsafe extern \"C\" {{\n    static prom_selfhost_code: u8;\n}}\n\
+         /// The first byte of the selfhost programs' machine code.\n\
+         fn linked_code() -> Option<&'static u8> {{\n    \
+         // SAFETY: a symbol of prom's text, defined above, never written.\n    \
+         Some(unsafe {{ &*std::ptr::addr_of!(prom_selfhost_code) }})\n}}\n"
+    );
+    write("selfhost_code.rs", rust.as_bytes());
 }
+
+/// `selfhost_code.rs` without code linked into prom.
+const NO_CODE: &str = "/// No machine code of the selfhost programs is linked into prom.\n\
+                       fn linked_code() -> Option<&'static u8> {\n    None\n}\n";
 
 /// `PROM_SELFHOST_SOURCES_HASH`: what `selfhost::sources_hash` would work
 /// out at run time from the files it embeds (`SOURCES` in

@@ -47,25 +47,29 @@ fn root() -> PathBuf {
 
 fn load_selfhost() {
     // The sources built into the binary are the files of `selfhost/`, and
-    // they check.
+    // they check: the project with every tree, and the one the selfhost
+    // programs run in (their declarations, when their program is linked
+    // into prom) has the same modules.
     let sh = selfhost::selfhost();
+    let whole = selfhost::whole();
     let (on_disk, _) = project::load(&root().join("selfhost"));
     let names = |p: &project::Project| p.modules.iter().map(|m| m.rel.clone()).collect::<Vec<_>>();
     assert_eq!(
-        names(&sh.project),
+        names(whole),
         names(&on_disk),
         "the modules built in (src/selfhost.rs) are not those of selfhost/"
     );
-    for m in &sh.project.modules {
+    assert_eq!(names(sh.project), names(whole));
+    for m in &whole.modules {
         let on_disk = std::fs::read_to_string(root().join("selfhost").join(&m.path)).unwrap();
         assert!(
-            sh.project.sources.get(m.file).text == on_disk,
+            whole.sources.get(m.file).text == on_disk,
             "the embedded source of {} is out of date",
             m.rel
         );
     }
     let mut diags = sh.problems.clone();
-    diags.extend(prom::check::check(&sh.project).diagnostics);
+    diags.extend(prom::check::check(whole).diagnostics);
     assert!(diags.is_empty(), "selfhost does not check: {diags:?}");
 }
 

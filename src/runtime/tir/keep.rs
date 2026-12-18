@@ -61,34 +61,7 @@ pub(crate) fn encode(
     sigs: &Signatures,
 ) -> Option<Vec<u8>> {
     let mut w = Writer::default();
-    w.uint(FORMAT);
-    w.len(types.len());
-    for i in 0..types.len() {
-        ty(&mut w, types.get(TypeId(i as u32)));
-    }
-    let fields = types.all_fields();
-    w.len(fields.len());
-    for (t, f) in fields {
-        w.uint(t.0.into());
-        field_types(&mut w, f);
-    }
-    let variants = types.all_variants();
-    w.len(variants.len());
-    for (t, o) in variants {
-        w.uint(t.0.into());
-        w.len(o.len());
-        for (name, f) in o {
-            w.str(name);
-            field_types(&mut w, f);
-        }
-    }
-    let closed: Vec<u32> = (0..closed.len() as u32)
-        .filter(|&i| closed[i as usize])
-        .collect();
-    w.len(closed.len());
-    for t in closed {
-        w.uint(t.into());
-    }
+    encode_types(&mut w, types, closed);
     w.len(flows.len());
     for (t, unsound) in flows {
         if !t.asks.is_empty() || !t.owned {
@@ -126,24 +99,66 @@ pub(crate) fn decode_types(p: &Project, bytes: &[u8]) -> Option<(Types, Vec<bool
 /// is read so while their trees are being made (`crate::selfhost`).
 pub(crate) fn decode_types_alone(bytes: &[u8]) -> Option<(Types, Vec<bool>, usize)> {
     let mut r = Reader::new(bytes);
+    let (types, closed) = read_types(&mut r)?;
+    let at = bytes.len() - r.rest().len();
+    Some((types, closed, at))
+}
+
+/// Writes the type table `types` and which record types are closed
+/// (`closed`): the start of [`encode`], and of the program linked into
+/// prom (`tvm::linked`, spec/typed.md §6.50).
+pub(crate) fn encode_types(w: &mut Writer, types: &Types, closed: &[bool]) {
+    w.uint(FORMAT);
+    w.len(types.len());
+    for i in 0..types.len() {
+        ty(w, types.get(TypeId(i as u32)));
+    }
+    let fields = types.all_fields();
+    w.len(fields.len());
+    for (t, f) in fields {
+        w.uint(t.0.into());
+        field_types(w, f);
+    }
+    let variants = types.all_variants();
+    w.len(variants.len());
+    for (t, o) in variants {
+        w.uint(t.0.into());
+        w.len(o.len());
+        for (name, f) in o {
+            w.str(name);
+            field_types(w, f);
+        }
+    }
+    let closed: Vec<u32> = (0..closed.len() as u32)
+        .filter(|&i| closed[i as usize])
+        .collect();
+    w.len(closed.len());
+    for t in closed {
+        w.uint(t.into());
+    }
+}
+
+/// The type table [`encode_types`] wrote and which record types are
+/// closed, not checked against any project.
+pub(crate) fn read_types(r: &mut Reader) -> Option<(Types, Vec<bool>)> {
     if r.uint()? != FORMAT {
         return None;
     }
     let n = r.len()?;
     let mut table = Vec::with_capacity(n);
     for _ in 0..n {
-        table.push(read_ty(&mut r)?);
+        table.push(read_ty(r)?);
     }
     let mut fields = vec![];
     for _ in 0..r.len()? {
-        fields.push((TypeId(r.u32()?), read_field_types(&mut r)?));
+        fields.push((TypeId(r.u32()?), read_field_types(r)?));
     }
     let mut variants = vec![];
     for _ in 0..r.len()? {
         let t = TypeId(r.u32()?);
         let mut o: Vec<VariantOption> = vec![];
         for _ in 0..r.len()? {
-            o.push((r.string()?, read_field_types(&mut r)?));
+            o.push((r.string()?, read_field_types(r)?));
         }
         variants.push((t, o.into_boxed_slice()));
     }
@@ -152,8 +167,68 @@ pub(crate) fn decode_types_alone(bytes: &[u8]) -> Option<(Types, Vec<bool>, usiz
     for _ in 0..r.len()? {
         *closed.get_mut(r.number()?)? = true;
     }
-    let at = bytes.len() - r.rest().len();
-    Some((types, closed, at))
+    Some((types, closed))
+}
+
+/// The bytes of `t`'s TIR alone, read back by [`decode_tir`]: for the
+/// program linked into prom (`tvm::linked`); `None` for what is not kept
+/// (questions name the trees of the project).
+pub(crate) fn encode_tir(t: &Tir) -> Option<Vec<u8>> {
+    if !t.asks.is_empty() || !t.owned {
+        return None;
+    }
+    let mut w = Writer::default();
+    tir(&mut w, t)?;
+    Some(w.buf)
+}
+
+/// The TIR of flow `decl` of module `module` that [`encode_tir`] wrote,
+/// not verified, the shapes of its inputs left out ([`Bridge::inputs`]
+/// has `None` for each).
+pub(crate) fn decode_tir(types: &Types, module: usize, decl: usize, bytes: &[u8]) -> Option<Tir> {
+    read_tir(types, module, decl, bytes).map(|(t, _)| t)
+}
+
+/// Each register's type and offset in the frame, of the TIR in `bytes`
+/// ([`encode_tir`]), read without the rest of it.
+pub(crate) fn decode_regs(bytes: &[u8]) -> Option<Vec<(TypeId, u32)>> {
+    let r = &mut Reader::new(bytes);
+    r.string()?;
+    let n = r.len()?;
+    let mut out = Vec::with_capacity(room(n));
+    for _ in 0..n {
+        let ty = TypeId(r.u32()?);
+        let at = r.u32()?;
+        r.u8()?;
+        if r.u8()? == 1 {
+            r.string()?;
+        }
+        r.u8()?;
+        out.push((ty, at));
+    }
+    Some(out)
+}
+
+/// Writes constants (the machine code of a flow linked into prom reads
+/// some through its pool, `tvm::tnative`).
+#[cfg_attr(not(prom_native), allow(dead_code))]
+pub(crate) fn encode_konsts(w: &mut Writer, consts: &[Konst]) -> Option<()> {
+    w.len(consts.len());
+    for k in consts {
+        konst(w, k)?;
+    }
+    Some(())
+}
+
+/// The constants [`encode_konsts`] wrote.
+#[cfg_attr(not(prom_native), allow(dead_code))]
+pub(crate) fn decode_konsts(r: &mut Reader) -> Option<Vec<Konst>> {
+    let n = r.len()?;
+    let mut out = Vec::with_capacity(room(n));
+    for _ in 0..n {
+        out.push(read_konst(r)?);
+    }
+    Some(out)
 }
 
 /// Whether every record and choice the table `types` names is declared

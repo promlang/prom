@@ -36,36 +36,46 @@ impl Span {
 pub struct SourceFile {
     pub path: PathBuf,
     pub text: String,
-    /// Byte offset of the start of each line.
-    line_starts: Vec<usize>,
+    /// Byte offset of the start of each line: found the first time a
+    /// place in the file is asked for (most files loaded are never shown
+    /// in a message: the selfhost programs').
+    line_starts: std::sync::OnceLock<Vec<usize>>,
 }
 
 impl SourceFile {
     pub fn new(path: PathBuf, text: String) -> Self {
-        // The lines counted first (a quick pass), so the room is made once.
-        let lines = text.bytes().filter(|&b| b == b'\n').count();
-        let mut line_starts = Vec::with_capacity(lines + 1);
-        line_starts.push(0);
-        line_starts.extend(
-            text.bytes()
-                .enumerate()
-                .filter(|&(_, b)| b == b'\n')
-                .map(|(i, _)| i + 1),
-        );
         SourceFile {
             path,
             text,
-            line_starts,
+            line_starts: std::sync::OnceLock::new(),
         }
+    }
+
+    fn line_starts(&self) -> &[usize] {
+        self.line_starts.get_or_init(|| {
+            let text = &self.text;
+            // The lines counted first (a quick pass), so the room is made
+            // once.
+            let lines = text.bytes().filter(|&b| b == b'\n').count();
+            let mut line_starts = Vec::with_capacity(lines + 1);
+            line_starts.push(0);
+            line_starts.extend(
+                text.bytes()
+                    .enumerate()
+                    .filter(|&(_, b)| b == b'\n')
+                    .map(|(i, _)| i + 1),
+            );
+            line_starts
+        })
     }
 
     /// 1-based line and column (column counted in characters).
     pub fn line_col(&self, offset: usize) -> (usize, usize) {
-        let line = match self.line_starts.binary_search(&offset) {
+        let line = match self.line_starts().binary_search(&offset) {
             Ok(i) => i,
             Err(i) => i - 1,
         };
-        let col = self.text[self.line_starts[line]..offset].chars().count();
+        let col = self.text[self.line_starts()[line]..offset].chars().count();
         (line + 1, col + 1)
     }
 
@@ -73,7 +83,7 @@ impl SourceFile {
     /// characters): the other way round from [`SourceFile::line_col`]. A
     /// place past the end of the text is the end of the text.
     pub fn offset(&self, line: usize, col: usize) -> usize {
-        let Some(&start) = self.line_starts.get(line.saturating_sub(1)) else {
+        let Some(&start) = self.line_starts().get(line.saturating_sub(1)) else {
             return self.text.len();
         };
         let rest = &self.text[start..];
@@ -84,9 +94,9 @@ impl SourceFile {
 
     /// Text of a 1-based line, without the trailing newline.
     pub fn line_text(&self, line: usize) -> &str {
-        let start = self.line_starts[line - 1];
+        let start = self.line_starts()[line - 1];
         let end = self
-            .line_starts
+            .line_starts()
             .get(line)
             .copied()
             .unwrap_or(self.text.len());

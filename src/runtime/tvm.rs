@@ -42,6 +42,7 @@ use crate::types::TypeId;
 
 mod dynops;
 mod kernel;
+pub(crate) mod linked;
 mod ops;
 #[cfg(prom_native)]
 mod tnative;
@@ -68,7 +69,7 @@ mod tests;
 
 /// A register as the engine reaches it.
 #[derive(Clone, Copy, Debug)]
-struct Slot {
+pub(crate) struct Slot {
     /// Its offset in the frame.
     at: u32,
     /// The size of its type's layout.
@@ -180,8 +181,10 @@ pub(crate) fn modes_of(
 
 /// A flow, ready to run.
 pub(crate) struct Flow {
-    pub tir: Tir,
-    slots: Box<[Slot]>,
+    /// Made with the program, or read from the binary when first needed
+    /// (the selfhost programs', [`linked`]).
+    pub tir: linked::LazyTir,
+    slots: linked::LazySlots,
     /// For each call, the flow it runs (its number in [`Program::flows`]).
     callees: Box<[u32]>,
     /// The operations the engine runs ([`ops`]), made the first time it
@@ -269,6 +272,9 @@ pub(crate) struct Program {
     schemas: Vec<Option<Schema>>,
     /// How long making it took, in microseconds (`PROM_TYPED_STATS`).
     pub made_us: u128,
+    /// For a program linked into prom ([`linked`]): the type table its TIR
+    /// names.
+    linked: Option<Arc<crate::types::Types>>,
     /// Whether its flows were read from where the project keeps them
     /// between processes ([`Shapes::keep_program_in`]): then its TIR names
     /// the table kept with them, else the checker's ([`Program::types`]).
@@ -286,7 +292,10 @@ pub(crate) struct Program {
 impl Program {
     /// The type table its TIR names.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    pub(crate) fn types<'p>(&self, rt: &Runtime<'p, '_>) -> &'p crate::types::Types {
+    pub(crate) fn types<'s>(&'s self, rt: &'s Runtime<'_, '_>) -> &'s crate::types::Types {
+        if let Some(t) = &self.linked {
+            return t;
+        }
         match rt.kept_program() {
             Some(k) if self.kept => &k.types,
             _ => rt.checked_types(),
@@ -1232,6 +1241,9 @@ impl<'p> Runtime<'p, '_> {
     /// made first (which record types are closed is known once its flows
     /// are lowered, spec/typed.md §6.35).
     pub(crate) fn typed_layouts(&self) -> &'p Arc<Layouts> {
+        if self.p.shapes.linked().is_some() {
+            return &self.typed_program().layouts;
+        }
         match self.kept_program() {
             Some(k) => &k.layouts,
             None => &self.typed_program().layouts,
@@ -1246,6 +1258,11 @@ impl<'p> Runtime<'p, '_> {
     /// program names the table it was kept with, or the checker's when it
     /// is made in this process ([`Program::types`]).
     pub(crate) fn program_types(&self) -> &'p crate::types::Types {
+        if self.p.shapes.linked().is_some()
+            && let Some(t) = &self.typed_program().linked
+        {
+            return t;
+        }
         match self.kept_program() {
             Some(k) => &k.types,
             None => self.checked_types(),
@@ -1347,19 +1364,6 @@ impl<'p> Runtime<'p, '_> {
         None
     }
 
-    /// Whether the typed program was made in this process for a project
-    /// that keeps it between processes, and is not written yet
-    /// ([`Runtime::keep_program`]).
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    pub(crate) fn program_to_keep(&self) -> bool {
-        self.p
-            .shapes
-            .to_keep
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .is_some()
-    }
-
     /// Writes the typed program where the project keeps it between
     /// processes ([`Shapes::keep_program_in`]), when it was made in this
     /// process rather than read from there; once. `Runtime::prepare` calls
@@ -1387,7 +1391,7 @@ impl<'p> Runtime<'p, '_> {
                 .flows
                 .iter()
                 .zip(&k.unsound)
-                .map(|(f, &u)| (&f.tir, u))
+                .map(|(f, &u)| (&*f.tir, u))
                 .collect();
             if let Some(payload) =
                 super::tir::keep::encode(prog.types(self), prog.layouts.closed(), &flows, &k.sigs)
@@ -1419,7 +1423,7 @@ impl<'p> Runtime<'p, '_> {
         if !self.engine.takes_typed()
             || self.p.shapes.typed.get().is_some()
             || values.is_empty()
-            || self.kept_program().is_none()
+            || (self.p.shapes.linked().is_none() && self.kept_program().is_none())
         {
             return;
         }
@@ -1442,7 +1446,13 @@ impl<'p> Runtime<'p, '_> {
                 // the cores: two threads are done before them (spec/typed.md
                 // §6.8). A program read from the cache is ready sooner than
                 // the values: then every core (§6.10).
-                .min(if self.kept_program().is_some() { 8 } else { 2 })
+                .min(
+                    if self.p.shapes.linked().is_some() || self.kept_program().is_some() {
+                        8
+                    } else {
+                        2
+                    },
+                )
         };
         let mut made = Made::default();
         if threads <= 1 {
@@ -1551,6 +1561,27 @@ impl<'p> Runtime<'p, '_> {
             }
             let _ = what;
         };
+        // The selfhost programs' program, linked into prom (spec/typed.md
+        // §6.50): read, not made.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(l) = self.p.shapes.linked()
+            && let Some(mut read) = l.ahead.take().or_else(|| linked::read(l.program))
+            && let Some(mut prog) = read.program(self)
+        {
+            #[cfg(prom_native)]
+            if let Some(native) = read.native.take() {
+                *l.native_read.lock().unwrap_or_else(|e| e.into_inner()) = Some(native);
+            }
+            prog.made_us = started.elapsed().as_micros();
+            if std::env::var_os("PROM_TYPED_STATS").is_some() {
+                eprintln!(
+                    "typed: {} flows linked into prom, read in {} us",
+                    prog.flows.len(),
+                    prog.made_us
+                );
+            }
+            return prog;
+        }
         let kept = self.kept_program();
         let flows = kept.and_then(|k| self.kept_flows(k));
         lap("kept");
@@ -1735,8 +1766,8 @@ impl<'p> Runtime<'p, '_> {
                 }
                 Flow {
                     words: (tir.frame as usize).div_ceil(8).max(1),
-                    tir,
-                    slots,
+                    tir: linked::LazyTir::ready(tir),
+                    slots: linked::LazySlots::ready(slots),
                     callees,
                     code: std::sync::OnceLock::new(),
                     zero: std::sync::OnceLock::new(),
@@ -1752,6 +1783,7 @@ impl<'p> Runtime<'p, '_> {
             made_us: 0,
             kept: false,
             kept_sum: None,
+            linked: None,
             crossings: Default::default(),
         }
     }
@@ -1795,7 +1827,7 @@ impl<'p> Runtime<'p, '_> {
             None => None,
         };
         if !fl.runs_typed() {
-            return self.vm_run(m, flow, inputs);
+            return self.dyn_run(m, decl, flow, inputs);
         }
         self.tvm.layouts = Some(std::ptr::NonNull::from(&*prog.layouts));
         let outer = self.depth == 0;
@@ -1833,7 +1865,7 @@ impl<'p> Runtime<'p, '_> {
                         fl.tir.name
                     );
                 }
-                self.vm_run(m, flow, inputs)
+                self.dyn_run(m, decl, flow, inputs)
             }
         };
         if count {
@@ -1852,6 +1884,34 @@ impl<'p> Runtime<'p, '_> {
             // What another runtime kept meanwhile goes.
             self.tvm.cx.clear(&prog.layouts);
         }
+        out
+    }
+
+    /// Runs `flow`, declaration `decl` of module `m`, on the dynamic
+    /// virtual machine. A project whose program is linked into prom may
+    /// have only the declarations of its flows, not their bodies (the
+    /// selfhost programs', spec/typed.md §6.50): the flow then runs on the
+    /// project with every tree, the same declaration of the same module.
+    fn dyn_run(
+        &mut self,
+        m: usize,
+        decl: usize,
+        flow: &'p FlowDecl,
+        inputs: Vec<Option<Value>>,
+    ) -> Result<Value, Halt> {
+        let Some(l) = self.p.shapes.linked() else {
+            return self.vm_run(m, flow, inputs);
+        };
+        let whole = (l.whole)();
+        let Decl::Flow(flow) = &whole.modules[m].ast.decls[decl] else {
+            unreachable!("the same declarations")
+        };
+        let mut rt = Runtime::new(whole, self.ai);
+        rt.depth = self.depth;
+        rt.in_order = self.in_order;
+        rt.record = self.record;
+        let out = rt.vm_run(m, flow, inputs);
+        self.trace.append(&mut rt.trace);
         out
     }
 
@@ -1886,6 +1946,17 @@ impl<'p> Runtime<'p, '_> {
         for (k, (name, ty, schema)) in bridge.inputs.iter().enumerate() {
             let Some(Some(v)) = inputs.get(k) else {
                 unreachable!("checked above")
+            };
+            // The program linked into prom has no shapes of inputs: the
+            // selfhost programs are given what they made (`trusted`). Any
+            // other run makes the shape now, from the declarations.
+            let linked_schema;
+            let schema = match schema {
+                None if !self.trusted && prog.linked.is_some() => {
+                    linked_schema = crate::typed::schema_of(self, self.p, prog.types(self), *ty);
+                    &linked_schema
+                }
+                s => s,
             };
             let made = match schema {
                 Some(schema) if !self.trusted => schema.conform(v).and_then(|v| {
