@@ -918,3 +918,353 @@ fn shift(p: Ptr, by: usize) -> Ptr {
         },
     }
 }
+
+/// The layouts of a program written as they are, for the program linked
+/// into prom (spec/typed.md §6.51): read back by [`Layouts::read`] without
+/// working anything out again from the types.
+#[cfg(not(target_arch = "wasm32"))]
+mod linked {
+    use super::*;
+    use crate::cache::bytes::{Reader, Writer};
+
+    impl Layouts {
+        /// Writes every layout as made ([`Layouts::read`] reads them).
+        pub(crate) fn write(&self, w: &mut Writer) {
+            w.len(self.table.len());
+            w.len(self.closed.len());
+            for &c in self.closed.iter() {
+                w.bool(c);
+            }
+            for l in &self.table {
+                w.uint(l.size as u64);
+                w.uint(l.align as u64);
+                pointers(w, &l.pointers);
+                match &l.kind {
+                    Kind::Integer => w.u8(0),
+                    Kind::Number => w.u8(1),
+                    Kind::YesNo => w.u8(2),
+                    Kind::Text => w.u8(3),
+                    Kind::Unit => w.u8(4),
+                    Kind::Dyn => w.u8(5),
+                    Kind::Choice { options } => {
+                        w.u8(6);
+                        w.len(options.len());
+                        for o in options.iter() {
+                            w.str(o.as_str());
+                        }
+                    }
+                    Kind::List { item } => {
+                        w.u8(7);
+                        w.uint(item.0.into());
+                    }
+                    Kind::Table { item } => {
+                        w.u8(8);
+                        w.uint(item.0.into());
+                    }
+                    Kind::Optional { inner, niche } => {
+                        w.u8(9);
+                        w.uint(inner.0.into());
+                        match *niche {
+                            Niche::Same => w.u8(0),
+                            Niche::Null => w.u8(1),
+                            Niche::Text => w.u8(2),
+                            Niche::Byte(b) => {
+                                w.u8(3);
+                                w.u8(b);
+                            }
+                            Niche::Flag { flag, at } => {
+                                w.u8(4);
+                                w.uint(flag as u64);
+                                w.uint(at as u64);
+                            }
+                        }
+                    }
+                    Kind::Record { body: b, boxed } => {
+                        w.u8(10);
+                        w.bool(*boxed);
+                        body(w, b);
+                    }
+                    Kind::Variant(v) => {
+                        w.u8(11);
+                        w.bool(v.in_place);
+                        w.len(v.options.len());
+                        for o in v.options.iter() {
+                            w.str(o.name.as_str());
+                            body(w, &o.body);
+                            w.bool(o.fixed.is_some());
+                            match o.kind_at {
+                                None => w.u8(0),
+                                Some(k) => {
+                                    w.u8(1);
+                                    w.uint(k.into());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        /// The layouts [`Layouts::write`] wrote: the same, field for field,
+        /// as those made from the types (each option without fields of a
+        /// choice with fields gets its block made anew). `None` when the
+        /// bytes are not that.
+        pub(crate) fn read(r: &mut Reader) -> Option<Layouts> {
+            let n = r.len()?;
+            let nc = r.len()?;
+            let mut closed = Vec::with_capacity(nc);
+            for _ in 0..nc {
+                closed.push(r.bool()?);
+            }
+            let ty = |r: &mut Reader| -> Option<TypeId> {
+                let t = r.u32()?;
+                ((t as usize) < n).then_some(TypeId(t))
+            };
+            let mut table = Vec::with_capacity(n);
+            for _ in 0..n {
+                let size = r.uint()? as usize;
+                let align = r.uint()? as usize;
+                let pointers = read_pointers(r, n)?;
+                let kind = match r.u8()? {
+                    0 => Kind::Integer,
+                    1 => Kind::Number,
+                    2 => Kind::YesNo,
+                    3 => Kind::Text,
+                    4 => Kind::Unit,
+                    5 => Kind::Dyn,
+                    6 => {
+                        let k = r.len()?;
+                        let mut options = Vec::with_capacity(k);
+                        for _ in 0..k {
+                            options.push(Text::from(r.str()?));
+                        }
+                        Kind::Choice {
+                            options: options.into(),
+                        }
+                    }
+                    7 => Kind::List { item: ty(r)? },
+                    8 => Kind::Table { item: ty(r)? },
+                    9 => {
+                        let inner = ty(r)?;
+                        let niche = match r.u8()? {
+                            0 => Niche::Same,
+                            1 => Niche::Null,
+                            2 => Niche::Text,
+                            3 => Niche::Byte(r.u8()?),
+                            4 => Niche::Flag {
+                                flag: r.uint()? as usize,
+                                at: r.uint()? as usize,
+                            },
+                            _ => return None,
+                        };
+                        Kind::Optional { inner, niche }
+                    }
+                    10 => {
+                        let boxed = r.bool()?;
+                        Kind::Record {
+                            body: read_body(r, n)?,
+                            boxed,
+                        }
+                    }
+                    11 => {
+                        let in_place = r.bool()?;
+                        let k = r.len()?;
+                        let mut options = Vec::with_capacity(k);
+                        for i in 0..k {
+                            let name = Text::from(r.str()?);
+                            let body = read_body(r, n)?;
+                            // The block is made with the size of the body
+                            // as `Builder::variant` makes it: never kept in
+                            // place, so as written.
+                            let fixed = match r.bool()? {
+                                true if !in_place => Some(mem::Fixed::option(i, body.size)),
+                                true => return None,
+                                false => None,
+                            };
+                            let kind_at = match r.u8()? {
+                                0 => None,
+                                1 => Some(r.u32()?),
+                                _ => return None,
+                            };
+                            options.push(VariantOption {
+                                name,
+                                body,
+                                fixed,
+                                kind_at,
+                            });
+                        }
+                        Kind::Variant(Variant {
+                            options: options.into(),
+                            in_place,
+                        })
+                    }
+                    _ => return None,
+                };
+                table.push(Layout {
+                    size,
+                    align,
+                    kind,
+                    pointers,
+                });
+            }
+            Some(Layouts {
+                table,
+                closed: closed.into(),
+            })
+        }
+    }
+
+    fn pointers(w: &mut Writer, ps: &[Ptr]) {
+        w.len(ps.len());
+        for p in ps {
+            match *p {
+                Ptr::Text(a) => {
+                    w.u8(0);
+                    w.uint(a as u64);
+                }
+                Ptr::Dyn(a) => {
+                    w.u8(1);
+                    w.uint(a as u64);
+                }
+                Ptr::Block(a, t) => {
+                    w.u8(2);
+                    w.uint(a as u64);
+                    w.uint(t.0.into());
+                }
+                Ptr::Choice(a) => {
+                    w.u8(3);
+                    w.uint(a as u64);
+                }
+                Ptr::Extra(a) => {
+                    w.u8(4);
+                    w.uint(a as u64);
+                }
+                Ptr::Guarded { flag, at, inner } => {
+                    w.u8(5);
+                    w.uint(flag as u64);
+                    w.uint(at as u64);
+                    w.uint(inner.0.into());
+                }
+            }
+        }
+    }
+
+    fn read_pointers(r: &mut Reader, types: usize) -> Option<Box<[Ptr]>> {
+        let k = r.len()?;
+        let mut out = Vec::with_capacity(k);
+        let at = |r: &mut Reader| Some(r.uint()? as usize);
+        let ty = |r: &mut Reader| -> Option<TypeId> {
+            let t = r.u32()?;
+            ((t as usize) < types).then_some(TypeId(t))
+        };
+        for _ in 0..k {
+            out.push(match r.u8()? {
+                0 => Ptr::Text(at(r)?),
+                1 => Ptr::Dyn(at(r)?),
+                2 => Ptr::Block(at(r)?, ty(r)?),
+                3 => Ptr::Choice(at(r)?),
+                4 => Ptr::Extra(at(r)?),
+                5 => Ptr::Guarded {
+                    flag: at(r)?,
+                    at: at(r)?,
+                    inner: ty(r)?,
+                },
+                _ => return None,
+            });
+        }
+        Some(out.into())
+    }
+
+    fn body(w: &mut Writer, b: &Body) {
+        w.len(b.fields.len());
+        for f in b.fields.iter() {
+            w.str(f.name.as_str());
+            w.uint(f.ty.0.into());
+            w.uint(f.offset as u64);
+            match f.bit {
+                None => w.u8(0),
+                Some(k) => {
+                    w.u8(1);
+                    w.uint(k.into());
+                }
+            }
+            w.u8(match f.direct {
+                Direct::Integer => 0,
+                Direct::YesNo => 1,
+                Direct::Text => 2,
+                Direct::No => 3,
+            });
+        }
+        for &i in b.by_name.iter() {
+            w.uint(i.into());
+        }
+        match b.extra {
+            None => w.u8(0),
+            Some(x) => {
+                w.u8(1);
+                w.uint(x as u64);
+            }
+        }
+        w.uint(b.absent as u64);
+        w.uint(b.size as u64);
+        w.uint(b.field_bytes as u64);
+        pointers(w, &b.pointers);
+    }
+
+    fn read_body(r: &mut Reader, types: usize) -> Option<Body> {
+        let k = r.len()?;
+        let mut fields = Vec::with_capacity(k);
+        let mut index = HashMap::with_capacity_and_hasher(k, NameHash::default());
+        for i in 0..k {
+            let n = r.str()?;
+            let ty = r.u32()?;
+            if ty as usize >= types {
+                return None;
+            }
+            let offset = r.uint()? as usize;
+            let bit = match r.u8()? {
+                0 => None,
+                1 => Some(r.u32()?),
+                _ => return None,
+            };
+            let direct = match r.u8()? {
+                0 => Direct::Integer,
+                1 => Direct::YesNo,
+                2 => Direct::Text,
+                3 => Direct::No,
+                _ => return None,
+            };
+            index.insert(n.into(), i as u32);
+            fields.push(Field {
+                name: name(n),
+                ty: TypeId(ty),
+                offset,
+                bit,
+                direct,
+            });
+        }
+        let mut by_name = Vec::with_capacity(k);
+        for _ in 0..k {
+            let i = r.u32()?;
+            if i as usize >= k {
+                return None;
+            }
+            by_name.push(i);
+        }
+        let extra = match r.u8()? {
+            0 => None,
+            1 => Some(r.uint()? as usize),
+            _ => return None,
+        };
+        Some(Body {
+            fields: fields.into(),
+            by_name: by_name.into(),
+            extra,
+            absent: r.uint()? as usize,
+            size: r.uint()? as usize,
+            field_bytes: r.uint()? as usize,
+            pointers: read_pointers(r, types)?,
+            index,
+        })
+    }
+}

@@ -385,7 +385,7 @@ impl Server {
             let texts: HashSet<&str> = self
                 .analyses
                 .values()
-                .flat_map(|a| a.project.sources.files().map(|(_, f)| f.text.as_str()))
+                .flat_map(|a| a.project.sources.files().map(|(_, f)| f.text.as_ref()))
                 .collect();
             session.retain(|source| texts.contains(source));
         }

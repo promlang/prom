@@ -2078,6 +2078,15 @@ impl<'g, 'b> Gen<'g, 'b> {
     /// registers it reads written to the frame first, those it reads or
     /// writes read back after.
     fn slow(&mut self, i: &Inst) {
+        let at = self.iconst(i64::from(self.at));
+        self.through_kernel(i, K::Slow, &[at]);
+    }
+
+    /// Runs `i` with kernel function `k`, given the context, the flow's
+    /// `Env`, its frame and `more`: the registers `i` reads written to the
+    /// frame first, those it reads or writes read back after, as
+    /// [`Gen::slow`] does. `k` gives a status.
+    fn through_kernel(&mut self, i: &Inst, k: K, more: &[V]) {
         let regs = std::cell::RefCell::new(vec![]);
         self.fl
             .tir
@@ -2090,13 +2099,12 @@ impl<'g, 'b> Gen<'g, 'b> {
         for &r in &regs {
             self.spill_frame(r);
         }
-        let at = self.iconst(i64::from(self.at));
         // What the typed engine runs reads the depth there.
         self.tell_depth();
         let fr = self.fr();
-        let st = self
-            .call_kernel(K::Slow, &[self.ctx, self.env, fr, at])
-            .expect("a status");
+        let mut args = vec![self.ctx, self.env, fr];
+        args.extend_from_slice(more);
+        let st = self.call_kernel(k, &args).expect("a status");
         self.on_status(st);
         for &r in &regs {
             self.reload(r);
@@ -2107,7 +2115,7 @@ impl<'g, 'b> Gen<'g, 'b> {
 
     fn inst(&mut self, i: &Inst) {
         match *i {
-            Inst::Const { dst, k } => return self.konst(i, dst, k),
+            Inst::Const { dst, k } => return self.konst(dst, k),
             Inst::Copy { dst, src } | Inst::Move { dst, src } => {
                 let n = self.size(dst);
                 self.transfer(Loc::Reg(dst), Loc::Reg(src), n);
@@ -2703,7 +2711,7 @@ impl<'g, 'b> Gen<'g, 'b> {
                         self.call_kernel(K::IntegerOf, &[d, x, shape, size]);
                         self.reload(dst);
                     }
-                    _ => return self.slow(i),
+                    _ => return self.kernel_apart(i, f, dst, args),
                 }
             }
             Inst::Index { dst, list, at } => {
@@ -2787,13 +2795,47 @@ impl<'g, 'b> Gen<'g, 'b> {
                 return;
             }
             Inst::Together { .. } => unreachable!("flows with `together` are not compiled"),
+            // Run by the kernel without the flow's TIR: the registers and
+            // the number of the table's name given (spec/typed.md §6.51).
+            Inst::TableSet {
+                table,
+                key,
+                val,
+                name,
+                once,
+            } => {
+                let tk = self.iconst((i64::from(key) << 32) | i64::from(table));
+                let vo = self.iconst((i64::from(once) << 32) | i64::from(val));
+                let name = self.iconst(i64::from(name));
+                return self.through_kernel(i, K::TableSet, &[tk, vo, name]);
+            }
             _ => return self.slow(i),
         }
         self.counts.inline += 1;
     }
 
+    /// `Inst::Kernel` that machine code does not do itself: run by the
+    /// kernel ([`K::Kernel`]) with its registers given, so that the flow's
+    /// TIR is not needed (spec/typed.md §6.51); through [`Gen::slow`] when
+    /// they do not fit in a word.
+    fn kernel_apart(&mut self, i: &Inst, f: KFn, dst: Reg, args: u32) {
+        let a = &self.fl.tir.lists[args as usize];
+        if a.len() > super::KERNEL_ARGS || a.iter().any(|&r| r > 0xffff) {
+            return self.slow(i);
+        }
+        let mut packed = (a.len() as u64) << 48;
+        for (k, &r) in a.iter().enumerate() {
+            packed |= u64::from(r) << (16 * k);
+        }
+        let (code, n) = crate::runtime::tir::keep::kfn_code(f);
+        let f = self.iconst((i64::from(n) << 8) | i64::from(code));
+        let dst = self.iconst(i64::from(dst));
+        let packed = self.iconst(packed as i64);
+        self.through_kernel(i, K::Kernel, &[f, dst, packed]);
+    }
+
     /// `dst = consts[k]`.
-    fn konst(&mut self, i: &Inst, dst: Reg, k: u32) {
+    fn konst(&mut self, dst: Reg, k: u32) {
         let ty = self.ty(dst);
         let kind = &self.l.get(ty).kind;
         match (&self.fl.tir.consts[k as usize], kind) {
@@ -2849,7 +2891,10 @@ impl<'g, 'b> Gen<'g, 'b> {
                     None => self.store_words(Loc::Reg(dst), &room, n),
                 }
             }
-            (Konst::EmptyTable, _) => return self.slow(i),
+            (Konst::EmptyTable, _) => {
+                let t = self.call_kernel(K::TableNew, &[]).expect("a table");
+                self.set(dst, t);
+            }
             (c, kind) => unreachable!("constant {c:?} in a register of {kind:?}"),
         }
         self.counts.inline += 1;

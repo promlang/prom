@@ -2320,7 +2320,7 @@ fn read_project_file(p: &Project, rel: &str) -> Result<String, Halt> {
 fn read_text(p: &Project, path: &Path) -> std::io::Result<String> {
     if p.in_memory {
         return match p.sources.find(path) {
-            Some(id) => Ok(p.sources.get(id).text.clone()),
+            Some(id) => Ok(p.sources.get(id).text.to_string()),
             None => Err(std::io::ErrorKind::NotFound.into()),
         };
     }

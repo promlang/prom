@@ -348,9 +348,12 @@ pub(super) enum K {
     OptionBlock,
     Reserve,
     Room,
+    Kernel,
+    TableSet,
+    TableNew,
 }
 
-const NK: usize = 29;
+const NK: usize = 32;
 
 /// For each [`K`]: how many words it takes, and whether it gives one.
 pub(super) const KERNEL_SIGS: [(usize, bool); NK] = [
@@ -383,6 +386,9 @@ pub(super) const KERNEL_SIGS: [(usize, bool); NK] = [
     (2, true),  // OptionBlock (ctx, type << 32 | option)
     (5, false), // Reserve (ctx, list type, list word, lo, hi)
     (4, false), // Room (ctx, list type, list word, items)
+    (6, true),  // Kernel (ctx, env, fr, function, dst, args)
+    (6, true),  // TableSet (ctx, env, fr, table | key << 32, val | once << 32, name)
+    (0, true),  // TableNew ()
 ];
 
 fn kernel_table() -> [*const u8; NK] {
@@ -416,6 +422,9 @@ fn kernel_table() -> [*const u8; NK] {
         k_option_block as *const u8,
         k_reserve as *const u8,
         k_room as *const u8,
+        k_kernel as *const u8,
+        k_table_set as *const u8,
+        k_table_new as *const u8,
     ]
 }
 
@@ -500,6 +509,71 @@ unsafe extern "C" fn k_slow(ctx: *mut Ctx, env: *const Env, fr: *mut u8, i: u64)
     let inst = &o.native.insts(o.prog, o.k)[i as usize];
     let (rt, prog) = (o.rt, o.prog);
     status(o.c, || rt.tn_inst(prog, fl, fr, inst))
+}
+
+/// The registers of a kernel function's arguments as machine code gives
+/// them to [`k_kernel`]: at most [`KERNEL_ARGS`], each below 2^16, packed
+/// 16 bits each from the lowest, their count in the top 16 bits.
+pub(super) const KERNEL_ARGS: usize = 3;
+
+/// `Inst::Kernel` run as the typed engine runs it, without the flow's TIR
+/// (spec/typed.md §6.51): function `f` (`keep::kfn_code`: its number, its
+/// argument from bit 8), its result to `dst`, its arguments the registers
+/// packed in `args` ([`KERNEL_ARGS`]).
+unsafe extern "C" fn k_kernel(
+    ctx: *mut Ctx,
+    env: *const Env,
+    fr: *mut u8,
+    f: u64,
+    dst: u64,
+    args: u64,
+) -> i64 {
+    // SAFETY: called by generated code with its context and env.
+    let o = unsafe { on(ctx, env) };
+    let fl = o.flow();
+    let f = crate::runtime::tir::keep::kfn_of(f as u8, (f >> 8) as u32)
+        .expect("a kernel function generated code names");
+    let n = ((args >> 48) as usize).min(KERNEL_ARGS);
+    let a: [Reg; KERNEL_ARGS] = [
+        (args & 0xffff) as Reg,
+        ((args >> 16) & 0xffff) as Reg,
+        ((args >> 32) & 0xffff) as Reg,
+    ];
+    let (rt, prog) = (o.rt, o.prog);
+    status(o.c, || rt.t_kernel_on(prog, fl, fr, f, dst as Reg, &a[..n]))
+}
+
+/// `Inst::TableSet` run as the typed engine runs it, without the flow's
+/// TIR but when it fails (its message names the table).
+unsafe extern "C" fn k_table_set(
+    ctx: *mut Ctx,
+    env: *const Env,
+    fr: *mut u8,
+    table_key: u64,
+    val_once: u64,
+    name: u64,
+) -> i64 {
+    // SAFETY: called by generated code with its context and env.
+    let o = unsafe { on(ctx, env) };
+    let fl = o.flow();
+    let (rt, prog) = (o.rt, o.prog);
+    status(o.c, || {
+        rt.t_table_set(
+            prog,
+            fl,
+            fr,
+            table_key as Reg,
+            (table_key >> 32) as Reg,
+            val_once as Reg,
+            name as u32,
+            val_once >> 32 != 0,
+        )
+    })
+}
+
+/// A new empty table (`Konst::EmptyTable`).
+unsafe extern "C" fn k_table_new() -> *mut u8 {
+    Layouts::table_new()
 }
 
 /// Drops what unwind `u` of the flow says it holds.

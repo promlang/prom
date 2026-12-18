@@ -274,7 +274,7 @@ pub(crate) struct Program {
     pub made_us: u128,
     /// For a program linked into prom ([`linked`]): the type table its TIR
     /// names.
-    linked: Option<Arc<crate::types::Types>>,
+    linked: Option<Arc<linked::LinkedTypes>>,
     /// Whether its flows were read from where the project keeps them
     /// between processes ([`Shapes::keep_program_in`]): then its TIR names
     /// the table kept with them, else the checker's ([`Program::types`]).
@@ -294,7 +294,7 @@ impl Program {
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) fn types<'s>(&'s self, rt: &'s Runtime<'_, '_>) -> &'s crate::types::Types {
         if let Some(t) = &self.linked {
-            return t;
+            return t.get();
         }
         match rt.kept_program() {
             Some(k) if self.kept => &k.types,
@@ -1225,10 +1225,31 @@ impl<'p> Runtime<'p, '_> {
             .decls
             .iter()
             .position(|d| matches!(d, Decl::Record(r) if r.name.name == name))?;
+        // A program linked into prom knows its records without its table
+        // (spec/typed.md §6.51).
+        if self.p.shapes.linked().is_some()
+            && let Some(t) = &self.typed_program().linked
+        {
+            return Some((t.record(m, decl)?, self.typed_layouts()));
+        }
         let t = self
             .program_types()
             .find(&crate::types::Type::Record { module: m, decl })?;
         Some((t, self.typed_layouts()))
+    }
+
+    /// The fingerprint of the layout of record type `t` of
+    /// [`Runtime::typed_layouts`] (`crate::typed::image::fingerprint`):
+    /// for a program linked into prom, made when it was.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn record_fingerprint(&self, t: TypeId) -> u64 {
+        if self.p.shapes.linked().is_some()
+            && let Some(l) = &self.typed_program().linked
+            && let Some(fp) = l.fingerprint(t)
+        {
+            return fp;
+        }
+        crate::typed::image::fingerprint(self.typed_layouts(), t)
     }
 
     /// The layouts of [`Runtime::program_types`]: those kept with the
@@ -1259,7 +1280,7 @@ impl<'p> Runtime<'p, '_> {
         if self.p.shapes.linked().is_some()
             && let Some(t) = &self.typed_program().linked
         {
-            return t;
+            return t.get();
         }
         match self.kept_program() {
             Some(k) => &k.types,

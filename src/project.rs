@@ -7,6 +7,7 @@ use crate::ast::File;
 use crate::cache::ParseCache;
 use crate::diag::Diagnostic;
 use crate::span::{FileId, SourceMap, Span};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -226,7 +227,7 @@ fn load_parts(
     }
     let texts: Vec<(FileId, &str)> = read_files
         .iter()
-        .map(|&(_, _, f)| (f, sources.get(f).text.as_str()))
+        .map(|&(_, _, f)| (f, sources.get(f).text.as_ref()))
         .collect();
     let parsed = cache.parse_all(&root, &texts);
 
@@ -492,7 +493,25 @@ pub fn from_memory_cached(
     cache: &ParseCache,
     cache_root: &Path,
 ) -> (Project, Vec<Diagnostic>) {
-    from_memory_parts(files, cache, cache_root, None, None)
+    from_memory_parts(files, cache, cache_root, None, None, owned, None)
+}
+
+/// A text of a project in memory, copied into it.
+fn owned(text: &str) -> Cow<'static, str> {
+    Cow::Owned(text.to_string())
+}
+
+/// The `prom.toml` of a project in memory as [`from_memory_trees`] reads
+/// it, file id 0, and the problems found in it: read ahead
+/// ([`config_of`]).
+pub type ConfigRead = (Config, Vec<Diagnostic>);
+
+/// The `prom.toml` `text` of a project in memory, read as
+/// [`from_memory_trees`] reads it (the first file of the project).
+pub fn config_of(text: &str) -> ConfigRead {
+    let mut diags = vec![];
+    let config = parse_config(FileId(0), text, &mut diags);
+    (config, diags)
 }
 
 /// The tree and syntax errors of a `.prom` file of a project in memory,
@@ -503,15 +522,39 @@ pub type Trees<'t> = &'t (dyn Fn(&str, FileId) -> Option<crate::cache::Parsed> +
 /// instead of reading it (a file it gives none for is read), on this
 /// thread: for trees that take less time to decode than threads take to
 /// start (the selfhost programs' declarations, `crate::selfhost`).
-pub fn from_memory_trees(files: &[(&str, &str)], trees: Trees) -> (Project, Vec<Diagnostic>) {
-    from_memory_parts(files, &ParseCache::off(), Path::new(""), None, Some(trees))
+///
+/// The files' texts are the project's as they are, not copied (the
+/// selfhost programs' are in the binary), and its `prom.toml` is `config`
+/// when it was read ahead ([`config_of`]).
+pub fn from_memory_trees(
+    files: &'static [(&'static str, &'static str)],
+    trees: Trees,
+    config: Option<ConfigRead>,
+) -> (Project, Vec<Diagnostic>) {
+    from_memory_parts(
+        files,
+        &ParseCache::off(),
+        Path::new(""),
+        None,
+        Some(trees),
+        Cow::Borrowed,
+        config,
+    )
 }
 
 /// [`from_memory`], with `entry` (one of the `.prom` files) as the entry
 /// instead of the first: the project of an executable made by
 /// `prom build`, whose files were copied into it.
 pub fn from_memory_with_entry(files: &[(&str, &str)], entry: &str) -> (Project, Vec<Diagnostic>) {
-    from_memory_parts(files, &ParseCache::off(), Path::new(""), Some(entry), None)
+    from_memory_parts(
+        files,
+        &ParseCache::off(),
+        Path::new(""),
+        Some(entry),
+        None,
+        owned,
+        None,
+    )
 }
 
 /// The tree and syntax errors of each of `files` (its id and its text), in
@@ -617,20 +660,31 @@ fn parse_all<R>(
     (parsed, r)
 }
 
-fn from_memory_parts(
-    files: &[(&str, &str)],
+/// A project in memory: see [`from_memory`]. Each text is kept as
+/// `keep` makes it; `config` is the `prom.toml` read ahead, if it was.
+fn from_memory_parts<'f>(
+    files: &[(&'f str, &'f str)],
     cache: &ParseCache,
     cache_root: &Path,
     entry_file: Option<&str>,
     trees: Option<Trees>,
+    keep: fn(&'f str) -> Cow<'static, str>,
+    config: Option<ConfigRead>,
 ) -> (Project, Vec<Diagnostic>) {
     let mut diags = vec![];
     let mut sources = SourceMap::default();
     let root = PathBuf::new();
     let (config, has_config) = match files.iter().find(|(p, _)| *p == CONFIG_FILE) {
         Some((path, text)) => {
-            let fid = sources.add(PathBuf::from(path), text.to_string());
-            (parse_config(fid, &sources.get(fid).text, &mut diags), true)
+            let fid = sources.add(PathBuf::from(path), keep(text));
+            let config = match config {
+                Some((config, mut found)) if fid == FileId(0) => {
+                    diags.append(&mut found);
+                    config
+                }
+                _ => parse_config(fid, &sources.get(fid).text, &mut diags),
+            };
+            (config, true)
         }
         None => (Config::default(), false),
     };
@@ -671,7 +725,7 @@ fn from_memory_parts(
     let mut add = || {
         for (_, rel_path, file) in &files {
             if let Some((id, text)) = file {
-                let added = sources.add(rel_path.clone(), text.to_string());
+                let added = sources.add(rel_path.clone(), keep(text));
                 debug_assert_eq!(added, *id, "files are added in order");
             }
         }

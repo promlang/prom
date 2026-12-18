@@ -894,6 +894,47 @@ fn a_linked_program_is_the_program_made() {
         (prog.layouts.len(), format!("{:?}", prog.schemas))
     };
     assert_eq!(schemas(&made), schemas(&read));
+    // Its layouts are read as they were made, with their record types and
+    // the fingerprints of their layouts; its type table is read only when
+    // asked for, and is the one made (spec/typed.md §6.51).
+    let (rm, rr) = (Runtime::new(&made, &NoAi), Runtime::new(&read, &NoAi));
+    let (pm, pr) = (rm.typed_program(), rr.typed_program());
+    assert_eq!(pm.layouts.closed(), pr.layouts.closed());
+    for t in 0..pm.layouts.len() as u32 {
+        let t = TypeId(t);
+        assert_eq!(
+            format!("{:?}", pm.layouts.get(t)),
+            format!("{:?}", pr.layouts.get(t)),
+            "type {t:?}"
+        );
+    }
+    let types = pm.types(&rm);
+    let mut records = 0;
+    for t in 0..types.len() as u32 {
+        let t = TypeId(t);
+        if let crate::types::Type::Record { module, decl } = *types.get(t) {
+            let name = match &made.modules[module].ast.decls[decl] {
+                Decl::Record(r) => r.name.name.clone(),
+                _ => unreachable!("a record declared"),
+            };
+            let (got, _) = rr.typed_record(module, &name).expect("the record");
+            assert_eq!(got, t, "{name}");
+            assert_eq!(
+                rr.record_fingerprint(t),
+                crate::typed::image::fingerprint(&pm.layouts, t),
+                "{name}"
+            );
+            records += 1;
+        }
+    }
+    assert!(records > 3);
+    let table = |types: &crate::types::Types| -> Vec<String> {
+        (0..types.len() as u32)
+            .map(TypeId)
+            .map(|t| format!("{:?}", (types.get(t), types.fields(t), types.variant(t))))
+            .collect()
+    };
+    assert_eq!(table(types), table(pr.types(&rr)));
     // And it runs as the one made, on `vm` and `native`, on values made
     // from the inputs' types.
     let rt = Runtime::new(&made, &NoAi);

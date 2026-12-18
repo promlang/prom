@@ -477,6 +477,40 @@ impl SelfhostCache {
         got
     }
 
+    /// The payloads of the typed entries of `sources`, in order, read (on
+    /// several threads, [`on_threads`]) but not loaded: by a thread that
+    /// has nothing else to do while another makes ready what loads them
+    /// ([`SelfhostCache::load_typed_all`], spec/typed.md §6.51).
+    pub(crate) fn read_typed_all(&self, sources: &[&str]) -> Vec<Option<Payload>> {
+        let read = |i: usize| {
+            let path = entry_path(&self.dir, TYPED, &self.key, sources[i]);
+            read_entry(&path, &self.key, sources[i])
+        };
+        // Read as they are, without recursing: a few small files here.
+        if sources.iter().map(|s| s.len()).sum::<usize>() < ON_THREADS_FROM {
+            return (0..sources.len()).map(read).collect();
+        }
+        on_threads(sources.len(), |i| sources[i].len(), read)
+    }
+
+    /// [`SelfhostCache::get_typed_all`] of payloads read already
+    /// ([`SelfhostCache::read_typed_all`]), loaded by `load` on several
+    /// threads.
+    pub(crate) fn load_typed_all<T: Send>(
+        &self,
+        payloads: &[Option<Payload>],
+        load: impl Fn(&[u8]) -> Option<T> + Sync,
+    ) -> Vec<Option<T>> {
+        let got = on_threads(
+            payloads.len(),
+            |i| payloads[i].as_ref().map_or(0, |p| p.len()),
+            |i| payloads[i].as_ref().and_then(|p| load(p)),
+        );
+        let found = got.iter().filter(|g| g.is_some()).count();
+        self.hits.fetch_add(found, Ordering::Relaxed);
+        got
+    }
+
     /// Writes the typed entry of each source and its value, its payload
     /// made by `encode` (none when it gives none), on several threads.
     pub fn put_typed_all<T: Sync>(
@@ -510,10 +544,18 @@ impl SelfhostCache {
 #[cfg(not(target_arch = "wasm32"))]
 const TYPED: &str = "selfhost-typed";
 
+/// How many bytes of source text [`on_threads`] works through on the
+/// thread that asks, when it has a large stack, rather than on threads of
+/// their own.
+#[cfg(not(target_arch = "wasm32"))]
+const ON_THREADS_FROM: usize = 128 << 10;
+
 /// `f` of each of `0..n`, in order, worked out on as many threads as there
 /// are cores (at most `n`): the largest first (by `size`), each thread
 /// taking the next when it is done with one. The threads have a large
 /// stack: decoding and encoding recurse as deep as values are nested.
+/// Less than [`ON_THREADS_FROM`] bytes in all, asked for on a thread with
+/// a large stack: on that thread.
 #[cfg(not(target_arch = "wasm32"))]
 fn on_threads<T: Send>(
     n: usize,
@@ -523,7 +565,11 @@ fn on_threads<T: Send>(
     let threads = std::thread::available_parallelism()
         .map_or(1, usize::from)
         .min(n);
-    if threads <= 1 {
+    // A few small files are done here, on a thread with stack enough: on
+    // a busy machine a thread starts a tenth of a millisecond or more after
+    // it is asked for, longer than they take (spec/typed.md §6.51).
+    let small = || (0..n).map(&size).sum::<usize>() < ON_THREADS_FROM;
+    if threads <= 1 || (crate::selfhost::on_large_stack_now() && small()) {
         return (0..n).map(f).collect();
     }
     let mut order: Vec<usize> = (0..n).collect();

@@ -184,29 +184,9 @@ pub(crate) fn encode_tir(t: &Tir) -> Option<Vec<u8>> {
 
 /// The TIR of flow `decl` of module `module` that [`encode_tir`] wrote,
 /// not verified, the shapes of its inputs left out ([`Bridge::inputs`]
-/// has `None` for each).
-pub(crate) fn decode_tir(types: &Types, module: usize, decl: usize, bytes: &[u8]) -> Option<Tir> {
+/// has `None` for each), in a program of `types` types.
+pub(crate) fn decode_tir(types: usize, module: usize, decl: usize, bytes: &[u8]) -> Option<Tir> {
     read_tir(types, module, decl, bytes).map(|(t, _)| t)
-}
-
-/// Each register's type and offset in the frame, of the TIR in `bytes`
-/// ([`encode_tir`]), read without the rest of it.
-pub(crate) fn decode_regs(bytes: &[u8]) -> Option<Vec<(TypeId, u32)>> {
-    let r = &mut Reader::new(bytes);
-    r.string()?;
-    let n = r.len()?;
-    let mut out = Vec::with_capacity(room(n));
-    for _ in 0..n {
-        let ty = TypeId(r.u32()?);
-        let at = r.u32()?;
-        r.u8()?;
-        if r.u8()? == 1 {
-            r.string()?;
-        }
-        r.u8()?;
-        out.push((ty, at));
-    }
-    Some(out)
 }
 
 /// Writes constants (the machine code of a flow linked into prom reads
@@ -346,7 +326,7 @@ pub(crate) fn read_flows(types: &Types, bytes: &[u8]) -> Option<FlowsRead> {
     let cost: Vec<usize> = blobs.iter().map(|b| b.len()).collect();
     par_each_costed(&mut made, &cost, |k, out| {
         let (m, d) = want[k];
-        *out = read_tir(types, m, d, blobs[k]);
+        *out = read_tir(types.len(), m, d, blobs[k]);
     });
     Some(FlowsRead {
         want,
@@ -775,7 +755,7 @@ fn tir(w: &mut Writer, t: &Tir) -> Option<()> {
 /// The TIR of flow `decl` of module `module` from `bytes`, with whether
 /// each of its inputs has a shape ([`Bridge::inputs`], left `None` here:
 /// [`flows_of_project`] makes them).
-fn read_tir(types: &Types, module: usize, decl: usize, bytes: &[u8]) -> Option<(Tir, Box<[bool]>)> {
+fn read_tir(types: usize, module: usize, decl: usize, bytes: &[u8]) -> Option<(Tir, Box<[bool]>)> {
     let r = &mut Reader::new(bytes);
     let name = r.string()?;
     let n = r.len()?;
@@ -915,7 +895,7 @@ fn read_tir(types: &Types, module: usize, decl: usize, bytes: &[u8]) -> Option<(
     for _ in 0..r.len()? {
         let name = r.string()?;
         let ty = TypeId(r.u32()?);
-        if ty.0 as usize >= types.len() {
+        if ty.0 as usize >= types {
             return None;
         }
         shaped.push(r.bool()?);
@@ -1127,7 +1107,16 @@ fn read_binop(r: &mut Reader) -> Option<BinOp> {
 }
 
 fn kfn(w: &mut Writer, f: KFn) {
-    let (k, arg): (u8, u32) = match f {
+    let (k, arg) = kfn_code(f);
+    w.u8(k);
+    w.uint(arg.into());
+}
+
+/// The number of kernel function `f` and its argument, as kept
+/// ([`kfn_of`] gives it back): also how machine code names it to the
+/// kernel (`tvm::tnative`).
+pub(crate) fn kfn_code(f: KFn) -> (u8, u32) {
+    match f {
         KFn::Concat => (0, 0),
         KFn::ListConcat => (1, 0),
         KFn::Keys => (2, 0),
@@ -1159,14 +1148,17 @@ fn kfn(w: &mut Writer, f: KFn) {
         KFn::Decompose => (28, 0),
         KFn::CharacterOf => (29, 0),
         KFn::ListHas => (30, 0),
-    };
-    w.u8(k);
-    w.uint(arg.into());
+    }
 }
 
 fn read_kfn(r: &mut Reader) -> Option<KFn> {
     let k = r.u8()?;
     let n = r.u32()?;
+    kfn_of(k, n)
+}
+
+/// The kernel function [`kfn_code`] gives `k` and `n` for.
+pub(crate) fn kfn_of(k: u8, n: u32) -> Option<KFn> {
     Some(match k {
         0 => KFn::Concat,
         1 => KFn::ListConcat,

@@ -10,6 +10,7 @@ use crate::runtime::tir::KFn;
 
 impl<'p> Runtime<'p, '_> {
     /// `dst = f(lists[args])`: the values are lent; what it gives is new.
+    #[inline]
     pub(super) fn t_kernel(
         &mut self,
         prog: &'p Program,
@@ -19,8 +20,21 @@ impl<'p> Runtime<'p, '_> {
         dst: Reg,
         args: u32,
     ) -> Result<(), Halt> {
+        self.t_kernel_on(prog, fl, fr, f, dst, &fl.tir.lists[args as usize])
+    }
+
+    /// `dst = f(a)`, the registers `a` given as they are: what machine
+    /// code calls without the flow's TIR (spec/typed.md §6.51).
+    pub(super) fn t_kernel_on(
+        &mut self,
+        prog: &'p Program,
+        fl: &'p Flow,
+        fr: *mut u8,
+        f: KFn,
+        dst: Reg,
+        a: &[Reg],
+    ) -> Result<(), Halt> {
         let l = &prog.layouts;
-        let a = &fl.tir.lists[args as usize];
         let out = fl.at(fr, dst);
         // SAFETY (all below): the TIR is verified: each value is of the type
         // `kernel_result` takes, and `dst` is room for what it gives.

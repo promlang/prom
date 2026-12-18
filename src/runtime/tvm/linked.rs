@@ -33,9 +33,13 @@ use std::sync::OnceLock;
 #[cfg(not(target_arch = "wasm32"))]
 struct Source {
     bytes: &'static [u8],
+    /// Each register's type and offset in the frame, apart from the TIR
+    /// (spec/typed.md §6.51).
+    regs: &'static [u8],
     module: usize,
     decl: usize,
-    types: *const crate::types::Types,
+    /// How many types the program has.
+    types: usize,
     layouts: *const Layouts,
 }
 
@@ -67,9 +71,7 @@ impl LazyTir {
     fn read(&self) -> &Tir {
         self.tir.get_or_init(|| {
             let f = self.from.as_ref().expect("a TIR made or linked");
-            // SAFETY: the program's own types, which outlive its flows.
-            let types = unsafe { &*f.types };
-            keep::decode_tir(types, f.module, f.decl, f.bytes)
+            keep::decode_tir(f.types, f.module, f.decl, f.bytes)
                 .expect("the TIR linked into prom is whole")
         })
     }
@@ -131,15 +133,7 @@ impl LazySlots {
             let f = self.from.as_ref().expect("slots made or linked");
             // SAFETY: the program's own layouts, which outlive its flows.
             let layouts = unsafe { &*f.layouts };
-            keep::decode_regs(f.bytes)
-                .expect("the TIR linked into prom is whole")
-                .into_iter()
-                .map(|(ty, at)| Slot {
-                    at,
-                    size: layouts.get(ty).size as u32,
-                    ty,
-                })
-                .collect()
+            read_slots(f.regs, layouts).expect("the registers linked into prom are whole")
         })
     }
 }
@@ -163,6 +157,86 @@ impl DerefMut for LazySlots {
     }
 }
 
+/// The type table of a program linked into prom ([`read`]): read the
+/// first time something needs it (spec/typed.md §6.51). What a run needs
+/// of it, the type of each declared record, is read with the program.
+pub(crate) struct LinkedTypes {
+    /// The bytes of the table (`keep::encode_types`).
+    #[cfg(not(target_arch = "wasm32"))]
+    table: &'static [u8],
+    types: OnceLock<crate::types::Types>,
+    /// Each record declared, in the order of their declarations.
+    records: Box<[Record]>,
+}
+
+/// A record type of a program linked into prom ([`LinkedTypes`]).
+struct Record {
+    /// Its module and declaration.
+    at: (usize, usize),
+    ty: TypeId,
+    /// The fingerprint of its layout (`crate::typed::image::fingerprint`).
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    fingerprint: u64,
+}
+
+impl LinkedTypes {
+    /// The table, read now if it was not.
+    pub(crate) fn get(&self) -> &crate::types::Types {
+        self.types.get_or_init(|| {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                keep::read_types(&mut Reader::new(self.table))
+                    .map(|(t, _)| t)
+                    .expect("the types linked into prom are whole")
+            }
+            #[cfg(target_arch = "wasm32")]
+            unreachable!("nothing is linked into WebAssembly")
+        })
+    }
+
+    /// The type of the record declared as declaration `decl` of module
+    /// `m`, as [`crate::types::Types::find`] finds it in the table.
+    pub(crate) fn record(&self, m: usize, decl: usize) -> Option<TypeId> {
+        let k = self
+            .records
+            .binary_search_by_key(&(m, decl), |r| r.at)
+            .ok()?;
+        Some(self.records[k].ty)
+    }
+
+    /// The fingerprint of the layout of record type `t`, made when the
+    /// program was (the same as `crate::typed::image::fingerprint` gives).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn fingerprint(&self, t: TypeId) -> Option<u64> {
+        self.records
+            .iter()
+            .find(|r| r.ty == t)
+            .map(|r| r.fingerprint)
+    }
+}
+
+/// A flow's registers as [`write`] writes them apart from its TIR: how
+/// many, then the type and the offset of each.
+#[cfg(not(target_arch = "wasm32"))]
+fn read_slots(bytes: &[u8], layouts: &Layouts) -> Option<Box<[Slot]>> {
+    let r = &mut Reader::new(bytes);
+    let n = r.len()?;
+    let mut out = Vec::with_capacity(n);
+    for _ in 0..n {
+        let ty = TypeId(r.u32()?);
+        let at = r.u32()?;
+        if ty.0 as usize >= layouts.len() {
+            return None;
+        }
+        out.push(Slot {
+            at,
+            size: layouts.get(ty).size as u32,
+            ty,
+        });
+    }
+    r.at_end().then_some(out.into())
+}
+
 /// [`Mode::Dynamic`]'s reasons, by their number in the bytes.
 #[cfg(not(target_arch = "wasm32"))]
 const REASONS: [&str; 4] = [UNSOUND, NEVER_FITS, RUNS_UNSOUND, SAME_NAMES];
@@ -173,7 +247,31 @@ const REASONS: [&str; 4] = [UNSOUND, NEVER_FITS, RUNS_UNSOUND, SAME_NAMES];
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn write(rt: &Runtime, prog: &Program) -> Option<Vec<u8>> {
     let mut w = Writer::default();
-    keep::encode_types(&mut w, prog.types(rt), prog.layouts.closed());
+    // The type table apart, read only when it is needed (spec/typed.md
+    // §6.51), and the record types by their declarations, which is what
+    // a run looks types up by.
+    let types = prog.types(rt);
+    let mut table = Writer::default();
+    keep::encode_types(&mut table, types, prog.layouts.closed());
+    w.len(table.buf.len());
+    w.buf.extend_from_slice(&table.buf);
+    let mut records: Vec<(usize, usize, u32)> = (0..types.len() as u32)
+        .filter_map(|t| match *types.get(TypeId(t)) {
+            crate::types::Type::Record { module, decl } => Some((module, decl, t)),
+            _ => None,
+        })
+        .collect();
+    records.sort_unstable();
+    w.len(records.len());
+    for (m, d, t) in records {
+        w.len(m);
+        w.len(d);
+        w.uint(t.into());
+        w.uint(crate::typed::image::fingerprint(&prog.layouts, TypeId(t)));
+    }
+    // The layouts as made, so that they are read rather than made again
+    // from the types.
+    prog.layouts.write(&mut w);
     w.len(prog.flows.len());
     let mut schemas: Vec<u32> = vec![];
     for fl in &prog.flows {
@@ -196,6 +294,14 @@ pub(crate) fn write(rt: &Runtime, prog: &Program) -> Option<Vec<u8>> {
         let bytes = keep::encode_tir(t)?;
         w.len(bytes.len());
         w.buf.extend_from_slice(&bytes);
+        let mut regs = Writer::default();
+        regs.len(fl.slots.len());
+        for s in fl.slots.iter() {
+            regs.uint(s.ty.0.into());
+            regs.uint(s.at.into());
+        }
+        w.len(regs.buf.len());
+        w.buf.extend_from_slice(&regs.buf);
     }
     for (t, s) in prog.schemas.iter().enumerate() {
         if s.is_some() {
@@ -229,7 +335,7 @@ impl Read {
         let types = self.program.linked.clone()?;
         for &t in &self.schemas {
             *self.program.schemas.get_mut(t as usize)? =
-                crate::typed::schema_of(rt, rt.p, &types, TypeId(t));
+                crate::typed::schema_of(rt, rt.p, types.get(), TypeId(t));
         }
         let prog = std::mem::replace(&mut self.program, empty_program());
         Some(prog)
@@ -253,9 +359,14 @@ fn empty_program() -> Program {
 
 /// The program linked into prom read on a thread of its own, started with
 /// the process's first use of it ([`Ahead::start`]) and waited for when
-/// the program is first needed ([`Ahead::take`]).
+/// the program is first needed ([`Ahead::take`]): handed over, not joined
+/// (`crate::handoff`, spec/typed.md §6.51).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct Ahead(std::sync::Mutex<Option<Threads>>);
+
+/// What a thread of [`Ahead`] hands over.
+#[cfg(not(target_arch = "wasm32"))]
+type Given<T> = std::sync::Arc<crate::handoff::Handoff<std::thread::Result<Option<T>>>>;
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Ahead {
@@ -267,22 +378,19 @@ impl Ahead {
         native: &'static [u8],
         code: Option<&'static u8>,
     ) -> Ahead {
+        // The program first: what the run waits for longest. Without a
+        // thread, it is read when it is first needed.
+        let program = crate::handoff::spawn("prom-linked", None, move || read(program));
         // The machine code is put in place on a thread of its own: it
         // needs nothing the program's.
         #[cfg(prom_native)]
         let native = code
             .filter(|_| crate::runtime::Engine::default_engine() == crate::runtime::Engine::Native)
             .and_then(|code| {
-                std::thread::Builder::new()
-                    .name("prom-linked-code".into())
-                    .spawn(move || super::tnative::linked::read(native, code).map(Box::new))
-                    .ok()
+                crate::handoff::spawn("prom-linked-code", None, move || {
+                    super::tnative::linked::read(native, code).map(Box::new)
+                })
             });
-        // Without a thread, it is read when it is first needed.
-        let program = std::thread::Builder::new()
-            .name("prom-linked".into())
-            .spawn(move || read(program))
-            .ok();
         Ahead(std::sync::Mutex::new(Some(Threads {
             program,
             #[cfg(prom_native)]
@@ -295,21 +403,21 @@ impl Ahead {
     pub(crate) fn take(&self) -> Option<Read> {
         let threads = self.0.lock().unwrap_or_else(|e| e.into_inner()).take()?;
         #[cfg_attr(not(prom_native), allow(unused_mut))]
-        let mut read = threads.program?.join().ok().flatten()?;
+        let mut read = threads.program?.take().ok().flatten()?;
         #[cfg(prom_native)]
         {
-            read.native = threads.native.and_then(|t| t.join().ok().flatten());
+            read.native = threads.native.and_then(|t| t.take().ok().flatten());
         }
         Some(read)
     }
 }
 
-/// The threads of [`Ahead`].
+/// The threads of [`Ahead`], by what they hand over.
 #[cfg(not(target_arch = "wasm32"))]
 struct Threads {
-    program: Option<std::thread::JoinHandle<Option<Read>>>,
+    program: Option<Given<Read>>,
     #[cfg(prom_native)]
-    native: Option<std::thread::JoinHandle<Option<Box<super::Native>>>>,
+    native: Option<Given<Box<super::Native>>>,
 }
 
 /// The program [`write`] wrote: its types and layouts made, its flows' TIR
@@ -317,9 +425,28 @@ struct Threads {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn read(bytes: &'static [u8]) -> Option<Read> {
     let mut r = Reader::new(bytes);
-    let (types, closed) = keep::read_types(&mut r)?;
-    let layouts = Arc::new(Layouts::with_closed(&types, &closed));
-    let types = Arc::new(types);
+    let n = r.len()?;
+    let table = r.bytes(n)?;
+    let nr = r.len()?;
+    let mut records = Vec::with_capacity(nr);
+    for _ in 0..nr {
+        let (m, d) = (r.uint()? as usize, r.uint()? as usize);
+        records.push(Record {
+            at: (m, d),
+            ty: TypeId(r.u32()?),
+            fingerprint: r.uint()?,
+        });
+    }
+    let layouts = Arc::new(Layouts::read(&mut r)?);
+    let n_types = layouts.len();
+    if records.iter().any(|r| r.ty.0 as usize >= n_types) || !records.is_sorted_by_key(|r| r.at) {
+        return None;
+    }
+    let types = Arc::new(LinkedTypes {
+        table,
+        types: OnceLock::new(),
+        records: records.into(),
+    });
     let n = r.len()?;
     let mut flows = Vec::with_capacity(n);
     let mut by_decl = HashMap::with_capacity(n);
@@ -339,11 +466,14 @@ pub(crate) fn read(bytes: &'static [u8]) -> Option<Read> {
         }
         let m = r.len()?;
         let tir = r.bytes(m)?;
+        let m = r.len()?;
+        let regs = r.bytes(m)?;
         let from = || Source {
             bytes: tir,
+            regs,
             module,
             decl,
-            types: Arc::as_ptr(&types),
+            types: n_types,
             layouts: Arc::as_ptr(&layouts),
         };
         by_decl.insert((module, decl), k as u32);
@@ -369,11 +499,11 @@ pub(crate) fn read(bytes: &'static [u8]) -> Option<Read> {
     {
         return None;
     }
-    let schemas: Vec<Option<Schema>> = vec![None; types.len()];
+    let schemas: Vec<Option<Schema>> = vec![None; n_types];
     let mut shaped = vec![];
     for _ in 0..r.len()? {
         let t = r.u32()?;
-        if t as usize >= types.len() {
+        if t as usize >= n_types {
             return None;
         }
         shaped.push(t);

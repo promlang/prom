@@ -35,7 +35,9 @@ impl Span {
 
 pub struct SourceFile {
     pub path: PathBuf,
-    pub text: String,
+    /// The file's text: read, or, for the files built into prom (the
+    /// selfhost programs'), theirs in the binary, not copied.
+    pub text: std::borrow::Cow<'static, str>,
     /// Byte offset of the start of each line: found the first time a
     /// place in the file is asked for (most files loaded are never shown
     /// in a message: the selfhost programs').
@@ -43,10 +45,10 @@ pub struct SourceFile {
 }
 
 impl SourceFile {
-    pub fn new(path: PathBuf, text: String) -> Self {
+    pub fn new(path: PathBuf, text: impl Into<std::borrow::Cow<'static, str>>) -> Self {
         SourceFile {
             path,
-            text,
+            text: text.into(),
             line_starts: std::sync::OnceLock::new(),
         }
     }
@@ -110,7 +112,11 @@ pub struct SourceMap {
 }
 
 impl SourceMap {
-    pub fn add(&mut self, path: PathBuf, text: String) -> FileId {
+    pub fn add(
+        &mut self,
+        path: PathBuf,
+        text: impl Into<std::borrow::Cow<'static, str>>,
+    ) -> FileId {
         self.files.push(SourceFile::new(path, text));
         FileId(self.files.len() as u32 - 1)
     }

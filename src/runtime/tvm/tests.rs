@@ -555,6 +555,18 @@ flow texts_split t as text, gives list of integer:
     set ls to lines of t
     finish with [count of parts, count of ls, first of parts as integer otherwise -1, length of last of ls, last of parts as integer otherwise -1]
 
+# Kernel functions machine code leaves to the kernel, given their
+# registers (spec/typed.md §6.51); table sets; new empty tables.
+flow kernels_apart t as text and p as point, gives list of text:
+    set words to t split by " "
+    set seen to table of integer
+    for each w in words:
+        set seen[w] to (seen[w] otherwise 0) + 1
+    set labels to table of text
+    set labels[t] to p.label otherwise "none"
+    set chars to characters of t
+    finish with [t uppercased, t lowercased, ("  " + t + " ") trimmed, words joined with "-", (keys of seen) joined with ",", (count of chars) as text, (words sorted) joined with " ", labels[t] otherwise "none"]
+
 flow record_with p as point and n as integer, gives point:
     set q to p with x: n
     set r to q with label: "near"

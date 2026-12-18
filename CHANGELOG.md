@@ -82,6 +82,23 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   without `native`, or with debug assertions set otherwise than the build
   script's, a build warning says what is not linked and prom makes it
   when it first runs, as before; `PROM_SELFHOST_LINKED=0` does the same.
+- `prom check --selfhost` starts with less work and fewer waits
+  (PROM-118, M9 T51; spec/typed.md §6.51). Machine code runs kernel
+  functions, table sets and new tables without the flow's TIR, so a
+  check of `examples/shop` decodes the TIR of 3 flows, not 30; the
+  layouts are linked as made and the type table is read only when
+  needed; the program is read first thing and the thread that runs the
+  checker loads it (one thread fewer on `native`); the main thread
+  decodes half the declarations, reads the cache's entries and lists the
+  folder meanwhile. On an Apple M1 Max (load 11, alternated, best /
+  median): `examples/shop` 4.79 / 5.61 → 4.03 / 4.64 ms warm (the Rust
+  front end 3.13 / 3.51), 5.77 / 6.38 → 4.93 / 5.28 ms with empty caches;
+  `examples/` 6.52 / 7.35 → 6.08 / 7.01 ms; `vm` not slower (8.75 → 7.61
+  ms); `prom check --selfhost --no-cache selfhost` 25.4 → 24.4 ms;
+  `scripts/bench.py`'s programs within 2.2%. Within 0.5 ms of the Rust
+  front end is not reached (0.9 to 1.1 ms over on `examples/shop`, 1.7
+  to 2.4 on `examples/`): §6.51 says what is left. The binary is 110 KB
+  larger; no cache format changed.
 
 ### Deprecated
 

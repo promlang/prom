@@ -66,7 +66,7 @@ struct Reader<'a> {
 
 impl<'a> Reader<'a> {
     fn new(source: &'a SourceFile, id: FileId, tokens: &Json) -> R<Self> {
-        let text = source.text.as_str();
+        let text = source.text.as_ref();
         let mut all: Vec<Token> = vec![];
         for t in tokens.as_array().ok_or("the tokens are not a list")? {
             let kind = match str_field(t, "kind")? {
@@ -605,7 +605,7 @@ impl<'a> Reader<'a> {
             .tok(i)
             .is_ok_and(|t| t.kind == Kind::Symbol && t.text == ",")
         {
-            match self.tok(i + 1)?.text.as_str() {
+            match self.tok(i + 1)?.text.as_ref() {
                 "using" => {
                     let u = using_name.ok_or("`using` with no model in the tree")?;
                     using = Some(self.ident_at(u, i + 2)?);

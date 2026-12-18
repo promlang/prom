@@ -337,7 +337,7 @@ fn checker_timings() {
                 ("name", Value::text(m.rel.as_str())),
                 ("short", Value::text(m.short.as_str())),
                 ("file", Value::text(relative(&p.root, &m.path))),
-                ("source", Value::text(src.as_str())),
+                ("source", Value::text(src.as_ref())),
                 ("tree", read["tree"].clone()),
                 ("tokens", read["tokens"].clone()),
                 ("problems", read["problems"].clone()),
@@ -487,7 +487,7 @@ fn rust_phase_times(target: &std::path::Path, runs: usize) -> [Duration; 5] {
     let sources: Vec<String> = p
         .modules
         .iter()
-        .map(|m| p.sources.get(m.file).text.clone())
+        .map(|m| p.sources.get(m.file).text.to_string())
         .collect();
     let best = |f: &mut dyn FnMut() -> Duration| (0..runs).map(|_| f()).min().unwrap();
     let lex = best(&mut || {
@@ -539,7 +539,7 @@ fn phase_times(target: &std::path::Path, runs: usize) -> [Duration; 5] {
     let sources: Vec<String> = p
         .modules
         .iter()
-        .map(|m| p.sources.get(m.file).text.clone())
+        .map(|m| p.sources.get(m.file).text.to_string())
         .collect();
     let best = |f: &mut dyn FnMut() -> Duration| (0..runs).map(|_| f()).min().unwrap();
     let lex = best(&mut || {
@@ -642,7 +642,7 @@ fn loop_check() {
     let sources: Vec<String> = p
         .modules
         .iter()
-        .map(|m| p.sources.get(m.file).text.clone())
+        .map(|m| p.sources.get(m.file).text.to_string())
         .collect();
     let only_read = std::env::var_os("PROM_BENCH_READ").is_some();
     let only_lex = std::env::var_os("PROM_BENCH_LEX").is_some();

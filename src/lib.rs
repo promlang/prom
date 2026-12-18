@@ -17,6 +17,8 @@ pub mod cli;
 pub mod diag;
 pub mod estimate;
 pub mod fmt;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod handoff;
 pub mod lexer;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod lsp;
