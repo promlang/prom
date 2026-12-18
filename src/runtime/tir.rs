@@ -783,6 +783,31 @@ pub struct Tir {
     pub renamed_from: u32,
 }
 
+/// What a run on machine code needs of a flow's TIR, kept apart from it
+/// for the flows linked into prom (spec/typed.md §6.52), so that a run
+/// reads the TIR of no flow: the flow's inputs and what it gives, the
+/// texts, lists, unwinds and switches its instructions name, the bytes of a new
+/// frame to zero, and the instructions its machine code runs through the
+/// kernel (`K::Slow`), by their place among the flow's instructions.
+/// Every part is the TIR's own, so either may be read.
+#[derive(Debug)]
+pub struct Apart {
+    pub inputs: Box<[Reg]>,
+    /// The [`Own`] of each input, in order.
+    pub owns: Box<[Own]>,
+    pub gives: TypeId,
+    pub texts: Box<[Text]>,
+    pub lists: Box<[Box<[Reg]>]>,
+    pub unwinds: Box<[Box<[Part]>]>,
+    pub switches: Box<[SwitchInfo]>,
+    /// [`Bridge::flow`] and [`Bridge::inputs`] (no shapes: `None`).
+    pub flow: String,
+    pub bridge: Box<[(String, TypeId, Option<crate::value::Schema>)]>,
+    pub zero: Box<[(u32, u32)]>,
+    /// Sorted by place.
+    pub kernel: Box<[(u32, Inst)]>,
+}
+
 /// How a value of a type is given to a flow and given back (spec/typed.md
 /// §5.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

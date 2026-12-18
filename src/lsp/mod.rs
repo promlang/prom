@@ -245,7 +245,7 @@ pub fn analyze_selfhost(
         // A tree that cannot be read back (the file has syntax errors) is
         // left empty: its problems are reported, it has no names to show.
         if let Ok(tree) = tree {
-            m.ast = std::sync::Arc::new(tree);
+            m.ast = std::sync::Arc::new(tree).into();
         }
     }
     let mut diags = selfhost::diagnostics(&project, &doc);

@@ -873,7 +873,14 @@ fn linked(src: &str) -> Project {
     let made = project(src);
     let bytes = {
         let rt = Runtime::new(&made, &NoAi);
-        linked::write(&rt, rt.typed_program()).expect("a program to link")
+        let prog = rt.typed_program();
+        // What machine code runs through the kernel kept apart, as when
+        // its code is linked too (spec/typed.md §6.52).
+        #[cfg(prom_native)]
+        let kernel = super::tnative::linked::kernel_of(prog);
+        #[cfg(not(prom_native))]
+        let kernel = vec![];
+        linked::write(&rt, prog, &kernel).expect("a program to link")
     };
     let p = project(src);
     let bytes: &'static [u8] = Box::leak(bytes.into_boxed_slice());
@@ -908,6 +915,67 @@ fn a_linked_program_is_the_program_made() {
             "type {t:?}"
         );
     }
+    // What machine code needs of each flow's TIR is kept apart as the TIR
+    // has it, the instructions it runs through the kernel at their places
+    // (spec/typed.md §6.52).
+    let mut kernel = 0;
+    for (a, b) in pm.flows.iter().zip(&pr.flows) {
+        let t = &*a.tir;
+        let apart = b.apart().expect("kept apart");
+        let name = &t.name;
+        assert_eq!(
+            format!("{:?}", b.texts()),
+            format!("{:?}", t.texts),
+            "{name}"
+        );
+        assert_eq!(
+            format!("{:?}", b.lists()),
+            format!("{:?}", t.lists),
+            "{name}"
+        );
+        for (u, parts) in t.unwinds.iter().enumerate() {
+            assert_eq!(b.unwind(u as u32), &parts[..], "{name}");
+        }
+        assert_eq!(
+            format!("{:?}", b.switches()),
+            format!("{:?}", t.switches),
+            "{name}"
+        );
+        assert_eq!(b.inputs(), &t.inputs[..], "{name}");
+        for (k, &r) in t.inputs.iter().enumerate() {
+            assert_eq!(b.input_own(k), t.regs[r as usize].own, "{name}");
+        }
+        assert_eq!(b.gives(), t.gives, "{name}");
+        assert_eq!(b.bridge_flow(), t.bridge.flow, "{name}");
+        let bridge =
+            |i: &[(String, TypeId, Option<crate::value::Schema>)]| -> Vec<(String, TypeId)> {
+                i.iter().map(|(n, t, _)| (n.clone(), *t)).collect()
+            };
+        assert_eq!(
+            bridge(b.bridge_inputs()),
+            bridge(&t.bridge.inputs),
+            "{name}"
+        );
+        assert_eq!(b.zero(), a.zero(), "{name}");
+        let insts: Vec<&Inst> = t.blocks.iter().flat_map(|b| b.code.iter()).collect();
+        for (at, i) in apart.kernel.iter() {
+            assert_eq!(
+                format!("{i:?}"),
+                format!("{:?}", insts[*at as usize]),
+                "{name}"
+            );
+            assert_eq!(
+                b.kernel_inst(*at).map(|i| format!("{i:?}")),
+                Some(format!("{i:?}"))
+            );
+            kernel += 1;
+        }
+    }
+    // The source has instructions machine code runs through the kernel.
+    #[cfg(prom_native)]
+    assert!(kernel > 0);
+    #[cfg(not(prom_native))]
+    let _ = kernel;
     let types = pm.types(&rm);
     let mut records = 0;
     for t in 0..types.len() as u32 {

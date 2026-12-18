@@ -477,35 +477,34 @@ impl SelfhostCache {
         got
     }
 
-    /// The payloads of the typed entries of `sources`, in order, read (on
-    /// several threads, [`on_threads`]) but not loaded: by a thread that
-    /// has nothing else to do while another makes ready what loads them
-    /// ([`SelfhostCache::load_typed_all`], spec/typed.md §6.51).
-    pub(crate) fn read_typed_all(&self, sources: &[&str]) -> Vec<Option<Payload>> {
-        let read = |i: usize| {
-            let path = entry_path(&self.dir, TYPED, &self.key, sources[i]);
-            read_entry(&path, &self.key, sources[i])
-        };
-        // Read as they are, without recursing: a few small files here.
-        if sources.iter().map(|s| s.len()).sum::<usize>() < ON_THREADS_FROM {
-            return (0..sources.len()).map(read).collect();
-        }
-        on_threads(sources.len(), |i| sources[i].len(), read)
+    /// The payload of the typed entry of `source`, read but not loaded:
+    /// by the thread that loads the project, while the thread that checks
+    /// it loads the entries read before ([`SelfhostCache::load_typed_each`],
+    /// spec/typed.md §6.52).
+    pub(crate) fn read_typed(&self, source: &str) -> Option<Payload> {
+        read_entry(
+            &entry_path(&self.dir, TYPED, &self.key, source),
+            &self.key,
+            source,
+        )
     }
 
-    /// [`SelfhostCache::get_typed_all`] of payloads read already
-    /// ([`SelfhostCache::read_typed_all`]), loaded by `load` on several
-    /// threads.
-    pub(crate) fn load_typed_all<T: Send>(
+    /// [`SelfhostCache::get_typed_all`] of `n` sources whose payloads
+    /// another thread reads ([`SelfhostCache::read_typed`]) and hands over
+    /// in `payloads` with their places, each loaded by `load` as it comes.
+    /// A source whose payload does not come is not found.
+    pub(crate) fn load_typed_each<T>(
         &self,
-        payloads: &[Option<Payload>],
-        load: impl Fn(&[u8]) -> Option<T> + Sync,
+        n: usize,
+        payloads: impl Iterator<Item = (usize, Option<Payload>)>,
+        load: impl Fn(&[u8]) -> Option<T>,
     ) -> Vec<Option<T>> {
-        let got = on_threads(
-            payloads.len(),
-            |i| payloads[i].as_ref().map_or(0, |p| p.len()),
-            |i| payloads[i].as_ref().and_then(|p| load(p)),
-        );
+        let mut got: Vec<Option<T>> = (0..n).map(|_| None).collect();
+        for (i, p) in payloads.take(n) {
+            if let (Some(g), Some(p)) = (got.get_mut(i), p) {
+                *g = load(&p);
+            }
+        }
         let found = got.iter().filter(|g| g.is_some()).count();
         self.hits.fetch_add(found, Ordering::Relaxed);
         got

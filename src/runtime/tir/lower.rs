@@ -1941,7 +1941,7 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
         let t = self.ty(b);
         match (self.get(t), &self.layouts.get(t).kind) {
             (Type::Record { .. } | Type::Structural(_), Kind::Record { body, .. }) => {
-                if let Some(&i) = body.index.get(name) {
+                if let Some(&i) = body.index().get(name) {
                     let dst = self.temp(body.fields[i as usize].ty);
                     self.emit(Inst::Field {
                         dst,
@@ -1960,7 +1960,7 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
                     .iter()
                     .enumerate()
                     .filter_map(|(k, o)| {
-                        o.body.index.get(name).map(|&i| {
+                        o.body.index().get(name).map(|&i| {
                             let f = &o.body.fields[i as usize];
                             (k, i, f.offset, f.ty)
                         })
@@ -2292,7 +2292,7 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
             Kind::Record { body, .. } => {
                 if !fields
                     .iter()
-                    .all(|(k, _)| body.index.contains_key(k.name.as_str()))
+                    .all(|(k, _)| body.index().contains_key(k.name.as_str()))
                 {
                     return None;
                 }
@@ -2314,7 +2314,7 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
                 let body = &v.options[k].body;
                 if !fields
                     .iter()
-                    .all(|(f, _)| f.name == "kind" || body.index.contains_key(f.name.as_str()))
+                    .all(|(f, _)| f.name == "kind" || body.index().contains_key(f.name.as_str()))
                 {
                     return None;
                 }
@@ -2347,7 +2347,7 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
                 // `kind`: worked out (it is a value written out), not kept.
                 continue;
             }
-            let i = body.index[k.name.as_str()] as usize;
+            let i = body.index()[k.name.as_str()] as usize;
             let r = self.expr_as(v, body.fields[i].ty, Why::Value);
             values[i] = Some(r);
         }
@@ -2376,11 +2376,11 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
             && let Kind::Record { body, .. } = &self.layouts.get(t).kind
             && fields
                 .iter()
-                .all(|(k, _)| body.index.contains_key(k.name.as_str()))
+                .all(|(k, _)| body.index().contains_key(k.name.as_str()))
         {
             let mut vals = vec![];
             for (k, v) in fields {
-                let i = body.index[k.name.as_str()];
+                let i = body.index()[k.name.as_str()];
                 let ty = body.fields[i as usize].ty;
                 vals.push((i, self.expr_as(v, ty, Why::Value)));
             }
@@ -2463,7 +2463,7 @@ impl<'r, 'p, 'a, 'l> L<'r, 'p, 'a, 'l> {
                 };
                 if let Type::List(item) = self.tyof(a)
                     && let Kind::Record { body, .. } = &self.layouts.get(*item).kind
-                    && let Some(&i) = body.index.get(name)
+                    && let Some(&i) = body.index().get(name)
                 {
                     let f = if fname == "sum" {
                         KFn::Sum(i)

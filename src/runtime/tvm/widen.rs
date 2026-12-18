@@ -162,7 +162,7 @@ pub(super) unsafe fn widen_copy(l: &Layouts, a: TypeId, b: TypeId, src: *const u
                     None => vec![],
                 };
                 for g in x.fields.iter() {
-                    if y.index.contains_key(g.name.as_str())
+                    if y.field(g.name.as_str()).is_some()
                         || g.bit
                             .is_some_and(|k| Layouts::bit_at(from.add(x.absent), k))
                     {

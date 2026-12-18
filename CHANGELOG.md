@@ -99,6 +99,26 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   front end is not reached (0.9 to 1.1 ms over on `examples/shop`, 1.7
   to 2.4 on `examples/`): §6.51 says what is left. The binary is 110 KB
   larger; no cache format changed.
+- `prom check --selfhost` starts nearer the Rust front end (PROM-119, M9
+  T52; spec/typed.md §6.52). What machine code needs of each flow's TIR
+  (its inputs, texts, lists, unwinds, `switch` tables, the bytes of a
+  frame to zero and the instructions it runs through the kernel) is
+  linked apart from the TIR, so a check decodes no flow's TIR; only the
+  declarations of the checker and the parser are decoded at start, the
+  others when first read; the cache's entries are loaded as they are
+  read, with no threads started for them; the folder is walked once; the
+  program's entries are read without touching its TIR's pages, and each
+  flow takes 296 bytes, not 1,152. On an Apple M1 Max (load 9,
+  alternated, best / median): `examples/shop` warm 5.15 / 5.88 → 5.04 /
+  5.68 ms (150 rounds; the Rust front end 4.34 / 4.94), with empty caches
+  6.18 / 7.01 → 6.00 / 6.81; `examples/` warm 7.05 / 8.14 → 6.62 / 7.12
+  (the Rust front end 5.27 to 5.37 / 6.08 to 6.14), with empty caches
+  10.90 / 11.85 → 10.45 / 11.57; `vm` not slower; `prom check --selfhost
+  --no-cache selfhost` 26.8 → 23.9 ms; `scripts/bench.py`'s programs
+  within noise. Within 0.5 ms of the Rust front end is still not reached
+  (0.65 to 0.80 ms over on `examples/shop`, 1.0 to 1.4 on `examples/`):
+  §6.52 says what is left. The binary is
+  139 KB larger; no cache format changed.
 
 ### Deprecated
 

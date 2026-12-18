@@ -228,9 +228,10 @@ pub(super) struct Pool {
 /// The compiled flows of a project (kept with it, `Shapes`).
 pub(crate) struct Native {
     envs: Box<[Env]>,
-    // Kept: the envs point into them.
+    // Kept: the envs point into it (each env's callees one after the
+    // other).
     #[allow(dead_code)]
-    callees: Vec<Box<[*const Env]>>,
+    callees: Box<[*const Env]>,
     #[allow(dead_code)]
     pools: Vec<Pool>,
     /// Each flow's instructions, all blocks in turn: an instruction the
@@ -244,7 +245,7 @@ pub(crate) struct Native {
     /// For each flow, how its inputs are given to its code, how many words
     /// of arguments that takes, and whether what it gives is returned in a
     /// machine register (spec/typed.md §6.20).
-    calls: Vec<(Vec<Pass>, usize, bool)>,
+    calls: Vec<(Piece<Pass>, usize, bool)>,
     module: Mutex<Option<JITModule>>,
     /// The thread compiling the code, while it does ([`compile_program`]).
     worker: Mutex<Option<std::thread::JoinHandle<()>>>,
@@ -506,7 +507,10 @@ unsafe extern "C" fn k_slow(ctx: *mut Ctx, env: *const Env, fr: *mut u8, i: u64)
     // SAFETY: called by generated code with its context and env.
     let o = unsafe { on(ctx, env) };
     let fl = o.flow();
-    let inst = &o.native.insts(o.prog, o.k)[i as usize];
+    let inst = match fl.kernel_inst(i as u32) {
+        Some(inst) => inst,
+        None => &o.native.insts(o.prog, o.k)[i as usize],
+    };
     let (rt, prog) = (o.rt, o.prog);
     status(o.c, || rt.tn_inst(prog, fl, fr, inst))
 }
@@ -586,7 +590,7 @@ unsafe extern "C" fn k_unwind(ctx: *mut Ctx, env: *const Env, fr: *mut u8, u: u6
     let fl = o.flow();
     let (rt, prog) = (o.rt, o.prog);
     let _ = status(o.c, || {
-        for p in fl.tir.unwinds[u as usize].iter() {
+        for p in fl.unwind(u as u32) {
             rt.t_drop_part(prog, fl, fr, *p);
         }
         Ok(())
@@ -602,7 +606,7 @@ unsafe extern "C" fn k_fail(ctx: *mut Ctx, env: *const Env, what: i64, a: i64, b
     let msg = match what {
         fail::TOO_LARGE => says::TOO_LARGE.to_string(),
         fail::INDEX => says::no_item(a, b as usize),
-        fail::TEXT => fl.tir.texts[a as usize].to_string(),
+        fail::TEXT => fl.texts()[a as usize].to_string(),
         fail::THERE => says::THERE.to_string(),
         fail::DIV_ZERO => says::divide_by_zero(if a == 0 { "div" } else { "rem" }),
         fail::DEEP => return o.c.halt = Some(too_deep()),
@@ -627,8 +631,8 @@ unsafe extern "C" fn k_too_deep(ctx: *mut Ctx) {
 
 /// Drops the inputs flow `fl` takes (owns), on frame `fr`.
 fn drop_taken_inputs(l: &Layouts, fl: &Flow, fr: *mut u8) {
-    for &r in &fl.tir.inputs {
-        if fl.tir.regs[r as usize].own == Own::Owned {
+    for (k, &r) in fl.inputs().iter().enumerate() {
+        if fl.input_own(k) == Own::Owned {
             // SAFETY: given to the flow, which did not run.
             unsafe { l.drop_value(fl.ty(r), fl.at(fr, r)) };
         }
@@ -992,7 +996,7 @@ unsafe fn interp(ctx: *mut Ctx, env: *const Env, d: u64, out: *mut u8, args: &[u
 /// `passes` says (an address is that of a value of the input's type).
 unsafe fn put_inputs(fl: &Flow, passes: &[Pass], fr: *mut u8, args: &[u64]) {
     let mut k = 0;
-    for (&r, &p) in fl.tir.inputs.iter().zip(passes) {
+    for (&r, &p) in fl.inputs().iter().zip(passes) {
         let (at, size) = (fl.at(fr, r), fl.slot(r).size as usize);
         // SAFETY (each): `size` bytes of the input's slot written from the
         // words given (little-endian, as every target of Cranelift prom
@@ -1035,7 +1039,7 @@ unsafe fn put_inputs(fl: &Flow, passes: &[Pass], fr: *mut u8, args: &[u64]) {
 /// `fr` is a frame of `fl` whose inputs are set.
 unsafe fn take_inputs(fl: &Flow, passes: &[Pass], fr: *mut u8, over: &mut Vec<u64>) -> Vec<u64> {
     let mut args = Vec::with_capacity(MAX_ARGS);
-    for (&r, &p) in fl.tir.inputs.iter().zip(passes) {
+    for (&r, &p) in fl.inputs().iter().zip(passes) {
         let (at, size) = (fl.at(fr, r), fl.slot(r).size as usize);
         // SAFETY (each): `size` bytes of the input's slot read.
         unsafe {
@@ -1360,7 +1364,7 @@ impl<'p> Runtime<'p, '_> {
             })));
         }
         if *word {
-            let size = prog.layouts.get(fl.tir.gives).size;
+            let size = prog.layouts.get(fl.gives()).size;
             // SAFETY: room for what the flow gives, a word or a byte.
             unsafe { copy_bytes(out, v.to_le_bytes().as_ptr(), size) };
         }
@@ -1460,6 +1464,9 @@ pub(crate) struct Machine {
     pub entry: usize,
     pub inline: usize,
     pub kernel: usize,
+    /// The places of the instructions run through the kernel
+    /// (`K::Slow`): known when compiled, not kept in the cache.
+    pub slow: Vec<u32>,
 }
 
 impl Machine {
@@ -1489,6 +1496,7 @@ impl Machine {
             entry,
             inline,
             kernel,
+            slow: vec![],
         })
     }
 }
@@ -1546,6 +1554,7 @@ fn generate_at(
     // compiled without a frame; when its code asks for one even so (an
     // instruction run by the typed engine, an unwind, ...), again with one.
     let mut frameless = codegen::may_be_frameless(fl, &prog.layouts);
+    let mut slow = vec![];
     let counts = loop {
         cx.clear();
         cx.func.signature = codegen::flow_signature(cc, arity);
@@ -1554,6 +1563,7 @@ fn generate_at(
         let mut g = codegen::Gen::new(&mut b, fl, prog, &pool, cc, frameless);
         g.flow();
         let (counts, again) = (g.counts, g.wanted_frame);
+        slow = std::mem::take(&mut g.slow);
         b.seal_all_blocks();
         b.finalize(isa.frontend_config());
         if !again {
@@ -1621,6 +1631,7 @@ fn generate_at(
         entry: entry as usize,
         inline: counts.inline,
         kernel: counts.kernel,
+        slow,
     };
     cx.clear();
     Ok(m)
@@ -2560,12 +2571,12 @@ fn make_native(prog: &Program) -> Native {
         .iter()
         .map(|f| codegen::pool_of(&f.tir.consts))
         .collect();
-    let calls: Vec<(Vec<Pass>, usize, bool)> = prog
+    let calls: Vec<(Piece<Pass>, usize, bool)> = prog
         .flows
         .iter()
         .map(|f| {
             let (passes, arity) = codegen::passes(&prog.layouts, f);
-            (passes, arity, codegen::gives_word(&prog.layouts, f))
+            (passes.into(), arity, codegen::gives_word(&prog.layouts, f))
         })
         .collect();
     let code = vec![None; prog.flows.len()];
@@ -2579,7 +2590,7 @@ fn make_native(prog: &Program) -> Native {
 fn native_of(
     flows: &[(usize, &[u32])],
     pools: Vec<Pool>,
-    calls: Vec<(Vec<Pass>, usize, bool)>,
+    calls: Vec<(Piece<Pass>, usize, bool)>,
     code: Vec<Option<TFn>>,
     consts: Vec<Vec<crate::runtime::tir::Konst>>,
 ) -> Native {
@@ -2598,18 +2609,18 @@ fn native_of(
         .collect();
     let insts = flows.iter().map(|_| OnceLock::new()).collect();
     let base = envs.as_ptr();
-    let callees: Vec<Box<[*const Env]>> = flows
-        .iter()
-        .map(|&(_, callees)| {
-            callees
-                .iter()
-                // SAFETY: a flow of the program.
-                .map(|&g| unsafe { base.add(g as usize) })
-                .collect()
-        })
-        .collect();
-    for (e, c) in envs.iter_mut().zip(&callees) {
-        e.callees = c.as_ptr();
+    // Every flow's callees in one block, one flow's after another's.
+    let mut callees = Vec::with_capacity(flows.iter().map(|(_, c)| c.len()).sum());
+    let mut starts = Vec::with_capacity(flows.len());
+    for &(_, cs) in flows {
+        starts.push(callees.len());
+        // SAFETY: a flow of the program.
+        callees.extend(cs.iter().map(|&g| unsafe { base.add(g as usize) }));
+    }
+    let callees: Box<[*const Env]> = callees.into();
+    for (e, s) in envs.iter_mut().zip(starts) {
+        // SAFETY: at most one past the end of the block.
+        e.callees = unsafe { callees.as_ptr().add(s) };
     }
     Native {
         envs,

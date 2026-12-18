@@ -20,7 +20,7 @@ impl<'p> Runtime<'p, '_> {
         dst: Reg,
         args: u32,
     ) -> Result<(), Halt> {
-        self.t_kernel_on(prog, fl, fr, f, dst, &fl.tir.lists[args as usize])
+        self.t_kernel_on(prog, fl, fr, f, dst, &fl.lists()[args as usize])
     }
 
     /// `dst = f(a)`, the registers `a` given as they are: what machine

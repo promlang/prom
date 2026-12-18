@@ -55,6 +55,30 @@ pub(crate) fn isa_for(
         .map_err(|e| e.to_string())
 }
 
+/// What [`compile`] makes: the tables [`read`] reads, the code, the
+/// alignment it needs, and for each flow the places of the instructions
+/// its code runs through the kernel (spec/typed.md §6.52).
+pub(crate) type Compiled = (Vec<u8>, Vec<u8>, u64, Vec<Vec<u32>>);
+
+/// For tests: the places of the instructions the machine code of each
+/// flow of `prog` runs through the kernel, compiled for this machine as
+/// `build.rs` compiles it ([`compile`]); none when it cannot be.
+#[cfg(test)]
+pub(crate) fn kernel_of(prog: &Program) -> Vec<Vec<u32>> {
+    let Ok(host) = cranelift_native::builder().map(|b| b.triple().to_string()) else {
+        return vec![];
+    };
+    let (Ok(base), Ok(speed)) = (
+        isa_for(&host, &[], base_level()),
+        isa_for(&host, &[], "speed"),
+    ) else {
+        return vec![];
+    };
+    compile(prog, &*base, &*speed)
+        .map(|(.., kernel)| kernel)
+        .unwrap_or_default()
+}
+
 /// For `build.rs`: the machine code of every flow of `prog` that runs
 /// typed, compiled at the level each flow is compiled at in a process
 /// ([`at_speed`]) for `base` (`none`) and `speed`, laid out one after the
@@ -66,7 +90,7 @@ pub(crate) fn compile(
     prog: &Program,
     base: &dyn TargetIsa,
     speed: &dyn TargetIsa,
-) -> Result<(Vec<u8>, Vec<u8>, u64), String> {
+) -> Result<Compiled, String> {
     let l = &prog.layouts;
     // Each flow compiled on its own, on as many threads as the machine
     // has; laid out in order after.
@@ -95,6 +119,7 @@ pub(crate) fn compile(
     let mut w = Writer::default();
     let mut code: Vec<u8> = vec![];
     let mut align = CODE_ALIGN;
+    let mut kernel = vec![vec![]; n];
     w.len(n);
     for (k, fl) in prog.flows.iter().enumerate() {
         let (passes, arity) = codegen::passes(l, fl);
@@ -140,12 +165,13 @@ pub(crate) fn compile(
         code.resize(at, 0);
         code.extend_from_slice(&m.bytes);
         align = align.max(m.align);
+        kernel[k] = m.slow.clone();
         w.u8(1);
         w.uint((at + m.entry) as u64);
         w.uint(m.inline as u64);
         w.uint(m.kernel as u64);
     }
-    Ok((w.buf, code, align))
+    Ok((w.buf, code, align, kernel))
 }
 
 /// The compiled program [`compile`] says in `bytes`, its code the code
@@ -157,6 +183,10 @@ pub(in crate::runtime) fn read(bytes: &[u8], code: &'static u8) -> Option<Native
     let mut r = Reader::new(bytes);
     let n = r.len()?;
     let base = code as *const u8;
+    // Each flow's frame and where its callees are in `all`; how its
+    // inputs are passed, in `passes`.
+    let mut all: Vec<u32> = vec![];
+    let mut passes: Vec<Pass> = vec![];
     let (mut flows, mut pools, mut calls, mut fns, mut consts) = (
         Vec::with_capacity(n),
         Vec::with_capacity(n),
@@ -169,19 +199,19 @@ pub(in crate::runtime) fn read(bytes: &[u8], code: &'static u8) -> Option<Native
     for _ in 0..n {
         let words = uint(&mut r)?;
         let nc = r.len()?;
-        let mut callees = Vec::with_capacity(nc);
+        let at = all.len();
         for _ in 0..nc {
             let c = u32::try_from(r.uint()?).ok()?;
             if c as usize >= n {
                 return None;
             }
-            callees.push(c);
+            all.push(c);
         }
-        flows.push((words, callees));
+        flows.push((words, at..all.len()));
         let arity = uint(&mut r)?;
         let word = r.bool()?;
         let np = r.len()?;
-        let mut passes = Vec::with_capacity(np);
+        let at = passes.len();
         for _ in 0..np {
             passes.push(match r.u8()? {
                 0 => Pass::Word,
@@ -194,7 +224,7 @@ pub(in crate::runtime) fn read(bytes: &[u8], code: &'static u8) -> Option<Native
         if arity > MAX_ARGS {
             return None;
         }
-        calls.push((passes, arity, word));
+        calls.push((at, np, arity, word));
         let k = keep::decode_konsts(&mut r)?;
         pools.push(codegen::pool_of(&k));
         consts.push(k);
@@ -218,8 +248,13 @@ pub(in crate::runtime) fn read(bytes: &[u8], code: &'static u8) -> Option<Native
     if !r.at_end() {
         return None;
     }
+    let passes: std::sync::Arc<[Pass]> = passes.into();
+    let calls = calls
+        .into_iter()
+        .map(|(at, np, arity, word)| (Piece::part(&passes, at, np), arity, word))
+        .collect();
     let compiled = fns.iter().flatten().count();
-    let shape: Vec<(usize, &[u32])> = flows.iter().map(|(w, c)| (*w, &c[..])).collect();
+    let shape: Vec<(usize, &[u32])> = flows.iter().map(|(w, c)| (*w, &all[c.clone()])).collect();
     let native = native_of(&shape, pools, calls, fns, consts);
     native.ready.store(true, Ordering::Release);
     super::super::super::native::note_typed(

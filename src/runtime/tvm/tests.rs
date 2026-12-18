@@ -1426,7 +1426,12 @@ fn linked_project() -> Project {
     let bytes = BYTES.get_or_init(|| {
         let made = project_of(&src());
         let rt = Runtime::new(&made, &FirstOption);
-        super::linked::write(&rt, rt.typed_program()).expect("a program to link")
+        let prog = rt.typed_program();
+        #[cfg(prom_native)]
+        let kernel = super::tnative::linked::kernel_of(prog);
+        #[cfg(not(prom_native))]
+        let kernel = vec![];
+        super::linked::write(&rt, prog, &kernel).expect("a program to link")
     });
     let p = project_of(&src());
     p.shapes

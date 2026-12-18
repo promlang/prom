@@ -180,17 +180,63 @@ pub(crate) fn modes_of(
 }
 
 /// A flow, ready to run.
+/// A part of a list shared by several owners: what each flow keeps of a
+/// list made for all of them at once (one block rather than one each,
+/// spec/typed.md §6.52). Reads as the slice.
+#[derive(Clone)]
+pub(crate) struct Piece<T> {
+    all: Arc<[T]>,
+    at: usize,
+    len: usize,
+}
+
+impl<T> Piece<T> {
+    /// The items of `all` from `at`, `len` of them.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) fn part(all: &Arc<[T]>, at: usize, len: usize) -> Piece<T> {
+        assert!(at + len <= all.len(), "a part of the list");
+        Piece {
+            all: all.clone(),
+            at,
+            len,
+        }
+    }
+}
+
+impl<T> std::convert::From<Vec<T>> for Piece<T> {
+    fn from(v: Vec<T>) -> Piece<T> {
+        let len = v.len();
+        Piece {
+            all: v.into(),
+            at: 0,
+            len,
+        }
+    }
+}
+
+impl<T> std::ops::Deref for Piece<T> {
+    type Target = [T];
+
+    #[inline]
+    fn deref(&self) -> &[T] {
+        &self.all[self.at..self.at + self.len]
+    }
+}
+
 pub(crate) struct Flow {
     /// Made with the program, or read from the binary when first needed
     /// (the selfhost programs', [`linked`]).
     pub tir: linked::LazyTir,
     slots: linked::LazySlots,
+    /// What a run on machine code needs of its TIR, apart from it, for a
+    /// flow linked into prom ([`Flow::apart`]).
+    apart: linked::LazyApart,
     /// For each call, the flow it runs (its number in [`Program::flows`]).
-    callees: Box<[u32]>,
+    callees: Piece<u32>,
     /// The operations the engine runs ([`ops`]), made the first time it
     /// runs them ([`Flow::code`]): a flow whose machine code is in place
     /// before it first runs never needs them.
-    code: std::sync::OnceLock<ops::Code>,
+    code: std::sync::OnceLock<Box<ops::Code>>,
     /// The bytes of a new frame to zero ([`ops::zeroed`]), worked out the
     /// first time a frame is made on this engine ([`Flow::zero`]).
     zero: std::sync::OnceLock<Box<[(u32, u32)]>>,
@@ -222,7 +268,7 @@ impl Flow {
                     }
                 })
                 .collect();
-            let code = ops::decode(&self.tir, &prog.layouts, &self.slots, &callees);
+            let code = Box::new(ops::decode(&self.tir, &prog.layouts, &self.slots, &callees));
             // A debugging aid, as `PROM_TIR_DUMP`: the operations of the
             // flows named, as the typed engine first makes them.
             #[cfg(not(target_arch = "wasm32"))]
@@ -253,8 +299,102 @@ impl Flow {
     /// The bytes of a new frame of the flow to zero.
     #[inline]
     pub(crate) fn zero(&self) -> &[(u32, u32)] {
+        if let Some(a) = self.apart() {
+            return &a.zero;
+        }
         self.zero
             .get_or_init(|| ops::zeroed(&self.tir, &self.slots))
+    }
+
+    /// What is kept apart from the TIR of a flow linked into prom: what a
+    /// run on machine code needs of it (spec/typed.md §6.52). The methods
+    /// below read it there, or in the TIR for any other flow.
+    #[inline]
+    fn apart(&self) -> Option<&tir::Apart> {
+        self.apart.get()
+    }
+
+    /// [`Tir::texts`].
+    pub(super) fn texts(&self) -> &[Text] {
+        match self.apart() {
+            Some(a) => &a.texts,
+            None => &self.tir.texts,
+        }
+    }
+
+    /// [`Tir::lists`].
+    pub(super) fn lists(&self) -> &[Box<[Reg]>] {
+        match self.apart() {
+            Some(a) => &a.lists,
+            None => &self.tir.lists,
+        }
+    }
+
+    /// Unwind `u` ([`Tir::unwinds`]).
+    #[cfg_attr(not(prom_native), allow(dead_code))]
+    pub(super) fn unwind(&self, u: u32) -> &[Part] {
+        match self.apart() {
+            Some(a) => &a.unwinds[u as usize],
+            None => &self.tir.unwinds[u as usize],
+        }
+    }
+
+    /// [`Tir::switches`].
+    pub(super) fn switches(&self) -> &[tir::SwitchInfo] {
+        match self.apart() {
+            Some(a) => &a.switches,
+            None => &self.tir.switches,
+        }
+    }
+
+    /// [`Tir::inputs`].
+    pub(super) fn inputs(&self) -> &[Reg] {
+        match self.apart() {
+            Some(a) => &a.inputs,
+            None => &self.tir.inputs,
+        }
+    }
+
+    /// The [`Own`] of the `k`th input.
+    pub(super) fn input_own(&self, k: usize) -> Own {
+        match self.apart() {
+            Some(a) => a.owns[k],
+            None => self.tir.regs[self.tir.inputs[k] as usize].own,
+        }
+    }
+
+    /// [`Tir::gives`].
+    pub(super) fn gives(&self) -> TypeId {
+        match self.apart() {
+            Some(a) => a.gives,
+            None => self.tir.gives,
+        }
+    }
+
+    /// [`Bridge::inputs`].
+    pub(super) fn bridge_inputs(&self) -> &[(String, TypeId, Option<Schema>)] {
+        match self.apart() {
+            Some(a) => &a.bridge,
+            None => &self.tir.bridge.inputs,
+        }
+    }
+
+    /// [`Bridge::flow`].
+    pub(super) fn bridge_flow(&self) -> &str {
+        match self.apart() {
+            Some(a) => &a.flow,
+            None => &self.tir.bridge.flow,
+        }
+    }
+
+    /// The instruction at place `at` among the flow's, when it is one its
+    /// machine code runs through the kernel and was kept apart; `None`
+    /// otherwise (the TIR has it).
+    #[cfg_attr(not(prom_native), allow(dead_code))]
+    pub(super) fn kernel_inst(&self, at: u32) -> Option<&Inst> {
+        let k = &self.apart()?.kernel;
+        let i = k.binary_search_by_key(&at, |(a, _)| *a).ok()?;
+        Some(&k[i].1)
     }
 }
 
@@ -1766,7 +1906,8 @@ impl<'p> Runtime<'p, '_> {
                     .calls
                     .iter()
                     .map(|c| by_decl[&(c.module, c.decl)])
-                    .collect();
+                    .collect::<Vec<_>>()
+                    .into();
                 for b in &tir.blocks {
                     for i in &b.code {
                         if let Inst::FromDyn {
@@ -1787,6 +1928,7 @@ impl<'p> Runtime<'p, '_> {
                     words: (tir.frame as usize).div_ceil(8).max(1),
                     tir: linked::LazyTir::ready(tir),
                     slots: linked::LazySlots::ready(slots),
+                    apart: linked::LazyApart::none(),
                     callees,
                     code: std::sync::OnceLock::new(),
                     zero: std::sync::OnceLock::new(),
@@ -1833,7 +1975,7 @@ impl<'p> Runtime<'p, '_> {
         // the flow runs typed with the layouts it was loaded with; else it
         // is given as `Value`s.
         let given = match given {
-            Some(g) => match fl.tir.bridge.inputs.iter().position(|(n, ..)| n == g.input) {
+            Some(g) => match fl.bridge_inputs().iter().position(|(n, ..)| n == g.input) {
                 Some(k) if fl.runs_typed() && Arc::ptr_eq(&g.layouts, &prog.layouts) => {
                     Some((k, g))
                 }
@@ -1949,12 +2091,12 @@ impl<'p> Runtime<'p, '_> {
             return Entered::Ran(Err(too_deep()));
         }
         let l = &prog.layouts;
-        let bridge = &fl.tir.bridge;
-        for ((name, ..), v) in bridge.inputs.iter().zip(&inputs) {
+        let bridge = fl.bridge_inputs();
+        for ((name, ..), v) in bridge.iter().zip(&inputs) {
             if v.is_none() {
                 return Entered::Ran(Err(Halt::Error(format!(
                     "flow `{}` needs input `{name}`",
-                    bridge.flow
+                    fl.bridge_flow()
                 ))));
             }
         }
@@ -1962,7 +2104,7 @@ impl<'p> Runtime<'p, '_> {
         let fr = self.tvm.push(fl.words, fl.zero());
         // The values given are found among the crossings, not kept there.
         self.tvm.cx.set_found_only(true);
-        for (k, (name, ty, schema)) in bridge.inputs.iter().enumerate() {
+        for (k, (name, ty, schema)) in bridge.iter().enumerate() {
             let Some(Some(v)) = inputs.get(k) else {
                 unreachable!("checked above")
             };
@@ -1980,7 +2122,7 @@ impl<'p> Runtime<'p, '_> {
             let made = match schema {
                 Some(schema) if !self.trusted => schema.conform(v).and_then(|v| {
                     // SAFETY: the input's register, zeroed.
-                    let dst = fl.at(fr, fl.tir.inputs[k]);
+                    let dst = fl.at(fr, fl.inputs()[k]);
                     unsafe {
                         std::ptr::write_bytes(dst, 0, l.get(*ty).size);
                         l.adopt_in(*ty, &v, dst, Some(&mut self.tvm.cx))
@@ -1995,7 +2137,7 @@ impl<'p> Runtime<'p, '_> {
                 }),
                 _ => {
                     // SAFETY: as above.
-                    let dst = fl.at(fr, fl.tir.inputs[k]);
+                    let dst = fl.at(fr, fl.inputs()[k]);
                     unsafe {
                         std::ptr::write_bytes(dst, 0, l.get(*ty).size);
                         l.adopt_in(*ty, v, dst, Some(&mut self.tvm.cx))
@@ -2009,7 +2151,7 @@ impl<'p> Runtime<'p, '_> {
                         .iter()
                         .map(|(i, v)| (*i, v.ty(), v.as_ptr()))
                         .collect();
-                    let dst = fl.at(fr, fl.tir.inputs[k]);
+                    let dst = fl.at(fr, fl.inputs()[k]);
                     // SAFETY: the input just made, and values loaded with
                     // the program's layouts.
                     match unsafe { l.give_fields(*ty, dst, g.field, &items) } {
@@ -2028,9 +2170,9 @@ impl<'p> Runtime<'p, '_> {
                 let closed = crate::typed::is_closed_error(&e);
                 if closed {
                     // SAFETY: made in part, the rest zero.
-                    unsafe { l.drop_value(fl.ty(fl.tir.inputs[k]), fl.at(fr, fl.tir.inputs[k])) };
+                    unsafe { l.drop_value(fl.ty(fl.inputs()[k]), fl.at(fr, fl.inputs()[k])) };
                 }
-                for &r in &fl.tir.inputs[..k] {
+                for &r in &fl.inputs()[..k] {
                     // SAFETY: made above.
                     unsafe { l.drop_value(fl.ty(r), fl.at(fr, r)) };
                 }
@@ -2048,7 +2190,7 @@ impl<'p> Runtime<'p, '_> {
         // `room`; else on this engine, in the register `Ret` names.
         let mut small = [0u64; 16];
         let mut big = vec![];
-        let size = l.get(fl.tir.gives).size;
+        let size = l.get(fl.gives()).size;
         let room: *mut u8 = if size <= 128 {
             small.as_mut_ptr() as *mut u8
         } else {
@@ -2065,7 +2207,7 @@ impl<'p> Runtime<'p, '_> {
             }
         };
         let out = out.map(|p| {
-            let ty = fl.tir.gives;
+            let ty = fl.gives();
             // SAFETY: `Ret` gave the flow's value away: it is the caller's.
             unsafe {
                 if let Some(field) = take
@@ -2082,8 +2224,8 @@ impl<'p> Runtime<'p, '_> {
         });
         drop(big);
         // The inputs the flow borrows are still the caller's.
-        for &r in &fl.tir.inputs {
-            if fl.tir.regs[r as usize].own == Own::Borrowed {
+        for (k, &r) in fl.inputs().iter().enumerate() {
+            if fl.input_own(k) == Own::Borrowed {
                 // SAFETY: made above, and borrowed: the flow left them.
                 unsafe { l.drop_value(fl.ty(r), fl.at(fr, r)) };
             }
@@ -3347,7 +3489,7 @@ impl<'p> Runtime<'p, '_> {
         table: u32,
     ) -> BlockId {
         let l = &prog.layouts;
-        let s = &fl.tir.switches[table as usize];
+        let s = &fl.switches()[table as usize];
         let p = fl.at(fr, src);
         // SAFETY: a value of `src`'s type.
         unsafe {
@@ -3477,7 +3619,7 @@ impl<'p> Runtime<'p, '_> {
                     if l.is_missing_at(t, s) {
                         return Err(Halt::Error(match why {
                             0 => says::THERE.into(),
-                            k => tir.texts[k as usize].to_string(),
+                            k => fl.texts()[k as usize].to_string(),
                         }));
                     }
                     let at = match l.get(t).kind {
@@ -3598,7 +3740,7 @@ impl<'p> Runtime<'p, '_> {
                     once,
                 } => self.t_with(prog, fl, fr, dst, src, field, val, once),
                 Inst::List { dst, items } => {
-                    let items = &tir.lists[items as usize];
+                    let items = &fl.lists()[items as usize];
                     let size = match l.get(fl.ty(dst)).kind {
                         Kind::List { item } => l.get(item).size,
                         _ => unreachable!("a list"),
@@ -3689,7 +3831,7 @@ impl<'p> Runtime<'p, '_> {
                     let n = fl.int(fr, counter) + 1;
                     fl.set_int(fr, counter, n);
                     if n as u64 > tir.max_repeat {
-                        return Err(Halt::Error(tir.texts[msg as usize].to_string()));
+                        return Err(Halt::Error(fl.texts()[msg as usize].to_string()));
                     }
                 }
                 Inst::Dyn { op, dst, args } => return self.t_dyn(prog, fl, fr, op, dst, args),
@@ -3839,7 +3981,7 @@ impl<'p> Runtime<'p, '_> {
     ) -> Result<(), Halt> {
         let l = &prog.layouts;
         let ty = fl.ty(dst);
-        let name = |k: u32| fl.tir.texts[k as usize].as_str();
+        let name = |k: u32| fl.texts()[k as usize].as_str();
         match why {
             Why::Condition if !matches!(v, Value::Bool(_)) => {
                 return Err(Halt::Error(says::not_yes_no(v.kind())));
@@ -3943,7 +4085,7 @@ impl<'p> Runtime<'p, '_> {
                     // Given the table and the value: drops them.
                     l.release_block(fl.ty(table), tp.read());
                     return Err(Halt::Error(says::missing_in_table(
-                        fl.tir.texts[name as usize].as_str(),
+                        fl.texts()[name as usize].as_str(),
                         fl.text(fr, key).as_str(),
                     )));
                 }

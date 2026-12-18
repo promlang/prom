@@ -444,6 +444,9 @@ pub(crate) struct Counts {
 
 /// Builds the function of one flow.
 pub(super) struct Gen<'g, 'b> {
+    /// The places of the instructions run through the kernel by
+    /// [`Gen::slow`], in the order compiled (spec/typed.md §6.52).
+    pub slow: Vec<u32>,
     b: &'g mut FunctionBuilder<'b>,
     fl: &'g Flow,
     prog: &'g Program,
@@ -688,6 +691,7 @@ impl<'g, 'b> Gen<'g, 'b> {
             at: 0,
             unwind: 0,
             counts: Counts::default(),
+            slow: vec![],
         }
     }
 
@@ -2078,6 +2082,7 @@ impl<'g, 'b> Gen<'g, 'b> {
     /// registers it reads written to the frame first, those it reads or
     /// writes read back after.
     fn slow(&mut self, i: &Inst) {
+        self.slow.push(self.at);
         let at = self.iconst(i64::from(self.at));
         self.through_kernel(i, K::Slow, &[at]);
     }

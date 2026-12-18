@@ -189,6 +189,134 @@ pub(crate) fn decode_tir(types: usize, module: usize, decl: usize, bytes: &[u8])
     read_tir(types, module, decl, bytes).map(|(t, _)| t)
 }
 
+/// Writes what a run on machine code needs of TIR `t` ([`Apart`]): the
+/// bytes of a new frame to zero (`zero`) and the instructions at the
+/// places `kernel` says (sorted), those its machine code runs through
+/// the kernel.
+pub(crate) fn encode_apart(w: &mut Writer, t: &Tir, zero: &[(u32, u32)], kernel: &[u32]) {
+    regs(w, &t.inputs);
+    for &r in &t.inputs {
+        w.u8(match t.regs[r as usize].own {
+            Own::Bytes => 0,
+            Own::Owned => 1,
+            Own::Borrowed => 2,
+        });
+    }
+    w.uint(t.gives.0.into());
+    w.len(t.texts.len());
+    for s in &t.texts {
+        w.str(s.as_str());
+    }
+    w.len(t.lists.len());
+    for l in &t.lists {
+        regs(w, l);
+    }
+    w.len(t.unwinds.len());
+    for u in &t.unwinds {
+        w.len(u.len());
+        for part in u.iter() {
+            w.uint(part.reg.into());
+            w.uint(part.field.into());
+        }
+    }
+    switches(w, &t.switches);
+    w.str(&t.bridge.flow);
+    w.len(t.bridge.inputs.len());
+    for (name, ty, _) in t.bridge.inputs.iter() {
+        w.str(name);
+        w.uint(ty.0.into());
+    }
+    w.len(zero.len());
+    for &(at, n) in zero {
+        w.uint(at.into());
+        w.uint(n.into());
+    }
+    let insts: Vec<&Inst> = t.blocks.iter().flat_map(|b| b.code.iter()).collect();
+    w.len(kernel.len());
+    for &k in kernel {
+        w.uint(k.into());
+        inst(w, insts[k as usize]);
+    }
+}
+
+/// What [`encode_apart`] wrote, in a program of `types` types; `None`
+/// when `bytes` are not that.
+pub(crate) fn decode_apart(types: usize, bytes: &[u8]) -> Option<Apart> {
+    let r = &mut Reader::new(bytes);
+    let inputs = read_regs(r)?;
+    let mut owns = Vec::with_capacity(inputs.len());
+    for _ in 0..inputs.len() {
+        owns.push(match r.u8()? {
+            0 => Own::Bytes,
+            1 => Own::Owned,
+            2 => Own::Borrowed,
+            _ => return None,
+        });
+    }
+    let ty = |r: &mut Reader| -> Option<TypeId> {
+        let t = r.u32()?;
+        ((t as usize) < types).then_some(TypeId(t))
+    };
+    let gives = ty(r)?;
+    let n = r.len()?;
+    let mut texts = Vec::with_capacity(room(n));
+    for _ in 0..n {
+        texts.push(Text::from(r.str()?));
+    }
+    let n = r.len()?;
+    let mut lists = Vec::with_capacity(room(n));
+    for _ in 0..n {
+        lists.push(read_regs(r)?);
+    }
+    let n = r.len()?;
+    let mut unwinds = Vec::with_capacity(room(n));
+    for _ in 0..n {
+        let k = r.len()?;
+        let mut u = Vec::with_capacity(room(k));
+        for _ in 0..k {
+            u.push(Part {
+                reg: r.u32()?,
+                field: r.u32()?,
+            });
+        }
+        unwinds.push(u.into_boxed_slice());
+    }
+    let switches = read_switches(r)?;
+    let flow = r.string()?;
+    let n = r.len()?;
+    let mut bridge = Vec::with_capacity(room(n));
+    for _ in 0..n {
+        let name = r.string()?;
+        bridge.push((name, ty(r)?, None));
+    }
+    let n = r.len()?;
+    let mut zero = Vec::with_capacity(room(n));
+    for _ in 0..n {
+        zero.push((r.u32()?, r.u32()?));
+    }
+    let n = r.len()?;
+    let mut kernel = Vec::with_capacity(room(n));
+    for _ in 0..n {
+        kernel.push((r.u32()?, read_inst(r)?));
+    }
+    if !r.at_end() || !kernel.is_sorted_by_key(|(k, _)| *k) {
+        return None;
+    }
+    Some(Apart {
+        inputs,
+        owns: owns.into(),
+        gives,
+        texts: texts.into(),
+        lists: lists.into(),
+        unwinds: unwinds.into(),
+        switches: switches.into(),
+        flow,
+        bridge: bridge.into(),
+        zero: zero.into(),
+        kernel: kernel.into(),
+    })
+}
+
 /// Writes constants (the machine code of a flow linked into prom reads
 /// some through its pool, `tvm::tnative`).
 #[cfg_attr(not(prom_native), allow(dead_code))]
@@ -200,13 +328,14 @@ pub(crate) fn encode_konsts(w: &mut Writer, consts: &[Konst]) -> Option<()> {
     Some(())
 }
 
-/// The constants [`encode_konsts`] wrote.
+/// The constants [`encode_konsts`] wrote, of the program linked into prom
+/// (made once per process: its texts are [`Text::immortal`]).
 #[cfg_attr(not(prom_native), allow(dead_code))]
 pub(crate) fn decode_konsts(r: &mut Reader) -> Option<Vec<Konst>> {
     let n = r.len()?;
     let mut out = Vec::with_capacity(room(n));
     for _ in 0..n {
-        out.push(read_konst(r)?);
+        out.push(read_konst_as(r, Text::immortal)?);
     }
     Some(out)
 }
@@ -589,6 +718,47 @@ fn read_field_types(r: &mut Reader) -> Option<Box<[FieldType]>> {
     Some(f.into())
 }
 
+fn switches(w: &mut Writer, switches: &[SwitchInfo]) {
+    w.len(switches.len());
+    for s in switches {
+        w.len(s.cases.len());
+        for (case, b) in s.cases.iter() {
+            match case {
+                Case::Option(o) => {
+                    w.u8(0);
+                    w.uint((*o).into());
+                }
+                Case::Text(s) => {
+                    w.u8(1);
+                    w.str(s.as_str());
+                }
+            }
+            w.uint((*b).into());
+        }
+        w.uint(s.default.into());
+    }
+}
+
+fn read_switches(r: &mut Reader) -> Option<Vec<SwitchInfo>> {
+    let mut switches = vec![];
+    for _ in 0..r.len()? {
+        let mut cases = vec![];
+        for _ in 0..r.len()? {
+            let case = match r.u8()? {
+                0 => Case::Option(r.u32()?),
+                1 => Case::Text(Text::from(r.str()?)),
+                _ => return None,
+            };
+            cases.push((case, r.u32()?));
+        }
+        switches.push(SwitchInfo {
+            cases: cases.into(),
+            default: r.u32()?,
+        });
+    }
+    Some(switches)
+}
+
 fn regs(w: &mut Writer, regs: &[Reg]) {
     w.len(regs.len());
     for &g in regs {
@@ -692,24 +862,7 @@ fn tir(w: &mut Writer, t: &Tir) -> Option<()> {
         w.uint(c.gives.0.into());
         w.uint(c.more.into());
     }
-    w.len(t.switches.len());
-    for s in &t.switches {
-        w.len(s.cases.len());
-        for (case, b) in s.cases.iter() {
-            match case {
-                Case::Option(o) => {
-                    w.u8(0);
-                    w.uint((*o).into());
-                }
-                Case::Text(s) => {
-                    w.u8(1);
-                    w.str(s.as_str());
-                }
-            }
-            w.uint((*b).into());
-        }
-        w.uint(s.default.into());
-    }
+    switches(w, &t.switches);
     w.len(t.togethers.len());
     for branches in &t.togethers {
         w.len(branches.len());
@@ -860,22 +1013,7 @@ fn read_tir(types: usize, module: usize, decl: usize, bytes: &[u8]) -> Option<(T
             more,
         });
     }
-    let mut switches = vec![];
-    for _ in 0..r.len()? {
-        let mut cases = vec![];
-        for _ in 0..r.len()? {
-            let case = match r.u8()? {
-                0 => Case::Option(r.u32()?),
-                1 => Case::Text(Text::from(r.str()?)),
-                _ => return None,
-            };
-            cases.push((case, r.u32()?));
-        }
-        switches.push(SwitchInfo {
-            cases: cases.into(),
-            default: r.u32()?,
-        });
-    }
+    let switches = read_switches(r)?;
     let mut togethers = vec![];
     for _ in 0..r.len()? {
         let mut branches = vec![];
@@ -1030,11 +1168,16 @@ fn konst(w: &mut Writer, k: &Konst) -> Option<()> {
 }
 
 fn read_konst(r: &mut Reader) -> Option<Konst> {
+    read_konst_as(r, Text::constant)
+}
+
+/// [`read_konst`], each text made by `text`.
+fn read_konst_as(r: &mut Reader, text: fn(&str) -> Text) -> Option<Konst> {
     Some(match r.u8()? {
         0 => Konst::Int(r.int()?),
         1 => Konst::Num(r.f64()?),
         2 => Konst::Bool(r.bool()?),
-        3 => Konst::Text(Text::constant(r.str()?)),
+        3 => Konst::Text(text(r.str()?)),
         4 => Konst::Missing,
         5 => Konst::Nothing,
         6 => Konst::Option(r.u32()?),

@@ -65,7 +65,57 @@ pub struct Module {
     pub short: String,
     /// Shared with the parse cache (`crate::cache`), which may give the
     /// same tree to the next load of an unchanged file.
-    pub ast: Arc<File>,
+    pub ast: Ast,
+}
+
+/// The tree of a module: made when the project is, or, for the selfhost
+/// programs' declarations linked into prom, decoded the first time
+/// something reads it (spec/typed.md §6.52). Reads as the [`File`].
+pub struct Ast {
+    tree: std::sync::OnceLock<Arc<File>>,
+    make: Option<Box<dyn Fn() -> File + Send + Sync>>,
+}
+
+impl Ast {
+    /// The tree `make` gives, made the first time it is read.
+    pub fn lazy(make: impl Fn() -> File + Send + Sync + 'static) -> Ast {
+        Ast {
+            tree: std::sync::OnceLock::new(),
+            make: Some(Box::new(make)),
+        }
+    }
+
+    /// The tree, made now if it was not.
+    pub fn arc(&self) -> &Arc<File> {
+        self.tree.get_or_init(|| {
+            let make = self.make.as_ref().expect("a tree made or to make");
+            Arc::new(make())
+        })
+    }
+}
+
+impl From<Arc<File>> for Ast {
+    fn from(tree: Arc<File>) -> Ast {
+        Ast {
+            tree: std::sync::OnceLock::from(tree),
+            make: None,
+        }
+    }
+}
+
+impl std::ops::Deref for Ast {
+    type Target = File;
+
+    #[inline]
+    fn deref(&self) -> &File {
+        self.arc()
+    }
+}
+
+impl std::fmt::Debug for Ast {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        (**self.arc()).fmt(f)
+    }
 }
 
 pub struct KnowledgeFile {
@@ -104,7 +154,7 @@ pub fn load(target: &Path) -> (Project, Vec<Diagnostic>) {
 /// cannot be read, a file name that is not a module path, `prom.toml`) apart
 /// from the syntax errors of the lexer and the parser, in that order.
 pub fn load_apart(target: &Path) -> (Project, Vec<Diagnostic>, Vec<Diagnostic>) {
-    load_parts(target, &|_| None, &ParseCache::off())
+    load_parts(target, &|_| None, &ParseCache::off(), None)
 }
 
 /// [`load_apart`], with the trees of files taken from `cache` when it has
@@ -113,7 +163,52 @@ pub fn load_apart_cached(
     target: &Path,
     cache: &ParseCache,
 ) -> (Project, Vec<Diagnostic>, Vec<Diagnostic>) {
-    load_parts(target, &|_| None, cache)
+    load_parts(target, &|_| None, cache, None)
+}
+
+/// [`load_apart_cached`], and every file under the project's root, as
+/// [`files_under`] lists them, found in the same walk of its folders
+/// (spec/typed.md §6.52): what `prom check --selfhost` gives the prom
+/// checker for `knowledge` lines.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub(crate) fn load_apart_listing(
+    target: &Path,
+    cache: &ParseCache,
+) -> (Project, Vec<Diagnostic>, Vec<PathBuf>) {
+    let mut all = vec![];
+    let (p, diags, _) = load_parts(target, &|_| None, cache, Some(&mut all));
+    (p, diags, all)
+}
+
+/// Every file under `dir` (none hidden, `.prom-cache` or `.git`), in the
+/// order the file system lists them, depth first, appended to `out`; a
+/// link is followed.
+pub(crate) fn files_under(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy().starts_with('.') {
+            continue;
+        }
+        listed(&entry, out);
+    }
+}
+
+/// [`files_under`] for one entry of a folder that is not hidden.
+fn listed(entry: &std::fs::DirEntry, out: &mut Vec<PathBuf>) {
+    let path = entry.path();
+    // The type the listing of the folder gives, without asking the file
+    // system again; a link is followed, as `Path::is_dir` does.
+    let is_dir = match entry.file_type() {
+        Ok(t) if !t.is_symlink() => t.is_dir(),
+        _ => path.is_dir(),
+    };
+    if is_dir {
+        files_under(&path, out);
+    } else {
+        out.push(path);
+    }
 }
 
 /// Like [`load`], but `overlay` gives the text of a file instead of the disk
@@ -133,7 +228,7 @@ pub fn load_cached(
     overlay: &dyn Fn(&Path) -> Option<String>,
     cache: &ParseCache,
 ) -> (Project, Vec<Diagnostic>) {
-    let (project, mut diags, mut syntax) = load_parts(target, overlay, cache);
+    let (project, mut diags, mut syntax) = load_parts(target, overlay, cache, None);
     diags.append(&mut syntax);
     (project, diags)
 }
@@ -159,10 +254,13 @@ pub fn canonicalize(path: &Path) -> std::io::Result<PathBuf> {
     Ok(p)
 }
 
+/// With `all`, every file under the project's root is listed there too
+/// ([`files_under`]), in the walk that finds its modules.
 fn load_parts(
     target: &Path,
     overlay: &dyn Fn(&Path) -> Option<String>,
     cache: &ParseCache,
+    all: Option<&mut Vec<PathBuf>>,
 ) -> (Project, Vec<Diagnostic>, Vec<Diagnostic>) {
     let read = |p: &Path| overlay(p).or_else(|| std::fs::read_to_string(p).ok());
     let mut diags = vec![];
@@ -195,14 +293,12 @@ fn load_parts(
     // Without prom.toml the project is just the file's folder (not its
     // subfolders): its siblings and documents, like a .php file on a host.
     let recursive = has_config || target.is_dir();
-    scan(
-        &root,
-        &root,
-        &config.exclude,
-        recursive,
-        &mut files,
-        &mut knowledge,
-    );
+    let mut found = Found {
+        files: &mut files,
+        knowledge: &mut knowledge,
+        all,
+    };
+    scan(&root, &root, &config.exclude, recursive, &mut found);
     if (target.is_file() || overlay(&target).is_some()) && !files.contains(&target) {
         files.push(target.clone());
     }
@@ -255,7 +351,7 @@ fn load_parts(
             path,
             rel,
             short,
-            ast,
+            ast: ast.into(),
         });
     }
 
@@ -276,14 +372,15 @@ fn load_parts(
     )
 }
 
-fn scan(
-    root: &Path,
-    dir: &Path,
-    exclude: &[PathBuf],
-    recursive: bool,
-    files: &mut Vec<PathBuf>,
-    knowledge: &mut Vec<KnowledgeFile>,
-) {
+/// What [`scan`] finds: the modules' files, the documents, and, when
+/// asked for, every file ([`files_under`]).
+struct Found<'a> {
+    files: &'a mut Vec<PathBuf>,
+    knowledge: &'a mut Vec<KnowledgeFile>,
+    all: Option<&'a mut Vec<PathBuf>>,
+}
+
+fn scan(root: &Path, dir: &Path, exclude: &[PathBuf], recursive: bool, found: &mut Found) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -294,17 +391,33 @@ fn scan(
             continue;
         }
         let rel = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
-        if exclude.iter().any(|e| rel.starts_with(e)) {
+        let ft = entry.file_type();
+        // Every file is listed in the order `files_under` lists them: here,
+        // or, under a folder the walk leaves, by `files_under`.
+        let walked = match &ft {
+            Ok(t) if t.is_dir() => recursive && !ALWAYS_SKIPPED.contains(&name.as_str()),
+            Ok(t) => !t.is_symlink(),
+            Err(_) => false,
+        };
+        let excluded = exclude.iter().any(|e| rel.starts_with(e));
+        if let Some(all) = found.all.as_deref_mut() {
+            match (&ft, walked && !excluded) {
+                (Ok(t), true) if !t.is_dir() => all.push(path.clone()),
+                (_, true) => {}
+                (_, false) => listed(&entry, all),
+            }
+        }
+        if excluded {
             continue;
         }
-        let Ok(ft) = entry.file_type() else { continue };
+        let Ok(ft) = ft else { continue };
         if ft.is_dir() {
-            if recursive && !ALWAYS_SKIPPED.contains(&name.as_str()) {
-                scan(root, &path, exclude, recursive, files, knowledge);
+            if walked {
+                scan(root, &path, exclude, recursive, found);
             }
         } else if ft.is_file() {
             match path.extension().and_then(|e| e.to_str()) {
-                Some("prom") => files.push(path),
+                Some("prom") => found.files.push(path),
                 Some("md" | "txt") => {
                     let stem = path
                         .file_stem()
@@ -315,7 +428,7 @@ fn scan(
                         .map(|c| c.as_os_str().to_string_lossy().to_string())
                         .collect::<Vec<_>>()
                         .join("/");
-                    knowledge.push(KnowledgeFile {
+                    found.knowledge.push(KnowledgeFile {
                         key: name_key(&stem),
                         rel: rel_s,
                     });
@@ -516,7 +629,7 @@ pub fn config_of(text: &str) -> ConfigRead {
 
 /// The tree and syntax errors of a `.prom` file of a project in memory,
 /// by its path, given the id the file gets ([`from_memory_trees`]).
-pub type Trees<'t> = &'t (dyn Fn(&str, FileId) -> Option<crate::cache::Parsed> + Sync);
+pub type Trees<'t> = &'t (dyn Fn(&str, FileId) -> Option<(Ast, Vec<Diagnostic>)> + Sync);
 
 /// [`from_memory`], with the tree of each `.prom` file `trees` gives
 /// instead of reading it (a file it gives none for is read), on this
@@ -738,11 +851,18 @@ fn from_memory_parts<'f>(
                 .filter(|(_, p, _)| p.extension().is_some_and(|e| e == "prom"))
                 .filter_map(|(path, _, f)| Some((*path, (*f)?)))
                 .map(|(path, (id, text))| {
-                    trees(path, id).unwrap_or_else(|| cache.parse(cache_root, id, text))
+                    trees(path, id).unwrap_or_else(|| {
+                        let (ast, diags) = cache.parse(cache_root, id, text);
+                        (ast.into(), diags)
+                    })
                 })
-                .collect()
+                .collect::<Vec<(Ast, Vec<Diagnostic>)>>()
         }
-        None => parse_all(cache, cache_root, &prom, add).0,
+        None => parse_all(cache, cache_root, &prom, add)
+            .0
+            .into_iter()
+            .map(|(ast, diags)| (ast.into(), diags))
+            .collect(),
     };
     let mut parsed = parsed.into_iter();
     let (mut modules, mut knowledge, mut entry) = (vec![], vec![], None);
@@ -802,4 +922,70 @@ fn from_memory_parts<'f>(
         },
         diags,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The files listed in the walk that finds the modules are the files
+    /// [`files_under`] lists, in its order: under folders the walk leaves
+    /// (excluded, always skipped, not walked without `prom.toml`, links)
+    /// too, hidden ones never (spec/typed.md §6.52).
+    #[test]
+    fn the_files_listed_with_the_modules_are_the_files_under_the_root() {
+        let dir = std::env::temp_dir().join(format!("prom-listing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let write = |rel: &str| {
+            let path = dir.join(rel);
+            std::fs::create_dir_all(path.parent().expect("a folder")).expect("a folder made");
+            std::fs::write(path, "flow main gives text:\n  finish with \"x\"\n").expect("written");
+        };
+        for rel in [
+            "with/prom.toml",
+            "with/main.prom",
+            "with/docs/policy.md",
+            "with/sub/b.prom",
+            "with/sub/deeper/c.txt",
+            "with/node_modules/pkg/index.js",
+            "with/dist/out.prom",
+            "with/gen/made.prom",
+            "with/gen/more/notes.md",
+            "with/.hidden/secret.prom",
+            "with/.prom-cache/entry",
+            "without/one.prom",
+            "without/two.prom",
+            "without/sub/three.prom",
+            "without/sub/four.md",
+        ] {
+            write(rel);
+        }
+        std::fs::write(dir.join("with/prom.toml"), "[scan]\nexclude = [\"gen\"]\n")
+            .expect("written");
+        #[cfg(unix)]
+        {
+            let _ = std::os::unix::fs::symlink(dir.join("with/sub"), dir.join("with/linked"));
+            let _ =
+                std::os::unix::fs::symlink(dir.join("with/main.prom"), dir.join("with/also.prom"));
+        }
+        for target in [
+            dir.join("with"),
+            dir.join("with/sub"),
+            dir.join("without"),
+            dir.join("without/one.prom"),
+        ] {
+            let (p, _, all) = load_apart_listing(&target, &ParseCache::off());
+            let mut want = vec![];
+            files_under(&p.root, &mut want);
+            assert_eq!(all, want, "{}", target.display());
+            assert!(!all.is_empty());
+            let hidden = all.iter().any(|f| {
+                let rel = f.strip_prefix(&dir).unwrap_or(f);
+                rel.components()
+                    .any(|c| c.as_os_str().to_string_lossy().starts_with('.'))
+            });
+            assert!(!hidden, "hidden files listed");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -20,9 +20,8 @@ impl<'p> Runtime<'p, '_> {
         dst: Reg,
         args: u32,
     ) -> Result<(), Halt> {
-        let tir = &fl.tir;
-        let a = &tir.lists[args as usize];
-        let text = |k: u32| tir.texts[k as usize].as_str();
+        let a = &fl.lists()[args as usize];
+        let text = |k: u32| fl.texts()[k as usize].as_str();
         let lent = |k: usize| fl.value(fr, a[k]);
         // SAFETY: a `dyn` register given to the operation: its value is
         // the operation's now.
@@ -101,7 +100,7 @@ impl<'p> Runtime<'p, '_> {
                 fl.set_bool(fr, dst, found);
             }
             DynOp::IsText(k) => {
-                let v = is_text_of(lent(0), &tir.texts[k as usize]);
+                let v = is_text_of(lent(0), &fl.texts()[k as usize]);
                 fl.set_bool(fr, dst, v);
             }
             DynOp::IsMissing => {
@@ -115,7 +114,7 @@ impl<'p> Runtime<'p, '_> {
             }
             DynOp::Record(k) => {
                 let mut fields = std::collections::BTreeMap::new();
-                for (i, &n) in tir.lists[k as usize].iter().enumerate() {
+                for (i, &n) in fl.lists()[k as usize].iter().enumerate() {
                     fields.insert(text(n).to_string(), take(i));
                 }
                 put(Value::record(fields));

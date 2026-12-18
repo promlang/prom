@@ -138,7 +138,6 @@ pub enum Ptr {
 /// §6.35), then one bit for each optional field, set when the field is
 /// left out (as opposed to there and `missing`: today's records tell the
 /// two apart, in their JSON and in `is`).
-#[derive(Debug)]
 pub struct Body {
     /// In declaration order (the order of the type table).
     pub fields: Box<[Field]>,
@@ -156,8 +155,9 @@ pub struct Body {
     pub field_bytes: usize,
     /// Relative to the start of the body.
     pub pointers: Box<[Ptr]>,
-    /// Where a field is found by its name.
-    pub index: HashMap<Box<str>, u32, NameHash>,
+    /// Where a field is found by its name ([`Body::field`]): made the
+    /// first time a field is looked up so (spec/typed.md §6.52).
+    index: std::sync::OnceLock<HashMap<Box<str>, u32, NameHash>>,
 }
 
 #[derive(Debug)]
@@ -184,9 +184,36 @@ pub enum Direct {
     No,
 }
 
+/// Without the index, which is made when first needed (and says nothing
+/// the fields do not).
+impl std::fmt::Debug for Body {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Body")
+            .field("fields", &self.fields)
+            .field("by_name", &self.by_name)
+            .field("extra", &self.extra)
+            .field("absent", &self.absent)
+            .field("size", &self.size)
+            .field("field_bytes", &self.field_bytes)
+            .field("pointers", &self.pointers)
+            .finish()
+    }
+}
+
 impl Body {
     pub fn field(&self, name: &str) -> Option<&Field> {
-        self.index.get(name).map(|&i| &self.fields[i as usize])
+        self.index().get(name).map(|&i| &self.fields[i as usize])
+    }
+
+    /// Each field's number by its name.
+    pub fn index(&self) -> &HashMap<Box<str>, u32, NameHash> {
+        self.index.get_or_init(|| {
+            self.fields
+                .iter()
+                .enumerate()
+                .map(|(i, f)| (f.name.as_str().into(), i as u32))
+                .collect()
+        })
     }
 }
 
@@ -752,11 +779,6 @@ impl Builder<'_> {
                 .as_str()
                 .cmp(out[*b as usize].name.as_str())
         });
-        let index = out
-            .iter()
-            .enumerate()
-            .map(|(i, f)| (f.name.as_str().into(), i as u32))
-            .collect();
         Body {
             fields: out.into(),
             by_name: by_name.into(),
@@ -765,7 +787,7 @@ impl Builder<'_> {
             size,
             field_bytes: end - base,
             pointers: pointers.into(),
-            index,
+            index: Default::default(),
         }
     }
 
@@ -1214,8 +1236,7 @@ mod linked {
     fn read_body(r: &mut Reader, types: usize) -> Option<Body> {
         let k = r.len()?;
         let mut fields = Vec::with_capacity(k);
-        let mut index = HashMap::with_capacity_and_hasher(k, NameHash::default());
-        for i in 0..k {
+        for _ in 0..k {
             let n = r.str()?;
             let ty = r.u32()?;
             if ty as usize >= types {
@@ -1234,7 +1255,6 @@ mod linked {
                 3 => Direct::No,
                 _ => return None,
             };
-            index.insert(n.into(), i as u32);
             fields.push(Field {
                 name: name(n),
                 ty: TypeId(ty),
@@ -1264,7 +1284,7 @@ mod linked {
             size: r.uint()? as usize,
             field_bytes: r.uint()? as usize,
             pointers: read_pointers(r, types)?,
-            index,
+            index: Default::default(),
         })
     }
 }

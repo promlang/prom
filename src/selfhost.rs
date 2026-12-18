@@ -136,7 +136,7 @@ struct Image {
 }
 
 /// The version of [`IMAGE`]'s layout.
-const IMAGE_FORMAT: u64 = 2;
+const IMAGE_FORMAT: u64 = 3;
 
 fn linked_image() -> Option<Image> {
     let mut r = cache::bytes::Reader::new(IMAGE);
@@ -198,78 +198,24 @@ static AHEAD: std::sync::Mutex<Option<Linked>> = std::sync::Mutex::new(None);
 /// place), on threads of their own, when the selfhost programs are about
 /// to run and are not loaded yet: the first thing `prom check --selfhost`
 /// does, so that it is read while everything else is (spec/typed.md
-/// §6.51). Gives the declarations the caller decodes meanwhile, about half
-/// of them, for the thread that loads the selfhost programs, which decodes
-/// the others ([`load_selfhost`]); `None` when nothing is linked.
-pub(crate) fn read_ahead() -> Option<DeclarationsAhead> {
+/// §6.51). The thread that loads the selfhost programs decodes the
+/// declarations meanwhile ([`load_selfhost`], §6.52).
+pub(crate) fn read_ahead() {
     if LOADED.get().is_some() {
-        return None;
+        return;
     }
     let mut ahead = AHEAD.lock().unwrap_or_else(|e| e.into_inner());
     if ahead.is_some() {
-        return None;
+        return;
     }
-    let (i, code) = image_and_code()?;
-    *ahead = Some(Linked::new(i.program, i.native, code, whole));
-    if !i.all_typed {
-        return None;
-    }
-    let to = Arc::new(crate::handoff::Handoff::default());
-    *DECLARATIONS.lock().unwrap_or_else(|e| e.into_inner()) = Some(to.clone());
-    let theirs = decoded_ahead(&i)
-        .into_iter()
-        .map(|at| (at, i.skeleton[at]))
-        .collect();
-    Some(DeclarationsAhead {
-        theirs,
-        to: Some(to),
-    })
-}
-
-/// The declarations [`read_ahead`] leaves to its caller to decode, and
-/// where they go once decoded ([`DeclarationsAhead::decode`]; when it is
-/// dropped, they are decoded then).
-pub(crate) struct DeclarationsAhead {
-    theirs: Vec<(usize, &'static [u8])>,
-    #[allow(clippy::type_complexity)]
-    to: Option<Arc<crate::handoff::Handoff<(Vec<(usize, Declarations)>, Config)>>>,
-}
-
-impl DeclarationsAhead {
-    /// Decodes them, and the project's `prom.toml`, for the thread that
-    /// loads the selfhost programs.
-    pub(crate) fn decode(mut self) {
-        self.give();
-    }
-
-    fn give(&mut self) {
-        if let Some(to) = self.to.take() {
-            let decls = self
-                .theirs
-                .iter()
-                .map(|&(at, bytes)| (at, declarations_of(at, bytes)))
-                .collect();
-            to.give((decls, config()));
-        }
-    }
-}
-
-impl Drop for DeclarationsAhead {
-    fn drop(&mut self) {
-        self.give();
+    if let Some((i, code)) = image_and_code() {
+        *ahead = Some(Linked::new(i.program, i.native, code, whole));
     }
 }
 
 /// The declarations of a file of [`SOURCES`] (the `at`th, `bytes` of its
 /// tree in [`IMAGE`]), with the id it has in the selfhost project.
 type Declarations = Option<(crate::ast::File, Vec<Diagnostic>)>;
-
-/// The declarations decoded ahead ([`read_ahead`]), by their place in
-/// [`SOURCES`], until [`load_selfhost`] takes them.
-#[allow(clippy::type_complexity)]
-static DECLARATIONS: std::sync::Mutex<
-    Option<Arc<crate::handoff::Handoff<(Vec<(usize, Declarations)>, Config)>>>,
-> = std::sync::Mutex::new(None);
 
 /// The selfhost project's `prom.toml` read, if it has one, as the project
 /// reads it ([`project::config_of`]).
@@ -287,24 +233,14 @@ fn declarations_of(at: usize, bytes: &[u8]) -> Declarations {
     cache::decode_part(FileId(at as u32), bytes)
 }
 
-/// The files of [`SOURCES`] whose declarations the caller of
-/// [`read_ahead`] decodes: about half of them by their bytes, the largest
-/// first, so that both threads end about together.
-fn decoded_ahead(i: &Image) -> Vec<usize> {
-    let mut by_size: Vec<usize> = (0..SOURCES.len()).collect();
-    by_size.sort_by_key(|&at| std::cmp::Reverse(i.skeleton[at].len()));
-    let (mut here, mut there, mut theirs) = (0, 0, vec![]);
-    for at in by_size {
-        let n = i.skeleton[at].len();
-        if there < here {
-            there += n;
-            theirs.push(at);
-        } else {
-            here += n;
-        }
-    }
-    theirs.sort_unstable();
-    theirs
+/// The files of [`SOURCES`] whose declarations every check reads: the
+/// checker's and the parser's (where its flows and the records it is
+/// given are found). Those of the other files are decoded the first time
+/// something reads them (spec/typed.md §6.52).
+const WARM: [&str; 2] = ["checker.prom", "parser.prom"];
+
+fn warm(at: usize) -> bool {
+    WARM.contains(&SOURCES[at].0)
 }
 
 fn load_selfhost() -> Selfhost {
@@ -323,30 +259,14 @@ fn load_selfhost() -> Selfhost {
         // Every flow runs typed: the program never needs their bodies, and
         // the declarations are all the project needs.
         Some(i) if i.all_typed => {
-            // Those decoded ahead taken once the others are decoded here.
-            let ahead = DECLARATIONS
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .take();
-            let theirs = match &ahead {
-                Some(_) => decoded_ahead(i),
-                None => vec![],
-            };
-            let mut decoded: Vec<Declarations> = (0..SOURCES.len())
-                .map(|at| match theirs.contains(&at) {
-                    true => None,
-                    false => declarations_of(at, i.skeleton[at]),
+            // Those every check reads decoded now, the others when first
+            // read.
+            let decoded: Vec<Declarations> = (0..SOURCES.len())
+                .map(|at| match warm(at) {
+                    true => declarations_of(at, i.skeleton[at]),
+                    false => None,
                 })
                 .collect();
-            let config = match ahead.map(|h| h.take()) {
-                Some((d, config)) => {
-                    for (at, t) in d {
-                        decoded[at] = t;
-                    }
-                    config
-                }
-                None => config(),
-            };
             let decoded: Vec<std::sync::Mutex<Declarations>> =
                 decoded.into_iter().map(std::sync::Mutex::new).collect();
             let (p, problems) = project::from_memory_trees(
@@ -358,13 +278,23 @@ fn load_selfhost() -> Selfhost {
                         .unwrap_or_else(|e| e.into_inner())
                         .take()
                         .filter(|_| id == FileId(at as u32));
-                    let (tree, diags) = match made {
-                        Some(t) => t,
-                        None => cache::decode_part(id, i.skeleton.get(at)?)?,
-                    };
-                    Some((Arc::new(tree), diags))
+                    if let Some((tree, diags)) = made {
+                        return Some((Arc::new(tree).into(), diags));
+                    }
+                    // Decoded when first read. The declarations of the
+                    // selfhost sources have no syntax errors (tested), so
+                    // none are left unsaid; bytes that are not whole (never)
+                    // give the file's tree read again.
+                    let (bytes, text) = (*i.skeleton.get(at)?, SOURCES[at].1);
+                    Some((
+                        project::Ast::lazy(move || match cache::decode_part(id, bytes) {
+                            Some((tree, _)) => tree,
+                            None => cache::parse(id, text).0,
+                        }),
+                        vec![],
+                    ))
                 },
-                config,
+                config(),
             );
             (Box::leak(Box::new(p)), problems)
         }
@@ -484,11 +414,20 @@ pub struct Session {
 /// What the thread that loads a project reads for its check while the
 /// selfhost programs are made ready on another ([`front_end`], spec/typed.md
 /// §6.51): what the cache keeps typed of its files, for a check that loads
-/// them (in the order of its modules, [`SelfhostCache::read_typed_all`]),
-/// and every file under its folder ([`all_files`]).
+/// them, and every file under its folder ([`all_files`]).
 struct ReadAhead {
-    typed: Option<Vec<Option<cache::Payload>>>,
+    typed: Option<TypedAhead>,
     files: Vec<Value>,
+}
+
+/// What the cache keeps typed of each of the `n` modules of a project,
+/// read one after another by the thread that loaded the project and
+/// handed over as each is read ([`SelfhostCache::read_typed`]), with its
+/// place: the thread that checks the project loads each while the next is
+/// read (spec/typed.md §6.52).
+struct TypedAhead {
+    n: usize,
+    read: std::sync::mpsc::Receiver<(usize, Option<cache::Payload>)>,
 }
 
 impl Default for Session {
@@ -743,11 +682,13 @@ impl Session {
             image::load(&k.layouts, k.t, k.fp, b)
         };
         let (typed_read, files) = match self.read_ahead.take() {
-            Some(r) => (r.typed.filter(|t| t.len() == texts.len()), Some(r.files)),
+            Some(r) => (r.typed.filter(|t| t.n == texts.len()), Some(r.files)),
             None => (None, None),
         };
         let loaded: Vec<Option<Loaded>> = match (&self.disk, typed_read) {
-            (Some(d), Some(read)) if self.keeps_typed(reads) => d.load_typed_all(&read, load),
+            (Some(d), Some(read)) if self.keeps_typed(reads) => {
+                d.load_typed_each(read.n, read.read.iter(), load)
+            }
             (Some(d), None) if self.keeps_typed(reads) => d.get_typed_all(&texts, load),
             _ => texts.iter().map(|_| None).collect(),
         };
@@ -1081,7 +1022,7 @@ pub fn load_cached(
         let errors = doc["errors"].as_u64().unwrap_or(0);
         for (m, tree) in project.modules.iter_mut().zip(trees) {
             match tree {
-                Ok(tree) => m.ast = std::sync::Arc::new(tree),
+                Ok(tree) => m.ast = std::sync::Arc::new(tree).into(),
                 // A file with syntax errors may have a tree the Rust parser
                 // would give otherwise; it is never run.
                 Err(_) if errors > 0 => {}
@@ -1121,7 +1062,7 @@ fn front_end(
     // (spec/typed.md §6.51); they are loaded and made ready for the engine
     // (`Runtime::prepare`) on the thread with a large stack that then runs
     // them, while this one loads the project and hands it over.
-    let decls = read_ahead();
+    read_ahead();
     let project_given = Arc::new(crate::handoff::Handoff::default());
     let given = project_given.clone();
     let run = crate::handoff::spawn("prom-selfhost", Some(STACK_BYTES), move || {
@@ -1162,25 +1103,51 @@ fn front_end(
         (project, out)
     })
     .expect("cannot start a thread for the prom checker");
-    // Half the declarations decoded here first: what that thread waits
-    // for before what this one gives it next.
-    if let Some(d) = decls {
-        d.decode();
-    }
-    let (project, earlier, _) = project::load_apart_cached(target, &ParseCache::unread());
+    let (project, earlier, all) = project::load_apart_listing(target, &ParseCache::unread());
     let root = shown_root(&project);
-    // What the cache keeps typed of the project's files read here
-    // meanwhile, for a check that loads them (`Session::keeps_typed`).
+    // What the cache keeps typed of the project's files is read here once
+    // the project is handed over, for a check that loads them
+    // (`Session::keeps_typed`): each is loaded there as it comes.
     let typed = (use_cache && !trees && Engine::default_engine().takes_typed()).then(|| {
-        let texts: Vec<&str> = project
+        let texts: Vec<String> = project
             .modules
             .iter()
-            .map(|m| project.sources.get(m.file).text.as_ref())
+            .map(|m| project.sources.get(m.file).text.to_string())
             .collect();
-        SelfhostCache::new(&project.root, sources_hash()).read_typed_all(&texts)
+        let (give, read) = std::sync::mpsc::channel();
+        let ahead = TypedAhead {
+            n: texts.len(),
+            read,
+        };
+        (
+            SelfhostCache::new(&project.root, sources_hash()),
+            texts,
+            give,
+            ahead,
+        )
     });
-    let files = all_files(&project);
-    project_given.give((project, earlier, root, ReadAhead { typed, files }));
+    let files = all.iter().map(|f| file_value(&project.root, f)).collect();
+    let (typed, ahead) = match typed {
+        Some((cache, texts, give, ahead)) => (Some((cache, texts, give)), Some(ahead)),
+        None => (None, None),
+    };
+    project_given.give((
+        project,
+        earlier,
+        root,
+        ReadAhead {
+            typed: ahead,
+            files,
+        },
+    ));
+    if let Some((cache, texts, give)) = typed {
+        for (i, text) in texts.iter().enumerate() {
+            // The other end is gone when the check keeps nothing typed.
+            if give.send((i, cache.read_typed(text))).is_err() {
+                break;
+            }
+        }
+    }
     match run.take() {
         Ok(out) => out,
         Err(e) => std::panic::resume_unwind(e),
@@ -1293,35 +1260,18 @@ fn relative(root: &Path, path: &Path) -> String {
 
 /// Every file under the project's root, relative to it, for `knowledge`
 /// lines.
+/// Hidden entries (`.prom-cache`, `.git`) are never project files: the
+/// Rust front end skips them too (`project::files_under`).
 fn all_files(p: &Project) -> Vec<Value> {
     let mut out = vec![];
-    files_under(&p.root, &p.root, &mut out);
-    out
+    project::files_under(&p.root, &mut out);
+    out.iter().map(|f| file_value(&p.root, f)).collect()
 }
 
-fn files_under(root: &Path, dir: &Path, out: &mut Vec<Value>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        // Hidden entries (`.prom-cache`, `.git`) are never project files:
-        // the Rust front end skips them too (`project::scan`).
-        if entry.file_name().to_string_lossy().starts_with('.') {
-            continue;
-        }
-        let path = entry.path();
-        // The type the listing of the folder gives, without asking the file
-        // system again; a link is followed, as `Path::is_dir` does.
-        let is_dir = match entry.file_type() {
-            Ok(t) if !t.is_symlink() => t.is_dir(),
-            _ => path.is_dir(),
-        };
-        if is_dir {
-            files_under(root, &path, out);
-        } else {
-            out.push(Value::text(relative(root, &path)));
-        }
-    }
+/// A file of the project as the prom checker takes it: its path relative
+/// to the root.
+fn file_value(root: &Path, path: &Path) -> Value {
+    Value::text(relative(root, path))
 }
 
 /// One diagnostic as compared: the fields of spec/diagnostics.md §2.1.
@@ -1640,6 +1590,26 @@ mod tests {
             assert!(cache::same_tree(m.file, &tree, &one), "{}", m.rel);
         }
         assert_eq!(cache.stats(), (2 * files, 0), "a file was read again");
+    }
+
+    /// The declarations linked into prom have no syntax errors (those of a
+    /// file decoded when first read would go unsaid, spec/typed.md §6.52),
+    /// and those of every file a check reads ([`WARM`]) are in the project
+    /// the selfhost programs run in.
+    #[test]
+    fn the_declarations_linked_have_no_problems() {
+        let Some(i) = linked_image() else {
+            return;
+        };
+        for (at, bytes) in i.skeleton.iter().enumerate() {
+            if bytes.is_empty() {
+                continue;
+            }
+            let (_, diags) = declarations_of(at, bytes).expect("whole");
+            assert!(diags.is_empty(), "{}: {diags:?}", SOURCES[at].0);
+        }
+        assert!(WARM.iter().all(|w| SOURCES.iter().any(|(p, _)| p == w)));
+        assert!(selfhost().problems.is_empty());
     }
 
     /// The hash `build.rs` worked out is the hash of [`SOURCES`].

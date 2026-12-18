@@ -309,6 +309,20 @@ impl Text {
         t
     }
 
+    /// [`Text::constant`] for a program made once per process (the one
+    /// linked into prom, spec/typed.md §6.52): never counted nor freed, but
+    /// not looked for among the others first, nor kept with them.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) fn immortal(s: &str) -> Text {
+        if let Some(t) = Text::short(s) {
+            return t;
+        }
+        let t = Text::from(s);
+        // SAFETY: a new string, held once (by `t`), seen by no other thread.
+        unsafe { (*t.data).count.as_ptr().write(count::IMMORTAL) };
+        t
+    }
+
     /// Whether the text is never counted: kept in the value, or a view of
     /// an immortal string ([`Text::constant`]).
     pub fn is_uncounted(&self) -> bool {

@@ -21,6 +21,7 @@
 use super::*;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::cache::bytes::{Reader, Writer};
+use crate::runtime::tir::Apart;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::runtime::tir::keep;
 use std::ops::{Deref, DerefMut};
@@ -44,9 +45,9 @@ struct Source {
 }
 
 /// A flow's TIR: made with the flow, or read from the binary the first
-/// time it is needed ([`Source`]).
+/// time it is needed ([`Source`]). Boxed: a flow is small until then.
 pub(crate) struct LazyTir {
-    tir: OnceLock<Tir>,
+    tir: OnceLock<Box<Tir>>,
     #[cfg(not(target_arch = "wasm32"))]
     from: Option<Source>,
 }
@@ -54,7 +55,7 @@ pub(crate) struct LazyTir {
 impl LazyTir {
     pub(crate) fn ready(tir: Tir) -> LazyTir {
         LazyTir {
-            tir: OnceLock::from(tir),
+            tir: OnceLock::from(Box::new(tir)),
             #[cfg(not(target_arch = "wasm32"))]
             from: None,
         }
@@ -71,8 +72,10 @@ impl LazyTir {
     fn read(&self) -> &Tir {
         self.tir.get_or_init(|| {
             let f = self.from.as_ref().expect("a TIR made or linked");
-            keep::decode_tir(f.types, f.module, f.decl, f.bytes)
-                .expect("the TIR linked into prom is whole")
+            Box::new(
+                keep::decode_tir(f.types, f.module, f.decl, f.bytes)
+                    .expect("the TIR linked into prom is whole"),
+            )
         })
     }
 }
@@ -154,6 +157,45 @@ impl DerefMut for LazySlots {
     fn deref_mut(&mut self) -> &mut [Slot] {
         let _ = &**self;
         self.slots.get_mut().expect("read just now")
+    }
+}
+
+/// What a run on machine code needs of a flow's TIR ([`Apart`]), read from
+/// the binary the first time it is needed (spec/typed.md §6.52); nothing
+/// for a flow not linked into prom, whose TIR is at hand.
+pub(crate) struct LazyApart {
+    apart: OnceLock<Box<Apart>>,
+    /// Its bytes and how many types the program has.
+    #[cfg(not(target_arch = "wasm32"))]
+    from: Option<(&'static [u8], usize)>,
+}
+
+impl LazyApart {
+    pub(crate) fn none() -> LazyApart {
+        LazyApart {
+            apart: OnceLock::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            from: None,
+        }
+    }
+
+    /// What is kept apart, read now if it was not; `None` for a flow not
+    /// linked into prom.
+    #[inline]
+    pub(crate) fn get(&self) -> Option<&Apart> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let (bytes, types) = self.from?;
+            Some(self.apart.get_or_init(|| {
+                Box::new(
+                    keep::decode_apart(types, bytes).expect("what is linked into prom is whole"),
+                )
+            }))
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.apart.get().map(|a| &**a)
+        }
     }
 }
 
@@ -244,8 +286,13 @@ const REASONS: [&str; 4] = [UNSOUND, NEVER_FITS, RUNS_UNSOUND, SAME_NAMES];
 /// The bytes of program `prog` of the project of `rt` (made in this
 /// process, every flow's TIR at hand): see the module. `None` for a
 /// program that is not kept so (one that asks).
+///
+/// `kernel` says, for each flow, the places of the instructions its
+/// machine code runs through the kernel (none without machine code), kept
+/// apart from its TIR with the rest of what a run on machine code needs
+/// ([`Apart`], spec/typed.md §6.52).
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn write(rt: &Runtime, prog: &Program) -> Option<Vec<u8>> {
+pub(crate) fn write(rt: &Runtime, prog: &Program, kernel: &[Vec<u32>]) -> Option<Vec<u8>> {
     let mut w = Writer::default();
     // The type table apart, read only when it is needed (spec/typed.md
     // §6.51), and the record types by their declarations, which is what
@@ -272,9 +319,13 @@ pub(crate) fn write(rt: &Runtime, prog: &Program) -> Option<Vec<u8>> {
     // The layouts as made, so that they are read rather than made again
     // from the types.
     prog.layouts.write(&mut w);
+    // Each flow's entry, then each flow's TIR, registers and what is kept
+    // apart from its TIR, after every entry: reading the entries touches
+    // only their pages of the binary (spec/typed.md §6.52).
+    let mut blobs = Writer::default();
     w.len(prog.flows.len());
     let mut schemas: Vec<u32> = vec![];
-    for fl in &prog.flows {
+    for (k, fl) in prog.flows.iter().enumerate() {
         let t = &*fl.tir;
         w.len(t.module);
         w.len(t.decl);
@@ -293,7 +344,7 @@ pub(crate) fn write(rt: &Runtime, prog: &Program) -> Option<Vec<u8>> {
         }
         let bytes = keep::encode_tir(t)?;
         w.len(bytes.len());
-        w.buf.extend_from_slice(&bytes);
+        blobs.buf.extend_from_slice(&bytes);
         let mut regs = Writer::default();
         regs.len(fl.slots.len());
         for s in fl.slots.iter() {
@@ -301,7 +352,14 @@ pub(crate) fn write(rt: &Runtime, prog: &Program) -> Option<Vec<u8>> {
             regs.uint(s.at.into());
         }
         w.len(regs.buf.len());
-        w.buf.extend_from_slice(&regs.buf);
+        blobs.buf.extend_from_slice(&regs.buf);
+        let mut apart = Writer::default();
+        let mut slow = kernel.get(k).cloned().unwrap_or_default();
+        slow.sort_unstable();
+        slow.dedup();
+        keep::encode_apart(&mut apart, t, &ops::zeroed(t, &fl.slots), &slow);
+        w.len(apart.buf.len());
+        blobs.buf.extend_from_slice(&apart.buf);
     }
     for (t, s) in prog.schemas.iter().enumerate() {
         if s.is_some() {
@@ -312,6 +370,8 @@ pub(crate) fn write(rt: &Runtime, prog: &Program) -> Option<Vec<u8>> {
     for t in schemas {
         w.uint(t.into());
     }
+    w.len(blobs.buf.len());
+    w.buf.extend_from_slice(&blobs.buf);
     Some(w.buf)
 }
 
@@ -448,9 +508,11 @@ pub(crate) fn read(bytes: &'static [u8]) -> Option<Read> {
         records: records.into(),
     });
     let n = r.len()?;
-    let mut flows = Vec::with_capacity(n);
-    let mut by_decl = HashMap::with_capacity(n);
-    for k in 0..n {
+    // Each flow's entry first, the lengths of its parts kept until they
+    // are found after every entry; every flow's callees in one block.
+    let mut entries = Vec::with_capacity(n);
+    let mut all: Vec<u32> = vec![];
+    for _ in 0..n {
         let (module, decl) = (r.uint()? as usize, r.uint()? as usize);
         let words = r.uint()? as usize;
         let mode = match r.u8()? {
@@ -460,14 +522,35 @@ pub(crate) fn read(bytes: &'static [u8]) -> Option<Read> {
             _ => return None,
         };
         let nc = r.len()?;
-        let mut callees = Vec::with_capacity(nc.min(1 << 12));
+        let at = all.len();
         for _ in 0..nc {
-            callees.push(r.u32()?);
+            all.push(r.u32()?);
         }
-        let m = r.len()?;
-        let tir = r.bytes(m)?;
-        let m = r.len()?;
-        let regs = r.bytes(m)?;
+        let parts = [r.len()?, r.len()?, r.len()?];
+        entries.push((module, decl, words, mode, (at, nc), parts));
+    }
+    let mut shaped = vec![];
+    for _ in 0..r.len()? {
+        let t = r.u32()?;
+        if t as usize >= n_types {
+            return None;
+        }
+        shaped.push(t);
+    }
+    let m = r.len()?;
+    let mut blobs = Reader::new(r.bytes(m)?);
+    if !r.at_end() {
+        return None;
+    }
+    let all: Arc<[u32]> = all.into();
+    let mut flows = Vec::with_capacity(n);
+    let mut by_decl = HashMap::with_capacity(n);
+    for (k, (module, decl, words, mode, (at, nc), [nt, nr, na])) in entries.into_iter().enumerate()
+    {
+        let callees = Piece::part(&all, at, nc);
+        let tir = blobs.bytes(nt)?;
+        let regs = blobs.bytes(nr)?;
+        let apart = blobs.bytes(na)?;
         let from = || Source {
             bytes: tir,
             regs,
@@ -486,7 +569,11 @@ pub(crate) fn read(bytes: &'static [u8]) -> Option<Read> {
                 slots: OnceLock::new(),
                 from: Some(from()),
             },
-            callees: callees.into(),
+            apart: LazyApart {
+                apart: OnceLock::new(),
+                from: Some((apart, n_types)),
+            },
+            callees,
             code: OnceLock::new(),
             zero: OnceLock::new(),
             words,
@@ -499,18 +586,10 @@ pub(crate) fn read(bytes: &'static [u8]) -> Option<Read> {
     {
         return None;
     }
-    let schemas: Vec<Option<Schema>> = vec![None; n_types];
-    let mut shaped = vec![];
-    for _ in 0..r.len()? {
-        let t = r.u32()?;
-        if t as usize >= n_types {
-            return None;
-        }
-        shaped.push(t);
-    }
-    if !r.at_end() {
+    if !blobs.at_end() {
         return None;
     }
+    let schemas: Vec<Option<Schema>> = vec![None; n_types];
     Some(Read {
         program: Program {
             layouts,
@@ -558,8 +637,9 @@ pub(crate) fn build(p: &Project, native: Option<(&str, &[&str])>) -> Option<Buil
     let mut rt = Runtime::new(p, &NoAi);
     rt.engine = Engine::Vm;
     let prog = rt.typed_program();
-    let program = write(&rt, prog)?;
     let all_typed = prog.flows.iter().all(|f| f.mode == Mode::Typed);
+    // The machine code first: which instructions it runs through the
+    // kernel is written with the program.
     let (native, no_code) = match native {
         None => (None, Some("not asked for".to_string())),
         #[cfg(prom_native)]
@@ -581,6 +661,11 @@ pub(crate) fn build(p: &Project, native: Option<(&str, &[&str])>) -> Option<Buil
         #[cfg(not(prom_native))]
         Some(_) => (None, Some("no code generator in this build".to_string())),
     };
+    let (native, kernel) = match native {
+        Some((tables, code, align, kernel)) => (Some((tables, code, align)), kernel),
+        None => (None, vec![]),
+    };
+    let program = write(&rt, prog, &kernel)?;
     Some(Built {
         program,
         all_typed,
