@@ -6,6 +6,26 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ## [Unreleased]
 
+### Changed
+
+- The front end written in prom no longer runs the Rust checker (PROM-136,
+  M9 T56; spec/typed.md §6.56). The types the engines lower with (the
+  type of each value, each `ask`'s answer, each flow's inputs and result,
+  the fields of each record type) come from the checker written in prom,
+  which writes them down while it checks, in the order the Rust checker
+  worked them out, so the table of types is the same, id for id, and so is
+  the code made with it. The check gives them only when the command may
+  lower the program (`run`, `serve`, `replay`, `build`, and `test` when
+  there is a test) and the typed program is not in the project's cache;
+  `prom check` never pays for them. Where types are needed this is faster
+  (on the 7,300 lines of `selfhost/` as a project, a run on `vm-dyn` 30.4
+  → 27.9 ms, with an empty cache 1.6 to 4.3 ms less at best on every
+  engine); elsewhere nothing changes. `--selfhost=compare` on `run`,
+  `test`, `replay`, `serve` and `build` now also compares the types of both
+  checkers and the IR and TIR made with each; over every program of the
+  repository they are the same. `--rust-frontend` keeps the Rust checker's
+  types. The binary is 180 KB larger; no format of the cache changed.
+
 ## [0.16.0] - 2026-12-19
 
 Programs read more like English: built-ins are written as phrases

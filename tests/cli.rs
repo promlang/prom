@@ -427,6 +427,120 @@ fn estimates_with_the_front_end_written_in_prom() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The front end written in prom gives lowering the types of the checker
+/// written in prom, and the Rust checker is never run (spec/typed.md
+/// §6.56). `PROM_NO_RUST_CHECKER` makes the Rust checker stop the process
+/// when it is asked for the types of a project: with it, on every engine,
+/// with an empty project cache, a filled one, a damaged typed program and
+/// no cache, `run` and `test` print what they print with `--rust-frontend`
+/// without it; `--rust-frontend` itself stops; and `--selfhost=compare`
+/// finds the same types and the same code made with them.
+#[test]
+fn lowering_takes_the_prom_checkers_types() {
+    let dir = example("shop");
+    std::fs::write(
+        dir.join("counts.prom"),
+        "item has:\n    name: text\n    count: integer\n\nflow total items as list of item, gives integer:\n    set sum to 0\n    for each i in items:\n        set sum to sum + i.count\n    finish with sum\n\nflow report items as list of item, gives text:\n    set lines to []\n    for each i in items:\n        add i.name + \": \" + i.count as text to lines\n    set s to run total with items: items\n    set n to { first: first of items, total: s }\n    finish with lines joined with \", \" + \" (\" + n.total as text + \")\"\n",
+    )
+    .unwrap();
+    let input = r#"{"items": [{"name": "pens", "count": 3}, {"name": "ink", "count": 4}]}"#;
+    let cases: Vec<Vec<&str>> = vec![
+        vec!["test", "--offline"],
+        vec![
+            "run",
+            "counts.prom",
+            "--flow",
+            "report",
+            "--input",
+            input,
+            "--no-trace",
+        ],
+    ];
+    let strict = [("PROM_NO_RUST_CHECKER", "1"), ("PROM_TYPES_STRICT", "1")];
+    for engine in ["native", "vm", "vm-dyn", "native-dyn", "tree"] {
+        for case in &cases {
+            let mut rust = case.clone();
+            rust.push("--rust-frontend");
+            let (want, want_out, want_err) = prom_env(&dir, &rust, &[("PROM_ENGINE", engine)]);
+            assert!(want.status.success(), "{rust:?} on {engine}: {want_err}");
+            let mut no_cache = case.clone();
+            no_cache.push("--no-cache");
+            let _ = std::fs::remove_dir_all(dir.join(".prom-cache"));
+            for (what, args) in [
+                ("empty cache", case.clone()),
+                ("filled cache", case.clone()),
+                ("no cache", no_cache),
+            ] {
+                let env = [strict[0], strict[1], ("PROM_ENGINE", engine)];
+                let (got, got_out, got_err) = prom_env(&dir, &args, &env);
+                assert_eq!(want_out, got_out, "stdout of {args:?} on {engine}, {what}");
+                assert_eq!(want_err, got_err, "stderr of {args:?} on {engine}, {what}");
+                assert_eq!(
+                    want.status.code(),
+                    got.status.code(),
+                    "{args:?} on {engine}"
+                );
+            }
+            // The typed program kept damaged: read, found wanting, and made
+            // again, with types the prom checker then works out.
+            let mut damaged = 0;
+            for e in walk(&dir.join(".prom-cache")) {
+                if e.to_string_lossy().contains("typed")
+                    && !e.to_string_lossy().contains("selfhost")
+                {
+                    std::fs::write(&e, "damaged").unwrap();
+                    damaged += 1;
+                }
+            }
+            let env = [strict[0], strict[1], ("PROM_ENGINE", engine)];
+            let (got, got_out, got_err) = prom_env(&dir, case, &env);
+            assert_eq!(
+                want_out, got_out,
+                "stdout of {case:?} on {engine}, {damaged} damaged"
+            );
+            assert_eq!(
+                want_err, got_err,
+                "stderr of {case:?} on {engine}, {damaged} damaged"
+            );
+            assert_eq!(
+                want.status.code(),
+                got.status.code(),
+                "{case:?} on {engine}"
+            );
+            let mut compare = case.clone();
+            compare.push("--selfhost=compare");
+            let (_, _, got_err) = prom_env(&dir, &compare, &[("PROM_ENGINE", engine)]);
+            assert!(
+                got_err.contains("and lowering the same types and code"),
+                "{compare:?} on {engine}: {got_err}"
+            );
+        }
+    }
+    // The Rust front end runs the Rust checker, which stops.
+    let (out, _, stderr) = prom_env(
+        &dir,
+        &["test", "--offline", "--rust-frontend", "--no-cache"],
+        &[strict[0]],
+    );
+    assert!(!out.status.success(), "{stderr}");
+    assert!(stderr.contains("PROM_NO_RUST_CHECKER"), "{stderr}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Every file under `dir`, at any depth.
+fn walk(dir: &Path) -> Vec<std::path::PathBuf> {
+    let mut out = vec![];
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            out.extend(walk(&p));
+        } else {
+            out.push(p);
+        }
+    }
+    out
+}
+
 /// [`folder_named`], with `shout.prom`: a flow that runs another one and
 /// finishes with what it gives.
 fn shouting(name: &str) -> TempDir {

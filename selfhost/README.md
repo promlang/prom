@@ -7,7 +7,7 @@ runtime kernel. This folder holds the parts written so far.
 |---|---|
 | `lexer.prom` | The lexer: cuts the text of a `.prom` file into tokens |
 | `parser.prom` | The parser: builds the tree of a file from the lexer's tokens |
-| `checker.prom` | The checker: the whole report of `prom check --json` for a project, its problems and the summary of its modules |
+| `checker.prom` | The checker: the whole report of `prom check --json` for a project, its problems and the summary of its modules; asked, the types the engines lower with (spec/typed.md §6.56) |
 | `statements.prom` | The checker's walk through the statements of a flow, `when` coverage and `together` included |
 | `values.prom` | The types of values, and what does not fit where a value is used |
 | `calls.prom` | The types of the built-in functions and their values |

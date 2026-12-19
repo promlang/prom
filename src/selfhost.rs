@@ -470,6 +470,12 @@ pub struct Session {
     exiting: bool,
     /// What was read for the next check already ([`Session::with_read`]).
     read_ahead: Option<ReadAhead>,
+    /// Whether a check also gives the types lowering needs
+    /// ([`Session::typing`], spec/typed.md §6.56).
+    typing: bool,
+    /// What the last check gave of them, `checked.typing`: taken by
+    /// [`Session::take_typing`].
+    typed: Option<Value>,
 }
 
 /// What the thread that loads a project reads for its check while the
@@ -738,6 +744,8 @@ impl Default for Session {
             keep: true,
             exiting: false,
             read_ahead: None,
+            typing: false,
+            typed: None,
         }
     }
 }
@@ -775,6 +783,19 @@ impl Session {
             exiting: true,
             ..self
         }
+    }
+
+    /// The same session, its checks giving the types lowering needs too
+    /// (spec/typed.md §6.56), taken by [`Session::take_typing`].
+    pub fn typing(self, typing: bool) -> Self {
+        Session { typing, ..self }
+    }
+
+    /// What the last check gave of the types lowering needs
+    /// (`checked.typing`), when the session asks for them
+    /// ([`Session::typing`]): read with [`crate::prom_types::types`].
+    pub fn take_typing(&mut self) -> Option<Value> {
+        self.typed.take()
     }
 
     /// The same session, what its next check reads read already.
@@ -929,7 +950,7 @@ impl Session {
                 ("problems", field("problems")),
             ]));
         }
-        Ok(project_record(p, earlier, shown_root, modules, None))
+        Ok(project_record(p, earlier, shown_root, modules, None, false))
     }
 
     /// The document of `prom check --json` for a loaded project, from the
@@ -1039,7 +1060,7 @@ impl Session {
             .filter(|(r, t)| r.is_none() && !**t)
             .count();
         let give = unread > 0 && (reads || self.keep || self.disk.is_some());
-        let input = project_record(p, earlier, shown_root, vec![], files);
+        let input = project_record(p, earlier, shown_root, vec![], files, self.typing);
         let items: Vec<(usize, Loaded)> = loaded
             .into_iter()
             .enumerate()
@@ -1086,6 +1107,10 @@ impl Session {
         };
         let Value::Record(out) = out else {
             return Err("check_sources gives a record".into());
+        };
+        self.typed = match out.get("typing") {
+            Some(Value::Missing) | None => None,
+            Some(t) => Some(t.clone()),
         };
         let report = out
             .get("report")
@@ -1273,6 +1298,7 @@ fn project_record(
     shown_root: &str,
     modules: Vec<Value>,
     files: Option<Vec<Value>>,
+    typing: bool,
 ) -> Value {
     let documents = p
         .knowledge
@@ -1308,6 +1334,7 @@ fn project_record(
         ("documents", Value::list(documents)),
         ("files", Value::list(files.unwrap_or_else(|| all_files(p)))),
         ("models", Value::list(models)),
+        ("typing", Value::Bool(typing)),
     ])
 }
 
@@ -1332,8 +1359,8 @@ pub fn check_cached(
     shown_root: impl Fn(&Project) -> String,
     use_cache: bool,
 ) -> (Project, Result<Json, String>) {
-    let (project, out) = front_end(target, shown_root, use_cache, false, |_| {});
-    (project, out.map(|(doc, _)| doc))
+    let (project, out) = front_end(target, shown_root, use_cache, false, |_| false);
+    (project, out.map(|(doc, _, _)| doc))
 }
 
 /// Load the project of `target` with the front end written in prom, for
@@ -1363,8 +1390,25 @@ pub fn load_cached_then(
     use_cache: bool,
     loaded: impl FnOnce(&Project),
 ) -> (Project, Result<Json, String>) {
+    load_typed_then(target, shown_root, use_cache, |p| {
+        loaded(p);
+        true
+    })
+}
+
+/// [`load_cached_then`], where `loaded` also says whether the check is to
+/// give the types lowering takes (spec/typed.md §6.56): not when the run
+/// will read its typed program from the project's cache and lower nothing.
+/// When it gives none and a flow is lowered all the same, the prom checker
+/// works them out then.
+pub fn load_typed_then(
+    target: &Path,
+    shown_root: impl Fn(&Project) -> String,
+    use_cache: bool,
+    loaded: impl FnOnce(&Project) -> bool,
+) -> (Project, Result<Json, String>) {
     let (mut project, out) = front_end(target, shown_root, use_cache, true, loaded);
-    let doc = out.and_then(|(doc, trees)| {
+    let doc = out.and_then(|(doc, trees, typing)| {
         let errors = doc["errors"].as_u64().unwrap_or(0);
         for (m, tree) in project.modules.iter_mut().zip(trees) {
             match tree {
@@ -1377,24 +1421,96 @@ pub fn load_cached_then(
                 }
             }
         }
-        // The types of the new trees are worked out when a flow is first
-        // lowered, by the Rust checker, its diagnostics left out
-        // (spec/typed.md §2.1).
+        // The types lowering takes are the prom checker's, on the new
+        // trees (spec/typed.md §6.56): what the check gave of them, read
+        // when a flow is first lowered; when it gave none, worked out by
+        // the prom checker then.
         project.shapes.clear_types();
+        project.shapes.type_with(prom_types);
+        if errors == 0
+            && let Some(typing) = typing
+        {
+            project.shapes.give_typing(typing);
+        }
         Ok(doc)
     });
     (project, doc)
 }
 
+/// The types lowering takes for `p`, a project read by the front end
+/// written in prom (spec/typed.md §6.56): what its check gave of them
+/// ([`Session::typing`]), read on the project's trees; or, when it gave
+/// none, the prom checker's again ([`types_again`]).
+fn prom_types(p: &Project) -> crate::types::Types {
+    let Some(typing) = p.shapes.take_typing() else {
+        return types_again(p);
+    };
+    let started = std::time::Instant::now();
+    let types = crate::prom_types::types(p, &typing);
+    if std::env::var_os("PROM_TYPED_STATS").is_some() {
+        eprintln!(
+            "typed: the prom checker's types read in {} us",
+            started.elapsed().as_micros()
+        );
+    }
+    // What is no longer needed, let go of on another thread.
+    drop_later(typing);
+    match types {
+        Ok(types) => types,
+        Err(e) => {
+            no_types(&e);
+            types_again(p)
+        }
+    }
+}
+
+/// The types lowering takes for `p`, a project read by the front end
+/// written in prom, when its check gave none: the prom checker run again on
+/// it, asked for them (spec/typed.md §6.56). Each file is read by the prom
+/// parser again, or taken from the project's cache.
+fn types_again(p: &Project) -> crate::types::Types {
+    let out = on_large_stack(|| {
+        let mut s = match p.in_memory {
+            false => Session::with_cache(SelfhostCache::new(&p.root, sources_hash())),
+            true => Session::once(),
+        }
+        .typing(true);
+        s.check(p, &[], "")?;
+        let typing = s.take_typing().ok_or("the prom checker gave no types")?;
+        crate::prom_types::types(p, &typing)
+    });
+    match out {
+        Ok(types) => types,
+        Err(e) => {
+            no_types(&e);
+            crate::check::types(p)
+        }
+    }
+}
+
+/// The prom checker's types could not be read (never, but for a bug): a
+/// debug build says so and stops; a release build takes the Rust checker's.
+fn no_types(e: &str) {
+    if cfg!(debug_assertions) || std::env::var_os("PROM_TYPES_STRICT").is_some() {
+        panic!("the types of the checker written in prom: {e}");
+    }
+}
+
 /// The tree of each module of a project, in order.
 type Trees = Vec<Result<crate::ast::File, String>>;
+
+/// What [`front_end`] gives of a project: the document of `prom check
+/// --json`, the trees of its modules, and what the check gave of the types
+/// lowering takes, when it was asked for them.
+type Checked = (Json, Trees, Option<Value>);
 
 /// What the thread that loads the project hands to the one that checks
 /// it ([`front_end`]): the project, the problems found loading it, how its
 /// folder is shown, what it read for the check, and whether the check is
 /// to give back what the prom parser read of each file (the trees of the
-/// project were wanted and not found in its cache, [`KeptTrees`]).
-type Given = (Project, Vec<Diagnostic>, String, ReadAhead, bool);
+/// project were wanted and not found in its cache, [`KeptTrees`]), and
+/// whether it is to give the types lowering takes (spec/typed.md §6.56).
+type Given = (Project, Vec<Diagnostic>, String, ReadAhead, bool, bool);
 
 /// The trees the prom parser gives for the files of a project, read back
 /// into Rust trees ([`tree_of`]), kept in the project's cache in one entry
@@ -1476,8 +1592,8 @@ fn front_end(
     shown_root: impl Fn(&Project) -> String,
     use_cache: bool,
     trees: bool,
-    loaded: impl FnOnce(&Project),
-) -> (Project, Result<(Json, Trees), String>) {
+    loaded: impl FnOnce(&Project) -> bool,
+) -> (Project, Result<Checked, String>) {
     // The selfhost programs are read on threads of their own from now on
     // (spec/typed.md §6.51); they are loaded and made ready for the engine
     // (`Runtime::prepare`) on the thread with a large stack that then runs
@@ -1519,13 +1635,14 @@ fn front_end(
         if let Some(a) = &guess {
             a.work();
         }
-        let (project, earlier, root, read, reads): Given = given.take();
+        let (project, earlier, root, read, reads, typing): Given = given.take();
         let mut s = match use_cache {
             true => Session::with_cache(SelfhostCache::new(&project.root, sources_hash())),
             false => Session::once(),
         }
         .exiting()
-        .with_read(read);
+        .with_read(read)
+        .typing(typing);
         let out = s
             .check_reading(&project, &earlier, &root, reads)
             .map(|(doc, reads)| {
@@ -1535,7 +1652,7 @@ fn front_end(
                     .zip(&reads)
                     .map(|(m, r)| tree_of(project.sources.get(m.file), m.file, r))
                     .collect();
-                (doc, read)
+                (doc, read, s.take_typing())
             });
         (project, out)
     })
@@ -1550,7 +1667,7 @@ fn front_end(
     let found = kept.as_ref().and_then(KeptTrees::read);
     let reads = trees && found.is_none();
     let ids: Vec<FileId> = project.modules.iter().map(|m| m.file).collect();
-    loaded(&project);
+    let typing = loaded(&project);
     project_given.give((
         project,
         earlier,
@@ -1560,6 +1677,7 @@ fn front_end(
             files,
         },
         reads,
+        typing,
     ));
     if let Some(a) = &ahead {
         a.all_told();
@@ -1570,7 +1688,7 @@ fn front_end(
         Ok(out) => out,
         Err(e) => std::panic::resume_unwind(e),
     };
-    let out = out.and_then(|(doc, read)| {
+    let out = out.and_then(|(doc, read, typing)| {
         let read = match decoded {
             // Not given back by the check: kept.
             Some(Some(trees)) => trees,
@@ -1591,7 +1709,7 @@ fn front_end(
                 read
             }
         };
-        Ok((doc, read))
+        Ok((doc, read, typing))
     });
     (project, out)
 }

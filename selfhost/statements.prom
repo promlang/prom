@@ -41,6 +41,10 @@ walk has:
     partial: list of text             "names made in some branches of a group but not in all, so unknown after it"
     comparing: yes/no                 "whether the value looked at is compared with another (`is`, `is one of`, a value in a test), where an answer may be written bare"
     ty: text                          "the type of the value looked at last (values.type_of)"
+    typing: yes/no                    "whether the types of the flow's values are written down for lowering (`log`)"
+    log: list of integer              "with `typing`: for each value typed, in the order the Rust checker types them, three integers (values.logged): how it was typed (values.noted) and its type, by its place in `type_texts`, then where the value starts and ends"
+    type_at: table of integer         "with `typing`: each type in `type_texts`, to its place there"
+    type_texts: list of text          "with `typing`: the types named in `log`, each once"
 
 # What the walk knows about values at one point: kept where the walk is
 # kept only for it (before a loop or a group, at the end of a branch), so
@@ -215,6 +219,10 @@ flow blank_walk scene as checker.scene and gives as text, gives walk:
         partial: an empty list
         comparing: no
         ty: "unknown"
+        typing: scene.symbols.typing
+        log: an empty list
+        type_at: table of integer
+        type_texts: an empty list
 
 # Walk through a flow: its result type, its inputs, and its body.
 flow check_flow scene as checker.scene and f as checker.declaration, gives walk:
@@ -239,6 +247,7 @@ flow check_flow scene as checker.scene and f as checker.declaration, gives walk:
                     set gives to "optional " + ty of t
                 set found to found + diagnostics of t
         set vars to table of variable
+        set input_types to an empty list
         set nth to 0
         for each i in inputs of f:
             set nth to nth + 1
@@ -257,9 +266,18 @@ flow check_flow scene as checker.scene and f as checker.declaration, gives walk:
                 set at to run places.word_span with book: book, line: line of i, col: col of i, steps: 0
                 add run checker.problem with book: book, code: "E0241", at: at, message: "input `" + name of i + "` is listed twice", notes: an empty list to found
             set vars[name of i] to { kind: "input", ty: ty }
+            add ty to input_types
         set blank_walk to run blank_walk with scene: scene, gives: gives
         set w to blank_walk with vars: vars, diagnostics: found
+        if typing of w:
+            for each ty in input_types:
+                set w to run values.logged with w: w, how: 3, line: 0, col: 0, end_line: 0, end_col: 0, t: ty
         set w to run check_block with scene: scene, w: w, statements: body of f
+        if typing of w:
+            set gives_type to gives
+            if gives is "":
+                set gives_type to "nothing"
+            set w to run values.logged with w: w, how: 4, line: 0, col: 0, end_line: 0, end_col: 0, t: gives_type
 
         # Every path through a flow that gives a value ends with `finish`,
         # `stop` or `hand over to` (E0270). With syntax errors in the body
@@ -1023,6 +1041,8 @@ flow check_ask scene as checker.scene and w as walk and s as statement, gives wa
         if name of s is "answer":
             set answer_warning to run answer_warning with book: book, at: at
             set now to run report_one with w: now, problem: answer_warning
+        if typing of now:
+            set now to run values.logged with w: now, how: 2, line: line of s, col: col of s, end_line: 0, end_col: 0, t: ty of answer_type
         set now to run with_step with w: now, s: { name: name of s, ty: ty of answer_type, in_loop: depth of now is more than 0, at: at }
         set v to run lookup with w: now, name: name of s
         if kind of v is not "":

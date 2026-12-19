@@ -657,7 +657,30 @@ pub(crate) type Calls = HashMap<(usize, String), Vec<(usize, String)>>;
 /// `None` if it has errors (or, with `--selfhost=compare`, if the two front
 /// ends differ).
 pub(crate) fn load_checked(path: &Path, use_cache: bool, front: Front) -> Option<Project> {
-    load_checked_with(path, use_cache, front, false).map(|(p, _)| p)
+    load_checked_with(path, use_cache, front, false, Lowers::Always).map(|(p, _)| p)
+}
+
+/// Whether a command may run the project's flows, so lower them, and need
+/// the checker's types (spec/typed.md §6.56): the front end written in prom
+/// has its checker give them only then.
+#[derive(Clone, Copy)]
+pub(crate) enum Lowers {
+    /// `prom run`, `serve`, `replay`, `build`.
+    Always,
+    /// `prom test`: when the project has a test.
+    IfTests,
+    /// `--estimate`: nothing runs.
+    Never,
+}
+
+/// Whether a file of `p` declares a test: a line that starts with `test `
+/// (a declaration is never indented). A text that holds such a line only
+/// makes the checker give types that are not needed.
+fn has_tests(p: &Project) -> bool {
+    p.modules.iter().any(|m| {
+        let text = &p.sources.get(m.file).text;
+        text.starts_with("test ") || text.contains("\ntest ")
+    })
 }
 
 /// [`load_checked`]; with `want_calls`, also the flows each flow runs, as
@@ -668,6 +691,7 @@ fn load_checked_with(
     use_cache: bool,
     front: Front,
     want_calls: bool,
+    lowers: Lowers,
 ) -> Option<(Project, Calls)> {
     let color = std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none();
     let cwd = std::env::current_dir().unwrap_or_default();
@@ -675,16 +699,29 @@ fn load_checked_with(
     // its own while the project is checked (spec/typed.md §6.36).
     let keeps = |p: &Project| use_cache && !p.in_memory;
     let mut ahead = None;
-    let read_ahead = |p: &Project| {
+    // Gives whether the command may lower the project's flows, so needs
+    // the checker's types: not when it will read its typed program from the
+    // project's cache, nor when it runs no flow (spec/typed.md §6.56).
+    let mut read_ahead = |p: &Project| -> bool {
+        let lowers = match lowers {
+            Lowers::Always => true,
+            Lowers::IfTests => has_tests(p),
+            Lowers::Never => false,
+        };
         if keeps(p) && crate::runtime::Engine::default_engine().takes_typed() {
             let key = project_program_key(p);
+            let there = crate::runtime::kept_program_there(&p.root, &key);
             let read = crate::runtime::KeptAhead::start(p.root.clone(), key.clone());
             ahead = Some((key, read));
+            return lowers && !there;
         }
+        lowers
     };
     let (project, diagnostics, calls) = match front {
         Front::Rust => {
-            let report = check_json::run_cached_then(path, &parse_cache(use_cache), read_ahead);
+            let report = check_json::run_cached_then(path, &parse_cache(use_cache), |p| {
+                read_ahead(p);
+            });
             (report.project, report.diagnostics, report.result.calls)
         }
         Front::Prom => prom_front(path, use_cache, &cwd, want_calls, read_ahead)?,
@@ -806,10 +843,10 @@ fn prom_front(
     use_cache: bool,
     cwd: &Path,
     want_calls: bool,
-    loaded: impl FnOnce(&Project),
+    loaded: impl FnOnce(&Project) -> bool,
 ) -> Option<(Project, Vec<Diagnostic>, Calls)> {
     let (project, doc) =
-        crate::selfhost::load_cached_then(path, |p| shown_root(p, cwd), use_cache, loaded);
+        crate::selfhost::load_typed_then(path, |p| shown_root(p, cwd), use_cache, loaded);
     let out = doc.and_then(|doc| {
         let calls = match want_calls && doc["errors"] == 0 {
             true => prom_calls(&project, use_cache)?,
@@ -847,7 +884,7 @@ fn compare_fronts(
         serde_json::from_str(&rust_doc).expect("prom check --json gives JSON");
 
     let started = std::time::Instant::now();
-    let (project, prom_doc) = crate::selfhost::load_cached(path, |_| root.clone(), use_cache);
+    let (mut project, prom_doc) = crate::selfhost::load_cached(path, |_| root.clone(), use_cache);
     let mut prom_took = started.elapsed();
     let prom = match prom_doc {
         Ok(doc) => doc,
@@ -881,6 +918,18 @@ fn compare_fronts(
         if let Some(d) = d {
             differences.push(format!("  the trees of {}:\n{d}", a.rel));
         }
+    }
+    // The types lowering takes, and what it makes with them, from each
+    // checker (spec/typed.md §6.56).
+    let mut typed = String::new();
+    if report.errors() == 0 && differences.is_empty() {
+        let started = std::time::Instant::now();
+        let (d, summary) = crate::prom_types::compare(&mut project);
+        differences.extend(d);
+        typed = format!(
+            ", and lowering the same types and code ({summary}; {:.3} s)",
+            started.elapsed().as_secs_f64()
+        );
     }
     let mut calls = Calls::new();
     if want_calls && report.errors() == 0 {
@@ -921,10 +970,10 @@ fn compare_fronts(
         return None;
     }
     eprintln!(
-        "same: both front ends give the same trees{} and document for {} ({}, {}, {}; {timings})",
+        "same: both front ends give the same trees{} and document{typed} for {} ({}, {}, {}; {timings})",
         if want_calls { ", calls" } else { "" },
         path.display(),
-        plural(got.len(), "module"),
+        plural(project.modules.len(), "module"),
         plural(report.errors(), "error"),
         plural(report.warnings(), "warning"),
     );
@@ -985,8 +1034,12 @@ pub(crate) fn run_flow(cmd: &str, args: &[String], built: Option<(Project, Strin
                 eprintln!("{cmd}: give a .prom file, e.g. `prom run reply.prom \"Hello\"`");
                 return ExitCode::from(2);
             };
+            let lowers = match dev.estimate {
+                true => Lowers::Never,
+                false => Lowers::Always,
+            };
             let Some((project, found)) =
-                load_checked_with(Path::new(&file), use_cache, front, dev.estimate)
+                load_checked_with(Path::new(&file), use_cache, front, dev.estimate, lowers)
             else {
                 return ExitCode::FAILURE;
             };
@@ -1277,8 +1330,12 @@ fn cmd_test(args: &[String]) -> ExitCode {
         return code;
     }
     let target = target.unwrap_or(".");
+    let lowers = match dev.estimate {
+        true => Lowers::Never,
+        false => Lowers::IfTests,
+    };
     let Some((project, calls)) =
-        load_checked_with(Path::new(target), use_cache, front, dev.estimate)
+        load_checked_with(Path::new(target), use_cache, front, dev.estimate, lowers)
     else {
         return ExitCode::FAILURE;
     };

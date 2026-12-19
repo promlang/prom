@@ -227,7 +227,7 @@ fn walk_expr<'e>(e: &'e Expr, f: &mut impl FnMut(&'e Expr)) {
 
 /// Calls `stmt` on every statement of `stmts`, nested ones included, and
 /// `expr` on every expression.
-fn walk_stmts<'e>(
+pub(crate) fn walk_stmts<'e>(
     stmts: &'e [Stmt],
     stmt: &mut impl FnMut(&'e Stmt),
     expr: &mut impl FnMut(&'e Expr),

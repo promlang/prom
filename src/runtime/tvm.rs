@@ -539,6 +539,15 @@ fn read_kept(root: &std::path::Path, key: &str) -> Option<KeptRead> {
     })
 }
 
+/// Whether there is an entry of a typed program kept under `root` with
+/// `key` (not read: it may still not be whole). A run that finds one reads
+/// its program from there rather than lowering, so needs no types from the
+/// checker (spec/typed.md §6.56).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn kept_program_there(root: &std::path::Path, key: &str) -> bool {
+    crate::cache::entry_path(root, "typed", key, KEPT_TEXT).is_file()
+}
+
 /// The entry of the typed program kept under `root` with `key`, whole, its
 /// type table, which record types are closed, and where the flows start.
 #[cfg(not(target_arch = "wasm32"))]

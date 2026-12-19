@@ -251,7 +251,9 @@ them in place of its own inference. What was decided on the way:
   pays once (keeping these types with the prebuilt trees of the selfhost
   programs would take it away; left for later). Making
   `selfhost/checker.prom` produce types is left for later too; nothing in
-  T3-T10 needs it before the selfhost front end replaces the Rust one.
+  T3-T10 needs it before the selfhost front end replaces the Rust one. (T56 made it, §6.56: the prom checker
+  now gives these very types, and the front end written in prom no longer
+  runs the Rust checker.)
 - **What lowering takes from them** is what it took from its own
   inference: whether both sides of `+`, `-`, `*` or a comparison are
   integers, and the record type of `x with ...` (the shape kept, ir.md
@@ -10588,7 +10590,7 @@ A run's `--estimate` follows the calls the prom checker found, as with
   types lowering needs are still worked out from them by the Rust
   checker, its diagnostics left out (§2.1, as with `--selfhost`
   before). The prom checker gives no types yet: removing the Rust front end
-  needs them first.
+  needs them first. (T56 gives them, §6.56.)
 
 **The run's start.** With `--selfhost`, `prom run` and `prom test` were
 1.3 ms slower than with the Rust front end on a small program, where
@@ -10732,6 +10734,234 @@ and `selfhost/`, next to the `--selfhost=compare` steps it had.
 no format of the others changed (`prom-cache 21`); the image's format is
 still 4. The Rust front end and `--rust-frontend` are kept for one
 release and removed in the one after it.
+
+### 6.56. The types lowering takes, from the checker written in prom, as built (T56, PROM-136)
+
+Since T55 the front end written in prom reads and checks every program,
+but the types lowering needs were still worked out by the Rust checker on
+the prom parser's trees (§6.55, *Types for lowering*): the last thing that
+kept the Rust front end in use for every run. T56 has the prom checker give
+them, and the front end written in prom no longer runs the Rust checker.
+
+**What lowering took from the Rust checker.** Exactly the `Types` of §2.6
+that `check::types` records (`src/types.rs`), nothing else; names (record
+types, choices, flows, modules) are found by the runtime itself
+(`Runtime::type_decl`, `Runtime::module`), not taken from the checker:
+
+1. *The table of types* (`Type`, interned: a `TypeId` is a number). TIR
+   names its registers' types by id, the layouts are made per id, and the
+   typed program kept in the project's cache (§6.10) writes the table
+   whole; so the order the types are met in matters, not only the types.
+2. *The type of each expression the checker looked at*, by the address of
+   its node: the type it was found to have (`Checker::type_of`); for a
+   value written out and checked against a type (a record, a list, an
+   answer, a record given for a table), that type (`Checker::note`); for a
+   record written without a type and without a contextual one, its
+   structural type (§2.3), made of the types of its fields' values.
+3. *The answer type of each `ask`* (`Types::ask`).
+4. *For each flow*: the declared type of each input, in order, and what it
+   gives (`nothing` for a flow without `gives`); and whether the checker
+   warned in it of a value that may be missing used unchecked (W0280,
+   `Types::is_unsound`), which keeps it on the dynamic side of the typed
+   engines and out of inlining (§4.8, §6.6).
+5. *The fields of every record type met, and the options (with their
+   fields) of every choice with fields met*, for layouts (§3.5, §3.7).
+6. From 2 to 4 and the trees, `Types::finish_flow` works out, per flow,
+   the join of every variable's values, definite assignment (the reads that
+   may find a variable without a value, the variables surely set at each
+   `run`, the lists and tables that may have no value where they are
+   changed) and fills the holes (§2.6, *Holes*). This is `src/types.rs`
+   working on the trees, not the checker: it is kept as it is, and run on
+   the prom checker's types the same way.
+
+Lowering reads them as before: the dynamic engines' IR whether both sides
+of `+`, `-`, `*` and a comparison are integers, the record type of `x with
+...` and quoted text that is an answer (§2.6); TIR the type of every
+register, every layout, which records are closed (§6.35), which flows are
+put in place, and the bridges.
+
+**What the prom checker gives.** Asked with `project.typing`
+(`selfhost/checker.prom`), `check_sources` gives `checked.typing` besides
+the report (`typing`): the symbol table's fields of each record type and of
+each option of each choice (`symbols.fields`), the options of each choice
+and which choices carry fields, and for every flow of every module, in
+order, a `typed_flow`: the log the walk of the flow wrote down
+(`statements.walk.log`), the types it names, each once (`type_texts`, in
+the order the log first names them) and whether W0280 was reported in it.
+The log has three integers per entry (`values.logged`): how the value was
+typed and the type's place in `type_texts`, then where the value starts and
+where it ends in its file, each as `line * 2^24 + column`. "How" is one of
+five, and for a value, its kind (`values.kind_code`): a value and the one
+inside it may start and end at the same place (`c is not a mark` is a
+`not` around a call). The five are the type a value was found to have
+(`values.type_of`, now `type_of_here` with the entry written after it, as
+`Checker::type_of` wraps `type_of_here`), the type a value written out is
+checked against (`values.note`, where `Checker::note` is: a record or a
+list checked against its type, quoted text or a name given for an answer,
+a record given for a table), the answer of an `ask`, an input of the flow
+and what the flow gives. Where the prom checker types a value without going
+through `type_of` (a name made in the flow, read directly; `check_expr`
+typing a field, an operation or a `run` by its own flow; `check_cond` on an
+operation; the base of a field), the entry is written there, so the log
+holds what the Rust checker's calls record, in the order it makes them.
+Without `typing` nothing is written (`walk.typing` is `no`, one test per
+value) and the report is the same, byte for byte.
+
+**Read into `Types`** (`src/prom_types.rs`): the same calls the Rust
+checker makes, in the same order: the leaf types typed code always needs
+first, then flow by flow the inputs' types, each entry of the log (each
+value found among the flow's trees by where it starts and ends and its
+kind, in byte offsets, the columns of lines with only ASCII not counted
+again; an `ask` by the line of its name), what the flow gives, then
+`finish_flow`. A type is interned as `Checker::type_id` interns it: what
+it holds first, a record's fields and a choice's options after it, a
+record kept before its fields (a field may hold the record again). A type
+text is read once per flow (the log names it by number) and once per
+project (`by_text`). So the table is the Rust checker's, id for id.
+
+**When the check gives them.** Typing costs the prom checker about 3.4 ms
+on the 7,300 lines of `selfhost/` (measured when the log took six integers
+a value, before they were packed into three) and reading the log another
+4 ms (half of it `finish_flow`, which the Rust path runs too): together
+less than the Rust checker's walk, but too much to pay where nothing is
+lowered. So the check is asked for them only when the command
+may lower the project's flows (`Lowers` in `src/cli/mod.rs`): `run`,
+`serve`, `replay` and `build` always, `test` when a file of the project
+has a line starting with `test `, `--estimate` never; and on the typed
+engines not when the project's typed program is in its cache
+(`kept_program_there`; a run that finds it lowers nothing, §6.10). `prom
+check` never asks. The log is read only when a flow is first lowered
+(`Shapes::give_typing`, read by `Runtime::checked_types`). When the check
+gave none and a flow is lowered all the same (a typed program in the cache
+found damaged or not the project's, a `test` that runs something the
+guess missed), the prom checker is run again on the project, asked for
+them (`selfhost::types_again`): slower, never wrong. The Rust checker is
+taken only if the prom checker's types cannot be read, which never
+happens but for a bug: a debug build (and `PROM_TYPES_STRICT=1`) then
+stops and says why.
+
+**Kept as it was.** `--rust-frontend` and `PROM_FRONTEND=rust`: the Rust
+checker's types, as before. Binaries without the linked selfhost code and
+the playground (whose default is the Rust front end, §6.55), `prom fmt`
+(which reads types with the Rust checker to rewrite calls) and the
+`--estimate` of an executable made by `prom build` (which has no selfhost
+program) still run the Rust checker; so does `build.rs`, which types the
+selfhost programs themselves with the Rust front end (`prom-stage0`).
+
+**Equivalence.** `--selfhost=compare` on `run`, `test`, `replay`, `serve`
+and `build` now also compares, for a project without errors, the types of
+both checkers (`prom_types::compare`): the type of every value and `ask`,
+each flow's inputs, variables, what it gives, the reads that may find no
+value and W0280, the two tables id for id with their fields and options,
+then the project lowered with each: the dynamic engines' IR (instructions,
+constants, what each `with` keeps), the TIR of every flow as the typed
+engines make it (`tir_closed_all`, written as `PROM_TIR_DUMP` writes it),
+and every field of that TIR as it is (`Debug`, types by id). The line it
+prints says so (`..., and lowering the same types and code (N types, F
+flows, ... lines of IR and ... of TIR; 0.0xx s)`); a difference names the
+first few values, or the first line of IR or TIR, that differ. Run over
+every project and program of the repository that has no error
+(`selfhost/`, each example, every `.prom` file and project under `tests/`
+and `bench/`: 70), with an empty, a filled and no cache, on `native`, `vm`
+and the dynamic engines: everything is the same, the tables id for id, the
+TIR byte for byte. The prom checker types a value nowhere the Rust checker
+does not, and the reverse. Six files of `tests/fixtures/errors/` (no
+`prom.toml`, so the whole folder is their project) cannot be lowered with
+either checker's types: the TIR verifier stops on a flow `f` there, on main
+as here (`prom run tests/fixtures/errors/answer_name.prom --flow shout hi`
+crashes on main too); left as it is, not part of T56.
+
+**Measured** against main (42f4171), each built from its own sources,
+Apple M1 Max (10 cores) at a load of 9 to 13, alternated in a shuffled
+order (every command, engine and binary in one shuffle), the projects
+copied out of the repository, ms, best / median; `run` is `prom run
+fib.prom --flow main` with n 10. Where nothing is lowered, or the typed
+program is read from the cache, neither binary needs types, and the two
+are the same within the noise:
+
+| warm, 50 rounds | main | T56 |
+|---|---|---|
+| `native`: `check examples/shop` | 4.57 / 4.93 | 4.64 / 4.97 |
+| `native`: `check examples/` | 5.41 / 5.84 | 5.45 / 5.87 |
+| `native`: `run` | 4.72 / 5.26 | 4.79 / 5.28 |
+| `native`: `test examples/shop --offline` | 5.07 / 5.54 | 5.03 / 5.61 |
+| `vm`: `check examples/shop` | 4.54 / 4.94 | 4.54 / 5.02 |
+| `vm`: `check examples/` | 5.44 / 5.79 | 5.43 / 5.84 |
+| `vm`: `run` | 4.62 / 5.07 | 4.63 / 5.07 |
+| `vm`: `test examples/shop --offline` | 5.03 / 5.45 | 5.13 / 5.47 |
+
+| empty project cache, 40 rounds | main | T56 |
+|---|---|---|
+| `native`: `check examples/shop` | 5.44 / 5.79 | 5.43 / 5.75 |
+| `native`: `check examples/` | 9.61 / 10.09 | 9.74 / 10.19 |
+| `native`: `run` | 6.93 / 7.26 | 6.82 / 7.31 |
+| `native`: `test examples/shop --offline` | 7.08 / 7.53 | 7.06 / 7.64 |
+| `vm`: `check examples/shop` | 5.39 / 5.70 | 5.32 / 5.81 |
+| `vm`: `check examples/` | 9.71 / 10.10 | 9.73 / 10.29 |
+| `vm`: `run` | 6.15 / 6.66 | 6.23 / 6.62 |
+| `vm`: `test examples/shop --offline` | 6.31 / 6.72 | 6.33 / 6.67 |
+
+On these small programs the types cost a fraction of a millisecond either
+way, so the run with an empty cache (which lowers, with types from the
+Rust checker on main and from the prom checker here) does not move
+either. On a large project the difference shows: `prom run
+selfhost/lexer.prom --flow tokens_of x` (the 7,300 lines of `selfhost/`
+as the user's project), 40 rounds:
+
+| `selfhost/` as a project | main | T56 | over main |
+|---|---|---|---|
+| `native`, warm | 22.32 / 22.82 | 22.63 / 23.04 | +0.31 / +0.22 |
+| `native`, empty cache | 97.22 / 104.65 | 92.90 / 103.02 | −4.32 / −1.63 |
+| `vm`, warm | 21.11 / 21.61 | 21.33 / 21.80 | +0.22 / +0.19 |
+| `vm`, empty cache | 92.94 / 94.21 | 91.30 / 92.77 | −1.64 / −1.44 |
+| `vm-dyn`, warm (types needed every run) | 30.41 / 30.84 | 27.92 / 28.42 | −2.49 / −2.42 |
+| `vm-dyn`, empty cache | 69.00 / 69.86 | 67.27 / 67.87 | −1.73 / −1.99 |
+
+Where types are needed, not running the Rust checker is faster: 1.4 to
+2.5 ms on this project (the Rust checker's whole walk of the project, less
+the prom checker's typing and the reading of its log). Warm on the typed
+engines neither needs them; the 0.2 to 0.3 ms there is within the noise of
+these rounds. An earlier build that had the check give types for every
+`run` and `test` was 8 ms slower on `prom test selfhost --offline` (no
+test: main lowers nothing), which is why the check now gives them only
+when they may be needed; the same command now takes 30.17 ms at best with
+both.
+
+`scripts/bench.py` (`native` and `vm`, 3 runs, two rounds alternated,
+best): the same within the noise, every checksum the Rust one; the
+programs read their typed program from the cache after the uncounted run,
+so need no types; `startup` 5.6 → 5.5 ms on `native`, 5.7 → 5.7 on `vm`;
+the programs −0.7% to +0.8%; the selfhost row (`prom check --selfhost
+--no-cache selfhost`, which types nothing) 23.9 → 24.0 ms on `native` and
+on `vm`.
+
+**Build.** The binary: 12,535,184 → 12,719,856 bytes (+180 KB: the typing
+code of the selfhost programs, linked as machine code, and the reading of
+it).
+
+
+**Tested.** `tests/cli.rs`
+(`lowering_takes_the_prom_checkers_types`): with `PROM_NO_RUST_CHECKER`,
+which makes the Rust checker stop the process when it is asked for a
+project's types, `run` and `test` on every engine (`native`, `vm`,
+`vm-dyn`, `native-dyn`, `tree`), with an empty, a filled and no project
+cache and with the kept typed program damaged (the prom checker run again),
+print what `--rust-frontend` prints without it, and `--selfhost=compare`
+says the types and code are the same; `--rust-frontend` with it stops. The
+whole suite through `scripts/temp-check.sh`, the existing comparisons of
+the prom checker's reports with the Rust checker's (byte for byte) included.
+The compare matrix: `check` and `test --offline` on `selfhost/`,
+`examples/` and each example, on `native`, `vm` and `vm-dyn`, linked and
+with `PROM_SELFHOST_LINKED=0`, with an empty, a filled and no cache: the
+same bytes and exit code as main's and as `--rust-frontend`, and
+`--selfhost=compare` saying `same` (1,122 runs; the 60 `test --selfhost=compare` of a project without errors also comparing the types and code made with them). `scripts/native-smoke.sh`;
+fmt; clippy by default and without default features; the build without the
+`native` feature and the playground's build. No `unsafe` changed.
+
+**Version.** No format of the cache changed (`prom-cache 21`), the image's
+format is still 4; the selfhost programs' sources changed, so their entries
+in the caches are made again once. `--rust-frontend` stays for this release
+and goes with the Rust front end (PROM-123).
 
 ## 7. Migration
 
@@ -10924,3 +11154,4 @@ cargo test --release --test typed_proto -- --ignored --nocapture --test-threads=
 | T53 | The selfhost programs' start, nearer again | The start of `prom check --selfhost` timed again on every thread with its processor time and the page faults: on `examples/shop` `main` took 0.82 ms against the Rust front end's 0.29, the declarations, the program and the machine code's tables each about 200-270 µs of processor time on its own thread (the threads waiting on the allocator's lock and on the process's table of names), the run 200 µs, a third of it reading registers and what is kept apart; on `examples/` 12 cache entries read one after the other before the run. Built: no declarations decoded (the flows and records linked by name, a run started from the flow's place); the constants' texts of the binary not copied, made in one block, the pools in one; the layouts' names those of the binary; each flow's registers used where they are in the binary (the image at a multiple of 8); the typed entries of a project's files in one entry too, loaded on two threads. Dropped: reading each file's entry as the file is read. Not reached: within 0.5 ms (`examples/shop` 0.59 ms over warm, `examples/` 0.87-0.95): the program and the machine code's tables still decoded, a hand-over before the run, the process's end (2.9 MB more touched), the run on many files (§6.53). | T52 | `selfhost::tests` (the names linked are the declarations'); `tvm::keep_tests` (registers read in place or copied, the same, refused when wrong); `value::text::tests` (texts of the binary); `cache::tests` and `tests/cache.rs` (the entry of a whole project); Miri on `tvm::tests::miri` and `value::text::tests`, Stacked and Tree Borrows; `--selfhost=compare` (`check`, `test --offline`) on `selfhost/`, `examples/` and each example, `native` and `vm`, linked and not, empty, filled and no cache (264 runs, the same output as main); `scripts/native-smoke.sh` | `examples/shop` warm 4.90 → 4.86 ms best, 5.61 → 5.51 median (Rust 4.25 / 4.86); `examples/` 6.18 → 6.06 best, 6.93 → 6.80 median; `main` to its end on `examples/shop` 0.82 → 0.70 ms, on `examples/` 2.07 → 1.96; 0.5 MB less touched; `scripts/bench.py` within 2%, `selfhost/` −1.3%; binary +165 KB |
 | T54 | The prom checker's run, and the project's entry read while the project is | `prom check --selfhost` profiled again: the gap is inside `main` (the end of the process 0.05 ms more, not 0.4 to 0.5); on `examples/` the run started 0.35 to 0.5 ms after the project was read (the project's entry read, then its 12 parts loaded), and the run took 0.63 to 0.69 ms (the Rust checker 0.26), spread over tables, texts, letting go of blocks and `malloc`; the prom checker worked out how a choice is shown for every `when` value and where a test's name and `pretend`s are for every test, though only problems print them; on `examples/shop` the start is late (the checker's thread starts 0.12 to 0.52 ms after it is asked for). Built: the project's entry found by the target checked, read and loaded by the checker's thread while the project is read, kept only for the texts it was written for; the checker works out what only problems need only for a problem; `decomposed` of ASCII text without `Value`s; flows found by place with a cheap hash. Dropped: all linked flows at Cranelift's `speed` (no faster), machine code touched ahead (no faster), the main thread preparing for a late checker thread (no change). Not reached: within 0.5 ms (`examples/` 0.47 to 0.69 over at best, 0.52 to 0.91 median; `examples/shop` as main, 0.42 to 0.61 / 0.58 to 0.88), the run as fast as the Rust checker's, less memory (§6.54). | T53 | `cache::tests` (the entry of a project by its target, for its texts only); `tests/cache.rs` (the entry read ahead used only for its texts, written again after an edit, one for each target; bad entries are misses); Miri on `tvm::tests::miri`, Stacked and Tree Borrows; `--selfhost=compare` (`check`, `test --offline`) on `selfhost/`, `examples/` and each example, `native` and `vm`, linked and not, empty, filled and no cache (288 runs, the same output as main); `scripts/native-smoke.sh` | `examples/` warm 6.11 → 5.75 ms best, 6.78 → 6.43 median (Rust 5.14 / 5.68, load 14), over Rust +0.97 / +1.09 → +0.56 / +0.69; `examples/shop` unchanged within noise; the run of `examples/` in one process 0.73 → 0.68 ms; `scripts/bench.py` within 1.5% but `choices` on `vm` +3% (code placement), `selfhost/` −3.0% on `native`; binary +20 KB |
 | T55 | The front end written in prom made the default | `prom check`, `run`, `test`, `replay`, `serve`, `build` and `lsp` read and check with the lexer, parser and checker written in prom; `--rust-frontend` and `PROM_FRONTEND=rust` select the Rust ones, kept for one release; `--selfhost` still taken, `--selfhost=compare` as before; the client's `"selfhost": false` for `lsp`. The selfhost programs run on their linked machine code whatever engine runs the program (`PROM_ENGINE` is the user program's). Not switched: binaries without that code (no `native`; the prom front end would run on the typed VM, 4 ms slower), the playground (no thread with a large stack, no selfhost program linked), executables made by `prom build` (load their files with the Rust parser, unchecked), `prom tokens`, `ast` and `fmt` (the Rust formats, the oracle); the types for lowering still come from the Rust checker. Built: the prom parser's trees kept as Rust trees in one entry of the project (`prom-asts`), so a warm run checks as `prom check` does and decodes the trees meanwhile; the project's typed program read while it is checked; `PROM_NATIVE_STATS` leaves out the front end on commands that run flows. Not reached: within 0.5 ms everywhere (warm +0.12 to +0.57 at best), with an empty project cache (+0.4 to +1.7 ms) (§6.55). | T54 | `tests/cli.rs` (every case the same bytes and exit code with the default, `--selfhost`, `--rust-frontend`, `PROM_FRONTEND=rust` and `--selfhost=compare`; which front end ran, by flag, variable and engine); `tests/lsp.rs`, `tests/serve.rs` (the same with each); `tests/cache.rs` (the parse cache with `--rust-frontend`, both front ends filling one cache, the trees kept for runs: used, damaged, after an edit); `lsp::tests` (half-typed files: the prom parser's trees are the Rust parser's); `tests/engines.rs` (`PROM_NATIVE_STATS` without the front end); the compare matrix: `check` and `test --offline` on `selfhost/`, `examples/` and each example, `native` and `vm` (linked and not), `vm-dyn`, `native-dyn` and `tree`, empty, filled and no cache, each the same as main's and as `--rust-frontend` (1,848 runs); `scripts/native-smoke.sh` | warm over main, `native` and `vm` alike: `check examples/shop` +0.46 / +0.49 ms and +0.57 / +0.48, `check examples/` +0.37 / +0.47 and +0.46 / +0.47, `run` (fib 10) +0.12 / +0.34 and +0.15 / +0.23 (was +1.3 before the run's start was changed), `test` +0.36 / +0.52 and +0.39 / +0.48 (`vm` was +4.4 before the front end ran on its own code); `--rust-frontend` as main; `scripts/bench.py` `startup` 5.0 → 5.3 ms on `native` and on `vm`, programs −2.6% to +2.9%; editor 5.9 ms per keystroke on 2,000 lines (Rust 1.9); binary +22 KB |
+| T56 | The types lowering takes, from the checker written in prom | What lowering took from the Rust checker written down (§6.56: the table of types, id for id; each expression's type, contextual and structural types; each `ask`'s answer; each flow's inputs, result and W0280; the fields and options of the types met). `selfhost/checker.prom`, asked with `project.typing`, writes down the type of every value it types in the Rust checker's order (`values.noted`) and gives the log, the types it names and the symbol table's fields (`checked.typing`); `src/prom_types.rs` reads it into `Types` with the Rust checker's calls in its order, then `finish_flow`. The front end written in prom lowers with them and never runs the Rust checker: the check gives them only when the command may lower (`run`, `serve`, `replay`, `build`; `test` with a test; not `--estimate`; not when the typed program is in the cache), read when a flow is first lowered; else the prom checker is run again for them. `--selfhost=compare` on `run`/`test`/`replay`/`serve`/`build` compares the types, the tables, the IR and the TIR (by name and by id). `--rust-frontend` unchanged. | T55 | `tests/cli.rs` (`PROM_NO_RUST_CHECKER` on every engine, empty, filled, damaged and no cache, the same bytes as `--rust-frontend`; the compare's types and code the same); `--selfhost=compare` over the 70 projects and programs of the repository without errors, every type, table, IR and TIR the same; the compare matrix (1,122 runs); the suite through `scripts/temp-check.sh` | where types are needed, faster: `selfhost/` as a project on `vm-dyn` 30.41 / 30.84 → 27.92 / 28.42 ms, with an empty cache 1.6 to 4.3 ms less at best on every engine; elsewhere the same within the noise (measured) |

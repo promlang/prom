@@ -49,6 +49,8 @@ pub(crate) use tvm::KeptAhead;
 pub use tvm::compile_in_background;
 pub use tvm::count_blocks;
 #[cfg(not(target_arch = "wasm32"))]
+pub(crate) use tvm::kept_program_there;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use tvm::linked::{Built as LinkedBuilt, build as build_linked, pad_for as pad_linked};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use tvm::{GivenTyped, TakenTyped};
@@ -185,6 +187,14 @@ pub struct Shapes {
     ir: vm::IrCache,
     types: std::sync::OnceLock<HashMap<String, Vec<(usize, usize)>>>,
     checked: std::sync::OnceLock<crate::types::Types>,
+    /// How `checked` is worked out when nothing set it: for a project read
+    /// by the front end written in prom, by the prom checker
+    /// (`crate::selfhost`, spec/typed.md §6.56); else by the Rust checker.
+    type_with: std::sync::OnceLock<fn(&Project) -> crate::types::Types>,
+    /// What the prom checker gave of the types lowering takes, not read
+    /// yet: read by `type_with` when a flow is first lowered.
+    #[cfg(not(target_arch = "wasm32"))]
+    typing: Mutex<Option<Value>>,
     /// The machine code of the flows of `typed` (`PROM_ENGINE=native`).
     /// Before `typed`, so that it goes first: a thread compiling it reads
     /// `typed` until it is stopped.
@@ -294,6 +304,41 @@ impl Shapes {
             .get_mut()
             .unwrap_or_else(|e| e.into_inner())
             .take();
+    }
+
+    /// Keeps `types` as the types lowering takes ([`Runtime::checked_types`]),
+    /// unless they are kept already.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn set_checked(&self, types: crate::types::Types) {
+        let _ = self.checked.set(types);
+    }
+
+    /// Takes the types kept for lowering, if any (`--selfhost=compare`
+    /// lowers the project with each checker's in turn).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn take_checked(&mut self) -> Option<crate::types::Types> {
+        self.checked.take()
+    }
+
+    /// Keeps what the prom checker gave of the types lowering takes, for
+    /// `type_with` to read when a flow is first lowered (spec/typed.md
+    /// §6.56).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn give_typing(&self, typing: Value) {
+        *self.typing.lock().unwrap_or_else(|e| e.into_inner()) = Some(typing);
+    }
+
+    /// Takes what [`Shapes::give_typing`] kept.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn take_typing(&self) -> Option<Value> {
+        self.typing.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+
+    /// Works out the types lowering takes with `with`, when nothing set
+    /// them ([`Shapes::set_checked`]), rather than with the Rust checker.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn type_with(&self, with: fn(&Project) -> crate::types::Types) {
+        let _ = self.type_with.set(with);
     }
 
     /// What dropping the project would wait for before the process ends:
@@ -619,16 +664,19 @@ impl<'p, 'a> Runtime<'p, 'a> {
         }
     }
 
-    /// The types of the project's expressions and variables, as the Rust
-    /// checker works them out (`check::types`, its diagnostics left out):
-    /// worked out when a flow of the project is first lowered, and kept
-    /// with it. With `--selfhost`, on the prom parser's trees. spec/typed.md
-    /// §2.6.
+    /// The types of the project's expressions and variables, as the
+    /// checker works them out: for a project read by the front end written
+    /// in prom, the prom checker's, given by its check or worked out by it
+    /// again (spec/typed.md §6.56); else the Rust checker's (`check::types`,
+    /// its diagnostics left out, spec/typed.md §2.6). Worked out when a flow
+    /// of the project is first lowered, unless given before, and kept with
+    /// it.
     pub(crate) fn checked_types(&self) -> &'p crate::types::Types {
-        self.p
-            .shapes
-            .checked
-            .get_or_init(|| crate::check::types(self.p))
+        let shapes = &self.p.shapes;
+        shapes.checked.get_or_init(|| match shapes.type_with.get() {
+            Some(with) => with(self.p),
+            None => crate::check::types(self.p),
+        })
     }
 
     /// Whether `e`, quoted text, is an answer: the checker found a value of

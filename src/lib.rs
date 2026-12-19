@@ -24,6 +24,8 @@ pub mod lexer;
 pub mod lsp;
 pub mod parser;
 pub mod project;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod prom_types;
 pub mod provider;
 pub mod runtime;
 #[cfg(not(target_arch = "wasm32"))]

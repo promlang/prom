@@ -51,6 +51,7 @@ source_file has:
 checked has:
     report: report
     reads: list of parser.file_read "for each file given without its `read`, in order, what the lexer and the parser gave, when asked for; empty otherwise"
+    typing: typing, optional        "with `project.typing`, the types lowering needs"
     held: list of source_module "with `hold`, the files as the checker had them, for the caller to let go of (or not, when its process ends right after); empty otherwise"
 
 # A document a question can be given with `with`: a `.md` or `.txt` file.
@@ -69,6 +70,7 @@ project has:
     models: list of text          "the names of the models of prom.toml (or the built-in ones), sorted"
     shown_root: text              "the project's folder as the report shows it: `.` for the folder `prom check` runs in"
     earlier: list of diagnostic   "the problems found while loading the project: a file that cannot be read, a file name that is not a module path, prom.toml"
+    typing: yes/no, optional      "yes: the checker also gives the types lowering needs (`checked.typing`, spec/typed.md §6.56)"
 
 # A problem, in the shape of spec/diagnostics.md §2.1. Only a problem that
 # is in no file (a file that cannot be read, E0200) has no `file` and no
@@ -144,6 +146,7 @@ symbols has:
     variants: table of yes/no            "the choices whose options carry fields"
     choice_order: list of text           "every choice symbol, in the order of the files and the declarations"
     models: list of text                 "the names of the models"
+    typing: yes/no                       "whether the types of the values of each flow are written down for lowering (`project.typing`)"
 
 # Where the checker is: the module being checked, its file, and the names
 # of the project. Made once per module, so the tokens in it are checked
@@ -417,11 +420,33 @@ walked has:
     calls: table of list of text                    "for each flow, the flows it runs or hands over to, in the order they are written"
     bodies: table of list of statements.statement   "for each flow, its statements"
     uses: table of list of text                     "for each module, the modules it uses (`use`, `run`, `hand over to`)"
+    typed: list of typed_flow                       "with `symbols.typing`, for every flow of every module, in order, the types of its values"
+
+# The types lowering needs (spec/typed.md §6.56), given by `check_sources`
+# when `project.typing` is yes: what lowering took from the Rust checker
+# (src/check.rs) before. src/selfhost.rs reads them into the table of types
+# lowering takes (src/types.rs).
+typing has:
+    fields: table of list of values.typed_field "as `symbols.fields`: the fields of each record type, and of each option of each choice"
+    options: table of list of text              "for each choice symbol, its options, in order"
+    variants: table of yes/no                   "as `symbols.variants`: the choices whose options carry fields"
+    flows: list of typed_flow                   "every flow of every module, in order"
+
+# The types of the values of one flow, as `statements.walk` writes them
+# down (`log`, values.noted).
+typed_flow has:
+    log: list of integer
+    type_texts: list of text
+    unsound: yes/no             "whether a value that may be missing is used unchecked in it (W0280): its types may not hold when it runs"
 
 # The report of a project: its problems, sorted as spec/diagnostics.md §4
 # says, and the summary of its modules.
 flow check project as project, gives report:
     set w to run walk with project: project
+    finish with run report_of with project: project, w: w
+
+# The report of a project from what walking it gives (`walk`).
+flow report_of project as project and w as walked, gives report:
     set syms to symbols of w
     set units to units of w
     set found to diagnostics of w
@@ -519,14 +544,35 @@ flow check_sources project as project and sources as list of source_file and giv
                 # The lines are the file's text again: not kept.
                 add (read with lines: missing) to reads
     set whole to project with modules: modules
-    set report to run check with project: whole
+    set w to run walk with project: whole
+    set report to run report_of with project: whole, w: w
     set held to an empty list
     if hold:
         set held to modules of whole
+    if typing of symbols of w:
+        set typing to run typing_of with w: w
+        finish with checked:
+            report: report
+            reads: reads
+            held: held
+            typing: typing
     finish with checked:
         report: report
         reads: reads
         held: held
+        typing: missing
+
+# The types lowering needs, from what walking a project gave.
+flow typing_of w as walked, gives typing:
+    set syms to symbols of w
+    set options to table of list of text
+    for each c in choice_order of syms:
+        set options[c] to run values.options_of with symbols: syms, ty: c
+    finish with typing:
+        fields: fields of syms
+        options: options
+        variants: variants of syms
+        flows: typed of w
 
 flow source_module_of f as source_file and read as parser.file_read, gives source_module:
     finish with source_module:
@@ -574,6 +620,7 @@ flow walk project as project, gives walked:
     set calls to table of list of text
     set bodies to table of list of statements.statement
     set uses to table of list of text
+    set typed to an empty list
     for each unit in units:
         set here to scene of unit
         set used to an empty list
@@ -585,6 +632,12 @@ flow walk project as project, gives walked:
         for each d in declarations of unit:
             if d is "flow":
                 set w to run statements.check_flow with scene: here, f: d
+                if typing of syms:
+                    set unsound to no
+                    for each p in diagnostics of w:
+                        if code of p is "W0280":
+                            set unsound to yes
+                    add { log: log of w, type_texts: type_texts of w, unsound: unsound } to typed
                 set found to found + diagnostics of w
                 set key to module of here + " " + name of d
                 if not (steps has key):
@@ -602,6 +655,7 @@ flow walk project as project, gives walked:
         calls: calls
         bodies: bodies
         uses: uses
+        typed: typed
 
 
 # The modules reported on. Without a prom.toml, `prom check file.prom`
@@ -762,6 +816,7 @@ flow collect project as project and books as list of places.book, gives collecti
         variants: table of yes/no
         choice_order: choice_order
         models: models of project
+        typing: project.typing otherwise no
     set resolve_declared to run resolve_declared with project: project, symbols: syms
     finish with collection:
         symbols: resolve_declared
@@ -1212,7 +1267,7 @@ flow check_test scene as scene and steps as table of list of step and world as o
 
         # Values in a test are compared with what the flow gives and asks.
         set blank_walk to run statements.blank_walk with scene: scene, gives: ""
-        set w to blank_walk with comparing: yes
+        set w to blank_walk with comparing: yes, typing: no
 
         # Inputs.
         set info to flows[tested] otherwise { inputs: an empty list, input_types: an empty list, gives_type: "", input_at: table of integer, line: 0 }

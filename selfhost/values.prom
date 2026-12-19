@@ -586,6 +586,79 @@ flow no_option scene as checker.scene and w as statements.walk and choice as tex
 # The type of a value, in `ty` of the walk given back (src/check.rs,
 # `type_of`), and the problems inside it.
 flow type_of scene as checker.scene and w as statements.walk and value as expr, gives statements.walk:
+    set now to run type_of_here with scene: scene, w: w, value: value
+    if typing of now:
+        finish with run noted with w: now, value: value, how: 0, t: ty of now
+    finish with now
+
+# What a value's type is written down as, for lowering (spec/typed.md
+# §6.56), with `typing`: `how` is 0 for the type a value was found to have
+# (values.type_of: a record written without a type, found `unknown`, then
+# has the type of its fields), 1 for the type a value written out is
+# checked against (a record, a list, an answer), 2 for the answer of an
+# `ask` (where its line starts), 3 for an input of the flow and 4 for what
+# the flow gives (neither in the file).
+#
+# The kind of the value is written with `how`, as `how + 32 * kind`
+# (`kind_code`): a value and the one it holds may start and end at the same
+# place (`c is not a mark`).
+flow noted w as statements.walk and value as expr and how as integer and t as text, gives statements.walk:
+    set kind to run kind_code with value: value
+    finish with run logged with w: w, how: how + 32 * kind, line: line of value, col: col of value, end_line: end_line of value, end_col: end_col of value, t: t
+
+# The kind of a value, as a number (src/prom_types.rs, `kind_code`).
+flow kind_code value as expr, gives integer:
+    when value is "integer": finish with 1
+    when value is "number": finish with 2
+    when value is "text": finish with 3
+    when value is "yes_no": finish with 4
+    when value is "missing": finish with 5
+    when value is "name": finish with 6
+    when value is "field": finish with 7
+    when value is "index": finish with 8
+    when value is "call": finish with 9
+    when value is "run": finish with 10
+    when value is "unary": finish with 11
+    when value is "binary": finish with 12
+    when value is "one_of": finish with 13
+    when value is "list": finish with 14
+    when value is "new_table": finish with 15
+    when value is "has": finish with 16
+    when value is "record": finish with 17
+    when value is "update": finish with 18
+
+# `noted`, with `typing` only.
+flow note w as statements.walk and value as expr and how as integer and t as text, gives statements.walk:
+    if typing of w:
+        finish with run noted with w: w, value: value, how: how, t: t
+    finish with w
+
+# `noted`, where the place is given. Each value takes three integers of
+# the log: `how` and the type's place in `type_texts` (`how + 1024 * n`),
+# then where the value starts and where it ends, each `line * 2^24 +
+# column`.
+flow logged w as statements.walk and how as integer and line as integer and col as integer and end_line as integer and end_col as integer and t as text, gives statements.walk:
+    set n to w.type_at[t] otherwise 0
+    set now to w
+    if n is 0:
+        set now to run new_type with w: now, t: t
+        set n to count of type_texts of now
+    set log to log of now
+    add how + 1024 * n to log
+    add line * 16777216 + col to log
+    add end_line * 16777216 + end_col to log
+    finish with now with log: log
+
+# The walk with type `t` among those its `log` names.
+flow new_type w as statements.walk and t as text, gives statements.walk:
+    set texts to type_texts of w
+    add t to texts
+    set at to type_at of w
+    set at[t] to count of texts
+    finish with w with type_texts: texts, type_at: at
+
+# The type of a value, as type_of finds it, without writing it down.
+flow type_of_here scene as checker.scene and w as statements.walk and value as expr, gives statements.walk:
     when value is "integer":
         finish with w with ty: "integer"
     when value is "number":
@@ -750,7 +823,7 @@ flow type_of_field scene as checker.scene and w as statements.walk and value as 
             set now to run type_of with scene: scene, w: w, value: value of value
             set bt to ty of now
         else:
-            set now to w
+            set now to run note with w: w, value: value of value, how: 0, t: bt
         if bt starts with "optional ":
             set expr_text to run expr_text with value: value of value
             set note to "check `" + expr_text + " is not missing` before reading `." + name of value + "`"
@@ -1001,6 +1074,7 @@ flow check_cond scene as checker.scene and w as statements.walk and value as exp
     # Most conditions compare: typed by their own flow, as type_of does.
     when value is "binary":
         set now to run type_of_binary with scene: scene, w: w, value: value
+        set now to run note with w: now, value: value, how: 0, t: ty of now
     otherwise:
         set now to run type_of with scene: scene, w: w, value: value
     if ty of now is not one of "yes/no", "unknown":
@@ -1345,40 +1419,46 @@ flow check_expr scene as checker.scene and w as statements.walk and value as exp
     when value is "record":
         if type of value is missing:
             if target starts with "record ":
-                finish with run check_record_fields with scene: scene, w: w, value: value, ty: target, given: no
+                set now to run check_record_fields with scene: scene, w: w, value: value, ty: target, given: no
+                finish with run note with w: now, value: value, how: 1, t: target
             if run is_variant with symbols: symbols of scene, ty: target:
-                finish with run variant_record with scene: scene, w: w, value: value, choice: target
+                set now to run note with w: w, value: value, how: 1, t: target
+                finish with run variant_record with scene: scene, w: now, value: value, choice: target
     when value is "list":
         if target starts with "list of ":
             set now to w
             for each item in items of value:
                 set now to run check_expr with scene: scene, w: now, value: item, expected: characters 9 to (length of target) of target
-            finish with now
+            finish with run note with w: now, value: value, how: 1, t: target
     when value is "text":
         if choice:
             set options to run options_of with symbols: symbols of scene, ty: target
             if value of value is one of options:
-                finish with run bare_option with scene: scene, w: w, value: value, choice: target, label: value of value
+                set now to run bare_option with scene: scene, w: w, value: value, choice: target, label: value of value
+                finish with run note with w: now, value: value, how: 1, t: target
             # Any other quoted text is not an answer.
+            set now to run note with w: w, value: value, how: 1, t: target
             set span to run span_of with scene: scene, value: value
             set quote to run quote with t: value of value
             set shown to run shown with ty: target
-            finish with run err with scene: scene, w: w, code: "E0261", at: span, message: "`" + quote + "` is not one of the answers (" + shown + ")", notes: an empty list
+            finish with run err with scene: scene, w: now, code: "E0261", at: span, message: "`" + quote + "` is not one of the answers (" + shown + ")", notes: an empty list
     when value is "name":
         set found to run statements.lookup with w: w, name: name of value
         if kind of found is "":
             if choice:
+                set now to run note with w: w, value: value, how: 1, t: target
                 set options to run options_of with symbols: symbols of scene, ty: target
                 if name of value is one of options:
-                    finish with run bare_option with scene: scene, w: w, value: value, choice: target, label: name of value
+                    finish with run bare_option with scene: scene, w: now, value: value, choice: target, label: name of value
                 set span to run span_of with scene: scene, value: value
                 set shown to run shown with ty: target
-                finish with run err with scene: scene, w: w, code: "E0261", at: span, message: "`" + name of value + "` is not one of the answers (" + shown + ")", notes: an empty list
+                finish with run err with scene: scene, w: now, code: "E0261", at: span, message: "`" + name of value + "` is not one of the answers (" + shown + ")", notes: an empty list
         else if not ty of found starts with "optional ":
             set actual to ty of found
     # The commonest values typed by their own flow, as type_of does.
     when value is "field":
         set now to run type_of_field with scene: scene, w: w, value: value
+        set now to run note with w: now, value: value, how: 0, t: ty of now
         set ok to yes
         if not (expected is ty of now):
             set ok to run assignable with expected: expected, actual: ty of now
@@ -1387,6 +1467,7 @@ flow check_expr scene as checker.scene and w as statements.walk and value as exp
         finish with run not_expected with scene: scene, w: now, value: value, expected: expected
     when value is "binary":
         set now to run type_of_binary with scene: scene, w: w, value: value
+        set now to run note with w: now, value: value, how: 0, t: ty of now
         set ok to yes
         if not (expected is ty of now):
             set ok to run assignable with expected: expected, actual: ty of now
@@ -1395,6 +1476,7 @@ flow check_expr scene as checker.scene and w as statements.walk and value as exp
         finish with run not_expected with scene: scene, w: now, value: value, expected: expected
     when value is "run":
         set now to run check_run with scene: scene, w: w, line: line of value, col: col of value, hand_over: no, target: target of value, arguments: arguments of value
+        set now to run note with w: now, value: value, how: 0, t: ty of now
         set ok to yes
         if not (expected is ty of now):
             set ok to run assignable with expected: expected, actual: ty of now
@@ -1407,7 +1489,7 @@ flow check_expr scene as checker.scene and w as statements.walk and value as exp
         set now to run type_of with scene: scene, w: w, value: value
         set actual to ty of now
     else:
-        set now to w with ty: actual
+        set now to run note with w: (w with ty: actual), value: value, how: 0, t: actual
     # A type fits itself: most values are of the type wanted.
     set ok to yes
     if not (expected is actual):
@@ -1515,14 +1597,15 @@ flow check_given scene as checker.scene and w as statements.walk and value as ex
             set now to w
             for each f in fields of value:
                 set now to run check_given with scene: scene, w: now, value: value of f, expected: characters 10 to (length of target) of target
-            finish with now
+            finish with run note with w: now, value: value, how: 1, t: target
         if target starts with "record ":
-            finish with run check_record_fields with scene: scene, w: w, value: value, ty: target, given: yes
+            set now to run check_record_fields with scene: scene, w: w, value: value, ty: target, given: yes
+            finish with run note with w: now, value: value, how: 1, t: target
     if value is "list" and target starts with "list of ":
         set now to w
         for each item in items of value:
             set now to run check_given with scene: scene, w: now, value: item, expected: characters 9 to (length of target) of target
-        finish with now
+        finish with run note with w: now, value: value, how: 1, t: target
     finish with run check_expr with scene: scene, w: w, value: value, expected: expected
 
 # The fields of a record written out, against its record type.

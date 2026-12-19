@@ -151,10 +151,15 @@ pub fn check(project: &Project) -> CheckResult {
 /// The types of a project as the checker works them out, its diagnostics
 /// left out (spec/typed.md §2.6). The runtime asks for them when it first
 /// lowers a flow of the project (`crate::runtime::Runtime::checked_types`):
-/// `prom check` never pays for them, and with `--selfhost`, where
-/// `selfhost/checker.prom` does the checking, they come from the Rust
-/// checker all the same.
+/// `prom check` never pays for them. A project read by the front end
+/// written in prom takes the prom checker's instead (`crate::prom_types`,
+/// spec/typed.md §6.56).
 pub fn types(project: &Project) -> Types {
+    // Tests make sure the front end written in prom never comes here
+    // (spec/typed.md §6.56).
+    if std::env::var_os("PROM_NO_RUST_CHECKER").is_some() {
+        panic!("the Rust checker was asked for the types of a project (PROM_NO_RUST_CHECKER)");
+    }
     check_and_type(project, true).1
 }
 
