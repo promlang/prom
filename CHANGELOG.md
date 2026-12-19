@@ -6,6 +6,39 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-19
+
+Programs read more like English: built-ins are written as phrases
+(`count of x`, `t split by ","`, `x otherwise d`), and fields, items,
+lists and comparisons can be written in words (`vendor of invoice`,
+`item 2 of lines`, `a is more than b`). The old calls still work, with
+a warning, and `prom fmt` rewrites old code into the new forms. When a
+run stops with an error, the message now names what the program wrote
+(`` `a mod b`: can't divide by zero ``), not prom's internal name for it.
+The front end written in prom is now linked into `prom` when it is
+built and is the default for every command that reads a program. The
+Rust front end stays for this one release as a fallback:
+`--rust-frontend`, or `PROM_FRONTEND=rust`. On Apple M1 Max, alternated
+with 0.15.0 in the same minutes (best / median): `prom check
+examples/shop` takes 5.2 / 5.7 ms, against 4.3 / 4.7 ms in 0.15.0 with
+its Rust front end and 10.5 / 11.1 ms with its prom one (`--selfhost`);
+`--rust-frontend` still takes 4.4 / 4.7 ms. `prom check --selfhost
+--no-cache selfhost` takes 23.3 ms, down from 28.3 ms, and the same on
+every engine (65.0 ms on `vm` before), since the front end always runs
+as machine code. `scripts/bench.py`'s `startup` is 0.2 to 0.5 ms slower
+on every engine (best of the alternated runs: 5.4 ms on `native`, 5.3
+in 0.15.0), the cost of the prom front end. The `vm` engine is faster: `descend` -31%, `records` -21%,
+`loops` -12%, `collatz` -6%. On `native` every program is within 3% of
+0.15.0, and `text` is 3% faster. A few rows are slower and stayed slower
+when alternated with 0.15.0: on `vm`, `tables` +5%, `names` +3% and
+`text` +2%; on `vm-dyn`, `loops` +7%. The machine was busy during the
+recorded run (`bench/results/0.16.0-darwin-arm64.json`, load average 8
+to 12). Rust's own programs measured 4 to 9% slower there than in
+0.15.0's run, so the other rows that look slower in that file are the
+machine. Alternated runs put them within 3% of 0.15.0. The binary is
+3.0 MB larger (12.5 MB). The cache's formats changed, so caches are
+written again once.
+
 ### Added
 
 - Built-ins are written as phrases (PROM-113, spec/core.md §5.8):
@@ -191,17 +224,6 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   0.52 to 0.91 at the median; `examples/shop` 0.42 to 0.61 and 0.58 to
   0.88): §6.54 says what is left. The binary is 20 KB larger; no format
   of the existing cache entries changed.
-
-### Deprecated
-
-- The Rust lexer, parser and checker as a front end, and
-  `--rust-frontend` and `PROM_FRONTEND`: kept for this release as a
-  fallback, removed in the next one (spec/typed.md §6.55).
-- Calls of built-ins (`count(x)`, `value_or(x, d)`, `text_of(n)`, ...)
-  still work in this release, with a new warning, W0120, that names the
-  phrase; they stop working in a later release. `prom fmt` rewrites
-  them. `item(l, i)` is now written `item i of l`.
-
 - The `vm` engine (also the browser playground's) is faster where it
   was furthest from Rust (PROM-107, M9 T46; spec/typed.md §6.46), on an
   Apple M1 Max: `descend` 171.4 → 115.0 ms (14.2x → 9.5x Rust, -33%),
@@ -292,6 +314,16 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   reached (5.3 ms over it here): reading and verifying the selfhost
   program's 327 kept flows, which stays, is most of what is left. The
   cache's formats are unchanged.
+
+### Deprecated
+
+- The Rust lexer, parser and checker as a front end, and
+  `--rust-frontend` and `PROM_FRONTEND`: kept for this release as a
+  fallback, removed in the next one (spec/typed.md §6.55).
+- Calls of built-ins (`count(x)`, `value_or(x, d)`, `text_of(n)`, ...)
+  still work in this release, with a new warning, W0120, that names the
+  phrase; they stop working in a later release. `prom fmt` rewrites
+  them. `item(l, i)` is now written `item i of l`.
 
 ## [0.15.0] - 2026-12-15
 

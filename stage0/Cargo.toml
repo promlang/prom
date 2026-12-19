@@ -1,6 +1,6 @@
 [package]
 name = "prom-stage0"
-version = "0.15.0"
+version = "0.16.0"
 edition = "2024"
 description = "The prom compiler as `build.rs` runs it: compiles the selfhost programs when prom is built"
 license = "MIT OR Apache-2.0"

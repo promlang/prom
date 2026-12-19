@@ -720,7 +720,7 @@ dependencies = [
 
 [[package]]
 name = "prom"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "cranelift-codegen",
  "cranelift-frontend",
@@ -738,7 +738,7 @@ dependencies = [
 
 [[package]]
 name = "prom-playground"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "prom",
  "serde_json",
@@ -747,7 +747,7 @@ dependencies = [
 
 [[package]]
 name = "prom-provider-anthropic"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "serde_json",
  "ureq",
@@ -755,21 +755,21 @@ dependencies = [
 
 [[package]]
 name = "prom-provider-claude-code"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "prom-rt"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "prom",
 ]
 
 [[package]]
 name = "prom-stage0"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "cranelift-codegen",
  "cranelift-frontend",
