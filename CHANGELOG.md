@@ -139,6 +139,29 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   0.87 to 0.95 on `examples/`): §6.53 says what is left. The image's
   format is 4; the binary is 165 KB larger; no format of the existing
   cache entries changed.
+- `prom check --selfhost` reads the project's typed entry while the
+  project is read, and the prom checker does less where nothing is
+  reported (PROM-121, M9 T54; spec/typed.md §6.54). The typed entry of a
+  whole project is now found by the target checked (`selfhost-project`,
+  which replaces `selfhost-typeds`) and holds the texts it was written
+  for: the checker's thread reads it, and loads its modules, as soon as
+  the root and target are found, before any file is read; what was
+  loaded is used only when the modules' texts are those it was written
+  for, in order, and the entry is now kept for a project of one module
+  too. The prom checker works out how a choice is shown, and where a
+  test's name and a `pretend`'s question are, only for the problems that
+  print them; `decomposed` of an ASCII text no longer goes through
+  `Value`s; the table of flows by place is hashed with a cheap hash, not
+  SipHash. On an Apple M1 Max (load 13 to 15, alternated, best /
+  median): `examples/` warm 6.11 / 6.78 → 5.75 / 6.43 ms (300 rounds; the
+  Rust front end 5.14 / 5.68), with empty caches 6.33 / 6.86 → 6.05 /
+  6.68; `examples/shop` the same as before within the noise; the run of
+  `examples/` in one process 0.73 → 0.68 ms; `prom check --selfhost
+  --no-cache selfhost` 24.3 → 23.5 ms. Within 0.5 ms of the Rust front
+  end is still not reached (`examples/` 0.47 to 0.69 ms over at best,
+  0.52 to 0.91 at the median; `examples/shop` 0.42 to 0.61 and 0.58 to
+  0.88): §6.54 says what is left. The binary is 20 KB larger; no format
+  of the existing cache entries changed.
 
 ### Deprecated
 

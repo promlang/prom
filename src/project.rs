@@ -166,14 +166,22 @@ pub fn load_apart_cached(
     load_parts(target, &|_| None, cache, None, None)
 }
 
-/// What is told the root of a project and the text of each of its
-/// modules as it is read ([`load_apart_listing`]).
-pub(crate) type Told<'a> = &'a dyn Fn(&Path, &str);
+/// What is told, as a project is read ([`load_apart_listing`]): the
+/// target made canonical and the project's root, once they are found and
+/// before any file is read, then the text of each module as it is read.
+pub(crate) trait Tell {
+    fn root(&self, target: &Path, root: &Path);
+    fn text(&self, root: &Path, text: &str);
+}
+
+/// What [`load_apart_listing`] tells ([`Tell`]).
+pub(crate) type Told<'a> = &'a dyn Tell;
 
 /// [`load_apart_cached`], and every file under the project's root, as
 /// [`files_under`] lists them, found in the same walk of its folders
 /// (spec/typed.md §6.52): what `prom check --selfhost` gives the prom
-/// checker for `knowledge` lines. `read` is told the root and the text of
+/// checker for `knowledge` lines. `read` is told the target and the root
+/// once they are found, before any file is read (§6.54), then the text of
 /// each module as soon as it is read, in the order of the modules
 /// (§6.53).
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
@@ -263,7 +271,8 @@ pub fn canonicalize(path: &Path) -> std::io::Result<PathBuf> {
 
 /// With `all`, every file under the project's root is listed there too
 /// ([`files_under`]), in the walk that finds its modules; `told` is told
-/// the root and the text of each module once it is read, in order.
+/// the target and the root once found, then the text of each module once
+/// it is read, in order.
 fn load_parts(
     target: &Path,
     overlay: &dyn Fn(&Path) -> Option<String>,
@@ -296,6 +305,9 @@ fn load_parts(
         }
         None => (start_dir.clone(), Config::default(), false),
     };
+    if let Some(told) = told {
+        told.root(&target, &root);
+    }
 
     let mut files = vec![];
     let mut knowledge = vec![];
@@ -327,7 +339,7 @@ fn load_parts(
         };
         let rel_path = path.strip_prefix(&root).unwrap_or(&path).to_path_buf();
         if let Some(told) = told {
-            told(&root, &text);
+            told.text(&root, &text);
         }
         let file = sources.add(path.clone(), text);
         check_file_name(file, &rel_path, &mut diags);

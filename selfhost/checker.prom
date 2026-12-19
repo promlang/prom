@@ -1189,7 +1189,7 @@ flow check_test scene as scene and steps as table of list of step and world as o
         set book to book of scene
         set syms to symbols of scene
         set found to an empty list
-        set name_at to run places.word_span with book: book, line: line of t, col: col of t, steps: 1
+        # The places of problems are found only for a problem.
         set flows to syms.flows[module of scene] otherwise table of flow_info
         set tested to ""
         if flow_name of t is not missing:
@@ -1202,9 +1202,11 @@ flow check_test scene as scene and steps as table of list of step and world as o
         else if count of flows is 1:
             set tested to first of keys of flows
         else if count of flows is 0:
+            set name_at to run places.word_span with book: book, line: line of t, col: col of t, steps: 1
             set problem to run problem with book: book, code: "E0296", at: name_at, message: "this file has no flow to test", notes: an empty list
             finish with { diagnostics: [problem], flow_name: "", offline: no }
         else:
+            set name_at to run places.word_span with book: book, line: line of t, col: col of t, steps: 1
             set problem to run problem with book: book, code: "E0296", at: name_at, message: "this file has several flows; say which one: `test \"...\" for <flow>:`", notes: an empty list
             finish with { diagnostics: [problem], flow_name: "", offline: no }
 
@@ -1229,6 +1231,7 @@ flow check_test scene as scene and steps as table of list of step and world as o
                 add run problem with book: book, code: "E0290", at: at, message: "`" + tested + "` has no input `" + name of i + "`", notes: ["inputs: " + names joined with ", "] to found
         for each n in names:
             if n is not one of given:
+                set name_at to run places.word_span with book: book, line: line of t, col: col of t, steps: 1
                 add run problem with book: book, code: "E0290", at: name_at, message: "test \"" + name of t + "\" does not give input `" + n + "`", notes: an empty list to found
 
         # Pretended answers. One answer to a question asked once picks a
@@ -1236,11 +1239,11 @@ flow check_test scene as scene and steps as table of list of step and world as o
         set pinned to an empty list
         set answers to table of values.expr
         for each p in pretends of t:
-            set first_word to run places.token_after with book: book, line: line of p, col: col of p, steps: 1
-            set at to run places.dotted_span with book: book, i: first_word
             set s to run find_step with symbols: syms, steps: steps, module: module of scene, flow_name: tested, target: target of p
             if found of s:
                 if not in_loop of step of s and count of values of p is more than 1:
+                    set first_word to run places.token_after with book: book, line: line of p, col: col of p, steps: 1
+                    set at to run places.dotted_span with book: book, i: first_word
                     add run problem with book: book, code: "E0294", at: at, message: "`" + target of p + "` is asked once, so it takes one answer", notes: an empty list to found
                 for each v in values of p:
                     # Quoted text stands for an answer outside the list, to
@@ -1252,6 +1255,8 @@ flow check_test scene as scene and steps as table of list of step and world as o
                     set answers[key of s] to first of values of p
                 add key of s to pinned
             else:
+                set first_word to run places.token_after with book: book, line: line of p, col: col of p, steps: 1
+                set at to run places.dotted_span with book: book, i: first_word
                 add run problem with book: book, code: "E0291", at: at, message: "no question `" + target of p + "` to pretend", notes: ["write the `ask` name, or `module.name` for a question in another file"] to found
 
         # The result the test expects, against what the flow gives.
@@ -1303,6 +1308,7 @@ flow check_test scene as scene and steps as table of list of step and world as o
                     add run problem with book: book, code: "E0295", at: at, message: "write the expected message in quotes", notes: an empty list to found
                 set runs_offline to run all_pinned with world: world, cx: cx, module: module of scene, flow_name: tested, body: body, pinned: pinned
         else if result of t is missing:
+            set name_at to run places.word_span with book: book, line: line of t, col: col of t, steps: 1
             add run problem with book: book, code: "E0293", at: name_at, message: "test \"" + name of t + "\" has no `expect` line", notes: ["add `expect steps: ...`, `expect result: ...` or `expect stop: \"...\"`"] to found
         else:
             # Every question the flow may ask needs a `pretend`.

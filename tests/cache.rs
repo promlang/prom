@@ -376,8 +376,8 @@ fn bad_selfhost_entries_are_misses_on_every_engine() {
                 (e, b)
             })
             .collect();
-        // The typed engines keep the project's files in one entry too
-        // (spec/typed.md §6.53).
+        // The typed engines keep the project's files in one entry too,
+        // found by the target checked (spec/typed.md §6.53, §6.54).
         let whole = match engine {
             "vm-dyn" => 0,
             _ => 1,
@@ -405,7 +405,7 @@ fn bad_selfhost_entries_are_misses_on_every_engine() {
                 // Each file's entry is written again by the check that
                 // found it bad; the project's, by the next one, which finds
                 // each file's (spec/typed.md §6.53).
-                let whole = |e: &PathBuf| e.to_string_lossy().contains("selfhost-typeds");
+                let whole = |e: &PathBuf| e.to_string_lossy().contains("selfhost-project");
                 for (e, bytes) in good.iter().filter(|(e, _)| !whole(e)) {
                     assert_eq!(
                         &std::fs::read(e).unwrap(),
@@ -429,6 +429,72 @@ fn bad_selfhost_entries_are_misses_on_every_engine() {
             }
         }
     }
+}
+
+/// The project's typed entry is read before its files are, by the target
+/// checked (spec/typed.md §6.54): after a file is edited, it is not the
+/// project's, and the check is the one without the cache; the entry is
+/// written again for the new texts by the next check. Each target has its
+/// own: `prom check` of one file of the project and of the whole project
+/// both find theirs.
+#[test]
+fn the_project_entry_read_ahead_is_used_only_for_its_texts() {
+    let dir = support();
+    let run = |engine: &str, args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_prom"))
+            .args(args)
+            .current_dir(&dir)
+            .env("NO_COLOR", "1")
+            .env("PROM_ENGINE", engine)
+            .output()
+            .unwrap();
+        (out.stdout, out.status.code())
+    };
+    let project_entries = || -> Vec<(PathBuf, Vec<u8>)> {
+        entries(&dir)
+            .into_iter()
+            .filter(|e| e.to_string_lossy().contains("selfhost-project"))
+            .map(|e| {
+                let b = std::fs::read(&e).unwrap();
+                (e, b)
+            })
+            .collect()
+    };
+    let original = std::fs::read_to_string(dir.join("bugs.prom")).unwrap();
+    for engine in ["vm", "native"] {
+        let _ = std::fs::remove_dir_all(dir.join(".prom-cache"));
+        std::fs::write(dir.join("bugs.prom"), &original).unwrap();
+        let whole = ["check", "--selfhost", "--json", "."];
+        let one = ["check", "--selfhost", "--json", "billing.prom"];
+        let whole_cold = ["check", "--selfhost", "--json", "--no-cache", "."];
+        let one_cold = [
+            "check",
+            "--selfhost",
+            "--json",
+            "--no-cache",
+            "billing.prom",
+        ];
+        let want = run(engine, &whole_cold);
+        let want_one = run(engine, &one_cold);
+        for _ in 0..3 {
+            assert_eq!(run(engine, &whole), want, "{engine}");
+            assert_eq!(run(engine, &one), want_one, "{engine}, one file");
+        }
+        assert_eq!(project_entries().len(), 2, "{engine}: one for each target");
+        // An edit: the entry read ahead is not the project's.
+        let edited = original.replace("flow handle", "flow handle_bug");
+        assert_ne!(edited, original);
+        std::fs::write(dir.join("bugs.prom"), &edited).unwrap();
+        let want = run(engine, &whole_cold);
+        let want_one = run(engine, &one_cold);
+        let before = project_entries();
+        assert_eq!(run(engine, &whole), want, "{engine}, edited");
+        assert_eq!(run(engine, &whole), want, "{engine}, edited, again");
+        assert_ne!(project_entries(), before, "{engine}: written again");
+        assert_eq!(run(engine, &whole), want, "{engine}, edited, warm");
+        assert_eq!(run(engine, &one), want_one, "{engine}, one file, edited");
+    }
+    std::fs::write(dir.join("bugs.prom"), &original).unwrap();
 }
 
 #[test]

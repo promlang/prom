@@ -1175,8 +1175,8 @@ flow when_key w as walk and value as values.expr and choice as yes/no, gives tex
 # of a choice (E0261), or a value written out for text and numbers (E0264).
 flow when_value scene as checker.scene and w as walk and value as values.expr and base as text and options as list of text and choice as yes/no, gives walk:
     if choice:
+        # How the choice is shown is worked out only for a problem.
         set written to ""
-        set shown to run values.shown with ty: base
         when value is "name":
             set written to name of value
             set lookup to run lookup with w: w, name: name of value
@@ -1185,15 +1185,18 @@ flow when_value scene as checker.scene and w as walk and value as values.expr an
                 if name of value is one of options:
                     add "a `when` line compares with the answers; write this one in quotes, `\"" + name of value + "\"`, or give the name made here another name" to notes
                 set span to run values.span_of with scene: scene, value: value
+                set shown to run values.shown with ty: base
                 finish with run values.err with scene: scene, w: w, code: "E0261", at: span, message: "`" + name of value + "` is a name made in this flow, not one of the answers (" + shown + ")", notes: notes
         when value is "text":
             set written to run values.quote with t: value of value
         otherwise:
             set span to run values.span_of with scene: scene, value: value
+            set shown to run values.shown with ty: base
             finish with run values.err with scene: scene, w: w, code: "E0261", at: span, message: "write one of the answers: " + shown, notes: an empty list
         set label to run values.label_of with value: value
         if (label otherwise "") is not one of options:
             set span to run values.span_of with scene: scene, value: value
+            set shown to run values.shown with ty: base
             finish with run values.err with scene: scene, w: w, code: "E0261", at: span, message: "`" + written + "` is not one of the answers (" + shown + ")", notes: an empty list
         finish with w
     if base is one of "text", "integer", "number":

@@ -440,13 +440,18 @@ struct ReadAhead {
 }
 
 /// What the cache keeps typed of each module of a project, read and loaded
-/// while the selfhost programs run (spec/typed.md §6.53): the thread that
-/// loads the project tells each text as it reads it
-/// ([`EntriesAhead::tell`]), then, once it has handed the project over,
-/// reads the entry of the whole project, if there is one, else leaves the
-/// entry of each module to read ([`EntriesAhead::all_told`]); it and the
-/// thread that checks the project then each read or load the next entry
-/// left ([`EntriesAhead::work`]), so that they are loaded on two threads.
+/// while the selfhost programs run (spec/typed.md §6.53, §6.54). The
+/// project's own entry is found by the target it is checked as, so the
+/// thread that checks the project reads it, and starts loading its
+/// modules' parts, while the project is being read ([`EntriesAhead::guess`]);
+/// the thread that loads the project tells the root and target once it has
+/// found them, then each text as it reads it ([`project::Tell`]), then,
+/// once it has handed the project over,
+/// keeps what was loaded ahead when the entry was written for those texts,
+/// else leaves the entry of each module to read ([`EntriesAhead::all_told`]);
+/// it and the thread that checks the project then each read or load the
+/// next entry left ([`EntriesAhead::work`]), so that they are loaded on two
+/// threads.
 #[derive(Default)]
 struct EntriesAhead {
     state: std::sync::Mutex<AheadState>,
@@ -458,6 +463,9 @@ struct EntriesAhead {
 struct AheadState {
     /// The modules' texts, as told.
     texts: Vec<String>,
+    /// The project's root and the canonical target it is checked as, once
+    /// told ([`project::Tell::root`]).
+    found: Option<(std::path::PathBuf, String)>,
     to_do: std::collections::VecDeque<Task>,
     /// How many modules the project has, once every task is to do.
     all: Option<usize>,
@@ -467,17 +475,50 @@ struct AheadState {
     /// (to write the entry of the whole project with).
     read: Vec<Option<cache::Payload>>,
     done: usize,
-    /// Whether the project's whole entry is wanted: it has several modules
-    /// and there was none.
-    whole_missing: bool,
+    /// The tasks of this generation only are the project's: those of the
+    /// ones before were of an entry read ahead and found not to be its.
+    generation: u32,
+    /// The project's entry, read before its texts were told.
+    guess: Guess,
+    /// The canonical target the project's entry is found by, when that
+    /// entry is to be written: there was none, or not for these texts.
+    project_missing: Option<String>,
 }
 
-/// An entry to read and load ([`EntriesAhead`]).
+/// The project's entry read ahead ([`EntriesAhead::guess`]).
+#[derive(Default)]
+enum Guess {
+    /// Not looked for yet.
+    #[default]
+    NotYet,
+    /// Being read.
+    Reading,
+    /// Read: the entry, when there was one.
+    Read(Option<cache::ProjectPayloads>),
+    /// Every text was told first, or what was read is taken.
+    Over,
+}
+
+/// An entry to read and load ([`EntriesAhead`]), of a generation.
 enum Task {
     /// The entry of the module at this place, of this text.
-    Read(usize, String),
+    Read(u32, usize, String),
     /// The module's part of the entry of the whole project.
-    Load(usize, Arc<cache::Payload>, std::ops::Range<usize>),
+    Load(u32, usize, Arc<cache::Payload>, std::ops::Range<usize>),
+}
+
+impl project::Tell for EntriesAhead {
+    fn root(&self, target: &Path, root: &Path) {
+        self.state().found = Some((root.to_path_buf(), target.to_string_lossy().into_owned()));
+        self.changed.notify_all();
+    }
+
+    /// The text of the next module of the project at `root`, just read.
+    fn text(&self, root: &Path, text: &str) {
+        self.cache
+            .get_or_init(|| SelfhostCache::new(root, sources_hash()));
+        self.state().texts.push(text.to_string());
+    }
 }
 
 impl EntriesAhead {
@@ -485,46 +526,96 @@ impl EntriesAhead {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// The text of the next module of the project at `root`, just read.
-    fn tell(&self, root: &Path, text: &str) {
-        self.cache
-            .get_or_init(|| SelfhostCache::new(root, sources_hash()));
-        self.state().texts.push(text.to_string());
+    /// Before the project's files are read: its entry, found by the target
+    /// once the root and target are told, is read and its modules' parts
+    /// left to load ([`EntriesAhead::work`]). Its texts are those told when
+    /// [`EntriesAhead::all_told`] finds them so; otherwise what is loaded is
+    /// not used. Nothing when every text was told already.
+    fn guess(&self) {
+        let mut s = self.state();
+        while s.found.is_none() && s.all.is_none() {
+            s = self.changed.wait(s).unwrap_or_else(|e| e.into_inner());
+        }
+        if !matches!(s.guess, Guess::NotYet) || s.all.is_some() {
+            return;
+        }
+        let Some((root, target)) = s.found.clone() else {
+            return;
+        };
+        s.guess = Guess::Reading;
+        drop(s);
+        let read = SelfhostCache::new(&root, sources_hash()).read_typed_project(&target);
+        let mut s = self.state();
+        if let Some(w) = &read {
+            let g = s.generation;
+            for (at, part) in w.parts.iter().enumerate() {
+                s.to_do
+                    .push_back(Task::Load(g, at, w.payload.clone(), part.clone()));
+            }
+            let n = w.parts.len();
+            s.loaded.resize_with(n, || None);
+            s.read.resize_with(n, || None);
+        }
+        s.guess = Guess::Read(read);
+        drop(s);
+        self.changed.notify_all();
     }
 
-    /// Every module of the project was told: the entry of the whole
-    /// project is read, its modules' parts left to load; without it, the
-    /// entry of each module is left to read.
+    /// Every module of the project was told: what was loaded ahead of the
+    /// project's entry is kept when it was written for these texts, in
+    /// this order. Otherwise it is let go of, and the entry is read now if
+    /// it was not read ahead, and kept if it is for these texts; without
+    /// it, the entry of each module is left to read.
     fn all_told(&self) {
-        let texts = std::mem::take(&mut self.state().texts);
+        let mut s = self.state();
+        let texts = std::mem::take(&mut s.texts);
         let n = texts.len();
-        let whole = match (self.cache.get(), n) {
-            (Some(c), 2..) => {
-                let sources: Vec<&str> = texts.iter().map(String::as_str).collect();
-                Some(c.read_typed_whole(&sources))
-            }
-            _ => None,
+        while matches!(s.guess, Guess::Reading) {
+            s = self.changed.wait(s).unwrap_or_else(|e| e.into_inner());
+        }
+        let guess = std::mem::replace(&mut s.guess, Guess::Over);
+        let target = s.found.as_ref().map(|(_, t)| t.clone());
+        drop(s);
+        let sources: Vec<&str> = texts.iter().map(String::as_str).collect();
+        let fits = |w: &cache::ProjectPayloads| w.parts.len() == n && w.is_for(&sources);
+        // Whether what was loaded ahead is the project's; else the entry
+        // read now, when it is.
+        let (ahead, now) = match guess {
+            Guess::Read(read) => (read.as_ref().is_some_and(fits), None),
+            _ => match (self.cache.get(), &target, n) {
+                (Some(c), Some(t), 1..) => (false, c.read_typed_project(t).filter(fits)),
+                _ => (false, None),
+            },
         };
         let mut s = self.state();
-        match whole {
-            Some(Some(w)) => {
-                for (at, part) in w.parts.into_iter().enumerate() {
-                    s.to_do.push_back(Task::Load(at, w.payload.clone(), part));
+        if !ahead {
+            s.generation += 1;
+            s.to_do.clear();
+            s.loaded.clear();
+            s.read.clear();
+            s.done = 0;
+            let g = s.generation;
+            match now {
+                Some(w) => {
+                    for (at, part) in w.parts.into_iter().enumerate() {
+                        s.to_do
+                            .push_back(Task::Load(g, at, w.payload.clone(), part));
+                    }
+                }
+                None => {
+                    s.project_missing = target.filter(|_| n > 0 && self.cache.get().is_some());
+                    s.to_do.extend(
+                        texts
+                            .into_iter()
+                            .enumerate()
+                            .map(|(at, t)| Task::Read(g, at, t)),
+                    );
                 }
             }
-            _ => {
-                s.whole_missing = whole.is_some();
-                s.to_do.extend(
-                    texts
-                        .into_iter()
-                        .enumerate()
-                        .map(|(at, t)| Task::Read(at, t)),
-                );
-            }
+            s.loaded.resize_with(n, || None);
+            s.read.resize_with(n, || None);
         }
         s.all = Some(n);
-        s.loaded.resize_with(n, || None);
-        s.read.resize_with(n, || None);
         drop(s);
         self.changed.notify_all();
     }
@@ -540,15 +631,19 @@ impl EntriesAhead {
                 let k = typed_reads()?;
                 image::load(&k.layouts, k.t, k.fp, bytes)
             };
-            let (at, got, read) = match task {
-                Task::Read(at, text) => {
+            let (g, at, got, read) = match task {
+                Task::Read(g, at, text) => {
                     let payload = self.cache.get().and_then(|c| c.read_typed(&text));
                     let got = payload.as_deref().and_then(load);
-                    (at, got, payload)
+                    (g, at, got, payload)
                 }
-                Task::Load(at, payload, part) => (at, payload.get(part).and_then(load), None),
+                Task::Load(g, at, payload, part) => (g, at, payload.get(part).and_then(load), None),
             };
             let mut s = self.state();
+            if g != s.generation {
+                // Of an entry found not to be the project's.
+                continue;
+            }
             if let Some(slot) = s.read.get_mut(at)
                 && got.is_some()
             {
@@ -583,11 +678,13 @@ impl EntriesAhead {
         }
     }
 
-    /// When the project's whole entry is wanted: the payload of each
-    /// module's own entry that was read and loaded, by place.
-    fn for_whole(&self) -> Option<Vec<Option<cache::Payload>>> {
+    /// When the project's entry is to be written: the canonical target it
+    /// is found by, and the payload of each module's own entry that was
+    /// read and loaded, by place.
+    fn for_project(&self) -> Option<(String, Vec<Option<cache::Payload>>)> {
         let mut s = self.state();
-        s.whole_missing.then(|| std::mem::take(&mut s.read))
+        let target = s.project_missing.take()?;
+        Some((target, std::mem::take(&mut s.read)))
     }
 }
 
@@ -1037,12 +1134,13 @@ impl Session {
                         unsafe { image::encode(&t.layouts, t.ty, fp, t.get(*i)?) }
                     }
                 });
-                // The entry of the whole project, when it was wanted and
-                // every module's own entry was read (spec/typed.md §6.53):
-                // not in a check that writes entries of its own, which
-                // would take longer, but in the next one.
+                // The project's entry, found by its target, when there was
+                // none for these texts and every module's own entry was read
+                // (spec/typed.md §6.53, §6.54): not in a check that writes
+                // entries of its own, which would take longer, but in the
+                // next one.
                 if entries.is_empty()
-                    && let Some(read) = typed_read.as_ref().and_then(|a| a.for_whole())
+                    && let Some((target, read)) = typed_read.as_ref().and_then(|a| a.for_project())
                 {
                     let modules: Option<Vec<(&str, &[u8])>> = texts
                         .iter()
@@ -1050,7 +1148,7 @@ impl Session {
                         .map(|(t, r)| Some((*t, r.as_deref()?)))
                         .collect();
                     if let Some(modules) = modules.filter(|m| m.len() == texts.len()) {
-                        d.put_typed_whole(&modules);
+                        d.put_typed_project(&target, &modules);
                     }
                 }
             }
@@ -1263,8 +1361,15 @@ fn front_end(
     // (`EntriesAhead`, spec/typed.md §6.53).
     let ahead = (use_cache && !trees && Engine::default_engine().takes_typed())
         .then(|| Arc::new(EntriesAhead::default()));
+    let guess = ahead.clone();
     let run = crate::handoff::spawn("prom-selfhost", Some(STACK_BYTES), move || {
         LARGE_STACK.set(true);
+        // The project's entry, read while the project is read, and its
+        // modules loaded once the selfhost program is ready (spec/typed.md
+        // §6.54).
+        if let Some(a) = &guess {
+            a.guess();
+        }
         let sh = selfhost();
         match Engine::default_engine() {
             // Its machine code put in place: what the run needs first.
@@ -1279,6 +1384,9 @@ fn front_end(
                     .stack_size(64 << 20)
                     .spawn(move || Runtime::new(sh.project, &NoAi).prepare());
             }
+        }
+        if let Some(a) = &guess {
+            a.work();
         }
         let (project, earlier, root, read): Given = given.take();
         let mut s = match use_cache {
@@ -1301,14 +1409,8 @@ fn front_end(
         (project, out)
     })
     .expect("cannot start a thread for the prom checker");
-    let tell = ahead
-        .as_ref()
-        .map(|a| move |root: &Path, text: &str| a.tell(root, text));
-    let (project, earlier, all) = project::load_apart_listing(
-        target,
-        &ParseCache::unread(),
-        tell.as_ref().map(|t| t as project::Told),
-    );
+    let tell = ahead.as_deref().map(|a| a as project::Told);
+    let (project, earlier, all) = project::load_apart_listing(target, &ParseCache::unread(), tell);
     let root = shown_root(&project);
     let files = all.iter().map(|f| file_value(&project.root, f)).collect();
     project_given.give((

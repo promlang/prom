@@ -401,6 +401,36 @@ impl Flow {
     }
 }
 
+/// The hasher of [`Program::by_decl`]: its keys are the places of flows (a
+/// module's number and a declaration's), made by prom and never read from
+/// outside, so mixing the two numbers is enough; SipHash, the default,
+/// takes longer than the lookup it is for (spec/typed.md §6.54).
+#[derive(Default, Clone, Copy)]
+pub(crate) struct DeclHasher(u64);
+
+impl std::hash::Hasher for DeclHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_u64(u64::from(b));
+        }
+    }
+
+    fn write_u64(&mut self, n: u64) {
+        self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+
+    fn write_usize(&mut self, n: usize) {
+        self.write_u64(n as u64);
+    }
+}
+
+/// Flows by module and declaration ([`Program::by_decl`]).
+pub(crate) type DeclMap = HashMap<(usize, usize), u32, std::hash::BuildHasherDefault<DeclHasher>>;
+
 /// The TIR of every flow of a project, made ready for this engine, with
 /// the layouts of its types. Made once per project ([`Runtime::typed_program`])
 /// and kept with it.
@@ -409,7 +439,7 @@ pub(crate) struct Program {
     pub layouts: Arc<Layouts>,
     pub flows: Vec<Flow>,
     /// Each flow's number, by module and declaration (where a run starts).
-    by_decl: HashMap<(usize, usize), u32>,
+    by_decl: DeclMap,
     /// For each type that a value given to an input is checked against
     /// (`FromDyn` of an input), today's shape of it (by `TypeId`).
     schemas: Vec<Option<Schema>>,
@@ -1895,7 +1925,7 @@ impl<'p> Runtime<'p, '_> {
         modes: Option<Vec<Mode>>,
     ) -> Program {
         let p = self.p;
-        let by_decl: HashMap<(usize, usize), u32> = tirs
+        let by_decl: DeclMap = tirs
             .iter()
             .enumerate()
             .map(|(k, t)| ((t.module, t.decl), k as u32))

@@ -83,9 +83,10 @@ impl<'p> Runtime<'p, '_> {
                     };
                     std::ptr::write(out as *mut Text, t);
                 }
-                // Most texts are ASCII, which normalizing leaves as they are
-                // (as today's `normalize` gives a text already in NFC).
-                KFn::Normalize if fl.text(fr, a[0]).as_str().is_ascii() => {
+                // Most texts are ASCII, which normalizing or decomposing
+                // leaves as they are (as today's `normalize` gives a text
+                // already in NFC, and `decomposed` one already in NFD).
+                KFn::Normalize | KFn::Decompose if fl.text(fr, a[0]).as_str().is_ascii() => {
                     std::ptr::write(out as *mut Text, fl.text(fr, a[0]).clone());
                 }
                 // `split`, `lines`, `trim` and `join` on typed texts: what

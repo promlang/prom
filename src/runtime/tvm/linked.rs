@@ -494,7 +494,7 @@ fn empty_program() -> Program {
     Program {
         layouts: Arc::new(Layouts::with_closed(&crate::types::Types::default(), &[])),
         flows: vec![],
-        by_decl: HashMap::new(),
+        by_decl: DeclMap::default(),
         schemas: vec![],
         made_us: 0,
         kept: false,
@@ -633,7 +633,7 @@ pub(crate) fn read(bytes: &'static [u8]) -> Option<Read> {
     }
     let all: Arc<[u32]> = all.into();
     let mut flows = Vec::with_capacity(n);
-    let mut by_decl = HashMap::with_capacity(n);
+    let mut by_decl = DeclMap::with_capacity_and_hasher(n, Default::default());
     for (k, (module, decl, words, mode, (at, nc), [nt, nr, na])) in entries.into_iter().enumerate()
     {
         let callees = Piece::part(&all, at, nc);
