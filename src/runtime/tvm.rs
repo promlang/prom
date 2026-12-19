@@ -67,8 +67,11 @@ mod keep_tests;
 #[cfg(test)]
 mod tests;
 
-/// A register as the engine reaches it.
+/// A register as the engine reaches it. Three `u32`s: the registers of the
+/// program linked into prom are used where they are in the binary
+/// (`linked::read_slots`, spec/typed.md §6.53).
 #[derive(Clone, Copy, Debug)]
+#[repr(C)]
 pub(crate) struct Slot {
     /// Its offset in the frame.
     at: u32,
@@ -1365,6 +1368,16 @@ impl<'p> Runtime<'p, '_> {
             .decls
             .iter()
             .position(|d| matches!(d, Decl::Record(r) if r.name.name == name))?;
+        self.typed_record_at(m, decl)
+    }
+
+    /// [`Runtime::typed_record`] of the record that is declaration `decl`
+    /// of module `m`.
+    pub(crate) fn typed_record_at(
+        &self,
+        m: usize,
+        decl: usize,
+    ) -> Option<(TypeId, &'p Arc<Layouts>)> {
         // A program linked into prom knows its records without its table
         // (spec/typed.md §6.51).
         if self.p.shapes.linked().is_some()
@@ -1957,6 +1970,45 @@ impl<'p> Runtime<'p, '_> {
         &mut self,
         m: usize,
         flow: &'p FlowDecl,
+        inputs: Vec<Option<Value>>,
+    ) -> Result<Value, Halt> {
+        let decl = self.p.modules[m]
+            .ast
+            .decls
+            .iter()
+            .position(|d| matches!(d, Decl::Flow(f) if std::ptr::eq(f, flow)))
+            .expect("the flow is declared in its module");
+        self.typed_run_at(m, decl, Some(flow), inputs)
+    }
+
+    /// The inputs of the flow that is declaration `decl` of module `m` in
+    /// the typed program, in order, taken from `given` by their names;
+    /// `None` when the program has no such flow.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn typed_inputs_at(
+        &self,
+        m: usize,
+        decl: usize,
+        given: &mut HashMap<String, Value>,
+    ) -> Option<Vec<Option<Value>>> {
+        let prog = self.typed_program();
+        let fl = &prog.flows[*prog.by_decl.get(&(m, decl))? as usize];
+        Some(
+            fl.bridge_inputs()
+                .iter()
+                .map(|(name, ..)| given.remove(name))
+                .collect(),
+        )
+    }
+
+    /// [`Runtime::typed_run`] of declaration `decl` of module `m`, which is
+    /// `flow` when given: the declaration is read only for a run on the
+    /// dynamic engine of a project not linked into prom.
+    pub(super) fn typed_run_at(
+        &mut self,
+        m: usize,
+        decl: usize,
+        flow: Option<&'p FlowDecl>,
         mut inputs: Vec<Option<Value>>,
     ) -> Result<Value, Halt> {
         let (given, take) = match self.depth {
@@ -1964,12 +2016,6 @@ impl<'p> Runtime<'p, '_> {
             _ => (None, None),
         };
         let prog = self.typed_program();
-        let decl = self.p.modules[m]
-            .ast
-            .decls
-            .iter()
-            .position(|d| matches!(d, Decl::Flow(f) if std::ptr::eq(f, flow)))
-            .expect("the flow is declared in its module");
         let fl = &prog.flows[prog.by_decl[&(m, decl)] as usize];
         // What was given typed is written into the input made typed when
         // the flow runs typed with the layouts it was loaded with; else it
@@ -2057,10 +2103,18 @@ impl<'p> Runtime<'p, '_> {
         &mut self,
         m: usize,
         decl: usize,
-        flow: &'p FlowDecl,
+        flow: Option<&'p FlowDecl>,
         inputs: Vec<Option<Value>>,
     ) -> Result<Value, Halt> {
         let Some(l) = self.p.shapes.linked() else {
+            let p: &'p Project = self.p;
+            let flow = match flow {
+                Some(f) => f,
+                None => match &p.modules[m].ast.decls[decl] {
+                    Decl::Flow(f) => f,
+                    _ => unreachable!("a flow of the program"),
+                },
+            };
             return self.vm_run(m, flow, inputs);
         };
         let whole = (l.whole)();

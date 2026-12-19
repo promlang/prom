@@ -178,7 +178,7 @@ pub(crate) fn compile(
 /// linked into prom from `code` on: every flow's code in place before the
 /// first runs. `None` when `bytes` are not that (the program is then
 /// compiled as any other).
-pub(in crate::runtime) fn read(bytes: &[u8], code: &'static u8) -> Option<Native> {
+pub(in crate::runtime) fn read(bytes: &'static [u8], code: &'static u8) -> Option<Native> {
     let started = Instant::now();
     let mut r = Reader::new(bytes);
     let n = r.len()?;
@@ -187,16 +187,19 @@ pub(in crate::runtime) fn read(bytes: &[u8], code: &'static u8) -> Option<Native
     // inputs are passed, in `passes`.
     let mut all: Vec<u32> = vec![];
     let mut passes: Vec<Pass> = vec![];
-    let (mut flows, mut pools, mut calls, mut fns, mut consts) = (
-        Vec::with_capacity(n),
+    let (mut flows, mut calls, mut fns, mut consts) = (
         Vec::with_capacity(n),
         Vec::with_capacity(n),
         Vec::with_capacity(n),
         Vec::with_capacity(n),
     );
+    // The texts among the constants, made together once every flow is
+    // read: (flow, place among its constants, string).
+    let mut texts: Vec<(usize, usize, &'static str)> = vec![];
+    let mut flow_texts: Vec<(usize, &'static str)> = vec![];
     let (mut inline, mut kernel, mut interpreted) = (0, 0, 0);
     let uint = |r: &mut Reader| usize::try_from(r.uint()?).ok();
-    for _ in 0..n {
+    for k in 0..n {
         let words = uint(&mut r)?;
         let nc = r.len()?;
         let at = all.len();
@@ -225,9 +228,8 @@ pub(in crate::runtime) fn read(bytes: &[u8], code: &'static u8) -> Option<Native
             return None;
         }
         calls.push((at, np, arity, word));
-        let k = keep::decode_konsts(&mut r)?;
-        pools.push(codegen::pool_of(&k));
-        consts.push(k);
+        consts.push(keep::decode_konsts_in_binary(&mut r, &mut flow_texts)?);
+        texts.extend(flow_texts.drain(..).map(|(i, s)| (k, i, s)));
         fns.push(match r.u8()? {
             0 => {
                 interpreted += 1;
@@ -248,6 +250,22 @@ pub(in crate::runtime) fn read(bytes: &[u8], code: &'static u8) -> Option<Native
     if !r.at_end() {
         return None;
     }
+    // The texts made in one block, their strings those of the binary; the
+    // pools of all flows in one block too (spec/typed.md §6.53).
+    let strs: Vec<&'static str> = texts.iter().map(|&(_, _, s)| s).collect();
+    for ((k, i, _), t) in texts.into_iter().zip(Text::in_binary(&strs)) {
+        consts[k][i] = crate::runtime::tir::Konst::Text(t);
+    }
+    let mut words = vec![];
+    let starts: Vec<usize> = consts
+        .iter()
+        .map(|k| {
+            let at = words.len();
+            codegen::pool_into(k, &mut words);
+            at
+        })
+        .collect();
+    let pools = vec![Pool { words, at: vec![] }];
     let passes: std::sync::Arc<[Pass]> = passes.into();
     let calls = calls
         .into_iter()
@@ -255,7 +273,14 @@ pub(in crate::runtime) fn read(bytes: &[u8], code: &'static u8) -> Option<Native
         .collect();
     let compiled = fns.iter().flatten().count();
     let shape: Vec<(usize, &[u32])> = flows.iter().map(|(w, c)| (*w, &all[c.clone()])).collect();
-    let native = native_of(&shape, pools, calls, fns, consts);
+    let native = native_of(
+        &shape,
+        pools,
+        |p, k| p[0].words.as_ptr().wrapping_add(starts[k]),
+        calls,
+        fns,
+        consts,
+    );
     native.ready.store(true, Ordering::Release);
     super::super::super::native::note_typed(
         compiled,

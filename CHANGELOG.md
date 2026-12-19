@@ -119,6 +119,26 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   (0.65 to 0.80 ms over on `examples/shop`, 1.0 to 1.4 on `examples/`):
   §6.52 says what is left. The binary is
   139 KB larger; no cache format changed.
+- `prom check --selfhost` starts nearer the Rust front end again
+  (PROM-120, M9 T53; spec/typed.md §6.53). No declarations are decoded:
+  the flow a check runs and the record it is given are found by name in
+  the image linked into prom; the texts among the machine code's
+  constants are those of the binary, not copied, and made in one block,
+  as are the pools; the layouts' field names are those of the binary;
+  each flow's registers are used where they are in the binary; the typed
+  cache entries of a project's files are also kept in one entry
+  (`selfhost-typeds`, as `asts` is for the Rust parser), written by the
+  check after the one that wrote each file's, and loaded on two threads.
+  On an Apple M1 Max (load 9, alternated, best / median): `examples/shop`
+  warm 4.90 / 5.61 → 4.86 / 5.51 ms (150 rounds; the Rust front end 4.25
+  / 4.86), with empty caches 6.03 / 6.88 → 5.85 / 6.53; `examples/` warm
+  6.18 / 6.93 → 6.06 / 6.80 (the Rust front end 5.19 to 5.24 / 5.77 to
+  5.85); from `main` to its end 0.82 → 0.70 ms on `examples/shop`, 2.07 →
+  1.96 on `examples/`; 0.5 MB less memory touched. Within 0.5 ms of the
+  Rust front end is still not reached (0.59 ms over on `examples/shop`,
+  0.87 to 0.95 on `examples/`): §6.53 says what is left. The image's
+  format is 4; the binary is 165 KB larger; no format of the existing
+  cache entries changed.
 
 ### Deprecated
 

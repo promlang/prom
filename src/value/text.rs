@@ -116,6 +116,9 @@ pub(super) struct TextData {
     /// code knows how far past a view it may read (several characters of
     /// an ASCII text at once). Set again whenever `s` changes.
     size: usize,
+    /// The string, owned; empty for a string that is part of the binary
+    /// ([`Text::in_binary`]), which `bytes` and `size` say alone. Read it
+    /// with [`TextData::str`].
     pub(super) s: String,
     ascii: bool,
     /// For a string that is not all ASCII: the byte offset of each character,
@@ -124,19 +127,28 @@ pub(super) struct TextData {
 }
 
 impl TextData {
+    /// The whole string.
+    #[inline]
+    pub(super) fn str(&self) -> &str {
+        // SAFETY: `bytes` and `size` are those of `s` (set again whenever
+        // it changes), or of a string of the binary, never freed; UTF-8
+        // either way.
+        unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(self.bytes, self.size)) }
+    }
+
     /// The byte offset of character number `c` (counted from 0).
     fn byte_of(&self, c: usize) -> usize {
         if self.ascii {
             return c;
         }
-        self.index.get_or_init(|| char_starts(&self.s))[c]
+        self.index.get_or_init(|| char_starts(self.str()))[c]
     }
 
     /// How many characters the string has (for one that is not all ASCII:
     /// the last place of the index).
     fn byte_of_len(&self) -> usize {
         if self.ascii {
-            return self.s.len();
+            return self.size;
         }
         self.byte_of(0);
         self.index.get().map_or(0, |i| i.len() - 1)
@@ -309,18 +321,39 @@ impl Text {
         t
     }
 
-    /// [`Text::constant`] for a program made once per process (the one
-    /// linked into prom, spec/typed.md §6.52): never counted nor freed, but
-    /// not looked for among the others first, nor kept with them.
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    pub(crate) fn immortal(s: &str) -> Text {
-        if let Some(t) = Text::short(s) {
-            return t;
+    /// Texts of strings that are part of the binary (the constants of the
+    /// program linked into prom, made once per process, spec/typed.md
+    /// §6.53), in order: never counted nor freed, as [`Text::constant`]
+    /// makes them, but not looked for among the others first, nor kept with
+    /// them; their strings not copied, and the counted strings of the long
+    /// ones made in one block, kept for the rest of the process.
+    #[cfg_attr(not(prom_native), allow(dead_code))]
+    pub(crate) fn in_binary(strs: &[&'static str]) -> Vec<Text> {
+        let long = strs.iter().filter(|s| s.len() > INLINE).count();
+        let mut data: Vec<TextData> = Vec::with_capacity(long);
+        for s in strs.iter().filter(|s| s.len() > INLINE) {
+            data.push(TextData {
+                count: AtomicIsize::new(count::IMMORTAL),
+                bytes: s.as_ptr(),
+                size: s.len(),
+                s: String::new(),
+                ascii: s.is_ascii(),
+                index: OnceLock::new(),
+            });
         }
-        let t = Text::from(s);
-        // SAFETY: a new string, held once (by `t`), seen by no other thread.
-        unsafe { (*t.data).count.as_ptr().write(count::IMMORTAL) };
-        t
+        // Never freed: values made from these texts may outlive anything.
+        let data: &'static [TextData] = Box::leak(data.into_boxed_slice());
+        let mut next = data.iter();
+        strs.iter()
+            .map(|s| match Text::short(s) {
+                Some(t) => t,
+                None => {
+                    let d = next.next().expect("one for each long string");
+                    let char_end = if d.ascii { s.len() } else { char_count(s) };
+                    Text::view_of(d, [0, offset(s.len()), 0, offset(char_end)])
+                }
+            })
+            .collect()
     }
 
     /// Whether the text is never counted: kept in the value, or a view of
@@ -408,7 +441,7 @@ impl Text {
     #[inline(always)]
     pub fn as_str(&self) -> &str {
         match self.view() {
-            Some(v) => &v.data.s[v.start as usize..v.end as usize],
+            Some(v) => &v.data.str()[v.start as usize..v.end as usize],
             // SAFETY: the bytes were copied from a whole `str`
             // (`Text::inline`), so they are valid UTF-8; at most `INLINE`
             // of them, after the two bytes of lengths (read without a
@@ -504,7 +537,7 @@ impl Text {
             let from = from.min(to);
             if to - from <= INLINE {
                 let (b, e) = (v.start as usize + from, v.start as usize + to);
-                let bytes = &v.data.s.as_bytes()[b..e];
+                let bytes = &v.data.str().as_bytes()[b..e];
                 // SAFETY: ASCII bytes are a whole UTF-8 string.
                 return Text::inline(unsafe { std::str::from_utf8_unchecked(bytes) }, to - from);
             }
@@ -550,7 +583,7 @@ impl Text {
             (v.data.byte_of(cs), v.data.byte_of(ce))
         };
         if e - b <= INLINE {
-            return Text::inline(&v.data.s[b..e], ce - cs);
+            return Text::inline(&v.data.str()[b..e], ce - cs);
         }
         Text::view_of(
             self.data_counted(),
@@ -747,9 +780,7 @@ impl Text {
     /// so that keeping it (a key of a table) does not keep the whole string.
     pub fn compact(self) -> Text {
         match self.view() {
-            Some(v) if v.start != 0 || v.end as usize != v.data.s.len() => {
-                Text::from(self.as_str())
-            }
+            Some(v) if v.start != 0 || v.end as usize != v.data.size => Text::from(self.as_str()),
             _ => self,
         }
     }
@@ -762,7 +793,7 @@ impl Text {
             return;
         }
         match self.view() {
-            Some(v) if v.start == 0 && v.end as usize == v.data.s.len() => {
+            Some(v) if v.start == 0 && v.end as usize == v.data.size => {
                 let char_end = v.char_end as usize;
                 // SAFETY: `data` holds one count of the string (see `view`);
                 // held once, no other view sees it, and it may be changed.
@@ -816,7 +847,7 @@ impl Text {
     /// length of that whole string.
     #[cfg(test)]
     pub(super) fn shared_len(&self) -> Option<usize> {
-        self.view().map(|v| v.data.s.len())
+        self.view().map(|v| v.data.size)
     }
 
     /// For typed images (`crate::typed::image`): the address of the shared
@@ -824,7 +855,7 @@ impl Text {
     /// text kept in the value.
     pub(crate) fn shared_whole(&self) -> Option<(usize, &str)> {
         self.view()
-            .map(|v| ((v.data as *const TextData).addr(), v.data.s.as_str()))
+            .map(|v| ((v.data as *const TextData).addr(), v.data.str()))
     }
 }
 
@@ -871,13 +902,13 @@ impl KeptString {
         let (start, end, char_start, char_end) = (at(0), at(1), at(2), at(3));
         // SAFETY: made in `new`, freed only by `drop`.
         let d = unsafe { self.0.as_ref() };
-        if start > end || end > d.s.len() || char_start > char_end {
+        if start > end || end > d.size || char_start > char_end {
             return false;
         }
         if d.ascii {
             return char_start == start && char_end == end;
         }
-        if !d.s.is_char_boundary(start) || !d.s.is_char_boundary(end) {
+        if !d.str().is_char_boundary(start) || !d.str().is_char_boundary(end) {
             return false;
         }
         // The index has an offset for each character, then the length.
@@ -1005,6 +1036,43 @@ impl fmt::Display for Text {
 #[cfg(test)]
 mod tests {
     use super::{INLINE, TEXT_BYTES_AT, Text, char_starts, find_byte};
+
+    /// Texts of strings of the binary are the texts of those strings,
+    /// never counted, their strings not copied, read character by
+    /// character as any other (spec/typed.md §6.53).
+    #[test]
+    fn texts_in_the_binary_are_the_texts() {
+        static STRS: [&str; 4] = [
+            "short",
+            "a text longer than fourteen bytes",
+            "",
+            "dài hơn mười bốn byte, có dấu",
+        ];
+        // Kept for the rest of the process, as the program linked into
+        // prom keeps them (they are never freed).
+        static MADE: std::sync::OnceLock<Vec<Text>> = std::sync::OnceLock::new();
+        let made = MADE.get_or_init(|| Text::in_binary(&STRS));
+        assert_eq!(made.len(), STRS.len());
+        for (t, s) in made.iter().zip(STRS) {
+            assert_eq!(t.as_str(), s);
+            assert_eq!(*t, Text::from(s));
+            assert!(t.is_uncounted());
+            let copy = t.clone();
+            assert_eq!(copy.as_str(), s);
+            drop(copy);
+            assert_eq!(t.char_len(), s.chars().count());
+            if let Some((_, whole)) = t.shared_whole() {
+                assert_eq!(whole, s);
+                assert_eq!(whole.as_ptr(), s.as_ptr(), "not copied");
+            }
+        }
+        assert_eq!(made[3].chars_range(0, 3).as_str(), "dài");
+        assert_eq!(made[3].chars_range(8, 30).as_str(), "mười bốn byte, có dấu");
+        let mut more = made[1].clone();
+        more.push_str("!");
+        assert_eq!(more.as_str(), "a text longer than fourteen bytes!");
+        assert_eq!(made[1].as_str(), STRS[1]);
+    }
 
     /// Two texts of at most 14 bytes have the same words exactly when they
     /// are the same, whether kept in place or views of a longer string; a

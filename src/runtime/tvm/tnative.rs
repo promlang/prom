@@ -2581,7 +2581,14 @@ fn make_native(prog: &Program) -> Native {
         .collect();
     let code = vec![None; prog.flows.len()];
     let flows: Vec<(usize, &[u32])> = prog.flows.iter().map(|f| (f.words, &*f.callees)).collect();
-    native_of(&flows, pools, calls, code, vec![])
+    native_of(
+        &flows,
+        pools,
+        |p, k| p[k].words.as_ptr(),
+        calls,
+        code,
+        vec![],
+    )
 }
 
 /// The compiled program of `prog`, its flows' pools and calls made, and
@@ -2590,6 +2597,7 @@ fn make_native(prog: &Program) -> Native {
 fn native_of(
     flows: &[(usize, &[u32])],
     pools: Vec<Pool>,
+    pool_of: impl Fn(&[Pool], usize) -> *const W,
     calls: Vec<(Piece<Pass>, usize, bool)>,
     code: Vec<Option<TFn>>,
     consts: Vec<Vec<crate::runtime::tir::Konst>>,
@@ -2600,7 +2608,7 @@ fn native_of(
         .map(|(k, &(words, _))| Env {
             code: AtomicUsize::new(code[k].unwrap_or(INTERP[calls[k].1]) as usize),
             words: words as u64,
-            pool: pools[k].words.as_ptr(),
+            pool: pool_of(&pools, k),
             callees: std::ptr::null(),
             flow: k as u32,
             compiled: AtomicBool::new(code[k].is_some()),

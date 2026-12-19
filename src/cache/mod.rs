@@ -477,10 +477,8 @@ impl SelfhostCache {
         got
     }
 
-    /// The payload of the typed entry of `source`, read but not loaded:
-    /// by the thread that loads the project, while the thread that checks
-    /// it loads the entries read before ([`SelfhostCache::load_typed_each`],
-    /// spec/typed.md §6.52).
+    /// The payload of the typed entry of `source`, read but not loaded
+    /// (spec/typed.md §6.53).
     pub(crate) fn read_typed(&self, source: &str) -> Option<Payload> {
         read_entry(
             &entry_path(&self.dir, TYPED, &self.key, source),
@@ -489,25 +487,12 @@ impl SelfhostCache {
         )
     }
 
-    /// [`SelfhostCache::get_typed_all`] of `n` sources whose payloads
-    /// another thread reads ([`SelfhostCache::read_typed`]) and hands over
-    /// in `payloads` with their places, each loaded by `load` as it comes.
-    /// A source whose payload does not come is not found.
-    pub(crate) fn load_typed_each<T>(
-        &self,
-        n: usize,
-        payloads: impl Iterator<Item = (usize, Option<Payload>)>,
-        load: impl Fn(&[u8]) -> Option<T>,
-    ) -> Vec<Option<T>> {
-        let mut got: Vec<Option<T>> = (0..n).map(|_| None).collect();
-        for (i, p) in payloads.take(n) {
-            if let (Some(g), Some(p)) = (got.get_mut(i), p) {
-                *g = load(&p);
-            }
-        }
-        let found = got.iter().filter(|g| g.is_some()).count();
-        self.hits.fetch_add(found, Ordering::Relaxed);
-        got
+    /// Counts `n` sources found typed by other means than
+    /// [`SelfhostCache::get_typed_all`]: read with
+    /// [`SelfhostCache::read_typed`] as the project was read
+    /// (spec/typed.md §6.53).
+    pub(crate) fn found(&self, n: usize) {
+        self.hits.fetch_add(n, Ordering::Relaxed);
     }
 
     /// Writes the typed entry of each source and its value, its payload
@@ -530,6 +515,49 @@ impl SelfhostCache {
         );
     }
 
+    /// The typed entry of a whole project whose modules' texts are
+    /// `sources`, in order (spec/typed.md §6.53): one file for all, as the
+    /// parse cache keeps the trees of a project (`asts`). The payload of
+    /// each module, if it is there and whole.
+    pub(crate) fn read_typed_whole(&self, sources: &[&str]) -> Option<WholePayloads> {
+        let all = whole_text(sources);
+        let path = entry_path(&self.dir, TYPED_WHOLE, &self.key, &all);
+        let payload = read_entry(&path, &self.key, &all)?;
+        let mut r = bytes::Reader::new(&payload);
+        if r.len()? != sources.len() {
+            return None;
+        }
+        let mut parts = Vec::with_capacity(sources.len());
+        let start = payload.as_ptr().addr();
+        for _ in sources {
+            let n = r.len()?;
+            let part = r.bytes(n)?;
+            let at = part.as_ptr().addr() - start;
+            parts.push(at..at + n);
+        }
+        r.at_end().then_some(WholePayloads {
+            payload: Arc::new(payload),
+            parts,
+        })
+    }
+
+    /// Writes the typed entry of a whole project ([`read_typed_whole`]):
+    /// each module's text and payload, in order.
+    ///
+    /// [`read_typed_whole`]: SelfhostCache::read_typed_whole
+    pub(crate) fn put_typed_whole(&self, modules: &[(&str, &[u8])]) {
+        let sources: Vec<&str> = modules.iter().map(|(s, _)| *s).collect();
+        let all = whole_text(&sources);
+        let mut w = bytes::Writer::default();
+        w.len(modules.len());
+        for (_, payload) in modules {
+            w.len(payload.len());
+            w.buf.extend_from_slice(payload);
+        }
+        let path = entry_path(&self.dir, TYPED_WHOLE, &self.key, &all);
+        write_entry(&path, &self.key, &all, &w.buf);
+    }
+
     /// How many files were found in the cache, and how many were not.
     pub fn stats(&self) -> (usize, usize) {
         (
@@ -542,6 +570,32 @@ impl SelfhostCache {
 /// The kind of the typed entries of [`SelfhostCache`].
 #[cfg(not(target_arch = "wasm32"))]
 const TYPED: &str = "selfhost-typed";
+
+/// The kind of the typed entries of whole projects
+/// ([`SelfhostCache::read_typed_whole`]).
+#[cfg(not(target_arch = "wasm32"))]
+const TYPED_WHOLE: &str = "selfhost-typeds";
+
+/// The texts of a project's modules as one, for the key of an entry of
+/// the whole project: each text after its length, as `asts` has them.
+#[cfg(not(target_arch = "wasm32"))]
+fn whole_text(sources: &[&str]) -> String {
+    let mut all = String::with_capacity(sources.iter().map(|s| s.len() + 8).sum());
+    for t in sources {
+        all.push_str(&t.len().to_string());
+        all.push('\n');
+        all.push_str(t);
+    }
+    all
+}
+
+/// The payloads of the modules of a project read from one entry
+/// ([`SelfhostCache::read_typed_whole`]): where each is in the entry's.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct WholePayloads {
+    pub payload: Arc<Payload>,
+    pub parts: Vec<std::ops::Range<usize>>,
+}
 
 /// How many bytes of source text [`on_threads`] works through on the
 /// thread that asks, when it has a large stack, rather than on threads of
@@ -929,6 +983,45 @@ mod tests {
         for s in ["a", "b", "c"] {
             assert_eq!(c.get(s), None);
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The typed entry of a whole project gives back each module's
+    /// payload, for the same texts in the same order only; a cut entry is
+    /// a miss (spec/typed.md §6.53).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_entry_of_a_whole_project_is_its_modules() {
+        let dir = crate::test_temp::TempDir::new("prom-selfhost-whole");
+        let c = SelfhostCache::with_key(&dir, "k");
+        let sources = ["flow a:\n", "flow b:\n", ""];
+        let payloads: [&[u8]; 3] = [b"first", b"", b"third payload"];
+        assert!(c.read_typed_whole(&sources).is_none());
+        let modules: Vec<(&str, &[u8])> = sources.iter().copied().zip(payloads).collect();
+        c.put_typed_whole(&modules);
+        let w = c.read_typed_whole(&sources).expect("written");
+        let got: Vec<&[u8]> = w.parts.iter().map(|r| &w.payload[r.clone()]).collect();
+        assert_eq!(got, payloads);
+        // Other texts, or the same in another order, or fewer: no entry.
+        assert!(
+            c.read_typed_whole(&["flow a:\n", "flow b:\n", "x"])
+                .is_none()
+        );
+        assert!(
+            c.read_typed_whole(&["flow b:\n", "flow a:\n", ""])
+                .is_none()
+        );
+        assert!(c.read_typed_whole(&sources[..2]).is_none());
+        // Texts that run together otherwise are told apart by their lengths.
+        assert!(
+            c.read_typed_whole(&["flow a:\nflow b:\n", "", ""])
+                .is_none()
+        );
+        let all = whole_text(&sources);
+        let path = entry_path(&dir, TYPED_WHOLE, "k", &all);
+        let bytes = std::fs::read(&path).unwrap();
+        std::fs::write(&path, &bytes[..bytes.len() - 1]).unwrap();
+        assert!(c.read_typed_whole(&sources).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

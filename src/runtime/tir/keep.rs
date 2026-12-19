@@ -329,13 +329,22 @@ pub(crate) fn encode_konsts(w: &mut Writer, consts: &[Konst]) -> Option<()> {
 }
 
 /// The constants [`encode_konsts`] wrote, of the program linked into prom
-/// (made once per process: its texts are [`Text::immortal`]).
+/// (made once per process), read where they are in the binary: each text
+/// left empty, its string pushed on `texts` with its place among the
+/// constants, to be made with the others at once ([`Text::in_binary`],
+/// spec/typed.md §6.53).
 #[cfg_attr(not(prom_native), allow(dead_code))]
-pub(crate) fn decode_konsts(r: &mut Reader) -> Option<Vec<Konst>> {
+pub(crate) fn decode_konsts_in_binary(
+    r: &mut Reader<'static>,
+    texts: &mut Vec<(usize, &'static str)>,
+) -> Option<Vec<Konst>> {
     let n = r.len()?;
     let mut out = Vec::with_capacity(room(n));
-    for _ in 0..n {
-        out.push(read_konst_as(r, Text::immortal)?);
+    for i in 0..n {
+        out.push(read_konst_as(r, &mut |s| {
+            texts.push((i, s));
+            Text::from("")
+        })?);
     }
     Some(out)
 }
@@ -1168,11 +1177,11 @@ fn konst(w: &mut Writer, k: &Konst) -> Option<()> {
 }
 
 fn read_konst(r: &mut Reader) -> Option<Konst> {
-    read_konst_as(r, Text::constant)
+    read_konst_as(r, &mut |s| Text::constant(s))
 }
 
 /// [`read_konst`], each text made by `text`.
-fn read_konst_as(r: &mut Reader, text: fn(&str) -> Text) -> Option<Konst> {
+fn read_konst_as<'a>(r: &mut Reader<'a>, text: &mut impl FnMut(&'a str) -> Text) -> Option<Konst> {
     Some(match r.u8()? {
         0 => Konst::Int(r.int()?),
         1 => Konst::Num(r.f64()?),

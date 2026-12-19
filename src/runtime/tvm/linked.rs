@@ -34,8 +34,8 @@ use std::sync::OnceLock;
 #[cfg(not(target_arch = "wasm32"))]
 struct Source {
     bytes: &'static [u8],
-    /// Each register's type and offset in the frame, apart from the TIR
-    /// (spec/typed.md §6.51).
+    /// Each register as the engines reach it, apart from the TIR
+    /// (spec/typed.md §6.51), in place ([`read_slots`], §6.53).
     regs: &'static [u8],
     module: usize,
     decl: usize,
@@ -107,17 +107,37 @@ impl std::fmt::Debug for LazyTir {
 
 /// A flow's registers as the engines reach them: made with the flow, or
 /// read from the binary the first time they are needed (only the
-/// registers of its TIR are read).
+/// registers of its TIR are read), where they are in it when they can be
+/// (spec/typed.md §6.53).
 pub(crate) struct LazySlots {
-    slots: OnceLock<Box<[Slot]>>,
+    slots: OnceLock<Slots>,
     #[cfg(not(target_arch = "wasm32"))]
     from: Option<Source>,
+}
+
+/// A flow's registers: made, or in the binary.
+pub(super) enum Slots {
+    Made(Box<[Slot]>),
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    InBinary(&'static [Slot]),
+}
+
+impl Deref for Slots {
+    type Target = [Slot];
+
+    #[inline]
+    fn deref(&self) -> &[Slot] {
+        match self {
+            Slots::Made(s) => s,
+            Slots::InBinary(s) => s,
+        }
+    }
 }
 
 impl LazySlots {
     pub(crate) fn ready(slots: Box<[Slot]>) -> LazySlots {
         LazySlots {
-            slots: OnceLock::from(slots),
+            slots: OnceLock::from(Slots::Made(slots)),
             #[cfg(not(target_arch = "wasm32"))]
             from: None,
         }
@@ -156,7 +176,14 @@ impl Deref for LazySlots {
 impl DerefMut for LazySlots {
     fn deref_mut(&mut self) -> &mut [Slot] {
         let _ = &**self;
-        self.slots.get_mut().expect("read just now")
+        let slots = self.slots.get_mut().expect("read just now");
+        if let Slots::InBinary(s) = slots {
+            *slots = Slots::Made((*s).into());
+        }
+        match slots {
+            Slots::Made(s) => s,
+            Slots::InBinary(_) => unreachable!("made just now"),
+        }
     }
 }
 
@@ -257,26 +284,86 @@ impl LinkedTypes {
     }
 }
 
-/// A flow's registers as [`write`] writes them apart from its TIR: how
-/// many, then the type and the offset of each.
+/// The size in bytes of a register as [`write`] writes it: its offset in
+/// the frame, the size of its type's layout and its type, as [`Slot`] has
+/// them (`u32`, little-endian).
 #[cfg(not(target_arch = "wasm32"))]
-fn read_slots(bytes: &[u8], layouts: &Layouts) -> Option<Box<[Slot]>> {
-    let r = &mut Reader::new(bytes);
-    let n = r.len()?;
-    let mut out = Vec::with_capacity(n);
-    for _ in 0..n {
-        let ty = TypeId(r.u32()?);
-        let at = r.u32()?;
-        if ty.0 as usize >= layouts.len() {
+const SLOT_BYTES: usize = 12;
+
+#[cfg(not(target_arch = "wasm32"))]
+const _: () =
+    assert!(std::mem::size_of::<Slot>() == SLOT_BYTES && std::mem::align_of::<Slot>() == 4);
+
+/// A flow's registers as [`write`] writes them apart from its TIR: how
+/// many bytes of padding, those bytes, then each register as [`Slot`] has
+/// it ([`SLOT_BYTES`]), so that they start at a multiple of 4 in the
+/// binary and are used where they are (spec/typed.md §6.53). Each is
+/// checked against the layouts; when they are not at such a place (bytes
+/// not linked into prom), they are copied.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn read_slots(bytes: &'static [u8], layouts: &Layouts) -> Option<Slots> {
+    let (&pad, rest) = bytes.split_first()?;
+    let regs = rest.get(usize::from(pad)..)?;
+    if regs.len() % SLOT_BYTES != 0 {
+        return None;
+    }
+    let word = |i: usize, k: usize| {
+        let at = i * SLOT_BYTES + 4 * k;
+        u32::from_le_bytes([regs[at], regs[at + 1], regs[at + 2], regs[at + 3]])
+    };
+    let n = regs.len() / SLOT_BYTES;
+    for i in 0..n {
+        let ty = word(i, 2) as usize;
+        if ty >= layouts.len() || layouts.get(TypeId(ty as u32)).size != word(i, 1) as usize {
             return None;
         }
-        out.push(Slot {
-            at,
-            size: layouts.get(ty).size as u32,
-            ty,
-        });
     }
-    r.at_end().then_some(out.into())
+    if cfg!(target_endian = "little") && regs.as_ptr().addr() % std::mem::align_of::<Slot>() == 0 {
+        // SAFETY: `Slot` is three `u32`s (`repr(C)`, no padding, checked
+        // above), the bytes are as many registers, little-endian on a
+        // little-endian machine, aligned as `Slot`, part of the binary and
+        // never changed; each is a register the layouts have.
+        let slots = unsafe { std::slice::from_raw_parts(regs.as_ptr().cast::<Slot>(), n) };
+        return Some(Slots::InBinary(slots));
+    }
+    let made: Box<[Slot]> = (0..n)
+        .map(|i| Slot {
+            at: word(i, 0),
+            size: word(i, 1),
+            ty: TypeId(word(i, 2)),
+        })
+        .collect();
+    Some(Slots::Made(made))
+}
+
+/// The bytes [`read_slots`] reads of `slots`, written `at` bytes from a
+/// multiple of 4: so padded that the registers start at a multiple of 4.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn slot_bytes(slots: &[Slot], at: usize) -> Vec<u8> {
+    let pad = (4 - (at + 1) % 4) % 4;
+    let mut out = Vec::with_capacity(1 + pad + slots.len() * SLOT_BYTES);
+    out.push(pad as u8);
+    out.resize(1 + pad, 0);
+    for s in slots {
+        for word in [s.at, s.size, s.ty.0] {
+            out.extend_from_slice(&word.to_le_bytes());
+        }
+    }
+    out
+}
+
+/// Pads `w` with a part of zeros (how many, then those), so that a part
+/// of `n` bytes written next (its length, then its bytes) starts at a
+/// multiple of `align` from the start of `w`.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn pad_for(w: &mut Writer, n: usize, align: usize) {
+    let mut len = Writer::default();
+    len.len(n);
+    // The padding is less than 128 bytes: its length takes one.
+    let at = w.buf.len() + 1 + len.buf.len();
+    let pad = (align - at % align) % align;
+    w.len(pad);
+    w.buf.resize(w.buf.len() + pad, 0);
 }
 
 /// [`Mode::Dynamic`]'s reasons, by their number in the bytes.
@@ -345,14 +432,11 @@ pub(crate) fn write(rt: &Runtime, prog: &Program, kernel: &[Vec<u32>]) -> Option
         let bytes = keep::encode_tir(t)?;
         w.len(bytes.len());
         blobs.buf.extend_from_slice(&bytes);
-        let mut regs = Writer::default();
-        regs.len(fl.slots.len());
-        for s in fl.slots.iter() {
-            regs.uint(s.ty.0.into());
-            regs.uint(s.at.into());
-        }
-        w.len(regs.buf.len());
-        blobs.buf.extend_from_slice(&regs.buf);
+        // The registers at a multiple of 4 from the start of the blobs,
+        // which starts at a multiple of 8 in the binary ([`read_slots`]).
+        let regs = slot_bytes(&fl.slots, blobs.buf.len());
+        w.len(regs.len());
+        blobs.buf.extend_from_slice(&regs);
         let mut apart = Writer::default();
         let mut slow = kernel.get(k).cloned().unwrap_or_default();
         slow.sort_unstable();
@@ -370,6 +454,9 @@ pub(crate) fn write(rt: &Runtime, prog: &Program, kernel: &[Vec<u32>]) -> Option
     for t in schemas {
         w.uint(t.into());
     }
+    // The blobs at a multiple of 8 from the start of the program, which
+    // is at one in the binary (`crate::selfhost`).
+    pad_for(&mut w, blobs.buf.len(), 8);
     w.len(blobs.buf.len());
     w.buf.extend_from_slice(&blobs.buf);
     Some(w.buf)
@@ -537,6 +624,8 @@ pub(crate) fn read(bytes: &'static [u8]) -> Option<Read> {
         }
         shaped.push(t);
     }
+    let pad = r.len()?;
+    r.bytes(pad)?;
     let m = r.len()?;
     let mut blobs = Reader::new(r.bytes(m)?);
     if !r.at_end() {

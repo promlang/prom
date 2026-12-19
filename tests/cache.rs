@@ -366,6 +366,9 @@ fn bad_selfhost_entries_are_misses_on_every_engine() {
     for engine in ["vm-dyn", "vm", "native"] {
         let _ = std::fs::remove_dir_all(dir.join(".prom-cache"));
         assert_eq!(run(engine, &args), want, "{engine}, cold");
+        // The project's entry is written by the check after the one that
+        // wrote each file's.
+        assert_eq!(run(engine, &args), want, "{engine}, warm");
         let good: Vec<(PathBuf, Vec<u8>)> = selfhost_entries()
             .into_iter()
             .map(|e| {
@@ -373,7 +376,13 @@ fn bad_selfhost_entries_are_misses_on_every_engine() {
                 (e, b)
             })
             .collect();
-        assert_eq!(good.len(), 3, "an entry for each file");
+        // The typed engines keep the project's files in one entry too
+        // (spec/typed.md §6.53).
+        let whole = match engine {
+            "vm-dyn" => 0,
+            _ => 1,
+        };
+        assert_eq!(good.len(), 3 + whole, "an entry for each file");
         assert_eq!(run(engine, &args), want, "{engine}, warm");
         for how in 0..8 {
             for (e, bytes) in &good {
@@ -393,7 +402,11 @@ fn bad_selfhost_entries_are_misses_on_every_engine() {
             }
             assert_eq!(run(engine, &args), want, "{engine}, corrupted with {how}");
             if how != 4 {
-                for (e, bytes) in &good {
+                // Each file's entry is written again by the check that
+                // found it bad; the project's, by the next one, which finds
+                // each file's (spec/typed.md §6.53).
+                let whole = |e: &PathBuf| e.to_string_lossy().contains("selfhost-typeds");
+                for (e, bytes) in good.iter().filter(|(e, _)| !whole(e)) {
                     assert_eq!(
                         &std::fs::read(e).unwrap(),
                         bytes,
@@ -401,6 +414,13 @@ fn bad_selfhost_entries_are_misses_on_every_engine() {
                     );
                 }
                 assert_eq!(run(engine, &args), want, "{engine}, after {how}");
+                for (e, bytes) in &good {
+                    assert_eq!(
+                        &std::fs::read(e).unwrap(),
+                        bytes,
+                        "{engine}: the project's written again after {how}"
+                    );
+                }
             } else {
                 for (e, bytes) in &good {
                     std::fs::remove_dir(e).unwrap();

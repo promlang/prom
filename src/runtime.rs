@@ -49,7 +49,7 @@ pub(crate) use tvm::KeptAhead;
 pub use tvm::compile_in_background;
 pub use tvm::count_blocks;
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use tvm::linked::{Built as LinkedBuilt, build as build_linked};
+pub(crate) use tvm::linked::{Built as LinkedBuilt, build as build_linked, pad_for as pad_linked};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use tvm::{GivenTyped, TakenTyped};
 pub use vm::Engine;
@@ -956,6 +956,30 @@ impl<'p, 'a> Runtime<'p, 'a> {
             .collect();
         drop(given);
         self.run_flow(m, flow, inputs)
+    }
+
+    /// [`Runtime::run_here`] of the flow that is declaration `decl` of
+    /// module `m`. On the typed engines its declaration is not read: the
+    /// inputs are found by the names the program has for them, so a
+    /// project whose program is linked into prom need not decode the
+    /// module's tree (spec/typed.md §6.53).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn run_here_at(
+        &mut self,
+        m: usize,
+        decl: usize,
+        mut given: HashMap<String, Value>,
+    ) -> Result<Value, Halt> {
+        if matches!(self.engine, Engine::Vm | Engine::Native)
+            && let Some(inputs) = self.typed_inputs_at(m, decl, &mut given)
+        {
+            drop(given);
+            return self.typed_run_at(m, decl, None, inputs);
+        }
+        match self.p.modules[m].ast.decls.get(decl) {
+            Some(Decl::Flow(f)) => self.run_here(m, f, given),
+            _ => Err(Halt::Error(format!("no flow is declaration {decl}"))),
+        }
     }
 
     /// `flow` made ready to run, the first time it runs.

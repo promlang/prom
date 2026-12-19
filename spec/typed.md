@@ -10163,6 +10163,170 @@ without the `native` feature and the playground's build.
 **Version.** The image's format is 3 (`IMAGE_FORMAT`); no format of the
 cache changed (`prom-cache 21`).
 
+### 6.53. The selfhost programs' start, nearer again, as built (T53, PROM-120)
+
+After T52, `prom check --selfhost` still ended later than the Rust front
+end: on `examples/shop` 0.57 ms (median, alternated runs), on `examples/`
+0.97 ms. The target of T53: within 0.5 ms on both; no output changed.
+
+**Profiled first.** Marks at each step of every thread with the time
+since `main`, the thread's processor time and the process's page faults
+(median of 30 to 40 commands, a machine of 10 cores at a load of 8 to 10),
+and `samply` over 300 commands. On `examples/shop`, from `main` to its
+end: the Rust front end 0.29 ms, the prom one 0.82. The three things read
+at start took about the same, each on its own thread: the declarations of
+the checker and the parser 200 µs of processor time, the program 270 µs
+(of which the layouts 185, 50 of them the names of the fields, each
+looked up in the process's table of names under a lock), the machine
+code's tables 245 µs (380 constants, 286 of them long texts, each two
+allocations, and each constant of a pool copied through a vector of its
+own: the threads waited on the allocator's lock); the selfhost project
+made, 110 µs; the run 200 µs, a third of it reading the registers (24 to
+44 flows) and what is kept apart (3 to 10 flows) of the flows it runs
+through the kernel. On `examples/` the run (0.69 ms) and the cache:
+12 entries read one after the other on the main thread (about 30 µs
+each: the hash of the text, opening and reading the file) and loaded on
+the checker's thread (about 25 µs each), so the run started 0.5 ms after
+the project was read. And outside `main`: the process's end costs about
+0.1 ms per MB it touched (the prom front end touched 7.1 MB on
+`examples/shop`, the Rust one 3.7).
+
+**Built**, in the order of what each saved:
+
+1. *No declarations decoded.* The image linked into prom (format 4) has,
+   for each file, its flows and records by name and place
+   (`linking::names`); the flow a check runs and the record it is given
+   are found there (`Selfhost::decl_of`), and the run starts from the
+   place of the flow (`Runtime::run_here_at`, `typed_run_at`), its
+   inputs found by the names the program has for them. Every file's
+   declarations are decoded when first read (`prom lsp --selfhost`, a
+   run on the dynamic engine); a check reads none.
+2. *The machine code's tables in fewer allocations.* The texts among the
+   constants are made at once, their strings those of the binary, not
+   copied, their counted strings in one block (`Text::in_binary`; a
+   counted string is read through `bytes` and `size`, `TextData::str`);
+   the pools of all flows are one block, each constant written into it
+   (`codegen::pool_into`). 245 → 165 µs of processor time.
+3. *The layouts' names those of the binary.* A field's name is the
+   string in the image as it is (`value::name_in_binary`), not looked up
+   among the process's names. The layouts 185 → 135 µs.
+4. *The registers where they are.* Each flow's registers are written as
+   `Slot` has them (three `u32`, little-endian), at a multiple of 4 in the
+   binary (the image is at a multiple of 8, `IMAGE`, and padded so that
+   the program and its blobs are too, `pad_for`); they are checked against
+   the layouts and used where they are, or copied when they are not at
+   such a place (`linked::read_slots`). The run reads none.
+5. *The cache's entries of a project in one, read and loaded on two
+   threads.* As the parse cache keeps the trees of a project in one entry
+   (`asts`), the typed entries of all its files are kept in one too
+   (`selfhost-typeds`, `SelfhostCache::read_typed_whole`), written by a
+   check that found it missing and read every file's own entry (a check
+   that writes entries of its own leaves it to the next one, so that a
+   check with empty caches takes no longer). The main thread tells each
+   file's text as it reads it, hands the project over, then reads that
+   entry, or leaves each file's entry to read; it and the checker's
+   thread then load the entries left, one each at a time
+   (`EntriesAhead`).
+
+**Tried and dropped.** Reading the entries of each file as soon as the
+file was read, on the checker's thread: it was busy reading them when the
+project was handed over, and the run started no sooner. Writing the
+project's entry in the check that writes each file's: `examples/` with
+empty caches took 0.5 ms longer.
+
+**Measured** against main (179c20d), each built from its own sources,
+Apple M1 Max (10 cores), load 8 to 10, alternated in a shuffled order,
+each binary with its own copies of the projects and its own user cache,
+ms, best / median:
+
+| | main | T53 |
+|---|---|---|
+| `prom check examples/shop` (Rust front end), warm (150) | 4.25 / 4.86 | 4.27 / 4.92 |
+| `--selfhost`, warm (150) | 4.90 / 5.61 | 4.86 / 5.51 |
+| over the Rust front end | +0.65 / +0.75 | +0.59 / +0.59 |
+| `prom check examples/` (Rust), warm (150) | 5.24 / 5.77 | 5.19 / 5.85 |
+| `--selfhost`, warm (150) | 6.18 / 6.93 | 6.06 / 6.80 |
+| over the Rust front end | +0.94 / +1.16 | +0.87 / +0.95 |
+| `examples/shop` (Rust), empty caches (40) | 5.23 / 5.88 | 5.22 / 5.72 |
+| `--selfhost`, empty caches (40) | 6.03 / 6.88 | 5.85 / 6.53 |
+| over the Rust front end | +0.80 / +1.00 | +0.63 / +0.81 |
+| `examples/` (Rust), empty caches (40) | 9.00 / 9.97 | 9.01 / 10.62 |
+| `--selfhost`, empty caches (40) | 10.35 / 11.42 | 10.24 / 11.31 |
+| over the Rust front end | +1.35 / +1.45 | +1.23 / +0.69 |
+| `prom --version` (100) | 3.69 / 3.99 | 3.70 / 4.00 |
+
+Every output the same as main's. On this machine the gain is smaller end
+to end than inside `main`: the load moves either binary's median by more
+than it, and the end of the process, which follows the memory touched,
+changed less.
+
+`scripts/bench.py` (`native` and `vm`, two rounds each, alternated,
+best): `prom check --selfhost --no-cache selfhost` 23.7 → 23.4 ms on
+`native` (−1.3%), 71.3 → 70.9 on `vm`; the 12 programs within 2% (the
+largest, `tables` and `names` on `native`, +1.9% and +1.8%); every
+checksum the Rust one.
+
+From `main` to its end (marks, median of 40): `examples/shop` 0.82 →
+0.70 ms (the Rust front end 0.29), `examples/` 2.07 → 1.96 (1.14). The
+process touches less: `examples/shop` 7.1 → 6.6 MB (635 → 596 page
+faults), `examples/` 8.6 → 8.5 MB.
+
+**Not reached**: within 0.5 ms of the Rust front end. `examples/shop` is
+0.59 ms over warm (best and median, 150 rounds), 0.63 to 0.81 with empty
+caches; `examples/` 0.87 to 0.95 warm, 0.7 to 1.2 with empty caches.
+
+What is left, measured: on `examples/shop`, from `main`, the program
+(the layouts 135 µs of processor time, the flows' entries 75) and the
+machine code's tables (165) still decoded on their threads, then a
+hand-over of 50 to 70 µs before the run, the run 200 µs (of which 25 to
+50 decoding what is kept apart of 3 flows); outside `main`, the process's
+start is the Rust front end's, and its end 0.4 to 0.5 ms longer: it
+touches 2.9 MB more (6.6 MB, the Rust front end 3.7), pages of the
+selfhost programs' machine code and of the image as much as the heap.
+On `examples/`, the run (0.69 ms against the Rust checker's 0.26) and the
+cache's entries: the one entry of the project read in about 130 µs (the
+hash of its 55 KB of text 35, the read and its checksum 90, page faults
+included) and its 12 parts loaded in about 25 µs each, now on two
+threads; the run starts 0.4 ms after the project is read. What parity
+would take:
+
+- the layouts, the flows' entries and the machine code's tables used
+  where they are in the binary (made by `build.rs` as Rust data, not
+  decoded), and what is kept apart of each flow too;
+- the run on the main thread with a stack of its own, so that neither
+  the project nor the result is handed between threads;
+- fewer pages touched: the machine code laid out in the order a check
+  runs it, the cache's images loaded where they are read rather than
+  copied;
+- a faster prom checker on projects of many files.
+
+**Build.** The binary: 12,328,512 → 12,493,040 bytes (+165 KB: the
+registers written fixed-width, the names).
+
+**Tested.** `selfhost::tests` (the names linked are the declarations',
+at their places; `decl_of` finds the flows and records a check uses);
+`tvm::keep_tests` (the registers read where they are at every offset,
+copied when not at a multiple of 4, the same either way, refused for a
+type the layouts do not have or another size; the linked program's
+registers are the program made's); `value::text::tests` (texts of the
+binary are the texts, uncounted, not copied, read by character);
+`cache::tests` (the entry of a whole project gives each module's
+payload, for the same texts in the same order only; a cut one is a
+miss); `tests/cache.rs` (bad entries are misses on every engine, the
+entry of the whole project too). The whole suite through
+`scripts/temp-check.sh`; `tvm::tests::miri` and `value::text::tests`
+under Miri, Stacked and Tree Borrows; `--selfhost=compare` (`check` and
+`test --offline`) on `selfhost/`, `examples/` and each example, `native`
+and `vm`, linked and with `PROM_SELFHOST_LINKED=0`, with an empty,
+filled and no cache (264 runs, the same output as main's);
+`scripts/native-smoke.sh`; fmt; clippy by default, without default
+features, and for the playground; the build without the `native`
+feature and the playground's build.
+
+**Version.** The image's format is 4 (`IMAGE_FORMAT`); a new kind of
+entry in the cache (`selfhost-typeds`), no format of the others changed
+(`prom-cache 21`).
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged
@@ -10350,3 +10514,4 @@ cargo test --release --test typed_proto -- --ignored --nocapture --test-threads=
 | T50 | The selfhost programs compiled when prom is built, and linked into it | `build.rs` builds `src/` for the building machine (`prom-stage0`) and with it makes the selfhost programs' typed program (verified once there) and, for `native`, their machine code for the target, compiled by Cranelift with the target's baseline features; both are linked into `prom` (the code by `global_asm!` and `.incbin`, needing no relocation), with the trees of the declarations. At run time nothing is read from the user's cache, verified or compiled for them; a flow's TIR is read when first needed; the project with every tree only for the dynamic engines. Nothing linked (and a warning) for a target that is not 64-bit little-endian, code not linked without `native`, under Miri, or with debug assertions set otherwise than the build script's; `PROM_SELFHOST_LINKED=0` makes them at run time as before. Not reached: `native` within 0.5 ms of Rust (3.5 ms left: the layouts, the declarations' trees, TIR read for kernel calls) (§6.50). | T49 | `tvm::keep_tests` (a linked program is the program made, flow for flow, and runs the same; the selfhost program linked is the one made); `tvm::tests::miri_flows_run_typed` on a linked program (Miri); `tests/cache.rs` (nothing written to the user's cache; the cache's paths with `PROM_SELFHOST_LINKED=0`); `scripts/native-smoke.sh`; `--selfhost=compare` (`check`, `test --offline`) on every example and `selfhost/`, linked and not, `native` and `vm`, empty, filled and no user cache; x86-64 macOS under Rosetta | `examples/shop` warm 11.4 → 7.6 ms (Rust 4.1); empty user cache 139 → 7.0 ms; `vm` 12.2 → 10.8 ms; binary +2.0 MB, clean release build +12 s |
 | T51 | The selfhost programs started with less work and fewer waits | The start of `prom check --selfhost` timed step by step on every thread: `main` 1.96 ms against the Rust front end's 0.31, its path the program read (the layouts made 0.60 ms), the declarations decoded (0.65), each wait for another thread 0.1-0.17, and a run of 0.65 of which 0.45 decoding the TIR of 30 flows for the instructions their machine code runs through the kernel. Built: `Kernel`, `TableSet` and `EmptyTable` run by kernel functions given their registers, without the TIR (3 flows' TIR read on `examples/shop`, not 30); the layouts linked as made; the type table read when first needed, the record types and their layouts' fingerprints with the program; reading started first, the checker's thread loading the selfhost programs and running them (`prom-prepare` gone on `native`), values handed over rather than joined; the main thread decoding half the declarations, reading the cache's entries and listing the folder meanwhile; no descriptions in the declarations, the sources not copied; a few small cache files on the asking thread; the registers apart; nothing let go on a thread at exit. Dropped: spinning waits (the same time, +1 ms processor time), a thread for half the declarations. Not reached: within 0.5 ms of Rust (`examples/shop` 0.9-1.1 ms over, `examples/` 1.7-2.4: decoding the program and declarations, the run itself, thread starts and wake-ups) (§6.51). | T50 | `tvm::keep_tests` (the linked program's layouts, record types, fingerprints and type table those made); `tvm::tests` (`kernels_apart` on `vm`, `native` and `vm-dyn`); `handoff` tests; Miri on `tvm::tests::miri`, Stacked and Tree Borrows; `--selfhost=compare` (`check`, `test --offline`) on `selfhost/`, `examples/` and each example, `native` and `vm`, linked and not, empty, filled and no cache (264 runs); `scripts/native-smoke.sh` | `examples/shop` warm 4.79 → 4.03 ms best, 5.61 → 4.64 median (Rust 3.13 / 3.51); empty caches 5.77 → 4.93; `examples/` 6.52 → 6.08; `vm` not slower (8.75 → 7.61); `scripts/bench.py` within 2.2%, `selfhost/` −3.9%; binary +110 KB, build processor time +2% |
 | T52 | The selfhost programs' start nearer the Rust front end's | The start of `prom check --selfhost` timed step by step again, with each thread's processor time, page faults and resident memory: on `examples/shop` `main` took 1.10 ms against the Rust front end's 0.27, the run 0.26 of it (0.11 decoding the TIR of 3 flows), the program read 0.41 ms of processor time (half of it pages first touched), the machine code's tables 0.34, the declarations of all 8 files 0.50, each hand-over between threads 0.05-0.18; the process touched 4.4 MB more, and its end took 0.2 ms longer. Built: what machine code needs of each flow's TIR linked apart from it (inputs, texts, lists, unwinds, `switch` tables, the frame's zeroes, the instructions it runs through the kernel, which the code generator names), so no TIR is decoded in a check; the declarations of the checker and the parser decoded at start, the others when first read (`project::Ast`); the cache's entries loaded on the checker's thread as the main thread reads them; one walk of the folder; the flows' entries apart from their TIR, a flow 296 bytes not 1,152, callees and passes in one block, a record's field index made when needed, the linked code's long texts made without the process's table. Dropped: spinning waits again, half the declarations on the main thread. Not reached: within 0.5 ms (`examples/shop` 0.65-0.80 ms over, `examples/` 1.0-1.4): decoding the program, the machine code's tables and two files' declarations, hand-overs between threads on a busy machine, pages touched, the run (§6.52). | T51 | `tvm::keep_tests` (what is kept apart is the TIR's, the program linked with its kernel instructions, runs the same on `vm` and `native`); `project::tests` (the files listed with the modules); `selfhost::tests` (the linked declarations have no syntax errors); Miri on `tvm::tests::miri`, Stacked and Tree Borrows; `--selfhost=compare` (`check`, `test --offline`) on `selfhost/`, `examples/` and each example, `native` and `vm`, linked and not, empty, filled and no cache (264 runs); `scripts/native-smoke.sh` | `examples/shop` warm 5.15 → 5.04 ms best, 5.88 → 5.68 median (Rust 4.34 / 4.94); `examples/` 7.05 → 6.62 best, 8.14 → 7.12 median; `main` to its end on `examples/shop` 1.02 → 0.79 ms; `vm` not slower; `selfhost/` −10.8%; `scripts/bench.py` within noise; binary +139 KB |
+| T53 | The selfhost programs' start, nearer again | The start of `prom check --selfhost` timed again on every thread with its processor time and the page faults: on `examples/shop` `main` took 0.82 ms against the Rust front end's 0.29, the declarations, the program and the machine code's tables each about 200-270 µs of processor time on its own thread (the threads waiting on the allocator's lock and on the process's table of names), the run 200 µs, a third of it reading registers and what is kept apart; on `examples/` 12 cache entries read one after the other before the run. Built: no declarations decoded (the flows and records linked by name, a run started from the flow's place); the constants' texts of the binary not copied, made in one block, the pools in one; the layouts' names those of the binary; each flow's registers used where they are in the binary (the image at a multiple of 8); the typed entries of a project's files in one entry too, loaded on two threads. Dropped: reading each file's entry as the file is read. Not reached: within 0.5 ms (`examples/shop` 0.59 ms over warm, `examples/` 0.87-0.95): the program and the machine code's tables still decoded, a hand-over before the run, the process's end (2.9 MB more touched), the run on many files (§6.53). | T52 | `selfhost::tests` (the names linked are the declarations'); `tvm::keep_tests` (registers read in place or copied, the same, refused when wrong); `value::text::tests` (texts of the binary); `cache::tests` and `tests/cache.rs` (the entry of a whole project); Miri on `tvm::tests::miri` and `value::text::tests`, Stacked and Tree Borrows; `--selfhost=compare` (`check`, `test --offline`) on `selfhost/`, `examples/` and each example, `native` and `vm`, linked and not, empty, filled and no cache (264 runs, the same output as main); `scripts/native-smoke.sh` | `examples/shop` warm 4.90 → 4.86 ms best, 5.61 → 5.51 median (Rust 4.25 / 4.86); `examples/` 6.18 → 6.06 best, 6.93 → 6.80 median; `main` to its end on `examples/shop` 0.82 → 0.70 ms, on `examples/` 2.07 → 1.96; 0.5 MB less touched; `scripts/bench.py` within 2%, `selfhost/` −1.3%; binary +165 KB |

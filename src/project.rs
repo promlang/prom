@@ -154,7 +154,7 @@ pub fn load(target: &Path) -> (Project, Vec<Diagnostic>) {
 /// cannot be read, a file name that is not a module path, `prom.toml`) apart
 /// from the syntax errors of the lexer and the parser, in that order.
 pub fn load_apart(target: &Path) -> (Project, Vec<Diagnostic>, Vec<Diagnostic>) {
-    load_parts(target, &|_| None, &ParseCache::off(), None)
+    load_parts(target, &|_| None, &ParseCache::off(), None, None)
 }
 
 /// [`load_apart`], with the trees of files taken from `cache` when it has
@@ -163,20 +163,27 @@ pub fn load_apart_cached(
     target: &Path,
     cache: &ParseCache,
 ) -> (Project, Vec<Diagnostic>, Vec<Diagnostic>) {
-    load_parts(target, &|_| None, cache, None)
+    load_parts(target, &|_| None, cache, None, None)
 }
+
+/// What is told the root of a project and the text of each of its
+/// modules as it is read ([`load_apart_listing`]).
+pub(crate) type Told<'a> = &'a dyn Fn(&Path, &str);
 
 /// [`load_apart_cached`], and every file under the project's root, as
 /// [`files_under`] lists them, found in the same walk of its folders
 /// (spec/typed.md §6.52): what `prom check --selfhost` gives the prom
-/// checker for `knowledge` lines.
+/// checker for `knowledge` lines. `read` is told the root and the text of
+/// each module as soon as it is read, in the order of the modules
+/// (§6.53).
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) fn load_apart_listing(
     target: &Path,
     cache: &ParseCache,
+    read: Option<Told>,
 ) -> (Project, Vec<Diagnostic>, Vec<PathBuf>) {
     let mut all = vec![];
-    let (p, diags, _) = load_parts(target, &|_| None, cache, Some(&mut all));
+    let (p, diags, _) = load_parts(target, &|_| None, cache, Some(&mut all), read);
     (p, diags, all)
 }
 
@@ -228,7 +235,7 @@ pub fn load_cached(
     overlay: &dyn Fn(&Path) -> Option<String>,
     cache: &ParseCache,
 ) -> (Project, Vec<Diagnostic>) {
-    let (project, mut diags, mut syntax) = load_parts(target, overlay, cache, None);
+    let (project, mut diags, mut syntax) = load_parts(target, overlay, cache, None, None);
     diags.append(&mut syntax);
     (project, diags)
 }
@@ -255,12 +262,14 @@ pub fn canonicalize(path: &Path) -> std::io::Result<PathBuf> {
 }
 
 /// With `all`, every file under the project's root is listed there too
-/// ([`files_under`]), in the walk that finds its modules.
+/// ([`files_under`]), in the walk that finds its modules; `told` is told
+/// the root and the text of each module once it is read, in order.
 fn load_parts(
     target: &Path,
     overlay: &dyn Fn(&Path) -> Option<String>,
     cache: &ParseCache,
     all: Option<&mut Vec<PathBuf>>,
+    told: Option<Told>,
 ) -> (Project, Vec<Diagnostic>, Vec<Diagnostic>) {
     let read = |p: &Path| overlay(p).or_else(|| std::fs::read_to_string(p).ok());
     let mut diags = vec![];
@@ -317,6 +326,9 @@ fn load_parts(
             continue;
         };
         let rel_path = path.strip_prefix(&root).unwrap_or(&path).to_path_buf();
+        if let Some(told) = told {
+            told(&root, &text);
+        }
         let file = sources.add(path.clone(), text);
         check_file_name(file, &rel_path, &mut diags);
         read_files.push((path, rel_path, file));
@@ -974,7 +986,7 @@ mod tests {
             dir.join("without"),
             dir.join("without/one.prom"),
         ] {
-            let (p, _, all) = load_apart_listing(&target, &ParseCache::off());
+            let (p, _, all) = load_apart_listing(&target, &ParseCache::off(), None);
             let mut want = vec![];
             files_under(&p.root, &mut want);
             assert_eq!(all, want, "{}", target.display());

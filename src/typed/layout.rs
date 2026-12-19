@@ -1031,7 +1031,7 @@ mod linked {
         /// as those made from the types (each option without fields of a
         /// choice with fields gets its block made anew). `None` when the
         /// bytes are not that.
-        pub(crate) fn read(r: &mut Reader) -> Option<Layouts> {
+        pub(crate) fn read(r: &mut Reader<'static>) -> Option<Layouts> {
             let n = r.len()?;
             let nc = r.len()?;
             let mut closed = Vec::with_capacity(nc);
@@ -1233,7 +1233,7 @@ mod linked {
         pointers(w, &b.pointers);
     }
 
-    fn read_body(r: &mut Reader, types: usize) -> Option<Body> {
+    fn read_body(r: &mut Reader<'static>, types: usize) -> Option<Body> {
         let k = r.len()?;
         let mut fields = Vec::with_capacity(k);
         for _ in 0..k {
@@ -1256,7 +1256,8 @@ mod linked {
                 _ => return None,
             };
             fields.push(Field {
-                name: name(n),
+                // A name of the binary: kept as it is (spec/typed.md §6.53).
+                name: crate::value::name_in_binary(n),
                 ty: TypeId(ty),
                 offset,
                 bit,

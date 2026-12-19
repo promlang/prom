@@ -5407,29 +5407,37 @@ pub(super) fn pooled(c: &Konst) -> bool {
 }
 
 pub(super) fn pool_of(consts: &[Konst]) -> Pool {
-    type W = std::mem::MaybeUninit<u64>;
-    let mut words: Vec<W> = vec![];
+    let mut words = vec![];
+    let at = pool_into(consts, &mut words);
+    Pool { words, at }
+}
+
+/// [`pool_of`], the words appended to `words` (for the pools of several
+/// flows in one block, spec/typed.md §6.53); where each constant's words
+/// start there, and how many.
+pub(super) fn pool_into(
+    consts: &[Konst],
+    words: &mut Vec<std::mem::MaybeUninit<u64>>,
+) -> Vec<Option<(usize, usize)>> {
     let mut at = vec![None; consts.len()];
-    // SAFETY (each): the bytes of a value, a view (the TIR keeps it).
-    unsafe fn words_of(p: *const u8, size: usize) -> Vec<W> {
-        let mut out = vec![W::new(0); size.div_ceil(8)];
-        unsafe { std::ptr::copy_nonoverlapping(p, out.as_mut_ptr() as *mut u8, size) };
-        out
-    }
     let missing = Value::Missing;
     for (k, c) in consts.iter().enumerate() {
-        let ws = match c {
-            Konst::Text(t) if t.words().is_none() => unsafe {
-                words_of(t as *const Text as *const u8, 24)
-            },
-            Konst::Dyn(v) => unsafe { words_of(v as *const Value as *const u8, 32) },
-            Konst::Missing => unsafe { words_of(&missing as *const Value as *const u8, 32) },
+        let (p, size): (*const u8, usize) = match c {
+            Konst::Text(t) if t.words().is_none() => (t as *const Text as *const u8, 24),
+            Konst::Dyn(v) => (v as *const Value as *const u8, 32),
+            Konst::Missing => (&missing as *const Value as *const u8, 32),
             _ => continue,
         };
-        at[k] = Some((words.len(), ws.len()));
-        words.extend(ws);
+        let (from, n) = (words.len(), size.div_ceil(8));
+        words.resize(from + n, std::mem::MaybeUninit::new(0));
+        // SAFETY: the bytes of a value, a view (the TIR keeps it), into
+        // words just made for them.
+        unsafe {
+            std::ptr::copy_nonoverlapping(p, words[from..].as_mut_ptr() as *mut u8, size);
+        }
+        at[k] = Some((from, n));
     }
-    Pool { words, at }
+    at
 }
 
 /// `a + c` (a [`KFn::Concat`] into `dst`) whose next instruction drops

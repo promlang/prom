@@ -24,6 +24,7 @@ use std::hash::{BuildHasherDefault, Hasher};
 
 /// A type of the [`Types`] table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[repr(transparent)]
 pub struct TypeId(pub u32);
 
 /// A type. Records and choices are named by where they are declared: the

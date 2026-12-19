@@ -404,6 +404,15 @@ pub fn name(s: &str) -> Name {
     })
 }
 
+/// The name `s`, which is part of the binary (the program linked into
+/// prom, spec/typed.md §6.53), as it is: not looked up among the kept
+/// names, so the same name made by [`name`] may be at another address
+/// (names are then compared by their texts, as `==` does).
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub(crate) fn name_in_binary(s: &'static str) -> Name {
+    Name::kept(s)
+}
+
 /// The name `s` read from data (a key of a JSON object, of a record read
 /// back from the cache): the kept name when the program (or earlier data)
 /// made it already; else kept while few names from data are
