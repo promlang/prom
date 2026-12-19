@@ -10512,6 +10512,227 @@ without the `native` feature and the playground's build.
 replaces `selfhost-typeds`); no format of the others changed (`prom-cache
 21`); the image's format is still 4.
 
+### 6.55. The front end written in prom made the default, as built (T55, PROM-122)
+
+Since T50 the lexer, parser and checker written in prom (`selfhost/`) are
+compiled when prom is built and linked into it, and since T54 `prom check
+--selfhost` ends within about 0.5 ms of the Rust front end on the
+examples. T55 makes them the default front end of every command that
+reads a program, keeps the Rust one for one release as a fallback and as
+the oracle, and says where the Rust one is still used and why.
+
+**Which front end runs.** `Front::standard` (`src/cli/mod.rs`) decides,
+when no flag says:
+
+1. a flag wins: `--rust-frontend` (new) the Rust lexer, parser and
+   checker; `--selfhost` the one written in prom (the default now; still
+   taken, so that scripts keep working, and changes nothing);
+   `--selfhost=compare` both, compared, as before;
+2. else `PROM_FRONTEND`: `rust` or `prom` (`selfhost` too); any other
+   value is said once on stderr (`prom: PROM_FRONTEND=go is not a front
+   end (`prom` or `rust`); the default is used`) and the default used;
+3. else the one written in prom when the binary has the selfhost
+   programs' machine code linked into it (`selfhost::has_linked_code`:
+   the `native` feature, a 64-bit little-endian target the code could be
+   made for, §6.50), whatever engine runs the program; the Rust one in a
+   binary without that code and on WebAssembly (below).
+
+**The front end's engine is its own.** `PROM_ENGINE` and `--native`
+choose the engine of the user's program, not of prom's own front end:
+the selfhost programs run on their linked machine code whatever that
+engine is (`selfhost::engine`, set on every runtime of theirs, and the
+code put in place only for it). They follow the program's engine only
+with `PROM_SELFHOST_LINKED=0` (the program then made from the trees, as
+before, for tests and to compare), when blocks are counted, or in a
+binary without the code. Before this, on `PROM_ENGINE=vm` they ran on
+the typed VM, 4 ms slower than on their code, and on the dynamic engines
+50 to 65 times slower (`prom check --selfhost --no-cache selfhost` 0.99 s
+on `vm-dyn`, 1.33 s on `native-dyn`, 1.17 s on `tree`); now 0.02 s on
+every engine.
+
+**Switched**, to the front end written in prom: `prom check`, `run`,
+`test`, `replay`, `serve`, `build` and `lsp`, on every engine. `prom lsp` takes
+`--rust-frontend` and `--selfhost`, `PROM_FRONTEND`, and the client's
+setting `"selfhost"` in `initializationOptions` (`false` now selects the
+Rust one; a flag wins over the setting, the setting over the variable).
+A run's `--estimate` follows the calls the prom checker found, as with
+`--selfhost` before.
+
+**Not switched, and why:**
+
+- *Binaries without the selfhost programs' machine code* (built without
+  the `native` feature, or for a target the code was not linked for,
+  §6.50). There the prom front end would run on the typed VM: `prom check
+  examples/shop` 8.5 ms against the Rust front end's 4.2. So that nobody
+  gets slower, the Rust front end stays their default for now;
+  `PROM_FRONTEND=prom` runs the prom one, with the same output. The
+  release binaries all have the code.
+- *The browser playground* (WebAssembly). The selfhost programs recurse
+  deeply and run on a thread with 512 MB of stack (`STACK_BYTES`); the
+  playground has one thread and stops flows at 250 levels (`MAX_DEPTH`),
+  and `build.rs` links no selfhost program into it (it would add several
+  MB to the download). It calls the Rust checker as a library.
+- *Executables made by `prom build`.* The project is read and checked by
+  the prom front end when it is built; the executable loads the files it
+  carries with the Rust lexer and parser at start, without checking them:
+  the runtime it links (`libprom_rt.a`) has no selfhost program, and the
+  trees are the same, so each flow finds its compiled code by the same
+  fingerprint (`tests/cli.rs` runs both).
+- *`prom tokens`, `prom ast` and `prom fmt`.* The first two print the
+  Rust lexer's and parser's own formats (spec/tokens.md, spec/ast.md),
+  the oracle the tests of the prom lexer and parser compare against;
+  `prom fmt` rewrites source text from the Rust lexer's tokens and is not
+  a front end. They move to the prom ones, or stay as the oracle, when the
+  Rust front end is removed.
+- *Types for lowering.* The trees run are the prom parser's, but the
+  types lowering needs are still worked out from them by the Rust
+  checker, its diagnostics left out (§2.1, as with `--selfhost`
+  before). The prom checker gives no types yet: removing the Rust front end
+  needs them first.
+
+**The run's start.** With `--selfhost`, `prom run` and `prom test` were
+1.3 ms slower than with the Rust front end on a small program, where
+`prom check` was 0.5 ms slower: the trees the runtime needs were made
+each time from what the prom parser read (kept as `Value`s in
+`.prom-cache/selfhost/`, made `Value`s again, read back into the Rust
+tree), the check gave all of that back, so it could not load what the
+cache keeps typed (§6.11), and the project's typed program was read from
+its cache only once the check had ended. Built:
+
+1. *The prom parser's trees kept as Rust trees.* After a run that read
+   them, the trees of every module, read back into the Rust tree
+   (`tree_of`), are kept in one entry of the project's cache for exactly
+   those texts in that order (`prom-asts`, `KeptTrees` in
+   `src/selfhost.rs`), encoded as the parse cache encodes the Rust
+   parser's (`ast_codec`), under a key with the hash of the selfhost
+   sources, so a tree there is only ever the prom parser's. The thread
+   that loads the project looks for the entry before it hands the project
+   over: when it is there, the check is the one of `prom check` (what the
+   cache keeps typed, loaded while the project is read, nothing given back
+   but the report) and the trees are decoded on the main thread while the
+   project is checked. When it is not (a file changed, the first run, or
+   no cache), the check gives back what it read, as before, and the entry
+   is written. An entry that cannot be decoded (never, but for a damaged
+   cache) has the files read again by the prom parser and is written
+   again.
+2. *The typed program read while the project is checked.* The thread
+   that loads the project starts reading the project's typed program from
+   its cache once the project is loaded (`load_cached_then`), as the Rust
+   front end does (§6.36).
+
+A run of a small program, warm, then ends 0.4 ms after the Rust front end
+does, not 1.3 ms (below). `PROM_NATIVE_STATS` on `run`, `test`, `replay`,
+`serve` and `build` now leaves out what the front end did
+(`NativeStats::since`): it says what it says with the Rust front end, the
+selfhost programs' 350 linked flows not counted. `prom check`, which runs
+no flow of the program, still counts them.
+
+**Measured** against main (c1c223c), each built from its own sources,
+Apple M1 Max (10 cores) at a load of 9 to 11, alternated in a shuffled
+order (every command, engine and binary in one shuffle), the projects
+copied out of the repository, ms, best / median; `run` is `prom run
+bench/programs/fib.prom` with n 10:
+
+| warm, 50 rounds | main | T55 (prom) | over main | T55 `--rust-frontend` |
+|---|---|---|---|---|
+| `native`: `check examples/shop` | 4.13 / 4.45 | 4.60 / 4.94 | +0.46 / +0.49 | 4.08 / 4.38 |
+| `native`: `check examples/` | 4.96 / 5.37 | 5.32 / 5.84 | +0.37 / +0.47 | 4.90 / 5.34 |
+| `native`: `run` | 5.13 / 5.49 | 5.25 / 5.83 | +0.12 / +0.34 | 5.17 / 5.43 |
+| `native`: `test examples/shop --offline` | 4.75 / 5.10 | 5.11 / 5.62 | +0.36 / +0.52 | 4.69 / 5.06 |
+| `vm`: `check examples/shop` | 3.98 / 4.48 | 4.55 / 4.97 | +0.57 / +0.48 | 4.14 / 4.45 |
+| `vm`: `check examples/` | 5.02 / 5.34 | 5.48 / 5.81 | +0.46 / +0.47 | 5.05 / 5.37 |
+| `vm`: `run` | 4.90 / 5.32 | 5.05 / 5.54 | +0.15 / +0.23 | 4.97 / 5.28 |
+| `vm`: `test examples/shop --offline` | 4.68 / 5.08 | 5.07 / 5.56 | +0.39 / +0.48 | 4.68 / 4.97 |
+
+| empty project cache, 40 rounds | main | T55 (prom) | over main |
+|---|---|---|---|
+| `native`: `check examples/shop` | 4.87 / 5.35 | 5.24 / 5.85 | +0.36 / +0.50 |
+| `native`: `check examples/` | 8.72 / 9.27 | 9.73 / 10.21 | +1.01 / +0.94 |
+| `native`: `run` | 10.20 / 10.61 | 11.84 / 12.34 | +1.64 / +1.73 |
+| `native`: `test examples/shop --offline` | 6.22 / 6.86 | 7.16 / 7.50 | +0.95 / +0.64 |
+| `vm`: `check examples/shop` | 5.00 / 5.44 | 5.53 / 5.89 | +0.54 / +0.46 |
+| `vm`: `check examples/` | 8.79 / 9.32 | 9.68 / 10.22 | +0.89 / +0.90 |
+| `vm`: `run` | 9.17 / 9.71 | 10.80 / 11.45 | +1.63 / +1.74 |
+| `vm`: `test examples/shop --offline` | 5.63 / 5.94 | 6.40 / 6.67 | +0.77 / +0.72 |
+
+Earlier builds of this change, measured the same way: before the run's
+start was changed, `prom run` was 1.3 ms behind main (5.38 / 5.44 → 6.66
+/ 6.86, 8 rounds), and before the front end ran on its own code whatever
+the engine, `prom check examples/shop` on `vm` was 4.4 ms behind (4.15 /
+4.60 → 8.52 / 9.11, 40 rounds). With `--rust-frontend` every command is
+as fast as main.
+
+`scripts/bench.py` (`native` and `vm`, 3 runs, two rounds alternated,
+best): every program runs through the prom front end now. On `native`
+`startup` 5.0 → 5.3 ms, the 12 programs −2.1% to +2.9% (the front end's
+0.3 to 0.6 ms on runs of 20 to 260 ms; `records` +2.9%, `scan` +2.2%,
+`choices` −1.8%, `tables` −1.5%); on `vm` `startup` 5.0 → 5.3 ms, the
+programs −2.6% to +1.7%. Every checksum the Rust one. The selfhost row
+now times the Rust front end with `--rust-frontend` (20.7 ms) against
+`prom check --selfhost --no-cache selfhost`, 23.5 ms on `native` and
+23.4 on `vm`: on `vm` it now times the linked machine code too
+(`PROM_SELFHOST_LINKED=0` times the selfhost programs on the VM).
+
+The editor server (`lsp::tests::recheck_latency_selfhost`, release, per
+keystroke, median of 5): a lone file of 2,000 lines 1.9 ms with the Rust
+front end, 5.9 ms with the prom one (the first check 8.4 ms);
+`selfhost/parser.prom` (3,042 lines) in its project of 8 files 9.6 ms
+against 35.7 ms (the first check 43.7 ms). The server checks 80 ms after
+the last keystroke, so both are within what a person waits anyway. The
+trees of a file being typed, with syntax errors, are the Rust parser's
+on every cut tried (996 cuts of `examples/shop/shop.prom` with three
+endings; `lsp::tests::half_typed_files_have_the_rust_parsers_trees`
+keeps one in five of them), so hover, definitions, symbols and
+completion are the same.
+
+**Build.** The binary: 12,513,200 → 12,535,184 bytes (+22 KB).
+
+**Not reached**: within 0.5 ms everywhere. Warm, on `native` and `vm`
+alike, the prom front end is 0.12 to 0.57 ms behind at best and 0.23 to
+0.52 at the median (§6.54 says what is left of the check). With an empty
+project cache it is 0.4 to 1.7 ms behind: the check gives back what it
+read, which is kept twice (`Value`s and the trees), and the next run
+keeps it typed. In binaries without the linked code the Rust front end
+stays the default.
+
+**Tested.** `tests/cli.rs`: every `check`, `run`, `test`, `replay` and
+`build` case prints the same bytes on stdout and stderr, with the same
+exit code, with the default, `--selfhost`, `--rust-frontend` and
+`PROM_FRONTEND=rust`, and with `--selfhost=compare` after its line; which
+front end ran is seen in what it keeps in the project's cache, for each
+flag, value and engine (`vm`, `vm-dyn` and `tree` included), a flag
+winning over the variable, and a value that names no front end said
+once; in a binary without the linked code, the Rust one by default. `tests/lsp.rs`: the server publishes
+and answers the same for each flag, setting and variable. `tests/serve.rs`:
+the flows are listed and answer the same with each. `tests/cache.rs`:
+the parse cache and its sweeps with `--rust-frontend`, processes of both
+front ends filling one cache at once, the selfhost check the same as the
+default and the Rust one, bad entries misses on `vm-dyn` (with
+`PROM_SELFHOST_LINKED=0`, so that the entries of `Value`s are tested),
+`vm` and `native`, and the trees kept for runs (one entry, used by
+the next run, written again when damaged in six ways, a new one after an
+edit, every run printing what the Rust front end prints).
+`lsp::tests`: half-typed files have the Rust parser's trees. `tests/engines.rs`: `PROM_NATIVE_STATS` counts
+the program's flows only. The compare matrix: `check` and `test
+--offline` on `selfhost/`, `examples/` and each example, on `native` and
+`vm` (linked and with `PROM_SELFHOST_LINKED=0`) and on `vm-dyn`,
+`native-dyn` and `tree`, with an empty, a filled and no cache, each the
+same bytes and exit code as main's and as `--rust-frontend`, and
+`--selfhost=compare` saying `same` (1,848 runs). A build without
+`native`: `prom check` keeps the Rust parse cache (the Rust front end),
+`PROM_FRONTEND=prom` the prom one's entries. The whole suite through
+`scripts/temp-check.sh`; `scripts/native-smoke.sh`; fmt; clippy by
+default, without default features, and for the playground; the build
+without the `native` feature and the playground's build. No `unsafe`
+changed. CI runs the examples with the default front end, and `check
+--rust-frontend` and `PROM_FRONTEND=rust test --offline` on each example
+and `selfhost/`, next to the `--selfhost=compare` steps it had.
+
+**Version.** A new kind of entry in the project's cache (`prom-asts`);
+no format of the others changed (`prom-cache 21`); the image's format is
+still 4. The Rust front end and `--rust-frontend` are kept for one
+release and removed in the one after it.
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged
@@ -10530,6 +10751,7 @@ output. Gains are estimates from §8 except where measured.
 | 7 | Counts not atomic, shared marking for `together` (T8) | none | 20-30% of what is left (§8, `typed/arc`) |
 | 8 | Typed engines become the default; dynamic VM behind `vm-dyn` for one release, then removed (T9, done: §6.9) | yes | measured (§6.9): 212 → 89 ms (136 ms with an empty user cache; 161 ms on the typed VM) |
 | 9 | Reuse, closed records, TIR inlining, bounds checks hoisted (T10, done: §4.8) | none | toward the 10 ms of the Rust front end; measured (§4.8): 72.6 → 65.3 ms (the front end in one process 53.1 → 42.8 ms; warm 35.7 → 33.9 ms), 3.7 times the Rust front end's 17.5 ms |
+| 10 | The front end written in prom becomes the default; the Rust one behind `--rust-frontend` and `PROM_FRONTEND=rust` for one release, then removed (T55, done: §6.55) | yes | measured (§6.55): `prom check --selfhost --no-cache selfhost` 23.5 ms against the Rust front end's 20.7; a warm command 0.12 to 0.57 ms behind it, on `native` and `vm` alike |
 
 ### Risks
 
@@ -10701,3 +10923,4 @@ cargo test --release --test typed_proto -- --ignored --nocapture --test-threads=
 | T52 | The selfhost programs' start nearer the Rust front end's | The start of `prom check --selfhost` timed step by step again, with each thread's processor time, page faults and resident memory: on `examples/shop` `main` took 1.10 ms against the Rust front end's 0.27, the run 0.26 of it (0.11 decoding the TIR of 3 flows), the program read 0.41 ms of processor time (half of it pages first touched), the machine code's tables 0.34, the declarations of all 8 files 0.50, each hand-over between threads 0.05-0.18; the process touched 4.4 MB more, and its end took 0.2 ms longer. Built: what machine code needs of each flow's TIR linked apart from it (inputs, texts, lists, unwinds, `switch` tables, the frame's zeroes, the instructions it runs through the kernel, which the code generator names), so no TIR is decoded in a check; the declarations of the checker and the parser decoded at start, the others when first read (`project::Ast`); the cache's entries loaded on the checker's thread as the main thread reads them; one walk of the folder; the flows' entries apart from their TIR, a flow 296 bytes not 1,152, callees and passes in one block, a record's field index made when needed, the linked code's long texts made without the process's table. Dropped: spinning waits again, half the declarations on the main thread. Not reached: within 0.5 ms (`examples/shop` 0.65-0.80 ms over, `examples/` 1.0-1.4): decoding the program, the machine code's tables and two files' declarations, hand-overs between threads on a busy machine, pages touched, the run (§6.52). | T51 | `tvm::keep_tests` (what is kept apart is the TIR's, the program linked with its kernel instructions, runs the same on `vm` and `native`); `project::tests` (the files listed with the modules); `selfhost::tests` (the linked declarations have no syntax errors); Miri on `tvm::tests::miri`, Stacked and Tree Borrows; `--selfhost=compare` (`check`, `test --offline`) on `selfhost/`, `examples/` and each example, `native` and `vm`, linked and not, empty, filled and no cache (264 runs); `scripts/native-smoke.sh` | `examples/shop` warm 5.15 → 5.04 ms best, 5.88 → 5.68 median (Rust 4.34 / 4.94); `examples/` 7.05 → 6.62 best, 8.14 → 7.12 median; `main` to its end on `examples/shop` 1.02 → 0.79 ms; `vm` not slower; `selfhost/` −10.8%; `scripts/bench.py` within noise; binary +139 KB |
 | T53 | The selfhost programs' start, nearer again | The start of `prom check --selfhost` timed again on every thread with its processor time and the page faults: on `examples/shop` `main` took 0.82 ms against the Rust front end's 0.29, the declarations, the program and the machine code's tables each about 200-270 µs of processor time on its own thread (the threads waiting on the allocator's lock and on the process's table of names), the run 200 µs, a third of it reading registers and what is kept apart; on `examples/` 12 cache entries read one after the other before the run. Built: no declarations decoded (the flows and records linked by name, a run started from the flow's place); the constants' texts of the binary not copied, made in one block, the pools in one; the layouts' names those of the binary; each flow's registers used where they are in the binary (the image at a multiple of 8); the typed entries of a project's files in one entry too, loaded on two threads. Dropped: reading each file's entry as the file is read. Not reached: within 0.5 ms (`examples/shop` 0.59 ms over warm, `examples/` 0.87-0.95): the program and the machine code's tables still decoded, a hand-over before the run, the process's end (2.9 MB more touched), the run on many files (§6.53). | T52 | `selfhost::tests` (the names linked are the declarations'); `tvm::keep_tests` (registers read in place or copied, the same, refused when wrong); `value::text::tests` (texts of the binary); `cache::tests` and `tests/cache.rs` (the entry of a whole project); Miri on `tvm::tests::miri` and `value::text::tests`, Stacked and Tree Borrows; `--selfhost=compare` (`check`, `test --offline`) on `selfhost/`, `examples/` and each example, `native` and `vm`, linked and not, empty, filled and no cache (264 runs, the same output as main); `scripts/native-smoke.sh` | `examples/shop` warm 4.90 → 4.86 ms best, 5.61 → 5.51 median (Rust 4.25 / 4.86); `examples/` 6.18 → 6.06 best, 6.93 → 6.80 median; `main` to its end on `examples/shop` 0.82 → 0.70 ms, on `examples/` 2.07 → 1.96; 0.5 MB less touched; `scripts/bench.py` within 2%, `selfhost/` −1.3%; binary +165 KB |
 | T54 | The prom checker's run, and the project's entry read while the project is | `prom check --selfhost` profiled again: the gap is inside `main` (the end of the process 0.05 ms more, not 0.4 to 0.5); on `examples/` the run started 0.35 to 0.5 ms after the project was read (the project's entry read, then its 12 parts loaded), and the run took 0.63 to 0.69 ms (the Rust checker 0.26), spread over tables, texts, letting go of blocks and `malloc`; the prom checker worked out how a choice is shown for every `when` value and where a test's name and `pretend`s are for every test, though only problems print them; on `examples/shop` the start is late (the checker's thread starts 0.12 to 0.52 ms after it is asked for). Built: the project's entry found by the target checked, read and loaded by the checker's thread while the project is read, kept only for the texts it was written for; the checker works out what only problems need only for a problem; `decomposed` of ASCII text without `Value`s; flows found by place with a cheap hash. Dropped: all linked flows at Cranelift's `speed` (no faster), machine code touched ahead (no faster), the main thread preparing for a late checker thread (no change). Not reached: within 0.5 ms (`examples/` 0.47 to 0.69 over at best, 0.52 to 0.91 median; `examples/shop` as main, 0.42 to 0.61 / 0.58 to 0.88), the run as fast as the Rust checker's, less memory (§6.54). | T53 | `cache::tests` (the entry of a project by its target, for its texts only); `tests/cache.rs` (the entry read ahead used only for its texts, written again after an edit, one for each target; bad entries are misses); Miri on `tvm::tests::miri`, Stacked and Tree Borrows; `--selfhost=compare` (`check`, `test --offline`) on `selfhost/`, `examples/` and each example, `native` and `vm`, linked and not, empty, filled and no cache (288 runs, the same output as main); `scripts/native-smoke.sh` | `examples/` warm 6.11 → 5.75 ms best, 6.78 → 6.43 median (Rust 5.14 / 5.68, load 14), over Rust +0.97 / +1.09 → +0.56 / +0.69; `examples/shop` unchanged within noise; the run of `examples/` in one process 0.73 → 0.68 ms; `scripts/bench.py` within 1.5% but `choices` on `vm` +3% (code placement), `selfhost/` −3.0% on `native`; binary +20 KB |
+| T55 | The front end written in prom made the default | `prom check`, `run`, `test`, `replay`, `serve`, `build` and `lsp` read and check with the lexer, parser and checker written in prom; `--rust-frontend` and `PROM_FRONTEND=rust` select the Rust ones, kept for one release; `--selfhost` still taken, `--selfhost=compare` as before; the client's `"selfhost": false` for `lsp`. The selfhost programs run on their linked machine code whatever engine runs the program (`PROM_ENGINE` is the user program's). Not switched: binaries without that code (no `native`; the prom front end would run on the typed VM, 4 ms slower), the playground (no thread with a large stack, no selfhost program linked), executables made by `prom build` (load their files with the Rust parser, unchecked), `prom tokens`, `ast` and `fmt` (the Rust formats, the oracle); the types for lowering still come from the Rust checker. Built: the prom parser's trees kept as Rust trees in one entry of the project (`prom-asts`), so a warm run checks as `prom check` does and decodes the trees meanwhile; the project's typed program read while it is checked; `PROM_NATIVE_STATS` leaves out the front end on commands that run flows. Not reached: within 0.5 ms everywhere (warm +0.12 to +0.57 at best), with an empty project cache (+0.4 to +1.7 ms) (§6.55). | T54 | `tests/cli.rs` (every case the same bytes and exit code with the default, `--selfhost`, `--rust-frontend`, `PROM_FRONTEND=rust` and `--selfhost=compare`; which front end ran, by flag, variable and engine); `tests/lsp.rs`, `tests/serve.rs` (the same with each); `tests/cache.rs` (the parse cache with `--rust-frontend`, both front ends filling one cache, the trees kept for runs: used, damaged, after an edit); `lsp::tests` (half-typed files: the prom parser's trees are the Rust parser's); `tests/engines.rs` (`PROM_NATIVE_STATS` without the front end); the compare matrix: `check` and `test --offline` on `selfhost/`, `examples/` and each example, `native` and `vm` (linked and not), `vm-dyn`, `native-dyn` and `tree`, empty, filled and no cache, each the same as main's and as `--rust-frontend` (1,848 runs); `scripts/native-smoke.sh` | warm over main, `native` and `vm` alike: `check examples/shop` +0.46 / +0.49 ms and +0.57 / +0.48, `check examples/` +0.37 / +0.47 and +0.46 / +0.47, `run` (fib 10) +0.12 / +0.34 and +0.15 / +0.23 (was +1.3 before the run's start was changed), `test` +0.36 / +0.52 and +0.39 / +0.48 (`vm` was +4.4 before the front end ran on its own code); `--rust-frontend` as main; `scripts/bench.py` `startup` 5.0 → 5.3 ms on `native` and on `vm`, programs −2.6% to +2.9%; editor 5.9 ms per keystroke on 2,000 lines (Rust 1.9); binary +22 KB |

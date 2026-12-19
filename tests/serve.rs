@@ -485,8 +485,9 @@ fn a_run_that_takes_too_long_is_504() {
     );
 }
 
-/// `--selfhost` and `--selfhost=compare`: the flows, read by the front end
-/// written in prom, are listed and answer as they do by default.
+/// The flows, read by the front end written in prom (the default, also
+/// `--selfhost`) or compared (`--selfhost=compare`), are listed and
+/// answer as they do with the Rust front end (`--rust-frontend`).
 #[test]
 fn the_front_end_written_in_prom_serves_the_same() {
     let dir = project("selfhost_list", "support", &[]);
@@ -496,12 +497,18 @@ fn the_front_end_written_in_prom_serves_the_same() {
         assert_eq!(r.status, 200, "{}", r.text);
         r.body
     };
-    let want = listing(&[]);
+    let want = listing(&["--rust-frontend"]);
+    assert_eq!(listing(&[]), want);
     assert_eq!(listing(&["--selfhost"]), want);
     assert_eq!(listing(&["--selfhost=compare"]), want);
 
     let dir = project("selfhost_run", "reply", REPLY);
-    for extra in [&[][..], &["--selfhost"], &["--selfhost=compare"]] {
+    for extra in [
+        &["--rust-frontend"][..],
+        &[],
+        &["--selfhost"],
+        &["--selfhost=compare"],
+    ] {
         let s = serve(&dir, "reply.prom", extra, None);
         let r = post(
             &s.addr,

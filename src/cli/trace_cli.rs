@@ -319,11 +319,11 @@ fn root_of(file: &str) -> PathBuf {
 }
 
 /// `prom replay <trace.json> [--to-test] [--show] [--no-trace]
-/// [--selfhost | --selfhost=compare]`.
+/// [--rust-frontend | --selfhost | --selfhost=compare]`.
 pub fn cmd_replay(args: &[String]) -> ExitCode {
     let color = std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none();
     let (mut file, mut to_test, mut show_only, mut no_trace) = (None, false, false, false);
-    let mut front = super::Front::Rust;
+    let mut front = super::Front::standard();
     for a in args {
         match a.as_str() {
             _ if let Some(f) = super::Front::from_flag(a) => front = f,

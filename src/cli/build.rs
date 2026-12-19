@@ -2,12 +2,14 @@
 //! executable that runs one flow the way `prom run` does (spec/core.md
 //! §10, spec/ir.md §9).
 //!
-//! With `--selfhost`, the project is read and checked by the front end
-//! written in prom, and the flows compiled are those of its parser's trees;
-//! `--selfhost=compare` reads it with both front ends first. The executable
-//! is the same either way: it carries the project's files, and loads them
-//! at start with the Rust front end (it has no other), whose trees are the
-//! same, so each flow finds its compiled code by the same fingerprint.
+//! The project is read and checked by the front end written in prom (the
+//! default; the Rust one with `--rust-frontend`), and the flows compiled
+//! are those of its parser's trees; `--selfhost=compare` reads it with both
+//! front ends first. The executable is the same either way: it carries the
+//! project's files, and loads them at start with the Rust lexer and parser
+//! (the runtime it links has no other, spec/typed.md §6.55), whose trees
+//! are the same, so each flow finds its compiled code by the same
+//! fingerprint.
 //!
 //! The flows of the project are compiled ahead of time to an object file
 //! (`crate::runtime::native_object`), which also carries the project's files
@@ -30,7 +32,7 @@ pub fn cmd_build(args: &[String]) -> ExitCode {
     let color = std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none();
     let (mut target, mut out, mut flow_name) = (None, None, None);
     let mut use_cache = true;
-    let mut front = super::Front::Rust;
+    let mut front = super::Front::standard();
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {

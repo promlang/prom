@@ -24,7 +24,9 @@ longer than `--budget` seconds is timed on the smaller size of the program
 instead, its time scaled up by the work of each size and marked `~`.
 
 The selfhost rows time `prom check --selfhost --no-cache selfhost` on each
-engine against `prom check --no-cache selfhost` (the Rust front end);
+engine against `prom check --rust-frontend --no-cache selfhost` (the Rust
+front end, kept for one release; spec/typed.md §6.55); the programs run
+with the default front end, the one written in prom on the typed engines.
 `--phases` also runs `tests/selfhost_bench.rs`'s `phases` (lexer, parser
 and checker in one process, processor time) on each engine, which builds
 that test in release first.
@@ -240,7 +242,8 @@ for name, file, flow, n, small, work_of in benches:
 selfhost = None
 if not args.no_selfhost:
     selfhost = {"command": "prom check --selfhost --no-cache selfhost", "engines": {}}
-    ms, _, _, err = best([args.prom, "check", "--no-cache", "selfhost"], base_env, root)
+    ms, _, _, err = best([args.prom, "check", "--rust-frontend", "--no-cache", "selfhost"],
+                         base_env, root)
     if err:
         sys.exit(f"bench: prom check selfhost failed: {err}")
     selfhost["rust_front_end_ms"] = round(ms, 2)

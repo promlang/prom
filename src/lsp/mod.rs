@@ -9,10 +9,12 @@
 //! document symbols and completion come from [`analysis`], which reads the
 //! syntax tree of the last check.
 //!
-//! With `prom lsp --selfhost` (or `"selfhost": true` in the client's
-//! `initializationOptions`), the front end written in prom does the
-//! reading and checking instead ([`analyze_selfhost`]): diagnostics come
-//! from the prom checker and trees from the prom parser.
+//! The front end written in prom does the reading and checking
+//! ([`analyze_selfhost`], the default since spec/typed.md §6.55):
+//! diagnostics come from the prom checker and trees from the prom parser.
+//! `prom lsp --rust-frontend`, `PROM_FRONTEND=rust` or `"selfhost": false`
+//! in the client's `initializationOptions` use the Rust lexer, parser and
+//! checker instead ([`analyze_cached`]), kept for one release.
 
 pub mod analysis;
 pub mod pos;
@@ -52,11 +54,14 @@ macro_rules! to_json {
 /// How long to wait after the last edit before checking again.
 const DEBOUNCE: Duration = Duration::from_millis(80);
 
-/// Run the server on stdin and stdout until the client says `exit`. With
-/// `selfhost`, the front end written in prom reads and checks the files.
-pub fn run(selfhost: bool) -> Result<(), String> {
+/// Run the server on stdin and stdout until the client says `exit`. The
+/// front end written in prom reads and checks the files when `flag` says
+/// so (`--selfhost`, or not: `--rust-frontend`), else when the client's
+/// setting `"selfhost"` does, else when `standard` (the default front end,
+/// `crate::cli::Front::standard`) is that one.
+pub fn run(flag: Option<bool>, standard: bool) -> Result<(), String> {
     let (connection, io_threads) = Connection::stdio();
-    serve(&connection, selfhost).map_err(|e| e.to_string())?;
+    serve(&connection, flag, standard).map_err(|e| e.to_string())?;
     drop(connection);
     io_threads.join().map_err(|e| e.to_string())
 }
@@ -75,7 +80,8 @@ fn capabilities() -> Value {
 
 fn serve(
     connection: &Connection,
-    selfhost: bool,
+    flag: Option<bool>,
+    standard: bool,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let init = json!({
         "capabilities": capabilities(),
@@ -84,9 +90,10 @@ fn serve(
     let (id, params) = connection.initialize_start()?;
     connection.initialize_finish(id, init)?;
 
-    // The setting `"selfhost": true` in `initializationOptions` does what
-    // `--selfhost` does.
-    let selfhost = selfhost || params["initializationOptions"]["selfhost"] == true;
+    // The setting `"selfhost"` in `initializationOptions`: `true` does what
+    // `--selfhost` does, `false` what `--rust-frontend` does.
+    let setting = params["initializationOptions"]["selfhost"].as_bool();
+    let selfhost = flag.or(setting).unwrap_or(standard);
     let mut server = Server {
         cache: ParseCache::memory(),
         selfhost: selfhost.then(Session::new),
@@ -269,8 +276,9 @@ struct Server {
     dirty: bool,
     /// The trees of the files read by the last check, by their text.
     cache: ParseCache,
-    /// With `--selfhost`: the front end written in prom, and what its
-    /// parser gave for the files read by the last check.
+    /// The front end written in prom (the default), and what its parser
+    /// gave for the files read by the last check; `None` with the Rust
+    /// one (`--rust-frontend`).
     selfhost: Option<Session>,
 }
 

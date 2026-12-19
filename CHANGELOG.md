@@ -49,6 +49,35 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Changed
 
+- The front end written in prom is the default (PROM-122, M9 T55;
+  spec/typed.md §6.55): `prom check`, `run`, `test`, `replay`, `serve`,
+  `build` and `lsp` read and check programs with the lexer, parser and
+  checker in `selfhost/`, compiled into `prom`, and run the prom parser's
+  trees. The output is the same, byte for byte, problems included. The
+  front end runs on its machine code linked into `prom` whatever engine
+  runs the program: `PROM_ENGINE` and `--native` choose the engine of
+  your program, not of prom's own front end. The Rust lexer, parser and
+  checker are kept for this release as a fallback: `--rust-frontend` on
+  any of those commands, `PROM_FRONTEND=rust`, or `{"selfhost": false}`
+  in the editor's `initializationOptions`. `--selfhost` is still taken
+  and changes nothing; `--selfhost=compare` works as before. A build of
+  `prom` without that machine code (without the `native` feature, or for
+  a target it is not linked for) keeps the Rust front end as its default
+  for now, so that nothing gets slower there (`PROM_FRONTEND=prom` selects
+  the prom one); the release binaries all have it. The browser
+  playground, `prom tokens`, `prom ast` and `prom fmt` still use the Rust
+  ones. A run keeps the prom parser's trees in the project's cache
+  (`prom-asts`) and reads its typed program while it is checked. On an
+  Apple M1 Max, warm, best / median over main, on `native` and
+  `PROM_ENGINE=vm` alike: `prom check examples/shop` +0.46 / +0.49 ms
+  (`vm` +0.57 / +0.48), `prom check examples/` +0.37 / +0.47, `prom run`
+  +0.12 / +0.34, `prom test` +0.36 / +0.52; with an empty project cache
+  +0.4 to +1.7 ms; `scripts/bench.py` `startup` 5.0 → 5.3 ms on both
+  engines. The editor server checks a file of 2,000 lines in about 6 ms
+  per keystroke (2 ms with the Rust front end). `PROM_NATIVE_STATS` no
+  longer counts the front end's flows on commands that run flows. The
+  binary is 22 KB larger.
+
 - `run` is only ever a whole value (PROM-113, spec/core.md §5.6): in a
   larger value it is E0117, in parentheses too, and the message shows
   the rewrite (`set size to run size with ...`, then `size`). Before, a
@@ -165,6 +194,9 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Deprecated
 
+- The Rust lexer, parser and checker as a front end, and
+  `--rust-frontend` and `PROM_FRONTEND`: kept for this release as a
+  fallback, removed in the next one (spec/typed.md §6.55).
 - Calls of built-ins (`count(x)`, `value_or(x, d)`, `text_of(n)`, ...)
   still work in this release, with a new warning, W0120, that names the
   phrase; they stop working in a later release. `prom fmt` rewrites

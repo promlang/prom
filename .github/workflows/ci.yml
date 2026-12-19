@@ -19,7 +19,7 @@ jobs:
         run: cargo clippy --no-default-features --all-targets -- -D warnings
       - name: cargo test, leaving nothing in the temporary folder
         run: scripts/temp-check.sh --workspace
-      - name: prom check examples
+      - name: prom check examples (the front end written in prom, the default)
         run: |
           cargo run -q -- check examples/support
           cargo run -q -- check examples/invoice
@@ -32,6 +32,16 @@ jobs:
           cargo run -q -- check examples/faq-bot/faq-bot.prom
       - name: prom check selfhost (the prom lexer and parser, written in prom)
         run: cargo run -q -- check selfhost
+      - name: the Rust front end, kept for one release (--rust-frontend, PROM_FRONTEND=rust)
+        run: |
+          for p in examples/support examples/invoice examples/reply/reply.prom \
+              examples/shop/shop.prom examples/review/review.prom \
+              examples/email-triage/email-triage.prom \
+              examples/invoice-check/invoice-check.prom examples/moderation \
+              examples/faq-bot/faq-bot.prom selfhost; do
+            cargo run -q -- check --rust-frontend "$p"
+            PROM_FRONTEND=rust cargo run -q -- test --offline "$p"
+          done
       - name: --selfhost=compare (the front end written in prom agrees with the Rust one, on check and test)
         run: |
           cargo run -q -- check --selfhost=compare examples/support

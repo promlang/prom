@@ -1,4 +1,6 @@
-//! `prom check --selfhost`: check a project with the checker written in prom.
+//! The front end written in prom: what `prom check`, `run`, `test`,
+//! `replay`, `serve`, `build` and `lsp` read and check a project with by
+//! default (spec/typed.md §6.55).
 //!
 //! The lexer, the parser and the checker written in prom (`selfhost/`) are
 //! built into the binary, compiled: `build.rs` reads them with the Rust
@@ -23,9 +25,11 @@
 //! given to the prom checker as `earlier`. Everything else, the syntax
 //! errors included, comes from prom.
 //!
-//! The Rust checker (`src/check.rs`) is still what `prom check` runs; this
-//! module is how the two are compared on real projects
-//! (`prom check --selfhost=compare`).
+//! The selfhost programs run on their machine code linked into prom
+//! whatever engine runs the user's program ([`engine`]). The Rust lexer,
+//! parser and checker (`src/check.rs`) are kept for one release, as a
+//! fallback (`--rust-frontend`, `PROM_FRONTEND=rust`), as the default of a
+//! binary without that code, and to compare with (`--selfhost=compare`).
 
 use crate::cache::{self, ParseCache, SelfhostCache};
 use crate::check_json;
@@ -199,16 +203,54 @@ pub fn wait_for_native_code() {
 }
 
 /// The image linked into prom when the selfhost programs run on it, and
-/// their machine code if it is linked too: on the typed engines, unless
+/// their machine code if it is linked and they run on it: when their
+/// engine ([`engine`]) is a typed one, unless
 /// `PROM_SELFHOST_LINKED=0` (the program then made from the trees when
 /// the selfhost programs first run, and its code compiled then, as on a
 /// target nothing is linked for: for tests, and to compare).
 fn image_and_code() -> Option<(Image, Option<&'static u8>)> {
-    let image = linked_image().filter(|_| {
-        Engine::default_engine().takes_typed()
-            && std::env::var_os("PROM_SELFHOST_LINKED").is_none_or(|v| v != "0")
-    })?;
-    Some((image, linked_code()))
+    let image = linked_image().filter(|_| engine().takes_typed() && linked_wanted())?;
+    Some((image, linked_code().filter(|_| engine() == Engine::Native)))
+}
+
+/// Whether the program linked into prom is to be used: not with
+/// `PROM_SELFHOST_LINKED=0`.
+fn linked_wanted() -> bool {
+    std::env::var_os("PROM_SELFHOST_LINKED").is_none_or(|v| v != "0")
+}
+
+/// Whether this binary has the selfhost programs' typed program and their
+/// machine code linked into it, and the native engine to run that code
+/// (spec/typed.md §6.50): what makes the front end written in prom the
+/// default (§6.55). Not on another target than the machine's, without
+/// `native`, or on WebAssembly.
+pub fn has_linked_code() -> bool {
+    static HAS: OnceLock<bool> = OnceLock::new();
+    *HAS.get_or_init(|| {
+        Engine::native_available()
+            && linked_code().is_some()
+            && linked_image().is_some_and(|i| i.all_typed && !i.native.is_empty())
+    })
+}
+
+/// The engine the selfhost programs run on (spec/typed.md §6.55): their
+/// machine code linked into prom, whatever engine runs the program they
+/// read (`PROM_ENGINE` and `--native` choose the engine of the user's
+/// program, not of prom's own front end); else, with
+/// `PROM_SELFHOST_LINKED=0`, when blocks are counted, or in a binary
+/// without that code, the engine of the program.
+pub(crate) fn engine() -> Engine {
+    match has_linked_code() && linked_wanted() && Engine::Native.takes_typed() {
+        true => Engine::Native,
+        false => Engine::default_engine(),
+    }
+}
+
+/// A runtime of the selfhost programs, on their engine ([`engine`]).
+fn runtime(p: &'static Project) -> Runtime<'static, 'static> {
+    let mut rt = Runtime::new(p, &NoAi);
+    rt.engine = engine();
+    rt
 }
 
 /// The program linked into prom, being read since [`read_ahead`], until
@@ -776,7 +818,7 @@ impl Session {
         take: Option<&'static str>,
     ) -> Result<(Value, Option<TakenTyped>), String> {
         let sh = selfhost();
-        let mut rt = Runtime::new(sh.project, &NoAi);
+        let mut rt = runtime(sh.project);
         rt.trusted = true;
         if let Some(g) = given {
             rt.give_typed(g);
@@ -908,7 +950,7 @@ impl Session {
     /// back but the report, with a cache on disk, unless blocks are
     /// counted. Otherwise the cache keeps `Value`s (`.prom-cache/selfhost/`).
     fn keeps_typed(&self, reads: bool) -> bool {
-        !reads && !self.keep && self.disk.is_some() && Engine::default_engine().takes_typed()
+        !reads && !self.keep && self.disk.is_some() && engine().takes_typed()
     }
 
     /// [`Session::check`], and with `reads`, what `parser.read_of` gives
@@ -973,7 +1015,7 @@ impl Session {
         ahead.sort_by_key(|(n, _)| std::cmp::Reverse(*n));
         let ahead: Vec<Value> = ahead.into_iter().map(|(_, v)| v.clone()).collect();
         let sh = selfhost();
-        Runtime::new(sh.project, &NoAi).adopt_ahead(sh.parser, "file_read", &ahead);
+        runtime(sh.project).adopt_ahead(sh.parser, "file_read", &ahead);
         drop(ahead);
         let mut sources = vec![];
         for (m, read) in p.modules.iter().zip(&known) {
@@ -1015,7 +1057,7 @@ impl Session {
         // What is read is kept typed: taken typed from the run. Else, in a
         // process about to end, the files as the checker had them are taken
         // typed and never let go of.
-        let hold = self.exiting && !give && Engine::default_engine().takes_typed();
+        let hold = self.exiting && !give && engine().takes_typed();
         let take = match (give && typed.is_some(), hold) {
             (true, _) => Some("reads"),
             (false, true) => Some("held"),
@@ -1202,7 +1244,7 @@ impl TypedReads {
     /// Waits for the layouts of the selfhost program.
     fn new() -> Option<TypedReads> {
         let sh = selfhost();
-        let rt = Runtime::new(sh.project, &NoAi);
+        let rt = runtime(sh.project);
         let decl = sh.decl_of(sh.parser, DeclKind::Record, "file_read")?;
         let (t, layouts) = rt.typed_record_at(sh.parser, decl)?;
         Some(TypedReads {
@@ -1290,24 +1332,38 @@ pub fn check_cached(
     shown_root: impl Fn(&Project) -> String,
     use_cache: bool,
 ) -> (Project, Result<Json, String>) {
-    let (project, out) = front_end(target, shown_root, use_cache, false);
+    let (project, out) = front_end(target, shown_root, use_cache, false, |_| {});
     (project, out.map(|(doc, _)| doc))
 }
 
 /// Load the project of `target` with the front end written in prom, for
-/// `prom run`, `prom test` and `prom serve` with `--selfhost`: the prom
-/// lexer and parser read every file, the prom checker checks the project,
-/// and the tree of every module is the prom parser's, read back into the
-/// Rust tree ([`crate::ast_read`]), so the runtime runs it as it runs the
-/// Rust parser's. Gives the project and the document of
-/// `prom check --json`; the trees are there when the document has no
-/// errors. The Rust lexer and parser read no file of the project.
+/// `prom run`, `prom test`, `prom serve`, `prom replay` and `prom build`
+/// (the default front end, spec/typed.md §6.55): the prom lexer and parser
+/// read every file, the prom checker checks the project, and the tree of
+/// every module is the prom parser's, read back into the Rust tree
+/// ([`crate::ast_read`]), so the runtime runs it as it runs the Rust
+/// parser's. Gives the project and the document of `prom check --json`;
+/// the trees are there when the document has no errors. The Rust lexer and
+/// parser read no file of the project.
 pub fn load_cached(
     target: &Path,
     shown_root: impl Fn(&Project) -> String,
     use_cache: bool,
 ) -> (Project, Result<Json, String>) {
-    let (mut project, out) = front_end(target, shown_root, use_cache, true);
+    load_cached_then(target, shown_root, use_cache, |_| {})
+}
+
+/// [`load_cached`], calling `loaded` with the project as soon as it is
+/// loaded, before it is checked (on this thread): `prom run` starts
+/// reading the project's typed program from its cache then, as with the
+/// Rust front end (spec/typed.md §6.36).
+pub fn load_cached_then(
+    target: &Path,
+    shown_root: impl Fn(&Project) -> String,
+    use_cache: bool,
+    loaded: impl FnOnce(&Project),
+) -> (Project, Result<Json, String>) {
+    let (mut project, out) = front_end(target, shown_root, use_cache, true, loaded);
     let doc = out.and_then(|(doc, trees)| {
         let errors = doc["errors"].as_u64().unwrap_or(0);
         for (m, tree) in project.modules.iter_mut().zip(trees) {
@@ -1335,18 +1391,92 @@ type Trees = Vec<Result<crate::ast::File, String>>;
 
 /// What the thread that loads the project hands to the one that checks
 /// it ([`front_end`]): the project, the problems found loading it, how its
-/// folder is shown, and what it read for the check.
-type Given = (Project, Vec<Diagnostic>, String, ReadAhead);
+/// folder is shown, what it read for the check, and whether the check is
+/// to give back what the prom parser read of each file (the trees of the
+/// project were wanted and not found in its cache, [`KeptTrees`]).
+type Given = (Project, Vec<Diagnostic>, String, ReadAhead, bool);
+
+/// The trees the prom parser gives for the files of a project, read back
+/// into Rust trees ([`tree_of`]), kept in the project's cache in one entry
+/// for exactly these texts in this order (`.prom-cache/<build>/prom-asts/`,
+/// spec/typed.md §6.55): a run whose files did not change takes its trees
+/// from there, encoded as the parse cache encodes the Rust parser's
+/// ([`cache::ast_codec`]), and the prom checker checks the project as for
+/// `prom check`, from what the cache keeps typed, giving nothing back but
+/// its report. The key has the hash of the selfhost sources, so a tree is
+/// only ever the prom parser's.
+struct KeptTrees {
+    path: std::path::PathBuf,
+    key: String,
+    all: String,
+}
+
+impl KeptTrees {
+    fn new(p: &Project) -> Self {
+        let mut all = String::new();
+        for m in &p.modules {
+            let t = &p.sources.get(m.file).text;
+            all.push_str(&t.len().to_string());
+            all.push('\n');
+            all.push_str(t);
+        }
+        let key = format!("{} prom trees {:016x}", cache::build_key(), sources_hash());
+        let path = cache::entry_path(&p.root, "prom-asts", &key, &all);
+        KeptTrees { path, key, all }
+    }
+
+    /// The entry's payload, if there is one for these texts.
+    fn read(&self) -> Option<cache::Payload> {
+        cache::read_entry(&self.path, &self.key, &self.all)
+    }
+
+    /// The trees of the modules whose files are `files`, in order, from
+    /// `payload` ([`KeptTrees::read`]): how many, then each tree after its
+    /// length. `None` unless whole.
+    fn decode(files: &[FileId], payload: &[u8]) -> Option<Trees> {
+        let mut r = cache::bytes::Reader::new(payload);
+        if r.len()? != files.len() {
+            return None;
+        }
+        let mut out = Vec::with_capacity(files.len());
+        for &f in files {
+            let n = r.len()?;
+            let (tree, _) = cache::ast_codec::decode(f, r.bytes(n)?)?;
+            out.push(Ok(tree));
+        }
+        r.at_end().then_some(out)
+    }
+
+    /// Keeps `trees`, the trees of `p`'s modules, when every one was read.
+    fn write(&self, p: &Project, trees: &Trees) {
+        let mut w = cache::bytes::Writer::default();
+        w.len(trees.len());
+        for (m, tree) in p.modules.iter().zip(trees) {
+            let Ok(tree) = tree else { return };
+            let Some(payload) = cache::ast_codec::encode(m.file, tree, &[]) else {
+                return;
+            };
+            w.len(payload.len());
+            w.buf.extend_from_slice(&payload);
+        }
+        cache::write_entry(&self.path, &self.key, &self.all, &w.buf);
+    }
+}
 
 /// Load the project of `target` without reading its files with the Rust
 /// lexer and parser, and check it with the prom lexer, parser and checker,
-/// on a thread with a large stack; with `trees`, also read the prom
-/// parser's tree of every module into the Rust tree.
+/// on a thread with a large stack; with `trees`, also the prom parser's
+/// tree of every module as the Rust tree: from the project's cache when
+/// it keeps them for these texts ([`KeptTrees`], decoded on this thread
+/// while the project is checked), else read back from what the check
+/// gives ([`tree_of`]), and then kept there. `loaded` is called with the
+/// project once it is loaded, on this thread.
 fn front_end(
     target: &Path,
     shown_root: impl Fn(&Project) -> String,
     use_cache: bool,
     trees: bool,
+    loaded: impl FnOnce(&Project),
 ) -> (Project, Result<(Json, Trees), String>) {
     // The selfhost programs are read on threads of their own from now on
     // (spec/typed.md §6.51); they are loaded and made ready for the engine
@@ -1358,9 +1488,10 @@ fn front_end(
     // What the cache keeps typed of the project's files, for a check that
     // loads them (`Session::keeps_typed`): told each file's text as it is
     // read, then read and loaded on this thread and the checker's
-    // (`EntriesAhead`, spec/typed.md §6.53).
-    let ahead = (use_cache && !trees && Engine::default_engine().takes_typed())
-        .then(|| Arc::new(EntriesAhead::default()));
+    // (`EntriesAhead`, spec/typed.md §6.53). With `trees`, used when the
+    // trees are kept too ([`KeptTrees`]).
+    let typed = use_cache && engine().takes_typed();
+    let ahead = typed.then(|| Arc::new(EntriesAhead::default()));
     let guess = ahead.clone();
     let run = crate::handoff::spawn("prom-selfhost", Some(STACK_BYTES), move || {
         LARGE_STACK.set(true);
@@ -1371,9 +1502,9 @@ fn front_end(
             a.guess();
         }
         let sh = selfhost();
-        match Engine::default_engine() {
+        match engine() {
             // Its machine code put in place: what the run needs first.
-            Engine::Native => Runtime::new(sh.project, &NoAi).prepare(),
+            Engine::Native => runtime(sh.project).prepare(),
             // The typed virtual machine makes what each flow runs on
             // threads and waits for them: meanwhile, while the run starts
             // (it waits for what it needs that is not made yet). Not
@@ -1382,13 +1513,13 @@ fn front_end(
                 let _ = std::thread::Builder::new()
                     .name("prom-prepare".into())
                     .stack_size(64 << 20)
-                    .spawn(move || Runtime::new(sh.project, &NoAi).prepare());
+                    .spawn(move || runtime(sh.project).prepare());
             }
         }
         if let Some(a) = &guess {
             a.work();
         }
-        let (project, earlier, root, read): Given = given.take();
+        let (project, earlier, root, read, reads): Given = given.take();
         let mut s = match use_cache {
             true => Session::with_cache(SelfhostCache::new(&project.root, sources_hash())),
             false => Session::once(),
@@ -1396,9 +1527,9 @@ fn front_end(
         .exiting()
         .with_read(read);
         let out = s
-            .check_reading(&project, &earlier, &root, trees)
+            .check_reading(&project, &earlier, &root, reads)
             .map(|(doc, reads)| {
-                let read = project
+                let read: Trees = project
                     .modules
                     .iter()
                     .zip(&reads)
@@ -1413,6 +1544,13 @@ fn front_end(
     let (project, earlier, all) = project::load_apart_listing(target, &ParseCache::unread(), tell);
     let root = shown_root(&project);
     let files = all.iter().map(|f| file_value(&project.root, f)).collect();
+    // The trees kept for these texts, when they are wanted: the check then
+    // gives back nothing but its report.
+    let kept = (trees && typed && !project.in_memory).then(|| KeptTrees::new(&project));
+    let found = kept.as_ref().and_then(KeptTrees::read);
+    let reads = trees && found.is_none();
+    let ids: Vec<FileId> = project.modules.iter().map(|m| m.file).collect();
+    loaded(&project);
     project_given.give((
         project,
         earlier,
@@ -1421,15 +1559,57 @@ fn front_end(
             typed: ahead.clone(),
             files,
         },
+        reads,
     ));
     if let Some(a) = &ahead {
         a.all_told();
         a.work();
     }
-    match run.take() {
+    let decoded = found.map(|payload| KeptTrees::decode(&ids, &payload));
+    let (project, out) = match run.take() {
         Ok(out) => out,
         Err(e) => std::panic::resume_unwind(e),
-    }
+    };
+    let out = out.and_then(|(doc, read)| {
+        let read = match decoded {
+            // Not given back by the check: kept.
+            Some(Some(trees)) => trees,
+            // Kept, but not whole (never, but for a damaged cache): read
+            // again, and kept again.
+            Some(None) => {
+                let trees = read_trees(&project)?;
+                if let Some(k) = &kept {
+                    k.write(&project, &trees);
+                }
+                trees
+            }
+            // Given back by the check (or no trees wanted): kept.
+            None => {
+                if let Some(k) = &kept {
+                    k.write(&project, &read);
+                }
+                read
+            }
+        };
+        Ok((doc, read))
+    });
+    (project, out)
+}
+
+/// The prom parser's tree of every module of `p`, read again, without a
+/// cache: when the trees kept for its texts were found damaged.
+fn read_trees(p: &Project) -> Result<Trees, String> {
+    on_large_stack(|| {
+        let mut s = Session::once();
+        p.modules
+            .iter()
+            .map(|m| {
+                let source = p.sources.get(m.file);
+                let read = s.read(&source.text)?;
+                Ok(tree_of(source, m.file, &read))
+            })
+            .collect()
+    })
 }
 
 /// The tree of a file from what `parser.read_of` gives for it, as the Rust

@@ -732,3 +732,37 @@ fn a_server_with_the_front_end_written_in_prom_publishes_the_same() {
     assert_eq!(want, got);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// While a file is being typed it has syntax errors, and the editor still
+/// shows names, definitions and completions from its tree: the prom
+/// parser's tree of such a file, the default since spec/typed.md §6.55, is
+/// the Rust parser's, cut at many places and left open in several ways.
+#[test]
+fn half_typed_files_have_the_rust_parsers_trees() {
+    let mut session = Session::new();
+    let text = std::fs::read_to_string(repo().join("examples/shop/shop.prom")).unwrap();
+    let dir = scratch("half-typed", &[("shop.prom", text.as_str())]);
+    let main = dir.join("shop.prom");
+    let mut tried = 0;
+    for cut in (0..=text.len())
+        .step_by(23)
+        .filter(|c| text.is_char_boundary(*c))
+    {
+        for ending in ["", "\n  set \"open\n", " @ (\n"] {
+            let typed = format!("{}{ending}", &text[..cut]);
+            let overlay = |p: &Path| (p == main).then(|| typed.clone());
+            let want = analyze(&main, &overlay);
+            let got = analyze_selfhost(&main, &overlay, &mut session).unwrap();
+            let at = |a: &Analysis| a.project.modules.iter().position(|m| m.path == main);
+            let a = &want.project.modules[at(&want).unwrap()];
+            let b = &got.project.modules[at(&got).unwrap()];
+            assert!(
+                crate::cache::same_tree(a.file, &a.ast, &b.ast),
+                "cut at {cut}, then {ending:?}"
+            );
+            tried += 1;
+        }
+    }
+    assert!(tried > 100, "{tried}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

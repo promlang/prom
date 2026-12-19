@@ -30,7 +30,16 @@ impl Client {
     /// `prom lsp` with `args`, initialized with `options` as the client's
     /// `initializationOptions`.
     fn start_with(args: &[&str], options: Value) -> Client {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_prom"))
+        Client::start_env(args, options, None)
+    }
+
+    /// [`Client::start_with`], with `PROM_FRONTEND` set to `frontend`.
+    fn start_env(args: &[&str], options: Value, frontend: Option<&str>) -> Client {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_prom"));
+        if let Some(f) = frontend {
+            command.env("PROM_FRONTEND", f);
+        }
+        let mut child = command
             .arg("lsp")
             .args(args)
             .stdin(Stdio::piped())
@@ -331,9 +340,10 @@ flow handle ticket, gives reply:
     finish with assess
 ";
 
-/// `prom lsp --selfhost`, and the setting `"selfhost": true`, read and
-/// check with the front end written in prom: what they publish and answer
-/// is what `prom lsp` does, edit after edit.
+/// `prom lsp` reads and checks with the front end written in prom (as
+/// `--selfhost` and the setting `"selfhost": true` say too): what it
+/// publishes and answers is what `prom lsp --rust-frontend`, the setting
+/// `"selfhost": false` and `PROM_FRONTEND=rust` do, edit after edit.
 #[test]
 fn the_front_end_written_in_prom_answers_the_same() {
     let good = "flow greet name as text, gives text:\n    finish with \"Hi \" + name\n";
@@ -344,17 +354,19 @@ fn the_front_end_written_in_prom_answers_the_same() {
         good,
     ];
     let mut seen = vec![];
-    for (i, (args, options)) in [
-        (vec![], Value::Null),
-        (vec!["--selfhost"], Value::Null),
-        (vec![], json!({"selfhost": true})),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    let runs = [
+        (vec!["--rust-frontend"], Value::Null, None),
+        (vec![], json!({"selfhost": false}), None),
+        (vec![], Value::Null, Some("rust")),
+        (vec![], Value::Null, None),
+        (vec!["--selfhost"], Value::Null, None),
+        (vec![], json!({"selfhost": true}), None),
+        (vec!["--selfhost"], Value::Null, Some("rust")),
+    ];
+    for (i, (args, options, frontend)) in runs.iter().enumerate() {
         let dir = project(&format!("front-{i}"), &[("hello.prom", good)]);
         let file = uri(&dir.join("hello.prom"));
-        let mut c = Client::start_with(&args, options);
+        let mut c = Client::start_env(args, options.clone(), *frontend);
         let mut got = vec![];
         c.open(&file, edits[0]);
         got.push(json!(c.diagnostics(&file)));
@@ -370,8 +382,12 @@ fn the_front_end_written_in_prom_answers_the_same() {
     }
     assert!(seen[0][0].as_array().is_some_and(|d| !d.is_empty()));
     assert!(seen[0][4].is_object(), "{:?}", seen[0][4]);
-    assert_eq!(seen[0], seen[1], "prom lsp --selfhost");
-    assert_eq!(seen[0], seen[2], "initializationOptions");
+    for (i, (args, options, frontend)) in runs.iter().enumerate().skip(1) {
+        assert_eq!(
+            seen[0], seen[i],
+            "prom lsp {args:?}, {options}, PROM_FRONTEND={frontend:?}"
+        );
+    }
 }
 
 /// The support project, in a folder of its own for each test that uses it,

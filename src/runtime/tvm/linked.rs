@@ -531,13 +531,11 @@ impl Ahead {
         // The machine code is put in place on a thread of its own: it
         // needs nothing the program's.
         #[cfg(prom_native)]
-        let native = code
-            .filter(|_| crate::runtime::Engine::default_engine() == crate::runtime::Engine::Native)
-            .and_then(|code| {
-                crate::handoff::spawn("prom-linked-code", None, move || {
-                    super::tnative::linked::read(native, code).map(Box::new)
-                })
-            });
+        let native = code.and_then(|code| {
+            crate::handoff::spawn("prom-linked-code", None, move || {
+                super::tnative::linked::read(native, code).map(Box::new)
+            })
+        });
         Ahead(std::sync::Mutex::new(Some(Threads {
             program,
             #[cfg(prom_native)]

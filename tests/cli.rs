@@ -45,6 +45,20 @@ fn prom(dir: &Path, args: &[&str]) -> (Output, String, String) {
     prom_with(dir, args, &[])
 }
 
+/// [`prom`], with these variables (texts) in its environment.
+fn prom_env(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> (Output, String, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_prom"))
+        .args(args)
+        .current_dir(dir)
+        .env("NO_COLOR", "1")
+        .envs(env.iter().copied())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    (out, stdout, stderr)
+}
+
 /// [`prom`], with these variables in its environment.
 fn prom_with(dir: &Path, args: &[&str], env: &[(&str, &Path)]) -> (Output, String, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_prom"))
@@ -97,9 +111,11 @@ fn a_lone_file_is_checked_with_what_it_uses() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// `prom check --selfhost` prints exactly what `prom check` prints, and
-/// exits the same way, with `--json` too; `--selfhost=compare` finds that
-/// the two checkers agree.
+/// `prom check` (the checker written in prom, the default) prints exactly
+/// what `prom check --rust-frontend` and `PROM_FRONTEND=rust prom check`
+/// print, and exits the same way, with `--json` too; `--selfhost`, still
+/// taken, changes nothing; `--selfhost=compare` finds that the two
+/// checkers agree.
 #[test]
 fn the_checker_written_in_prom_prints_the_same() {
     let dir = TempDir::new("prom-cli-selfhost");
@@ -122,17 +138,11 @@ fn the_checker_written_in_prom_prints_the_same() {
     }
     for target in [".", "main.prom", "broken.prom"] {
         for json in [false, true] {
-            let mut rust = vec!["check", target];
+            let mut default = vec!["check", target];
             if json {
-                rust.push("--json");
+                default.push("--json");
             }
-            let mut selfhost = rust.clone();
-            selfhost.push("--selfhost");
-            let (want, want_out, want_err) = prom(&dir, &rust);
-            let (got, got_out, got_err) = prom(&dir, &selfhost);
-            assert_eq!(want_out, got_out, "stdout of {selfhost:?}");
-            assert_eq!(want_err, got_err, "stderr of {selfhost:?}");
-            assert_eq!(want.status.code(), got.status.code(), "{selfhost:?}");
+            same_with_each_front_end_but_compare(&dir, &default);
         }
         let (out, stdout, _) = prom(&dir, &["check", target, "--selfhost=compare"]);
         assert!(out.status.success(), "{stdout}");
@@ -145,10 +155,140 @@ fn the_checker_written_in_prom_prints_the_same() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// `prom run --selfhost` and `prom test --selfhost` read and check the
-/// program with the front end written in prom and run the trees of its
-/// parser: they print exactly what `prom run` and `prom test` print, and
-/// exit the same way, problems included. `--selfhost=compare` prints the
+/// The kinds of entries of a front end in the cache of the project in
+/// `dir` (`.prom-cache/<build>/<kind>/`), sorted: not the typed program
+/// and machine code of the project, which depend on the engine.
+fn cache_kinds(dir: &Path) -> Vec<String> {
+    let mut kinds = vec![];
+    for build in std::fs::read_dir(dir.join(".prom-cache"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        for kind in std::fs::read_dir(build.path())
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let front = ["ast", "asts", "selfhost", "selfhost-typed", "prom-asts"];
+            if kind.path().is_dir() && front.contains(&&*kind.file_name().to_string_lossy()) {
+                kinds.push(kind.file_name().to_string_lossy().into_owned());
+            }
+        }
+    }
+    kinds.sort();
+    kinds.dedup();
+    kinds
+}
+
+/// Which front end a command uses (spec/typed.md §6.55), seen in what it
+/// keeps in the project's cache: the one written in prom by default
+/// (what its parser read, `selfhost-typed`; for a run, its trees too,
+/// `prom-asts`), the Rust one (`ast`) with `--rust-frontend` or
+/// `PROM_FRONTEND=rust`, whatever the engine; a flag wins over the
+/// variable. In a binary without the selfhost programs' machine code
+/// linked into it, the Rust one is the default.
+#[test]
+fn the_front_end_written_in_prom_is_the_default() {
+    if !prom::selfhost::has_linked_code() {
+        let dir = folder_named("prom-cli-default-unlinked");
+        let (out, _, stderr) = prom(&dir, &["check", "main.prom"]);
+        assert!(out.status.success(), "{stderr}");
+        assert_eq!(cache_kinds(&dir), ["ast", "asts"]);
+        let (out, _, stderr) =
+            prom_env(&dir, &["check", "main.prom"], &[("PROM_FRONTEND", "prom")]);
+        assert!(out.status.success(), "{stderr}");
+        assert!(cache_kinds(&dir).iter().any(|k| k.starts_with("selfhost")));
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    }
+    // The arguments, the environment, and the kinds of entries kept.
+    type Case<'a> = (&'a [&'a str], &'a [(&'a str, &'a str)], &'a [&'a str]);
+    let cases: &[Case] = &[
+        (&["check", "main.prom"], &[], &["selfhost-typed"]),
+        (
+            &["check", "main.prom", "--selfhost"],
+            &[],
+            &["selfhost-typed"],
+        ),
+        (
+            &["run", "helper.prom", "hi", "--no-trace"],
+            &[],
+            &["prom-asts", "selfhost"],
+        ),
+        (
+            &["test", "main.prom", "--offline"],
+            &[],
+            &["prom-asts", "selfhost"],
+        ),
+        (
+            &["check", "main.prom", "--rust-frontend"],
+            &[],
+            &["ast", "asts"],
+        ),
+        (
+            &["check", "main.prom"],
+            &[("PROM_FRONTEND", "rust")],
+            &["ast", "asts"],
+        ),
+        (
+            &["check", "main.prom", "--selfhost"],
+            &[("PROM_FRONTEND", "rust")],
+            &["selfhost-typed"],
+        ),
+        (
+            &["check", "main.prom", "--rust-frontend"],
+            &[("PROM_FRONTEND", "prom")],
+            &["ast", "asts"],
+        ),
+        // Whatever engine runs the program, the prom front end runs on its
+        // machine code linked into prom.
+        (
+            &["check", "main.prom"],
+            &[("PROM_ENGINE", "vm")],
+            &["selfhost-typed"],
+        ),
+        (
+            &["check", "main.prom"],
+            &[("PROM_ENGINE", "tree")],
+            &["selfhost-typed"],
+        ),
+        (
+            &["run", "helper.prom", "hi", "--no-trace"],
+            &[("PROM_ENGINE", "vm-dyn")],
+            &["prom-asts", "selfhost"],
+        ),
+        (
+            &["check", "main.prom"],
+            &[("PROM_ENGINE", "tree"), ("PROM_FRONTEND", "rust")],
+            &["ast", "asts"],
+        ),
+    ];
+    for (i, (args, env, want)) in cases.iter().enumerate() {
+        let dir = folder_named(&format!("prom-cli-default-{i}"));
+        let (out, stdout, stderr) = prom_env(&dir, args, env);
+        assert!(out.status.success(), "{args:?} {env:?}: {stdout}{stderr}");
+        assert!(stderr.is_empty(), "{args:?} {env:?}: {stderr}");
+        assert_eq!(cache_kinds(&dir), *want, "{args:?} {env:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    // A value of `PROM_FRONTEND` that names no front end is said once, and
+    // the default used.
+    let dir = folder_named("prom-cli-default-bad");
+    let (out, _, stderr) = prom_env(&dir, &["check", "main.prom"], &[("PROM_FRONTEND", "go")]);
+    assert!(out.status.success(), "{stderr}");
+    assert_eq!(
+        stderr,
+        "prom: PROM_FRONTEND=go is not a front end (`prom` or `rust`); the default is used\n"
+    );
+    assert_eq!(cache_kinds(&dir), ["selfhost-typed"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `prom run` and `prom test` read and check the program with the front
+/// end written in prom and run the trees of its parser: they print exactly
+/// what they print with `--rust-frontend`, and exit the same way, problems
+/// included. `--selfhost=compare` prints the
 /// same too, after a line on stderr saying that both front ends agree.
 #[test]
 fn run_and_test_with_the_front_end_written_in_prom() {
@@ -190,19 +330,44 @@ fn run_and_test_with_the_front_end_written_in_prom() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// `rust` (a command of `prom`, run in `dir`) prints exactly the same, and
-/// exits the same way, with `--selfhost`; with `--selfhost=compare` too,
-/// after a line on stderr saying that both front ends agree. Gives what
-/// `rust` printed on stdout.
-fn same_with_each_front_end(dir: &Path, rust: &[&str]) -> String {
-    let (want, want_out, want_err) = prom(dir, rust);
-    let mut selfhost = rust.to_vec();
+/// `default` (a command of `prom`, run in `dir`, with the front end written
+/// in prom) prints exactly what it prints with the Rust front end
+/// (`--rust-frontend`, or `PROM_FRONTEND=rust`), and exits the same way;
+/// and the same with `--selfhost`, the default named. Gives what the
+/// Rust front end printed on stdout and stderr, and its exit code.
+fn same_with_each_front_end_but_compare(
+    dir: &Path,
+    default: &[&str],
+) -> (Option<i32>, String, String) {
+    let mut rust = default.to_vec();
+    rust.push("--rust-frontend");
+    let (want, want_out, want_err) = prom(dir, &rust);
+    let (by_env, env_out, env_err) = prom_env(dir, default, &[("PROM_FRONTEND", "rust")]);
+    assert_eq!(
+        want_out, env_out,
+        "stdout of PROM_FRONTEND=rust {default:?}"
+    );
+    assert_eq!(
+        want_err, env_err,
+        "stderr of PROM_FRONTEND=rust {default:?}"
+    );
+    assert_eq!(want.status.code(), by_env.status.code(), "{default:?}");
+    let mut selfhost = default.to_vec();
     selfhost.push("--selfhost");
-    let (got, got_out, got_err) = prom(dir, &selfhost);
-    assert_eq!(want_out, got_out, "stdout of {selfhost:?}");
-    assert_eq!(want_err, got_err, "stderr of {selfhost:?}");
-    assert_eq!(want.status.code(), got.status.code(), "{selfhost:?}");
+    for args in [default.to_vec(), selfhost] {
+        let (got, got_out, got_err) = prom(dir, &args);
+        assert_eq!(want_out, got_out, "stdout of {args:?}");
+        assert_eq!(want_err, got_err, "stderr of {args:?}");
+        assert_eq!(want.status.code(), got.status.code(), "{args:?}");
+    }
+    (want.status.code(), want_out, want_err)
+}
 
+/// [`same_with_each_front_end_but_compare`]; with `--selfhost=compare` too,
+/// after a line on stderr saying that both front ends agree. Gives what
+/// it printed on stdout.
+fn same_with_each_front_end(dir: &Path, rust: &[&str]) -> String {
+    let (code, want_out, want_err) = same_with_each_front_end_but_compare(dir, rust);
     let mut compare = rust.to_vec();
     compare.push("--selfhost=compare");
     let (got, got_out, got_err) = prom(dir, &compare);
@@ -210,7 +375,7 @@ fn same_with_each_front_end(dir: &Path, rust: &[&str]) -> String {
     let (first, rest) = got_err.split_once('\n').unwrap_or_default();
     assert!(first.starts_with("same: "), "{got_err}");
     assert_eq!(want_err, rest, "stderr of {compare:?}");
-    assert_eq!(want.status.code(), got.status.code(), "{compare:?}");
+    assert_eq!(code, got.status.code(), "{compare:?}");
     want_out
 }
 
@@ -274,8 +439,8 @@ fn shouting(name: &str) -> TempDir {
     dir
 }
 
-/// `prom replay --selfhost` replays a trace on the program as the front end
-/// written in prom reads it, with the same output as `prom replay`.
+/// `prom replay` replays a trace on the program as the front end written in
+/// prom reads it, with the same output as `prom replay --rust-frontend`.
 #[test]
 fn replay_with_the_front_end_written_in_prom() {
     let dir = shouting("prom-cli-replay");
@@ -303,9 +468,9 @@ fn replay_with_the_front_end_written_in_prom() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// `prom build --selfhost` compiles the flows of the trees of the parser
-/// written in prom: it says the same as `prom build`, and the executable
-/// does what the one `prom build` makes does.
+/// `prom build` compiles the flows of the trees of the parser written in
+/// prom: it says the same as `prom build --rust-frontend`, and the
+/// executable does what the one that makes does.
 #[cfg(unix)]
 #[test]
 fn build_with_the_front_end_written_in_prom() {
@@ -342,12 +507,12 @@ fn build_with_the_front_end_written_in_prom() {
     assert_eq!(code, Some(0), "{stderr}");
     assert!(stderr.starts_with("built program"), "{stderr}");
     assert_eq!(String::from_utf8_lossy(&ran.stdout), "hi!\n");
-    for front in ["--selfhost", "--selfhost=compare"] {
+    for front in ["--rust-frontend", "--selfhost", "--selfhost=compare"] {
         let (got_code, got_out, got_err, got_ran) = built(&[front]);
         assert_eq!(code, got_code, "{front}: {got_err}");
         assert_eq!(stdout, got_out, "{front}");
         let got_err = match front {
-            "--selfhost" => got_err.as_str(),
+            "--rust-frontend" | "--selfhost" => got_err.as_str(),
             _ => {
                 let (first, rest) = got_err.split_once('\n').unwrap_or_default();
                 assert!(first.starts_with("same: "), "{got_err}");

@@ -627,26 +627,24 @@ process that checks several projects pays it once. On `selfhost/` it is
 the prom parser (about 0.6 s for the 8 files) and the prom checker
 (about 0.13 s). A debug build is about ten times slower.
 
-### What it would take to make it the default
+### The default
 
-The Rust checker stays the default. `--selfhost` could replace it when:
+Since PROM-122 (spec/typed.md §6.55) the front end written in prom is the
+default of `prom check`, `run`, `test`, `replay`, `serve`, `build` and
+`lsp`, compiled into `prom` when it is built (§6.50), within about 0.5 ms
+of the Rust one on a warm command. The Rust checker is kept for one
+release, as a fallback (`--rust-frontend`, `PROM_FRONTEND=rust`) and as
+the oracle of `--selfhost=compare`. What is left before it can go:
 
-1. **Speed.** It is about 50 times slower on a large project, most of it
-   the prom parser. `prom lsp` checks on every keystroke and needs a few
-   milliseconds; `prom run` and `prom test` check first. The interpreter
-   would need another large step (or the selfhost programs compiled), or
-   the parser written for speed (it still packs tokens into texts, from
-   before lists were checked once).
-2. **Loading in prom**, if prom is to check itself with no Rust in the
+1. **Loading in prom**, if prom is to check itself with no Rust in the
    front end: E0200, E0205 and E0209 need file system access and a TOML
    parser with the same messages.
-3. **Everything else the Rust checker feeds.** Done for `prom run`,
-   `prom test` and `prom serve` (below): they run the prom tree. `prom lsp`
-   still uses the Rust tree and the Rust checker's results (definitions,
-   hover, completion), and so does `--estimate`.
-4. **Time at it.** `--selfhost=compare` on real projects for a release or
-   two, with no difference reported, and the random comparisons run on
-   every change to either checker.
+2. **Types for lowering.** The trees run are the prom parser's, but the
+   types lowering needs still come from the Rust checker (spec/typed.md
+   §2.1).
+3. **`prom tokens`, `prom ast`, `prom fmt`, the playground, and builds
+   without the selfhost programs' machine code** (no `native` feature)
+   still use the Rust lexer and parser by default (§6.55 says why).
 
 ## `--selfhost` on `prom run`, `prom test` and `prom serve`
 

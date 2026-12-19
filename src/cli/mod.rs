@@ -59,7 +59,7 @@ Usage:
   prom replay <trace.json>              Run again with the answers in the trace,
                                         without calling the AI, and compare
            [--to-test]                  Print a `test` that pins those answers
-           [--selfhost[=compare]]       As for `prom run` (below)
+           [--rust-frontend]            As for `prom run` (below)
   prom serve <file-or-folder>           Serve the flows over HTTP (spec/serve.md):
                                         GET / lists them, POST /flows/<flow> runs one
            [--port 8080] [--host 127.0.0.1]
@@ -78,8 +78,8 @@ Usage:
   prom check [file-or-folder]           Check a project (default: the current folder)
            [--json]                     Print the problems and the summary as one
                                         JSON document (format: spec/diagnostics.md)
-           [--selfhost]                 Check with the checker written in prom
-                                        (selfhost/) instead of the Rust one
+           [--rust-frontend]            Check with the Rust checker instead of the
+                                        one written in prom (kept for one release)
            [--selfhost=compare]         Run both checkers and print any difference
            [--no-cache]                 Read every file again: do not use or update
                                         the parse cache in .prom-cache/ (which is
@@ -99,22 +99,26 @@ Usage:
                                         `prom fmt -` reads stdin, writes stdout
   prom lsp                              Start the language server on stdin/stdout
                                         (for editors; see editors/README.md)
-           [--selfhost]                 Read and check with the front end written
-                                        in prom (slower; for trying it out)
+           [--rust-frontend]            Read and check with the Rust front end
   prom --version                        Print the version
 
 Flows run on typed native code (Cranelift) where this build has it, else on
 the typed virtual machine. PROM_ENGINE picks another engine: vm, native,
 vm-dyn or native-dyn (the dynamic engines, kept for one release) or tree.
-`run`, `test`, `check --selfhost`, `replay` and `serve` take --native, as
+`run`, `test`, `check`, `replay` and `serve` take --native, as
 PROM_ENGINE=native does.
 
-`run`, `test`, `replay`, `serve` and `build` take --selfhost, like `check`:
-read and check the program with the lexer, parser and checker written in prom
-(selfhost/) and run (or build) the prom parser's trees, with the same output;
-with --estimate, the flows each flow runs come from the prom checker too.
---selfhost=compare reads it with both front ends first and reports any
-difference on stderr.
+`check`, `run`, `test`, `replay`, `serve`, `build` and `lsp` read and check
+the program with the lexer, parser and checker written in prom (selfhost/,
+built into prom) and run (or build) the prom parser's trees. They take
+--rust-frontend, as PROM_FRONTEND=rust does: the Rust lexer, parser and
+checker, with the same output, kept for one release as a fallback and
+removed after it (`tokens`, `ast` and `fmt` still use the Rust ones). The
+prom front end runs on its machine code, linked into prom, whatever engine
+runs the program; a build without it (no `native` feature) uses the Rust
+front end unless PROM_FRONTEND=prom. --selfhost=compare reads the program
+with both front ends first and reports any difference (on stderr, but for
+`check`); --selfhost, the default, is still taken.
 
 The AI key is read from ANTHROPIC_API_KEY (or the variable named in prom.toml).
 ";
@@ -151,12 +155,30 @@ pub fn main() -> ExitCode {
     code
 }
 
-/// With `PROM_NATIVE_STATS` set: what the native engine did.
+/// What the native engine had done once the front end written in prom had
+/// read and checked the program: `PROM_NATIVE_STATS` leaves it out, so
+/// that it says what it says with the Rust front end (spec/typed.md §6.55).
+static FRONT_END_STATS: std::sync::OnceLock<crate::runtime::NativeStats> =
+    std::sync::OnceLock::new();
+
+/// Once the front end has read and checked the program: what the native
+/// engine did until then is the front end's ([`FRONT_END_STATS`]).
+fn front_end_done() {
+    if std::env::var_os("PROM_NATIVE_STATS").is_some() {
+        let _ = FRONT_END_STATS.set(crate::runtime::native_stats());
+    }
+}
+
+/// With `PROM_NATIVE_STATS` set: what the native engine did, for the
+/// program (not for the front end that read it).
 fn print_native_stats() {
     if std::env::var_os("PROM_NATIVE_STATS").is_none() {
         return;
     }
-    let s = crate::runtime::native_stats();
+    let mut s = crate::runtime::native_stats();
+    if let Some(front) = FRONT_END_STATS.get() {
+        s = s.since(front);
+    }
     let vm: Vec<String> = s
         .vm_flows
         .iter()
@@ -208,11 +230,17 @@ fn command(args: &[String]) -> ExitCode {
     }
 }
 
-/// `prom lsp [--selfhost]`. Other arguments are left alone: editors pass
-/// some of their own (`--stdio`).
+/// `prom lsp [--rust-frontend | --selfhost]`. Other arguments are left
+/// alone: editors pass some of their own (`--stdio`).
 fn cmd_lsp(args: &[String]) -> ExitCode {
-    let selfhost = args.iter().any(|a| a == "--selfhost");
-    match crate::lsp::run(selfhost) {
+    // The front end a flag names; else the client's setting, else the
+    // default (`crate::lsp::run`).
+    let flag = args.iter().rev().find_map(|a| match a.as_str() {
+        "--rust-frontend" => Some(false),
+        "--selfhost" | "--selfhost=compare" => Some(true),
+        _ => None,
+    });
+    match crate::lsp::run(flag, Front::standard() != Front::Rust) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("prom lsp: {e}");
@@ -224,31 +252,67 @@ fn cmd_lsp(args: &[String]) -> ExitCode {
 /// Which front end reads and checks the program: on `prom check`, which
 /// checker runs; on `prom run`, `test` and `serve`, also which parser's
 /// trees are run.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum Front {
-    /// The Rust lexer, parser and checker (`src/check.rs`), the default.
+    /// The Rust lexer, parser and checker (`src/check.rs`): kept for one
+    /// release as a fallback and to compare with, `--rust-frontend` or
+    /// `PROM_FRONTEND=rust` (spec/typed.md §6.55).
     Rust,
-    /// The lexer, parser and checker written in prom (`selfhost/`),
-    /// `--selfhost`.
+    /// The lexer, parser and checker written in prom (`selfhost/`), the
+    /// default; `--selfhost` still names it.
     Prom,
     /// Both, compared, `--selfhost=compare`.
     Compare,
 }
 
 impl Front {
-    /// The front end a flag asks for: `--selfhost` or `--selfhost=compare`.
+    /// The front end a flag asks for: `--rust-frontend`, `--selfhost` (the
+    /// default since spec/typed.md §6.55, still taken) or
+    /// `--selfhost=compare`.
     pub(crate) fn from_flag(flag: &str) -> Option<Front> {
         match flag {
+            "--rust-frontend" => Some(Front::Rust),
             "--selfhost" => Some(Front::Prom),
             "--selfhost=compare" => Some(Front::Compare),
             _ => None,
+        }
+    }
+
+    /// The front end a command uses when no flag names one (spec/typed.md
+    /// §6.55): the one `PROM_FRONTEND` names (`prom` or `rust`), else the
+    /// one written in prom when this binary has its machine code linked
+    /// into it (it then runs on that code, whatever engine runs the
+    /// program), and the Rust one where it has not (no `native` feature,
+    /// another target than the machine's: the prom front end would run on
+    /// the typed VM, 4 ms slower) and on WebAssembly (where it has no
+    /// thread with a large stack to run on).
+    pub(crate) fn standard() -> Front {
+        if cfg!(target_arch = "wasm32") {
+            return Front::Rust;
+        }
+        match std::env::var("PROM_FRONTEND").as_deref() {
+            Ok("rust") => return Front::Rust,
+            Ok("prom" | "selfhost") => return Front::Prom,
+            Ok("") | Err(_) => {}
+            Ok(other) => {
+                static SAID: std::sync::Once = std::sync::Once::new();
+                SAID.call_once(|| {
+                    eprintln!(
+                        "prom: PROM_FRONTEND={other} is not a front end (`prom` or `rust`); the default is used"
+                    )
+                });
+            }
+        }
+        match crate::selfhost::has_linked_code() {
+            true => Front::Prom,
+            false => Front::Rust,
         }
     }
 }
 
 fn cmd_check(args: &[String]) -> ExitCode {
     let mut json = false;
-    let mut checker = Front::Rust;
+    let mut checker = Front::standard();
     let mut target = None;
     let mut use_cache = true;
     for a in args {
@@ -330,8 +394,9 @@ fn print_document(doc: &str, errors: usize) -> ExitCode {
     }
 }
 
-/// `prom check --selfhost`: the same output as `prom check`, from the
-/// lexer, parser and checker written in prom.
+/// `prom check` (the default front end, spec/typed.md §6.55): the same
+/// output as `prom check --rust-frontend`, from the lexer, parser and
+/// checker written in prom.
 #[cfg(not(target_arch = "wasm32"))]
 fn check_selfhost(path: &Path, json: bool, color: bool, cwd: &Path, use_cache: bool) -> ExitCode {
     let (project, doc) = crate::selfhost::check_cached(path, |p| shown_root(p, cwd), use_cache);
@@ -610,20 +675,22 @@ fn load_checked_with(
     // its own while the project is checked (spec/typed.md §6.36).
     let keeps = |p: &Project| use_cache && !p.in_memory;
     let mut ahead = None;
+    let read_ahead = |p: &Project| {
+        if keeps(p) && crate::runtime::Engine::default_engine().takes_typed() {
+            let key = project_program_key(p);
+            let read = crate::runtime::KeptAhead::start(p.root.clone(), key.clone());
+            ahead = Some((key, read));
+        }
+    };
     let (project, diagnostics, calls) = match front {
         Front::Rust => {
-            let report = check_json::run_cached_then(path, &parse_cache(use_cache), |p| {
-                if keeps(p) && crate::runtime::Engine::default_engine().takes_typed() {
-                    let key = project_program_key(p);
-                    let read = crate::runtime::KeptAhead::start(p.root.clone(), key.clone());
-                    ahead = Some((key, read));
-                }
-            });
+            let report = check_json::run_cached_then(path, &parse_cache(use_cache), read_ahead);
             (report.project, report.diagnostics, report.result.calls)
         }
-        Front::Prom => prom_front(path, use_cache, &cwd, want_calls)?,
+        Front::Prom => prom_front(path, use_cache, &cwd, want_calls, read_ahead)?,
         Front::Compare => compare_fronts(path, use_cache, &cwd, want_calls)?,
     };
+    front_end_done();
     let style = Style { color, root: cwd };
     let errors = diagnostics
         .iter()
@@ -728,8 +795,9 @@ fn calls_lines(project: &Project, calls: &Calls) -> Vec<String> {
     lines
 }
 
-/// `--selfhost` on `prom run`, `test`, `replay`, `serve` and `build`: the
-/// project read by the lexer and parser written in prom, with their trees,
+/// `prom run`, `test`, `replay`, `serve` and `build` with the default
+/// front end: the project read by the lexer and parser written in prom,
+/// with their trees,
 /// and the problems the checker written in prom finds, in the order
 /// `prom check` shows them; with `want_calls`, the flows each flow runs,
 /// from that checker too.
@@ -738,8 +806,10 @@ fn prom_front(
     use_cache: bool,
     cwd: &Path,
     want_calls: bool,
+    loaded: impl FnOnce(&Project),
 ) -> Option<(Project, Vec<Diagnostic>, Calls)> {
-    let (project, doc) = crate::selfhost::load_cached(path, |p| shown_root(p, cwd), use_cache);
+    let (project, doc) =
+        crate::selfhost::load_cached_then(path, |p| shown_root(p, cwd), use_cache, loaded);
     let out = doc.and_then(|doc| {
         let calls = match want_calls && doc["errors"] == 0 {
             true => prom_calls(&project, use_cache)?,
@@ -875,7 +945,7 @@ pub(crate) fn run_flow(cmd: &str, args: &[String], built: Option<(Project, Strin
     let is_built = built.is_some();
     let mut no_trace = false;
     let mut use_cache = true;
-    let mut front = Front::Rust;
+    let mut front = Front::standard();
     let mut dev = DevOptions::default();
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -1179,7 +1249,7 @@ fn cmd_ast(args: &[String]) -> ExitCode {
 fn cmd_test(args: &[String]) -> ExitCode {
     let color = std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none();
     let (mut offline, mut use_cache, mut target) = (false, true, None);
-    let mut front = Front::Rust;
+    let mut front = Front::standard();
     let mut dev = DevOptions::default();
     let mut it = args.iter();
     while let Some(a) = it.next() {

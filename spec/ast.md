@@ -655,8 +655,9 @@ lexer errors first, then parser errors, each in the order found.
 
 ## 7. Reading the tree back
 
-`prom run`, `prom test` and `prom serve` with `--selfhost` (`core.md`
-§10) run the tree of the parser written in prom. That tree, in this
+`prom run`, `prom test`, `prom serve`, `prom replay` and `prom build`
+(`core.md` §10; by default since typed.md §6.55, before with
+`--selfhost`) run the tree of the parser written in prom. That tree, in this
 format, is read back into the tree the Rust parser builds (`src/ast.rs`,
 by `src/ast_read.rs`), and must be the same, place for place: the runtime
 uses those places in its errors and traces.

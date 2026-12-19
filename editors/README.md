@@ -29,13 +29,13 @@ What it does:
 The server needs `prom` on your `PATH`, or the full path to it in the
 settings below.
 
-`prom lsp --selfhost` (or `{"selfhost": true}` as the client's
-`initializationOptions`) reads and checks with the front end written in
-prom (`selfhost/`) instead of the Rust one. It publishes and answers the
-same, more slowly: about 45 ms per keystroke on a file of 2,000 lines, and
-about 100 ms in a project of 7,200 lines, against a few milliseconds
-([selfhost/README.md](../selfhost/README.md)). It is for trying the prom
-front end out; the default stays the Rust one.
+`prom lsp` reads and checks with the front end written in prom
+(`selfhost/`, compiled into `prom`), as `prom check` does, and publishes
+and answers exactly what the Rust front end does. `prom lsp
+--rust-frontend`, `PROM_FRONTEND=rust` or `{"selfhost": false}` as the
+client's `initializationOptions` use the Rust lexer, parser and checker
+instead: they are kept for one release, as a fallback
+([spec/typed.md](../spec/typed.md) §6.55).
 
 ### VS Code
 
@@ -94,8 +94,9 @@ language-servers = ["prom"]
 
 - Positions are sent in UTF-16 code units, the LSP default, so columns are
   right in lines with Vietnamese text or emoji.
-- The server checks again about 80 ms after you stop typing. Checking the
-  largest file in this repository (`selfhost/parser.prom`, about 1,600 lines)
-  with its project takes a few milliseconds.
+- The server checks again about 80 ms after you stop typing. Checking a
+  lone file of 2,000 lines again takes about 6 ms (2 ms with the Rust front
+  end); the largest file in this repository (`selfhost/parser.prom`, about
+  3,000 lines) with its project of 8 files, about 36 ms (10 ms).
 - Files that are not saved anywhere yet (an "untitled" buffer) are not
   checked: save the file once first.

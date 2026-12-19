@@ -210,6 +210,37 @@ impl NativeStats {
     pub fn vm_flow_count(&self) -> usize {
         self.vm_flows.iter().map(|(_, n)| n).sum()
     }
+
+    /// What was done since `before`, stats of the same process taken
+    /// earlier: what `PROM_NATIVE_STATS` says of a program, leaving out
+    /// the selfhost programs that read and checked it (spec/typed.md
+    /// §6.55).
+    pub fn since(&self, before: &NativeStats) -> NativeStats {
+        let vm_flows = self
+            .vm_flows
+            .iter()
+            .filter_map(|(why, n)| {
+                let was = before
+                    .vm_flows
+                    .iter()
+                    .find(|(w, _)| w == why)
+                    .map_or(0, |(_, n)| *n);
+                (*n > was).then(|| (why.clone(), n - was))
+            })
+            .collect();
+        NativeStats {
+            native_flows: self.native_flows.saturating_sub(before.native_flows),
+            cached_flows: self.cached_flows.saturating_sub(before.cached_flows),
+            vm_flows,
+            inline_instructions: self
+                .inline_instructions
+                .saturating_sub(before.inline_instructions),
+            kernel_instructions: self
+                .kernel_instructions
+                .saturating_sub(before.kernel_instructions),
+            compile_time: self.compile_time.saturating_sub(before.compile_time),
+        }
+    }
 }
 
 /// What the native engine has done in this process so far.
