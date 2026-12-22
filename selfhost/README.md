@@ -15,6 +15,14 @@ runtime kernel. This folder holds the parts written so far.
 | `places.prom` | The range of a problem, from the ends of the nodes of the tree and, for one word of a line, from the tokens |
 | `samples/` | Lexer inputs for the odd corners of `spec/tokens.md`. Many are wrong on purpose, so they are left out of the project (`prom.toml`) |
 
+These programs are compiled by themselves when prom is built: `build.rs`
+runs the copy of them in the seed (`stage0/seed/selfhost.seed`) over these
+files, and links what that reads into prom, never using the Rust lexer,
+parser or checker (spec/typed.md §6.57). The seed may lag these files
+behind; when a change here uses something the seed cannot compile (a new
+piece of syntax, say), the change has to land in two steps, and
+`scripts/refresh-seed.sh` refreshes the seed in between.
+
 ## The lexer
 
 `lexer.prom` is a deterministic prom program (no `ask`). Its flow

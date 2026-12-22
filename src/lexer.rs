@@ -222,6 +222,8 @@ pub struct Token {
 }
 
 pub fn lex(file: FileId, src: &str) -> (Vec<Token>, Vec<Diagnostic>) {
+    #[cfg(prom_stage0)]
+    crate::not_while_building("the Rust lexer");
     Lexer {
         file,
         src,

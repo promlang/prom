@@ -8,6 +8,21 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Changed
 
+- Building prom no longer uses the Rust lexer, parser or checker (PROM-138,
+  M9 T57; spec/typed.md §6.57). The selfhost programs are compiled by
+  themselves: `build.rs` starts from a seed kept in the repository
+  (`stage0/seed/selfhost.seed`, 1.5 MB: the trees and the prom checker's
+  types of the selfhost sources as an earlier build read them), runs it on
+  the typed VM over the selfhost sources as they are now, and links what
+  that reads. The trees, typed program and machine code linked into prom
+  are the same bytes as before, so nothing prom does changes. The build
+  script stops if the Rust front end is reached. `scripts/refresh-seed.sh`
+  checks the fixed point (the programs built from the seed, used as a seed
+  again, read the sources the same, byte for byte; CI runs it, and every
+  `cargo test` checks it on the machine code of its target) and refreshes
+  the seed. The build script takes about 0.7 s more in a release build and
+  1 s more in a debug one.
+
 - The front end written in prom no longer runs the Rust checker (PROM-136,
   M9 T56; spec/typed.md §6.56). The types the engines lower with (the
   type of each value, each `ask`'s answer, each flow's inputs and result,

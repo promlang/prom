@@ -7,16 +7,25 @@
 //!
 //! It also compiles the selfhost programs (`selfhost/*.prom`) and links
 //! them into `prom` (spec/typed.md §6.50), with `prom-stage0`, the very
-//! sources of the library built for the machine that runs this script:
-//! their trees and syntax errors, read with the Rust lexer and parser
-//! (`selfhost.ast`, in the format of the parse cache, decoded instead of
-//! parsing 7,000 lines when the whole project is needed, see
-//! `ParseCache::prebuilt`); their typed program, made by the Rust front
-//! end, lowering and ownership (`selfhost.image`); and, for the native
-//! engine, their machine code, compiled by Cranelift for the target and
-//! put in `prom`'s text by a `global_asm!` (`selfhost.code`,
-//! `selfhost_code.rs`). When the code cannot be made for the target, a
-//! warning says why and prom compiles it when it runs, as before.
+//! sources of the library built for the machine that runs this script.
+//! The selfhost programs are compiled by themselves, never by the Rust
+//! lexer, parser and checker (§6.57): the seed (`stage0/seed/selfhost.seed`,
+//! or the file `PROM_SEED` names) holds their trees and the prom checker's
+//! types as an earlier build read them; its program, lowered, runs on the
+//! typed VM over the selfhost sources as they are now, and what it reads
+//! makes their trees (`selfhost.ast`, in the format of the parse cache,
+//! decoded instead of parsing 7,000 lines when the whole project is needed,
+//! see `ParseCache::prebuilt`); their typed program, made by lowering and
+//! ownership with the prom checker's types (`selfhost.image`); for the
+//! native engine, their machine code, compiled by Cranelift for the target
+//! and put in `prom`'s text by a `global_asm!` (`selfhost.code`,
+//! `selfhost_code.rs`); and the seed of the sources as they are now
+//! (`selfhost.seed`, which `scripts/refresh-seed.sh` puts in the
+//! repository). With `PROM_SEED_CHECK=1` that seed is run again on the same
+//! sources and must read them the same, byte for byte (the fixed point);
+//! `PROM_SEED_OUT` names a file to copy it to. When the code cannot be made
+//! for the target, a warning says why and prom compiles it when it runs, as
+//! before.
 
 use std::path::{Path, PathBuf};
 
@@ -91,6 +100,9 @@ fn main() {
         std::env::var("TARGET").unwrap_or_default()
     );
 
+    // `cfg(prom_stage0)`: only the copy of these sources `build.rs` runs.
+    println!("cargo:rustc-check-cfg=cfg(prom_stage0)");
+
     // `cfg(prom_native)`: the native engine (`src/runtime/native/`) is
     // built: the `native` feature, on a 64-bit target that is not
     // WebAssembly (Cranelift does not run in a browser).
@@ -103,14 +115,22 @@ fn main() {
         println!("cargo:rustc-cfg=prom_native");
     }
 
-    link_selfhost();
+    link_selfhost(&root);
 }
 
 /// The selfhost programs compiled for the target and linked into `prom`
 /// (see the top of this file), written to `OUT_DIR`.
-fn link_selfhost() {
+fn link_selfhost(root: &Path) {
     // What the code generator's level of each flow depends on.
     println!("cargo:rerun-if-env-changed=PROM_NATIVE_OPT");
+    for k in [
+        "PROM_SEED",
+        "PROM_SEED_CHECK",
+        "PROM_SEED_OUT",
+        "PROM_SEED_STATS",
+    ] {
+        println!("cargo:rerun-if-env-changed={k}");
+    }
     let var = |k: &str| std::env::var(k).unwrap_or_default();
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("set by cargo"));
     let write = |name: &str, bytes: &[u8]| {
@@ -120,9 +140,18 @@ fn link_selfhost() {
         // No selfhost programs in the browser playground.
         write("selfhost.ast", &[0]);
         write("selfhost.image", &[]);
+        write("selfhost.seed", &[]);
         write("selfhost_code.rs", NO_CODE.as_bytes());
         return;
     }
+    let seed_path = match std::env::var_os("PROM_SEED") {
+        Some(p) => PathBuf::from(p),
+        None => root.join("stage0").join("seed").join("selfhost.seed"),
+    };
+    println!("cargo:rerun-if-changed={}", seed_path.display());
+    let seed = std::fs::read(&seed_path)
+        .unwrap_or_else(|e| panic!("cannot read the seed {}: {e}", seed_path.display()));
+    let fixed_point = std::env::var_os("PROM_SEED_CHECK").is_some_and(|v| v == "1");
     // Miri runs no machine code; the typed program is linked as for any
     // other target.
     let miri = std::env::var_os("CARGO_CFG_MIRI").is_some();
@@ -138,12 +167,24 @@ fn link_selfhost() {
         endian: &var("CARGO_CFG_TARGET_ENDIAN"),
         debug_assertions: std::env::var_os("CARGO_CFG_DEBUG_ASSERTIONS").is_some(),
     };
-    let built = prom_stage0::selfhost::linking::build(&target);
+    let built =
+        prom_stage0::selfhost::linking::build(&target, &seed, fixed_point).unwrap_or_else(|e| {
+            panic!(
+                "the selfhost programs of the seed {} cannot compile the selfhost sources: {e}\n\
+                 (spec/typed.md §6.57 says how to refresh the seed)",
+                seed_path.display()
+            )
+        });
     for note in &built.notes {
         println!("cargo:warning=selfhost: {note}");
     }
     write("selfhost.ast", &built.trees);
     write("selfhost.image", &built.image);
+    write("selfhost.seed", &built.seed);
+    if let Some(to) = std::env::var_os("PROM_SEED_OUT") {
+        std::fs::write(&to, &built.seed)
+            .unwrap_or_else(|e| panic!("cannot write the seed to {}: {e}", to.to_string_lossy()));
+    }
     let Some((code, align)) = built.code else {
         write("selfhost_code.rs", NO_CODE.as_bytes());
         return;

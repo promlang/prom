@@ -21,6 +21,8 @@ pub fn parse_lenient(tokens: Vec<Token>) -> (File, Vec<Diagnostic>) {
 }
 
 fn parse_with(tokens: Vec<Token>, lenient: bool) -> (File, Vec<Diagnostic>) {
+    #[cfg(prom_stage0)]
+    crate::not_while_building("the Rust parser");
     let mut p = Parser {
         tokens,
         pos: 0,

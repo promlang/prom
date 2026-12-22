@@ -2,17 +2,24 @@
 //! the root package's `build.rs` runs (`prom-stage0`): none of it is the
 //! real thing, and nothing of this copy is kept in `prom`. The selfhost
 //! programs' trees and linked program are left empty (the copy reads the
-//! selfhost sources with its Rust parser, which is what it is for), and
-//! the hashes are zero.
+//! selfhost sources with the selfhost programs of the seed, spec/typed.md
+//! §6.57), and the hashes are zero.
+//!
+//! `cfg(prom_stage0)` marks the copy: the Rust lexer, parser and checker
+//! stop it if they are reached (`not_while_building`), so a build of prom
+//! that passes never used them.
 
 use std::path::PathBuf;
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rustc-check-cfg=cfg(prom_stage0)");
+    println!("cargo:rustc-cfg=prom_stage0");
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("set by cargo"));
-    // No trees, no linked program, no linked code.
+    // No trees, no linked program, no linked code, no seed.
     std::fs::write(out.join("selfhost.ast"), [0u8]).expect("cannot write selfhost.ast");
     std::fs::write(out.join("selfhost.image"), []).expect("cannot write selfhost.image");
+    std::fs::write(out.join("selfhost.seed"), []).expect("cannot write selfhost.seed");
     std::fs::write(
         out.join("selfhost_code.rs"),
         "fn linked_code() -> Option<&'static u8> {\n    None\n}\n",

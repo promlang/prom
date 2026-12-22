@@ -3,10 +3,11 @@
 //! default (spec/typed.md §6.55).
 //!
 //! The lexer, the parser and the checker written in prom (`selfhost/`) are
-//! built into the binary, compiled: `build.rs` reads them with the Rust
-//! front end when prom is built, makes their typed program and, for
-//! `native`, its machine code, and links both into prom ([`IMAGE`], the
-//! code in prom's text; spec/typed.md §6.50). On the typed engines,
+//! built into the binary, compiled: when prom is built, `build.rs` reads
+//! them with themselves, as compiled from the seed (`stage0/seed/`, never
+//! with the Rust front end, spec/typed.md §6.57), makes their typed program
+//! with the prom checker's types and, for `native`, its machine code, and
+//! links both into prom ([`IMAGE`], the code in prom's text; §6.50). On the typed engines,
 //! loading them (once per process) reads that program and puts that code
 //! in place: nothing is parsed, lowered, verified, compiled or read from a
 //! cache. The project they run in then has the declarations of their
@@ -116,8 +117,13 @@ static LOADED: OnceLock<Selfhost> = OnceLock::new();
 
 /// The selfhost project, loaded on first use and kept for the rest of the
 /// process: on the typed engines, run on the program linked into prom
-/// (spec/typed.md §6.50); else [`whole`].
+/// (spec/typed.md §6.50); else [`whole`]. While prom is built
+/// (`prom-stage0`), those of the seed ([`linking::build`], §6.57).
 pub fn selfhost() -> &'static Selfhost {
+    #[cfg(prom_stage0)]
+    if let Some(sh) = linking::seeded() {
+        return sh;
+    }
     LOADED.get_or_init(load_selfhost)
 }
 
@@ -1952,11 +1958,228 @@ pub fn differences(want: &Json, got: &Json) -> Option<String> {
 
 /// What `build.rs` makes of the selfhost programs when prom is built,
 /// through `prom-stage0` (these sources, built for the machine that builds
-/// prom): spec/typed.md §6.50. Not for anything else.
+/// prom): spec/typed.md §6.50, §6.57. Not for anything else.
+///
+/// The selfhost programs are compiled by themselves: `build.rs` gives
+/// [`linking::build`] the seed (`stage0/seed/selfhost.seed`), the trees and
+/// the prom checker's types of the selfhost sources as some earlier build
+/// read them ([`linking::Seed`]). The seed's program is lowered with those
+/// types and run on the typed VM over the selfhost sources as they are now;
+/// what it reads (their trees, and the types the prom checker gives for
+/// them) is lowered into the program linked into prom, and is the seed the
+/// next build may start from. The Rust lexer, parser and checker never run
+/// there (`prom-stage0` stops if they are reached).
 #[doc(hidden)]
 #[cfg(not(target_arch = "wasm32"))]
 pub mod linking {
     use super::*;
+    use crate::ast::File;
+
+    /// What a seed starts with.
+    const SEED_MAGIC: &str = "prom selfhost seed";
+
+    /// The version of the seed's format ([`write_seed`]). A change to the
+    /// format, or to the encodings it holds (`ast_codec`, `value_codec`),
+    /// that makes the seed in the repository unreadable needs the seed
+    /// refreshed in two steps (spec/typed.md §6.57).
+    pub const SEED_FORMAT: u64 = 1;
+
+    /// A seed, read and checked ([`Seed::read`]): the files of the
+    /// selfhost project it was made from, each with its text and the bytes
+    /// of its tree (`ast_codec`, empty for a file that is not a `.prom`
+    /// one), and what the prom checker gave of the types lowering takes for
+    /// that project (`checked.typing`, spec/typed.md §6.56).
+    pub struct Seed {
+        files: Vec<(String, String, Vec<u8>)>,
+        typing: Value,
+    }
+
+    /// The seed of `p`, the selfhost project read by the front end written
+    /// in prom ([`read_sources`]), and `typing`, what its checker gave of
+    /// the types (spec/typed.md §6.57): the magic text and the format, the
+    /// files of [`SOURCES`] in order, each as its path, its text and its
+    /// tree (`ast_codec`, its spans without their file), the typing
+    /// (`value_codec`), and a checksum of everything before it
+    /// ([`cache::bytes::sum`], eight bytes, least significant first).
+    /// Numbers are LEB128 and texts UTF-8, so the seed is the same bytes on
+    /// every machine.
+    pub fn write_seed(p: &Project, typing: &Value) -> Result<Vec<u8>, String> {
+        let mut w = cache::bytes::Writer::default();
+        w.str(SEED_MAGIC);
+        w.uint(SEED_FORMAT);
+        w.len(SOURCES.len());
+        for (at, (path, text)) in SOURCES.iter().enumerate() {
+            w.str(path);
+            w.str(text);
+            let tree = match path.ends_with(".prom") {
+                true => {
+                    let m = module_of(p, at)?;
+                    cache::ast_codec::encode(m.file, &m.ast, &[])
+                        .ok_or_else(|| format!("the tree of {path} cannot be encoded"))?
+                }
+                false => vec![],
+            };
+            w.len(tree.len());
+            w.buf.extend_from_slice(&tree);
+        }
+        let typing = cache::value_codec::encode(typing).ok_or("the types cannot be encoded")?;
+        w.len(typing.len());
+        w.buf.extend_from_slice(&typing);
+        let sum = cache::bytes::sum(&w.buf);
+        w.buf.extend_from_slice(&sum.to_le_bytes());
+        Ok(w.buf)
+    }
+
+    /// The module of `p` whose file is the `at`th of [`SOURCES`]: the
+    /// selfhost project numbers its files so.
+    fn module_of(p: &Project, at: usize) -> Result<&project::Module, String> {
+        p.modules
+            .iter()
+            .find(|m| m.file.0 as usize == at)
+            .filter(|m| *p.sources.get(m.file).text == *SOURCES[at].1)
+            .ok_or_else(|| format!("no module of the selfhost project is {}", SOURCES[at].0))
+    }
+
+    impl Seed {
+        /// The seed `bytes` hold ([`write_seed`]); an error saying why when
+        /// they are not one this build reads.
+        pub fn read(bytes: &[u8]) -> Result<Seed, String> {
+            let bad = || "not a whole seed".to_string();
+            let (body, sum) = bytes
+                .split_last_chunk::<8>()
+                .ok_or("not a seed of the selfhost programs")?;
+            let mut r = cache::bytes::Reader::new(body);
+            if r.str() != Some(SEED_MAGIC) {
+                return Err("not a seed of the selfhost programs".into());
+            }
+            match r.uint().ok_or_else(bad)? {
+                SEED_FORMAT => {}
+                n => return Err(format!("a seed of format {n}, not {SEED_FORMAT}")),
+            }
+            let n = r.len().ok_or_else(bad)?;
+            let mut files = Vec::with_capacity(n.min(64));
+            for _ in 0..n {
+                let path = r.string().ok_or_else(bad)?;
+                let text = r.string().ok_or_else(bad)?;
+                let len = r.len().ok_or_else(bad)?;
+                let tree = r.bytes(len).ok_or_else(bad)?.to_vec();
+                files.push((path, text, tree));
+            }
+            let len = r.len().ok_or_else(bad)?;
+            let typing = r.bytes(len).ok_or_else(bad)?;
+            if !r.at_end() || u64::from_le_bytes(*sum) != cache::bytes::sum(body) {
+                return Err("the seed is damaged (its checksum is not its bytes')".into());
+            }
+            let typing =
+                cache::value_codec::decode(typing).ok_or("the seed's types are damaged")?;
+            Ok(Seed { files, typing })
+        }
+
+        /// The selfhost project the seed was made from, with every tree and
+        /// the types lowering takes, the prom checker's (spec/typed.md
+        /// §6.56), kept for the rest of the process: what the selfhost
+        /// programs run on while prom is built.
+        fn project(&self) -> Result<&'static Project, String> {
+            let files: Vec<(&'static str, &'static str)> = self
+                .files
+                .iter()
+                .map(|(p, t, _)| -> (&'static str, &'static str) {
+                    (Box::leak(p.clone().into()), Box::leak(t.clone().into()))
+                })
+                .collect();
+            let files: &'static [(&'static str, &'static str)] = Box::leak(files.into());
+            let failed = std::sync::Mutex::new(None);
+            let trees = |path: &str, id: FileId| {
+                let (_, _, bytes) = self.files.iter().find(|(p, _, _)| p == path)?;
+                match cache::ast_codec::decode(id, bytes) {
+                    Some((tree, diags)) => Some((Arc::new(tree).into(), diags)),
+                    None => {
+                        *failed.lock().unwrap_or_else(|e| e.into_inner()) =
+                            Some(format!("the seed's tree of {path} is damaged"));
+                        Some((Arc::new(File { decls: vec![] }).into(), vec![]))
+                    }
+                }
+            };
+            let config = files
+                .first()
+                .filter(|(p, _)| *p == project::CONFIG_FILE)
+                .map(|(_, t)| project::config_of(t));
+            let (p, problems) = project::from_memory_trees(files, &trees, config);
+            if let Some(e) = failed.into_inner().unwrap_or_else(|e| e.into_inner()) {
+                return Err(e);
+            }
+            if !problems.is_empty() {
+                return Err(format!("the seed's project has problems: {problems:?}"));
+            }
+            let types = crate::prom_types::types(&p, &self.typing)
+                .map_err(|e| format!("the seed's types: {e}"))?;
+            p.shapes.set_checked(types);
+            Ok(Box::leak(Box::new(p)))
+        }
+    }
+
+    /// The selfhost programs the selfhost project's sources ([`SOURCES`])
+    /// are read by while prom is built: those of a seed ([`Seed::project`]).
+    static SEEDED: std::sync::Mutex<Option<&'static Selfhost>> = std::sync::Mutex::new(None);
+
+    /// The selfhost programs [`run_seed`] made the ones that run, if any.
+    pub fn seeded() -> Option<&'static Selfhost> {
+        *SEEDED.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Makes the selfhost programs of `seed` the ones that run from now on.
+    fn run_seed(seed: &Seed) -> Result<(), String> {
+        let project = seed.project()?;
+        let at = |rel: &str| {
+            project
+                .modules
+                .iter()
+                .position(|m| m.rel == rel)
+                .ok_or_else(|| format!("the seed's project has no module {rel}"))
+        };
+        let sh = Selfhost {
+            project,
+            lexer: at("/lexer")?,
+            parser: at("/parser")?,
+            checker: at("/checker")?,
+            names: None,
+            problems: vec![],
+        };
+        *SEEDED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::leak(Box::new(sh)));
+        Ok(())
+    }
+
+    /// The selfhost project of [`SOURCES`] read and checked by the front
+    /// end written in prom that runs now (the one linked into prom, or a
+    /// seed's while prom is built), its trees the prom parser's, and what
+    /// the prom checker gives of the types lowering takes for it
+    /// (`checked.typing`). An error with the problems found when it has
+    /// any.
+    pub fn read_sources() -> Result<(Project, Value), String> {
+        let (mut p, problems) =
+            project::from_memory_cached(SOURCES, &ParseCache::unread(), Path::new(""));
+        let (doc, reads, typing) = on_large_stack(|| -> Result<_, String> {
+            let mut s = Session::once().typing(true);
+            let (doc, reads) = s.check_reading(&p, &problems, "", true)?;
+            Ok((doc, reads, s.take_typing()))
+        })?;
+        if doc["errors"].as_u64() != Some(0) {
+            return Err(format!(
+                "the selfhost programs have problems:\n{}",
+                diagnostics_of(&doc).join("\n")
+            ));
+        }
+        let typing = typing.ok_or("the prom checker gave no types")?;
+        if reads.len() != p.modules.len() {
+            return Err("the prom parser read fewer files than the project has".into());
+        }
+        let sources = &p.sources;
+        for (m, read) in p.modules.iter_mut().zip(&reads) {
+            let tree = tree_of(sources.get(m.file), m.file, read)?;
+            m.ast = Arc::new(tree).into();
+        }
+        Ok((p, typing))
+    }
 
     /// The target prom is being built for, as cargo tells `build.rs`.
     pub struct Target<'a> {
@@ -1975,23 +2198,30 @@ pub mod linking {
     /// What is linked into prom: the trees of the selfhost programs
     /// (`selfhost.ast`), the image ([`IMAGE`]), and the machine code with
     /// the alignment it needs, when there is code; with why there is no
-    /// code (or no image) when there is not.
+    /// code (or no image) when there is not. And the seed of the selfhost
+    /// sources as they are now ([`write_seed`]), which the next build may
+    /// start from (`scripts/refresh-seed.sh`).
     pub struct Built {
         pub trees: Vec<u8>,
         pub image: Vec<u8>,
         pub code: Option<(Vec<u8>, u64)>,
+        pub seed: Vec<u8>,
         pub notes: Vec<String>,
     }
 
-    /// The tree of `text` as the typed engines need it when they run the
-    /// program linked into prom, and its syntax errors (`ast_codec`): the
-    /// flows' names and the names of their inputs, the records and choices
-    /// without what their fields and options are for. What the program
-    /// says instead (the flows' bodies and types) is left out. Empty if it
-    /// cannot be kept (never), and the file is then read when prom runs.
-    pub(crate) fn declarations(text: &str) -> Vec<u8> {
-        let file = FileId(0);
-        let (mut tree, diags) = cache::parse(file, text);
+    /// The tree of a file as the typed engines need it when they run the
+    /// program linked into prom (`ast_codec`): the flows' names and the
+    /// names of their inputs, the records and choices without what their
+    /// fields and options are for. What the program says instead (the
+    /// flows' bodies and types) is left out. Empty if it cannot be kept
+    /// (never), and the file is then read when prom runs.
+    pub(crate) fn declarations(file: FileId, tree: &File) -> Vec<u8> {
+        // A copy of the tree, through its bytes.
+        let Some((mut tree, _)) = cache::ast_codec::encode(file, tree, &[])
+            .and_then(|bytes| cache::ast_codec::decode(file, &bytes))
+        else {
+            return vec![];
+        };
         for d in &mut tree.decls {
             match d {
                 crate::ast::Decl::Flow(f) => {
@@ -2013,14 +2243,13 @@ pub mod linking {
                 _ => {}
             }
         }
-        cache::ast_codec::encode(file, &tree, &diags).unwrap_or_default()
+        cache::ast_codec::encode(file, &tree, &[]).unwrap_or_default()
     }
 
-    /// The flows and records of `text`, in the order of its declarations:
+    /// The flows and records of `tree`, in the order of its declarations:
     /// how many, then for each its kind ([`DeclKind`]), its place among the
     /// declarations and its name ([`Selfhost::decl_of`]).
-    pub(crate) fn names(text: &str) -> Vec<u8> {
-        let (tree, _) = cache::parse(FileId(0), text);
+    pub(crate) fn names(tree: &File) -> Vec<u8> {
         let named: Vec<(DeclKind, usize, &str)> = tree
             .decls
             .iter()
@@ -2041,22 +2270,20 @@ pub mod linking {
         w.buf
     }
 
-    /// The trees of the `.prom` files of [`SOURCES`], read with the Rust
-    /// lexer and parser, in the format of [`ParseCache::prebuilt`]: for
-    /// each file, its text and the bytes of its tree and syntax errors in
-    /// parts of about 16 KB (`ast_codec::encode_parts`), decoded on
-    /// threads.
-    fn trees() -> Vec<u8> {
+    /// The trees of the `.prom` files of `p` (the selfhost project, read by
+    /// the prom parser), in the format of [`ParseCache::prebuilt`]: for
+    /// each file, its text and the bytes of its tree in parts of about 16
+    /// KB (`ast_codec::encode_parts`), decoded on threads.
+    fn trees(p: &Project) -> Vec<u8> {
         let mut entries = vec![];
-        for (path, text) in SOURCES {
+        for (at, (path, text)) in SOURCES.iter().enumerate() {
             if !path.ends_with(".prom") {
                 continue;
             }
-            let file = FileId(0);
-            let (tree, diags) = cache::parse(file, text);
-            // `None` (a span in another file) never happens; such a file
-            // is left out, and read at run time.
-            if let Some(parts) = cache::ast_codec::encode_parts(file, &tree, &diags, 16 << 10) {
+            // A file without a module (never) is left out, and read at run
+            // time.
+            let Ok(m) = module_of(p, at) else { continue };
+            if let Some(parts) = cache::ast_codec::encode_parts(m.file, &m.ast, &[], 16 << 10) {
                 entries.push((*text, parts));
             }
         }
@@ -2073,22 +2300,84 @@ pub mod linking {
         w.buf
     }
 
-    /// Everything linked into prom for `target`.
-    pub fn build(target: &Target) -> Built {
-        let mut notes = vec![];
-        let all_trees = trees();
-        let (whole, problems) = project::from_memory(SOURCES);
-        if !problems.is_empty() {
-            notes.push(format!(
-                "the selfhost programs have problems: {problems:?}; nothing linked"
-            ));
-            return Built {
-                trees: all_trees,
-                image: vec![],
-                code: None,
-                notes,
-            };
+    /// The engine the seed's selfhost programs run on while prom is built:
+    /// the typed VM, on a 64-bit little-endian machine (where it lays out
+    /// values); elsewhere the dynamic one.
+    fn seed_engine() -> Engine {
+        match cfg!(target_pointer_width = "64") && cfg!(target_endian = "little") {
+            true => Engine::Vm,
+            false => Engine::VmDyn,
         }
+    }
+
+    /// Where two seeds first differ, for a fixed point not reached.
+    fn first_difference(a: &[u8], b: &[u8]) -> String {
+        let at = a
+            .iter()
+            .zip(b)
+            .position(|(x, y)| x != y)
+            .unwrap_or(a.len().min(b.len()));
+        format!(
+            "{} and {} bytes, first differing at byte {at}",
+            a.len(),
+            b.len()
+        )
+    }
+
+    /// Everything linked into prom for `target`, the selfhost programs
+    /// compiled by the selfhost programs of `seed` (spec/typed.md §6.57):
+    /// the seed's are run on the typed VM to read the selfhost sources
+    /// ([`read_sources`]), and what they read is lowered. With
+    /// `fixed_point`, what is read is made a seed and run again on the same
+    /// sources, and must read them the same, byte for byte (stage 1 and 2
+    /// the same). An error (the build stops) when the seed cannot be read
+    /// or cannot read the selfhost sources.
+    pub fn build(target: &Target, seed: &[u8], fixed_point: bool) -> Result<Built, String> {
+        let started = std::time::Instant::now();
+        let mut notes = vec![];
+        Engine::set_default(seed_engine());
+        let seed = Seed::read(seed)?;
+        run_seed(&seed)?;
+        drop(seed);
+        let (whole, typing) = read_sources()?;
+        let next = write_seed(&whole, &typing)?;
+        if std::env::var_os("PROM_SEED_STATS").is_some() {
+            notes.push(format!(
+                "stage 1 read the selfhost sources in {} ms",
+                started.elapsed().as_millis()
+            ));
+        }
+        if fixed_point {
+            let started = std::time::Instant::now();
+            run_seed(&Seed::read(&next)?)?;
+            let (again, typing) = read_sources()?;
+            let stage2 = write_seed(&again, &typing)?;
+            if stage2 != next {
+                return Err(format!(
+                    "no fixed point: the selfhost programs compiled from the seed read their \
+                     sources otherwise than those compiled from what they read ({})",
+                    first_difference(&next, &stage2)
+                ));
+            }
+            notes.push(format!(
+                "fixed point: stage 2 read the selfhost sources as stage 1 did, the same {} bytes \
+                 ({} ms)",
+                next.len(),
+                started.elapsed().as_millis()
+            ));
+        }
+        let all_trees = trees(&whole);
+        let types = crate::prom_types::types(&whole, &typing)
+            .map_err(|e| format!("the selfhost programs' types: {e}"))?;
+        drop(typing);
+        whole.shapes.set_checked(types);
+        let none = |trees: Vec<u8>, seed: Vec<u8>, notes: Vec<String>| Built {
+            trees,
+            image: vec![],
+            code: None,
+            seed,
+            notes,
+        };
         // The typed program says where values are in frames as the
         // machine that made it lays them out: the same as the target's
         // only on 64-bit little-endian machines (every target prom's typed
@@ -2112,12 +2401,7 @@ pub mod linking {
                  the selfhost programs are made when they first run",
                 target.triple
             ));
-            return Built {
-                trees: all_trees,
-                image: vec![],
-                code: None,
-                notes,
-            };
+            return Ok(none(all_trees, next, notes));
         }
         let native = match target.native {
             false => None,
@@ -2134,12 +2418,7 @@ pub mod linking {
         };
         let Some(built) = crate::runtime::build_linked(&whole, native) else {
             notes.push("the selfhost programs' typed program is not one to link".into());
-            return Built {
-                trees: all_trees,
-                image: vec![],
-                code: None,
-                notes,
-            };
+            return Ok(none(all_trees, next, notes));
         };
         let crate::runtime::LinkedBuilt {
             program,
@@ -2159,11 +2438,12 @@ pub mod linking {
         w.uint(IMAGE_FORMAT);
         // The trees without the flows' bodies, when the program never
         // needs them.
-        for (path, text) in SOURCES {
-            let (tree, names) = match all_typed && path.ends_with(".prom") {
-                true => (declarations(text), names(text)),
-                false => (vec![], vec![]),
-            };
+        for (at, (path, _)) in SOURCES.iter().enumerate() {
+            let (tree, names) =
+                match (all_typed && path.ends_with(".prom")).then(|| module_of(&whole, at)) {
+                    Some(Ok(m)) => (declarations(m.file, &m.ast), names(&m.ast)),
+                    _ => (vec![], vec![]),
+                };
             for part in [tree, names] {
                 w.len(part.len());
                 w.buf.extend_from_slice(&part);
@@ -2181,12 +2461,13 @@ pub mod linking {
             w.buf.extend_from_slice(part);
         }
         w.bool(all_typed);
-        Built {
+        Ok(Built {
             trees: all_trees,
             image: w.buf,
             code,
+            seed: next,
             notes,
-        }
+        })
     }
 }
 
@@ -2278,6 +2559,32 @@ mod tests {
             };
             assert!(same, "{name}");
         }
+    }
+
+    /// The fixed point (spec/typed.md §6.57): the selfhost programs linked
+    /// into prom, compiled from what the seed's read, read the selfhost
+    /// sources as the seed's did while prom was built, byte for byte (stage
+    /// 2 the same as stage 1, here on the machine code linked for the
+    /// target); and that seed is one the next build reads.
+    #[test]
+    fn the_seed_is_a_fixed_point() {
+        let built: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/selfhost.seed"));
+        if built.is_empty() {
+            // `prom-stage0`, which makes seeds rather than links one.
+            return;
+        }
+        let (p, typing) = linking::read_sources().expect("the selfhost sources read");
+        let again = linking::write_seed(&p, &typing).expect("a seed");
+        assert!(
+            again == built,
+            "stage 2 read the selfhost sources otherwise"
+        );
+        linking::Seed::read(built).expect("a seed the next build reads");
+        // A damaged seed is refused, not read.
+        let mut bad = built.to_vec();
+        bad[built.len() / 2] ^= 1;
+        assert!(linking::Seed::read(&bad).is_err());
+        assert!(linking::Seed::read(&built[..built.len() - 1]).is_err());
     }
 
     /// The hash `build.rs` worked out is the hash of [`SOURCES`].

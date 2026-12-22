@@ -17,6 +17,8 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - name: clippy without the native engine (the `native` feature off)
         run: cargo clippy --no-default-features --all-targets -- -D warnings
+      - name: the selfhost programs compiled from the seed reach a fixed point (spec/typed.md §6.57)
+        run: scripts/refresh-seed.sh --check
       - name: cargo test, leaving nothing in the temporary folder
         run: scripts/temp-check.sh --workspace
       - name: prom check examples (the front end written in prom, the default)

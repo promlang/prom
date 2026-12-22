@@ -37,3 +37,13 @@ pub mod trace;
 pub mod typed;
 pub mod types;
 pub mod value;
+
+/// Stops `prom-stage0`, the copy of these sources `build.rs` runs, when the
+/// Rust lexer, parser or checker is reached: prom is built by the front end
+/// written in prom, from the seed, and never needs them (spec/typed.md
+/// §6.57). A build that passes is the proof.
+#[cfg(prom_stage0)]
+#[track_caller]
+pub(crate) fn not_while_building(what: &str) {
+    panic!("{what} ran while prom was being built; it must not (spec/typed.md §6.57)");
+}
