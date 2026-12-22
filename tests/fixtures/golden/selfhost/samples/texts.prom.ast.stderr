@@ -1,0 +1,279 @@
+error[E0007]: unknown escape sequence
+ --> selfhost/samples/texts.prom:7:19
+  |
+7 | set e to "unknown \q escape \x and \" kept"
+  |                   ^^
+
+error[E0007]: unknown escape sequence
+ --> selfhost/samples/texts.prom:7:29
+  |
+7 | set e to "unknown \q escape \x and \" kept"
+  |                             ^^
+
+error[E0006]: unterminated string
+  --> selfhost/samples/texts.prom:11:10
+   |
+11 | set i to "unterminated
+   |          ^^^^^^^^^^^^^ string starts here
+
+error[E0007]: unknown escape sequence
+  --> selfhost/samples/texts.prom:14:68
+   |
+14 | set l to "a backslash at the end of a line goes on to the next line\
+   |                                                                    ^
+
+error[E0007]: unknown escape sequence
+  --> selfhost/samples/texts.prom:16:18
+   |
+16 | set m to "and on \
+   |                  ^
+
+error[E0007]: unknown escape sequence
+  --> selfhost/samples/texts.prom:17:8
+   |
+17 | and on \
+   |        ^
+
+error[E0007]: unknown escape sequence
+  --> selfhost/samples/texts.prom:19:19
+   |
+19 | set n to ["inside \
+   |                   ^
+
+error[E0007]: unknown escape sequence
+  --> selfhost/samples/texts.prom:23:16
+   |
+23 | set r to "bad: \u{} \u{1234567} \u{D800} \u{110000} \u{12g} \u{41 \u41 \U{41}"
+   |                ^^
+
+error[E0007]: unknown escape sequence
+  --> selfhost/samples/texts.prom:23:21
+   |
+23 | set r to "bad: \u{} \u{1234567} \u{D800} \u{110000} \u{12g} \u{41 \u41 \U{41}"
+   |                     ^^
+
+error[E0007]: unknown escape sequence
+  --> selfhost/samples/texts.prom:23:33
+   |
+23 | set r to "bad: \u{} \u{1234567} \u{D800} \u{110000} \u{12g} \u{41 \u41 \U{41}"
+   |                                 ^^
+
+error[E0007]: unknown escape sequence
+  --> selfhost/samples/texts.prom:23:42
+   |
+23 | set r to "bad: \u{} \u{1234567} \u{D800} \u{110000} \u{12g} \u{41 \u41 \U{41}"
+   |                                          ^^
+
+error[E0007]: unknown escape sequence
+  --> selfhost/samples/texts.prom:23:53
+   |
+23 | set r to "bad: \u{} \u{1234567} \u{D800} \u{110000} \u{12g} \u{41 \u41 \U{41}"
+   |                                                     ^^
+
+error[E0007]: unknown escape sequence
+  --> selfhost/samples/texts.prom:23:61
+   |
+23 | set r to "bad: \u{} \u{1234567} \u{D800} \u{110000} \u{12g} \u{41 \u41 \U{41}"
+   |                                                             ^^
+
+error[E0007]: unknown escape sequence
+  --> selfhost/samples/texts.prom:23:67
+   |
+23 | set r to "bad: \u{} \u{1234567} \u{D800} \u{110000} \u{12g} \u{41 \u41 \U{41}"
+   |                                                                   ^^
+
+error[E0007]: unknown escape sequence
+  --> selfhost/samples/texts.prom:23:72
+   |
+23 | set r to "bad: \u{} \u{1234567} \u{D800} \u{110000} \u{12g} \u{41 \u41 \U{41}"
+   |                                                                        ^^
+
+error[E0007]: unknown escape sequence
+  --> selfhost/samples/texts.prom:25:11
+   |
+25 | set t to "\u{41" + "}"
+   |           ^^
+
+error[E0007]: unknown escape sequence
+  --> selfhost/samples/texts.prom:26:11
+   |
+26 | set u to "\u
+   |           ^^
+
+error[E0006]: unterminated string
+  --> selfhost/samples/texts.prom:26:10
+   |
+26 | set u to "\u
+   |          ^^^ string starts here
+
+error[E0007]: unknown escape sequence
+  --> selfhost/samples/texts.prom:27:11
+   |
+27 | set v to "\u{
+   |           ^^
+
+error[E0006]: unterminated string
+  --> selfhost/samples/texts.prom:27:10
+   |
+27 | set v to "\u{
+   |          ^^^^ string starts here
+
+error[E0007]: unknown escape sequence
+  --> selfhost/samples/texts.prom:28:49
+   |
+28 | set p to "the file ends right after a backslash \
+   |                                                 ^
+
+error[E0006]: unterminated string
+  --> selfhost/samples/texts.prom:28:10
+   |
+28 | set p to "the file ends right after a backslash \
+   |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ string starts here
+
+error[E0114]: `set` can only be used inside a flow
+ --> selfhost/samples/texts.prom:3:1
+  |
+3 | set a to "plain"
+  | ^^^
+  = note: start a flow with `flow <name> <inputs>, gives <type>:` and indent the steps under it
+
+error[E0114]: `set` can only be used inside a flow
+ --> selfhost/samples/texts.prom:4:1
+  |
+4 | set b to ""
+  | ^^^
+  = note: start a flow with `flow <name> <inputs>, gives <type>:` and indent the steps under it
+
+error[E0114]: `set` can only be used inside a flow
+ --> selfhost/samples/texts.prom:5:1
+  |
+5 | set c to "with \"quotes\" and \\ backslash"
+  | ^^^
+  = note: start a flow with `flow <name> <inputs>, gives <type>:` and indent the steps under it
+
+error[E0114]: `set` can only be used inside a flow
+ --> selfhost/samples/texts.prom:6:1
+  |
+6 | set d to "new\nline and\ttab"
+  | ^^^
+  = note: start a flow with `flow <name> <inputs>, gives <type>:` and indent the steps under it
+
+error[E0114]: `set` can only be used inside a flow
+ --> selfhost/samples/texts.prom:7:1
+  |
+7 | set e to "unknown \q escape \x and \" kept"
+  | ^^^
+  = note: start a flow with `flow <name> <inputs>, gives <type>:` and indent the steps under it
+
+error[E0114]: `set` can only be used inside a flow
+ --> selfhost/samples/texts.prom:8:1
+  |
+8 | set f to "# not a comment" # but this is
+  | ^^^
+  = note: start a flow with `flow <name> <inputs>, gives <type>:` and indent the steps under it
+
+error[E0114]: `set` can only be used inside a flow
+ --> selfhost/samples/texts.prom:9:1
+  |
+9 | set g to "{braces} [brackets] (parens) -> == != stay text"
+  | ^^^
+  = note: start a flow with `flow <name> <inputs>, gives <type>:` and indent the steps under it
+
+error[E0114]: `set` can only be used inside a flow
+  --> selfhost/samples/texts.prom:10:1
+   |
+10 | set h to "chào bạn, 你好, 😀"
+   | ^^^
+   = note: start a flow with `flow <name> <inputs>, gives <type>:` and indent the steps under it
+
+error[E0114]: `set` can only be used inside a flow
+  --> selfhost/samples/texts.prom:11:1
+   |
+11 | set i to "unterminated
+   | ^^^
+   = note: start a flow with `flow <name> <inputs>, gives <type>:` and indent the steps under it
+
+error[E0114]: `set` can only be used inside a flow
+  --> selfhost/samples/texts.prom:12:1
+   |
+12 | set j to "two" "texts" "side""by""side"
+   | ^^^
+   = note: start a flow with `flow <name> <inputs>, gives <type>:` and indent the steps under it
+
+error[E0114]: `set` can only be used inside a flow
+  --> selfhost/samples/texts.prom:13:1
+   |
+13 | set k to "ends with a backslash \\"
+   | ^^^
+   = note: start a flow with `flow <name> <inputs>, gives <type>:` and indent the steps under it
+
+error[E0114]: `set` can only be used inside a flow
+  --> selfhost/samples/texts.prom:14:1
+   |
+14 | set l to "a backslash at the end of a line goes on to the next line\
+   | ^^^
+   = note: start a flow with `flow <name> <inputs>, gives <type>:` and indent the steps under it
+
+error[E0114]: `set` can only be used inside a flow
+  --> selfhost/samples/texts.prom:16:1
+   |
+16 | set m to "and on \
+   | ^^^
+   = note: start a flow with `flow <name> <inputs>, gives <type>:` and indent the steps under it
+
+error[E0114]: `set` can only be used inside a flow
+  --> selfhost/samples/texts.prom:19:1
+   |
+19 | set n to ["inside \
+   | ^^^
+   = note: start a flow with `flow <name> <inputs>, gives <type>:` and indent the steps under it
+
+error[E0114]: `set` can only be used inside a flow
+  --> selfhost/samples/texts.prom:22:1
+   |
+22 | set q to "carriage \r return, \u{41}\u{e9}\u{1F600}\u{0} and \u{10FFFF}"
+   | ^^^
+   = note: start a flow with `flow <name> <inputs>, gives <type>:` and indent the steps under it
+
+error[E0114]: `set` can only be used inside a flow
+  --> selfhost/samples/texts.prom:23:1
+   |
+23 | set r to "bad: \u{} \u{1234567} \u{D800} \u{110000} \u{12g} \u{41 \u41 \U{41}"
+   | ^^^
+   = note: start a flow with `flow <name> <inputs>, gives <type>:` and indent the steps under it
+
+error[E0114]: `set` can only be used inside a flow
+  --> selfhost/samples/texts.prom:24:1
+   |
+24 | set s to "case \u{aBc} and a brace } and \u{feff}"
+   | ^^^
+   = note: start a flow with `flow <name> <inputs>, gives <type>:` and indent the steps under it
+
+error[E0114]: `set` can only be used inside a flow
+  --> selfhost/samples/texts.prom:25:1
+   |
+25 | set t to "\u{41" + "}"
+   | ^^^
+   = note: start a flow with `flow <name> <inputs>, gives <type>:` and indent the steps under it
+
+error[E0114]: `set` can only be used inside a flow
+  --> selfhost/samples/texts.prom:26:1
+   |
+26 | set u to "\u
+   | ^^^
+   = note: start a flow with `flow <name> <inputs>, gives <type>:` and indent the steps under it
+
+error[E0114]: `set` can only be used inside a flow
+  --> selfhost/samples/texts.prom:27:1
+   |
+27 | set v to "\u{
+   | ^^^
+   = note: start a flow with `flow <name> <inputs>, gives <type>:` and indent the steps under it
+
+error[E0114]: `set` can only be used inside a flow
+  --> selfhost/samples/texts.prom:28:1
+   |
+28 | set p to "the file ends right after a backslash \
+   | ^^^
+   = note: start a flow with `flow <name> <inputs>, gives <type>:` and indent the steps under it
+

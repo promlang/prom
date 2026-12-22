@@ -1,0 +1,12 @@
+error[E0001]: unexpected character `·`
+  --> editors/vscode/tests/lexer.prom:39:10
+   |
+39 |     set a·b to 1
+   |          ^
+
+error[E0001]: unexpected character `‿`
+  --> editors/vscode/tests/lexer.prom:41:10
+   |
+41 |     set a‿b to 2
+   |          ^
+

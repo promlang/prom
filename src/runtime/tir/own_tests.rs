@@ -280,7 +280,7 @@ fn programs() -> Vec<(PathBuf, crate::project::Project)> {
             let (p, diags) = crate::project::load(&target);
             let errors = diags
                 .iter()
-                .chain(crate::check::check(&p).diagnostics.iter())
+                .chain(crate::selfhost::problems_of(&p).iter())
                 .any(|d| d.severity == crate::diag::Severity::Error);
             if !errors {
                 out.push((target, p));

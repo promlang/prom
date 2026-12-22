@@ -1,0 +1,474 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 29,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "choice_type",
+      "line": 4,
+      "col": 1,
+      "end_line": 7,
+      "end_col": 17,
+      "name": "colour",
+      "options": [
+        {
+          "kind": "option",
+          "line": 5,
+          "col": 5,
+          "end_line": 5,
+          "end_col": 8,
+          "name": "red",
+          "description": null,
+          "fields": null
+        },
+        {
+          "kind": "option",
+          "line": 6,
+          "col": 5,
+          "end_line": 6,
+          "end_col": 10,
+          "name": "green",
+          "description": null,
+          "fields": null
+        },
+        {
+          "kind": "option",
+          "line": 7,
+          "col": 5,
+          "end_line": 7,
+          "end_col": 17,
+          "name": "light blue",
+          "description": null,
+          "fields": null
+        }
+      ]
+    },
+    {
+      "kind": "record_type",
+      "line": 9,
+      "col": 1,
+      "end_line": 12,
+      "end_col": 15,
+      "name": "paint",
+      "fields": [
+        {
+          "kind": "field_decl",
+          "line": 10,
+          "col": 5,
+          "end_line": 10,
+          "end_col": 17,
+          "name": "tint",
+          "type": {
+            "kind": "named_type",
+            "line": 10,
+            "col": 11,
+            "end_line": 10,
+            "end_col": 17,
+            "name": "colour"
+          },
+          "optional": false,
+          "description": null
+        },
+        {
+          "kind": "field_decl",
+          "line": 11,
+          "col": 5,
+          "end_line": 11,
+          "end_col": 26,
+          "name": "tints",
+          "type": {
+            "kind": "list_type",
+            "line": 11,
+            "col": 12,
+            "end_line": 11,
+            "end_col": 26,
+            "item": {
+              "kind": "named_type",
+              "line": 11,
+              "col": 20,
+              "end_line": 11,
+              "end_col": 26,
+              "name": "colour"
+            }
+          },
+          "optional": false,
+          "description": null
+        },
+        {
+          "kind": "field_decl",
+          "line": 12,
+          "col": 5,
+          "end_line": 12,
+          "end_col": 15,
+          "name": "name",
+          "type": {
+            "kind": "named_type",
+            "line": 12,
+            "col": 11,
+            "end_line": 12,
+            "end_col": 15,
+            "name": "text"
+          },
+          "optional": false,
+          "description": null
+        }
+      ]
+    },
+    {
+      "kind": "flow",
+      "line": 14,
+      "col": 1,
+      "end_line": 15,
+      "end_col": 77,
+      "name": "written",
+      "inputs": [],
+      "gives": {
+        "kind": "named_type",
+        "line": 14,
+        "col": 21,
+        "end_line": 14,
+        "end_col": 26,
+        "name": "paint"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "finish",
+          "line": 15,
+          "col": 5,
+          "end_line": 15,
+          "end_col": 77,
+          "value": {
+            "kind": "record",
+            "line": 15,
+            "col": 17,
+            "end_line": 15,
+            "end_col": 77,
+            "type": "paint",
+            "fields": [
+              {
+                "kind": "field_value",
+                "line": 15,
+                "col": 25,
+                "end_line": 15,
+                "end_col": 39,
+                "name": "tint",
+                "value": {
+                  "kind": "text",
+                  "line": 15,
+                  "col": 31,
+                  "end_line": 15,
+                  "end_col": 39,
+                  "value": "purple"
+                }
+              },
+              {
+                "kind": "field_value",
+                "line": 15,
+                "col": 41,
+                "end_line": 15,
+                "end_col": 64,
+                "name": "tints",
+                "value": {
+                  "kind": "list",
+                  "line": 15,
+                  "col": 48,
+                  "end_line": 15,
+                  "end_col": 64,
+                  "items": [
+                    {
+                      "kind": "text",
+                      "line": 15,
+                      "col": 49,
+                      "end_line": 15,
+                      "end_col": 54,
+                      "value": "red"
+                    },
+                    {
+                      "kind": "text",
+                      "line": 15,
+                      "col": 56,
+                      "end_line": 15,
+                      "end_col": 63,
+                      "value": "Green"
+                    }
+                  ]
+                }
+              },
+              {
+                "kind": "field_value",
+                "line": 15,
+                "col": 66,
+                "end_line": 15,
+                "end_col": 75,
+                "name": "name",
+                "value": {
+                  "kind": "text",
+                  "line": 15,
+                  "col": 72,
+                  "end_line": 15,
+                  "end_col": 75,
+                  "value": "x"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "kind": "flow",
+      "line": 17,
+      "col": 1,
+      "end_line": 18,
+      "end_col": 42,
+      "name": "copied",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 17,
+          "col": 13,
+          "end_line": 17,
+          "end_col": 23,
+          "name": "p",
+          "type": {
+            "kind": "named_type",
+            "line": 17,
+            "col": 18,
+            "end_line": 17,
+            "end_col": 23,
+            "name": "paint"
+          }
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 17,
+        "col": 31,
+        "end_line": 17,
+        "end_col": 36,
+        "name": "paint"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "finish",
+          "line": 18,
+          "col": 5,
+          "end_line": 18,
+          "end_col": 42,
+          "value": {
+            "kind": "update",
+            "line": 18,
+            "col": 17,
+            "end_line": 18,
+            "end_col": 42,
+            "value": {
+              "kind": "name",
+              "line": 18,
+              "col": 17,
+              "end_line": 18,
+              "end_col": 18,
+              "name": "p"
+            },
+            "fields": [
+              {
+                "kind": "field_value",
+                "line": 18,
+                "col": 24,
+                "end_line": 18,
+                "end_col": 42,
+                "name": "tint",
+                "value": {
+                  "kind": "text",
+                  "line": 18,
+                  "col": 30,
+                  "end_line": 18,
+                  "end_col": 42,
+                  "value": "light-blue"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "kind": "flow",
+      "line": 20,
+      "col": 1,
+      "end_line": 21,
+      "end_col": 23,
+      "name": "alone",
+      "inputs": [],
+      "gives": {
+        "kind": "named_type",
+        "line": 20,
+        "col": 19,
+        "end_line": 20,
+        "end_col": 25,
+        "name": "colour"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "finish",
+          "line": 21,
+          "col": 5,
+          "end_line": 21,
+          "end_col": 23,
+          "value": {
+            "kind": "text",
+            "line": 21,
+            "col": 17,
+            "end_line": 21,
+            "end_col": 23,
+            "value": "blue"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "flow",
+      "line": 23,
+      "col": 1,
+      "end_line": 24,
+      "end_col": 30,
+      "name": "compared",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 23,
+          "col": 15,
+          "end_line": 23,
+          "end_col": 26,
+          "name": "c",
+          "type": {
+            "kind": "named_type",
+            "line": 23,
+            "col": 20,
+            "end_line": 23,
+            "end_col": 26,
+            "name": "colour"
+          }
+        }
+      ],
+      "gives": {
+        "kind": "yes_no_type",
+        "line": 23,
+        "col": 34,
+        "end_line": 23,
+        "end_col": 40
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "finish",
+          "line": 24,
+          "col": 5,
+          "end_line": 24,
+          "end_col": 30,
+          "value": {
+            "kind": "binary",
+            "line": 24,
+            "col": 17,
+            "end_line": 24,
+            "end_col": 30,
+            "op": "==",
+            "left": {
+              "kind": "name",
+              "line": 24,
+              "col": 17,
+              "end_line": 24,
+              "end_col": 18,
+              "name": "c"
+            },
+            "right": {
+              "kind": "text",
+              "line": 24,
+              "col": 22,
+              "end_line": 24,
+              "end_col": 30,
+              "value": "purple"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "kind": "flow",
+      "line": 26,
+      "col": 1,
+      "end_line": 28,
+      "end_col": 18,
+      "name": "called",
+      "inputs": [],
+      "gives": {
+        "kind": "yes_no_type",
+        "line": 26,
+        "col": 20,
+        "end_line": 26,
+        "end_col": 26
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "set",
+          "line": 27,
+          "col": 5,
+          "end_line": 27,
+          "end_col": 43,
+          "name": "r",
+          "value": {
+            "kind": "run",
+            "line": 27,
+            "col": 14,
+            "end_line": 27,
+            "end_col": 43,
+            "target": "compared",
+            "arguments": [
+              {
+                "kind": "argument",
+                "line": 27,
+                "col": 32,
+                "end_line": 27,
+                "end_col": 43,
+                "name": "c",
+                "value": {
+                  "kind": "text",
+                  "line": 27,
+                  "col": 35,
+                  "end_line": 27,
+                  "end_col": 43,
+                  "value": "purple"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "kind": "finish",
+          "line": 28,
+          "col": 5,
+          "end_line": 28,
+          "end_col": 18,
+          "value": {
+            "kind": "name",
+            "line": 28,
+            "col": 17,
+            "end_line": 28,
+            "end_col": 18,
+            "name": "r"
+          }
+        }
+      ]
+    }
+  ]
+}

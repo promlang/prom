@@ -1,0 +1,515 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 28,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "choice_type",
+      "line": 4,
+      "col": 1,
+      "end_line": 10,
+      "end_col": 9,
+      "name": "step",
+      "options": [
+        {
+          "kind": "option",
+          "line": 5,
+          "col": 5,
+          "end_line": 7,
+          "end_col": 21,
+          "name": "question",
+          "description": null,
+          "fields": [
+            {
+              "kind": "field_decl",
+              "line": 6,
+              "col": 9,
+              "end_line": 6,
+              "end_col": 19,
+              "name": "name",
+              "type": {
+                "kind": "named_type",
+                "line": 6,
+                "col": 15,
+                "end_line": 6,
+                "end_col": 19,
+                "name": "text"
+              },
+              "optional": false,
+              "description": null
+            },
+            {
+              "kind": "field_decl",
+              "line": 7,
+              "col": 9,
+              "end_line": 7,
+              "end_col": 21,
+              "name": "prompt",
+              "type": {
+                "kind": "named_type",
+                "line": 7,
+                "col": 17,
+                "end_line": 7,
+                "end_col": 21,
+                "name": "text"
+              },
+              "optional": false,
+              "description": null
+            }
+          ]
+        },
+        {
+          "kind": "option",
+          "line": 8,
+          "col": 5,
+          "end_line": 9,
+          "end_col": 30,
+          "name": "result",
+          "description": null,
+          "fields": [
+            {
+              "kind": "field_decl",
+              "line": 9,
+              "col": 9,
+              "end_line": 9,
+              "end_col": 30,
+              "name": "value",
+              "type": {
+                "kind": "named_type",
+                "line": 9,
+                "col": 16,
+                "end_line": 9,
+                "end_col": 20,
+                "name": "text"
+              },
+              "optional": true,
+              "description": null
+            }
+          ]
+        },
+        {
+          "kind": "option",
+          "line": 10,
+          "col": 5,
+          "end_line": 10,
+          "end_col": 9,
+          "name": "done",
+          "description": null,
+          "fields": null
+        }
+      ]
+    },
+    {
+      "kind": "flow",
+      "line": 12,
+      "col": 1,
+      "end_line": 21,
+      "end_col": 28,
+      "name": "describe",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 12,
+          "col": 15,
+          "end_line": 12,
+          "end_col": 24,
+          "name": "s",
+          "type": {
+            "kind": "named_type",
+            "line": 12,
+            "col": 20,
+            "end_line": 12,
+            "end_col": 24,
+            "name": "step"
+          }
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 12,
+        "col": 32,
+        "end_line": 12,
+        "end_col": 36,
+        "name": "text"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "set",
+          "line": 13,
+          "col": 5,
+          "end_line": 13,
+          "end_col": 28,
+          "name": "before",
+          "value": {
+            "kind": "field",
+            "line": 13,
+            "col": 19,
+            "end_line": 13,
+            "end_col": 28,
+            "value": {
+              "kind": "name",
+              "line": 13,
+              "col": 27,
+              "end_line": 13,
+              "end_col": 28,
+              "name": "s"
+            },
+            "name": "name"
+          }
+        },
+        {
+          "kind": "if",
+          "line": 14,
+          "col": 5,
+          "end_line": 15,
+          "end_col": 29,
+          "condition": {
+            "kind": "binary",
+            "line": 14,
+            "col": 8,
+            "end_line": 14,
+            "end_col": 47,
+            "op": "and",
+            "left": {
+              "kind": "binary",
+              "line": 14,
+              "col": 8,
+              "end_line": 14,
+              "end_col": 21,
+              "op": "==",
+              "left": {
+                "kind": "name",
+                "line": 14,
+                "col": 8,
+                "end_line": 14,
+                "end_col": 9,
+                "name": "s"
+              },
+              "right": {
+                "kind": "name",
+                "line": 14,
+                "col": 13,
+                "end_line": 14,
+                "end_col": 21,
+                "name": "question"
+              }
+            },
+            "right": {
+              "kind": "binary",
+              "line": 14,
+              "col": 26,
+              "end_line": 14,
+              "end_col": 47,
+              "op": "!=",
+              "left": {
+                "kind": "field",
+                "line": 14,
+                "col": 26,
+                "end_line": 14,
+                "end_col": 37,
+                "value": {
+                  "kind": "name",
+                  "line": 14,
+                  "col": 36,
+                  "end_line": 14,
+                  "end_col": 37,
+                  "name": "s"
+                },
+                "name": "prompt"
+              },
+              "right": {
+                "kind": "text",
+                "line": 14,
+                "col": 45,
+                "end_line": 14,
+                "end_col": 47,
+                "value": ""
+              }
+            }
+          },
+          "body": [
+            {
+              "kind": "set",
+              "line": 15,
+              "col": 9,
+              "end_line": 15,
+              "end_col": 29,
+              "name": "p",
+              "value": {
+                "kind": "field",
+                "line": 15,
+                "col": 18,
+                "end_line": 15,
+                "end_col": 29,
+                "value": {
+                  "kind": "name",
+                  "line": 15,
+                  "col": 28,
+                  "end_line": 15,
+                  "end_col": 29,
+                  "name": "s"
+                },
+                "name": "prompt"
+              }
+            }
+          ],
+          "else_body": null
+        },
+        {
+          "kind": "when",
+          "line": 16,
+          "col": 5,
+          "end_line": 21,
+          "end_col": 28,
+          "subject": {
+            "kind": "name",
+            "line": 16,
+            "col": 10,
+            "end_line": 16,
+            "end_col": 11,
+            "name": "s"
+          },
+          "arms": [
+            {
+              "kind": "when_arm",
+              "line": 16,
+              "col": 5,
+              "end_line": 18,
+              "end_col": 30,
+              "values": [
+                {
+                  "kind": "name",
+                  "line": 16,
+                  "col": 15,
+                  "end_line": 16,
+                  "end_col": 23,
+                  "name": "question"
+                }
+              ],
+              "body": [
+                {
+                  "kind": "set",
+                  "line": 17,
+                  "col": 9,
+                  "end_line": 17,
+                  "end_col": 27,
+                  "name": "n",
+                  "value": {
+                    "kind": "field",
+                    "line": 17,
+                    "col": 18,
+                    "end_line": 17,
+                    "end_col": 27,
+                    "value": {
+                      "kind": "name",
+                      "line": 17,
+                      "col": 26,
+                      "end_line": 17,
+                      "end_col": 27,
+                      "name": "s"
+                    },
+                    "name": "size"
+                  }
+                },
+                {
+                  "kind": "finish",
+                  "line": 18,
+                  "col": 9,
+                  "end_line": 18,
+                  "end_col": 30,
+                  "value": {
+                    "kind": "field",
+                    "line": 18,
+                    "col": 21,
+                    "end_line": 18,
+                    "end_col": 30,
+                    "value": {
+                      "kind": "name",
+                      "line": 18,
+                      "col": 29,
+                      "end_line": 18,
+                      "end_col": 30,
+                      "name": "s"
+                    },
+                    "name": "name"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "when_arm",
+              "line": 19,
+              "col": 5,
+              "end_line": 21,
+              "end_col": 28,
+              "values": [
+                {
+                  "kind": "name",
+                  "line": 19,
+                  "col": 15,
+                  "end_line": 19,
+                  "end_col": 21,
+                  "name": "result"
+                },
+                {
+                  "kind": "name",
+                  "line": 19,
+                  "col": 25,
+                  "end_line": 19,
+                  "end_col": 29,
+                  "name": "done"
+                }
+              ],
+              "body": [
+                {
+                  "kind": "set",
+                  "line": 20,
+                  "col": 9,
+                  "end_line": 20,
+                  "end_col": 28,
+                  "name": "v",
+                  "value": {
+                    "kind": "field",
+                    "line": 20,
+                    "col": 18,
+                    "end_line": 20,
+                    "end_col": 28,
+                    "value": {
+                      "kind": "name",
+                      "line": 20,
+                      "col": 27,
+                      "end_line": 20,
+                      "end_col": 28,
+                      "name": "s"
+                    },
+                    "name": "value"
+                  }
+                },
+                {
+                  "kind": "finish",
+                  "line": 21,
+                  "col": 9,
+                  "end_line": 21,
+                  "end_col": 28,
+                  "value": {
+                    "kind": "text",
+                    "line": 21,
+                    "col": 21,
+                    "end_line": 21,
+                    "end_col": 28,
+                    "value": "other"
+                  }
+                }
+              ]
+            }
+          ],
+          "otherwise_body": null
+        }
+      ]
+    },
+    {
+      "kind": "flow",
+      "line": 23,
+      "col": 1,
+      "end_line": 27,
+      "end_col": 21,
+      "name": "make",
+      "inputs": [],
+      "gives": {
+        "kind": "named_type",
+        "line": 23,
+        "col": 18,
+        "end_line": 23,
+        "end_col": 22,
+        "name": "step"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "set",
+          "line": 24,
+          "col": 5,
+          "end_line": 24,
+          "end_col": 27,
+          "name": "a",
+          "value": {
+            "kind": "field",
+            "line": 24,
+            "col": 14,
+            "end_line": 24,
+            "end_col": 27,
+            "value": {
+              "kind": "name",
+              "line": 24,
+              "col": 14,
+              "end_line": 24,
+              "end_col": 18,
+              "name": "step"
+            },
+            "name": "question"
+          }
+        },
+        {
+          "kind": "set",
+          "line": 25,
+          "col": 5,
+          "end_line": 25,
+          "end_col": 24,
+          "name": "b",
+          "value": {
+            "kind": "field",
+            "line": 25,
+            "col": 14,
+            "end_line": 25,
+            "end_col": 24,
+            "value": {
+              "kind": "name",
+              "line": 25,
+              "col": 14,
+              "end_line": 25,
+              "end_col": 18,
+              "name": "step"
+            },
+            "name": "other"
+          }
+        },
+        {
+          "kind": "set",
+          "line": 26,
+          "col": 5,
+          "end_line": 26,
+          "end_col": 18,
+          "name": "c",
+          "value": {
+            "kind": "name",
+            "line": 26,
+            "col": 14,
+            "end_line": 26,
+            "end_col": 18,
+            "name": "done"
+          }
+        },
+        {
+          "kind": "finish",
+          "line": 27,
+          "col": 5,
+          "end_line": 27,
+          "end_col": 21,
+          "value": {
+            "kind": "name",
+            "line": 27,
+            "col": 17,
+            "end_line": 27,
+            "end_col": 21,
+            "name": "done"
+          }
+        }
+      ]
+    }
+  ]
+}

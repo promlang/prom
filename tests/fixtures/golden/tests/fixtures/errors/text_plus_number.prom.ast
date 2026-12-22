@@ -1,0 +1,127 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 6,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "flow",
+      "line": 3,
+      "col": 1,
+      "end_line": 5,
+      "end_col": 42,
+      "name": "label",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 3,
+          "col": 12,
+          "end_line": 3,
+          "end_col": 28,
+          "name": "count",
+          "type": {
+            "kind": "named_type",
+            "line": 3,
+            "col": 21,
+            "end_line": 3,
+            "end_col": 28,
+            "name": "integer"
+          }
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 3,
+        "col": 36,
+        "end_line": 3,
+        "end_col": 40,
+        "name": "text"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "set",
+          "line": 4,
+          "col": 5,
+          "end_line": 4,
+          "end_col": 33,
+          "name": "bad",
+          "value": {
+            "kind": "binary",
+            "line": 4,
+            "col": 16,
+            "end_line": 4,
+            "end_col": 33,
+            "op": "+",
+            "left": {
+              "kind": "text",
+              "line": 4,
+              "col": 16,
+              "end_line": 4,
+              "end_col": 25,
+              "value": "items: "
+            },
+            "right": {
+              "kind": "name",
+              "line": 4,
+              "col": 28,
+              "end_line": 4,
+              "end_col": 33,
+              "name": "count"
+            }
+          }
+        },
+        {
+          "kind": "finish",
+          "line": 5,
+          "col": 5,
+          "end_line": 5,
+          "end_col": 42,
+          "value": {
+            "kind": "binary",
+            "line": 5,
+            "col": 17,
+            "end_line": 5,
+            "end_col": 42,
+            "op": "+",
+            "left": {
+              "kind": "text",
+              "line": 5,
+              "col": 17,
+              "end_line": 5,
+              "end_col": 26,
+              "value": "items: "
+            },
+            "right": {
+              "kind": "call",
+              "line": 5,
+              "col": 29,
+              "end_line": 5,
+              "end_col": 42,
+              "function": {
+                "kind": "name",
+                "line": 5,
+                "col": 35,
+                "end_line": 5,
+                "end_col": 37,
+                "name": "text_of"
+              },
+              "arguments": [
+                {
+                  "kind": "name",
+                  "line": 5,
+                  "col": 29,
+                  "end_line": 5,
+                  "end_col": 34,
+                  "name": "count"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

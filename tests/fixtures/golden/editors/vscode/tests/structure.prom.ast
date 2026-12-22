@@ -1,0 +1,587 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 114,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "knowledge",
+      "line": 5,
+      "col": 1,
+      "end_line": 5,
+      "end_col": 46,
+      "name": "policy",
+      "path": "docs/refund-policy.md"
+    },
+    {
+      "kind": "record_type",
+      "line": 10,
+      "col": 1,
+      "end_line": 16,
+      "end_col": 23,
+      "name": "ticket",
+      "fields": [
+        {
+          "kind": "field_decl",
+          "line": 13,
+          "col": 5,
+          "end_line": 13,
+          "end_col": 26,
+          "name": "email",
+          "type": {
+            "kind": "named_type",
+            "line": 13,
+            "col": 12,
+            "end_line": 13,
+            "end_col": 16,
+            "name": "text"
+          },
+          "optional": true,
+          "description": null
+        },
+        {
+          "kind": "field_decl",
+          "line": 16,
+          "col": 5,
+          "end_line": 16,
+          "end_col": 23,
+          "name": "tags",
+          "type": {
+            "kind": "list_type",
+            "line": 16,
+            "col": 11,
+            "end_line": 16,
+            "end_col": 23,
+            "item": {
+              "kind": "named_type",
+              "line": 16,
+              "col": 19,
+              "end_line": 16,
+              "end_col": 23,
+              "name": "text"
+            }
+          },
+          "optional": false,
+          "description": null
+        }
+      ]
+    },
+    {
+      "kind": "flow",
+      "line": 20,
+      "col": 1,
+      "end_line": 77,
+      "end_col": 74,
+      "name": "count_words",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 20,
+          "col": 18,
+          "end_line": 20,
+          "end_col": 39,
+          "name": "words",
+          "type": {
+            "kind": "list_type",
+            "line": 20,
+            "col": 27,
+            "end_line": 20,
+            "end_col": 39,
+            "item": {
+              "kind": "named_type",
+              "line": 20,
+              "col": 35,
+              "end_line": 20,
+              "end_col": 39,
+              "name": "text"
+            }
+          }
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 20,
+        "col": 47,
+        "end_line": 20,
+        "end_col": 54,
+        "name": "integer"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": true,
+      "body": [
+        {
+          "kind": "set",
+          "line": 26,
+          "col": 5,
+          "end_line": 26,
+          "end_col": 19,
+          "name": "total",
+          "value": {
+            "kind": "integer",
+            "line": 26,
+            "col": 18,
+            "end_line": 26,
+            "end_col": 19,
+            "value": 0
+          }
+        },
+        {
+          "kind": "set",
+          "line": 30,
+          "col": 5,
+          "end_line": 30,
+          "end_col": 25,
+          "name": "with",
+          "value": {
+            "kind": "number",
+            "line": 30,
+            "col": 17,
+            "end_line": 30,
+            "end_col": 25,
+            "value": 1000.5
+          }
+        },
+        {
+          "kind": "for_each",
+          "line": 34,
+          "col": 5,
+          "end_line": 38,
+          "end_col": 22,
+          "variable": "w",
+          "in": {
+            "kind": "name",
+            "line": 34,
+            "col": 19,
+            "end_line": 34,
+            "end_col": 24,
+            "name": "words"
+          },
+          "body": [
+            {
+              "kind": "add",
+              "line": 38,
+              "col": 9,
+              "end_line": 38,
+              "end_col": 22,
+              "value": {
+                "kind": "name",
+                "line": 38,
+                "col": 13,
+                "end_line": 38,
+                "end_col": 14,
+                "name": "w"
+              },
+              "list": "seen"
+            }
+          ]
+        },
+        {
+          "kind": "for_range",
+          "line": 41,
+          "col": 5,
+          "end_line": 46,
+          "end_col": 31,
+          "variable": "n",
+          "from": {
+            "kind": "integer",
+            "line": 41,
+            "col": 21,
+            "end_line": 41,
+            "end_col": 22,
+            "value": 1
+          },
+          "to": {
+            "kind": "integer",
+            "line": 41,
+            "col": 26,
+            "end_line": 41,
+            "end_col": 28,
+            "value": 10
+          },
+          "body": [
+            {
+              "kind": "set",
+              "line": 46,
+              "col": 9,
+              "end_line": 46,
+              "end_col": 31,
+              "name": "total",
+              "value": {
+                "kind": "binary",
+                "line": 46,
+                "col": 22,
+                "end_line": 46,
+                "end_col": 31,
+                "op": "+",
+                "left": {
+                  "kind": "name",
+                  "line": 46,
+                  "col": 22,
+                  "end_line": 46,
+                  "end_col": 27,
+                  "name": "total"
+                },
+                "right": {
+                  "kind": "name",
+                  "line": 46,
+                  "col": 30,
+                  "end_line": 46,
+                  "end_col": 31,
+                  "name": "n"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "kind": "repeat_while",
+          "line": 49,
+          "col": 5,
+          "end_line": 52,
+          "end_col": 50,
+          "condition": {
+            "kind": "binary",
+            "line": 49,
+            "col": 18,
+            "end_line": 49,
+            "end_col": 29,
+            "op": "<",
+            "left": {
+              "kind": "name",
+              "line": 49,
+              "col": 18,
+              "end_line": 49,
+              "end_col": 23,
+              "name": "total"
+            },
+            "right": {
+              "kind": "integer",
+              "line": 49,
+              "col": 26,
+              "end_line": 49,
+              "end_col": 29,
+              "value": 100
+            }
+          },
+          "body": [
+            {
+              "kind": "set",
+              "line": 52,
+              "col": 9,
+              "end_line": 52,
+              "end_col": 50,
+              "name": "total",
+              "value": {
+                "kind": "run",
+                "line": 52,
+                "col": 22,
+                "end_line": 52,
+                "end_col": 50,
+                "target": "double",
+                "arguments": [
+                  {
+                    "kind": "argument",
+                    "line": 52,
+                    "col": 38,
+                    "end_line": 52,
+                    "end_col": 50,
+                    "name": "value",
+                    "value": {
+                      "kind": "name",
+                      "line": 52,
+                      "col": 45,
+                      "end_line": 52,
+                      "end_col": 50,
+                      "name": "total"
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "kind": "if",
+          "line": 56,
+          "col": 5,
+          "end_line": 62,
+          "end_col": 36,
+          "condition": {
+            "kind": "binary",
+            "line": 56,
+            "col": 8,
+            "end_line": 56,
+            "end_col": 36,
+            "op": "and",
+            "left": {
+              "kind": "binary",
+              "line": 56,
+              "col": 8,
+              "end_line": 56,
+              "end_col": 28,
+              "op": "!=",
+              "left": {
+                "kind": "name",
+                "line": 56,
+                "col": 8,
+                "end_line": 56,
+                "end_col": 13,
+                "name": "total"
+              },
+              "right": {
+                "kind": "missing",
+                "line": 56,
+                "col": 21,
+                "end_line": 56,
+                "end_col": 28
+              }
+            },
+            "right": {
+              "kind": "yes_no",
+              "line": 56,
+              "col": 33,
+              "end_line": 56,
+              "end_col": 36,
+              "value": true
+            }
+          },
+          "body": [
+            {
+              "kind": "hand_over",
+              "line": 62,
+              "col": 9,
+              "end_line": 62,
+              "end_col": 36,
+              "target": "billing.handle",
+              "arguments": []
+            }
+          ],
+          "else_body": null
+        },
+        {
+          "kind": "set",
+          "line": 66,
+          "col": 5,
+          "end_line": 66,
+          "end_col": 26,
+          "name": "n",
+          "value": {
+            "kind": "call",
+            "line": 66,
+            "col": 14,
+            "end_line": 66,
+            "end_col": 26,
+            "function": {
+              "kind": "name",
+              "line": 66,
+              "col": 14,
+              "end_line": 66,
+              "end_col": 19,
+              "name": "count"
+            },
+            "arguments": [
+              {
+                "kind": "name",
+                "line": 66,
+                "col": 20,
+                "end_line": 66,
+                "end_col": 25,
+                "name": "words"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "finish",
+          "line": 68,
+          "col": 5,
+          "end_line": 68,
+          "end_col": 43,
+          "value": {
+            "kind": "text",
+            "line": 68,
+            "col": 17,
+            "end_line": 68,
+            "end_col": 43,
+            "value": "a\"b\\c\n\t\r😀"
+          }
+        },
+        {
+          "kind": "set",
+          "line": 76,
+          "col": 5,
+          "end_line": 77,
+          "end_col": 74,
+          "name": "l",
+          "value": {
+            "kind": "text",
+            "line": 76,
+            "col": 14,
+            "end_line": 77,
+            "end_col": 74,
+            "value": "a backslash at the end goes on#                                           ^ invalid.illegal.escape.prom"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "test",
+      "line": 84,
+      "col": 1,
+      "end_line": 95,
+      "end_col": 21,
+      "name": "counts words",
+      "flow_name": null,
+      "inputs": [
+        {
+          "kind": "test_input",
+          "line": 87,
+          "col": 5,
+          "end_line": 87,
+          "end_col": 22,
+          "name": "words",
+          "value": {
+            "kind": "list",
+            "line": 87,
+            "col": 12,
+            "end_line": 87,
+            "end_col": 22,
+            "items": [
+              {
+                "kind": "text",
+                "line": 87,
+                "col": 13,
+                "end_line": 87,
+                "end_col": 16,
+                "value": "a"
+              },
+              {
+                "kind": "text",
+                "line": 87,
+                "col": 18,
+                "end_line": 87,
+                "end_col": 21,
+                "value": "b"
+              }
+            ]
+          }
+        }
+      ],
+      "pretends": [
+        {
+          "kind": "pretend",
+          "line": 88,
+          "col": 5,
+          "end_line": 88,
+          "end_col": 44,
+          "target": "account",
+          "values": [
+            {
+              "kind": "name",
+              "line": 88,
+              "col": 24,
+              "end_line": 88,
+              "end_col": 30,
+              "name": "office"
+            },
+            {
+              "kind": "name",
+              "line": 88,
+              "col": 36,
+              "end_line": 88,
+              "end_col": 44,
+              "name": "software"
+            }
+          ]
+        }
+      ],
+      "expectation": {
+        "kind": "expect_steps",
+        "line": 92,
+        "col": 5,
+        "end_line": 92,
+        "end_col": 26,
+        "steps": [
+          "account"
+        ]
+      },
+      "result": {
+        "kind": "expect_result",
+        "line": 95,
+        "col": 5,
+        "end_line": 95,
+        "end_col": 21,
+        "value": {
+          "kind": "integer",
+          "line": 95,
+          "col": 20,
+          "end_line": 95,
+          "end_col": 21,
+          "value": 2
+        }
+      }
+    },
+    {
+      "kind": "flow",
+      "line": 105,
+      "col": 1,
+      "end_line": 110,
+      "end_col": 17,
+      "name": "triage",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 105,
+          "col": 13,
+          "end_line": 105,
+          "end_col": 26,
+          "name": "email",
+          "type": {
+            "kind": "named_type",
+            "line": 105,
+            "col": 22,
+            "end_line": 105,
+            "end_col": 26,
+            "name": "text"
+          }
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 105,
+        "col": 34,
+        "end_line": 105,
+        "end_col": 38,
+        "name": "text"
+      },
+      "gives_optional": true,
+      "has_syntax_errors": true,
+      "body": [
+        {
+          "kind": "ask",
+          "line": 108,
+          "col": 5,
+          "end_line": 108,
+          "end_col": 54,
+          "name": "kind",
+          "about": null,
+          "answer": {
+            "kind": "one_of_type",
+            "line": 108,
+            "col": 25,
+            "end_line": 108,
+            "end_col": 53,
+            "options": [
+              "urgent",
+              "needs reply"
+            ]
+          },
+          "using": null,
+          "with": [],
+          "prompt": ""
+        }
+      ]
+    }
+  ]
+}

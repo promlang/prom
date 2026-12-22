@@ -1,0 +1,30 @@
+error[E0004]: indentation does not match any outer block
+  --> selfhost/samples/prompts.prom:16:1
+   |
+16 |         The header line ends at `a,`, so this is not a prompt.
+   | ^^^^^^^^ this line is indented differently from the lines around it
+
+error[E0001]: unexpected character ```
+  --> selfhost/samples/prompts.prom:16:33
+   |
+16 |         The header line ends at `a,`, so this is not a prompt.
+   |                                 ^
+
+error[E0001]: unexpected character ```
+  --> selfhost/samples/prompts.prom:16:36
+   |
+16 |         The header line ends at `a,`, so this is not a prompt.
+   |                                    ^
+
+error[E0001]: unexpected character ```
+  --> selfhost/samples/prompts.prom:31:50
+   |
+31 |         Not a header: the line does not end with `:`.
+   |                                                  ^
+
+error[E0001]: unexpected character ```
+  --> selfhost/samples/prompts.prom:31:52
+   |
+31 |         Not a header: the line does not end with `:`.
+   |                                                    ^
+

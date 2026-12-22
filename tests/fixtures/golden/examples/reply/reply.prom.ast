@@ -1,0 +1,548 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 55,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "flow",
+      "line": 7,
+      "col": 1,
+      "end_line": 28,
+      "end_col": 15,
+      "name": "reply",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 7,
+          "col": 12,
+          "end_line": 7,
+          "end_col": 27,
+          "name": "message",
+          "type": {
+            "kind": "named_type",
+            "line": 7,
+            "col": 23,
+            "end_line": 7,
+            "end_col": 27,
+            "name": "text"
+          }
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 7,
+        "col": 35,
+        "end_line": 7,
+        "end_col": 39,
+        "name": "text"
+      },
+      "gives_optional": true,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "ask",
+          "line": 9,
+          "col": 5,
+          "end_line": 10,
+          "end_col": 70,
+          "name": "kind",
+          "about": null,
+          "answer": {
+            "kind": "one_of_type",
+            "line": 9,
+            "col": 25,
+            "end_line": 9,
+            "end_col": 57,
+            "options": [
+              "question",
+              "complaint",
+              "spam"
+            ]
+          },
+          "using": null,
+          "with": [],
+          "prompt": "Tin nhắn này của khách là câu hỏi, lời phàn nàn, hay tin rác?"
+        },
+        {
+          "kind": "when",
+          "line": 12,
+          "col": 5,
+          "end_line": 28,
+          "end_col": 15,
+          "subject": {
+            "kind": "name",
+            "line": 12,
+            "col": 10,
+            "end_line": 12,
+            "end_col": 14,
+            "name": "kind"
+          },
+          "arms": [
+            {
+              "kind": "when_arm",
+              "line": 12,
+              "col": 5,
+              "end_line": 15,
+              "end_col": 29,
+              "values": [
+                {
+                  "kind": "name",
+                  "line": 12,
+                  "col": 18,
+                  "end_line": 12,
+                  "end_col": 26,
+                  "name": "question"
+                }
+              ],
+              "body": [
+                {
+                  "kind": "ask",
+                  "line": 13,
+                  "col": 9,
+                  "end_line": 14,
+                  "end_col": 65,
+                  "name": "response",
+                  "about": null,
+                  "answer": {
+                    "kind": "named_type",
+                    "line": 13,
+                    "col": 33,
+                    "end_line": 13,
+                    "end_col": 37,
+                    "name": "text"
+                  },
+                  "using": null,
+                  "with": [],
+                  "prompt": "Trả lời câu hỏi của khách thật ngắn gọn, thân thiện."
+                },
+                {
+                  "kind": "finish",
+                  "line": 15,
+                  "col": 9,
+                  "end_line": 15,
+                  "end_col": 29,
+                  "value": {
+                    "kind": "name",
+                    "line": 15,
+                    "col": 21,
+                    "end_line": 15,
+                    "end_col": 29,
+                    "name": "response"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "when_arm",
+              "line": 17,
+              "col": 5,
+              "end_line": 20,
+              "end_col": 28,
+              "values": [
+                {
+                  "kind": "name",
+                  "line": 17,
+                  "col": 18,
+                  "end_line": 17,
+                  "end_col": 27,
+                  "name": "complaint"
+                }
+              ],
+              "body": [
+                {
+                  "kind": "ask",
+                  "line": 18,
+                  "col": 9,
+                  "end_line": 19,
+                  "end_col": 87,
+                  "name": "apology",
+                  "about": null,
+                  "answer": {
+                    "kind": "named_type",
+                    "line": 18,
+                    "col": 32,
+                    "end_line": 18,
+                    "end_col": 36,
+                    "name": "text"
+                  },
+                  "using": null,
+                  "with": [],
+                  "prompt": "Viết lời xin lỗi ngắn, chân thành, hứa sẽ kiểm tra và phản hồi trong ngày."
+                },
+                {
+                  "kind": "finish",
+                  "line": 20,
+                  "col": 9,
+                  "end_line": 20,
+                  "end_col": 28,
+                  "value": {
+                    "kind": "name",
+                    "line": 20,
+                    "col": 21,
+                    "end_line": 20,
+                    "end_col": 28,
+                    "name": "apology"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "when_arm",
+              "line": 23,
+              "col": 5,
+              "end_line": 24,
+              "end_col": 15,
+              "values": [
+                {
+                  "kind": "name",
+                  "line": 23,
+                  "col": 18,
+                  "end_line": 23,
+                  "end_col": 22,
+                  "name": "spam"
+                }
+              ],
+              "body": [
+                {
+                  "kind": "finish",
+                  "line": 24,
+                  "col": 9,
+                  "end_line": 24,
+                  "end_col": 15,
+                  "value": null
+                }
+              ]
+            }
+          ],
+          "otherwise_body": [
+            {
+              "kind": "finish",
+              "line": 28,
+              "col": 9,
+              "end_line": 28,
+              "end_col": 15,
+              "value": null
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "test",
+      "line": 31,
+      "col": 1,
+      "end_line": 34,
+      "end_col": 27,
+      "name": "spam gets no reply",
+      "flow_name": null,
+      "inputs": [
+        {
+          "kind": "test_input",
+          "line": 32,
+          "col": 5,
+          "end_line": 32,
+          "end_col": 53,
+          "name": "message",
+          "value": {
+            "kind": "text",
+            "line": 32,
+            "col": 14,
+            "end_line": 32,
+            "end_col": 53,
+            "value": "Trúng thưởng 100 triệu, bấm link ngay"
+          }
+        }
+      ],
+      "pretends": [
+        {
+          "kind": "pretend",
+          "line": 33,
+          "col": 5,
+          "end_line": 33,
+          "end_col": 25,
+          "target": "kind",
+          "values": [
+            {
+              "kind": "name",
+              "line": 33,
+              "col": 21,
+              "end_line": 33,
+              "end_col": 25,
+              "name": "spam"
+            }
+          ]
+        }
+      ],
+      "expectation": null,
+      "result": {
+        "kind": "expect_result",
+        "line": 34,
+        "col": 5,
+        "end_line": 34,
+        "end_col": 27,
+        "value": {
+          "kind": "missing",
+          "line": 34,
+          "col": 20,
+          "end_line": 34,
+          "end_col": 27
+        }
+      }
+    },
+    {
+      "kind": "test",
+      "line": 36,
+      "col": 1,
+      "end_line": 41,
+      "end_col": 41,
+      "name": "complaints get an apology",
+      "flow_name": null,
+      "inputs": [
+        {
+          "kind": "test_input",
+          "line": 37,
+          "col": 5,
+          "end_line": 37,
+          "end_col": 40,
+          "name": "message",
+          "value": {
+            "kind": "text",
+            "line": 37,
+            "col": 14,
+            "end_line": 37,
+            "end_col": 40,
+            "value": "Giao hàng trễ 3 ngày rồi"
+          }
+        }
+      ],
+      "pretends": [
+        {
+          "kind": "pretend",
+          "line": 38,
+          "col": 5,
+          "end_line": 38,
+          "end_col": 30,
+          "target": "kind",
+          "values": [
+            {
+              "kind": "name",
+              "line": 38,
+              "col": 21,
+              "end_line": 38,
+              "end_col": 30,
+              "name": "complaint"
+            }
+          ]
+        },
+        {
+          "kind": "pretend",
+          "line": 39,
+          "col": 5,
+          "end_line": 39,
+          "end_col": 45,
+          "target": "apology",
+          "values": [
+            {
+              "kind": "text",
+              "line": 39,
+              "col": 24,
+              "end_line": 39,
+              "end_col": 45,
+              "value": "Shop xin lỗi bạn..."
+            }
+          ]
+        }
+      ],
+      "expectation": {
+        "kind": "expect_steps",
+        "line": 40,
+        "col": 5,
+        "end_line": 40,
+        "end_col": 32,
+        "steps": [
+          "kind",
+          "apology"
+        ]
+      },
+      "result": {
+        "kind": "expect_result",
+        "line": 41,
+        "col": 5,
+        "end_line": 41,
+        "end_col": 41,
+        "value": {
+          "kind": "text",
+          "line": 41,
+          "col": 20,
+          "end_line": 41,
+          "end_col": 41,
+          "value": "Shop xin lỗi bạn..."
+        }
+      }
+    },
+    {
+      "kind": "test",
+      "line": 43,
+      "col": 1,
+      "end_line": 48,
+      "end_col": 30,
+      "name": "questions get an answer",
+      "flow_name": null,
+      "inputs": [
+        {
+          "kind": "test_input",
+          "line": 44,
+          "col": 5,
+          "end_line": 44,
+          "end_col": 45,
+          "name": "message",
+          "value": {
+            "kind": "text",
+            "line": 44,
+            "col": 14,
+            "end_line": 44,
+            "end_col": 45,
+            "value": "Shop ơi, áo size M còn không?"
+          }
+        }
+      ],
+      "pretends": [
+        {
+          "kind": "pretend",
+          "line": 45,
+          "col": 5,
+          "end_line": 45,
+          "end_col": 29,
+          "target": "kind",
+          "values": [
+            {
+              "kind": "name",
+              "line": 45,
+              "col": 21,
+              "end_line": 45,
+              "end_col": 29,
+              "name": "question"
+            }
+          ]
+        },
+        {
+          "kind": "pretend",
+          "line": 46,
+          "col": 5,
+          "end_line": 46,
+          "end_col": 35,
+          "target": "response",
+          "values": [
+            {
+              "kind": "text",
+              "line": 46,
+              "col": 25,
+              "end_line": 46,
+              "end_col": 35,
+              "value": "Dạ còn ạ"
+            }
+          ]
+        }
+      ],
+      "expectation": {
+        "kind": "expect_steps",
+        "line": 47,
+        "col": 5,
+        "end_line": 47,
+        "end_col": 33,
+        "steps": [
+          "kind",
+          "response"
+        ]
+      },
+      "result": {
+        "kind": "expect_result",
+        "line": 48,
+        "col": 5,
+        "end_line": 48,
+        "end_col": 30,
+        "value": {
+          "kind": "text",
+          "line": 48,
+          "col": 20,
+          "end_line": 48,
+          "end_col": 30,
+          "value": "Dạ còn ạ"
+        }
+      }
+    },
+    {
+      "kind": "test",
+      "line": 50,
+      "col": 1,
+      "end_line": 54,
+      "end_col": 27,
+      "name": "an answer outside the list is left for a person",
+      "flow_name": null,
+      "inputs": [
+        {
+          "kind": "test_input",
+          "line": 51,
+          "col": 5,
+          "end_line": 51,
+          "end_col": 19,
+          "name": "message",
+          "value": {
+            "kind": "text",
+            "line": 51,
+            "col": 14,
+            "end_line": 51,
+            "end_col": 19,
+            "value": "???"
+          }
+        }
+      ],
+      "pretends": [
+        {
+          "kind": "pretend",
+          "line": 52,
+          "col": 5,
+          "end_line": 52,
+          "end_col": 31,
+          "target": "kind",
+          "values": [
+            {
+              "kind": "text",
+              "line": 52,
+              "col": 21,
+              "end_line": 52,
+              "end_col": 31,
+              "value": "không rõ"
+            }
+          ]
+        }
+      ],
+      "expectation": {
+        "kind": "expect_steps",
+        "line": 53,
+        "col": 5,
+        "end_line": 53,
+        "end_col": 23,
+        "steps": [
+          "kind"
+        ]
+      },
+      "result": {
+        "kind": "expect_result",
+        "line": 54,
+        "col": 5,
+        "end_line": 54,
+        "end_col": 27,
+        "value": {
+          "kind": "missing",
+          "line": 54,
+          "col": 20,
+          "end_line": 54,
+          "end_col": 27
+        }
+      }
+    }
+  ]
+}

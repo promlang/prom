@@ -1,0 +1,75 @@
+error[E0001]: unexpected character `·`
+  --> editors/vscode/tests/lexer.prom:39:10
+   |
+39 |     set a·b to 1
+   |          ^
+
+error[E0001]: unexpected character `‿`
+  --> editors/vscode/tests/lexer.prom:41:10
+   |
+41 |     set a‿b to 2
+   |          ^
+
+error[E0100]: expected a name, found `(`
+ --> editors/vscode/tests/lexer.prom:5:32
+  |
+5 |     ask kind, answer is one of (
+  |                                ^
+
+error[E0100]: expected a name, found `[`
+  --> editors/vscode/tests/lexer.prom:20:32
+   |
+20 |     ask tone, answer is one of [
+   |                                ^
+
+error[E0100]: expected a name, found `(`
+  --> editors/vscode/tests/lexer.prom:29:33
+   |
+29 |     ask label, answer is one of (a,
+   |                                 ^
+
+error[E0100]: expected an indented block, found keyword `set`
+  --> editors/vscode/tests/lexer.prom:39:5
+   |
+39 |     set a·b to 1
+   |     ^^^
+
+error[E0100]: expected `to`, found identifier `b`
+  --> editors/vscode/tests/lexer.prom:41:11
+   |
+41 |     set a‿b to 2
+   |           ^
+
+error[E0117]: `run size` cannot be part of a larger value
+  --> editors/vscode/tests/lexer.prom:57:20
+   |
+57 |     set big to 1 + run size with line: line
+   |                    ^^^^^^^^^^^^^^^^^^^^^^^^ a `run` goes on a line of its own
+   = note: give its result a name first, `set size to run size with ...`, then use `size` here
+
+error[E0117]: `run size` cannot be part of a larger value
+  --> editors/vscode/tests/lexer.prom:60:21
+   |
+60 |     set big to 1 + (run size with line: line)
+   |                     ^^^^^^^^^^^^^^^^^^^^^^^^ a `run` goes on a line of its own
+   = note: give its result a name first, `set size to run size with ...`, then use `size` here
+
+error[E0117]: `run size` cannot be part of a larger value
+  --> editors/vscode/tests/lexer.prom:65:18
+   |
+65 |     finish with (run size with line: line) <= level
+   |                  ^^^^^^^^^^^^^^^^^^^^^^^^ a `run` goes on a line of its own
+   = note: give its result a name first, `set size to run size with ...`, then use `size` here
+
+error[E0100]: expected a name, found `(`
+  --> editors/vscode/tests/lexer.prom:70:32
+   |
+70 |     ask kind, answer is one of (
+   |                                ^
+
+error[E0100]: expected a value, found keyword `set`
+  --> editors/vscode/tests/lexer.prom:74:17
+   |
+74 |     finish with set as text
+   |                 ^^^
+

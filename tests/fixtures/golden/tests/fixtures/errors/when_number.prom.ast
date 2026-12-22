@@ -1,0 +1,148 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 9,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "flow",
+      "line": 3,
+      "col": 1,
+      "end_line": 8,
+      "end_col": 23,
+      "name": "f",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 3,
+          "col": 8,
+          "end_line": 3,
+          "end_col": 20,
+          "name": "n",
+          "type": {
+            "kind": "named_type",
+            "line": 3,
+            "col": 13,
+            "end_line": 3,
+            "end_col": 20,
+            "name": "integer"
+          }
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 3,
+        "col": 28,
+        "end_line": 3,
+        "end_col": 32,
+        "name": "text"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "when",
+          "line": 4,
+          "col": 5,
+          "end_line": 7,
+          "end_col": 26,
+          "subject": {
+            "kind": "name",
+            "line": 4,
+            "col": 10,
+            "end_line": 4,
+            "end_col": 11,
+            "name": "n"
+          },
+          "arms": [
+            {
+              "kind": "when_arm",
+              "line": 4,
+              "col": 5,
+              "end_line": 5,
+              "end_col": 27,
+              "values": [
+                {
+                  "kind": "integer",
+                  "line": 4,
+                  "col": 15,
+                  "end_line": 4,
+                  "end_col": 16,
+                  "value": 0
+                }
+              ],
+              "body": [
+                {
+                  "kind": "finish",
+                  "line": 5,
+                  "col": 9,
+                  "end_line": 5,
+                  "end_col": 27,
+                  "value": {
+                    "kind": "text",
+                    "line": 5,
+                    "col": 21,
+                    "end_line": 5,
+                    "end_col": 27,
+                    "value": "zero"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "when_arm",
+              "line": 6,
+              "col": 5,
+              "end_line": 7,
+              "end_col": 26,
+              "values": [
+                {
+                  "kind": "text",
+                  "line": 6,
+                  "col": 15,
+                  "end_line": 6,
+                  "end_col": 20,
+                  "value": "one"
+                }
+              ],
+              "body": [
+                {
+                  "kind": "finish",
+                  "line": 7,
+                  "col": 9,
+                  "end_line": 7,
+                  "end_col": 26,
+                  "value": {
+                    "kind": "text",
+                    "line": 7,
+                    "col": 21,
+                    "end_line": 7,
+                    "end_col": 26,
+                    "value": "one"
+                  }
+                }
+              ]
+            }
+          ],
+          "otherwise_body": null
+        },
+        {
+          "kind": "finish",
+          "line": 8,
+          "col": 5,
+          "end_line": 8,
+          "end_col": 23,
+          "value": {
+            "kind": "text",
+            "line": 8,
+            "col": 17,
+            "end_line": 8,
+            "end_col": 23,
+            "value": "more"
+          }
+        }
+      ]
+    }
+  ]
+}

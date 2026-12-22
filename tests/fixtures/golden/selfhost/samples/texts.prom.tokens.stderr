@@ -1,0 +1,132 @@
+error[E0007]: unknown escape sequence
+ --> selfhost/samples/texts.prom:7:19
+  |
+7 | set e to "unknown \q escape \x and \" kept"
+  |                   ^^
+
+error[E0007]: unknown escape sequence
+ --> selfhost/samples/texts.prom:7:29
+  |
+7 | set e to "unknown \q escape \x and \" kept"
+  |                             ^^
+
+error[E0006]: unterminated string
+  --> selfhost/samples/texts.prom:11:10
+   |
+11 | set i to "unterminated
+   |          ^^^^^^^^^^^^^ string starts here
+
+error[E0007]: unknown escape sequence
+  --> selfhost/samples/texts.prom:14:68
+   |
+14 | set l to "a backslash at the end of a line goes on to the next line\
+   |                                                                    ^
+
+error[E0007]: unknown escape sequence
+  --> selfhost/samples/texts.prom:16:18
+   |
+16 | set m to "and on \
+   |                  ^
+
+error[E0007]: unknown escape sequence
+  --> selfhost/samples/texts.prom:17:8
+   |
+17 | and on \
+   |        ^
+
+error[E0007]: unknown escape sequence
+  --> selfhost/samples/texts.prom:19:19
+   |
+19 | set n to ["inside \
+   |                   ^
+
+error[E0007]: unknown escape sequence
+  --> selfhost/samples/texts.prom:23:16
+   |
+23 | set r to "bad: \u{} \u{1234567} \u{D800} \u{110000} \u{12g} \u{41 \u41 \U{41}"
+   |                ^^
+
+error[E0007]: unknown escape sequence
+  --> selfhost/samples/texts.prom:23:21
+   |
+23 | set r to "bad: \u{} \u{1234567} \u{D800} \u{110000} \u{12g} \u{41 \u41 \U{41}"
+   |                     ^^
+
+error[E0007]: unknown escape sequence
+  --> selfhost/samples/texts.prom:23:33
+   |
+23 | set r to "bad: \u{} \u{1234567} \u{D800} \u{110000} \u{12g} \u{41 \u41 \U{41}"
+   |                                 ^^
+
+error[E0007]: unknown escape sequence
+  --> selfhost/samples/texts.prom:23:42
+   |
+23 | set r to "bad: \u{} \u{1234567} \u{D800} \u{110000} \u{12g} \u{41 \u41 \U{41}"
+   |                                          ^^
+
+error[E0007]: unknown escape sequence
+  --> selfhost/samples/texts.prom:23:53
+   |
+23 | set r to "bad: \u{} \u{1234567} \u{D800} \u{110000} \u{12g} \u{41 \u41 \U{41}"
+   |                                                     ^^
+
+error[E0007]: unknown escape sequence
+  --> selfhost/samples/texts.prom:23:61
+   |
+23 | set r to "bad: \u{} \u{1234567} \u{D800} \u{110000} \u{12g} \u{41 \u41 \U{41}"
+   |                                                             ^^
+
+error[E0007]: unknown escape sequence
+  --> selfhost/samples/texts.prom:23:67
+   |
+23 | set r to "bad: \u{} \u{1234567} \u{D800} \u{110000} \u{12g} \u{41 \u41 \U{41}"
+   |                                                                   ^^
+
+error[E0007]: unknown escape sequence
+  --> selfhost/samples/texts.prom:23:72
+   |
+23 | set r to "bad: \u{} \u{1234567} \u{D800} \u{110000} \u{12g} \u{41 \u41 \U{41}"
+   |                                                                        ^^
+
+error[E0007]: unknown escape sequence
+  --> selfhost/samples/texts.prom:25:11
+   |
+25 | set t to "\u{41" + "}"
+   |           ^^
+
+error[E0007]: unknown escape sequence
+  --> selfhost/samples/texts.prom:26:11
+   |
+26 | set u to "\u
+   |           ^^
+
+error[E0006]: unterminated string
+  --> selfhost/samples/texts.prom:26:10
+   |
+26 | set u to "\u
+   |          ^^^ string starts here
+
+error[E0007]: unknown escape sequence
+  --> selfhost/samples/texts.prom:27:11
+   |
+27 | set v to "\u{
+   |           ^^
+
+error[E0006]: unterminated string
+  --> selfhost/samples/texts.prom:27:10
+   |
+27 | set v to "\u{
+   |          ^^^^ string starts here
+
+error[E0007]: unknown escape sequence
+  --> selfhost/samples/texts.prom:28:49
+   |
+28 | set p to "the file ends right after a backslash \
+   |                                                 ^
+
+error[E0006]: unterminated string
+  --> selfhost/samples/texts.prom:28:10
+   |
+28 | set p to "the file ends right after a backslash \
+   |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ string starts here
+

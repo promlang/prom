@@ -1,0 +1,91 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 6,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "record_type",
+      "line": 2,
+      "col": 1,
+      "end_line": 3,
+      "end_col": 18,
+      "name": "order",
+      "fields": [
+        {
+          "kind": "field_decl",
+          "line": 3,
+          "col": 5,
+          "end_line": 3,
+          "end_col": 18,
+          "name": "total",
+          "type": {
+            "kind": "named_type",
+            "line": 3,
+            "col": 12,
+            "end_line": 3,
+            "end_col": 18,
+            "name": "number"
+          },
+          "optional": false,
+          "description": null
+        }
+      ]
+    },
+    {
+      "kind": "flow",
+      "line": 4,
+      "col": 1,
+      "end_line": 5,
+      "end_col": 32,
+      "name": "f",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 4,
+          "col": 8,
+          "end_line": 4,
+          "end_col": 13,
+          "name": "order",
+          "type": null
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 4,
+        "col": 21,
+        "end_line": 4,
+        "end_col": 27,
+        "name": "number"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "finish",
+          "line": 5,
+          "col": 5,
+          "end_line": 5,
+          "end_col": 32,
+          "value": {
+            "kind": "field",
+            "line": 5,
+            "col": 17,
+            "end_line": 5,
+            "end_col": 32,
+            "value": {
+              "kind": "name",
+              "line": 5,
+              "col": 27,
+              "end_line": 5,
+              "end_col": 32,
+              "name": "order"
+            },
+            "name": "amount"
+          }
+        }
+      ]
+    }
+  ]
+}

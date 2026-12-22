@@ -1,0 +1,207 @@
+{"kind":"name","text":"invoice","line":10,"col":1}
+{"kind":"name","text":"has","line":10,"col":9}
+{"kind":"symbol","text":":","line":10,"col":12}
+{"kind":"newline","text":"","line":10,"col":13}
+{"kind":"indent","text":"","line":11,"col":1}
+{"kind":"name","text":"vendor","line":11,"col":5}
+{"kind":"symbol","text":":","line":11,"col":11}
+{"kind":"name","text":"text","line":11,"col":13}
+{"kind":"text","text":"The company that sent the invoice","line":11,"col":23}
+{"kind":"newline","text":"","line":11,"col":58}
+{"kind":"name","text":"date","line":12,"col":5}
+{"kind":"symbol","text":":","line":12,"col":9}
+{"kind":"name","text":"text","line":12,"col":11}
+{"kind":"text","text":"The invoice date, as printed","line":12,"col":23}
+{"kind":"newline","text":"","line":12,"col":53}
+{"kind":"name","text":"total","line":13,"col":5}
+{"kind":"symbol","text":":","line":13,"col":10}
+{"kind":"name","text":"number","line":13,"col":12}
+{"kind":"text","text":"The amount to pay, including tax, as a plain number","line":13,"col":23}
+{"kind":"newline","text":"","line":13,"col":76}
+{"kind":"dedent","text":"","line":15,"col":1}
+{"kind":"keyword","text":"flow","line":15,"col":1}
+{"kind":"name","text":"check","line":15,"col":6}
+{"kind":"name","text":"document","line":15,"col":12}
+{"kind":"name","text":"as","line":15,"col":21}
+{"kind":"name","text":"text","line":15,"col":24}
+{"kind":"symbol","text":",","line":15,"col":28}
+{"kind":"name","text":"gives","line":15,"col":30}
+{"kind":"name","text":"text","line":15,"col":36}
+{"kind":"symbol","text":":","line":15,"col":40}
+{"kind":"newline","text":"","line":15,"col":41}
+{"kind":"indent","text":"","line":17,"col":1}
+{"kind":"keyword","text":"ask","line":17,"col":5}
+{"kind":"name","text":"details","line":17,"col":9}
+{"kind":"symbol","text":",","line":17,"col":16}
+{"kind":"name","text":"answer","line":17,"col":18}
+{"kind":"keyword","text":"is","line":17,"col":25}
+{"kind":"name","text":"invoice","line":17,"col":28}
+{"kind":"symbol","text":":","line":17,"col":35}
+{"kind":"newline","text":"","line":17,"col":36}
+{"kind":"prompt","text":"Read this invoice and find who sent it, its date, and the total to pay.\nCopy the numbers as printed; do not add anything up yourself.","line":18,"col":1}
+{"kind":"newline","text":"","line":19,"col":70}
+{"kind":"keyword","text":"set","line":22,"col":5}
+{"kind":"name","text":"limit","line":22,"col":9}
+{"kind":"name","text":"to","line":22,"col":15}
+{"kind":"integer","text":"1000","line":22,"col":18}
+{"kind":"newline","text":"","line":22,"col":22}
+{"kind":"keyword","text":"if","line":24,"col":5}
+{"kind":"name","text":"total","line":24,"col":8}
+{"kind":"name","text":"of","line":24,"col":14}
+{"kind":"name","text":"details","line":24,"col":17}
+{"kind":"keyword","text":"is","line":24,"col":25}
+{"kind":"name","text":"more","line":24,"col":28}
+{"kind":"name","text":"than","line":24,"col":33}
+{"kind":"name","text":"limit","line":24,"col":38}
+{"kind":"symbol","text":":","line":24,"col":43}
+{"kind":"newline","text":"","line":24,"col":44}
+{"kind":"indent","text":"","line":25,"col":1}
+{"kind":"keyword","text":"ask","line":25,"col":9}
+{"kind":"name","text":"note","line":25,"col":13}
+{"kind":"name","text":"about","line":25,"col":18}
+{"kind":"name","text":"details","line":25,"col":24}
+{"kind":"keyword","text":"and","line":25,"col":32}
+{"kind":"name","text":"limit","line":25,"col":36}
+{"kind":"symbol","text":",","line":25,"col":41}
+{"kind":"name","text":"answer","line":25,"col":43}
+{"kind":"keyword","text":"is","line":25,"col":50}
+{"kind":"name","text":"text","line":25,"col":53}
+{"kind":"symbol","text":":","line":25,"col":57}
+{"kind":"newline","text":"","line":25,"col":58}
+{"kind":"prompt","text":"Write a two-line note asking the manager to approve this invoice,\nbecause its total is over the approval limit. Mention the vendor,\nthe date and the total.","line":26,"col":1}
+{"kind":"newline","text":"","line":28,"col":36}
+{"kind":"keyword","text":"finish","line":29,"col":9}
+{"kind":"name","text":"with","line":29,"col":16}
+{"kind":"text","text":"Needs approval. ","line":29,"col":21}
+{"kind":"symbol","text":"+","line":29,"col":40}
+{"kind":"name","text":"note","line":29,"col":42}
+{"kind":"newline","text":"","line":29,"col":46}
+{"kind":"dedent","text":"","line":31,"col":5}
+{"kind":"keyword","text":"finish","line":31,"col":5}
+{"kind":"name","text":"with","line":31,"col":12}
+{"kind":"text","text":"OK to pay: ","line":31,"col":17}
+{"kind":"symbol","text":"+","line":31,"col":31}
+{"kind":"name","text":"vendor","line":31,"col":33}
+{"kind":"name","text":"of","line":31,"col":40}
+{"kind":"name","text":"details","line":31,"col":43}
+{"kind":"symbol","text":"+","line":31,"col":51}
+{"kind":"text","text":", dated ","line":31,"col":53}
+{"kind":"symbol","text":"+","line":31,"col":64}
+{"kind":"name","text":"date","line":31,"col":66}
+{"kind":"name","text":"of","line":31,"col":71}
+{"kind":"name","text":"details","line":31,"col":74}
+{"kind":"newline","text":"","line":31,"col":81}
+{"kind":"dedent","text":"","line":34,"col":1}
+{"kind":"keyword","text":"test","line":34,"col":1}
+{"kind":"text","text":"a small invoice is OK to pay","line":34,"col":6}
+{"kind":"symbol","text":":","line":34,"col":36}
+{"kind":"newline","text":"","line":34,"col":37}
+{"kind":"indent","text":"","line":35,"col":1}
+{"kind":"name","text":"document","line":35,"col":5}
+{"kind":"symbol","text":":","line":35,"col":13}
+{"kind":"text","text":"ACME Supplies, 3 Nov 2026, 2 boxes of paper, total due $62.00","line":35,"col":15}
+{"kind":"newline","text":"","line":35,"col":78}
+{"kind":"keyword","text":"pretend","line":36,"col":5}
+{"kind":"name","text":"details","line":36,"col":13}
+{"kind":"keyword","text":"is","line":36,"col":21}
+{"kind":"name","text":"invoice","line":36,"col":24}
+{"kind":"symbol","text":":","line":36,"col":31}
+{"kind":"newline","text":"","line":36,"col":32}
+{"kind":"indent","text":"","line":37,"col":1}
+{"kind":"name","text":"vendor","line":37,"col":9}
+{"kind":"symbol","text":":","line":37,"col":15}
+{"kind":"text","text":"ACME Supplies","line":37,"col":17}
+{"kind":"newline","text":"","line":37,"col":32}
+{"kind":"name","text":"date","line":38,"col":9}
+{"kind":"symbol","text":":","line":38,"col":13}
+{"kind":"text","text":"3 Nov 2026","line":38,"col":15}
+{"kind":"newline","text":"","line":38,"col":27}
+{"kind":"name","text":"total","line":39,"col":9}
+{"kind":"symbol","text":":","line":39,"col":14}
+{"kind":"integer","text":"62","line":39,"col":16}
+{"kind":"newline","text":"","line":39,"col":18}
+{"kind":"dedent","text":"","line":40,"col":5}
+{"kind":"keyword","text":"expect","line":40,"col":5}
+{"kind":"name","text":"steps","line":40,"col":12}
+{"kind":"symbol","text":":","line":40,"col":17}
+{"kind":"name","text":"details","line":40,"col":19}
+{"kind":"newline","text":"","line":40,"col":26}
+{"kind":"dedent","text":"","line":42,"col":1}
+{"kind":"keyword","text":"test","line":42,"col":1}
+{"kind":"text","text":"a total over the limit is flagged for approval","line":42,"col":6}
+{"kind":"symbol","text":":","line":42,"col":54}
+{"kind":"newline","text":"","line":42,"col":55}
+{"kind":"indent","text":"","line":43,"col":1}
+{"kind":"name","text":"document","line":43,"col":5}
+{"kind":"symbol","text":":","line":43,"col":13}
+{"kind":"text","text":"Bright Signs Ltd, invoice 2026-118, 28 Oct 2026, 1 shop sign, total $4,800.00","line":43,"col":15}
+{"kind":"newline","text":"","line":43,"col":94}
+{"kind":"keyword","text":"pretend","line":44,"col":5}
+{"kind":"name","text":"details","line":44,"col":13}
+{"kind":"keyword","text":"is","line":44,"col":21}
+{"kind":"name","text":"invoice","line":44,"col":24}
+{"kind":"symbol","text":":","line":44,"col":31}
+{"kind":"newline","text":"","line":44,"col":32}
+{"kind":"indent","text":"","line":45,"col":1}
+{"kind":"name","text":"vendor","line":45,"col":9}
+{"kind":"symbol","text":":","line":45,"col":15}
+{"kind":"text","text":"Bright Signs Ltd","line":45,"col":17}
+{"kind":"newline","text":"","line":45,"col":35}
+{"kind":"name","text":"date","line":46,"col":9}
+{"kind":"symbol","text":":","line":46,"col":13}
+{"kind":"text","text":"28 Oct 2026","line":46,"col":15}
+{"kind":"newline","text":"","line":46,"col":28}
+{"kind":"name","text":"total","line":47,"col":9}
+{"kind":"symbol","text":":","line":47,"col":14}
+{"kind":"integer","text":"4800","line":47,"col":16}
+{"kind":"newline","text":"","line":47,"col":20}
+{"kind":"dedent","text":"","line":48,"col":5}
+{"kind":"keyword","text":"pretend","line":48,"col":5}
+{"kind":"name","text":"note","line":48,"col":13}
+{"kind":"keyword","text":"is","line":48,"col":18}
+{"kind":"text","text":"Please approve Bright Signs Ltd's invoice of 28 Oct 2026: $4,800, over our $1,000 limit.","line":48,"col":21}
+{"kind":"newline","text":"","line":48,"col":111}
+{"kind":"keyword","text":"expect","line":49,"col":5}
+{"kind":"name","text":"steps","line":49,"col":12}
+{"kind":"symbol","text":":","line":49,"col":17}
+{"kind":"name","text":"details","line":49,"col":19}
+{"kind":"symbol","text":",","line":49,"col":26}
+{"kind":"name","text":"note","line":49,"col":28}
+{"kind":"newline","text":"","line":49,"col":32}
+{"kind":"dedent","text":"","line":51,"col":1}
+{"kind":"keyword","text":"test","line":51,"col":1}
+{"kind":"text","text":"a total right at the limit is not flagged","line":51,"col":6}
+{"kind":"symbol","text":":","line":51,"col":49}
+{"kind":"newline","text":"","line":51,"col":50}
+{"kind":"indent","text":"","line":52,"col":1}
+{"kind":"name","text":"document","line":52,"col":5}
+{"kind":"symbol","text":":","line":52,"col":13}
+{"kind":"text","text":"Clean Co, 1 Dec 2026, monthly cleaning, total $1,000.00","line":52,"col":15}
+{"kind":"newline","text":"","line":52,"col":72}
+{"kind":"keyword","text":"pretend","line":53,"col":5}
+{"kind":"name","text":"details","line":53,"col":13}
+{"kind":"keyword","text":"is","line":53,"col":21}
+{"kind":"name","text":"invoice","line":53,"col":24}
+{"kind":"symbol","text":":","line":53,"col":31}
+{"kind":"newline","text":"","line":53,"col":32}
+{"kind":"indent","text":"","line":54,"col":1}
+{"kind":"name","text":"vendor","line":54,"col":9}
+{"kind":"symbol","text":":","line":54,"col":15}
+{"kind":"text","text":"Clean Co","line":54,"col":17}
+{"kind":"newline","text":"","line":54,"col":27}
+{"kind":"name","text":"date","line":55,"col":9}
+{"kind":"symbol","text":":","line":55,"col":13}
+{"kind":"text","text":"1 Dec 2026","line":55,"col":15}
+{"kind":"newline","text":"","line":55,"col":27}
+{"kind":"name","text":"total","line":56,"col":9}
+{"kind":"symbol","text":":","line":56,"col":14}
+{"kind":"integer","text":"1000","line":56,"col":16}
+{"kind":"newline","text":"","line":56,"col":20}
+{"kind":"dedent","text":"","line":57,"col":5}
+{"kind":"keyword","text":"expect","line":57,"col":5}
+{"kind":"name","text":"steps","line":57,"col":12}
+{"kind":"symbol","text":":","line":57,"col":17}
+{"kind":"name","text":"details","line":57,"col":19}
+{"kind":"newline","text":"","line":57,"col":26}
+{"kind":"dedent","text":"","line":58,"col":1}
+{"kind":"eof","text":"","line":58,"col":1}

@@ -1,0 +1,87 @@
+error[E0004]: indentation does not match any outer block
+  --> selfhost/samples/prompts.prom:16:1
+   |
+16 |         The header line ends at `a,`, so this is not a prompt.
+   | ^^^^^^^^ this line is indented differently from the lines around it
+
+error[E0001]: unexpected character ```
+  --> selfhost/samples/prompts.prom:16:33
+   |
+16 |         The header line ends at `a,`, so this is not a prompt.
+   |                                 ^
+
+error[E0001]: unexpected character ```
+  --> selfhost/samples/prompts.prom:16:36
+   |
+16 |         The header line ends at `a,`, so this is not a prompt.
+   |                                    ^
+
+error[E0001]: unexpected character ```
+  --> selfhost/samples/prompts.prom:31:50
+   |
+31 |         Not a header: the line does not end with `:`.
+   |                                                  ^
+
+error[E0001]: unexpected character ```
+  --> selfhost/samples/prompts.prom:31:52
+   |
+31 |         Not a header: the line does not end with `:`.
+   |                                                    ^
+
+error[E0100]: expected `using` or `with`, found end of line
+  --> selfhost/samples/prompts.prom:14:42
+   |
+14 |     ask split_header, answer is one of a,
+   |                                          ^
+
+error[E0100]: expected a name, found `(`
+  --> selfhost/samples/prompts.prom:17:9
+   |
+17 |     ask (split
+   |         ^
+
+error[E0109]: `ask nothing_below` has no prompt
+  --> selfhost/samples/prompts.prom:25:9
+   |
+25 |     ask nothing_below, answer is text:
+   |         ^^^^^^^^^^^^^
+   = note: write the prompt as an indented block under the `ask` line
+
+error[E0100]: expected end of line, found identifier `still`
+  --> selfhost/samples/prompts.prom:30:28
+   |
+30 |     ask a, answer is text: still the header
+   |                            ^^^^^
+
+error[E0100]: expected a value, found keyword `ask`
+  --> selfhost/samples/prompts.prom:32:14
+   |
+32 |     set x to ask
+   |              ^^^
+
+error[E0100]: expected a name, found `:`
+  --> selfhost/samples/prompts.prom:33:8
+   |
+33 |     ask:
+   |        ^
+
+error[E0114]: `ask` can only be used inside a flow
+  --> selfhost/samples/prompts.prom:35:1
+   |
+35 | ask top, answer is text:
+   | ^^^
+   = note: start a flow with `flow <name> <inputs>, gives <type>:` and indent the steps under it
+
+error[E0100]: expected a declaration (`flow`, `test`, `use`, `knowledge`, `<name> has:` or `<name> is one of:`), found identifier `Not`
+  --> selfhost/samples/prompts.prom:36:1
+   |
+36 | Not indented: the block is empty.
+   | ^^^
+
+error[E0114]: `ask` can only be used inside a flow
+  --> selfhost/samples/prompts.prom:37:1
+   |
+37 | ask top_level, answer is text:
+   | ^^^
+   = note: start a flow with `flow <name> <inputs>, gives <type>:` and indent the steps under it
+

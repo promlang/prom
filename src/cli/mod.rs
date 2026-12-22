@@ -9,12 +9,10 @@ use crate::check::FlowSummary;
 use crate::check_json;
 use crate::diag::{self, Diagnostic, Severity, Style};
 use crate::estimate::{self, AskEstimate, Prices};
-use crate::lexer;
-use crate::parser;
 use crate::project::Project;
 use crate::provider::Providers;
 use crate::runtime::{Ai, Halt, Runtime};
-use crate::span::SourceMap;
+use crate::span::{FileId, SourceMap};
 use crate::testing::{self, Outcome};
 use crate::tokens;
 use crate::value::Value;
@@ -88,6 +86,8 @@ Usage:
                                         (format: spec/tokens.md)
   prom ast <file.prom>                  Print the parse tree of one file as JSON
                                         (format: spec/ast.md)
+           [--rust-frontend]            With the Rust lexer and parser (`tokens`
+                                        and `ast`; kept for one release)
   prom fmt [file-or-folder] [--check]   Rewrite what prom 0.16 retired: built-ins
                                         called as `count(x)` become phrases
                                         (`count of x`), and a `run` inside a value
@@ -110,20 +110,19 @@ vm-dyn or native-dyn (the dynamic engines, kept for one release) or tree.
 `run`, `test`, `check`, `replay` and `serve` take --native, as
 PROM_ENGINE=native does.
 
-`check`, `run`, `test`, `replay`, `serve`, `build` and `lsp` read and check
-the program with the lexer, parser and checker written in prom (selfhost/,
-built into prom) and run (or build) the prom parser's trees; `fmt` takes
-its types from the checker written in prom, and an executable made by
-`build` carries what it found, so it reads and checks nothing at start.
-They take --rust-frontend, as PROM_FRONTEND=rust does: the Rust lexer,
-parser and checker, with the same output, kept for one release as a
-fallback and removed after it (`tokens` and `ast` still print the Rust
-lexer's and parser's reference formats). The
-prom front end runs on its machine code, linked into prom, whatever engine
-runs the program; a build without it (no `native` feature) uses the Rust
-front end unless PROM_FRONTEND=prom. --selfhost=compare reads the program
-with both front ends first and reports any difference (on stderr, but for
-`check`); --selfhost, the default, is still taken.
+`check`, `run`, `test`, `replay`, `serve`, `build`, `lsp`, `tokens` and
+`ast` read (and check) the program with the lexer, parser and checker
+written in prom (selfhost/, built into prom) and run (or build) the prom
+parser's trees; `fmt` takes its types from the checker written in prom,
+and an executable made by `build` carries what it found, so it reads and
+checks nothing at start. They take --rust-frontend, as PROM_FRONTEND=rust
+does: the Rust lexer, parser and checker, with the same output, kept for
+one release as a fallback and removed after it (`build` reads with the
+prom front end all the same). The prom front end runs on its machine code,
+linked into prom, whatever engine runs the program; in a build without it
+(no `native` feature), on the typed virtual machine. --selfhost=compare
+reads the program with both front ends first and reports any difference
+(on stderr, but for `check`); --selfhost, the default, is still taken.
 
 The AI key is read from ANTHROPIC_API_KEY (or the variable named in prom.toml).
 ";
@@ -285,12 +284,11 @@ impl Front {
 
     /// The front end a command uses when no flag names one (spec/typed.md
     /// §6.55): the one `PROM_FRONTEND` names (`prom` or `rust`), else the
-    /// one written in prom when this binary has its machine code linked
-    /// into it (it then runs on that code, whatever engine runs the
-    /// program), and the Rust one where it has not (no `native` feature,
-    /// another target than the machine's: the prom front end would run on
-    /// the typed VM, 4 ms slower) and on WebAssembly (where it has no
-    /// thread with a large stack to run on).
+    /// one written in prom: on its machine code where this binary has it
+    /// linked, whatever engine runs the program, else on the typed virtual
+    /// machine (no `native` feature, another target than the machine's,
+    /// spec/typed.md §6.60); the Rust one on WebAssembly (where there is no
+    /// thread with a large stack to run the prom one on).
     pub(crate) fn standard() -> Front {
         if cfg!(target_arch = "wasm32") {
             return Front::Rust;
@@ -308,10 +306,7 @@ impl Front {
                 });
             }
         }
-        match crate::selfhost::has_linked_code() {
-            true => Front::Prom,
-            false => Front::Rust,
-        }
+        Front::Prom
     }
 }
 
@@ -371,13 +366,14 @@ fn cmd_check(args: &[String]) -> ExitCode {
     print_check(&report.project, &report.diagnostics, &modules, &cwd, color)
 }
 
-/// The parse cache of `prom check`, `run` and `test`: on disk, in
-/// `.prom-cache/`, unless `--no-cache` is given.
+/// The parse cache of `prom check`, `run` and `test` with the Rust front
+/// end (`--rust-frontend`): on disk, in `.prom-cache/`, unless `--no-cache`
+/// is given; the Rust lexer and parser read the files.
 fn parse_cache(use_cache: bool) -> ParseCache {
     if use_cache {
-        ParseCache::disk()
+        ParseCache::disk().rust()
     } else {
-        ParseCache::off()
+        ParseCache::off().rust()
     }
 }
 
@@ -732,6 +728,8 @@ pub(crate) fn load_checked_with(
             let report = check_json::run_cached_then(path, &parse_cache(use_cache), |p| {
                 read_ahead(p);
             });
+            // Lowered with the Rust checker's types, as before.
+            report.project.shapes.type_with(crate::check::types);
             (report.project, report.diagnostics, report.result.calls)
         }
         Front::Prom => prom_front(path, use_cache, &cwd, want_calls, read_ahead)?,
@@ -1001,7 +999,7 @@ fn cmd_run(args: &[String]) -> ExitCode {
 pub(crate) fn run_flow(
     cmd: &str,
     args: &[String],
-    built: Option<(Project, String, Option<Calls>)>,
+    built: Option<(Project, String, Calls)>,
 ) -> ExitCode {
     let color = std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none();
     let (mut file, mut flow_name, mut input_json, mut text) = (None, None, None, None);
@@ -1058,7 +1056,7 @@ pub(crate) fn run_flow(
             else {
                 return ExitCode::FAILURE;
             };
-            calls = Some(found);
+            calls = found;
             (project, file)
         }
     };
@@ -1116,7 +1114,6 @@ pub(crate) fn run_flow(
     }
 
     if dev.estimate {
-        let calls = calls.unwrap_or_else(|| crate::check::check(&project).calls);
         let asks = estimate::asks(&project, &calls, m, flow, &inputs, &|_| false);
         let title = format!(
             "flow {} in {}",
@@ -1224,42 +1221,53 @@ pub(crate) fn run_flow(
     code
 }
 
-/// Print the lexer's tokens for one file, one JSON object per line.
-/// Lexer problems go to stderr and make the exit code non-zero, but the tokens
-/// produced are still printed.
-fn cmd_tokens(args: &[String]) -> ExitCode {
-    let [file] = args else {
-        eprintln!("prom tokens: give exactly one file, e.g. `prom tokens reply.prom`");
-        return ExitCode::from(2);
+/// The file and the front end of `prom tokens` and `prom ast`: one file,
+/// and `--rust-frontend` (or `PROM_FRONTEND=rust`) for the Rust lexer and
+/// parser, kept for one release (spec/typed.md §6.60).
+fn one_file(cmd: &str, args: &[String]) -> Result<(Front, SourceMap, FileId), ExitCode> {
+    let mut front = Front::standard();
+    let mut files = vec![];
+    for a in args {
+        match Front::from_flag(a) {
+            Some(f) => front = f,
+            None => files.push(a),
+        }
+    }
+    let [file] = files[..] else {
+        eprintln!("prom {cmd}: give exactly one file, e.g. `prom {cmd} reply.prom`");
+        return Err(ExitCode::from(2));
     };
     let path = Path::new(file);
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
         Err(e) => {
-            eprintln!("prom tokens: cannot read {file}: {e}");
-            return ExitCode::from(2);
+            eprintln!("prom {cmd}: cannot read {file}: {e}");
+            return Err(ExitCode::from(2));
         }
     };
     let mut sources = SourceMap::default();
     let id = sources.add(path.to_path_buf(), text);
-    let (tokens, diags) = lexer::lex(id, &sources.get(id).text);
+    Ok((front, sources, id))
+}
 
-    let mut out = std::io::stdout().lock();
-    if out
-        .write_all(tokens::json_lines(sources.get(id), &tokens).as_bytes())
-        .and_then(|()| out.flush())
+/// Writes `out` to stdout, then the problems to stderr; the exit code says
+/// whether there was an error. What is printed is printed even then.
+fn print_with_problems(out: &str, diags: &[Diagnostic], sources: &SourceMap) -> ExitCode {
+    let mut stdout = std::io::stdout().lock();
+    if stdout
+        .write_all(out.as_bytes())
+        .and_then(|()| stdout.flush())
         .is_err()
     {
         return ExitCode::FAILURE;
     }
-
     let color = std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none();
     let style = Style {
         color,
         root: std::env::current_dir().unwrap_or_default(),
     };
-    for d in &diags {
-        eprintln!("{}", render(d, &sources, &style));
+    for d in diags {
+        eprintln!("{}", render(d, sources, &style));
     }
     if diags.iter().any(|d| d.severity == Severity::Error) {
         ExitCode::FAILURE
@@ -1268,49 +1276,73 @@ fn cmd_tokens(args: &[String]) -> ExitCode {
     }
 }
 
-/// Print the parse tree of one file as JSON. Lexer and parser problems go to
-/// stderr and make the exit code non-zero, but the tree the parser recovered
-/// is still printed.
-fn cmd_ast(args: &[String]) -> ExitCode {
-    let [file] = args else {
-        eprintln!("prom ast: give exactly one file, e.g. `prom ast reply.prom`");
-        return ExitCode::from(2);
+/// Print the tokens of one file, one JSON object per line (spec/tokens.md),
+/// as the lexer written in prom reads them. Lexer problems go to stderr
+/// and make the exit code non-zero, but the tokens produced are still
+/// printed.
+fn cmd_tokens(args: &[String]) -> ExitCode {
+    let (front, sources, id) = match one_file("tokens", args) {
+        Ok(x) => x,
+        Err(code) => return code,
     };
-    let path = Path::new(file);
-    let text = match std::fs::read_to_string(path) {
-        Ok(t) => t,
+    let file = sources.get(id);
+    if front == Front::Rust {
+        let (tokens, diags) = crate::lexer::lex(id, &file.text);
+        return print_with_problems(&tokens::json_lines(file, &tokens), &diags, &sources);
+    }
+    let lexed = match crate::selfhost::lexed(&file.text) {
+        Ok(v) => v,
         Err(e) => {
-            eprintln!("prom ast: cannot read {file}: {e}");
+            eprintln!("prom tokens: the lexer written in prom failed: {e}");
             return ExitCode::from(2);
         }
     };
-    let mut sources = SourceMap::default();
-    let id = sources.add(path.to_path_buf(), text);
-    let (tokens, mut diags) = lexer::lex(id, &sources.get(id).text);
-    let (tree, parse_diags) = parser::parse(tokens.clone());
-    diags.extend(parse_diags);
-
-    let mut out = std::io::stdout().lock();
-    if out
-        .write_all(ast_dump::json(sources.get(id), &tokens, &tree).as_bytes())
-        .and_then(|()| out.flush())
-        .is_err()
-    {
-        return ExitCode::FAILURE;
-    }
-
-    let color = std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none();
-    let style = Style {
-        color,
-        root: std::env::current_dir().unwrap_or_default(),
+    let out = match tokens::json_lines_of(&lexed) {
+        Ok(out) => out,
+        Err(e) => {
+            eprintln!("prom tokens: the lexer written in prom gave {e}");
+            return ExitCode::from(2);
+        }
     };
-    for d in &diags {
-        eprintln!("{}", render(d, &sources, &style));
+    let diags = crate::selfhost::problems(file, id, &lexed);
+    print_with_problems(&out, &diags, &sources)
+}
+
+/// Print the parse tree of one file as JSON (spec/ast.md), as the parser
+/// written in prom reads it. Lexer and parser problems go to stderr and
+/// make the exit code non-zero, but the tree the parser recovered is still
+/// printed.
+fn cmd_ast(args: &[String]) -> ExitCode {
+    let (front, sources, id) = match one_file("ast", args) {
+        Ok(x) => x,
+        Err(code) => return code,
+    };
+    let file = sources.get(id);
+    if front == Front::Rust {
+        let (tokens, mut diags) = crate::lexer::lex(id, &file.text);
+        let (tree, parse_diags) = crate::parser::parse(tokens.clone());
+        diags.extend(parse_diags);
+        let out = ast_dump::json(file, &tokens, &tree);
+        return print_with_problems(&out, &diags, &sources);
     }
-    if diags.iter().any(|d| d.severity == Severity::Error) {
-        ExitCode::FAILURE
-    } else {
-        ExitCode::SUCCESS
+    let printed = crate::selfhost::read_once(&file.text).and_then(|read| {
+        let field = |name: &str| match &read {
+            Value::Record(r) => r.get(name).cloned().unwrap_or(Value::Missing),
+            _ => Value::Missing,
+        };
+        let tokens = crate::ast_read::tokens(file, id, &field("tokens"))?;
+        let tree = crate::selfhost::tree_of(file, id, &read)?;
+        Ok((
+            ast_dump::json(file, &tokens, &tree),
+            crate::selfhost::problems(file, id, &read),
+        ))
+    });
+    match printed {
+        Ok((out, diags)) => print_with_problems(&out, &diags, &sources),
+        Err(e) => {
+            eprintln!("prom ast: the parser written in prom failed: {e}");
+            ExitCode::from(2)
+        }
     }
 }
 
@@ -1509,7 +1541,9 @@ fn cache_root(target: &str) -> Option<std::path::PathBuf> {
         eprintln!("prom cache: {target} does not exist");
         return None;
     }
-    Some(crate::project::load(path).0.root)
+    // Where the project is: no file of it needs reading.
+    let (project, _) = crate::project::load_cached(path, &|_| None, &ParseCache::unread());
+    Some(project.root)
 }
 
 /// A number of bytes as people read it.

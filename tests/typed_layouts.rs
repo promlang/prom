@@ -17,7 +17,6 @@
 //! The unsafe core is tested under Miri by the unit tests of
 //! `src/typed/tests.rs`.
 
-use prom::check;
 use prom::diag::Severity;
 use prom::project::{self, Project};
 use prom::runtime::{Ai, Answer, AskRequest, Halt, Runtime};
@@ -68,8 +67,7 @@ fn programs() -> Vec<(PathBuf, Project)> {
         for target in found {
             let (p, diags) = project::load(&target);
             let errors = diags.iter().any(|d| d.severity == Severity::Error)
-                || check::check(&p)
-                    .diagnostics
+                || prom::selfhost::problems_of(&p)
                     .iter()
                     .any(|d| d.severity == Severity::Error);
             if !errors {
@@ -98,7 +96,7 @@ struct Counts {
 fn every_type_of_the_repository_round_trips() {
     let mut c = Counts::default();
     for (target, p) in programs() {
-        let types = check::types(&p);
+        let types = prom::selfhost::types_of_project(&p);
         let layouts = Layouts::new(&types);
         let rt = Runtime::new(&p, &NoAi);
         let mut g = Gen::new(&layouts, c.programs as u64 + 1);
@@ -192,7 +190,7 @@ fn has_outside(v: &Value) -> bool {
 fn wrong_inputs_are_refused_with_todays_message() {
     let mut c = Counts::default();
     for (target, p) in programs() {
-        let types = check::types(&p);
+        let types = prom::selfhost::types_of_project(&p);
         let layouts = Layouts::new(&types);
         let mut rt = Runtime::new(&p, &NoAi);
         let mut g = Gen::new(&layouts, 99 + c.programs as u64);

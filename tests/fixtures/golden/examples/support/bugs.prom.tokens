@@ -1,0 +1,25 @@
+{"kind":"keyword","text":"flow","line":1,"col":1}
+{"kind":"name","text":"handle","line":1,"col":6}
+{"kind":"name","text":"ticket","line":1,"col":13}
+{"kind":"symbol","text":",","line":1,"col":19}
+{"kind":"name","text":"gives","line":1,"col":21}
+{"kind":"name","text":"reply","line":1,"col":27}
+{"kind":"symbol","text":":","line":1,"col":32}
+{"kind":"newline","text":"","line":1,"col":33}
+{"kind":"indent","text":"","line":3,"col":1}
+{"kind":"keyword","text":"ask","line":3,"col":5}
+{"kind":"name","text":"summary","line":3,"col":9}
+{"kind":"symbol","text":",","line":3,"col":16}
+{"kind":"name","text":"answer","line":3,"col":18}
+{"kind":"keyword","text":"is","line":3,"col":25}
+{"kind":"name","text":"reply","line":3,"col":28}
+{"kind":"symbol","text":":","line":3,"col":33}
+{"kind":"newline","text":"","line":3,"col":34}
+{"kind":"prompt","text":"Tóm tắt lỗi khách gặp phải. Nếu ticket chưa có các bước để tái hiện lỗi,\nthiết bị hoặc phiên bản ứng dụng, hãy hỏi thêm những thông tin đó.\nLuôn đặt escalate là yes để đội kỹ thuật xem xét.","line":4,"col":1}
+{"kind":"newline","text":"","line":6,"col":58}
+{"kind":"keyword","text":"finish","line":8,"col":5}
+{"kind":"name","text":"with","line":8,"col":12}
+{"kind":"name","text":"summary","line":8,"col":17}
+{"kind":"newline","text":"","line":8,"col":24}
+{"kind":"dedent","text":"","line":9,"col":1}
+{"kind":"eof","text":"","line":9,"col":1}

@@ -1,0 +1,49 @@
+warning[W0120]: `count(...)` is the old way to write a built-in: write `count of x`
+ --> tests/fixtures/errors/old_calls.prom:5:14
+  |
+5 |     set n to count(words)
+  |              ^^^^^^^^^^^^
+  = note: `prom fmt` rewrites old calls; they stop working in a later release
+
+warning[W0120]: `first(...)` is the old way to write a built-in: write `first of list`
+ --> tests/fixtures/errors/old_calls.prom:6:32
+  |
+6 |     set first_word to value_or(first(words), "")
+  |                                ^^^^^^^^^^^^
+  = note: `prom fmt` rewrites old calls; they stop working in a later release
+
+warning[W0120]: `value_or(...)` is the old way to write a built-in: write `x otherwise d`
+ --> tests/fixtures/errors/old_calls.prom:6:23
+  |
+6 |     set first_word to value_or(first(words), "")
+  |                       ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = note: `prom fmt` rewrites old calls; they stop working in a later release
+
+warning[W0120]: `starts_with(...)` is the old way to write a built-in: write `t starts with p`
+ --> tests/fixtures/errors/old_calls.prom:7:8
+  |
+7 |     if starts_with(first_word, "#"):
+  |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = note: `prom fmt` rewrites old calls; they stop working in a later release
+
+warning[W0120]: `text_of(...)` is the old way to write a built-in: write `x as text`
+ --> tests/fixtures/errors/old_calls.prom:8:21
+  |
+8 |         finish with text_of(n)
+  |                     ^^^^^^^^^^
+  = note: `prom fmt` rewrites old calls; they stop working in a later release
+
+warning[W0120]: `sort(...)` is the old way to write a built-in: write `list sorted`, or `list sorted by field`
+ --> tests/fixtures/errors/old_calls.prom:9:22
+  |
+9 |     finish with join(sort(words), ", ")
+  |                      ^^^^^^^^^^^
+  = note: `prom fmt` rewrites old calls; they stop working in a later release
+
+warning[W0120]: `join(...)` is the old way to write a built-in: write `list joined with s`
+ --> tests/fixtures/errors/old_calls.prom:9:17
+  |
+9 |     finish with join(sort(words), ", ")
+  |                 ^^^^^^^^^^^^^^^^^^^^^^^
+  = note: `prom fmt` rewrites old calls; they stop working in a later release
+

@@ -1,0 +1,6 @@
+error[E0113]: `otherwise` without `when` lines right above it
+ --> tests/fixtures/errors/otherwise_alone.prom:3:5
+  |
+3 |     otherwise:
+  |     ^^^^^^^^^
+

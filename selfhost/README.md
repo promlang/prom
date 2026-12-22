@@ -44,9 +44,11 @@ prom run selfhost/lexer.prom --flow tokens_of "set total to price * 2"
 ## How it is tested
 
 `tests/selfhost.rs` runs `tokens_of` in-process on the interpreter, with an AI
-that fails the test if it is ever asked, and compares the result token by
-token with the Rust lexer (`src/lexer.rs`), in the `prom tokens` JSON format,
-then its errors (`lexed_of`) with the Rust lexer's, every field of each.
+that fails the test if it is ever asked, and compares the result, in the
+`prom tokens` JSON format, then its errors (`lexed_of`), every field of each,
+with what the Rust lexer (`src/lexer.rs`) gave when it was the reference:
+kept, one hash per input, in `tests/fixtures/golden/lexer.txt` (spec/typed.md
+§6.60; `PROM_BLESS=1` writes it again when an input changes).
 Inputs: every `.prom` file under `examples/`, `tests/fixtures/` and `selfhost/`
 (this lexer included, and `samples/`), the golden sample of `tests/tokens.rs`,
 and short inline cases for things that are hard to keep in a file (byte order
@@ -171,9 +173,9 @@ How it is built, since prom values cannot be changed in place:
 
 `tests/selfhost_parser.rs` runs `tree_of` in-process on the interpreter,
 with an AI that fails the test if it is ever asked, and compares the result,
-as JSON values, with the Rust parser's tree (`prom ast`), and the syntax
-errors of `read_of` with those of the Rust lexer and parser, every field
-of each, as sorted lists. Inputs: every
+as JSON values, and the syntax errors of `read_of`, every field of each, as
+sorted lists, with what the Rust parser gave when it was the reference (`prom
+ast`): kept, one hash per input, in `tests/fixtures/golden/parser.txt`. Inputs: every
 `.prom` file under `examples/`, `tests/fixtures/` and `selfhost/` (this
 parser and the lexer included), and short inline cases for error recovery
 (a flow line with no block, a bad `else` line, `when` groups on different
@@ -387,8 +389,11 @@ stays with them.
 `tests/selfhost_checker.rs` loads each project as `prom check` does, reads
 every file with the prom lexer and parser, runs `check` in-process with an
 AI that fails the test if it is ever asked, and compares the document it
-gives with the document of `prom check --json`, as a whole: every field
-of every diagnostic, the counts, and the summary of every module and flow.
+gives, written as `prom check --json` writes it, with the one the Rust
+checker gave when it was the reference (kept as a hash per input in
+`tests/fixtures/golden/checker.txt`, spec/typed.md §6.60), as a whole:
+every field of every diagnostic, the counts, and the summary of every
+module and flow.
 There is no list of codes to compare: a problem missing on either side
 fails, whatever its code. Inputs: every `.prom` file under `examples/`,
 `tests/fixtures/` and `selfhost/` as `prom check <file>` sees it, every
@@ -403,9 +408,10 @@ A second test, ignored by default, breaks copies of the repository's
 files and projects at random (lines deleted, repeated, moved, re-indented,
 words replaced by other words of the file or by values of every type and
 shape: `2.5`, `missing`, `[1, "a"]`, `{ a: 1 }`, `x is one of 1, 2`, ...)
-and compares the documents on them. It prints how many diagnostics of
-each code it compared, and how many flows, flows using the AI, tests and
-offline tests:
+and compares the documents on them with those kept
+(`checker-broken.txt`, for 300 cases of seed 7; other settings are only
+checked). It prints how many diagnostics of each code it met, and how many
+flows, flows using the AI, tests and offline tests:
 
 ```sh
 PROM_CASES=3000 PROM_SEED=7 cargo test --release --test selfhost_checker -- --ignored --nocapture
@@ -650,9 +656,10 @@ the oracle of `--selfhost=compare`. What is left before it can go:
 2. **Types for lowering.** The trees run are the prom parser's, but the
    types lowering needs still come from the Rust checker (spec/typed.md
    §2.1).
-3. **`prom tokens`, `prom ast`, `prom fmt`, the playground, and builds
-   without the selfhost programs' machine code** (no `native` feature)
-   still use the Rust lexer and parser by default (§6.55 says why).
+3. **`prom fmt` and the playground** still use the Rust lexer and parser
+   (spec/typed.md §6.60 lists every use left; `prom tokens`, `prom ast`
+   and builds without the selfhost programs' machine code moved to the
+   front end written in prom there).
 
 ## `--selfhost` on `prom run`, `prom test` and `prom serve`
 
@@ -705,11 +712,14 @@ lexer samples included, 115 files) and 8 inline cases (records written as
 blocks, nested and at the end of a file with no final newline, `add`
 blocks, test blocks, decomposed names, escapes, `ask` lines with every
 part, `\r\n` and a byte order mark, syntax errors inside blocks), and
-compares it with the Rust parser's tree as the parse cache writes it,
-spans included. All are the same. Its ignored second test breaks copies
-of those files at random, as `tests/selfhost_parser.rs` does, and compares
-the trees the two parsers recover: 12,000 inputs (seeds 7, 99, 12345 and
-2026, 3,000 each), all the same.
+compares it with the Rust parser's tree, spans included: since
+spec/typed.md §6.60 with the one kept when the Rust parser was the
+reference (`tests/fixtures/golden/trees.txt`, the tree written with
+`{:#?}`, hashed). Its ignored second test breaks copies of those files at
+random, as `tests/selfhost_parser.rs` does, and compares the trees
+recovered: before §6.60, 12,000 inputs (seeds 7, 99, 12345 and 2026, 3,000
+each) against the Rust parser, all the same; since, 300 of seed 7 against
+`trees-broken.txt`.
 
 ```sh
 cargo test --test selfhost_tree -- --nocapture

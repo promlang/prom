@@ -1,0 +1,238 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 16,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "record_type",
+      "line": 4,
+      "col": 1,
+      "end_line": 6,
+      "end_col": 17,
+      "name": "token",
+      "fields": [
+        {
+          "kind": "field_decl",
+          "line": 5,
+          "col": 5,
+          "end_line": 5,
+          "end_col": 15,
+          "name": "kind",
+          "type": {
+            "kind": "named_type",
+            "line": 5,
+            "col": 11,
+            "end_line": 5,
+            "end_col": 15,
+            "name": "text"
+          },
+          "optional": false,
+          "description": null
+        },
+        {
+          "kind": "field_decl",
+          "line": 6,
+          "col": 5,
+          "end_line": 6,
+          "end_col": 17,
+          "name": "col",
+          "type": {
+            "kind": "named_type",
+            "line": 6,
+            "col": 10,
+            "end_line": 6,
+            "end_col": 17,
+            "name": "integer"
+          },
+          "optional": false,
+          "description": null
+        }
+      ]
+    },
+    {
+      "kind": "flow",
+      "line": 8,
+      "col": 1,
+      "end_line": 15,
+      "end_col": 22,
+      "name": "f",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 8,
+          "col": 8,
+          "end_line": 8,
+          "end_col": 17,
+          "name": "t",
+          "type": {
+            "kind": "named_type",
+            "line": 8,
+            "col": 13,
+            "end_line": 8,
+            "end_col": 17,
+            "name": "text"
+          }
+        },
+        {
+          "kind": "input",
+          "line": 8,
+          "col": 22,
+          "end_line": 8,
+          "end_col": 43,
+          "name": "seed",
+          "type": {
+            "kind": "list_type",
+            "line": 8,
+            "col": 30,
+            "end_line": 8,
+            "end_col": 43,
+            "item": {
+              "kind": "named_type",
+              "line": 8,
+              "col": 38,
+              "end_line": 8,
+              "end_col": 43,
+              "name": "token"
+            }
+          }
+        }
+      ],
+      "gives": {
+        "kind": "list_type",
+        "line": 8,
+        "col": 51,
+        "end_line": 8,
+        "end_col": 64,
+        "item": {
+          "kind": "named_type",
+          "line": 8,
+          "col": 59,
+          "end_line": 8,
+          "end_col": 64,
+          "name": "token"
+        }
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "set",
+          "line": 9,
+          "col": 5,
+          "end_line": 9,
+          "end_col": 22,
+          "name": "found",
+          "value": {
+            "kind": "name",
+            "line": 9,
+            "col": 18,
+            "end_line": 9,
+            "end_col": 22,
+            "name": "seed"
+          }
+        },
+        {
+          "kind": "add",
+          "line": 10,
+          "col": 5,
+          "end_line": 11,
+          "end_col": 16,
+          "value": {
+            "kind": "record",
+            "line": 10,
+            "col": 9,
+            "end_line": 11,
+            "end_col": 16,
+            "type": null,
+            "fields": [
+              {
+                "kind": "field_value",
+                "line": 11,
+                "col": 9,
+                "end_line": 11,
+                "end_col": 16,
+                "name": "kind",
+                "value": {
+                  "kind": "name",
+                  "line": 11,
+                  "col": 15,
+                  "end_line": 11,
+                  "end_col": 16,
+                  "name": "t"
+                }
+              }
+            ]
+          },
+          "list": "found"
+        },
+        {
+          "kind": "add",
+          "line": 12,
+          "col": 5,
+          "end_line": 14,
+          "end_col": 15,
+          "value": {
+            "kind": "record",
+            "line": 12,
+            "col": 14,
+            "end_line": 14,
+            "end_col": 15,
+            "type": "tokn",
+            "fields": [
+              {
+                "kind": "field_value",
+                "line": 13,
+                "col": 9,
+                "end_line": 13,
+                "end_col": 16,
+                "name": "kind",
+                "value": {
+                  "kind": "name",
+                  "line": 13,
+                  "col": 15,
+                  "end_line": 13,
+                  "end_col": 16,
+                  "name": "t"
+                }
+              },
+              {
+                "kind": "field_value",
+                "line": 14,
+                "col": 9,
+                "end_line": 14,
+                "end_col": 15,
+                "name": "col",
+                "value": {
+                  "kind": "integer",
+                  "line": 14,
+                  "col": 14,
+                  "end_line": 14,
+                  "end_col": 15,
+                  "value": 2
+                }
+              }
+            ]
+          },
+          "list": "found"
+        },
+        {
+          "kind": "finish",
+          "line": 15,
+          "col": 5,
+          "end_line": 15,
+          "end_col": 22,
+          "value": {
+            "kind": "name",
+            "line": 15,
+            "col": 17,
+            "end_line": 15,
+            "end_col": 22,
+            "name": "found"
+          }
+        }
+      ]
+    }
+  ]
+}

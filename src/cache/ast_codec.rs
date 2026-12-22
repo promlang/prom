@@ -884,13 +884,11 @@ impl Dec<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{lexer, parser};
 
+    /// A file's tree and syntax errors, as the parser written in prom reads
+    /// them (`crate::cache::parse`).
     fn parse(file: FileId, src: &str) -> (File, Vec<Diagnostic>) {
-        let (tokens, mut diags) = lexer::lex(file, src);
-        let (ast, mut more) = parser::parse(tokens);
-        diags.append(&mut more);
-        (ast, diags)
+        crate::cache::parse(file, src)
     }
 
     fn every_prom_file(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {

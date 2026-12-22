@@ -1,0 +1,241 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 15,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "flow",
+      "line": 4,
+      "col": 1,
+      "end_line": 14,
+      "end_col": 23,
+      "name": "f",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 4,
+          "col": 8,
+          "end_line": 4,
+          "end_col": 23,
+          "name": "message",
+          "type": {
+            "kind": "named_type",
+            "line": 4,
+            "col": 19,
+            "end_line": 4,
+            "end_col": 23,
+            "name": "text"
+          }
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 4,
+        "col": 31,
+        "end_line": 4,
+        "end_col": 35,
+        "name": "text"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "ask",
+          "line": 5,
+          "col": 5,
+          "end_line": 6,
+          "end_col": 15,
+          "name": "chủ_đề",
+          "about": [
+            {
+              "kind": "name",
+              "line": 5,
+              "col": 22,
+              "end_line": 5,
+              "end_col": 29,
+              "name": "message"
+            }
+          ],
+          "answer": {
+            "kind": "named_type",
+            "line": 5,
+            "col": 41,
+            "end_line": 5,
+            "end_col": 45,
+            "name": "text"
+          },
+          "using": null,
+          "with": [],
+          "prompt": "Topic."
+        },
+        {
+          "kind": "if",
+          "line": 7,
+          "col": 5,
+          "end_line": 10,
+          "end_col": 27,
+          "condition": {
+            "kind": "binary",
+            "line": 7,
+            "col": 8,
+            "end_line": 7,
+            "end_col": 21,
+            "op": "==",
+            "left": {
+              "kind": "name",
+              "line": 7,
+              "col": 8,
+              "end_line": 7,
+              "end_col": 14,
+              "name": "chủ_đề"
+            },
+            "right": {
+              "kind": "text",
+              "line": 7,
+              "col": 18,
+              "end_line": 7,
+              "end_col": 21,
+              "value": "x"
+            }
+          },
+          "body": [
+            {
+              "kind": "ask",
+              "line": 8,
+              "col": 9,
+              "end_line": 9,
+              "end_col": 25,
+              "name": "chu_de",
+              "about": [
+                {
+                  "kind": "name",
+                  "line": 8,
+                  "col": 26,
+                  "end_line": 8,
+                  "end_col": 33,
+                  "name": "message"
+                }
+              ],
+              "answer": {
+                "kind": "named_type",
+                "line": 8,
+                "col": 45,
+                "end_line": 8,
+                "end_col": 49,
+                "name": "text"
+              },
+              "using": null,
+              "with": [],
+              "prompt": "Topic again."
+            },
+            {
+              "kind": "finish",
+              "line": 10,
+              "col": 9,
+              "end_line": 10,
+              "end_col": 27,
+              "value": {
+                "kind": "name",
+                "line": 10,
+                "col": 21,
+                "end_line": 10,
+                "end_col": 27,
+                "name": "chu_de"
+              }
+            }
+          ],
+          "else_body": null
+        },
+        {
+          "kind": "for_each",
+          "line": 11,
+          "col": 5,
+          "end_line": 13,
+          "end_col": 29,
+          "variable": "word",
+          "in": {
+            "kind": "call",
+            "line": 11,
+            "col": 22,
+            "end_line": 11,
+            "end_col": 42,
+            "function": {
+              "kind": "name",
+              "line": 11,
+              "col": 30,
+              "end_line": 11,
+              "end_col": 35,
+              "name": "split"
+            },
+            "arguments": [
+              {
+                "kind": "name",
+                "line": 11,
+                "col": 22,
+                "end_line": 11,
+                "end_col": 29,
+                "name": "message"
+              },
+              {
+                "kind": "text",
+                "line": 11,
+                "col": 39,
+                "end_line": 11,
+                "end_col": 42,
+                "value": " "
+              }
+            ]
+          },
+          "body": [
+            {
+              "kind": "ask",
+              "line": 12,
+              "col": 9,
+              "end_line": 13,
+              "end_col": 29,
+              "name": "chũ_đề",
+              "about": [
+                {
+                  "kind": "name",
+                  "line": 12,
+                  "col": 26,
+                  "end_line": 12,
+                  "end_col": 30,
+                  "name": "word"
+                }
+              ],
+              "answer": {
+                "kind": "named_type",
+                "line": 12,
+                "col": 42,
+                "end_line": 12,
+                "end_col": 46,
+                "name": "text"
+              },
+              "using": null,
+              "with": [],
+              "prompt": "Topic of a word."
+            }
+          ]
+        },
+        {
+          "kind": "finish",
+          "line": 14,
+          "col": 5,
+          "end_line": 14,
+          "end_col": 23,
+          "value": {
+            "kind": "name",
+            "line": 14,
+            "col": 17,
+            "end_line": 14,
+            "end_col": 23,
+            "name": "chủ_đề"
+          }
+        }
+      ]
+    }
+  ]
+}

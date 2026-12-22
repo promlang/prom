@@ -1,0 +1,96 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 5,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "flow",
+      "line": 2,
+      "col": 1,
+      "end_line": 4,
+      "end_col": 26,
+      "name": "f",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 2,
+          "col": 8,
+          "end_line": 2,
+          "end_col": 24,
+          "name": "amount",
+          "type": {
+            "kind": "named_type",
+            "line": 2,
+            "col": 18,
+            "end_line": 2,
+            "end_col": 24,
+            "name": "number"
+          }
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 2,
+        "col": 32,
+        "end_line": 2,
+        "end_col": 36,
+        "name": "text"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "if",
+          "line": 3,
+          "col": 5,
+          "end_line": 4,
+          "end_col": 26,
+          "condition": {
+            "kind": "binary",
+            "line": 3,
+            "col": 8,
+            "end_line": 3,
+            "end_col": 30,
+            "op": ">",
+            "left": {
+              "kind": "name",
+              "line": 3,
+              "col": 8,
+              "end_line": 3,
+              "end_col": 14,
+              "name": "amount"
+            },
+            "right": {
+              "kind": "integer",
+              "line": 3,
+              "col": 28,
+              "end_line": 3,
+              "end_col": 30,
+              "value": 10
+            }
+          },
+          "body": [
+            {
+              "kind": "finish",
+              "line": 4,
+              "col": 9,
+              "end_line": 4,
+              "end_col": 26,
+              "value": {
+                "kind": "text",
+                "line": 4,
+                "col": 21,
+                "end_line": 4,
+                "end_col": 26,
+                "value": "big"
+              }
+            }
+          ],
+          "else_body": null
+        }
+      ]
+    }
+  ]
+}

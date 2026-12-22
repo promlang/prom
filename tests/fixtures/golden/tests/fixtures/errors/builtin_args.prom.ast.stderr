@@ -1,0 +1,21 @@
+warning[W0120]: `part(...)` is the old way to write a built-in: write `characters a to b of t`, or on a list `items a to b of list`
+ --> tests/fixtures/errors/builtin_args.prom:6:14
+  |
+6 |     set b to part(source, 1)
+  |              ^^^^^^^^^^^^^^^
+  = note: `prom fmt` rewrites old calls; they stop working in a later release
+
+warning[W0120]: `starts_with(...)` is the old way to write a built-in: write `t starts with p`
+ --> tests/fixtures/errors/builtin_args.prom:9:14
+  |
+9 |     set e to starts_with(source)
+  |              ^^^^^^^^^^^^^^^^^^^
+  = note: `prom fmt` rewrites old calls; they stop working in a later release
+
+warning[W0120]: `normalize(...)` is the old way to write a built-in: write `t normalized`
+  --> tests/fixtures/errors/builtin_args.prom:15:14
+   |
+15 |     set k to normalize(source, source)
+   |              ^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: `prom fmt` rewrites old calls; they stop working in a later release
+

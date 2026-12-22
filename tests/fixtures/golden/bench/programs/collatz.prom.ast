@@ -1,0 +1,469 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 21,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "flow",
+      "line": 4,
+      "col": 1,
+      "end_line": 13,
+      "end_col": 22,
+      "name": "steps_of",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 4,
+          "col": 15,
+          "end_line": 4,
+          "end_col": 31,
+          "name": "start",
+          "type": {
+            "kind": "named_type",
+            "line": 4,
+            "col": 24,
+            "end_line": 4,
+            "end_col": 31,
+            "name": "integer"
+          }
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 4,
+        "col": 39,
+        "end_line": 4,
+        "end_col": 46,
+        "name": "integer"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "set",
+          "line": 5,
+          "col": 5,
+          "end_line": 5,
+          "end_col": 19,
+          "name": "x",
+          "value": {
+            "kind": "name",
+            "line": 5,
+            "col": 14,
+            "end_line": 5,
+            "end_col": 19,
+            "name": "start"
+          }
+        },
+        {
+          "kind": "set",
+          "line": 6,
+          "col": 5,
+          "end_line": 6,
+          "end_col": 19,
+          "name": "steps",
+          "value": {
+            "kind": "integer",
+            "line": 6,
+            "col": 18,
+            "end_line": 6,
+            "end_col": 19,
+            "value": 0
+          }
+        },
+        {
+          "kind": "repeat_while",
+          "line": 7,
+          "col": 5,
+          "end_line": 12,
+          "end_col": 31,
+          "condition": {
+            "kind": "binary",
+            "line": 7,
+            "col": 18,
+            "end_line": 7,
+            "end_col": 28,
+            "op": "!=",
+            "left": {
+              "kind": "name",
+              "line": 7,
+              "col": 18,
+              "end_line": 7,
+              "end_col": 19,
+              "name": "x"
+            },
+            "right": {
+              "kind": "integer",
+              "line": 7,
+              "col": 27,
+              "end_line": 7,
+              "end_col": 28,
+              "value": 1
+            }
+          },
+          "body": [
+            {
+              "kind": "if",
+              "line": 8,
+              "col": 9,
+              "end_line": 11,
+              "end_col": 31,
+              "condition": {
+                "kind": "binary",
+                "line": 8,
+                "col": 12,
+                "end_line": 8,
+                "end_col": 24,
+                "op": "==",
+                "left": {
+                  "kind": "call",
+                  "line": 8,
+                  "col": 12,
+                  "end_line": 8,
+                  "end_col": 19,
+                  "function": {
+                    "kind": "name",
+                    "line": 8,
+                    "col": 14,
+                    "end_line": 8,
+                    "end_col": 17,
+                    "name": "rem"
+                  },
+                  "arguments": [
+                    {
+                      "kind": "name",
+                      "line": 8,
+                      "col": 12,
+                      "end_line": 8,
+                      "end_col": 13,
+                      "name": "x"
+                    },
+                    {
+                      "kind": "integer",
+                      "line": 8,
+                      "col": 18,
+                      "end_line": 8,
+                      "end_col": 19,
+                      "value": 2
+                    }
+                  ]
+                },
+                "right": {
+                  "kind": "integer",
+                  "line": 8,
+                  "col": 23,
+                  "end_line": 8,
+                  "end_col": 24,
+                  "value": 0
+                }
+              },
+              "body": [
+                {
+                  "kind": "set",
+                  "line": 9,
+                  "col": 13,
+                  "end_line": 9,
+                  "end_col": 29,
+                  "name": "x",
+                  "value": {
+                    "kind": "call",
+                    "line": 9,
+                    "col": 22,
+                    "end_line": 9,
+                    "end_col": 29,
+                    "function": {
+                      "kind": "name",
+                      "line": 9,
+                      "col": 24,
+                      "end_line": 9,
+                      "end_col": 27,
+                      "name": "div"
+                    },
+                    "arguments": [
+                      {
+                        "kind": "name",
+                        "line": 9,
+                        "col": 22,
+                        "end_line": 9,
+                        "end_col": 23,
+                        "name": "x"
+                      },
+                      {
+                        "kind": "integer",
+                        "line": 9,
+                        "col": 28,
+                        "end_line": 9,
+                        "end_col": 29,
+                        "value": 2
+                      }
+                    ]
+                  }
+                }
+              ],
+              "else_body": [
+                {
+                  "kind": "set",
+                  "line": 11,
+                  "col": 13,
+                  "end_line": 11,
+                  "end_col": 31,
+                  "name": "x",
+                  "value": {
+                    "kind": "binary",
+                    "line": 11,
+                    "col": 22,
+                    "end_line": 11,
+                    "end_col": 31,
+                    "op": "+",
+                    "left": {
+                      "kind": "binary",
+                      "line": 11,
+                      "col": 22,
+                      "end_line": 11,
+                      "end_col": 27,
+                      "op": "*",
+                      "left": {
+                        "kind": "integer",
+                        "line": 11,
+                        "col": 22,
+                        "end_line": 11,
+                        "end_col": 23,
+                        "value": 3
+                      },
+                      "right": {
+                        "kind": "name",
+                        "line": 11,
+                        "col": 26,
+                        "end_line": 11,
+                        "end_col": 27,
+                        "name": "x"
+                      }
+                    },
+                    "right": {
+                      "kind": "integer",
+                      "line": 11,
+                      "col": 30,
+                      "end_line": 11,
+                      "end_col": 31,
+                      "value": 1
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "set",
+              "line": 12,
+              "col": 9,
+              "end_line": 12,
+              "end_col": 31,
+              "name": "steps",
+              "value": {
+                "kind": "binary",
+                "line": 12,
+                "col": 22,
+                "end_line": 12,
+                "end_col": 31,
+                "op": "+",
+                "left": {
+                  "kind": "name",
+                  "line": 12,
+                  "col": 22,
+                  "end_line": 12,
+                  "end_col": 27,
+                  "name": "steps"
+                },
+                "right": {
+                  "kind": "integer",
+                  "line": 12,
+                  "col": 30,
+                  "end_line": 12,
+                  "end_col": 31,
+                  "value": 1
+                }
+              }
+            }
+          ]
+        },
+        {
+          "kind": "finish",
+          "line": 13,
+          "col": 5,
+          "end_line": 13,
+          "end_col": 22,
+          "value": {
+            "kind": "name",
+            "line": 13,
+            "col": 17,
+            "end_line": 13,
+            "end_col": 22,
+            "name": "steps"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "flow",
+      "line": 15,
+      "col": 1,
+      "end_line": 20,
+      "end_col": 22,
+      "name": "main",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 15,
+          "col": 11,
+          "end_line": 15,
+          "end_col": 23,
+          "name": "n",
+          "type": {
+            "kind": "named_type",
+            "line": 15,
+            "col": 16,
+            "end_line": 15,
+            "end_col": 23,
+            "name": "integer"
+          }
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 15,
+        "col": 31,
+        "end_line": 15,
+        "end_col": 38,
+        "name": "integer"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "set",
+          "line": 16,
+          "col": 5,
+          "end_line": 16,
+          "end_col": 19,
+          "name": "total",
+          "value": {
+            "kind": "integer",
+            "line": 16,
+            "col": 18,
+            "end_line": 16,
+            "end_col": 19,
+            "value": 0
+          }
+        },
+        {
+          "kind": "for_range",
+          "line": 17,
+          "col": 5,
+          "end_line": 19,
+          "end_col": 38,
+          "variable": "i",
+          "from": {
+            "kind": "integer",
+            "line": 17,
+            "col": 21,
+            "end_line": 17,
+            "end_col": 22,
+            "value": 1
+          },
+          "to": {
+            "kind": "name",
+            "line": 17,
+            "col": 26,
+            "end_line": 17,
+            "end_col": 27,
+            "name": "n"
+          },
+          "body": [
+            {
+              "kind": "set",
+              "line": 18,
+              "col": 9,
+              "end_line": 18,
+              "end_col": 51,
+              "name": "steps_of",
+              "value": {
+                "kind": "run",
+                "line": 18,
+                "col": 25,
+                "end_line": 18,
+                "end_col": 51,
+                "target": "steps_of",
+                "arguments": [
+                  {
+                    "kind": "argument",
+                    "line": 18,
+                    "col": 43,
+                    "end_line": 18,
+                    "end_col": 51,
+                    "name": "start",
+                    "value": {
+                      "kind": "name",
+                      "line": 18,
+                      "col": 50,
+                      "end_line": 18,
+                      "end_col": 51,
+                      "name": "i"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "kind": "set",
+              "line": 19,
+              "col": 9,
+              "end_line": 19,
+              "end_col": 38,
+              "name": "total",
+              "value": {
+                "kind": "binary",
+                "line": 19,
+                "col": 22,
+                "end_line": 19,
+                "end_col": 38,
+                "op": "+",
+                "left": {
+                  "kind": "name",
+                  "line": 19,
+                  "col": 22,
+                  "end_line": 19,
+                  "end_col": 27,
+                  "name": "total"
+                },
+                "right": {
+                  "kind": "name",
+                  "line": 19,
+                  "col": 30,
+                  "end_line": 19,
+                  "end_col": 38,
+                  "name": "steps_of"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "kind": "finish",
+          "line": 20,
+          "col": 5,
+          "end_line": 20,
+          "end_col": 22,
+          "value": {
+            "kind": "name",
+            "line": 20,
+            "col": 17,
+            "end_line": 20,
+            "end_col": 22,
+            "name": "total"
+          }
+        }
+      ]
+    }
+  ]
+}

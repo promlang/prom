@@ -1,0 +1,314 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 31,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "choice_type",
+      "line": 5,
+      "col": 1,
+      "end_line": 9,
+      "end_col": 9,
+      "name": "price_list",
+      "options": [
+        {
+          "kind": "option",
+          "line": 6,
+          "col": 5,
+          "end_line": 8,
+          "end_col": 32,
+          "name": "per shop",
+          "description": null,
+          "fields": [
+            {
+              "kind": "field_decl",
+              "line": 7,
+              "col": 9,
+              "end_line": 7,
+              "end_col": 19,
+              "name": "shop",
+              "type": {
+                "kind": "named_type",
+                "line": 7,
+                "col": 15,
+                "end_line": 7,
+                "end_col": 19,
+                "name": "text"
+              },
+              "optional": false,
+              "description": null
+            },
+            {
+              "kind": "field_decl",
+              "line": 8,
+              "col": 9,
+              "end_line": 8,
+              "end_col": 32,
+              "name": "prices",
+              "type": {
+                "kind": "table_type",
+                "line": 8,
+                "col": 17,
+                "end_line": 8,
+                "end_col": 32,
+                "item": {
+                  "kind": "named_type",
+                  "line": 8,
+                  "col": 26,
+                  "end_line": 8,
+                  "end_col": 32,
+                  "name": "number"
+                }
+              },
+              "optional": false,
+              "description": null
+            }
+          ]
+        },
+        {
+          "kind": "option",
+          "line": 9,
+          "col": 5,
+          "end_line": 9,
+          "end_col": 9,
+          "name": "none",
+          "description": null,
+          "fields": null
+        }
+      ]
+    },
+    {
+      "kind": "choice_type",
+      "line": 11,
+      "col": 1,
+      "end_line": 16,
+      "end_col": 20,
+      "name": "expr",
+      "options": [
+        {
+          "kind": "option",
+          "line": 12,
+          "col": 5,
+          "end_line": 13,
+          "end_col": 22,
+          "name": "number",
+          "description": null,
+          "fields": [
+            {
+              "kind": "field_decl",
+              "line": 13,
+              "col": 9,
+              "end_line": 13,
+              "end_col": 22,
+              "name": "value",
+              "type": {
+                "kind": "named_type",
+                "line": 13,
+                "col": 16,
+                "end_line": 13,
+                "end_col": 22,
+                "name": "number"
+              },
+              "optional": false,
+              "description": null
+            }
+          ]
+        },
+        {
+          "kind": "option",
+          "line": 14,
+          "col": 5,
+          "end_line": 16,
+          "end_col": 20,
+          "name": "sum",
+          "description": null,
+          "fields": [
+            {
+              "kind": "field_decl",
+              "line": 15,
+              "col": 9,
+              "end_line": 15,
+              "end_col": 19,
+              "name": "left",
+              "type": {
+                "kind": "named_type",
+                "line": 15,
+                "col": 15,
+                "end_line": 15,
+                "end_col": 19,
+                "name": "expr"
+              },
+              "optional": false,
+              "description": null
+            },
+            {
+              "kind": "field_decl",
+              "line": 16,
+              "col": 9,
+              "end_line": 16,
+              "end_col": 20,
+              "name": "right",
+              "type": {
+                "kind": "named_type",
+                "line": 16,
+                "col": 16,
+                "end_line": 16,
+                "end_col": 20,
+                "name": "expr"
+              },
+              "optional": false,
+              "description": null
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "choice_type",
+      "line": 18,
+      "col": 1,
+      "end_line": 21,
+      "end_col": 9,
+      "name": "move",
+      "options": [
+        {
+          "kind": "option",
+          "line": 19,
+          "col": 5,
+          "end_line": 20,
+          "end_col": 23,
+          "name": "walk",
+          "description": null,
+          "fields": [
+            {
+              "kind": "field_decl",
+              "line": 20,
+              "col": 9,
+              "end_line": 20,
+              "end_col": 23,
+              "name": "steps",
+              "type": {
+                "kind": "named_type",
+                "line": 20,
+                "col": 16,
+                "end_line": 20,
+                "end_col": 23,
+                "name": "integer"
+              },
+              "optional": false,
+              "description": null
+            }
+          ]
+        },
+        {
+          "kind": "option",
+          "line": 21,
+          "col": 5,
+          "end_line": 21,
+          "end_col": 9,
+          "name": "stay",
+          "description": null,
+          "fields": null
+        }
+      ]
+    },
+    {
+      "kind": "flow",
+      "line": 23,
+      "col": 1,
+      "end_line": 30,
+      "end_col": 21,
+      "name": "f",
+      "inputs": [],
+      "gives": {
+        "kind": "named_type",
+        "line": 23,
+        "col": 15,
+        "end_line": 23,
+        "end_col": 19,
+        "name": "text"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "ask",
+          "line": 24,
+          "col": 5,
+          "end_line": 25,
+          "end_col": 25,
+          "name": "prices",
+          "about": null,
+          "answer": {
+            "kind": "named_type",
+            "line": 24,
+            "col": 27,
+            "end_line": 24,
+            "end_col": 37,
+            "name": "price_list"
+          },
+          "using": null,
+          "with": [],
+          "prompt": "Give the prices."
+        },
+        {
+          "kind": "ask",
+          "line": 26,
+          "col": 5,
+          "end_line": 27,
+          "end_col": 27,
+          "name": "formula",
+          "about": null,
+          "answer": {
+            "kind": "named_type",
+            "line": 26,
+            "col": 28,
+            "end_line": 26,
+            "end_col": 32,
+            "name": "expr"
+          },
+          "using": null,
+          "with": [],
+          "prompt": "Write the formula."
+        },
+        {
+          "kind": "ask",
+          "line": 28,
+          "col": 5,
+          "end_line": 29,
+          "end_col": 18,
+          "name": "next",
+          "about": null,
+          "answer": {
+            "kind": "named_type",
+            "line": 28,
+            "col": 25,
+            "end_line": 28,
+            "end_col": 29,
+            "name": "move"
+          },
+          "using": null,
+          "with": [],
+          "prompt": "Where to?"
+        },
+        {
+          "kind": "finish",
+          "line": 30,
+          "col": 5,
+          "end_line": 30,
+          "end_col": 21,
+          "value": {
+            "kind": "text",
+            "line": 30,
+            "col": 17,
+            "end_line": 30,
+            "end_col": 21,
+            "value": "ok"
+          }
+        }
+      ]
+    }
+  ]
+}

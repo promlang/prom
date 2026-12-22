@@ -1,0 +1,71 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 65,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "flow",
+      "line": 2,
+      "col": 1,
+      "end_line": 18,
+      "end_col": 72,
+      "name": "reply",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 2,
+          "col": 12,
+          "end_line": 2,
+          "end_col": 27,
+          "name": "message",
+          "type": {
+            "kind": "named_type",
+            "line": 2,
+            "col": 23,
+            "end_line": 2,
+            "end_col": 27,
+            "name": "text"
+          }
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 2,
+        "col": 35,
+        "end_line": 2,
+        "end_col": 39,
+        "name": "text"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": true,
+      "body": [
+        {
+          "kind": "ask",
+          "line": 10,
+          "col": 5,
+          "end_line": 10,
+          "end_col": 58,
+          "name": "kind",
+          "about": null,
+          "answer": {
+            "kind": "one_of_type",
+            "line": 10,
+            "col": 25,
+            "end_line": 10,
+            "end_col": 57,
+            "options": [
+              "question",
+              "complaint",
+              "spam"
+            ]
+          },
+          "using": null,
+          "with": [],
+          "prompt": ""
+        }
+      ]
+    }
+  ]
+}

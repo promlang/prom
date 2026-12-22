@@ -1,28 +1,22 @@
 //! The prom parser written in prom (`selfhost/parser.prom`) gives exactly the
-//! tree of the Rust parser (`src/parser.rs`), compared as JSON values in the
-//! `prom ast` format (`spec/ast.md`), and the same syntax errors: those of
-//! the lexer and the parser, each with its code, message, label, notes and
-//! range (`spec/diagnostics.md` §2.1).
+//! tree the Rust parser gave when it was the reference, as JSON values in
+//! the `prom ast` format (`spec/ast.md`), and the same syntax errors: those
+//! of the lexer and the parser, each with its code, message, label, notes
+//! and range (`spec/diagnostics.md` §2.1). Kept, case by case, in
+//! `tests/fixtures/golden/parser.txt` (spec/typed.md §6.60).
 //!
 //! The prom parser runs in-process on the interpreter. It never asks the AI:
 //! the `Ai` given to the runtime fails the test if it is ever called.
 
-use prom::diag::Diagnostic;
 use prom::project::{self, Project};
 use prom::runtime::{Ai, Answer, AskRequest, Halt, Runtime};
-use prom::span::{FileId, SourceFile};
 use prom::value::Value;
-use prom::{ast_dump, lexer, parser};
 use serde_json::Value as Json;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-/// Inputs on which the two parsers are known to disagree, by name. Each one
-/// is explained in `selfhost/README.md`. The test fails if one of these
-/// starts to match (so the entry can be removed) or if anything else stops
-/// matching.
-const KNOWN_MISMATCHES: &[&str] = &[];
+mod common;
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -38,48 +32,12 @@ impl Ai for NoAi {
 
 fn load_parser() -> Project {
     let (p, mut diags) = project::load(&root().join("selfhost/parser.prom"));
-    diags.extend(prom::check::check(&p).diagnostics);
+    diags.extend(prom::selfhost::problems_of(&p));
     assert!(
         diags.is_empty(),
         "selfhost/parser.prom does not check: {diags:?}"
     );
     p
-}
-
-/// The tree of `src` from the Rust parser, as `prom ast` prints it, and the
-/// syntax errors of the Rust lexer and parser (see [`problem_lines`]).
-fn rust_tree(src: &str) -> (Json, Vec<String>) {
-    let file = SourceFile::new(PathBuf::from("sample.prom"), src.to_string());
-    let (tokens, mut diags) = lexer::lex(FileId(0), &file.text);
-    let (tree, mut pd) = parser::parse(tokens.clone());
-    diags.append(&mut pd);
-    let tree =
-        serde_json::from_str(&ast_dump::json(&file, &tokens, &tree)).expect("prom ast gives JSON");
-    (tree, rust_problems(&file, &diags))
-}
-
-/// Syntax errors from Rust, one line each, sorted.
-fn rust_problems(file: &SourceFile, diags: &[Diagnostic]) -> Vec<String> {
-    let mut out: Vec<String> = diags
-        .iter()
-        .map(|d| {
-            let (line, col) = file.line_col(d.span.start as usize);
-            let (end_line, end_col) = file.line_col(d.span.end as usize);
-            serde_json::json!({
-                "code": d.code,
-                "line": line,
-                "col": col,
-                "end_line": end_line,
-                "end_col": end_col,
-                "message": d.message,
-                "label": d.label,
-                "notes": d.notes,
-            })
-            .to_string()
-        })
-        .collect();
-    out.sort();
-    out
 }
 
 /// Syntax errors from prom (`lexer.problem` records), one line each, in
@@ -118,97 +76,22 @@ fn prom_tree(p: &Project, src: &str) -> Result<(Json, Vec<String>), String> {
     Ok((out["tree"].clone(), problem_lines(&out["problems"])))
 }
 
-/// What differs between two lists of syntax errors.
-fn problem_difference(want: &[String], got: &[String]) -> Option<String> {
-    if want == got {
-        return None;
-    }
-    let mut out = vec![];
-    for w in want {
-        if want.iter().filter(|x| *x == w).count() > got.iter().filter(|x| *x == w).count() {
-            out.push(format!("    missing: {w}"));
-        }
-    }
-    for g in got {
-        if got.iter().filter(|x| *x == g).count() > want.iter().filter(|x| *x == g).count() {
-            out.push(format!("    extra:   {g}"));
-        }
-    }
-    out.dedup();
-    Some(format!("syntax errors differ:\n{}", out.join("\n")))
-}
-
-/// Where two JSON values first differ, as a path like
-/// `declarations[0].body[2].value.left`, with both sides.
-fn first_difference(want: &Json, got: &Json, path: &str) -> Option<String> {
-    let show = |v: &Json| {
-        let s = v.to_string();
-        if s.chars().count() > 300 {
-            format!("{}...", s.chars().take(300).collect::<String>())
-        } else {
-            s
-        }
-    };
-    match (want, got) {
-        (Json::Object(a), Json::Object(b)) => {
-            for (k, v) in a {
-                let at = format!("{path}.{k}");
-                match b.get(k) {
-                    Some(w) => {
-                        if let Some(d) = first_difference(v, w, &at) {
-                            return Some(d);
-                        }
-                    }
-                    None => {
-                        return Some(format!("{at}\n    rust: {}\n    prom: (no field)", show(v)));
-                    }
-                }
-            }
-            b.keys().find(|k| !a.contains_key(*k)).map(|k| {
-                format!(
-                    "{path}.{k}\n    rust: (no field)\n    prom: {}",
-                    show(&b[k])
-                )
-            })
-        }
-        (Json::Array(a), Json::Array(b)) => {
-            for (i, (v, w)) in a.iter().zip(b).enumerate() {
-                if let Some(d) = first_difference(v, w, &format!("{path}[{i}]")) {
-                    return Some(d);
-                }
-            }
-            (a.len() != b.len()).then(|| {
-                format!(
-                    "{path}: {} items\n    rust: {}\n    prom: {}",
-                    a.len().max(b.len()),
-                    show(want),
-                    show(got)
-                )
-            })
-        }
-        _ if want == got => None,
-        _ => Some(format!(
-            "{path}\n    rust: {}\n    prom: {}",
-            show(want),
-            show(got)
-        )),
-    }
-}
-
-/// `None` when both parsers agree, otherwise where and how they first
-/// differ. Counts the syntax errors compared, by code.
-fn compare_counting(p: &Project, src: &str, codes: &mut BTreeMap<String, usize>) -> Option<String> {
-    let (want, want_problems) = rust_tree(src);
-    for w in &want_problems {
-        let code: Json = serde_json::from_str(w).unwrap();
-        *codes
-            .entry(code["code"].as_str().unwrap_or("").to_string())
-            .or_insert(0) += 1;
-    }
+/// What the prom parser gives for `src`, as kept in the golden file: its
+/// tree (JSON, keys sorted), then its syntax errors, sorted. Counts the
+/// syntax errors, by code.
+fn output_counting(p: &Project, src: &str, codes: &mut BTreeMap<String, usize>) -> (Json, String) {
     match prom_tree(p, src) {
-        Ok((got, got_problems)) => first_difference(&want, &got, "file")
-            .or_else(|| problem_difference(&want_problems, &got_problems)),
-        Err(e) => Some(format!("the prom parser failed: {e}")),
+        Ok((tree, problems)) => {
+            for w in &problems {
+                let code: Json = serde_json::from_str(w).unwrap();
+                *codes
+                    .entry(code["code"].as_str().unwrap_or("").to_string())
+                    .or_insert(0) += 1;
+            }
+            let out = format!("{tree}\n--- errors ---\n{}", problems.join("\n"));
+            (tree, out)
+        }
+        Err(e) => (Json::Null, format!("the prom parser failed: {e}")),
     }
 }
 
@@ -449,7 +332,7 @@ const INLINE: &[(&str, &str)] = &[
 ];
 
 #[test]
-fn the_prom_parser_matches_the_rust_parser() {
+fn the_prom_parser_gives_the_trees_kept() {
     // The parser is recursive; give the interpreter room.
     let run = std::thread::Builder::new()
         .stack_size(512 * 1024 * 1024)
@@ -473,39 +356,35 @@ fn compare_all() {
     assert!(files.len() > 30, "found only {} files", files.len());
     for f in &files {
         let name = f.strip_prefix(root()).unwrap().display().to_string();
+        let name = name.replace('\\', "/");
         cases.push((name, std::fs::read_to_string(f).unwrap()));
     }
     for (name, src) in INLINE {
         cases.push((format!("inline: {name}"), src.to_string()));
     }
 
-    let mut mismatched = vec![];
-    let mut reports = vec![];
+    let mut outputs = vec![];
     let mut codes = BTreeMap::new();
     for (name, src) in &cases {
         let one = Instant::now();
-        let diff = compare_counting(&parser, src, &mut codes);
+        let (_, out) = output_counting(&parser, src, &mut codes);
         eprintln!(
             "{:>7} ms  {:>6} bytes  {name}",
             one.elapsed().as_millis(),
             src.len()
         );
-        if let Some(d) = diff {
-            mismatched.push(name.clone());
-            if !KNOWN_MISMATCHES.contains(&name.as_str()) {
-                reports.push(format!("{name}: {d}"));
-            }
-        }
+        outputs.push((name.clone(), out));
     }
+    let failures = common::golden_hashes("parser.txt", &outputs);
     eprintln!(
-        "{} inputs, {} matched, in {:.1} s",
+        "{} inputs, {} differ, in {:.1} s",
         cases.len(),
-        cases.len() - mismatched.len(),
+        failures.len(),
         started.elapsed().as_secs_f64()
     );
     let counted: Vec<String> = codes.iter().map(|(c, n)| format!("{c} {n}")).collect();
     eprintln!("syntax errors compared, by code: {}", counted.join(", "));
-    // Every code of the lexer and the parser is compared at least once.
+    // Every code of the lexer and the parser is met at least once.
     for code in [
         "E0001", "E0003", "E0004", "E0005", "E0006", "E0007", "E0100", "E0102", "E0103", "E0104",
         "E0107", "E0108", "E0109", "E0110", "E0112", "E0113", "E0114", "E0115", "E0116", "E0117",
@@ -515,17 +394,9 @@ fn compare_all() {
     }
 
     assert!(
-        reports.is_empty(),
-        "the prom parser differs from the Rust parser:\n\n{}",
-        reports.join("\n\n")
-    );
-    let fixed: Vec<&&str> = KNOWN_MISMATCHES
-        .iter()
-        .filter(|k| !mismatched.iter().any(|m| m == **k))
-        .collect();
-    assert!(
-        fixed.is_empty(),
-        "these known mismatches match now; remove them from KNOWN_MISMATCHES and selfhost/README.md: {fixed:?}"
+        failures.is_empty(),
+        "the prom parser differs from the trees kept:\n{}",
+        failures.join("\n")
     );
 }
 
@@ -654,7 +525,9 @@ fn nested(v: &Json, parent: Option<Range>) -> Result<(), String> {
     }
 }
 
-/// Randomly broken copies of the repository's files, compared the same way.
+/// Randomly broken copies of the repository's files, compared the same way
+/// (`tests/fixtures/golden/parser-broken.txt`, for the cases and the seed
+/// by default; other ones are only read, and their trees checked to nest).
 /// Slow, so not run by default:
 ///
 /// ```sh
@@ -662,7 +535,7 @@ fn nested(v: &Json, parent: Option<Range>) -> Result<(), String> {
 /// ```
 #[test]
 #[ignore]
-fn the_prom_parser_matches_on_broken_inputs() {
+fn the_prom_parser_gives_the_trees_kept_on_broken_inputs() {
     let run = std::thread::Builder::new()
         .stack_size(512 * 1024 * 1024)
         .spawn(compare_broken)
@@ -690,27 +563,29 @@ fn compare_broken() {
     // The parser itself is large and slow to parse; its pieces are in the
     // other files already.
     files.retain(|f| !f.ends_with("selfhost/parser.prom"));
+    let kept = cases == 300 && seed == 7;
     let mut failures = vec![];
+    let mut outputs = vec![];
     let mut codes = BTreeMap::new();
     for k in 0..cases {
         let f = &files[next(&mut seed) % files.len()];
         let src = broken(&std::fs::read_to_string(f).unwrap(), &mut seed);
-        if let Err(d) = nested(&rust_tree(&src).0, None) {
+        let (tree, out) = output_counting(&parser, &src, &mut codes);
+        if let Err(d) = nested(&tree, None) {
             failures.push(format!("case {k}: {d}\n--- input ---\n{src}"));
         }
-        if let Some(d) = compare_counting(&parser, &src, &mut codes) {
-            failures.push(format!(
-                "case {k}, from {}:\n{d}\n--- input ---\n{src}",
-                f.strip_prefix(root()).unwrap().display()
-            ));
-        }
+        let from = f.strip_prefix(root()).unwrap().display().to_string();
+        outputs.push((format!("case {k}, from {}", from.replace('\\', "/")), out));
+    }
+    if kept {
+        failures.extend(common::golden_hashes("parser-broken.txt", &outputs));
     }
     let counted: Vec<String> = codes.iter().map(|(c, n)| format!("{c} {n}")).collect();
-    eprintln!("syntax errors compared, by code: {}", counted.join(", "));
+    eprintln!("syntax errors met, by code: {}", counted.join(", "));
     eprintln!("{cases} broken inputs, {} differ", failures.len());
     assert!(
         failures.is_empty(),
-        "the prom parser differs from the Rust parser:\n\n{}",
+        "the prom parser differs from the trees kept:\n\n{}",
         failures.join("\n\n")
     );
 }
@@ -720,12 +595,14 @@ fn compare_broken() {
 #[test]
 fn the_prom_parser_never_asks_the_ai() {
     let text = std::fs::read_to_string(root().join("selfhost/parser.prom")).unwrap();
-    let (tokens, diags) = lexer::lex(FileId(0), &text);
-    assert!(diags.is_empty(), "{diags:?}");
+    let lexed = prom::selfhost::lexed(&text).unwrap().to_json();
+    assert_eq!(lexed["problems"], serde_json::json!([]));
     assert!(
-        !tokens
+        !lexed["tokens"]
+            .as_array()
+            .unwrap()
             .iter()
-            .any(|t| prom::tokens::kind(&t.tok) == "prompt"),
+            .any(|t| t["kind"] == "prompt"),
         "selfhost/parser.prom has a prompt block"
     );
     load_parser();

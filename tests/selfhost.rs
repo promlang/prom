@@ -1,25 +1,20 @@
 //! The prom lexer written in prom (`selfhost/lexer.prom`) gives exactly the
-//! tokens of the Rust lexer (`src/lexer.rs`), compared token by token in the
-//! `prom tokens` format (`spec/tokens.md`), and the same errors (E0001 to
-//! E0007), each with its code, message, label, notes and range.
+//! tokens the Rust lexer gave when it was the reference, in the `prom
+//! tokens` format (`spec/tokens.md`), and the same errors (E0001 to E0007),
+//! each with its code, message, label, notes and range: kept, case by
+//! case, in `tests/fixtures/golden/lexer.txt` (spec/typed.md §6.60).
 //!
 //! The prom lexer runs in-process on the interpreter. It never asks the AI:
 //! the `Ai` given to the runtime fails the test if it is ever called.
 
-use prom::lexer;
 use prom::project::{self, Project};
 use prom::runtime::{Ai, Answer, AskRequest, Halt, Runtime};
-use prom::span::{FileId, SourceFile};
-use prom::tokens::json_line;
 use prom::value::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-/// Inputs on which the two lexers are known to disagree, by name. Each one is
-/// explained in `selfhost/README.md`. The test fails if one of these starts to
-/// match (so the entry can be removed) or if anything else stops matching.
-const KNOWN_MISMATCHES: &[&str] = &[];
+mod common;
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -35,7 +30,7 @@ impl Ai for NoAi {
 
 fn load_lexer() -> Project {
     let (p, mut diags) = project::load(&root().join("selfhost/lexer.prom"));
-    diags.extend(prom::check::check(&p).diagnostics);
+    diags.extend(prom::selfhost::problems_of(&p));
     assert!(
         diags.is_empty(),
         "selfhost/lexer.prom does not check: {diags:?}"
@@ -43,38 +38,8 @@ fn load_lexer() -> Project {
     p
 }
 
-/// The tokens of `src` from the Rust lexer, one `prom tokens` line each,
+/// The tokens of `src` from the prom lexer, one `prom tokens` line each,
 /// and its errors, one line each, sorted.
-fn rust_tokens(src: &str) -> (Vec<String>, Vec<String>) {
-    let file = SourceFile::new(PathBuf::from("sample.prom"), src.to_string());
-    let (tokens, diags) = lexer::lex(FileId(0), &file.text);
-    let mut problems: Vec<String> = diags
-        .iter()
-        .map(|d| {
-            let (line, col) = file.line_col(d.span.start as usize);
-            let (end_line, end_col) = file.line_col(d.span.end as usize);
-            serde_json::json!({
-                "code": d.code,
-                "line": line,
-                "col": col,
-                "end_line": end_line,
-                "end_col": end_col,
-                "message": d.message,
-                "label": d.label,
-                "notes": d.notes,
-            })
-            .to_string()
-        })
-        .collect();
-    problems.sort();
-    (
-        tokens.iter().map(|t| json_line(&file, t)).collect(),
-        problems,
-    )
-}
-
-/// The tokens and the errors of `src` from the prom lexer, in the same
-/// format.
 fn prom_tokens(p: &Project, src: &str) -> Result<(Vec<String>, Vec<String>), String> {
     let mut rt = Runtime::new(p, &NoAi);
     let m = p.entry.expect("the lexer is the entry module");
@@ -136,41 +101,22 @@ fn token_line(v: &Value) -> Result<String, String> {
     ))
 }
 
-/// How many tokens and errors `src` has, and `None` when both lexers
-/// agree, otherwise where and how they first differ.
-fn compare(p: &Project, src: &str) -> (usize, usize, Option<String>) {
-    let (want, want_problems) = rust_tokens(src);
-    let errors = want_problems.len();
-    let (got, got_problems) = match prom_tokens(p, src) {
-        Ok(t) => t,
-        Err(e) => {
-            return (
-                want.len(),
-                errors,
-                Some(format!("the prom lexer failed: {e}")),
-            );
-        }
-    };
-    if want == got && want_problems != got_problems {
-        return (
-            want.len(),
-            errors,
-            Some(format!(
-                "errors differ\n    rust: {want_problems:#?}\n    prom: {got_problems:#?}"
-            )),
-        );
+/// What the prom lexer gives for `src`, as kept in the golden file: its
+/// tokens, one `prom tokens` line each, then its errors, sorted; with how
+/// many of each.
+fn output(p: &Project, src: &str) -> (usize, usize, String) {
+    match prom_tokens(p, src) {
+        Ok((tokens, problems)) => (
+            tokens.len(),
+            problems.len(),
+            format!(
+                "{}\n--- errors ---\n{}",
+                tokens.join("\n"),
+                problems.join("\n")
+            ),
+        ),
+        Err(e) => (0, 0, format!("the prom lexer failed: {e}")),
     }
-    let first_diff = (0..want.len().max(got.len())).find(|&i| want.get(i) != got.get(i));
-    let report = first_diff.map(|i| {
-        let show = |t: Option<&String>| t.cloned().unwrap_or_else(|| "(no token)".into());
-        format!(
-            "token #{}\n    rust: {}\n    prom: {}",
-            i + 1,
-            show(want.get(i)),
-            show(got.get(i)),
-        )
-    });
-    (want.len(), errors, report)
 }
 
 fn prom_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -324,7 +270,7 @@ flow chào_khách tên as text, gives text:\n    \
     stop with lời_chào\n";
 
 #[test]
-fn the_prom_lexer_matches_the_rust_lexer() {
+fn the_prom_lexer_gives_the_tokens_kept() {
     let lexer = load_lexer();
     let started = Instant::now();
 
@@ -337,6 +283,7 @@ fn the_prom_lexer_matches_the_rust_lexer() {
     assert!(files.len() > 30, "found only {} files", files.len());
     for f in &files {
         let name = f.strip_prefix(root()).unwrap().display().to_string();
+        let name = name.replace('\\', "/");
         cases.push((name, std::fs::read_to_string(f).unwrap()));
     }
     cases.push(("golden sample".into(), GOLDEN.into()));
@@ -346,43 +293,29 @@ fn the_prom_lexer_matches_the_rust_lexer() {
 
     let mut tokens = 0;
     let mut errors = 0;
-    let mut mismatched = vec![];
-    let mut reports = vec![];
+    let mut outputs = vec![];
     for (name, src) in &cases {
         let one = Instant::now();
-        let (count, found, diff) = compare(&lexer, src);
+        let (count, found, out) = output(&lexer, src);
         tokens += count;
         errors += found;
         eprintln!(
             "{:>6} ms  {count:>5} tokens  {name}",
             one.elapsed().as_millis()
         );
-        if let Some(d) = diff {
-            mismatched.push(name.clone());
-            if !KNOWN_MISMATCHES.contains(&name.as_str()) {
-                reports.push(format!("{name}: {d}"));
-            }
-        }
+        outputs.push((name.clone(), out));
     }
+    let failures = common::golden_hashes("lexer.txt", &outputs);
     eprintln!(
-        "{} inputs, {tokens} tokens, {errors} errors, {} matched, in {:.1} s",
+        "{} inputs, {tokens} tokens, {errors} errors, {} differ, in {:.1} s",
         cases.len(),
-        cases.len() - mismatched.len(),
+        failures.len(),
         started.elapsed().as_secs_f64()
     );
-
     assert!(
-        reports.is_empty(),
-        "the prom lexer differs from the Rust lexer:\n\n{}",
-        reports.join("\n\n")
-    );
-    let fixed: Vec<&&str> = KNOWN_MISMATCHES
-        .iter()
-        .filter(|k| !mismatched.iter().any(|m| m == **k))
-        .collect();
-    assert!(
-        fixed.is_empty(),
-        "these known mismatches match now; remove them from KNOWN_MISMATCHES and selfhost/README.md: {fixed:?}"
+        failures.is_empty(),
+        "the prom lexer differs from the tokens kept:\n{}",
+        failures.join("\n")
     );
 }
 
@@ -391,13 +324,14 @@ fn the_prom_lexer_matches_the_rust_lexer() {
 #[test]
 fn the_prom_lexer_never_asks_the_ai() {
     let text = std::fs::read_to_string(root().join("selfhost/lexer.prom")).unwrap();
-    let file = SourceFile::new(PathBuf::from("lexer.prom"), text.clone());
-    let (tokens, diags) = lexer::lex(FileId(0), &file.text);
-    assert!(diags.is_empty(), "{diags:?}");
+    let lexed = prom::selfhost::lexed(&text).unwrap().to_json();
+    assert_eq!(lexed["problems"], serde_json::json!([]));
     assert!(
-        !tokens
+        !lexed["tokens"]
+            .as_array()
+            .unwrap()
             .iter()
-            .any(|t| prom::tokens::kind(&t.tok) == "prompt"),
+            .any(|t| t["kind"] == "prompt"),
         "selfhost/lexer.prom has a prompt block"
     );
     load_lexer();
@@ -495,16 +429,17 @@ fn broken(src: &str, seed: &mut u64) -> String {
     chars.into_iter().collect()
 }
 
-/// Randomly broken copies of the repository's files, lexed by both lexers
-/// and compared token by token, errors included. Slow, so not run by
-/// default:
+/// Randomly broken copies of the repository's files, lexed by the prom
+/// lexer and compared with the tokens kept, errors included
+/// (`tests/fixtures/golden/lexer-broken.txt`, for the cases and the seed
+/// by default; other ones are only lexed). Slow, so not run by default:
 ///
 /// ```sh
 /// PROM_CASES=3000 PROM_SEED=7 cargo test --release --test selfhost -- --ignored --nocapture
 /// ```
 #[test]
 #[ignore]
-fn the_prom_lexer_matches_on_broken_inputs() {
+fn the_prom_lexer_gives_the_tokens_kept_on_broken_inputs() {
     let setting = |name: &str, default: u64| {
         std::env::var(name)
             .ok()
@@ -519,28 +454,29 @@ fn the_prom_lexer_matches_on_broken_inputs() {
         prom_files(&root().join(dir), &mut files);
     }
     files.sort();
+    let kept = cases == 300 && seed == 7;
     let (mut tokens, mut errors) = (0, 0);
-    let mut failures = vec![];
+    let mut outputs = vec![];
     for k in 0..cases {
         let f = &files[next(&mut seed) % files.len()];
         let src = broken(&std::fs::read_to_string(f).unwrap(), &mut seed);
-        let (count, found, diff) = compare(&lexer, &src);
+        let (count, found, out) = output(&lexer, &src);
         tokens += count;
         errors += found;
-        if let Some(d) = diff {
-            failures.push(format!(
-                "case {k}, from {}:\n{d}\n--- input ---\n{src:?}",
-                f.strip_prefix(root()).unwrap().display()
-            ));
-        }
+        let from = f.strip_prefix(root()).unwrap().display().to_string();
+        outputs.push((format!("case {k}, from {}", from.replace('\\', "/")), out));
     }
+    let failures = match kept {
+        true => common::golden_hashes("lexer-broken.txt", &outputs),
+        false => vec![],
+    };
     eprintln!(
         "{cases} broken inputs, {tokens} tokens, {errors} errors, {} differ",
         failures.len()
     );
     assert!(
         failures.is_empty(),
-        "the prom lexer differs from the Rust lexer:\n\n{}",
-        failures.join("\n\n")
+        "the prom lexer differs from the tokens kept:\n{}",
+        failures.join("\n")
     );
 }

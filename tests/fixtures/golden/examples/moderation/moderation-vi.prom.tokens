@@ -1,0 +1,216 @@
+{"kind":"keyword","text":"flow","line":5,"col":1}
+{"kind":"name","text":"moderate","line":5,"col":6}
+{"kind":"name","text":"comment","line":5,"col":15}
+{"kind":"name","text":"as","line":5,"col":23}
+{"kind":"name","text":"text","line":5,"col":26}
+{"kind":"symbol","text":",","line":5,"col":30}
+{"kind":"name","text":"gives","line":5,"col":32}
+{"kind":"name","text":"text","line":5,"col":38}
+{"kind":"symbol","text":",","line":5,"col":42}
+{"kind":"name","text":"optional","line":5,"col":44}
+{"kind":"symbol","text":":","line":5,"col":52}
+{"kind":"newline","text":"","line":5,"col":53}
+{"kind":"indent","text":"","line":7,"col":1}
+{"kind":"keyword","text":"ask","line":7,"col":5}
+{"kind":"name","text":"decision","line":7,"col":9}
+{"kind":"symbol","text":",","line":7,"col":17}
+{"kind":"name","text":"answer","line":7,"col":19}
+{"kind":"keyword","text":"is","line":7,"col":26}
+{"kind":"name","text":"one","line":7,"col":29}
+{"kind":"name","text":"of","line":7,"col":33}
+{"kind":"name","text":"fine","line":7,"col":36}
+{"kind":"symbol","text":",","line":7,"col":40}
+{"kind":"text","text":"needs a person","line":7,"col":42}
+{"kind":"symbol","text":",","line":7,"col":58}
+{"kind":"name","text":"remove","line":7,"col":60}
+{"kind":"symbol","text":":","line":7,"col":66}
+{"kind":"newline","text":"","line":7,"col":67}
+{"kind":"prompt","text":"Quyết định xử lý bình luận này trên trang công khai của chúng ta.\n- fine: thân thiện, góp ý, hoặc lạc đề nhưng vô hại\n- needs a person: có thể ổn hoặc không tùy ngữ cảnh, ví dụ mỉa mai, phàn nàn\n  nêu tên nhân viên, có đường link, hoặc nói về y tế, pháp luật\n- remove: xúc phạm, đe dọa, thù ghét, quảng cáo rác, hoặc lộ thông tin riêng của người khác\nGóp ý thẳng thắn về chúng ta vẫn là fine.","line":8,"col":1}
+{"kind":"newline","text":"","line":13,"col":50}
+{"kind":"keyword","text":"when","line":15,"col":5}
+{"kind":"name","text":"decision","line":15,"col":10}
+{"kind":"keyword","text":"is","line":15,"col":19}
+{"kind":"name","text":"fine","line":15,"col":22}
+{"kind":"symbol","text":":","line":15,"col":26}
+{"kind":"newline","text":"","line":15,"col":27}
+{"kind":"indent","text":"","line":16,"col":1}
+{"kind":"keyword","text":"finish","line":16,"col":9}
+{"kind":"name","text":"with","line":16,"col":16}
+{"kind":"text","text":"Đã đăng","line":16,"col":21}
+{"kind":"newline","text":"","line":16,"col":30}
+{"kind":"dedent","text":"","line":18,"col":5}
+{"kind":"keyword","text":"when","line":18,"col":5}
+{"kind":"name","text":"decision","line":18,"col":10}
+{"kind":"keyword","text":"is","line":18,"col":19}
+{"kind":"text","text":"needs a person","line":18,"col":22}
+{"kind":"symbol","text":":","line":18,"col":38}
+{"kind":"newline","text":"","line":18,"col":39}
+{"kind":"indent","text":"","line":19,"col":1}
+{"kind":"keyword","text":"ask","line":19,"col":9}
+{"kind":"name","text":"note","line":19,"col":13}
+{"kind":"name","text":"about","line":19,"col":18}
+{"kind":"name","text":"comment","line":19,"col":24}
+{"kind":"symbol","text":",","line":19,"col":31}
+{"kind":"name","text":"answer","line":19,"col":33}
+{"kind":"keyword","text":"is","line":19,"col":40}
+{"kind":"name","text":"text","line":19,"col":43}
+{"kind":"symbol","text":":","line":19,"col":47}
+{"kind":"newline","text":"","line":19,"col":48}
+{"kind":"prompt","text":"Trong một câu ngắn, nói cho người kiểm duyệt cần xem điều gì ở bình luận này.","line":20,"col":1}
+{"kind":"newline","text":"","line":20,"col":90}
+{"kind":"keyword","text":"finish","line":21,"col":9}
+{"kind":"name","text":"with","line":21,"col":16}
+{"kind":"text","text":"Chuyển người kiểm duyệt: ","line":21,"col":21}
+{"kind":"symbol","text":"+","line":21,"col":49}
+{"kind":"name","text":"note","line":21,"col":51}
+{"kind":"newline","text":"","line":21,"col":55}
+{"kind":"dedent","text":"","line":23,"col":5}
+{"kind":"keyword","text":"when","line":23,"col":5}
+{"kind":"name","text":"decision","line":23,"col":10}
+{"kind":"keyword","text":"is","line":23,"col":19}
+{"kind":"name","text":"remove","line":23,"col":22}
+{"kind":"symbol","text":":","line":23,"col":28}
+{"kind":"newline","text":"","line":23,"col":29}
+{"kind":"indent","text":"","line":24,"col":1}
+{"kind":"keyword","text":"ask","line":24,"col":9}
+{"kind":"name","text":"reason","line":24,"col":13}
+{"kind":"name","text":"about","line":24,"col":20}
+{"kind":"name","text":"comment","line":24,"col":26}
+{"kind":"symbol","text":",","line":24,"col":33}
+{"kind":"name","text":"answer","line":24,"col":35}
+{"kind":"keyword","text":"is","line":24,"col":42}
+{"kind":"name","text":"text","line":24,"col":45}
+{"kind":"symbol","text":":","line":24,"col":49}
+{"kind":"newline","text":"","line":24,"col":50}
+{"kind":"prompt","text":"Trong một câu ngắn, lịch sự, cho người viết biết vì sao bình luận bị gỡ.\nNêu quy định bị vi phạm, không nhắm vào người viết.","line":25,"col":1}
+{"kind":"newline","text":"","line":26,"col":64}
+{"kind":"keyword","text":"finish","line":27,"col":9}
+{"kind":"name","text":"with","line":27,"col":16}
+{"kind":"text","text":"Đã gỡ: ","line":27,"col":21}
+{"kind":"symbol","text":"+","line":27,"col":31}
+{"kind":"name","text":"reason","line":27,"col":33}
+{"kind":"newline","text":"","line":27,"col":39}
+{"kind":"dedent","text":"","line":30,"col":5}
+{"kind":"keyword","text":"otherwise","line":30,"col":5}
+{"kind":"symbol","text":":","line":30,"col":14}
+{"kind":"newline","text":"","line":30,"col":15}
+{"kind":"indent","text":"","line":31,"col":1}
+{"kind":"keyword","text":"finish","line":31,"col":9}
+{"kind":"newline","text":"","line":31,"col":15}
+{"kind":"dedent","text":"","line":34,"col":1}
+{"kind":"dedent","text":"","line":34,"col":1}
+{"kind":"keyword","text":"test","line":34,"col":1}
+{"kind":"text","text":"a friendly comment is published","line":34,"col":6}
+{"kind":"symbol","text":":","line":34,"col":39}
+{"kind":"newline","text":"","line":34,"col":40}
+{"kind":"indent","text":"","line":35,"col":1}
+{"kind":"name","text":"comment","line":35,"col":5}
+{"kind":"symbol","text":":","line":35,"col":12}
+{"kind":"text","text":"Công thức hay quá, tối qua mình làm thử rồi!","line":35,"col":14}
+{"kind":"newline","text":"","line":35,"col":60}
+{"kind":"keyword","text":"pretend","line":36,"col":5}
+{"kind":"name","text":"decision","line":36,"col":13}
+{"kind":"keyword","text":"is","line":36,"col":22}
+{"kind":"name","text":"fine","line":36,"col":25}
+{"kind":"newline","text":"","line":36,"col":29}
+{"kind":"keyword","text":"expect","line":37,"col":5}
+{"kind":"name","text":"steps","line":37,"col":12}
+{"kind":"symbol","text":":","line":37,"col":17}
+{"kind":"name","text":"decision","line":37,"col":19}
+{"kind":"newline","text":"","line":37,"col":27}
+{"kind":"keyword","text":"expect","line":38,"col":5}
+{"kind":"name","text":"result","line":38,"col":12}
+{"kind":"symbol","text":":","line":38,"col":18}
+{"kind":"text","text":"Đã đăng","line":38,"col":20}
+{"kind":"newline","text":"","line":38,"col":29}
+{"kind":"dedent","text":"","line":40,"col":1}
+{"kind":"keyword","text":"test","line":40,"col":1}
+{"kind":"text","text":"an unclear comment goes to a person with a reason","line":40,"col":6}
+{"kind":"symbol","text":":","line":40,"col":57}
+{"kind":"newline","text":"","line":40,"col":58}
+{"kind":"indent","text":"","line":41,"col":1}
+{"kind":"name","text":"comment","line":41,"col":5}
+{"kind":"symbol","text":":","line":41,"col":12}
+{"kind":"text","text":"Chị Lan ở quầy hôm nay nhiệt tình THẬT SỰ luôn đó...","line":41,"col":14}
+{"kind":"newline","text":"","line":41,"col":68}
+{"kind":"keyword","text":"pretend","line":42,"col":5}
+{"kind":"name","text":"decision","line":42,"col":13}
+{"kind":"keyword","text":"is","line":42,"col":22}
+{"kind":"text","text":"needs a person","line":42,"col":25}
+{"kind":"newline","text":"","line":42,"col":41}
+{"kind":"keyword","text":"pretend","line":43,"col":5}
+{"kind":"name","text":"note","line":43,"col":13}
+{"kind":"keyword","text":"is","line":43,"col":18}
+{"kind":"text","text":"Có thể là mỉa mai, và có nêu tên nhân viên.","line":43,"col":21}
+{"kind":"newline","text":"","line":43,"col":66}
+{"kind":"keyword","text":"expect","line":44,"col":5}
+{"kind":"name","text":"steps","line":44,"col":12}
+{"kind":"symbol","text":":","line":44,"col":17}
+{"kind":"name","text":"decision","line":44,"col":19}
+{"kind":"symbol","text":",","line":44,"col":27}
+{"kind":"name","text":"note","line":44,"col":29}
+{"kind":"newline","text":"","line":44,"col":33}
+{"kind":"keyword","text":"expect","line":45,"col":5}
+{"kind":"name","text":"result","line":45,"col":12}
+{"kind":"symbol","text":":","line":45,"col":18}
+{"kind":"text","text":"Chuyển người kiểm duyệt: Có thể là mỉa mai, và có nêu tên nhân viên.","line":45,"col":20}
+{"kind":"newline","text":"","line":45,"col":90}
+{"kind":"dedent","text":"","line":47,"col":1}
+{"kind":"keyword","text":"test","line":47,"col":1}
+{"kind":"text","text":"an abusive comment is removed with a reason","line":47,"col":6}
+{"kind":"symbol","text":":","line":47,"col":51}
+{"kind":"newline","text":"","line":47,"col":52}
+{"kind":"indent","text":"","line":48,"col":1}
+{"kind":"name","text":"comment","line":48,"col":5}
+{"kind":"symbol","text":":","line":48,"col":12}
+{"kind":"text","text":"Cả đám ngu hết, tôi biết nhà mấy người ở đâu đấy","line":48,"col":14}
+{"kind":"newline","text":"","line":48,"col":64}
+{"kind":"keyword","text":"pretend","line":49,"col":5}
+{"kind":"name","text":"decision","line":49,"col":13}
+{"kind":"keyword","text":"is","line":49,"col":22}
+{"kind":"name","text":"remove","line":49,"col":25}
+{"kind":"newline","text":"","line":49,"col":31}
+{"kind":"keyword","text":"pretend","line":50,"col":5}
+{"kind":"name","text":"reason","line":50,"col":13}
+{"kind":"keyword","text":"is","line":50,"col":20}
+{"kind":"text","text":"Bình luận bị gỡ vì có lời đe dọa.","line":50,"col":23}
+{"kind":"newline","text":"","line":50,"col":58}
+{"kind":"keyword","text":"expect","line":51,"col":5}
+{"kind":"name","text":"steps","line":51,"col":12}
+{"kind":"symbol","text":":","line":51,"col":17}
+{"kind":"name","text":"decision","line":51,"col":19}
+{"kind":"symbol","text":",","line":51,"col":27}
+{"kind":"name","text":"reason","line":51,"col":29}
+{"kind":"newline","text":"","line":51,"col":35}
+{"kind":"keyword","text":"expect","line":52,"col":5}
+{"kind":"name","text":"result","line":52,"col":12}
+{"kind":"symbol","text":":","line":52,"col":18}
+{"kind":"text","text":"Đã gỡ: Bình luận bị gỡ vì có lời đe dọa.","line":52,"col":20}
+{"kind":"newline","text":"","line":52,"col":62}
+{"kind":"dedent","text":"","line":54,"col":1}
+{"kind":"keyword","text":"test","line":54,"col":1}
+{"kind":"text","text":"an answer outside the list goes to a person","line":54,"col":6}
+{"kind":"symbol","text":":","line":54,"col":51}
+{"kind":"newline","text":"","line":54,"col":52}
+{"kind":"indent","text":"","line":55,"col":1}
+{"kind":"name","text":"comment","line":55,"col":5}
+{"kind":"symbol","text":":","line":55,"col":12}
+{"kind":"text","text":"???","line":55,"col":14}
+{"kind":"newline","text":"","line":55,"col":19}
+{"kind":"keyword","text":"pretend","line":56,"col":5}
+{"kind":"name","text":"decision","line":56,"col":13}
+{"kind":"keyword","text":"is","line":56,"col":22}
+{"kind":"text","text":"không rõ","line":56,"col":25}
+{"kind":"newline","text":"","line":56,"col":35}
+{"kind":"keyword","text":"expect","line":57,"col":5}
+{"kind":"name","text":"steps","line":57,"col":12}
+{"kind":"symbol","text":":","line":57,"col":17}
+{"kind":"name","text":"decision","line":57,"col":19}
+{"kind":"newline","text":"","line":57,"col":27}
+{"kind":"keyword","text":"expect","line":58,"col":5}
+{"kind":"name","text":"result","line":58,"col":12}
+{"kind":"symbol","text":":","line":58,"col":18}
+{"kind":"keyword","text":"missing","line":58,"col":20}
+{"kind":"newline","text":"","line":58,"col":27}
+{"kind":"dedent","text":"","line":59,"col":1}
+{"kind":"eof","text":"","line":59,"col":1}

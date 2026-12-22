@@ -149,10 +149,9 @@ pub fn selfhost() -> &'static Selfhost {
 static WHOLE: OnceLock<(Project, Vec<Diagnostic>)> = OnceLock::new();
 
 /// The selfhost project with every tree, made the first time it is
-/// needed, and the problems the Rust loader, lexer and parser found in it
-/// (none). Its trees are the ones built into prom ([`PREBUILT`]); a file
-/// whose text is not the one they were read from (never, in a binary built
-/// by cargo) is read again with the Rust lexer and parser.
+/// needed, and the problems found in it (none). Its trees are the ones
+/// built into prom ([`PREBUILT`]), read by the prom parser when prom was
+/// built, and so are its types.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn whole() -> &'static Project {
     &whole_and_problems().0
@@ -161,8 +160,36 @@ pub fn whole() -> &'static Project {
 #[cfg(not(target_arch = "wasm32"))]
 fn whole_and_problems() -> &'static (Project, Vec<Diagnostic>) {
     WHOLE.get_or_init(|| {
-        project::from_memory_cached(SOURCES, &ParseCache::prebuilt(PREBUILT), Path::new(""))
+        let (p, problems) =
+            project::from_memory_cached(SOURCES, &ParseCache::prebuilt(PREBUILT), Path::new(""));
+        // Lowered, when it is (a run that leaves the typed engines, no
+        // typed program linked into prom), with the types the prom checker
+        // gave of the selfhost programs when prom was built: neither the
+        // Rust parser nor the Rust checker is needed (spec/typed.md §6.60).
+        if let Some(typing) = prebuilt_typing(PREBUILT) {
+            p.shapes.give_typing(typing);
+        }
+        p.shapes.type_with(crate::prom_types::carried);
+        (p, problems)
     })
+}
+
+/// What the prom checker gave of the selfhost programs' types when prom
+/// was built (`checked.typing`), after their trees in `trees`
+/// ([`linking::build`] writes it).
+#[cfg(not(target_arch = "wasm32"))]
+fn prebuilt_typing(trees: &[u8]) -> Option<Value> {
+    let mut r = cache::bytes::Reader::new(trees);
+    for _ in 0..r.len()? {
+        let n = r.len()?;
+        r.bytes(n)?;
+        for _ in 0..r.len()? {
+            let n = r.len()?;
+            r.bytes(n)?;
+        }
+    }
+    let n = r.len()?;
+    cache::value_codec::decode(r.bytes(n)?)
 }
 
 /// The parts of [`IMAGE`] ([`linking::build`] writes them): the trees of
@@ -270,19 +297,41 @@ pub fn has_linked_code() -> bool {
 /// The engine the selfhost programs run on (spec/typed.md §6.55): their
 /// machine code linked into prom, whatever engine runs the program they
 /// read (`PROM_ENGINE` and `--native` choose the engine of the user's
-/// program, not of prom's own front end); else, with
+/// program, not of prom's own front end); in a binary with their typed
+/// program linked but not their machine code (built without `native`),
+/// the typed VM, whatever the program's engine (§6.60); else, with
 /// `PROM_SELFHOST_LINKED=0`, when blocks are counted, or in a binary
-/// without that code, the engine of the program.
+/// without either, the engine of the program.
 pub(crate) fn engine() -> Engine {
     // In the browser playground, the typed VM, whatever engine runs the
     // program they read (spec/typed.md §6.59).
     #[cfg(target_arch = "wasm32")]
     return Engine::Vm;
     #[cfg(not(target_arch = "wasm32"))]
-    match has_linked_code() && linked_wanted() && Engine::Native.takes_typed() {
-        true => Engine::Native,
-        false => Engine::default_engine(),
+    return native_engine();
+}
+
+/// [`engine`] where there are threads and linked programs.
+#[cfg(not(target_arch = "wasm32"))]
+fn native_engine() -> Engine {
+    if linked_wanted() && Engine::Vm.takes_typed() {
+        if has_linked_code() {
+            return Engine::Native;
+        }
+        if has_linked_program() {
+            return Engine::Vm;
+        }
     }
+    Engine::default_engine()
+}
+
+/// Whether this binary has the selfhost programs' typed program linked
+/// into it, every flow of it typed (spec/typed.md §6.50): every 64-bit
+/// little-endian target, with or without `native`.
+#[cfg(not(target_arch = "wasm32"))]
+fn has_linked_program() -> bool {
+    static HAS: OnceLock<bool> = OnceLock::new();
+    *HAS.get_or_init(|| linked_image().is_some_and(|i| i.all_typed))
 }
 
 /// A runtime of the selfhost programs, on their engine ([`engine`]).
@@ -350,24 +399,29 @@ fn load_selfhost() -> Selfhost {
             // gives by name in the image ([`Selfhost::decl_of`],
             // spec/typed.md §6.53). The declarations of the selfhost
             // sources have no syntax errors (tested), so none are left
-            // unsaid; bytes that are not whole (never) give the file's tree
-            // read again.
+            // unsaid; bytes that are not whole (never) stop the process.
             let cf = config();
             let (p, problems) = project::from_memory_trees(
                 SOURCES,
                 &|path, id| {
                     let at = SOURCES.iter().position(|(p, _)| *p == path)?;
-                    let (bytes, text) = (*i.skeleton.get(at)?, SOURCES[at].1);
+                    let (bytes, text_len) = (*i.skeleton.get(at)?, SOURCES[at].1.len());
                     Some((
                         project::Ast::lazy(move || match cache::decode_part(id, bytes) {
                             Some((tree, _)) => tree,
-                            None => cache::parse(id, text).0,
+                            None => panic!(
+                                "the trees linked into prom are whole ({text_len} bytes of source)"
+                            ),
                         }),
                         vec![],
                     ))
                 },
                 cf,
             );
+            // Never lowered (every flow is in the program linked into
+            // prom; one that leaves it runs on [`whole`]): if it were, the
+            // types would be asked of what it carries, which is nothing.
+            p.shapes.type_with(crate::prom_types::carried);
             (Box::leak(Box::new(p)), problems)
         }
         _ => {
@@ -434,7 +488,7 @@ fn load_selfhost() -> Selfhost {
 /// The types lowering takes, in the browser playground, for a project
 /// whose check gave none: one with errors, which is never run, so none.
 #[cfg(target_arch = "wasm32")]
-fn types_again(_: &Project) -> crate::types::Types {
+pub(crate) fn types_again(_: &Project) -> crate::types::Types {
     crate::types::Types::default()
 }
 
@@ -1722,10 +1776,49 @@ fn types_again(p: &Project) -> crate::types::Types {
     });
     match out {
         Ok(types) => types,
-        Err(e) => {
-            no_types(&e);
-            crate::check::types(p)
-        }
+        Err(e) => panic!("the types of the checker written in prom: {e}"),
+    }
+}
+
+/// The document `prom check --json` prints for `p`, a project loaded some
+/// other way than by a command (a library's caller, a test), from the
+/// checker written in prom, keeping nothing; its folder shown as `.`.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn check_project(p: &Project) -> Result<Json, String> {
+    on_large_stack(|| Session::once().check(p, &[], "."))
+}
+
+/// The problems the checker written in prom finds in `p` (its syntax errors
+/// included), in the order `prom check` shows them ([`check_project`]); a
+/// check that fails is one problem in no file.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn problems_of(p: &Project) -> Vec<Diagnostic> {
+    match check_project(p) {
+        Ok(doc) => diagnostics(p, &doc),
+        Err(e) => vec![Diagnostic::error(
+            "E0000",
+            Span::new(FileId(u32::MAX), 0, 0),
+            format!("the checker written in prom failed: {e}"),
+        )],
+    }
+}
+
+/// The types lowering takes for `p`, a project read some other way than
+/// by a command's front end (a library's caller, a test): the prom
+/// checker run on it, asked for them, keeping nothing (spec/typed.md
+/// §6.60). What [`Runtime::checked_types`] takes when nothing else was
+/// said. A project it cannot type (never, but for a bug) stops the process.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn types_of_project(p: &Project) -> crate::types::Types {
+    let out = on_large_stack(|| {
+        let mut s = Session::once().typing(true);
+        s.check(p, &[], "")?;
+        let typing = s.take_typing().ok_or("the prom checker gave no types")?;
+        crate::prom_types::types(p, &typing)
+    });
+    match out {
+        Ok(types) => types,
+        Err(e) => panic!("the types of the checker written in prom: {e}"),
     }
 }
 
@@ -1751,7 +1844,8 @@ pub fn types_of(p: &Project) -> Option<crate::types::Types> {
 }
 
 /// The prom checker's types could not be read (never, but for a bug): a
-/// debug build says so and stops; a release build takes the Rust checker's.
+/// debug build says so and stops; a release build runs the prom checker
+/// again ([`types_again`]).
 fn no_types(e: &str) {
     if cfg!(debug_assertions) || std::env::var_os("PROM_TYPES_STRICT").is_some() {
         panic!("the types of the checker written in prom: {e}");
@@ -1997,6 +2091,94 @@ fn read_trees(p: &Project) -> Result<Trees, String> {
             })
             .collect()
     })
+}
+
+/// What the lexer written in prom gives for `source` (`lexer.lexed_of`):
+/// its `tokens` and its errors (`problems`). `prom tokens` prints it.
+pub fn lexed(source: &str) -> Result<Value, String> {
+    let inputs = vec![("source", Value::text(source))];
+    #[cfg(target_arch = "wasm32")]
+    return run_once(selfhost().lexer, "lexed_of", inputs);
+    #[cfg(not(target_arch = "wasm32"))]
+    on_large_stack(|| Session::once().run(selfhost().lexer, "lexed_of", inputs))
+}
+
+/// What the parser written in prom gives for `source` (`parser.read_of`),
+/// read once, kept nowhere: its `tokens`, its `tree` and its syntax errors
+/// (`problems`). `prom ast` prints it.
+pub fn read_once(source: &str) -> Result<Value, String> {
+    #[cfg(target_arch = "wasm32")]
+    return run_once(
+        selfhost().parser,
+        "read_of",
+        vec![("source", Value::text(source))],
+    );
+    #[cfg(not(target_arch = "wasm32"))]
+    on_large_stack(|| Session::once().read(source))
+}
+
+/// The tree and syntax errors of `text`, the file `id`, as the lexer and
+/// parser written in prom read it, without a cache: what
+/// [`cache::parse`] gives (spec/typed.md §6.60). A file whose tree cannot
+/// be read back has an empty one, its syntax errors still given.
+pub fn parse(id: FileId, text: &str) -> (crate::ast::File, Vec<Diagnostic>) {
+    let source = SourceFile::new(std::path::PathBuf::new(), text.to_string());
+    match read_once(text) {
+        Ok(read) => {
+            let diags = problems(&source, id, &read);
+            let tree = tree_of(&source, id, &read).unwrap_or_default();
+            (tree, diags)
+        }
+        Err(e) => (
+            crate::ast::File::default(),
+            vec![Diagnostic::error(
+                "E0000",
+                Span::new(id, 0, 0),
+                format!("the parser written in prom failed: {e}"),
+            )],
+        ),
+    }
+}
+
+/// The errors in what `lexer.lexed_of` or `parser.read_of` gave for
+/// `source` (its `problems`, `problem` records of `selfhost/lexer.prom`),
+/// as diagnostics in the file `id`, in the order they were found.
+pub fn problems(source: &SourceFile, id: FileId, read: &Value) -> Vec<Diagnostic> {
+    let doc = match read {
+        Value::Record(r) => r.get("problems").map(Value::to_json).unwrap_or_default(),
+        _ => Json::Null,
+    };
+    let number = |d: &Json, k: &str| d[k].as_u64().unwrap_or(1) as usize;
+    doc.as_array()
+        .into_iter()
+        .flatten()
+        .map(|d| {
+            let start = source.offset(number(d, "line"), number(d, "col"));
+            let end = source.offset(number(d, "end_line"), number(d, "end_col"));
+            let code = d["code"].as_str().unwrap_or_default();
+            Diagnostic {
+                // The syntax warnings (W0120, an old call) are the codes
+                // that start with `W`, as everywhere.
+                severity: match code.starts_with('W') {
+                    true => Severity::Warning,
+                    false => Severity::Error,
+                },
+                code: crate::diag::static_code(code),
+                message: d["message"].as_str().unwrap_or_default().to_string(),
+                span: Span::new(id, start, end.max(start)),
+                label: d["label"]
+                    .as_str()
+                    .filter(|l| !l.is_empty())
+                    .map(String::from),
+                notes: d["notes"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|n| n.as_str().map(String::from))
+                    .collect(),
+            }
+        })
+        .collect()
 }
 
 /// The tree of a file from what `parser.read_of` gives for it, as the Rust
@@ -2531,10 +2713,12 @@ pub mod linking {
 
     /// The trees of the `.prom` files of `p` (the selfhost project, read by
     /// the prom parser), in the format of [`ParseCache::prebuilt`]: for
-    /// each file, its text and the bytes of its tree in parts of about 16
-    /// KB (`ast_codec::encode_parts`), decoded on threads.
+    /// each file, a hash of its text (`cache::hash128`) and the bytes of its
+    /// tree in parts of about 16 KB (`ast_codec::encode_parts`), decoded on
+    /// threads; then the typing the prom checker gave for the project
+    /// ([`prebuilt_typing`]).
     #[cfg(not(target_arch = "wasm32"))]
-    fn trees(p: &Project) -> Vec<u8> {
+    fn trees(p: &Project, typing: &Value) -> Vec<u8> {
         let mut entries = vec![];
         for (at, (path, text)) in SOURCES.iter().enumerate() {
             if !path.ends_with(".prom") {
@@ -2550,13 +2734,20 @@ pub mod linking {
         let mut w = cache::bytes::Writer::default();
         w.len(entries.len());
         for (text, parts) in &entries {
-            w.str(text);
+            let hash = cache::hash128(&[text.as_bytes()]).to_le_bytes();
+            w.len(hash.len());
+            w.buf.extend_from_slice(&hash);
             w.len(parts.len());
             for part in parts {
                 w.len(part.len());
                 w.buf.extend_from_slice(part);
             }
         }
+        // Then what the prom checker gave of their types (`checked.typing`,
+        // spec/typed.md §6.56): what [`whole`] is lowered with.
+        let typing = cache::value_codec::encode(typing).unwrap_or_default();
+        w.len(typing.len());
+        w.buf.extend_from_slice(&typing);
         w.buf
     }
 
@@ -2629,7 +2820,7 @@ pub mod linking {
                 started.elapsed().as_millis()
             ));
         }
-        let all_trees = trees(&whole);
+        let all_trees = trees(&whole, &typing);
         let types = crate::prom_types::types(&whole, &typing)
             .map_err(|e| format!("the selfhost programs' types: {e}"))?;
         drop(typing);
@@ -2739,7 +2930,8 @@ mod tests {
     use super::*;
 
     /// Every `.prom` file of the selfhost project has its tree built into
-    /// prom, and it is the tree the Rust parser gives for it now.
+    /// prom, and it is the tree the parser written in prom gives for it now
+    /// (`cache::parse`).
     #[test]
     fn the_prebuilt_trees_are_the_parsers() {
         let cache = ParseCache::prebuilt(PREBUILT);
@@ -2860,17 +3052,27 @@ mod tests {
         assert_eq!(sources_hash(), cache::hash128(&parts) as u64);
     }
 
-    /// A text the trees were not read from is read by the parser.
+    /// A text the trees were not read from has none: only the selfhost
+    /// programs are read from trees built into prom, and no parser is run
+    /// for another text (spec/typed.md §6.60).
     #[test]
-    fn another_text_is_parsed() {
+    #[should_panic(expected = "a text without a tree built into prom")]
+    fn another_text_has_no_tree() {
         let cache = ParseCache::prebuilt(PREBUILT);
-        let text = "flow main\n  finish 1\n";
-        let (tree, _) = cache.parse(Path::new(""), FileId(3), text);
-        assert_eq!(cache.stats(), (0, 1));
-        assert!(cache::same_tree(
-            FileId(3),
-            &tree,
-            &cache::parse(FileId(3), text).0
-        ));
+        let _ = cache.parse(Path::new(""), FileId(3), "flow main\n  finish 1\n");
+    }
+
+    /// The selfhost project with every tree is lowered with the types built
+    /// into prom with its trees: the prom checker's, the same as it gives
+    /// for the project now (spec/typed.md §6.60).
+    #[test]
+    fn the_prebuilt_types_are_the_checkers() {
+        let typing = prebuilt_typing(PREBUILT).expect("the types built into prom");
+        let p = whole();
+        let built = crate::prom_types::types(p, &typing).expect("types for the trees");
+        let now = types_of_project(p);
+        assert!(crate::prom_types::same_table(&built, &now));
+        let d = crate::prom_types::differences(p, &built, &now);
+        assert!(d.is_empty(), "{}", d.join("\n"));
     }
 }

@@ -1,0 +1,7 @@
+error[E0109]: `ask summary` has no prompt
+ --> tests/fixtures/errors/ask_no_prompt.prom:3:9
+  |
+3 |     ask summary, answer is text:
+  |         ^^^^^^^
+  = note: write the prompt as an indented block under the `ask` line
+

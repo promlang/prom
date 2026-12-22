@@ -1,0 +1,151 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 14,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "flow",
+      "line": 5,
+      "col": 1,
+      "end_line": 13,
+      "end_col": 24,
+      "name": "f",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 5,
+          "col": 8,
+          "end_line": 5,
+          "end_col": 23,
+          "name": "message",
+          "type": {
+            "kind": "named_type",
+            "line": 5,
+            "col": 19,
+            "end_line": 5,
+            "end_col": 23,
+            "name": "text"
+          }
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 5,
+        "col": 31,
+        "end_line": 5,
+        "end_col": 35,
+        "name": "text"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "together",
+          "line": 6,
+          "col": 5,
+          "end_line": 12,
+          "end_col": 32,
+          "branches": [
+            {
+              "kind": "ask",
+              "line": 7,
+              "col": 9,
+              "end_line": 8,
+              "end_col": 23,
+              "name": "summary",
+              "about": null,
+              "answer": {
+                "kind": "named_type",
+                "line": 7,
+                "col": 32,
+                "end_line": 7,
+                "end_col": 36,
+                "name": "text"
+              },
+              "using": null,
+              "with": [],
+              "prompt": "Summarize."
+            },
+            {
+              "kind": "ask",
+              "line": 9,
+              "col": 9,
+              "end_line": 10,
+              "end_col": 46,
+              "name": "tone",
+              "about": [
+                {
+                  "kind": "name",
+                  "line": 9,
+                  "col": 24,
+                  "end_line": 9,
+                  "end_col": 31,
+                  "name": "summary"
+                }
+              ],
+              "answer": {
+                "kind": "named_type",
+                "line": 9,
+                "col": 43,
+                "end_line": 9,
+                "end_col": 47,
+                "name": "text"
+              },
+              "using": null,
+              "with": [],
+              "prompt": "Describe the tone of the summary."
+            },
+            {
+              "kind": "set",
+              "line": 11,
+              "col": 9,
+              "end_line": 11,
+              "end_col": 31,
+              "name": "summary",
+              "value": {
+                "kind": "text",
+                "line": 11,
+                "col": 24,
+                "end_line": 11,
+                "end_col": 31,
+                "value": "again"
+              }
+            },
+            {
+              "kind": "finish",
+              "line": 12,
+              "col": 9,
+              "end_line": 12,
+              "end_col": 32,
+              "value": {
+                "kind": "text",
+                "line": 12,
+                "col": 21,
+                "end_line": 12,
+                "end_col": 32,
+                "value": "too early"
+              }
+            }
+          ]
+        },
+        {
+          "kind": "finish",
+          "line": 13,
+          "col": 5,
+          "end_line": 13,
+          "end_col": 24,
+          "value": {
+            "kind": "name",
+            "line": 13,
+            "col": 17,
+            "end_line": 13,
+            "end_col": 24,
+            "name": "summary"
+          }
+        }
+      ]
+    }
+  ]
+}

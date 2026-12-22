@@ -1,0 +1,378 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 19,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "flow",
+      "line": 4,
+      "col": 1,
+      "end_line": 18,
+      "end_col": 18,
+      "name": "f",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 4,
+          "col": 8,
+          "end_line": 4,
+          "end_col": 29,
+          "name": "items",
+          "type": {
+            "kind": "list_type",
+            "line": 4,
+            "col": 17,
+            "end_line": 4,
+            "end_col": 29,
+            "item": {
+              "kind": "named_type",
+              "line": 4,
+              "col": 25,
+              "end_line": 4,
+              "end_col": 29,
+              "name": "text"
+            }
+          }
+        },
+        {
+          "kind": "input",
+          "line": 4,
+          "col": 34,
+          "end_line": 4,
+          "end_col": 56,
+          "name": "given",
+          "type": {
+            "kind": "table_type",
+            "line": 4,
+            "col": 43,
+            "end_line": 4,
+            "end_col": 56,
+            "item": {
+              "kind": "named_type",
+              "line": 4,
+              "col": 52,
+              "end_line": 4,
+              "end_col": 56,
+              "name": "text"
+            }
+          }
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 4,
+        "col": 64,
+        "end_line": 4,
+        "end_col": 68,
+        "name": "text"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "set_entry",
+          "line": 5,
+          "col": 5,
+          "end_line": 5,
+          "end_col": 24,
+          "table": "items",
+          "key": {
+            "kind": "integer",
+            "line": 5,
+            "col": 15,
+            "end_line": 5,
+            "end_col": 16,
+            "value": 1
+          },
+          "value": {
+            "kind": "text",
+            "line": 5,
+            "col": 21,
+            "end_line": 5,
+            "end_col": 24,
+            "value": "x"
+          }
+        },
+        {
+          "kind": "remove",
+          "line": 6,
+          "col": 5,
+          "end_line": 6,
+          "end_col": 26,
+          "key": {
+            "kind": "text",
+            "line": 6,
+            "col": 12,
+            "end_line": 6,
+            "end_col": 15,
+            "value": "x"
+          },
+          "table": "items"
+        },
+        {
+          "kind": "if",
+          "line": 7,
+          "col": 5,
+          "end_line": 8,
+          "end_col": 24,
+          "condition": {
+            "kind": "has",
+            "line": 7,
+            "col": 8,
+            "end_line": 7,
+            "end_col": 21,
+            "value": {
+              "kind": "name",
+              "line": 7,
+              "col": 8,
+              "end_line": 7,
+              "end_col": 13,
+              "name": "items"
+            },
+            "key": {
+              "kind": "text",
+              "line": 7,
+              "col": 18,
+              "end_line": 7,
+              "end_col": 21,
+              "value": "x"
+            }
+          },
+          "body": [
+            {
+              "kind": "finish",
+              "line": 8,
+              "col": 9,
+              "end_line": 8,
+              "end_col": 24,
+              "value": {
+                "kind": "text",
+                "line": 8,
+                "col": 21,
+                "end_line": 8,
+                "end_col": 24,
+                "value": "a"
+              }
+            }
+          ],
+          "else_body": null
+        },
+        {
+          "kind": "set_entry",
+          "line": 9,
+          "col": 5,
+          "end_line": 9,
+          "end_col": 26,
+          "table": "given",
+          "key": {
+            "kind": "text",
+            "line": 9,
+            "col": 15,
+            "end_line": 9,
+            "end_col": 18,
+            "value": "a"
+          },
+          "value": {
+            "kind": "text",
+            "line": 9,
+            "col": 23,
+            "end_line": 9,
+            "end_col": 26,
+            "value": "b"
+          }
+        },
+        {
+          "kind": "remove",
+          "line": 10,
+          "col": 5,
+          "end_line": 10,
+          "end_col": 28,
+          "key": {
+            "kind": "text",
+            "line": 10,
+            "col": 12,
+            "end_line": 10,
+            "end_col": 15,
+            "value": "a"
+          },
+          "table": "nowhere"
+        },
+        {
+          "kind": "set",
+          "line": 11,
+          "col": 5,
+          "end_line": 11,
+          "end_col": 27,
+          "name": "t",
+          "value": {
+            "kind": "new_table",
+            "line": 11,
+            "col": 14,
+            "end_line": 11,
+            "end_col": 27,
+            "item": {
+              "kind": "named_type",
+              "line": 11,
+              "col": 23,
+              "end_line": 11,
+              "end_col": 27,
+              "name": "text"
+            }
+          }
+        },
+        {
+          "kind": "set_entry",
+          "line": 12,
+          "col": 5,
+          "end_line": 12,
+          "end_col": 20,
+          "table": "t",
+          "key": {
+            "kind": "integer",
+            "line": 12,
+            "col": 11,
+            "end_line": 12,
+            "end_col": 12,
+            "value": 1
+          },
+          "value": {
+            "kind": "text",
+            "line": 12,
+            "col": 17,
+            "end_line": 12,
+            "end_col": 20,
+            "value": "b"
+          }
+        },
+        {
+          "kind": "set_entry",
+          "line": 13,
+          "col": 5,
+          "end_line": 13,
+          "end_col": 20,
+          "table": "t",
+          "key": {
+            "kind": "text",
+            "line": 13,
+            "col": 11,
+            "end_line": 13,
+            "end_col": 14,
+            "value": "a"
+          },
+          "value": {
+            "kind": "integer",
+            "line": 13,
+            "col": 19,
+            "end_line": 13,
+            "end_col": 20,
+            "value": 2
+          }
+        },
+        {
+          "kind": "set_entry",
+          "line": 14,
+          "col": 5,
+          "end_line": 14,
+          "end_col": 26,
+          "table": "t",
+          "key": {
+            "kind": "text",
+            "line": 14,
+            "col": 11,
+            "end_line": 14,
+            "end_col": 14,
+            "value": "b"
+          },
+          "value": {
+            "kind": "missing",
+            "line": 14,
+            "col": 19,
+            "end_line": 14,
+            "end_col": 26
+          }
+        },
+        {
+          "kind": "for_each",
+          "line": 15,
+          "col": 5,
+          "end_line": 16,
+          "end_col": 22,
+          "variable": "k",
+          "in": {
+            "kind": "name",
+            "line": 15,
+            "col": 19,
+            "end_line": 15,
+            "end_col": 20,
+            "name": "t"
+          },
+          "body": [
+            {
+              "kind": "finish",
+              "line": 16,
+              "col": 9,
+              "end_line": 16,
+              "end_col": 22,
+              "value": {
+                "kind": "name",
+                "line": 16,
+                "col": 21,
+                "end_line": 16,
+                "end_col": 22,
+                "name": "k"
+              }
+            }
+          ]
+        },
+        {
+          "kind": "set",
+          "line": 17,
+          "col": 5,
+          "end_line": 17,
+          "end_col": 20,
+          "name": "v",
+          "value": {
+            "kind": "index",
+            "line": 17,
+            "col": 14,
+            "end_line": 17,
+            "end_col": 20,
+            "value": {
+              "kind": "name",
+              "line": 17,
+              "col": 14,
+              "end_line": 17,
+              "end_col": 15,
+              "name": "t"
+            },
+            "index": {
+              "kind": "text",
+              "line": 17,
+              "col": 16,
+              "end_line": 17,
+              "end_col": 19,
+              "value": "a"
+            }
+          }
+        },
+        {
+          "kind": "finish",
+          "line": 18,
+          "col": 5,
+          "end_line": 18,
+          "end_col": 18,
+          "value": {
+            "kind": "name",
+            "line": 18,
+            "col": 17,
+            "end_line": 18,
+            "end_col": 18,
+            "name": "v"
+          }
+        }
+      ]
+    }
+  ]
+}

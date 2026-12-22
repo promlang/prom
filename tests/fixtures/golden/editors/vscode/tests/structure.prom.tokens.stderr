@@ -1,0 +1,24 @@
+error[E0007]: unknown escape sequence
+  --> editors/vscode/tests/structure.prom:68:40
+   |
+68 |     finish with "a\"b\\c\n\t\r\u{1F600}\q"
+   |                                        ^^
+
+error[E0007]: unknown escape sequence
+  --> editors/vscode/tests/structure.prom:76:45
+   |
+76 |     set l to "a backslash at the end goes on\
+   |                                             ^
+
+error[E0006]: unterminated string
+  --> editors/vscode/tests/structure.prom:76:14
+   |
+76 |     set l to "a backslash at the end goes on\
+   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ string starts here
+
+error[E0006]: unterminated string
+  --> editors/vscode/tests/structure.prom:78:17
+   |
+78 | on the next line" + 1
+   |                 ^^^^^ string starts here
+

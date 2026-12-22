@@ -1,0 +1,14 @@
+error[E0118]: put `w with ...` in parentheses here
+  --> tests/fixtures/errors/update_needs_parentheses.prom:10:31
+   |
+10 |     set bad to run go with w: w with depth: 3
+   |                               ^^^^^^ it is not clear where its last field ends
+   = note: write `(w with field: value)`; without parentheses, `with` stands only at the start of a whole value, as in `set w to w with field: value`
+
+error[E0118]: put `w with ...` in parentheses here
+  --> tests/fixtures/errors/update_needs_parentheses.prom:11:19
+   |
+11 |     set worse to [w with depth: 4]
+   |                   ^^^^^^ it is not clear where its last field ends
+   = note: write `(w with field: value)`; without parentheses, `with` stands only at the start of a whole value, as in `set w to w with field: value`
+

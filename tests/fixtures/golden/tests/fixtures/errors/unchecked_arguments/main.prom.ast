@@ -1,0 +1,498 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 28,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "choice_type",
+      "line": 7,
+      "col": 1,
+      "end_line": 9,
+      "end_col": 8,
+      "name": "mood",
+      "options": [
+        {
+          "kind": "option",
+          "line": 8,
+          "col": 5,
+          "end_line": 8,
+          "end_col": 10,
+          "name": "happy",
+          "description": null,
+          "fields": null
+        },
+        {
+          "kind": "option",
+          "line": 9,
+          "col": 5,
+          "end_line": 9,
+          "end_col": 8,
+          "name": "sad",
+          "description": null,
+          "fields": null
+        }
+      ]
+    },
+    {
+      "kind": "choice_type",
+      "line": 11,
+      "col": 1,
+      "end_line": 14,
+      "end_col": 10,
+      "name": "node",
+      "options": [
+        {
+          "kind": "option",
+          "line": 12,
+          "col": 5,
+          "end_line": 13,
+          "end_col": 22,
+          "name": "leaf",
+          "description": null,
+          "fields": [
+            {
+              "kind": "field_decl",
+              "line": 13,
+              "col": 9,
+              "end_line": 13,
+              "end_col": 22,
+              "name": "size",
+              "type": {
+                "kind": "named_type",
+                "line": 13,
+                "col": 15,
+                "end_line": 13,
+                "end_col": 22,
+                "name": "integer"
+              },
+              "optional": false,
+              "description": null
+            }
+          ]
+        },
+        {
+          "kind": "option",
+          "line": 14,
+          "col": 5,
+          "end_line": 14,
+          "end_col": 10,
+          "name": "empty",
+          "description": null,
+          "fields": null
+        }
+      ]
+    },
+    {
+      "kind": "flow",
+      "line": 16,
+      "col": 1,
+      "end_line": 21,
+      "end_col": 24,
+      "name": "f",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 16,
+          "col": 8,
+          "end_line": 16,
+          "end_col": 23,
+          "name": "message",
+          "type": {
+            "kind": "named_type",
+            "line": 16,
+            "col": 19,
+            "end_line": 16,
+            "end_col": 23,
+            "name": "text"
+          }
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 16,
+        "col": 31,
+        "end_line": 16,
+        "end_col": 35,
+        "name": "text"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "set",
+          "line": 17,
+          "col": 5,
+          "end_line": 17,
+          "end_col": 57,
+          "name": "a",
+          "value": {
+            "kind": "run",
+            "line": 17,
+            "col": 14,
+            "end_line": 17,
+            "end_col": 57,
+            "target": "billing.g",
+            "arguments": [
+              {
+                "kind": "argument",
+                "line": 17,
+                "col": 33,
+                "end_line": 17,
+                "end_col": 57,
+                "name": "message",
+                "value": {
+                  "kind": "call",
+                  "line": 17,
+                  "col": 42,
+                  "end_line": 17,
+                  "end_col": 57,
+                  "function": {
+                    "kind": "name",
+                    "line": 17,
+                    "col": 50,
+                    "end_line": 17,
+                    "end_col": 52,
+                    "name": "text_of"
+                  },
+                  "arguments": [
+                    {
+                      "kind": "name",
+                      "line": 17,
+                      "col": 42,
+                      "end_line": 17,
+                      "end_col": 49,
+                      "name": "nowhere"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "kind": "set",
+          "line": 18,
+          "col": 5,
+          "end_line": 18,
+          "end_col": 76,
+          "name": "b",
+          "value": {
+            "kind": "run",
+            "line": 18,
+            "col": 14,
+            "end_line": 18,
+            "end_col": 76,
+            "target": "g",
+            "arguments": [
+              {
+                "kind": "argument",
+                "line": 18,
+                "col": 25,
+                "end_line": 18,
+                "end_col": 41,
+                "name": "message",
+                "value": {
+                  "kind": "name",
+                  "line": 18,
+                  "col": 34,
+                  "end_line": 18,
+                  "end_col": 41,
+                  "name": "message"
+                }
+              },
+              {
+                "kind": "argument",
+                "line": 18,
+                "col": 43,
+                "end_line": 18,
+                "end_col": 76,
+                "name": "colour",
+                "value": {
+                  "kind": "call",
+                  "line": 18,
+                  "col": 51,
+                  "end_line": 18,
+                  "end_col": 76,
+                  "function": {
+                    "kind": "name",
+                    "line": 18,
+                    "col": 51,
+                    "end_line": 18,
+                    "end_col": 56,
+                    "name": "count"
+                  },
+                  "arguments": [
+                    {
+                      "kind": "new_table",
+                      "line": 18,
+                      "col": 60,
+                      "end_line": 18,
+                      "end_col": 76,
+                      "item": {
+                        "kind": "named_type",
+                        "line": 18,
+                        "col": 69,
+                        "end_line": 18,
+                        "end_col": 76,
+                        "name": "nothing"
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "kind": "set",
+          "line": 19,
+          "col": 5,
+          "end_line": 19,
+          "end_col": 38,
+          "name": "c",
+          "value": {
+            "kind": "record",
+            "line": 19,
+            "col": 14,
+            "end_line": 19,
+            "end_col": 38,
+            "type": "mood",
+            "fields": [
+              {
+                "kind": "field_value",
+                "line": 19,
+                "col": 21,
+                "end_line": 19,
+                "end_col": 36,
+                "name": "size",
+                "value": {
+                  "kind": "name",
+                  "line": 19,
+                  "col": 27,
+                  "end_line": 19,
+                  "end_col": 36,
+                  "name": "elsewhere"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "kind": "set",
+          "line": 20,
+          "col": 5,
+          "end_line": 20,
+          "end_col": 78,
+          "name": "d",
+          "value": {
+            "kind": "run",
+            "line": 20,
+            "col": 14,
+            "end_line": 20,
+            "end_col": 78,
+            "target": "h",
+            "arguments": [
+              {
+                "kind": "argument",
+                "line": 20,
+                "col": 25,
+                "end_line": 20,
+                "end_col": 78,
+                "name": "n",
+                "value": {
+                  "kind": "record",
+                  "line": 20,
+                  "col": 28,
+                  "end_line": 20,
+                  "end_col": 78,
+                  "type": null,
+                  "fields": [
+                    {
+                      "kind": "field_value",
+                      "line": 20,
+                      "col": 30,
+                      "end_line": 20,
+                      "end_col": 42,
+                      "name": "kind",
+                      "value": {
+                        "kind": "name",
+                        "line": 20,
+                        "col": 36,
+                        "end_line": 20,
+                        "end_col": 42,
+                        "name": "branch"
+                      }
+                    },
+                    {
+                      "kind": "field_value",
+                      "line": 20,
+                      "col": 44,
+                      "end_line": 20,
+                      "end_col": 76,
+                      "name": "size",
+                      "value": {
+                        "kind": "call",
+                        "line": 20,
+                        "col": 50,
+                        "end_line": 20,
+                        "end_col": 76,
+                        "function": {
+                          "kind": "name",
+                          "line": 20,
+                          "col": 50,
+                          "end_line": 20,
+                          "end_col": 55,
+                          "name": "count"
+                        },
+                        "arguments": [
+                          {
+                            "kind": "new_table",
+                            "line": 20,
+                            "col": 59,
+                            "end_line": 20,
+                            "end_col": 76,
+                            "item": {
+                              "kind": "named_type",
+                              "line": 20,
+                              "col": 68,
+                              "end_line": 20,
+                              "end_col": 76,
+                              "name": "anything"
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "kind": "finish",
+          "line": 21,
+          "col": 5,
+          "end_line": 21,
+          "end_col": 24,
+          "value": {
+            "kind": "name",
+            "line": 21,
+            "col": 17,
+            "end_line": 21,
+            "end_col": 24,
+            "name": "message"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "flow",
+      "line": 23,
+      "col": 1,
+      "end_line": 24,
+      "end_col": 24,
+      "name": "g",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 23,
+          "col": 8,
+          "end_line": 23,
+          "end_col": 23,
+          "name": "message",
+          "type": {
+            "kind": "named_type",
+            "line": 23,
+            "col": 19,
+            "end_line": 23,
+            "end_col": 23,
+            "name": "text"
+          }
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 23,
+        "col": 31,
+        "end_line": 23,
+        "end_col": 35,
+        "name": "text"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "finish",
+          "line": 24,
+          "col": 5,
+          "end_line": 24,
+          "end_col": 24,
+          "value": {
+            "kind": "name",
+            "line": 24,
+            "col": 17,
+            "end_line": 24,
+            "end_col": 24,
+            "name": "message"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "flow",
+      "line": 26,
+      "col": 1,
+      "end_line": 27,
+      "end_col": 20,
+      "name": "h",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 26,
+          "col": 8,
+          "end_line": 26,
+          "end_col": 17,
+          "name": "n",
+          "type": {
+            "kind": "named_type",
+            "line": 26,
+            "col": 13,
+            "end_line": 26,
+            "end_col": 17,
+            "name": "node"
+          }
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 26,
+        "col": 25,
+        "end_line": 26,
+        "end_col": 29,
+        "name": "text"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "finish",
+          "line": 27,
+          "col": 5,
+          "end_line": 27,
+          "end_col": 20,
+          "value": {
+            "kind": "text",
+            "line": 27,
+            "col": 17,
+            "end_line": 27,
+            "end_col": 20,
+            "value": "h"
+          }
+        }
+      ]
+    }
+  ]
+}

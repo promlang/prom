@@ -1,0 +1,17 @@
+{"kind":"keyword","text":"flow","line":5,"col":1}
+{"kind":"name","text":"main","line":5,"col":6}
+{"kind":"name","text":"n","line":5,"col":11}
+{"kind":"name","text":"as","line":5,"col":13}
+{"kind":"name","text":"integer","line":5,"col":16}
+{"kind":"symbol","text":",","line":5,"col":23}
+{"kind":"name","text":"gives","line":5,"col":25}
+{"kind":"name","text":"integer","line":5,"col":31}
+{"kind":"symbol","text":":","line":5,"col":38}
+{"kind":"newline","text":"","line":5,"col":39}
+{"kind":"indent","text":"","line":6,"col":1}
+{"kind":"keyword","text":"finish","line":6,"col":5}
+{"kind":"name","text":"with","line":6,"col":12}
+{"kind":"name","text":"n","line":6,"col":17}
+{"kind":"newline","text":"","line":6,"col":18}
+{"kind":"dedent","text":"","line":7,"col":1}
+{"kind":"eof","text":"","line":7,"col":1}

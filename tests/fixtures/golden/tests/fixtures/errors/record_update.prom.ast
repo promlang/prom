@@ -1,0 +1,587 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 24,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "record_type",
+      "line": 3,
+      "col": 1,
+      "end_line": 5,
+      "end_col": 19,
+      "name": "walk",
+      "fields": [
+        {
+          "kind": "field_decl",
+          "line": 4,
+          "col": 5,
+          "end_line": 4,
+          "end_col": 17,
+          "name": "ends",
+          "type": {
+            "kind": "yes_no_type",
+            "line": 4,
+            "col": 11,
+            "end_line": 4,
+            "end_col": 17
+          },
+          "optional": false,
+          "description": null
+        },
+        {
+          "kind": "field_decl",
+          "line": 5,
+          "col": 5,
+          "end_line": 5,
+          "end_col": 19,
+          "name": "depth",
+          "type": {
+            "kind": "named_type",
+            "line": 5,
+            "col": 12,
+            "end_line": 5,
+            "end_col": 19,
+            "name": "integer"
+          },
+          "optional": false,
+          "description": null
+        }
+      ]
+    },
+    {
+      "kind": "choice_type",
+      "line": 7,
+      "col": 1,
+      "end_line": 10,
+      "end_col": 9,
+      "name": "step",
+      "options": [
+        {
+          "kind": "option",
+          "line": 8,
+          "col": 5,
+          "end_line": 9,
+          "end_col": 19,
+          "name": "question",
+          "description": null,
+          "fields": [
+            {
+              "kind": "field_decl",
+              "line": 9,
+              "col": 9,
+              "end_line": 9,
+              "end_col": 19,
+              "name": "name",
+              "type": {
+                "kind": "named_type",
+                "line": 9,
+                "col": 15,
+                "end_line": 9,
+                "end_col": 19,
+                "name": "text"
+              },
+              "optional": false,
+              "description": null
+            }
+          ]
+        },
+        {
+          "kind": "option",
+          "line": 10,
+          "col": 5,
+          "end_line": 10,
+          "end_col": 9,
+          "name": "done",
+          "description": null,
+          "fields": null
+        }
+      ]
+    },
+    {
+      "kind": "flow",
+      "line": 12,
+      "col": 1,
+      "end_line": 23,
+      "end_col": 18,
+      "name": "go",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 12,
+          "col": 9,
+          "end_line": 12,
+          "end_col": 18,
+          "name": "w",
+          "type": {
+            "kind": "named_type",
+            "line": 12,
+            "col": 14,
+            "end_line": 12,
+            "end_col": 18,
+            "name": "walk"
+          }
+        },
+        {
+          "kind": "input",
+          "line": 12,
+          "col": 23,
+          "end_line": 12,
+          "end_col": 32,
+          "name": "s",
+          "type": {
+            "kind": "named_type",
+            "line": 12,
+            "col": 28,
+            "end_line": 12,
+            "end_col": 32,
+            "name": "step"
+          }
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 12,
+        "col": 40,
+        "end_line": 12,
+        "end_col": 44,
+        "name": "walk"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "set",
+          "line": 13,
+          "col": 5,
+          "end_line": 13,
+          "end_col": 53,
+          "name": "a",
+          "value": {
+            "kind": "update",
+            "line": 13,
+            "col": 14,
+            "end_line": 13,
+            "end_col": 53,
+            "value": {
+              "kind": "name",
+              "line": 13,
+              "col": 14,
+              "end_line": 13,
+              "end_col": 15,
+              "name": "w"
+            },
+            "fields": [
+              {
+                "kind": "field_value",
+                "line": 13,
+                "col": 21,
+                "end_line": 13,
+                "end_col": 30,
+                "name": "ends",
+                "value": {
+                  "kind": "yes_no",
+                  "line": 13,
+                  "col": 27,
+                  "end_line": 13,
+                  "end_col": 30,
+                  "value": true
+                }
+              },
+              {
+                "kind": "field_value",
+                "line": 13,
+                "col": 32,
+                "end_line": 13,
+                "end_col": 53,
+                "name": "depth",
+                "value": {
+                  "kind": "binary",
+                  "line": 13,
+                  "col": 39,
+                  "end_line": 13,
+                  "end_col": 53,
+                  "op": "+",
+                  "left": {
+                    "kind": "field",
+                    "line": 13,
+                    "col": 39,
+                    "end_line": 13,
+                    "end_col": 49,
+                    "value": {
+                      "kind": "name",
+                      "line": 13,
+                      "col": 48,
+                      "end_line": 13,
+                      "end_col": 49,
+                      "name": "w"
+                    },
+                    "name": "depth"
+                  },
+                  "right": {
+                    "kind": "integer",
+                    "line": 13,
+                    "col": 52,
+                    "end_line": 13,
+                    "end_col": 53,
+                    "value": 1
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "kind": "set",
+          "line": 14,
+          "col": 5,
+          "end_line": 14,
+          "end_col": 33,
+          "name": "b",
+          "value": {
+            "kind": "update",
+            "line": 14,
+            "col": 14,
+            "end_line": 14,
+            "end_col": 33,
+            "value": {
+              "kind": "name",
+              "line": 14,
+              "col": 14,
+              "end_line": 14,
+              "end_col": 15,
+              "name": "w"
+            },
+            "fields": [
+              {
+                "kind": "field_value",
+                "line": 14,
+                "col": 21,
+                "end_line": 14,
+                "end_col": 33,
+                "name": "color",
+                "value": {
+                  "kind": "text",
+                  "line": 14,
+                  "col": 28,
+                  "end_line": 14,
+                  "end_col": 33,
+                  "value": "red"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "kind": "set",
+          "line": 15,
+          "col": 5,
+          "end_line": 15,
+          "end_col": 34,
+          "name": "c",
+          "value": {
+            "kind": "update",
+            "line": 15,
+            "col": 14,
+            "end_line": 15,
+            "end_col": 34,
+            "value": {
+              "kind": "name",
+              "line": 15,
+              "col": 14,
+              "end_line": 15,
+              "end_col": 15,
+              "name": "w"
+            },
+            "fields": [
+              {
+                "kind": "field_value",
+                "line": 15,
+                "col": 21,
+                "end_line": 15,
+                "end_col": 34,
+                "name": "depth",
+                "value": {
+                  "kind": "text",
+                  "line": 15,
+                  "col": 28,
+                  "end_line": 15,
+                  "end_col": 34,
+                  "value": "deep"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "kind": "set",
+          "line": 16,
+          "col": 5,
+          "end_line": 16,
+          "end_col": 40,
+          "name": "d",
+          "value": {
+            "kind": "update",
+            "line": 16,
+            "col": 14,
+            "end_line": 16,
+            "end_col": 40,
+            "value": {
+              "kind": "name",
+              "line": 16,
+              "col": 14,
+              "end_line": 16,
+              "end_col": 15,
+              "name": "w"
+            },
+            "fields": [
+              {
+                "kind": "field_value",
+                "line": 16,
+                "col": 21,
+                "end_line": 16,
+                "end_col": 30,
+                "name": "ends",
+                "value": {
+                  "kind": "yes_no",
+                  "line": 16,
+                  "col": 27,
+                  "end_line": 16,
+                  "end_col": 30,
+                  "value": true
+                }
+              },
+              {
+                "kind": "field_value",
+                "line": 16,
+                "col": 32,
+                "end_line": 16,
+                "end_col": 40,
+                "name": "ends",
+                "value": {
+                  "kind": "yes_no",
+                  "line": 16,
+                  "col": 38,
+                  "end_line": 16,
+                  "end_col": 40,
+                  "value": false
+                }
+              }
+            ]
+          }
+        },
+        {
+          "kind": "set",
+          "line": 17,
+          "col": 5,
+          "end_line": 17,
+          "end_col": 29,
+          "name": "e",
+          "value": {
+            "kind": "update",
+            "line": 17,
+            "col": 14,
+            "end_line": 17,
+            "end_col": 29,
+            "value": {
+              "kind": "integer",
+              "line": 17,
+              "col": 14,
+              "end_line": 17,
+              "end_col": 15,
+              "value": 3
+            },
+            "fields": [
+              {
+                "kind": "field_value",
+                "line": 17,
+                "col": 21,
+                "end_line": 17,
+                "end_col": 29,
+                "name": "depth",
+                "value": {
+                  "kind": "integer",
+                  "line": 17,
+                  "col": 28,
+                  "end_line": 17,
+                  "end_col": 29,
+                  "value": 1
+                }
+              }
+            ]
+          }
+        },
+        {
+          "kind": "set",
+          "line": 18,
+          "col": 5,
+          "end_line": 18,
+          "end_col": 30,
+          "name": "f",
+          "value": {
+            "kind": "update",
+            "line": 18,
+            "col": 14,
+            "end_line": 18,
+            "end_col": 30,
+            "value": {
+              "kind": "name",
+              "line": 18,
+              "col": 14,
+              "end_line": 18,
+              "end_col": 15,
+              "name": "s"
+            },
+            "fields": [
+              {
+                "kind": "field_value",
+                "line": 18,
+                "col": 21,
+                "end_line": 18,
+                "end_col": 30,
+                "name": "name",
+                "value": {
+                  "kind": "text",
+                  "line": 18,
+                  "col": 27,
+                  "end_line": 18,
+                  "end_col": 30,
+                  "value": "x"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "kind": "when",
+          "line": 19,
+          "col": 5,
+          "end_line": 22,
+          "end_col": 19,
+          "subject": {
+            "kind": "name",
+            "line": 19,
+            "col": 10,
+            "end_line": 19,
+            "end_col": 11,
+            "name": "s"
+          },
+          "arms": [
+            {
+              "kind": "when_arm",
+              "line": 19,
+              "col": 5,
+              "end_line": 20,
+              "end_col": 34,
+              "values": [
+                {
+                  "kind": "name",
+                  "line": 19,
+                  "col": 15,
+                  "end_line": 19,
+                  "end_col": 23,
+                  "name": "question"
+                }
+              ],
+              "body": [
+                {
+                  "kind": "set",
+                  "line": 20,
+                  "col": 9,
+                  "end_line": 20,
+                  "end_col": 34,
+                  "name": "g",
+                  "value": {
+                    "kind": "update",
+                    "line": 20,
+                    "col": 18,
+                    "end_line": 20,
+                    "end_col": 34,
+                    "value": {
+                      "kind": "name",
+                      "line": 20,
+                      "col": 18,
+                      "end_line": 20,
+                      "end_col": 19,
+                      "name": "s"
+                    },
+                    "fields": [
+                      {
+                        "kind": "field_value",
+                        "line": 20,
+                        "col": 25,
+                        "end_line": 20,
+                        "end_col": 34,
+                        "name": "name",
+                        "value": {
+                          "kind": "text",
+                          "line": 20,
+                          "col": 31,
+                          "end_line": 20,
+                          "end_col": 34,
+                          "value": "y"
+                        }
+                      }
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "when_arm",
+              "line": 21,
+              "col": 5,
+              "end_line": 22,
+              "end_col": 19,
+              "values": [
+                {
+                  "kind": "name",
+                  "line": 21,
+                  "col": 15,
+                  "end_line": 21,
+                  "end_col": 19,
+                  "name": "done"
+                }
+              ],
+              "body": [
+                {
+                  "kind": "set",
+                  "line": 22,
+                  "col": 9,
+                  "end_line": 22,
+                  "end_col": 19,
+                  "name": "h",
+                  "value": {
+                    "kind": "name",
+                    "line": 22,
+                    "col": 18,
+                    "end_line": 22,
+                    "end_col": 19,
+                    "name": "s"
+                  }
+                }
+              ]
+            }
+          ],
+          "otherwise_body": null
+        },
+        {
+          "kind": "finish",
+          "line": 23,
+          "col": 5,
+          "end_line": 23,
+          "end_col": 18,
+          "value": {
+            "kind": "name",
+            "line": 23,
+            "col": 17,
+            "end_line": 23,
+            "end_col": 18,
+            "name": "a"
+          }
+        }
+      ]
+    }
+  ]
+}

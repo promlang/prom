@@ -1,0 +1,71 @@
+error[E0007]: unknown escape sequence
+  --> editors/vscode/tests/structure.prom:68:40
+   |
+68 |     finish with "a\"b\\c\n\t\r\u{1F600}\q"
+   |                                        ^^
+
+error[E0007]: unknown escape sequence
+  --> editors/vscode/tests/structure.prom:76:45
+   |
+76 |     set l to "a backslash at the end goes on\
+   |                                             ^
+
+error[E0006]: unterminated string
+  --> editors/vscode/tests/structure.prom:76:14
+   |
+76 |     set l to "a backslash at the end goes on\
+   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ string starts here
+
+error[E0006]: unterminated string
+  --> editors/vscode/tests/structure.prom:78:17
+   |
+78 | on the next line" + 1
+   |                 ^^^^^ string starts here
+
+error[E0104]: a module path starts with `/` (the project root)
+ --> editors/vscode/tests/structure.prom:2:5
+  |
+2 | use billing as b
+  |     ^^^^^^^
+  = note: for example `use /support/billing`
+
+warning[W0120]: `count(...)` is the old way to write a built-in: write `count of x`
+  --> editors/vscode/tests/structure.prom:66:14
+   |
+66 |     set n to count(words)
+   |              ^^^^^^^^^^^^
+   = note: `prom fmt` rewrites old calls; they stop working in a later release
+
+error[E0100]: expected a declaration (`flow`, `test`, `use`, `knowledge`, `<name> has:` or `<name> is one of:`), found identifier `on`
+  --> editors/vscode/tests/structure.prom:78:1
+   |
+78 | on the next line" + 1
+   | ^^
+
+error[E0114]: `set` can only be used inside a flow
+   --> editors/vscode/tests/structure.prom:101:1
+    |
+101 | set đề_finish to chủ_đề
+    | ^^^
+    = note: start a flow with `flow <name> <inputs>, gives <type>:` and indent the steps under it
+
+error[E0109]: `ask kind` has no prompt
+   --> editors/vscode/tests/structure.prom:108:9
+    |
+108 |     ask kind, answer is one of urgent, "needs reply":
+    |         ^^^^
+    = note: write the prompt as an indented block under the `ask` line
+
+error[E0100]: expected a value, found indented block
+   --> editors/vscode/tests/structure.prom:110:1
+    |
+110 |         Sort it.
+    | ^^^^^^^^
+
+error[E0114]: `when` can only be used inside a flow
+   --> editors/vscode/tests/structure.prom:111:5
+    |
+111 |     when kind is "needs reply":
+    |     ^^^^
+    = note: start a flow with `flow <name> <inputs>, gives <type>:` and indent the steps under it
+

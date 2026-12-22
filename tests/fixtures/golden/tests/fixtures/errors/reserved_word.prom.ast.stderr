@@ -1,0 +1,14 @@
+error[E0102]: `wait` is reserved for future use
+ --> tests/fixtures/errors/reserved_word.prom:5:9
+  |
+5 |     set wait to 0
+  |         ^^^^
+  = note: prom keeps `wait` free so a later version can give it a meaning without breaking programs; if it is a name, pick another one, for example `my_wait`
+
+error[E0102]: `ensure` is reserved for future use
+ --> tests/fixtures/errors/reserved_word.prom:8:6
+  |
+8 | flow ensure items as list of text, gives integer:
+  |      ^^^^^^
+  = note: prom keeps `ensure` free so a later version can give it a meaning without breaking programs; if it is a name, pick another one, for example `my_ensure`
+

@@ -1,0 +1,109 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 7,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "record_type",
+      "line": 2,
+      "col": 1,
+      "end_line": 4,
+      "end_col": 17,
+      "name": "phiếu",
+      "fields": [
+        {
+          "kind": "field_decl",
+          "line": 3,
+          "col": 5,
+          "end_line": 3,
+          "end_col": 17,
+          "name": "chủ_đề",
+          "type": {
+            "kind": "named_type",
+            "line": 3,
+            "col": 13,
+            "end_line": 3,
+            "end_col": 17,
+            "name": "text"
+          },
+          "optional": false,
+          "description": null
+        },
+        {
+          "kind": "field_decl",
+          "line": 4,
+          "col": 5,
+          "end_line": 4,
+          "end_col": 17,
+          "name": "chu_de",
+          "type": {
+            "kind": "named_type",
+            "line": 4,
+            "col": 13,
+            "end_line": 4,
+            "end_col": 17,
+            "name": "text"
+          },
+          "optional": false,
+          "description": null
+        }
+      ]
+    },
+    {
+      "kind": "flow",
+      "line": 5,
+      "col": 1,
+      "end_line": 6,
+      "end_col": 32,
+      "name": "f",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 5,
+          "col": 8,
+          "end_line": 5,
+          "end_col": 13,
+          "name": "phiếu",
+          "type": null
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 5,
+        "col": 21,
+        "end_line": 5,
+        "end_col": 25,
+        "name": "text"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "finish",
+          "line": 6,
+          "col": 5,
+          "end_line": 6,
+          "end_col": 32,
+          "value": {
+            "kind": "field",
+            "line": 6,
+            "col": 17,
+            "end_line": 6,
+            "end_col": 32,
+            "value": {
+              "kind": "name",
+              "line": 6,
+              "col": 27,
+              "end_line": 6,
+              "end_col": 32,
+              "name": "phiếu"
+            },
+            "name": "chu_de"
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,5 +1,6 @@
 //! `prom check` against the examples (must be clean) and against fixtures that
-//! are wrong on purpose.
+//! are wrong on purpose: the checker written in prom, as `prom check` runs it
+//! (spec/typed.md §6.60).
 //!
 //! Each fixture is checked as its own project in a temporary folder, so broken
 //! fixtures never see each other. A fixture is either one `.prom` file, or a
@@ -7,7 +8,8 @@
 //! diagnostic codes it must produce, e.g. `# expect: E0260`. Nothing more,
 //! nothing less.
 
-use prom::{check, project};
+use prom::diag::Diagnostic;
+use prom::project::Project;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -16,9 +18,33 @@ use common::TempDir;
 
 const FIXTURE_CONFIG: &str = "[project]\nname = \"fixture\"\n";
 
+/// The project at `path`, the problems `prom check` reports for it, and its
+/// document (`prom check --json`), from the checker written in prom.
+fn checked(path: &Path) -> (Project, Vec<Diagnostic>, serde_json::Value) {
+    let (p, doc) = prom::selfhost::check(path, |_| ".".to_string());
+    let doc = doc.unwrap_or_else(|e| panic!("{}: the checker failed: {e}", path.display()));
+    let diags = prom::selfhost::diagnostics(&p, &doc);
+    (p, diags, doc)
+}
+
+/// Each flow of a document's modules: its name, its tests and its offline
+/// tests.
+fn flows(doc: &serde_json::Value) -> Vec<(String, usize, usize)> {
+    let n = |v: &serde_json::Value| v.as_u64().unwrap_or(0) as usize;
+    doc["modules"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|m| m["flows"].as_array().into_iter().flatten())
+        .map(|f| {
+            let name = f["name"].as_str().unwrap_or_default().to_string();
+            (name, n(&f["tests"]), n(&f["offline_tests"]))
+        })
+        .collect()
+}
+
 fn codes(path: &Path) -> BTreeSet<String> {
-    let (p, mut diags) = project::load(path);
-    diags.extend(check::check(&p).diagnostics);
+    let (_, diags, _) = checked(path);
     diags.iter().map(|d| d.code.to_string()).collect()
 }
 
@@ -130,8 +156,7 @@ fn single_file_runs_without_config() {
     let dir = TempDir::new("prom-test-lone");
     let file = dir.join("lone.prom");
     std::fs::write(&file, "flow f message as text, gives text:\n    ask x, answer is text, using fast:\n        Rewrite it.\n    finish with x\n").unwrap();
-    let (p, mut diags) = project::load(&file);
-    diags.extend(check::check(&p).diagnostics);
+    let (p, diags, _) = checked(&file);
     let _ = std::fs::remove_dir_all(&dir);
     assert!(!p.has_config);
     assert!(diags.is_empty(), "{diags:?}");
@@ -141,16 +166,10 @@ fn single_file_runs_without_config() {
 fn test_counts(name: &str, text: &str) -> Vec<(String, usize, usize)> {
     let project = temp_project(name);
     std::fs::write(project.join("main.prom"), text).unwrap();
-    let (p, mut diags) = project::load(&project);
-    let result = check::check(&p);
-    diags.extend(result.diagnostics);
+    let (_, diags, doc) = checked(&project);
     let _ = std::fs::remove_dir_all(&project);
     assert!(diags.is_empty(), "{name}: {diags:?}");
-    result
-        .flows
-        .into_iter()
-        .map(|f| (f.name, f.tests, f.offline_tests))
-        .collect()
+    flows(&doc)
 }
 
 #[test]
@@ -160,10 +179,10 @@ fn examples_count_offline_tests_honestly() {
         ("examples/reply/reply.prom", "reply", 4),
         ("examples/invoice", "process", 2),
     ] {
-        let (p, _) = project::load(&root().join(f));
-        let flows = check::check(&p).flows;
-        let s = flows.iter().find(|s| s.name == flow).unwrap();
-        assert_eq!((s.tests, s.offline_tests), (n, n), "{f}");
+        let (_, _, doc) = checked(&root().join(f));
+        let flows = flows(&doc);
+        let s = flows.iter().find(|s| s.0 == flow).unwrap();
+        assert_eq!((s.1, s.2), (n, n), "{f}");
     }
 }
 
@@ -298,8 +317,7 @@ flow g message as text, gives text:
 ";
     let project = temp_project("answer-name");
     std::fs::write(project.join("main.prom"), src).unwrap();
-    let (p, mut diags) = project::load(&project);
-    diags.extend(check::check(&p).diagnostics);
+    let (_, diags, _) = checked(&project);
     let _ = std::fs::remove_dir_all(&project);
     let w: Vec<_> = diags.iter().map(|d| d.code).collect();
     assert_eq!(w, vec!["W0245"; 3], "{diags:?}");
@@ -308,8 +326,7 @@ flow g message as text, gives text:
 fn diagnostics_of(name: &str, src: &str) -> Vec<String> {
     let project = temp_project(name);
     std::fs::write(project.join("main.prom"), src).unwrap();
-    let (p, mut diags) = project::load(&project);
-    diags.extend(check::check(&p).diagnostics);
+    let (_, diags, _) = checked(&project);
     let _ = std::fs::remove_dir_all(&project);
     diags
         .iter()
@@ -406,11 +423,12 @@ flow f message as text, gives text:
     finish with \"y\"
 ",
     );
+    // In the order `prom check` shows them, by place.
     assert_eq!(
         got,
         vec![
-            "E0261 `\"unclear\"` is not one of the answers (one of \"needs reply\", spam, \"follow up\")",
             "E0260 no `when` for `spam`, `\"follow up\"`",
+            "E0261 `\"unclear\"` is not one of the answers (one of \"needs reply\", spam, \"follow up\")",
             "W0271 this line is never reached",
         ]
     );
@@ -485,8 +503,7 @@ fn facts_after_an_early_exit() {
     let src = std::fs::read_to_string(&path).unwrap();
     let project = temp_project("early_exit_warns");
     std::fs::write(project.join("main.prom"), &src).unwrap();
-    let (p, mut diags) = project::load(&project);
-    diags.extend(check::check(&p).diagnostics);
+    let (_, diags, _) = checked(&project);
     let _ = std::fs::remove_dir_all(&project);
     let lines: Vec<(&str, usize)> = diags
         .iter()
@@ -507,5 +524,38 @@ fn facts_after_an_early_exit() {
             ("W0280", 58), // set again later in the loop
             ("E0259", 65), // `and` of two `is not`: either option may be left
         ]
+    );
+}
+
+/// Two documents of one name (E0206) are named in the order of their paths,
+/// whatever order the file system lists their folders in: the same
+/// document on every machine (spec/typed.md §6.60). On APFS these names are
+/// listed as `zz`, `main`, `c`, `q`, `x`, `b`; on other file systems in
+/// other orders.
+#[test]
+fn documents_of_one_name_are_named_in_order() {
+    let project = temp_project("documents-order");
+    for d in ["zz", "main", "c", "q", "x", "b"] {
+        std::fs::create_dir_all(project.join(d)).unwrap();
+        std::fs::write(project.join(d).join("faq.md"), "x\n").unwrap();
+    }
+    std::fs::write(
+        project.join("m.prom"),
+        "flow f q as text, gives text:\n    ask a, answer is text, with faq:\n        Hi.\n    finish with a\n",
+    )
+    .unwrap();
+    let (_, diags, _) = checked(&project);
+    let _ = std::fs::remove_dir_all(&project);
+    let notes: Vec<&String> = diags
+        .iter()
+        .filter(|d| d.code == "E0206")
+        .flat_map(|d| &d.notes)
+        .collect();
+    assert_eq!(
+        notes,
+        [
+            "found b/faq.md, c/faq.md, main/faq.md, q/faq.md, x/faq.md, zz/faq.md; declare which one with `knowledge faq from \"...\"`"
+        ],
+        "{diags:?}"
     );
 }

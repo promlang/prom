@@ -1,0 +1,349 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 34,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "knowledge",
+      "line": 8,
+      "col": 1,
+      "end_line": 8,
+      "end_col": 48,
+      "name": "refund_policy",
+      "path": "refund-policy.md"
+    },
+    {
+      "kind": "record_type",
+      "line": 10,
+      "col": 1,
+      "end_line": 13,
+      "end_col": 65,
+      "name": "assessment",
+      "fields": [
+        {
+          "kind": "field_decl",
+          "line": 11,
+          "col": 5,
+          "end_line": 11,
+          "end_col": 21,
+          "name": "eligible",
+          "type": {
+            "kind": "yes_no_type",
+            "line": 11,
+            "col": 15,
+            "end_line": 11,
+            "end_col": 21
+          },
+          "optional": false,
+          "description": null
+        },
+        {
+          "kind": "field_decl",
+          "line": 12,
+          "col": 5,
+          "end_line": 12,
+          "end_col": 87,
+          "name": "reason",
+          "type": {
+            "kind": "named_type",
+            "line": 12,
+            "col": 13,
+            "end_line": 12,
+            "end_col": 17,
+            "name": "text"
+          },
+          "optional": false,
+          "description": "Short justification, citing the policy rule that applies"
+        },
+        {
+          "kind": "field_decl",
+          "line": 13,
+          "col": 5,
+          "end_line": 13,
+          "end_col": 65,
+          "name": "amount",
+          "type": {
+            "kind": "named_type",
+            "line": 13,
+            "col": 13,
+            "end_line": 13,
+            "end_col": 19,
+            "name": "number"
+          },
+          "optional": true,
+          "description": "Refund amount in VND, if eligible"
+        }
+      ]
+    },
+    {
+      "kind": "flow",
+      "line": 15,
+      "col": 1,
+      "end_line": 33,
+      "end_col": 25,
+      "name": "handle",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 15,
+          "col": 13,
+          "end_line": 15,
+          "end_col": 19,
+          "name": "ticket",
+          "type": null
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 15,
+        "col": 27,
+        "end_line": 15,
+        "end_col": 32,
+        "name": "reply"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "ask",
+          "line": 17,
+          "col": 5,
+          "end_line": 20,
+          "end_col": 98,
+          "name": "assess",
+          "about": [
+            {
+              "kind": "name",
+              "line": 17,
+              "col": 22,
+              "end_line": 17,
+              "end_col": 28,
+              "name": "ticket"
+            }
+          ],
+          "answer": {
+            "kind": "named_type",
+            "line": 17,
+            "col": 40,
+            "end_line": 17,
+            "end_col": 50,
+            "name": "assessment"
+          },
+          "using": null,
+          "with": [
+            "refund_policy"
+          ],
+          "prompt": "Decide whether this customer is eligible for a refund under the attached policy.\nOnly use rules stated in the policy. If the ticket lacks information needed\nto decide (for example no order number), mark it as not eligible and say what is missing."
+        },
+        {
+          "kind": "if",
+          "line": 23,
+          "col": 5,
+          "end_line": 26,
+          "end_col": 26,
+          "condition": {
+            "kind": "binary",
+            "line": 23,
+            "col": 8,
+            "end_line": 23,
+            "end_col": 106,
+            "op": "and",
+            "left": {
+              "kind": "binary",
+              "line": 23,
+              "col": 8,
+              "end_line": 23,
+              "end_col": 62,
+              "op": "and",
+              "left": {
+                "kind": "field",
+                "line": 23,
+                "col": 8,
+                "end_line": 23,
+                "end_col": 26,
+                "value": {
+                  "kind": "name",
+                  "line": 23,
+                  "col": 20,
+                  "end_line": 23,
+                  "end_col": 26,
+                  "name": "assess"
+                },
+                "name": "eligible"
+              },
+              "right": {
+                "kind": "binary",
+                "line": 23,
+                "col": 31,
+                "end_line": 23,
+                "end_col": 62,
+                "op": "!=",
+                "left": {
+                  "kind": "field",
+                  "line": 23,
+                  "col": 31,
+                  "end_line": 23,
+                  "end_col": 47,
+                  "value": {
+                    "kind": "name",
+                    "line": 23,
+                    "col": 41,
+                    "end_line": 23,
+                    "end_col": 47,
+                    "name": "assess"
+                  },
+                  "name": "amount"
+                },
+                "right": {
+                  "kind": "missing",
+                  "line": 23,
+                  "col": 55,
+                  "end_line": 23,
+                  "end_col": 62
+                }
+              }
+            },
+            "right": {
+              "kind": "binary",
+              "line": 23,
+              "col": 67,
+              "end_line": 23,
+              "end_col": 106,
+              "op": ">",
+              "left": {
+                "kind": "field",
+                "line": 23,
+                "col": 67,
+                "end_line": 23,
+                "end_col": 83,
+                "value": {
+                  "kind": "name",
+                  "line": 23,
+                  "col": 77,
+                  "end_line": 23,
+                  "end_col": 83,
+                  "name": "assess"
+                },
+                "name": "amount"
+              },
+              "right": {
+                "kind": "integer",
+                "line": 23,
+                "col": 97,
+                "end_line": 23,
+                "end_col": 106,
+                "value": 5000000
+              }
+            }
+          },
+          "body": [
+            {
+              "kind": "finish",
+              "line": 24,
+              "col": 9,
+              "end_line": 26,
+              "end_col": 26,
+              "value": {
+                "kind": "record",
+                "line": 24,
+                "col": 21,
+                "end_line": 26,
+                "end_col": 26,
+                "type": "reply",
+                "fields": [
+                  {
+                    "kind": "field_value",
+                    "line": 25,
+                    "col": 13,
+                    "end_line": 25,
+                    "end_col": 75,
+                    "name": "message",
+                    "value": {
+                      "kind": "text",
+                      "line": 25,
+                      "col": 22,
+                      "end_line": 25,
+                      "end_col": 75,
+                      "value": "Yêu cầu của bạn đã được chuyển cho bộ phận kế toán."
+                    }
+                  },
+                  {
+                    "kind": "field_value",
+                    "line": 26,
+                    "col": 13,
+                    "end_line": 26,
+                    "end_col": 26,
+                    "name": "escalate",
+                    "value": {
+                      "kind": "yes_no",
+                      "line": 26,
+                      "col": 23,
+                      "end_line": 26,
+                      "end_col": 26,
+                      "value": true
+                    }
+                  }
+                ]
+              }
+            }
+          ],
+          "else_body": null
+        },
+        {
+          "kind": "ask",
+          "line": 28,
+          "col": 5,
+          "end_line": 31,
+          "end_col": 60,
+          "name": "response",
+          "about": [
+            {
+              "kind": "name",
+              "line": 28,
+              "col": 24,
+              "end_line": 28,
+              "end_col": 30,
+              "name": "ticket"
+            },
+            {
+              "kind": "name",
+              "line": 28,
+              "col": 35,
+              "end_line": 28,
+              "end_col": 41,
+              "name": "assess"
+            }
+          ],
+          "answer": {
+            "kind": "named_type",
+            "line": 28,
+            "col": 53,
+            "end_line": 28,
+            "end_col": 58,
+            "name": "reply"
+          },
+          "using": null,
+          "with": [],
+          "prompt": "Write a reply to the customer explaining the assessment result.\nReply in the same language the customer used. Be warm and concise.\nSet escalate to yes only if information is missing."
+        },
+        {
+          "kind": "finish",
+          "line": 33,
+          "col": 5,
+          "end_line": 33,
+          "end_col": 25,
+          "value": {
+            "kind": "name",
+            "line": 33,
+            "col": 17,
+            "end_line": 33,
+            "end_col": 25,
+            "name": "response"
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,57 @@
+error[E0004]: indentation does not match any outer block
+  --> selfhost/samples/layout.prom:17:1
+   |
+17 |           set bad to 1
+   | ^^^^^^^^^^ this line is indented differently from the lines around it
+
+error[E0004]: indentation does not match any outer block
+  --> selfhost/samples/layout.prom:19:1
+   |
+19 |       set bad2 to 3
+   | ^^^^^^ this line is indented differently from the lines around it
+
+error[E0100]: expected `)`, found `,`
+  --> selfhost/samples/layout.prom:11:21
+   |
+11 |     set z to f(a, (b,
+   |                     ^
+
+error[E0100]: expected a value, found indented block
+  --> selfhost/samples/layout.prom:17:1
+   |
+17 |           set bad to 1
+   | ^^^^^^^^^^
+
+error[E0103]: unexpected indentation at top level
+  --> selfhost/samples/layout.prom:19:1
+   |
+19 |       set bad2 to 3
+   | ^^^^^^
+
+error[E0114]: `finish` can only be used inside a flow
+  --> selfhost/samples/layout.prom:20:5
+   |
+20 |     finish with "x"   # comment after code
+   |     ^^^^^^
+   = note: start a flow with `flow <name> <inputs>, gives <type>:` and indent the steps under it
+
+error[E0100]: expected a declaration (`flow`, `test`, `use`, `knowledge`, `<name> has:` or `<name> is one of:`), found identifier `x`
+  --> selfhost/samples/layout.prom:24:1
+   |
+24 | x
+   | ^
+
+error[E0114]: `set` can only be used inside a flow
+  --> selfhost/samples/layout.prom:25:1
+   |
+25 | set p to ) ] }
+   | ^^^
+   = note: start a flow with `flow <name> <inputs>, gives <type>:` and indent the steps under it
+
+error[E0114]: `set` can only be used inside a flow
+  --> selfhost/samples/layout.prom:26:1
+   |
+26 | set q to (
+   | ^^^
+   = note: start a flow with `flow <name> <inputs>, gives <type>:` and indent the steps under it
+

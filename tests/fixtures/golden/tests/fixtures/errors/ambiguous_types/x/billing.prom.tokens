@@ -1,0 +1,11 @@
+{"kind":"name","text":"invoice","line":1,"col":1}
+{"kind":"name","text":"has","line":1,"col":9}
+{"kind":"symbol","text":":","line":1,"col":12}
+{"kind":"newline","text":"","line":1,"col":13}
+{"kind":"indent","text":"","line":2,"col":1}
+{"kind":"name","text":"total","line":2,"col":5}
+{"kind":"symbol","text":":","line":2,"col":10}
+{"kind":"name","text":"number","line":2,"col":12}
+{"kind":"newline","text":"","line":2,"col":18}
+{"kind":"dedent","text":"","line":3,"col":1}
+{"kind":"eof","text":"","line":3,"col":1}

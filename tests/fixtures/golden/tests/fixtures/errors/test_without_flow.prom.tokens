@@ -1,0 +1,22 @@
+{"kind":"name","text":"ticket","line":3,"col":1}
+{"kind":"name","text":"has","line":3,"col":8}
+{"kind":"symbol","text":":","line":3,"col":11}
+{"kind":"newline","text":"","line":3,"col":12}
+{"kind":"indent","text":"","line":4,"col":1}
+{"kind":"name","text":"subject","line":4,"col":5}
+{"kind":"symbol","text":":","line":4,"col":12}
+{"kind":"name","text":"text","line":4,"col":14}
+{"kind":"newline","text":"","line":4,"col":18}
+{"kind":"dedent","text":"","line":6,"col":1}
+{"kind":"keyword","text":"test","line":6,"col":1}
+{"kind":"text","text":"nothing to test","line":6,"col":6}
+{"kind":"symbol","text":":","line":6,"col":23}
+{"kind":"newline","text":"","line":6,"col":24}
+{"kind":"indent","text":"","line":7,"col":1}
+{"kind":"keyword","text":"expect","line":7,"col":5}
+{"kind":"name","text":"steps","line":7,"col":12}
+{"kind":"symbol","text":":","line":7,"col":17}
+{"kind":"name","text":"x","line":7,"col":19}
+{"kind":"newline","text":"","line":7,"col":20}
+{"kind":"dedent","text":"","line":8,"col":1}
+{"kind":"eof","text":"","line":8,"col":1}

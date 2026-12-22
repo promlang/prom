@@ -1,0 +1,30 @@
+error[E0001]: unexpected character `٣`
+  --> selfhost/samples/names.prom:10:10
+   |
+10 | x٣ x² xⅫ ٣x ²x
+   |          ^
+
+error[E0001]: unexpected character `²`
+  --> selfhost/samples/names.prom:10:13
+   |
+10 | x٣ x² xⅫ ٣x ²x
+   |             ^
+
+error[E0001]: unexpected character `·`
+  --> selfhost/samples/names.prom:11:2
+   |
+11 | a·b a‿b a﹏b
+   |  ^
+
+error[E0001]: unexpected character `‿`
+  --> selfhost/samples/names.prom:11:6
+   |
+11 | a·b a‿b a﹏b
+   |      ^
+
+error[E0001]: unexpected character `﹏`
+  --> selfhost/samples/names.prom:11:10
+   |
+11 | a·b a‿b a﹏b
+   |          ^
+

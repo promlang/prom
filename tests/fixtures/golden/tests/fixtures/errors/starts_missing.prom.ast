@@ -1,0 +1,177 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 12,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "flow",
+      "line": 5,
+      "col": 1,
+      "end_line": 11,
+      "end_col": 22,
+      "name": "pick",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 5,
+          "col": 11,
+          "end_line": 5,
+          "end_col": 32,
+          "name": "words",
+          "type": {
+            "kind": "list_type",
+            "line": 5,
+            "col": 20,
+            "end_line": 5,
+            "end_col": 32,
+            "item": {
+              "kind": "named_type",
+              "line": 5,
+              "col": 28,
+              "end_line": 5,
+              "end_col": 32,
+              "name": "text"
+            }
+          }
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 5,
+        "col": 40,
+        "end_line": 5,
+        "end_col": 44,
+        "name": "text"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "set",
+          "line": 6,
+          "col": 5,
+          "end_line": 6,
+          "end_col": 25,
+          "name": "found",
+          "value": {
+            "kind": "missing",
+            "line": 6,
+            "col": 18,
+            "end_line": 6,
+            "end_col": 25
+          }
+        },
+        {
+          "kind": "for_each",
+          "line": 7,
+          "col": 5,
+          "end_line": 9,
+          "end_col": 27,
+          "variable": "w",
+          "in": {
+            "kind": "name",
+            "line": 7,
+            "col": 19,
+            "end_line": 7,
+            "end_col": 24,
+            "name": "words"
+          },
+          "body": [
+            {
+              "kind": "if",
+              "line": 8,
+              "col": 9,
+              "end_line": 9,
+              "end_col": 27,
+              "condition": {
+                "kind": "call",
+                "line": 8,
+                "col": 12,
+                "end_line": 8,
+                "end_col": 29,
+                "function": {
+                  "kind": "name",
+                  "line": 8,
+                  "col": 14,
+                  "end_line": 8,
+                  "end_col": 20,
+                  "name": "starts_with"
+                },
+                "arguments": [
+                  {
+                    "kind": "name",
+                    "line": 8,
+                    "col": 12,
+                    "end_line": 8,
+                    "end_col": 13,
+                    "name": "w"
+                  },
+                  {
+                    "kind": "text",
+                    "line": 8,
+                    "col": 26,
+                    "end_line": 8,
+                    "end_col": 29,
+                    "value": "a"
+                  }
+                ]
+              },
+              "body": [
+                {
+                  "kind": "set",
+                  "line": 9,
+                  "col": 13,
+                  "end_line": 9,
+                  "end_col": 27,
+                  "name": "found",
+                  "value": {
+                    "kind": "name",
+                    "line": 9,
+                    "col": 26,
+                    "end_line": 9,
+                    "end_col": 27,
+                    "name": "w"
+                  }
+                }
+              ],
+              "else_body": null
+            }
+          ]
+        },
+        {
+          "kind": "set",
+          "line": 10,
+          "col": 5,
+          "end_line": 10,
+          "end_col": 20,
+          "name": "found",
+          "value": {
+            "kind": "integer",
+            "line": 10,
+            "col": 18,
+            "end_line": 10,
+            "end_col": 20,
+            "value": 42
+          }
+        },
+        {
+          "kind": "finish",
+          "line": 11,
+          "col": 5,
+          "end_line": 11,
+          "end_col": 22,
+          "value": {
+            "kind": "name",
+            "line": 11,
+            "col": 17,
+            "end_line": 11,
+            "end_col": 22,
+            "name": "found"
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -30,11 +30,13 @@ pub mod runtime;
 pub mod selfhost;
 pub mod span;
 pub mod testing;
+pub mod token;
 pub mod tokens;
 pub mod trace;
 pub mod typed;
 pub mod types;
 pub mod value;
+pub mod words;
 
 /// Stops `prom-stage0`, the copy of these sources `build.rs` runs, when the
 /// Rust lexer, parser or checker is reached: prom is built by the front end

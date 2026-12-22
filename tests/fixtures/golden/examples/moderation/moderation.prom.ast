@@ -1,0 +1,615 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 63,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "flow",
+      "line": 9,
+      "col": 1,
+      "end_line": 35,
+      "end_col": 15,
+      "name": "moderate",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 9,
+          "col": 15,
+          "end_line": 9,
+          "end_col": 30,
+          "name": "comment",
+          "type": {
+            "kind": "named_type",
+            "line": 9,
+            "col": 26,
+            "end_line": 9,
+            "end_col": 30,
+            "name": "text"
+          }
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 9,
+        "col": 38,
+        "end_line": 9,
+        "end_col": 42,
+        "name": "text"
+      },
+      "gives_optional": true,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "ask",
+          "line": 11,
+          "col": 5,
+          "end_line": 17,
+          "end_col": 40,
+          "name": "decision",
+          "about": null,
+          "answer": {
+            "kind": "one_of_type",
+            "line": 11,
+            "col": 29,
+            "end_line": 11,
+            "end_col": 66,
+            "options": [
+              "fine",
+              "needs a person",
+              "remove"
+            ]
+          },
+          "using": null,
+          "with": [],
+          "prompt": "Decide what to do with this comment on our public page.\n- fine: friendly, critical, or off-topic but harmless\n- needs a person: could be fine or not depending on context, such as sarcasm,\n  a complaint naming a staff member, a link, or a medical or legal claim\n- remove: insults, threats, hate, spam, or someone's private details\nHonest criticism of us is fine."
+        },
+        {
+          "kind": "when",
+          "line": 19,
+          "col": 5,
+          "end_line": 35,
+          "end_col": 15,
+          "subject": {
+            "kind": "name",
+            "line": 19,
+            "col": 10,
+            "end_line": 19,
+            "end_col": 18,
+            "name": "decision"
+          },
+          "arms": [
+            {
+              "kind": "when_arm",
+              "line": 19,
+              "col": 5,
+              "end_line": 20,
+              "end_col": 32,
+              "values": [
+                {
+                  "kind": "name",
+                  "line": 19,
+                  "col": 22,
+                  "end_line": 19,
+                  "end_col": 26,
+                  "name": "fine"
+                }
+              ],
+              "body": [
+                {
+                  "kind": "finish",
+                  "line": 20,
+                  "col": 9,
+                  "end_line": 20,
+                  "end_col": 32,
+                  "value": {
+                    "kind": "text",
+                    "line": 20,
+                    "col": 21,
+                    "end_line": 20,
+                    "end_col": 32,
+                    "value": "Published"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "when_arm",
+              "line": 22,
+              "col": 5,
+              "end_line": 25,
+              "end_col": 47,
+              "values": [
+                {
+                  "kind": "text",
+                  "line": 22,
+                  "col": 22,
+                  "end_line": 22,
+                  "end_col": 38,
+                  "value": "needs a person"
+                }
+              ],
+              "body": [
+                {
+                  "kind": "ask",
+                  "line": 23,
+                  "col": 9,
+                  "end_line": 24,
+                  "end_col": 85,
+                  "name": "note",
+                  "about": [
+                    {
+                      "kind": "name",
+                      "line": 23,
+                      "col": 24,
+                      "end_line": 23,
+                      "end_col": 31,
+                      "name": "comment"
+                    }
+                  ],
+                  "answer": {
+                    "kind": "named_type",
+                    "line": 23,
+                    "col": 43,
+                    "end_line": 23,
+                    "end_col": 47,
+                    "name": "text"
+                  },
+                  "using": null,
+                  "with": [],
+                  "prompt": "In one short sentence, tell a moderator what to look at in this comment."
+                },
+                {
+                  "kind": "finish",
+                  "line": 25,
+                  "col": 9,
+                  "end_line": 25,
+                  "end_col": 47,
+                  "value": {
+                    "kind": "binary",
+                    "line": 25,
+                    "col": 21,
+                    "end_line": 25,
+                    "end_col": 47,
+                    "op": "+",
+                    "left": {
+                      "kind": "text",
+                      "line": 25,
+                      "col": 21,
+                      "end_line": 25,
+                      "end_col": 40,
+                      "value": "For a moderator: "
+                    },
+                    "right": {
+                      "kind": "name",
+                      "line": 25,
+                      "col": 43,
+                      "end_line": 25,
+                      "end_col": 47,
+                      "name": "note"
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "when_arm",
+              "line": 27,
+              "col": 5,
+              "end_line": 31,
+              "end_col": 41,
+              "values": [
+                {
+                  "kind": "name",
+                  "line": 27,
+                  "col": 22,
+                  "end_line": 27,
+                  "end_col": 28,
+                  "name": "remove"
+                }
+              ],
+              "body": [
+                {
+                  "kind": "ask",
+                  "line": 28,
+                  "col": 9,
+                  "end_line": 30,
+                  "end_col": 52,
+                  "name": "reason",
+                  "about": [
+                    {
+                      "kind": "name",
+                      "line": 28,
+                      "col": 26,
+                      "end_line": 28,
+                      "end_col": 33,
+                      "name": "comment"
+                    }
+                  ],
+                  "answer": {
+                    "kind": "named_type",
+                    "line": 28,
+                    "col": 45,
+                    "end_line": 28,
+                    "end_col": 49,
+                    "name": "text"
+                  },
+                  "using": null,
+                  "with": [],
+                  "prompt": "In one short, polite sentence, tell the author why their comment was removed.\nName the rule it broke, not the person."
+                },
+                {
+                  "kind": "finish",
+                  "line": 31,
+                  "col": 9,
+                  "end_line": 31,
+                  "end_col": 41,
+                  "value": {
+                    "kind": "binary",
+                    "line": 31,
+                    "col": 21,
+                    "end_line": 31,
+                    "end_col": 41,
+                    "op": "+",
+                    "left": {
+                      "kind": "text",
+                      "line": 31,
+                      "col": 21,
+                      "end_line": 31,
+                      "end_col": 32,
+                      "value": "Removed: "
+                    },
+                    "right": {
+                      "kind": "name",
+                      "line": 31,
+                      "col": 35,
+                      "end_line": 31,
+                      "end_col": 41,
+                      "name": "reason"
+                    }
+                  }
+                }
+              ]
+            }
+          ],
+          "otherwise_body": [
+            {
+              "kind": "finish",
+              "line": 35,
+              "col": 9,
+              "end_line": 35,
+              "end_col": 15,
+              "value": null
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "test",
+      "line": 38,
+      "col": 1,
+      "end_line": 42,
+      "end_col": 31,
+      "name": "a friendly comment is published",
+      "flow_name": null,
+      "inputs": [
+        {
+          "kind": "test_input",
+          "line": 39,
+          "col": 5,
+          "end_line": 39,
+          "end_col": 64,
+          "name": "comment",
+          "value": {
+            "kind": "text",
+            "line": 39,
+            "col": 14,
+            "end_line": 39,
+            "end_col": 64,
+            "value": "Great tips, thanks! Tried the recipe last night."
+          }
+        }
+      ],
+      "pretends": [
+        {
+          "kind": "pretend",
+          "line": 40,
+          "col": 5,
+          "end_line": 40,
+          "end_col": 29,
+          "target": "decision",
+          "values": [
+            {
+              "kind": "name",
+              "line": 40,
+              "col": 25,
+              "end_line": 40,
+              "end_col": 29,
+              "name": "fine"
+            }
+          ]
+        }
+      ],
+      "expectation": {
+        "kind": "expect_steps",
+        "line": 41,
+        "col": 5,
+        "end_line": 41,
+        "end_col": 27,
+        "steps": [
+          "decision"
+        ]
+      },
+      "result": {
+        "kind": "expect_result",
+        "line": 42,
+        "col": 5,
+        "end_line": 42,
+        "end_col": 31,
+        "value": {
+          "kind": "text",
+          "line": 42,
+          "col": 20,
+          "end_line": 42,
+          "end_col": 31,
+          "value": "Published"
+        }
+      }
+    },
+    {
+      "kind": "test",
+      "line": 44,
+      "col": 1,
+      "end_line": 49,
+      "end_col": 87,
+      "name": "an unclear comment goes to a person with a reason",
+      "flow_name": null,
+      "inputs": [
+        {
+          "kind": "test_input",
+          "line": 45,
+          "col": 5,
+          "end_line": 45,
+          "end_col": 72,
+          "name": "comment",
+          "value": {
+            "kind": "text",
+            "line": 45,
+            "col": 14,
+            "end_line": 45,
+            "end_col": 72,
+            "value": "Wow, Jenny at the front desk was REALLY helpful today..."
+          }
+        }
+      ],
+      "pretends": [
+        {
+          "kind": "pretend",
+          "line": 46,
+          "col": 5,
+          "end_line": 46,
+          "end_col": 41,
+          "target": "decision",
+          "values": [
+            {
+              "kind": "text",
+              "line": 46,
+              "col": 25,
+              "end_line": 46,
+              "end_col": 41,
+              "value": "needs a person"
+            }
+          ]
+        },
+        {
+          "kind": "pretend",
+          "line": 47,
+          "col": 5,
+          "end_line": 47,
+          "end_col": 71,
+          "target": "note",
+          "values": [
+            {
+              "kind": "text",
+              "line": 47,
+              "col": 21,
+              "end_line": 47,
+              "end_col": 71,
+              "value": "Possibly sarcastic, and it names a staff member."
+            }
+          ]
+        }
+      ],
+      "expectation": {
+        "kind": "expect_steps",
+        "line": 48,
+        "col": 5,
+        "end_line": 48,
+        "end_col": 33,
+        "steps": [
+          "decision",
+          "note"
+        ]
+      },
+      "result": {
+        "kind": "expect_result",
+        "line": 49,
+        "col": 5,
+        "end_line": 49,
+        "end_col": 87,
+        "value": {
+          "kind": "text",
+          "line": 49,
+          "col": 20,
+          "end_line": 49,
+          "end_col": 87,
+          "value": "For a moderator: Possibly sarcastic, and it names a staff member."
+        }
+      }
+    },
+    {
+      "kind": "test",
+      "line": 51,
+      "col": 1,
+      "end_line": 56,
+      "end_col": 85,
+      "name": "an abusive comment is removed with a reason",
+      "flow_name": null,
+      "inputs": [
+        {
+          "kind": "test_input",
+          "line": 52,
+          "col": 5,
+          "end_line": 52,
+          "end_col": 60,
+          "name": "comment",
+          "value": {
+            "kind": "text",
+            "line": 52,
+            "col": 14,
+            "end_line": 52,
+            "end_col": 60,
+            "value": "You are all idiots and I know where you live"
+          }
+        }
+      ],
+      "pretends": [
+        {
+          "kind": "pretend",
+          "line": 53,
+          "col": 5,
+          "end_line": 53,
+          "end_col": 31,
+          "target": "decision",
+          "values": [
+            {
+              "kind": "name",
+              "line": 53,
+              "col": 25,
+              "end_line": 53,
+              "end_col": 31,
+              "name": "remove"
+            }
+          ]
+        },
+        {
+          "kind": "pretend",
+          "line": 54,
+          "col": 5,
+          "end_line": 54,
+          "end_col": 79,
+          "target": "reason",
+          "values": [
+            {
+              "kind": "text",
+              "line": 54,
+              "col": 23,
+              "end_line": 54,
+              "end_col": 79,
+              "value": "Your comment was removed because it contains a threat."
+            }
+          ]
+        }
+      ],
+      "expectation": {
+        "kind": "expect_steps",
+        "line": 55,
+        "col": 5,
+        "end_line": 55,
+        "end_col": 35,
+        "steps": [
+          "decision",
+          "reason"
+        ]
+      },
+      "result": {
+        "kind": "expect_result",
+        "line": 56,
+        "col": 5,
+        "end_line": 56,
+        "end_col": 85,
+        "value": {
+          "kind": "text",
+          "line": 56,
+          "col": 20,
+          "end_line": 56,
+          "end_col": 85,
+          "value": "Removed: Your comment was removed because it contains a threat."
+        }
+      }
+    },
+    {
+      "kind": "test",
+      "line": 58,
+      "col": 1,
+      "end_line": 62,
+      "end_col": 27,
+      "name": "an answer outside the list goes to a person",
+      "flow_name": null,
+      "inputs": [
+        {
+          "kind": "test_input",
+          "line": 59,
+          "col": 5,
+          "end_line": 59,
+          "end_col": 19,
+          "name": "comment",
+          "value": {
+            "kind": "text",
+            "line": 59,
+            "col": 14,
+            "end_line": 59,
+            "end_col": 19,
+            "value": "???"
+          }
+        }
+      ],
+      "pretends": [
+        {
+          "kind": "pretend",
+          "line": 60,
+          "col": 5,
+          "end_line": 60,
+          "end_col": 35,
+          "target": "decision",
+          "values": [
+            {
+              "kind": "text",
+              "line": 60,
+              "col": 25,
+              "end_line": 60,
+              "end_col": 35,
+              "value": "not sure"
+            }
+          ]
+        }
+      ],
+      "expectation": {
+        "kind": "expect_steps",
+        "line": 61,
+        "col": 5,
+        "end_line": 61,
+        "end_col": 27,
+        "steps": [
+          "decision"
+        ]
+      },
+      "result": {
+        "kind": "expect_result",
+        "line": 62,
+        "col": 5,
+        "end_line": 62,
+        "end_col": 27,
+        "value": {
+          "kind": "missing",
+          "line": 62,
+          "col": 20,
+          "end_line": 62,
+          "end_col": 27
+        }
+      }
+    }
+  ]
+}

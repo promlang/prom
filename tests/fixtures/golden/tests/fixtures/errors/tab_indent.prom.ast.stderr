@@ -1,0 +1,7 @@
+error[E0003]: tab used for indentation
+ --> tests/fixtures/errors/tab_indent.prom:3:1
+  |
+3 | 	finish with message
+  | ^
+  = note: prom uses spaces only for indentation
+

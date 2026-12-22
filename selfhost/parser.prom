@@ -340,15 +340,25 @@ flow token_end t as lexer.token and source_lines as list of text, gives place:
         finish with { line: line of t, col: col of t + size + 2 }
     set col to col of t + 1
     if kind of t is "text":
+        set row to line of t
         set closed to no
         repeat while not closed and col is at most length of line:
             set c to characters col to col of line
-            if c is "\\":
+            if c is "\\" and col is length of line:
+                # A `\` at the very end of a line (E0007): the text goes on
+                # on the next line, as the lexer reads it.
+                if row is less than count of source_lines:
+                    set row to row + 1
+                    set line to item row of source_lines
+                    set col to 1
+                else:
+                    set col to col + 1
+            else if c is "\\":
                 set col to col + 2
             else:
                 set col to col + 1
                 set closed to c is "\""
-        finish with { line: line of t, col: col }
+        finish with { line: row, col: col }
     set dotted to no
     set going to yes
     repeat while going and col is at most length of line:

@@ -1,0 +1,7 @@
+error[E0102]: `repeat` is a keyword and cannot be used as a name
+ --> tests/fixtures/errors/repeat_while.prom:7:9
+  |
+7 |     set repeat to 2
+  |         ^^^^^^
+  = note: pick another name, for example by adding a word: `my_repeat`
+

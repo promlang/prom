@@ -1,0 +1,11 @@
+{"kind":"name","text":"ticket","line":1,"col":1}
+{"kind":"name","text":"has","line":1,"col":8}
+{"kind":"symbol","text":":","line":1,"col":11}
+{"kind":"newline","text":"","line":1,"col":12}
+{"kind":"indent","text":"","line":2,"col":1}
+{"kind":"name","text":"subject","line":2,"col":5}
+{"kind":"symbol","text":":","line":2,"col":12}
+{"kind":"name","text":"text","line":2,"col":14}
+{"kind":"newline","text":"","line":2,"col":18}
+{"kind":"dedent","text":"","line":3,"col":1}
+{"kind":"eof","text":"","line":3,"col":1}

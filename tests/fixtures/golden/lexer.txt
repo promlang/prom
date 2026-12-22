@@ -1,0 +1,193 @@
+examples/email-triage/email-triage.prom	aca2fc221c7603cfd08ea7dfa3202582
+examples/faq-bot/faq-bot.prom	a2522c80c48f15edab91c9f77ec0cb90
+examples/invoice/invoice.prom	6b8702f789545224317d4c5cca508d5a
+examples/invoice-check/invoice-check.prom	3142e7f056304e2eab0de89d711ac518
+examples/moderation/moderation-vi.prom	15a734055e558a708fe021df7cdce83e
+examples/moderation/moderation.prom	aaffa9b9cc8be4149aa4547cc59c0874
+examples/reply/reply.prom	ec040354df89c4ed1e9524309851294c
+examples/review/review.prom	85299a0e7661275c46cdddfa2772b676
+examples/shop/shop.prom	d874cd3aedb32a346d011d7b340e38d9
+examples/support/billing.prom	caff9bfe298a615b5635e0c57f9a7d01
+examples/support/bugs.prom	733dc053ce8cfffa7f0482f5adbc3156
+examples/support/support.prom	655e19d94a7074cb42b06c45c8a143b9
+selfhost/calls.prom	cade8419d141c75a6c4c475fac606154
+selfhost/checker.prom	2acf5e5db7e681bb18b35e05847ec237
+selfhost/lexer.prom	db08a47b02f5f86f4e9458e2ed8c0792
+selfhost/offline.prom	a00282759fc07520682c67c54cf1e733
+selfhost/parser.prom	a7c40bfb1a9a82ff7ad6f7ce2619a0ba
+selfhost/places.prom	18b52a2d0b62eb2c7dfeabb5bf2aab5b
+selfhost/samples/layout.prom	25d71cdbc85a26589044e5cdc4aeb5a5
+selfhost/samples/names.prom	3d1f2893a9fffd079a6eb59eb101cfd8
+selfhost/samples/numbers.prom	e935fe8526712a08800e6efa1847e3da
+selfhost/samples/prompts.prom	180e688a816732cf573f32702edcd97f
+selfhost/samples/symbols.prom	ac684e3563a48f74c00e4b7079bd4944
+selfhost/samples/texts.prom	dd88c3f6182d558796e2950d9573b863
+selfhost/statements.prom	48be6ca189935b62e6abe16190929e90
+selfhost/values.prom	1bc0f5dd59528317b828841cd440b3ed
+tests/fixtures/ast/every_node.prom	035fb9b88938ebbbeabbc8246368f335
+tests/fixtures/diagnostics/golden/billing.prom	ce7ac7891b9d2c3d29bdccc87a47ac53
+tests/fixtures/diagnostics/golden/main.prom	508757a281484c1bb7cab4a40107b43d
+tests/fixtures/diagnostics/golden/orders/status.prom	b0436b0de7f0f3f04f93532195d08804
+tests/fixtures/errors/add_block.prom	dfdd6640e420616aa1119e1f51ed900e
+tests/fixtures/errors/ambiguous_module/a/billing.prom	479b9c74811fde957abbabae40faa579
+tests/fixtures/errors/ambiguous_module/b/billing.prom	479b9c74811fde957abbabae40faa579
+tests/fixtures/errors/ambiguous_module/main.prom	d1137ea63445dcc69e78da37fb09b7d4
+tests/fixtures/errors/ambiguous_names/a/billing.prom	fad2fc01880d3c8aafafc7b41dc9611d
+tests/fixtures/errors/ambiguous_names/b/billing.prom	f7e4c6d17bea540bd37a60a82cf97c3b
+tests/fixtures/errors/ambiguous_names/main.prom	dbbffb6874832537800c3daf84ddb1b1
+tests/fixtures/errors/ambiguous_types/main.prom	180f610245d25bb9da50a8d6c34c0408
+tests/fixtures/errors/ambiguous_types/orders.prom	fad2fc01880d3c8aafafc7b41dc9611d
+tests/fixtures/errors/ambiguous_types/support.prom	fad2fc01880d3c8aafafc7b41dc9611d
+tests/fixtures/errors/ambiguous_types/x/billing.prom	f0dd7943e343e61f3b2b826f9216109d
+tests/fixtures/errors/ambiguous_types/y/billing.prom	f0dd7943e343e61f3b2b826f9216109d
+tests/fixtures/errors/answer_name.prom	cd39b02e382941f188afe7fbb8a96be7
+tests/fixtures/errors/ask_no_prompt.prom	d43888a5da355c463612566037384661
+tests/fixtures/errors/ask_on_same_line.prom	4a062834f6b635b9810342ea3152de68
+tests/fixtures/errors/bad_escape.prom	4edae9fb07dbba6a8f7a26284b4e5830
+tests/fixtures/errors/bad_max_repeat/main.prom	097bf6efc90471ac3c2e3e2019b0768a
+tests/fixtures/errors/branch_names.prom	6b74a50e10a71c65e0fe7bfaa690fef4
+tests/fixtures/errors/builtin_args.prom	dcbef47fc45176387032e9c55c048305
+tests/fixtures/errors/change_answer.prom	a7b505be6f02961f7d2046544eb4f5a4
+tests/fixtures/errors/counting_loop.prom	fcbb640aee89df5da3026f7edeb2677d
+tests/fixtures/errors/documents.prom	36bf1d5ea20329332916d7dc660ee94e
+tests/fixtures/errors/duplicate_ask.prom	90127110d7e9409b83aa0838a6c8ab00
+tests/fixtures/errors/duplicate_first.prom	3126663f488cd528aea4cea282dd7b07
+tests/fixtures/errors/duplicate_names.prom	cafbaee527c74005a969a61856d0cf3c
+tests/fixtures/errors/empty_choice.prom	65a2ca25146d323172d1f7052430fa66
+tests/fixtures/errors/field_named_like_a_phrase.prom	62658610355ffc146bd5e0ecba42e698
+tests/fixtures/errors/finish_without_value.prom	68b005e142d3c9247dbd587498f12479
+tests/fixtures/errors/hand_over_missing_input/main.prom	d57b25308158965f6def769e25aa691b
+tests/fixtures/errors/hand_over_missing_input/other.prom	97030b89e269234311123a35e82a8e1a
+tests/fixtures/errors/inline_choice_in_field.prom	999b0a81d246b0ce18d990d9b2dc8b34
+tests/fixtures/errors/integer_bounds.prom	f6e6bdf4d88f6bf4b49b1d310def901f
+tests/fixtures/errors/keyword_as_name.prom	f0a2f9bd65255ed7052fe087e703a884
+tests/fixtures/errors/list_builtins.prom	34077ca57e58987106597f7bc3aa73b5
+tests/fixtures/errors/missing_finish.prom	bb5606c91e16c28bf60b4dba8b3a5a1f
+tests/fixtures/errors/narrow_early_exit.prom	65994d16757b04243e54cb6208ffbed7
+tests/fixtures/errors/narrow_early_exit_warns.prom	40cb3d0a91de36d15c80d5c644dc027e
+tests/fixtures/errors/not_an_answer.prom	94880e0bd0fd02766e4e2ded023f8c12
+tests/fixtures/errors/old_calls.prom	12f4bd8ae905087d6aa186b82e681710
+tests/fixtures/errors/one_of.prom	2a2fd077b1b934ef37f701325f95f37e
+tests/fixtures/errors/optional_unchecked.prom	c4e7402adebe8c777623b5b8d45d865f
+tests/fixtures/errors/otherwise_alone.prom	ce4ee93ce1e15073d427d4e0e23a0e9d
+tests/fixtures/errors/outside_flow.prom	e7f879f9e1111f707c9fa3ee48a8e65a
+tests/fixtures/errors/question_slugs.prom	0e6cf0d9666684febfdd82aec330a03e
+tests/fixtures/errors/quoted_not_an_answer.prom	0cc5ec1d9c6d145aa02fc0db85823974
+tests/fixtures/errors/record_missing_field.prom	1244cb1c8cfcdabccb82fcd79d9cbee0
+tests/fixtures/errors/record_update.prom	377d818d5a8cfd117e38883ac80e06ff
+tests/fixtures/errors/recursive_answer.prom	0e3ab371e6e35e996b3ad8cf0de07331
+tests/fixtures/errors/repeat_while.prom	ab54e102e118bc71bf56159b5a55c5b9
+tests/fixtures/errors/reserved_word.prom	98b2eee14ffad4f35e6470397f10160d
+tests/fixtures/errors/run_needs_parentheses.prom	8f7b7787d5cf4057ed04464ce0d210a8
+tests/fixtures/errors/slug_collision.prom	2d5dfc16e1368e4ab647b21801348490
+tests/fixtures/errors/sort_value_or.prom	b61aa589489811b13a72cbb1db6c4216
+tests/fixtures/errors/starts_missing.prom	dbe0cd2e48aefeb1de4cab2b8b827b44
+tests/fixtures/errors/tab_indent.prom	f56ece7e1a6f4431c966e00acb4d771a
+tests/fixtures/errors/table_answer.prom	124267d2f11a610cfa3f7ae3f236fb0e
+tests/fixtures/errors/tables_bad.prom	034dcf19b65041136b770379718beae7
+tests/fixtures/errors/test_without_flow.prom	ad9570d334892e3f81bb14dcb62183d3
+tests/fixtures/errors/tests_bad.prom	f4714df0114569e025b11a7bd2e6e6e0
+tests/fixtures/errors/tests_flow.prom	cf99a54ab84af163355dd2adcab96776
+tests/fixtures/errors/tests_result.prom	da53cd3b98d2383b51f24dabe76f73b3
+tests/fixtures/errors/text_for_an_answer.prom	b844cd664d4b4810bf4e7b78bfb4dba6
+tests/fixtures/errors/text_plus_number.prom	ac72f5f55bbac2fd2762dc5c0044606e
+tests/fixtures/errors/together_bad.prom	062fa5b8e5dbe81dfa35b927820d123c
+tests/fixtures/errors/unchecked_arguments/a/billing.prom	479b9c74811fde957abbabae40faa579
+tests/fixtures/errors/unchecked_arguments/b/billing.prom	479b9c74811fde957abbabae40faa579
+tests/fixtures/errors/unchecked_arguments/main.prom	3e07483b456dc7dcf499ea25902b93eb
+tests/fixtures/errors/unchecked_values.prom	aaea28dc09fe2af89be33c30fc62e0d2
+tests/fixtures/errors/unknown_field.prom	ebd5a4f3e6e3109e62398dd01428ef0a
+tests/fixtures/errors/unknown_model.prom	2cc6f9bda07355308b2ba3d904ad4775
+tests/fixtures/errors/unknown_type.prom	5b5017a177cdb594e02dc0cd0de2d050
+tests/fixtures/errors/unreachable.prom	33c581796ab50935f6502c07cd76531f
+tests/fixtures/errors/unreached_copies.prom	54db60d287408a9108ae725f1a7db136
+tests/fixtures/errors/unreached_lines.prom	1eff2eaa82f24775f8422b21ec1d9204
+tests/fixtures/errors/update_needs_parentheses.prom	163893519ca1a8d80a4cb4d30f1c22ec
+tests/fixtures/errors/use_missing.prom	1a25b692069af7a8d7d6d6e2a7c15df5
+tests/fixtures/errors/use_twice/main.prom	bb269d9714a1f233d6c2662fc9369938
+tests/fixtures/errors/use_twice/one.prom	479b9c74811fde957abbabae40faa579
+tests/fixtures/errors/use_twice/two.prom	479b9c74811fde957abbabae40faa579
+tests/fixtures/errors/variant_answer.prom	42f77d731e74b4d94eb5b0bc857d7b10
+tests/fixtures/errors/variant_fields.prom	30f32e05aced4482a42a0c4b09969165
+tests/fixtures/errors/variant_narrowing.prom	fa4b1743f74a273199859131644ad363
+tests/fixtures/errors/when_not_exhaustive.prom	1bd0aa9c8cc37e9cf7541485ba66d1e5
+tests/fixtures/errors/when_number.prom	86d75751bf2053ddb744793a3c95e5f7
+tests/fixtures/errors/when_or.prom	9c3af767503de0f607b0c4d4cd149e1d
+tests/fixtures/errors/when_shadowed.prom	87568b010d51bc36f57f475f30ac9a4a
+tests/fixtures/errors/when_text.prom	a90ffa3df1470ecca8f1d69424776668
+tests/fixtures/offline/branches.prom	3de0bbfc18032d1a875a65096fed7984
+tests/fixtures/offline/building.prom	5523035e530be862657d9e9bbb2b9a5f
+tests/fixtures/offline/calls.prom	708193554469f9a01fa12ef46974f929
+tests/fixtures/offline/characters.prom	574224f3153ad1f8150504e189ae24be
+tests/fixtures/offline/chosen.prom	4c9f5734cd02c11654187a6813c65588
+tests/fixtures/offline/closed.prom	9c7e8fb03d577685db7deb888aaa7a6f
+tests/fixtures/offline/comparisons.prom	04438c2cb7fbc72c201ee562d09e3bf9
+tests/fixtures/offline/crossing.prom	185719a2c621d4f02c257da63322268c
+tests/fixtures/offline/descent.prom	4ebf08d01d7d8ac41ccd4e3b5a093972
+tests/fixtures/offline/fused.prom	0eb9fed6cce7379975ea489dfad5ee25
+tests/fixtures/offline/gaps.prom	ab96532839bbff06fe80205905edb20c
+tests/fixtures/offline/held.prom	96a236f5ece0c62af54944d13a3076f2
+tests/fixtures/offline/helpers.prom	aae4a6f4cbe7033fc341514b2bc93f1a
+tests/fixtures/offline/in_place.prom	9a982f15782805bbcb199acaa60910d3
+tests/fixtures/offline/joined.prom	6b22b52fdd65d7a2ce79274a1f415226
+tests/fixtures/offline/large.prom	2958c3c2ab5dbc96c78f6965e95eea52
+tests/fixtures/offline/linked.prom	da261d20596f8d1773199ec52e4c85c4
+tests/fixtures/offline/made.prom	27b1854af8bada0269a5419277ba7a7e
+tests/fixtures/offline/overflow.prom	5487e9747fc7969246867906a5076de3
+tests/fixtures/offline/placed.prom	10153cd8bb3235a45b3f00d9fd060a2a
+tests/fixtures/offline/quoted_answers.prom	291e9a990a86b2641dd994b94e49ae94
+tests/fixtures/offline/ranges.prom	98b7c6a43b140beb20c755fc0679c9bf
+tests/fixtures/offline/recursion.prom	85cae6b1e48b6a76b8caabaae4e01768
+tests/fixtures/offline/reserved.prom	cf5148814b02360607f0165b35cfa3fa
+tests/fixtures/offline/taken.prom	d943b824a439fab1303ea4f28d385175
+tests/fixtures/offline/triage.prom	266464453e97f541a206d6145233a56d
+tests/fixtures/offline/turns.prom	b7ab315bc9a9b4a940c9fd56da7da2ad
+tests/fixtures/offline/values.prom	3335a605e4ae4a7c378fdcaae03aa44e
+tests/fixtures/typed/lowering.prom	ae9b3ed3979660c6b8b0776cb76b1f92
+tests/fixtures/typed/own.prom	a1041a7983d22382c1624adc3520ba1a
+tests/fixtures/typed/tir.prom	00f23a4eb6014d11b02c4c0656d8bf10
+golden sample	0fd9b4a6bcad157fb9849bd2dd813264
+inline: empty file	0be5fc3a885fe6c35df351b62bb01095
+inline: only a newline	c0871e6a7c42e0395e69b95b48d2d272
+inline: only a comment	1ba3a42c9a24819bfc0d84f37342b47e
+inline: no final newline	36755f2f6ccbe3959f394fb17fb8bfa1
+inline: no final newline, indented	060b46eae4569c93a37d014ab223e431
+inline: byte order mark	d57d9cbe78066dea2954e4054e0fe4de
+inline: byte order mark alone	143aedcfab5a3db64ad88fd6d42c72ca
+inline: byte order mark, indented	ac84f84bf0c02ede61bb26534e61f742
+inline: byte order mark later is a bad character	7babc408f65bf755b29166f349e2d3d8
+inline: windows line ends	3c07edb32c88f759ee71a1576a1f85ab
+inline: windows line ends in a prompt	ec5d8f6c54576aa5727e3e6cd1d02e41
+inline: carriage return in indentation	c786e8e94e847d8241701826836b6bee
+inline: lone carriage returns	c688d10f7fa95799ef954b4b08e428d2
+inline: tab indentation	39a7d5c79ce69ca20b079597ade512de
+inline: tab and spaces	5a0a150da059d7b154cb6f04ea52cda5
+inline: tab-indented prompt	f503de7e754e499a94bdd296081e28ab
+inline: prompt with tab-only and space-only lines	86986c01f82f7f0b4e9c557d5f16d42b
+inline: prompt header at the end of the file	e1b87f3a973e58d6bb37c627aeb53a1c
+inline: prompt header without newline	1dda4af65d3762d1dc2f56f87b125fc5
+inline: prompt header then blank lines only	6aece96518847a539c7769bf17263872
+inline: prompt runs to the end without newline	b0d0c564e18a00b4c6bf3eb6d6785e3d
+inline: prompt with lines of carriage returns	4eca17be195b94e1e392a04f2f99264b
+inline: prompt line of other blank characters	853bf7225a0db89717d6f233af993925
+inline: prompt indentation cut next to a multi-byte character	016ee42038d74c11b019ee9ba39e44ad
+inline: backslash at the very end	f5952991861aa83d4c2abff4f7889a1c
+inline: backslash before carriage return	7bdf0942821c845ac077f11d4427dfd7
+inline: form feed and vertical tab	931a4e77f4f4a64c49140d68548930d7
+inline: non-breaking space	85ac5f7dbf4d340f052d337c8729b40a
+inline: control characters in a text	f30732a7b7ecb3ef68771852a233ccce
+inline: reserved words	1eff7fb78a9249e1185c2a216086d99a
+inline: unexpected characters	24f5b8950a0e4272a72814797f111e42
+inline: a lone exclamation mark	8bbd699ec221e8fd5025f0f8bcfaa1b0
+inline: unexpected characters that are not ASCII	618d49049091a2350acf9ee9da1b24a1
+inline: control characters	974541507ee67177c49e96edcc33003a
+inline: tabs in indentation	ff112df97f01fe4da4d38aabf3eb69db
+inline: indentation that matches no block	da578672cc35de2999e7adc18fe51780
+inline: indentation that matches no block, after a byte order mark	c8f2f879ae4beb536668bca61b353bb6
+inline: integers too large	938bdd97d5c14960f988431349f883fa
+inline: unterminated texts	0266f196b8b96e8bbaafdfc98ab7f3b3
+inline: unterminated text at the end	8679f008c9d276819509a14e616df726
+inline: unknown escapes	f9ac73bbfe1e832bf98de95c52353f8e
+inline: a text that goes on to the next line	e331b5bc5cbb7639789032547852effc
+inline: a backslash at the end of the file	0b64289ecb1af3b8e10d0d63fa2452c3
+inline: decomposed keyword	bbef652ca7fb9e95e6d0fed0bc7b601e

@@ -28,6 +28,32 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Changed
 
+- The Rust lexer, parser and checker are ready to be deleted (PROM-142, M9
+  T60; spec/typed.md §6.60 lists every use left: `--rust-frontend` and
+  `prom fmt`). `prom tokens` and `prom ast` print what the lexer
+  and parser written in prom read, the same bytes as before on every `.prom`
+  file of the repository: what the Rust ones printed is kept in
+  `tests/fixtures/golden/` and tested against (`tests/golden.rs`), and
+  `--rust-frontend` prints the Rust ones' for one release. A build without
+  the `native` feature now reads and checks with the front end written in
+  prom too, on the typed virtual machine (whatever `PROM_ENGINE` says);
+  `prom check examples/shop` there takes about 9 ms where the Rust front
+  end took 4. A file read by the library (`project::load`, `from_memory`)
+  is read by the prom parser, and a project nothing else typed is lowered
+  with the prom checker's types; the selfhost programs made from their
+  trees are lowered with the types built into prom with them; `prom build
+  --rust-frontend` makes the same executable as `prom build` (it reads the
+  project with the front end written in prom: an executable never parses
+  or checks at start). Where the prom checker's types cannot be read (never,
+  but for a bug), the process now stops rather than taking the Rust
+  checker's. The tests that took the Rust front end as the reference
+  compare with what it gave, kept in `tests/fixtures/golden/`. A text that
+  runs on past a `\` at the end of its line (an error) now ends where the
+  lexer ends it in the prom parser's tree too.
+  The documents of a project are now in the order of their paths, so
+  `prom check`'s note on two documents of one name (E0206) names them in
+  the same order on every machine, not the order the file system lists
+  them.
 - The browser playground runs the front end written in prom on the typed
   VM, no longer the dynamic one (PROM-143; spec/typed.md §6.59): with the
   fix above it gives the same diagnostics and colors on all 161 `.prom`

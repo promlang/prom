@@ -65,8 +65,20 @@ pub fn build_key() -> String {
 /// The tree of a file and its syntax errors (lexer, then parser).
 pub type Parsed = (Arc<File>, Vec<Diagnostic>);
 
-/// Read a file with the lexer and the parser, without a cache.
+/// Read a file with the lexer and the parser written in prom, without a
+/// cache (spec/typed.md §6.60), the browser playground included (§6.59);
+/// with the Rust ones while prom is built, where nothing reads a file this
+/// way (they stop the build if it does).
 pub fn parse(file: FileId, text: &str) -> (File, Vec<Diagnostic>) {
+    #[cfg(not(prom_stage0))]
+    return crate::selfhost::parse(file, text);
+    #[cfg(prom_stage0)]
+    return parse_rust(file, text);
+}
+
+/// Read a file with the Rust lexer and parser, without a cache:
+/// `--rust-frontend`, kept for one release (spec/typed.md §6.60).
+pub fn parse_rust(file: FileId, text: &str) -> (File, Vec<Diagnostic>) {
     let (tokens, mut diags) = lexer::lex(file, text);
     let (ast, mut more) = parser::parse(tokens);
     diags.append(&mut more);
@@ -84,6 +96,10 @@ enum Mode {
 /// Where the trees of files are kept between reads; see the module.
 pub struct ParseCache {
     mode: Mode,
+    /// Files are read with the Rust lexer and parser ([`parse_rust`],
+    /// [`ParseCache::rust`]), else with the ones written in prom
+    /// ([`parse`]).
+    rust: bool,
     /// The key of entries on disk; [`build_key`] but in tests.
     key: String,
     memory: Mutex<HashMap<(u64, FileId), MemoryEntry>>,
@@ -108,10 +124,29 @@ impl ParseCache {
     fn new(mode: Mode) -> Self {
         ParseCache {
             mode,
+            rust: false,
             key: build_key(),
             memory: Mutex::default(),
             hits: AtomicUsize::new(0),
             misses: AtomicUsize::new(0),
+        }
+    }
+
+    /// The same cache, reading files with the Rust lexer and parser:
+    /// `--rust-frontend` and `PROM_FRONTEND=rust`, kept for one release
+    /// (spec/typed.md §6.60). Its entries on disk are kept apart from those
+    /// of the parser written in prom.
+    pub fn rust(mut self) -> Self {
+        self.rust = true;
+        self.key.push_str(" rust");
+        self
+    }
+
+    /// A file's tree and syntax errors, read by this cache's parser.
+    fn read(&self, file: FileId, text: &str) -> (File, Vec<Diagnostic>) {
+        match self.rust {
+            true => parse_rust(file, text),
+            false => parse(file, text),
         }
     }
 
@@ -128,7 +163,7 @@ impl ParseCache {
 
     /// Trees read when prom was built (`selfhost.ast`, written by
     /// `build.rs`): each tree is used for exactly the text it was read
-    /// from; any other text is read as with [`ParseCache::off`].
+    /// from (found by a hash of it); there is no other text.
     pub fn prebuilt(trees: &'static [u8]) -> Self {
         ParseCache::new(Mode::Prebuilt(trees))
     }
@@ -169,7 +204,7 @@ impl ParseCache {
     pub fn parse(&self, root: &Path, file: FileId, text: &str) -> Parsed {
         match self.mode {
             Mode::Off => {
-                let (ast, diags) = parse(file, text);
+                let (ast, diags) = self.read(file, text);
                 (Arc::new(ast), diags)
             }
             Mode::Memory => self.in_memory(file, text),
@@ -184,9 +219,13 @@ impl ParseCache {
                     let (ast, diags) = joined(decoded);
                     return (Arc::new(ast), diags);
                 }
-                self.misses.fetch_add(1, Ordering::Relaxed);
-                let (ast, diags) = parse(file, text);
-                (Arc::new(ast), diags)
+                // Only the selfhost programs are read from trees built into
+                // prom, every one of their texts with its tree: a text
+                // without one is a broken build.
+                panic!(
+                    "a text without a tree built into prom ({} bytes)",
+                    text.len()
+                )
             }
         }
     }
@@ -227,7 +266,7 @@ impl ParseCache {
         }
         drop(memory);
         self.misses.fetch_add(1, Ordering::Relaxed);
-        let (ast, diags) = parse(file, text);
+        let (ast, diags) = self.read(file, text);
         let parsed = (Arc::new(ast), diags);
         let entry = MemoryEntry {
             text: text.to_string(),
@@ -306,7 +345,7 @@ impl ParseCache {
             return (Arc::new(ast), diags);
         }
         self.misses.fetch_add(1, Ordering::Relaxed);
-        let (ast, diags) = parse(file, text);
+        let (ast, diags) = self.read(file, text);
         if let Some(payload) = ast_codec::encode(file, &ast, &diags) {
             write_entry(&path, &self.key, text, &payload);
         }
@@ -332,13 +371,14 @@ fn decode_all(files: &[(FileId, &str)], payload: &[u8]) -> Option<Vec<Parsed>> {
 }
 
 /// The parts of the tree of `text` in `trees` (see `build.rs`: the number
-/// of files, then each text, the number of its parts and each part), if
-/// it has one.
+/// of files, then for each a hash of its text, the number of its parts and
+/// each part), if it has one.
 fn prebuilt_parts<'a>(trees: &'a [u8], text: &str) -> Option<Vec<&'a [u8]>> {
     let mut r = bytes::Reader::new(trees);
+    let hash = hash128(&[text.as_bytes()]).to_le_bytes();
     for _ in 0..r.len()? {
         let n = r.len()?;
-        let same = r.bytes(n)? == text.as_bytes();
+        let same = r.bytes(n)? == hash;
         let mut parts = vec![];
         for _ in 0..r.len()? {
             let n = r.len()?;

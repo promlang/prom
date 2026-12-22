@@ -82,7 +82,7 @@ fn truncated_examples_never_panic() {
                     .collect();
                 let result = std::panic::catch_unwind(|| {
                     let (p, _) = project::from_memory(&owned);
-                    let _ = check::check(&p);
+                    let _ = crate::selfhost::problems_of(&p);
                     let m = p
                         .modules
                         .iter()
@@ -117,7 +117,7 @@ fn garbage_never_panics() {
     ];
     for t in inputs {
         let (p, _) = project::from_memory(&[("a.prom", t)]);
-        let _ = check::check(&p);
+        let _ = crate::selfhost::problems_of(&p);
         exercise(&p, 0, 1);
     }
 }

@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 mod temp;
+#[allow(unused_imports)]
 pub use temp::TempDir;
 
 use std::path::{Path, PathBuf};
@@ -173,4 +174,66 @@ fn newer_source(prom: &Path) -> Option<PathBuf> {
     ]
     .iter()
     .find_map(|p| newer(&root.join(p), built))
+}
+
+/// FNV-1a, 128 bits, in hexadecimal: how the golden files of
+/// `tests/fixtures/golden/` keep an output.
+pub fn fnv128(bytes: &[u8]) -> String {
+    let mut h: u128 = 0x6c62272e07bb014262b821756295c58d;
+    for &b in bytes {
+        h ^= u128::from(b);
+        h = h.wrapping_mul(0x0000000001000000000000000000013B);
+    }
+    format!("{h:032x}")
+}
+
+/// Compares what each case gives (its name, then its output) with
+/// `tests/fixtures/golden/<file>`, which keeps, one line per case, its name
+/// and a hash of its output ([`fnv128`]): what the Rust lexer, parser and
+/// checker gave when they were the reference (prom 0.16), the reference of
+/// the ones written in prom since (spec/typed.md §6.60). Gives the names
+/// of the cases that differ, or that the file does not have. With
+/// `PROM_BLESS=1`, writes the file from these outputs instead (read the
+/// difference before committing it).
+pub fn golden_hashes(file: &str, cases: &[(String, String)]) -> Vec<String> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/golden")
+        .join(file);
+    if std::env::var_os("PROM_BLESS").is_some_and(|v| v == "1") {
+        let mut out = String::new();
+        for (name, output) in cases {
+            assert!(!name.contains(['\t', '\n']), "a case named {name:?}");
+            out.push_str(&format!("{name}\t{}\n", fnv128(output.as_bytes())));
+        }
+        std::fs::write(&path, out).unwrap();
+        return vec![];
+    }
+    let kept = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("{}: {e} (PROM_BLESS=1 writes it)", path.display()));
+    let want: std::collections::HashMap<&str, &str> =
+        kept.lines().filter_map(|l| l.split_once('\t')).collect();
+    let mut failures = vec![];
+    for (name, output) in cases {
+        match want.get(name.as_str()) {
+            Some(&h) if h == fnv128(output.as_bytes()) => {}
+            // Only a hash is kept: the output given now is shown, to be
+            // read against what the reference gave (its first 4,000
+            // characters).
+            Some(_) => failures.push(format!(
+                "{name}: not the output kept in {file}; it gives now:\n{}",
+                output.chars().take(4000).collect::<String>()
+            )),
+            None => failures.push(format!(
+                "{name}: {file} has no such case (PROM_BLESS=1 writes it again)"
+            )),
+        }
+    }
+    if want.len() != cases.len() {
+        failures.push(format!(
+            "{file} keeps {} cases, the test has {}",
+            want.len(),
+            cases.len()
+        ));
+    }
+    failures
 }

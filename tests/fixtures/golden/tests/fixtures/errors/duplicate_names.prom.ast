@@ -1,0 +1,388 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 34,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "knowledge",
+      "line": 4,
+      "col": 1,
+      "end_line": 4,
+      "end_col": 45,
+      "name": "policy",
+      "path": "duplicate_names.prom"
+    },
+    {
+      "kind": "knowledge",
+      "line": 5,
+      "col": 1,
+      "end_line": 5,
+      "end_col": 45,
+      "name": "policy",
+      "path": "duplicate_names.prom"
+    },
+    {
+      "kind": "record_type",
+      "line": 7,
+      "col": 1,
+      "end_line": 11,
+      "end_col": 17,
+      "name": "ticket",
+      "fields": [
+        {
+          "kind": "field_decl",
+          "line": 8,
+          "col": 5,
+          "end_line": 8,
+          "end_col": 18,
+          "name": "subject",
+          "type": {
+            "kind": "named_type",
+            "line": 8,
+            "col": 14,
+            "end_line": 8,
+            "end_col": 18,
+            "name": "text"
+          },
+          "optional": false,
+          "description": null
+        },
+        {
+          "kind": "field_decl",
+          "line": 9,
+          "col": 5,
+          "end_line": 9,
+          "end_col": 18,
+          "name": "subject",
+          "type": {
+            "kind": "named_type",
+            "line": 9,
+            "col": 14,
+            "end_line": 9,
+            "end_col": 18,
+            "name": "text"
+          },
+          "optional": false,
+          "description": null
+        },
+        {
+          "kind": "field_decl",
+          "line": 10,
+          "col": 5,
+          "end_line": 10,
+          "end_col": 17,
+          "name": "đề_mục",
+          "type": {
+            "kind": "named_type",
+            "line": 10,
+            "col": 13,
+            "end_line": 10,
+            "end_col": 17,
+            "name": "text"
+          },
+          "optional": false,
+          "description": null
+        },
+        {
+          "kind": "field_decl",
+          "line": 11,
+          "col": 5,
+          "end_line": 11,
+          "end_col": 17,
+          "name": "de_muc",
+          "type": {
+            "kind": "named_type",
+            "line": 11,
+            "col": 13,
+            "end_line": 11,
+            "end_col": 17,
+            "name": "text"
+          },
+          "optional": false,
+          "description": null
+        }
+      ]
+    },
+    {
+      "kind": "record_type",
+      "line": 13,
+      "col": 1,
+      "end_line": 14,
+      "end_col": 15,
+      "name": "ticket",
+      "fields": [
+        {
+          "kind": "field_decl",
+          "line": 14,
+          "col": 5,
+          "end_line": 14,
+          "end_col": 15,
+          "name": "body",
+          "type": {
+            "kind": "named_type",
+            "line": 14,
+            "col": 11,
+            "end_line": 14,
+            "end_col": 15,
+            "name": "text"
+          },
+          "optional": false,
+          "description": null
+        }
+      ]
+    },
+    {
+      "kind": "record_type",
+      "line": 16,
+      "col": 1,
+      "end_line": 17,
+      "end_col": 15,
+      "name": "text",
+      "fields": [
+        {
+          "kind": "field_decl",
+          "line": 17,
+          "col": 5,
+          "end_line": 17,
+          "end_col": 15,
+          "name": "body",
+          "type": {
+            "kind": "named_type",
+            "line": 17,
+            "col": 11,
+            "end_line": 17,
+            "end_col": 15,
+            "name": "text"
+          },
+          "optional": false,
+          "description": null
+        }
+      ]
+    },
+    {
+      "kind": "choice_type",
+      "line": 19,
+      "col": 1,
+      "end_line": 21,
+      "end_col": 9,
+      "name": "mood",
+      "options": [
+        {
+          "kind": "option",
+          "line": 20,
+          "col": 5,
+          "end_line": 20,
+          "end_col": 9,
+          "name": "calm",
+          "description": null,
+          "fields": null
+        },
+        {
+          "kind": "option",
+          "line": 20,
+          "col": 11,
+          "end_line": 20,
+          "end_col": 16,
+          "name": "angry",
+          "description": null,
+          "fields": null
+        },
+        {
+          "kind": "option",
+          "line": 21,
+          "col": 5,
+          "end_line": 21,
+          "end_col": 9,
+          "name": "calm",
+          "description": null,
+          "fields": null
+        }
+      ]
+    },
+    {
+      "kind": "flow",
+      "line": 23,
+      "col": 1,
+      "end_line": 30,
+      "end_col": 23,
+      "name": "f",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 23,
+          "col": 8,
+          "end_line": 23,
+          "end_col": 14,
+          "name": "ticket",
+          "type": null
+        },
+        {
+          "kind": "input",
+          "line": 23,
+          "col": 19,
+          "end_line": 23,
+          "end_col": 25,
+          "name": "ticket",
+          "type": null
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 23,
+        "col": 33,
+        "end_line": 23,
+        "end_col": 37,
+        "name": "text"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "ask",
+          "line": 24,
+          "col": 5,
+          "end_line": 25,
+          "end_col": 18,
+          "name": "kind",
+          "about": [
+            {
+              "kind": "name",
+              "line": 24,
+              "col": 20,
+              "end_line": 24,
+              "end_col": 26,
+              "name": "ticket"
+            }
+          ],
+          "answer": {
+            "kind": "one_of_type",
+            "line": 24,
+            "col": 38,
+            "end_line": 24,
+            "end_col": 60,
+            "options": [
+              "a",
+              "b",
+              "a",
+              "bé",
+              "be"
+            ]
+          },
+          "using": null,
+          "with": [],
+          "prompt": "Classify."
+        },
+        {
+          "kind": "ask",
+          "line": 26,
+          "col": 5,
+          "end_line": 27,
+          "end_col": 15,
+          "name": "chủ_đề",
+          "about": null,
+          "answer": {
+            "kind": "named_type",
+            "line": 26,
+            "col": 27,
+            "end_line": 26,
+            "end_col": 31,
+            "name": "text"
+          },
+          "using": null,
+          "with": [],
+          "prompt": "Topic."
+        },
+        {
+          "kind": "ask",
+          "line": 28,
+          "col": 5,
+          "end_line": 29,
+          "end_col": 21,
+          "name": "chu_đe",
+          "about": null,
+          "answer": {
+            "kind": "named_type",
+            "line": 28,
+            "col": 27,
+            "end_line": 28,
+            "end_col": 31,
+            "name": "text"
+          },
+          "using": null,
+          "with": [],
+          "prompt": "Topic again."
+        },
+        {
+          "kind": "finish",
+          "line": 30,
+          "col": 5,
+          "end_line": 30,
+          "end_col": 23,
+          "value": {
+            "kind": "name",
+            "line": 30,
+            "col": 17,
+            "end_line": 30,
+            "end_col": 23,
+            "name": "chủ_đề"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "flow",
+      "line": 32,
+      "col": 1,
+      "end_line": 33,
+      "end_col": 24,
+      "name": "f",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 32,
+          "col": 8,
+          "end_line": 32,
+          "end_col": 23,
+          "name": "message",
+          "type": {
+            "kind": "named_type",
+            "line": 32,
+            "col": 19,
+            "end_line": 32,
+            "end_col": 23,
+            "name": "text"
+          }
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 32,
+        "col": 31,
+        "end_line": 32,
+        "end_col": 35,
+        "name": "text"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "finish",
+          "line": 33,
+          "col": 5,
+          "end_line": 33,
+          "end_col": 24,
+          "value": {
+            "kind": "name",
+            "line": 33,
+            "col": 17,
+            "end_line": 33,
+            "end_col": 24,
+            "name": "message"
+          }
+        }
+      ]
+    }
+  ]
+}

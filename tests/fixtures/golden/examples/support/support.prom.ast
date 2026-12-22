@@ -1,0 +1,666 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 60,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "record_type",
+      "line": 5,
+      "col": 1,
+      "end_line": 8,
+      "end_col": 26,
+      "name": "ticket",
+      "fields": [
+        {
+          "kind": "field_decl",
+          "line": 6,
+          "col": 5,
+          "end_line": 6,
+          "end_col": 18,
+          "name": "subject",
+          "type": {
+            "kind": "named_type",
+            "line": 6,
+            "col": 14,
+            "end_line": 6,
+            "end_col": 18,
+            "name": "text"
+          },
+          "optional": false,
+          "description": null
+        },
+        {
+          "kind": "field_decl",
+          "line": 7,
+          "col": 5,
+          "end_line": 7,
+          "end_col": 63,
+          "name": "body",
+          "type": {
+            "kind": "named_type",
+            "line": 7,
+            "col": 11,
+            "end_line": 7,
+            "end_col": 15,
+            "name": "text"
+          },
+          "optional": false,
+          "description": "Nội dung khách gửi, giữ nguyên văn"
+        },
+        {
+          "kind": "field_decl",
+          "line": 8,
+          "col": 5,
+          "end_line": 8,
+          "end_col": 26,
+          "name": "email",
+          "type": {
+            "kind": "named_type",
+            "line": 8,
+            "col": 12,
+            "end_line": 8,
+            "end_col": 16,
+            "name": "text"
+          },
+          "optional": true,
+          "description": null
+        }
+      ]
+    },
+    {
+      "kind": "record_type",
+      "line": 10,
+      "col": 1,
+      "end_line": 12,
+      "end_col": 67,
+      "name": "reply",
+      "fields": [
+        {
+          "kind": "field_decl",
+          "line": 11,
+          "col": 5,
+          "end_line": 11,
+          "end_col": 80,
+          "name": "message",
+          "type": {
+            "kind": "named_type",
+            "line": 11,
+            "col": 14,
+            "end_line": 11,
+            "end_col": 18,
+            "name": "text"
+          },
+          "optional": false,
+          "description": "Câu trả lời gửi cho khách, cùng ngôn ngữ với ticket"
+        },
+        {
+          "kind": "field_decl",
+          "line": 12,
+          "col": 5,
+          "end_line": 12,
+          "end_col": 67,
+          "name": "escalate",
+          "type": {
+            "kind": "yes_no_type",
+            "line": 12,
+            "col": 15,
+            "end_line": 12,
+            "end_col": 21
+          },
+          "optional": false,
+          "description": "yes nếu cần chuyển cho nhân viên xử lý"
+        }
+      ]
+    },
+    {
+      "kind": "flow",
+      "line": 14,
+      "col": 1,
+      "end_line": 31,
+      "end_col": 30,
+      "name": "handle",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 14,
+          "col": 13,
+          "end_line": 14,
+          "end_col": 19,
+          "name": "ticket",
+          "type": null
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 14,
+        "col": 27,
+        "end_line": 14,
+        "end_col": 32,
+        "name": "reply"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "ask",
+          "line": 16,
+          "col": 5,
+          "end_line": 22,
+          "end_col": 72,
+          "name": "topic",
+          "about": null,
+          "answer": {
+            "kind": "one_of_type",
+            "line": 16,
+            "col": 26,
+            "end_line": 16,
+            "end_col": 52,
+            "options": [
+              "billing",
+              "bug",
+              "other"
+            ]
+          },
+          "using": "fast",
+          "with": [],
+          "prompt": "Đọc ticket và xác định khách đang gặp vấn đề thuộc nhóm nào:\n- billing: thanh toán, hóa đơn, trừ tiền, hoàn tiền\n- bug: ứng dụng lỗi, crash, không hoạt động đúng\n- other: mọi vấn đề còn lại\nChỉ dựa vào nội dung khách viết, không suy đoán thêm.\nNếu ticket đề cập nhiều vấn đề, chọn vấn đề khách bức xúc nhất."
+        },
+        {
+          "kind": "when",
+          "line": 24,
+          "col": 5,
+          "end_line": 31,
+          "end_col": 30,
+          "subject": {
+            "kind": "name",
+            "line": 24,
+            "col": 10,
+            "end_line": 24,
+            "end_col": 15,
+            "name": "topic"
+          },
+          "arms": [
+            {
+              "kind": "when_arm",
+              "line": 24,
+              "col": 5,
+              "end_line": 24,
+              "end_col": 56,
+              "values": [
+                {
+                  "kind": "name",
+                  "line": 24,
+                  "col": 19,
+                  "end_line": 24,
+                  "end_col": 26,
+                  "name": "billing"
+                }
+              ],
+              "body": [
+                {
+                  "kind": "hand_over",
+                  "line": 24,
+                  "col": 29,
+                  "end_line": 24,
+                  "end_col": 56,
+                  "target": "billing.handle",
+                  "arguments": []
+                }
+              ]
+            },
+            {
+              "kind": "when_arm",
+              "line": 25,
+              "col": 5,
+              "end_line": 25,
+              "end_col": 53,
+              "values": [
+                {
+                  "kind": "name",
+                  "line": 25,
+                  "col": 19,
+                  "end_line": 25,
+                  "end_col": 22,
+                  "name": "bug"
+                }
+              ],
+              "body": [
+                {
+                  "kind": "hand_over",
+                  "line": 25,
+                  "col": 29,
+                  "end_line": 25,
+                  "end_col": 53,
+                  "target": "bugs.handle",
+                  "arguments": []
+                }
+              ]
+            }
+          ],
+          "otherwise_body": [
+            {
+              "kind": "ask",
+              "line": 27,
+              "col": 9,
+              "end_line": 30,
+              "end_col": 67,
+              "name": "faq_reply",
+              "about": null,
+              "answer": {
+                "kind": "named_type",
+                "line": 27,
+                "col": 34,
+                "end_line": 27,
+                "end_col": 39,
+                "name": "reply"
+              },
+              "using": null,
+              "with": [
+                "faq"
+              ],
+              "prompt": "Trả lời khách dựa trên FAQ đính kèm.\nNếu FAQ không có câu trả lời, nói rõ là sẽ chuyển cho nhân viên\nvà đặt escalate là yes. Không bịa thông tin ngoài FAQ."
+            },
+            {
+              "kind": "finish",
+              "line": 31,
+              "col": 9,
+              "end_line": 31,
+              "end_col": 30,
+              "value": {
+                "kind": "name",
+                "line": 31,
+                "col": 21,
+                "end_line": 31,
+                "end_col": 30,
+                "name": "faq_reply"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "test",
+      "line": 34,
+      "col": 1,
+      "end_line": 43,
+      "end_col": 40,
+      "name": "large refunds always go to a person (offline)",
+      "flow_name": null,
+      "inputs": [
+        {
+          "kind": "test_input",
+          "line": 35,
+          "col": 5,
+          "end_line": 37,
+          "end_col": 47,
+          "name": "ticket",
+          "value": {
+            "kind": "record",
+            "line": 35,
+            "col": 5,
+            "end_line": 37,
+            "end_col": 47,
+            "type": null,
+            "fields": [
+              {
+                "kind": "field_value",
+                "line": 36,
+                "col": 9,
+                "end_line": 36,
+                "end_col": 29,
+                "name": "subject",
+                "value": {
+                  "kind": "text",
+                  "line": 36,
+                  "col": 18,
+                  "end_line": 36,
+                  "end_col": 29,
+                  "value": "Hoàn tiền"
+                }
+              },
+              {
+                "kind": "field_value",
+                "line": 37,
+                "col": 9,
+                "end_line": 37,
+                "end_col": 47,
+                "name": "body",
+                "value": {
+                  "kind": "text",
+                  "line": 37,
+                  "col": 15,
+                  "end_line": 37,
+                  "end_col": 47,
+                  "value": "Tôi bị trừ 2 lần cho đơn #1234"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "pretends": [
+        {
+          "kind": "pretend",
+          "line": 38,
+          "col": 5,
+          "end_line": 38,
+          "end_col": 29,
+          "target": "topic",
+          "values": [
+            {
+              "kind": "name",
+              "line": 38,
+              "col": 22,
+              "end_line": 38,
+              "end_col": 29,
+              "name": "billing"
+            }
+          ]
+        },
+        {
+          "kind": "pretend",
+          "line": 39,
+          "col": 5,
+          "end_line": 42,
+          "end_col": 26,
+          "target": "billing.assess",
+          "values": [
+            {
+              "kind": "record",
+              "line": 39,
+              "col": 31,
+              "end_line": 42,
+              "end_col": 26,
+              "type": "assessment",
+              "fields": [
+                {
+                  "kind": "field_value",
+                  "line": 40,
+                  "col": 9,
+                  "end_line": 40,
+                  "end_col": 22,
+                  "name": "eligible",
+                  "value": {
+                    "kind": "yes_no",
+                    "line": 40,
+                    "col": 19,
+                    "end_line": 40,
+                    "end_col": 22,
+                    "value": true
+                  }
+                },
+                {
+                  "kind": "field_value",
+                  "line": 41,
+                  "col": 9,
+                  "end_line": 41,
+                  "end_col": 50,
+                  "name": "reason",
+                  "value": {
+                    "kind": "text",
+                    "line": 41,
+                    "col": 17,
+                    "end_line": 41,
+                    "end_col": 50,
+                    "value": "Trừ tiền 2 lần cho cùng một đơn"
+                  }
+                },
+                {
+                  "kind": "field_value",
+                  "line": 42,
+                  "col": 9,
+                  "end_line": 42,
+                  "end_col": 26,
+                  "name": "amount",
+                  "value": {
+                    "kind": "integer",
+                    "line": 42,
+                    "col": 17,
+                    "end_line": 42,
+                    "end_col": 26,
+                    "value": 8000000
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "expectation": {
+        "kind": "expect_steps",
+        "line": 43,
+        "col": 5,
+        "end_line": 43,
+        "end_col": 40,
+        "steps": [
+          "topic",
+          "billing.assess"
+        ]
+      },
+      "result": null
+    },
+    {
+      "kind": "test",
+      "line": 45,
+      "col": 1,
+      "end_line": 53,
+      "end_col": 38,
+      "name": "bug reports go to bugs (offline)",
+      "flow_name": null,
+      "inputs": [
+        {
+          "kind": "test_input",
+          "line": 46,
+          "col": 5,
+          "end_line": 48,
+          "end_col": 38,
+          "name": "ticket",
+          "value": {
+            "kind": "record",
+            "line": 46,
+            "col": 5,
+            "end_line": 48,
+            "end_col": 38,
+            "type": null,
+            "fields": [
+              {
+                "kind": "field_value",
+                "line": 47,
+                "col": 9,
+                "end_line": 47,
+                "end_col": 29,
+                "name": "subject",
+                "value": {
+                  "kind": "text",
+                  "line": 47,
+                  "col": 18,
+                  "end_line": 47,
+                  "end_col": 29,
+                  "value": "App crash"
+                }
+              },
+              {
+                "kind": "field_value",
+                "line": 48,
+                "col": 9,
+                "end_line": 48,
+                "end_col": 38,
+                "name": "body",
+                "value": {
+                  "kind": "text",
+                  "line": 48,
+                  "col": 15,
+                  "end_line": 48,
+                  "end_col": 38,
+                  "value": "Mở app là bị thoát ra"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "pretends": [
+        {
+          "kind": "pretend",
+          "line": 49,
+          "col": 5,
+          "end_line": 49,
+          "end_col": 25,
+          "target": "topic",
+          "values": [
+            {
+              "kind": "name",
+              "line": 49,
+              "col": 22,
+              "end_line": 49,
+              "end_col": 25,
+              "name": "bug"
+            }
+          ]
+        },
+        {
+          "kind": "pretend",
+          "line": 50,
+          "col": 5,
+          "end_line": 52,
+          "end_col": 22,
+          "target": "bugs.summary",
+          "values": [
+            {
+              "kind": "record",
+              "line": 50,
+              "col": 29,
+              "end_line": 52,
+              "end_col": 22,
+              "type": "reply",
+              "fields": [
+                {
+                  "kind": "field_value",
+                  "line": 51,
+                  "col": 9,
+                  "end_line": 51,
+                  "end_col": 67,
+                  "name": "message",
+                  "value": {
+                    "kind": "text",
+                    "line": 51,
+                    "col": 18,
+                    "end_line": 51,
+                    "end_col": 67,
+                    "value": "Bạn cho mình xin phiên bản app và dòng máy nhé."
+                  }
+                },
+                {
+                  "kind": "field_value",
+                  "line": 52,
+                  "col": 9,
+                  "end_line": 52,
+                  "end_col": 22,
+                  "name": "escalate",
+                  "value": {
+                    "kind": "yes_no",
+                    "line": 52,
+                    "col": 19,
+                    "end_line": 52,
+                    "end_col": 22,
+                    "value": true
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "expectation": {
+        "kind": "expect_steps",
+        "line": 53,
+        "col": 5,
+        "end_line": 53,
+        "end_col": 38,
+        "steps": [
+          "topic",
+          "bugs.summary"
+        ]
+      },
+      "result": null
+    },
+    {
+      "kind": "test",
+      "line": 55,
+      "col": 1,
+      "end_line": 59,
+      "end_col": 58,
+      "name": "real classification by the AI",
+      "flow_name": null,
+      "inputs": [
+        {
+          "kind": "test_input",
+          "line": 56,
+          "col": 5,
+          "end_line": 58,
+          "end_col": 100,
+          "name": "ticket",
+          "value": {
+            "kind": "record",
+            "line": 56,
+            "col": 5,
+            "end_line": 58,
+            "end_col": 100,
+            "type": null,
+            "fields": [
+              {
+                "kind": "field_value",
+                "line": 57,
+                "col": 9,
+                "end_line": 57,
+                "end_col": 29,
+                "name": "subject",
+                "value": {
+                  "kind": "text",
+                  "line": 57,
+                  "col": 18,
+                  "end_line": 57,
+                  "end_col": 29,
+                  "value": "Hoàn tiền"
+                }
+              },
+              {
+                "kind": "field_value",
+                "line": 58,
+                "col": 9,
+                "end_line": 58,
+                "end_col": 100,
+                "name": "body",
+                "value": {
+                  "kind": "text",
+                  "line": 58,
+                  "col": 15,
+                  "end_line": 58,
+                  "end_col": 100,
+                  "value": "Tôi bị trừ 2 lần cho cùng một đơn hàng #1234, giá 300.000đ, nhờ shop hoàn lại giúp."
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "pretends": [],
+      "expectation": {
+        "kind": "expect_steps",
+        "line": 59,
+        "col": 5,
+        "end_line": 59,
+        "end_col": 58,
+        "steps": [
+          "topic",
+          "billing.assess",
+          "billing.response"
+        ]
+      },
+      "result": null
+    }
+  ]
+}

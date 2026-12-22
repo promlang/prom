@@ -1,0 +1,334 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 25,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "flow",
+      "line": 3,
+      "col": 1,
+      "end_line": 6,
+      "end_col": 24,
+      "name": "f",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 3,
+          "col": 8,
+          "end_line": 3,
+          "end_col": 23,
+          "name": "message",
+          "type": {
+            "kind": "named_type",
+            "line": 3,
+            "col": 19,
+            "end_line": 3,
+            "end_col": 23,
+            "name": "text"
+          }
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 3,
+        "col": 31,
+        "end_line": 3,
+        "end_col": 35,
+        "name": "text"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "if",
+          "line": 4,
+          "col": 5,
+          "end_line": 5,
+          "end_col": 26,
+          "condition": {
+            "kind": "binary",
+            "line": 4,
+            "col": 8,
+            "end_line": 4,
+            "end_col": 21,
+            "op": "==",
+            "left": {
+              "kind": "name",
+              "line": 4,
+              "col": 8,
+              "end_line": 4,
+              "end_col": 15,
+              "name": "message"
+            },
+            "right": {
+              "kind": "text",
+              "line": 4,
+              "col": 19,
+              "end_line": 4,
+              "end_col": 21,
+              "value": ""
+            }
+          },
+          "body": [
+            {
+              "kind": "stop",
+              "line": 5,
+              "col": 9,
+              "end_line": 5,
+              "end_col": 26,
+              "message": {
+                "kind": "text",
+                "line": 5,
+                "col": 19,
+                "end_line": 5,
+                "end_col": 26,
+                "value": "empty"
+              }
+            }
+          ],
+          "else_body": null
+        },
+        {
+          "kind": "finish",
+          "line": 6,
+          "col": 5,
+          "end_line": 6,
+          "end_col": 24,
+          "value": {
+            "kind": "name",
+            "line": 6,
+            "col": 17,
+            "end_line": 6,
+            "end_col": 24,
+            "name": "message"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "flow",
+      "line": 8,
+      "col": 1,
+      "end_line": 9,
+      "end_col": 24,
+      "name": "g",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 8,
+          "col": 8,
+          "end_line": 8,
+          "end_col": 23,
+          "name": "message",
+          "type": {
+            "kind": "named_type",
+            "line": 8,
+            "col": 19,
+            "end_line": 8,
+            "end_col": 23,
+            "name": "text"
+          }
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 8,
+        "col": 31,
+        "end_line": 8,
+        "end_col": 35,
+        "name": "text"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "finish",
+          "line": 9,
+          "col": 5,
+          "end_line": 9,
+          "end_col": 24,
+          "value": {
+            "kind": "name",
+            "line": 9,
+            "col": 17,
+            "end_line": 9,
+            "end_col": 24,
+            "name": "message"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "test",
+      "line": 11,
+      "col": 1,
+      "end_line": 13,
+      "end_col": 20,
+      "name": "no such flow",
+      "flow_name": "h",
+      "inputs": [
+        {
+          "kind": "test_input",
+          "line": 12,
+          "col": 5,
+          "end_line": 12,
+          "end_col": 17,
+          "name": "message",
+          "value": {
+            "kind": "text",
+            "line": 12,
+            "col": 14,
+            "end_line": 12,
+            "end_col": 17,
+            "value": "a"
+          }
+        }
+      ],
+      "pretends": [],
+      "expectation": {
+        "kind": "expect_steps",
+        "line": 13,
+        "col": 5,
+        "end_line": 13,
+        "end_col": 20,
+        "steps": [
+          "x"
+        ]
+      },
+      "result": null
+    },
+    {
+      "kind": "test",
+      "line": 15,
+      "col": 1,
+      "end_line": 17,
+      "end_col": 25,
+      "name": "which flow",
+      "flow_name": null,
+      "inputs": [
+        {
+          "kind": "test_input",
+          "line": 16,
+          "col": 5,
+          "end_line": 16,
+          "end_col": 17,
+          "name": "message",
+          "value": {
+            "kind": "text",
+            "line": 16,
+            "col": 14,
+            "end_line": 16,
+            "end_col": 17,
+            "value": "a"
+          }
+        }
+      ],
+      "pretends": [],
+      "expectation": {
+        "kind": "expect_stop",
+        "line": 17,
+        "col": 5,
+        "end_line": 17,
+        "end_col": 25,
+        "message": {
+          "kind": "text",
+          "line": 17,
+          "col": 18,
+          "end_line": 17,
+          "end_col": 25,
+          "value": "empty"
+        }
+      },
+      "result": null
+    },
+    {
+      "kind": "test",
+      "line": 19,
+      "col": 1,
+      "end_line": 21,
+      "end_col": 25,
+      "name": "stop without quotes",
+      "flow_name": "f",
+      "inputs": [
+        {
+          "kind": "test_input",
+          "line": 20,
+          "col": 5,
+          "end_line": 20,
+          "end_col": 16,
+          "name": "message",
+          "value": {
+            "kind": "text",
+            "line": 20,
+            "col": 14,
+            "end_line": 20,
+            "end_col": 16,
+            "value": ""
+          }
+        }
+      ],
+      "pretends": [],
+      "expectation": {
+        "kind": "expect_stop",
+        "line": 21,
+        "col": 5,
+        "end_line": 21,
+        "end_col": 25,
+        "message": {
+          "kind": "name",
+          "line": 21,
+          "col": 18,
+          "end_line": 21,
+          "end_col": 25,
+          "name": "message"
+        }
+      },
+      "result": null
+    },
+    {
+      "kind": "test",
+      "line": 23,
+      "col": 1,
+      "end_line": 24,
+      "end_col": 23,
+      "name": "stop with a number",
+      "flow_name": "g",
+      "inputs": [],
+      "pretends": [],
+      "expectation": {
+        "kind": "expect_stop",
+        "line": 24,
+        "col": 5,
+        "end_line": 24,
+        "end_col": 23,
+        "message": {
+          "kind": "binary",
+          "line": 24,
+          "col": 18,
+          "end_line": 24,
+          "end_col": 23,
+          "op": "+",
+          "left": {
+            "kind": "integer",
+            "line": 24,
+            "col": 18,
+            "end_line": 24,
+            "end_col": 19,
+            "value": 1
+          },
+          "right": {
+            "kind": "integer",
+            "line": 24,
+            "col": 22,
+            "end_line": 24,
+            "end_col": 23,
+            "value": 2
+          }
+        }
+      },
+      "result": null
+    }
+  ]
+}

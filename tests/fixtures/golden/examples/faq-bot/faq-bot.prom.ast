@@ -1,0 +1,358 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 39,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "flow",
+      "line": 7,
+      "col": 1,
+      "end_line": 20,
+      "end_col": 22,
+      "name": "answer",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 7,
+          "col": 13,
+          "end_line": 7,
+          "end_col": 29,
+          "name": "question",
+          "type": {
+            "kind": "named_type",
+            "line": 7,
+            "col": 25,
+            "end_line": 7,
+            "end_col": 29,
+            "name": "text"
+          }
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 7,
+        "col": 37,
+        "end_line": 7,
+        "end_col": 41,
+        "name": "text"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "ask",
+          "line": 9,
+          "col": 5,
+          "end_line": 11,
+          "end_col": 78,
+          "name": "covered",
+          "about": null,
+          "answer": {
+            "kind": "yes_no_type",
+            "line": 9,
+            "col": 28,
+            "end_line": 9,
+            "end_col": 34
+          },
+          "using": null,
+          "with": [
+            "faq"
+          ],
+          "prompt": "Does the FAQ contain the information needed to answer this question?\nAnswer no if you would have to guess or use anything outside the FAQ."
+        },
+        {
+          "kind": "if",
+          "line": 13,
+          "col": 5,
+          "end_line": 14,
+          "end_col": 79,
+          "condition": {
+            "kind": "unary",
+            "line": 13,
+            "col": 8,
+            "end_line": 13,
+            "end_col": 19,
+            "op": "not",
+            "value": {
+              "kind": "name",
+              "line": 13,
+              "col": 12,
+              "end_line": 13,
+              "end_col": 19,
+              "name": "covered"
+            }
+          },
+          "body": [
+            {
+              "kind": "finish",
+              "line": 14,
+              "col": 9,
+              "end_line": 14,
+              "end_col": 79,
+              "value": {
+                "kind": "text",
+                "line": 14,
+                "col": 21,
+                "end_line": 14,
+                "end_col": 79,
+                "value": "Good question! I'll ask a colleague and get back to you."
+              }
+            }
+          ],
+          "else_body": null
+        },
+        {
+          "kind": "ask",
+          "line": 16,
+          "col": 5,
+          "end_line": 18,
+          "end_col": 75,
+          "name": "reply",
+          "about": null,
+          "answer": {
+            "kind": "named_type",
+            "line": 16,
+            "col": 26,
+            "end_line": 16,
+            "end_col": 30,
+            "name": "text"
+          },
+          "using": null,
+          "with": [
+            "faq"
+          ],
+          "prompt": "Answer the customer's question using only the FAQ.\nKeep it short and friendly, in the language the customer wrote in."
+        },
+        {
+          "kind": "finish",
+          "line": 20,
+          "col": 5,
+          "end_line": 20,
+          "end_col": 22,
+          "value": {
+            "kind": "name",
+            "line": 20,
+            "col": 17,
+            "end_line": 20,
+            "end_col": 22,
+            "name": "reply"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "test",
+      "line": 23,
+      "col": 1,
+      "end_line": 27,
+      "end_col": 33,
+      "name": "a question the FAQ covers is answered",
+      "flow_name": null,
+      "inputs": [
+        {
+          "kind": "test_input",
+          "line": 24,
+          "col": 5,
+          "end_line": 24,
+          "end_col": 45,
+          "name": "question",
+          "value": {
+            "kind": "text",
+            "line": 24,
+            "col": 15,
+            "end_line": 24,
+            "end_col": 45,
+            "value": "When are you open on Sunday?"
+          }
+        }
+      ],
+      "pretends": [
+        {
+          "kind": "pretend",
+          "line": 25,
+          "col": 5,
+          "end_line": 25,
+          "end_col": 27,
+          "target": "covered",
+          "values": [
+            {
+              "kind": "yes_no",
+              "line": 25,
+              "col": 24,
+              "end_line": 25,
+              "end_col": 27,
+              "value": true
+            }
+          ]
+        },
+        {
+          "kind": "pretend",
+          "line": 26,
+          "col": 5,
+          "end_line": 26,
+          "end_col": 63,
+          "target": "reply",
+          "values": [
+            {
+              "kind": "text",
+              "line": 26,
+              "col": 22,
+              "end_line": 26,
+              "end_col": 63,
+              "value": "On Sundays we're open from 10am to 4pm."
+            }
+          ]
+        }
+      ],
+      "expectation": {
+        "kind": "expect_steps",
+        "line": 27,
+        "col": 5,
+        "end_line": 27,
+        "end_col": 33,
+        "steps": [
+          "covered",
+          "reply"
+        ]
+      },
+      "result": null
+    },
+    {
+      "kind": "test",
+      "line": 29,
+      "col": 1,
+      "end_line": 32,
+      "end_col": 26,
+      "name": "a question the FAQ does not cover goes to a colleague",
+      "flow_name": null,
+      "inputs": [
+        {
+          "kind": "test_input",
+          "line": 30,
+          "col": 5,
+          "end_line": 30,
+          "end_col": 53,
+          "name": "question",
+          "value": {
+            "kind": "text",
+            "line": 30,
+            "col": 15,
+            "end_line": 30,
+            "end_col": 53,
+            "value": "Can you design my whole back garden?"
+          }
+        }
+      ],
+      "pretends": [
+        {
+          "kind": "pretend",
+          "line": 31,
+          "col": 5,
+          "end_line": 31,
+          "end_col": 26,
+          "target": "covered",
+          "values": [
+            {
+              "kind": "yes_no",
+              "line": 31,
+              "col": 24,
+              "end_line": 31,
+              "end_col": 26,
+              "value": false
+            }
+          ]
+        }
+      ],
+      "expectation": {
+        "kind": "expect_steps",
+        "line": 32,
+        "col": 5,
+        "end_line": 32,
+        "end_col": 26,
+        "steps": [
+          "covered"
+        ]
+      },
+      "result": null
+    },
+    {
+      "kind": "test",
+      "line": 34,
+      "col": 1,
+      "end_line": 38,
+      "end_col": 33,
+      "name": "a question in another language is answered in that language",
+      "flow_name": null,
+      "inputs": [
+        {
+          "kind": "test_input",
+          "line": 35,
+          "col": 5,
+          "end_line": 35,
+          "end_col": 47,
+          "name": "question",
+          "value": {
+            "kind": "text",
+            "line": 35,
+            "col": 15,
+            "end_line": 35,
+            "end_col": 47,
+            "value": "Thẻ quà tặng có hết hạn không?"
+          }
+        }
+      ],
+      "pretends": [
+        {
+          "kind": "pretend",
+          "line": 36,
+          "col": 5,
+          "end_line": 36,
+          "end_col": 27,
+          "target": "covered",
+          "values": [
+            {
+              "kind": "yes_no",
+              "line": 36,
+              "col": 24,
+              "end_line": 36,
+              "end_col": 27,
+              "value": true
+            }
+          ]
+        },
+        {
+          "kind": "pretend",
+          "line": 37,
+          "col": 5,
+          "end_line": 37,
+          "end_col": 93,
+          "target": "reply",
+          "values": [
+            {
+              "kind": "text",
+              "line": 37,
+              "col": 22,
+              "end_line": 37,
+              "end_col": 93,
+              "value": "Thẻ quà tặng không bao giờ hết hạn, nhưng chỉ dùng được tại cửa hàng."
+            }
+          ]
+        }
+      ],
+      "expectation": {
+        "kind": "expect_steps",
+        "line": 38,
+        "col": 5,
+        "end_line": 38,
+        "end_col": 33,
+        "steps": [
+          "covered",
+          "reply"
+        ]
+      },
+      "result": null
+    }
+  ]
+}

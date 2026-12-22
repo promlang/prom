@@ -94,6 +94,43 @@ pub fn spanned(source: &SourceFile, tokens: &Json) -> R<Vec<Spanned>> {
         .collect())
 }
 
+/// The tokens of a file in the `prom tokens` format (`spec/tokens.md`), as
+/// the Rust lexer's [`crate::token::Token`]s, with their spans in the file
+/// `id`, whose text is `source`: each ends where the Rust lexer ends it.
+/// What `prom ast` prints a tree with (`ast_dump`), from the prom lexer's
+/// tokens.
+pub fn tokens(source: &SourceFile, id: FileId, tokens: &Json) -> R<Vec<crate::token::Token>> {
+    use crate::token::{Kw, Tok, Token as T};
+    let r = Reader::new(source, id, tokens)?;
+    r.all
+        .iter()
+        .map(|t| {
+            let number = || t.text.chars().filter(|&c| c != '_').collect::<String>();
+            let tok = match t.kind {
+                Kind::Keyword => Tok::Kw(
+                    Kw::from_str(&t.text)
+                        .ok_or_else(|| format!("`{}` is not a keyword", t.text))?,
+                ),
+                Kind::Name => Tok::Ident(t.text.clone()),
+                Kind::Text => Tok::Str(t.text.clone()),
+                Kind::Integer => Tok::Int(number().parse().unwrap_or(0)),
+                Kind::Number => Tok::Float(number().parse().unwrap_or(0.0)),
+                Kind::Prompt => Tok::Prompt(t.text.clone()),
+                Kind::Newline => Tok::Newline,
+                Kind::Indent => Tok::Indent,
+                Kind::Dedent => Tok::Dedent,
+                Kind::Eof => Tok::Eof,
+                Kind::Symbol => crate::token::symbol(&t.text)
+                    .ok_or_else(|| format!("`{}` is not a symbol", t.text))?,
+            };
+            Ok(T {
+                tok,
+                span: Span::new(id, t.start, t.end),
+            })
+        })
+        .collect()
+}
+
 struct Reader<'a> {
     source: &'a SourceFile,
     id: FileId,
@@ -909,7 +946,7 @@ fn text_end(text: &str, start: usize) -> usize {
             '\\' => {
                 let esc = text[pos + 1..].chars().next();
                 if esc == Some('u')
-                    && let Some((_, len)) = crate::lexer::unicode_escape(&text[pos + 2..])
+                    && let Some((_, len)) = crate::token::unicode_escape(&text[pos + 2..])
                 {
                     pos += 2 + len;
                 } else {

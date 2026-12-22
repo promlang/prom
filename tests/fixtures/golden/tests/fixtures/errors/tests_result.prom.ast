@@ -1,0 +1,341 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 26,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "flow",
+      "line": 2,
+      "col": 1,
+      "end_line": 8,
+      "end_col": 31,
+      "name": "reply",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 2,
+          "col": 12,
+          "end_line": 2,
+          "end_col": 27,
+          "name": "message",
+          "type": {
+            "kind": "named_type",
+            "line": 2,
+            "col": 23,
+            "end_line": 2,
+            "end_col": 27,
+            "name": "text"
+          }
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 2,
+        "col": 35,
+        "end_line": 2,
+        "end_col": 39,
+        "name": "text"
+      },
+      "gives_optional": true,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "ask",
+          "line": 3,
+          "col": 5,
+          "end_line": 4,
+          "end_col": 17,
+          "name": "kind",
+          "about": null,
+          "answer": {
+            "kind": "one_of_type",
+            "line": 3,
+            "col": 25,
+            "end_line": 3,
+            "end_col": 51,
+            "options": [
+              "needs reply",
+              "spam"
+            ]
+          },
+          "using": null,
+          "with": [],
+          "prompt": "Sort it."
+        },
+        {
+          "kind": "when",
+          "line": 5,
+          "col": 5,
+          "end_line": 8,
+          "end_col": 31,
+          "subject": {
+            "kind": "name",
+            "line": 5,
+            "col": 10,
+            "end_line": 5,
+            "end_col": 14,
+            "name": "kind"
+          },
+          "arms": [
+            {
+              "kind": "when_arm",
+              "line": 5,
+              "col": 5,
+              "end_line": 6,
+              "end_col": 15,
+              "values": [
+                {
+                  "kind": "name",
+                  "line": 5,
+                  "col": 18,
+                  "end_line": 5,
+                  "end_col": 22,
+                  "name": "spam"
+                }
+              ],
+              "body": [
+                {
+                  "kind": "finish",
+                  "line": 6,
+                  "col": 9,
+                  "end_line": 6,
+                  "end_col": 15,
+                  "value": null
+                }
+              ]
+            }
+          ],
+          "otherwise_body": [
+            {
+              "kind": "stop",
+              "line": 8,
+              "col": 9,
+              "end_line": 8,
+              "end_col": 31,
+              "message": {
+                "kind": "text",
+                "line": 8,
+                "col": 19,
+                "end_line": 8,
+                "end_col": 31,
+                "value": "Not sorted"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "test",
+      "line": 10,
+      "col": 1,
+      "end_line": 14,
+      "end_col": 27,
+      "name": "a stop has no result",
+      "flow_name": null,
+      "inputs": [
+        {
+          "kind": "test_input",
+          "line": 11,
+          "col": 5,
+          "end_line": 11,
+          "end_col": 17,
+          "name": "message",
+          "value": {
+            "kind": "text",
+            "line": 11,
+            "col": 14,
+            "end_line": 11,
+            "end_col": 17,
+            "value": "?"
+          }
+        }
+      ],
+      "pretends": [
+        {
+          "kind": "pretend",
+          "line": 12,
+          "col": 5,
+          "end_line": 12,
+          "end_col": 30,
+          "target": "kind",
+          "values": [
+            {
+              "kind": "text",
+              "line": 12,
+              "col": 21,
+              "end_line": 12,
+              "end_col": 30,
+              "value": "unclear"
+            }
+          ]
+        }
+      ],
+      "expectation": {
+        "kind": "expect_stop",
+        "line": 13,
+        "col": 5,
+        "end_line": 13,
+        "end_col": 30,
+        "message": {
+          "kind": "text",
+          "line": 13,
+          "col": 18,
+          "end_line": 13,
+          "end_col": 30,
+          "value": "Not sorted"
+        }
+      },
+      "result": {
+        "kind": "expect_result",
+        "line": 14,
+        "col": 5,
+        "end_line": 14,
+        "end_col": 27,
+        "value": {
+          "kind": "missing",
+          "line": 14,
+          "col": 20,
+          "end_line": 14,
+          "end_col": 27
+        }
+      }
+    },
+    {
+      "kind": "test",
+      "line": 16,
+      "col": 1,
+      "end_line": 19,
+      "end_col": 22,
+      "name": "the result has the flow's type",
+      "flow_name": null,
+      "inputs": [
+        {
+          "kind": "test_input",
+          "line": 17,
+          "col": 5,
+          "end_line": 17,
+          "end_col": 18,
+          "name": "message",
+          "value": {
+            "kind": "text",
+            "line": 17,
+            "col": 14,
+            "end_line": 17,
+            "end_col": 18,
+            "value": "Hi"
+          }
+        }
+      ],
+      "pretends": [
+        {
+          "kind": "pretend",
+          "line": 18,
+          "col": 5,
+          "end_line": 18,
+          "end_col": 34,
+          "target": "kind",
+          "values": [
+            {
+              "kind": "text",
+              "line": 18,
+              "col": 21,
+              "end_line": 18,
+              "end_col": 34,
+              "value": "needs reply"
+            }
+          ]
+        }
+      ],
+      "expectation": null,
+      "result": {
+        "kind": "expect_result",
+        "line": 19,
+        "col": 5,
+        "end_line": 19,
+        "end_col": 22,
+        "value": {
+          "kind": "integer",
+          "line": 19,
+          "col": 20,
+          "end_line": 19,
+          "end_col": 22,
+          "value": 12
+        }
+      }
+    },
+    {
+      "kind": "test",
+      "line": 21,
+      "col": 1,
+      "end_line": 25,
+      "end_col": 27,
+      "name": "fine: no result",
+      "flow_name": null,
+      "inputs": [
+        {
+          "kind": "test_input",
+          "line": 22,
+          "col": 5,
+          "end_line": 22,
+          "end_col": 20,
+          "name": "message",
+          "value": {
+            "kind": "text",
+            "line": 22,
+            "col": 14,
+            "end_line": 22,
+            "end_col": 20,
+            "value": "Win!"
+          }
+        }
+      ],
+      "pretends": [
+        {
+          "kind": "pretend",
+          "line": 23,
+          "col": 5,
+          "end_line": 23,
+          "end_col": 25,
+          "target": "kind",
+          "values": [
+            {
+              "kind": "name",
+              "line": 23,
+              "col": 21,
+              "end_line": 23,
+              "end_col": 25,
+              "name": "spam"
+            }
+          ]
+        }
+      ],
+      "expectation": {
+        "kind": "expect_steps",
+        "line": 24,
+        "col": 5,
+        "end_line": 24,
+        "end_col": 23,
+        "steps": [
+          "kind"
+        ]
+      },
+      "result": {
+        "kind": "expect_result",
+        "line": 25,
+        "col": 5,
+        "end_line": 25,
+        "end_col": 27,
+        "value": {
+          "kind": "missing",
+          "line": 25,
+          "col": 20,
+          "end_line": 25,
+          "end_col": 27
+        }
+      }
+    }
+  ]
+}

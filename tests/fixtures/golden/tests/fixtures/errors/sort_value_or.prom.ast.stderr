@@ -1,0 +1,7 @@
+warning[W0120]: `sort(...)` is the old way to write a built-in: write `list sorted`, or `list sorted by field`
+  --> tests/fixtures/errors/sort_value_or.prom:15:14
+   |
+15 |     set g to sort(orders, total, id)
+   |              ^^^^^^^^^^^^^^^^^^^^^^^
+   = note: `prom fmt` rewrites old calls; they stop working in a later release
+

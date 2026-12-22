@@ -504,14 +504,7 @@ impl Expr {
 /// a valid name (`spam`), in quotes otherwise (`"needs reply"`). Used in
 /// messages, so a quoted label is shown quoted.
 pub fn label_text(label: &str) -> String {
-    use crate::lexer::{Tok, lex};
-    let (tokens, diags) = lex(crate::span::FileId(0), label);
-    let plain = diags.is_empty()
-        && matches!(tokens.first().map(|t| &t.tok), Some(Tok::Ident(n)) if n == label)
-        && tokens[1..]
-            .iter()
-            .all(|t| matches!(t.tok, Tok::Newline | Tok::Eof));
-    if plain {
+    if crate::token::is_plain_name(label) {
         label.to_string()
     } else {
         crate::trace::quote(label)

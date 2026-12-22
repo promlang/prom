@@ -1,14 +1,16 @@
 # Token dump format (`prom tokens`)
 
-`prom tokens <file.prom>` prints the tokens the lexer reads from one file. The
-output is the **reference** for the planned lexer written in prom itself: that
-lexer is correct when, for every file, it produces the same list of tokens as
-this command.
+`prom tokens <file.prom>` prints the tokens the lexer reads from one file: the
+lexer written in prom (`selfhost/lexer.prom`); `--rust-frontend` prints the
+Rust lexer's (`src/lexer.rs`), the same bytes, for one release. The output of
+the Rust lexer, when it was the reference, is kept for every `.prom` file of
+the repository in `tests/fixtures/golden/` (`tests/golden.rs`, spec/typed.md
+§6.60), and the lexer written in prom is tested against it.
 
-This document describes the format and the exact lexing rules a second lexer
-must reproduce. The rules describe what the Rust lexer (`src/lexer.rs`) does
-today, including its odd corners; where the behavior is surprising it is called
-out as a **quirk**. When the lexer changes, this file changes with it.
+This document describes the format and the exact lexing rules. They were
+written from what the Rust lexer did, including its odd corners; where the
+behavior is surprising it is called out as a **quirk**. When the lexer
+changes, this file changes with it.
 
 ## 1. Output
 

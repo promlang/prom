@@ -42,7 +42,7 @@ impl Report {
 /// Load and check the project of `target`, as `prom check` does: with no
 /// `prom.toml`, only the file and the modules it uses are reported on.
 pub fn run(target: &Path) -> Report {
-    run_cached(target, &ParseCache::off())
+    run_cached(target, &ParseCache::off().rust())
 }
 
 /// [`run`], with the trees of files taken from `cache` when it has them.

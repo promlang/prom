@@ -1,0 +1,234 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 14,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "flow",
+      "line": 3,
+      "col": 1,
+      "end_line": 7,
+      "end_col": 20,
+      "name": "f",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 3,
+          "col": 8,
+          "end_line": 3,
+          "end_col": 14,
+          "name": "ticket",
+          "type": null
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 3,
+        "col": 22,
+        "end_line": 3,
+        "end_col": 26,
+        "name": "text"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "ask",
+          "line": 4,
+          "col": 5,
+          "end_line": 5,
+          "end_col": 18,
+          "name": "kind",
+          "about": null,
+          "answer": {
+            "kind": "named_type",
+            "line": 4,
+            "col": 25,
+            "end_line": 4,
+            "end_col": 38,
+            "name": "billing.reply"
+          },
+          "using": null,
+          "with": [
+            "faq"
+          ],
+          "prompt": "Classify."
+        },
+        {
+          "kind": "set",
+          "line": 6,
+          "col": 5,
+          "end_line": 6,
+          "end_col": 27,
+          "name": "r",
+          "value": {
+            "kind": "run",
+            "line": 6,
+            "col": 14,
+            "end_line": 6,
+            "end_col": 27,
+            "target": "billing.g",
+            "arguments": []
+          }
+        },
+        {
+          "kind": "finish",
+          "line": 7,
+          "col": 5,
+          "end_line": 7,
+          "end_col": 20,
+          "value": {
+            "kind": "text",
+            "line": 7,
+            "col": 17,
+            "end_line": 7,
+            "end_col": 20,
+            "value": "x"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "flow",
+      "line": 9,
+      "col": 1,
+      "end_line": 13,
+      "end_col": 20,
+      "name": "g",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 9,
+          "col": 8,
+          "end_line": 9,
+          "end_col": 23,
+          "name": "order",
+          "type": {
+            "kind": "named_type",
+            "line": 9,
+            "col": 17,
+            "end_line": 9,
+            "end_col": 23,
+            "name": "ticket"
+          }
+        },
+        {
+          "kind": "input",
+          "line": 9,
+          "col": 28,
+          "end_line": 9,
+          "end_col": 60,
+          "name": "other",
+          "type": {
+            "kind": "list_type",
+            "line": 9,
+            "col": 37,
+            "end_line": 9,
+            "end_col": 60,
+            "item": {
+              "kind": "table_type",
+              "line": 9,
+              "col": 45,
+              "end_line": 9,
+              "end_col": 60,
+              "item": {
+                "kind": "named_type",
+                "line": 9,
+                "col": 54,
+                "end_line": 9,
+                "end_col": 60,
+                "name": "ticket"
+              }
+            }
+          }
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 9,
+        "col": 68,
+        "end_line": 9,
+        "end_col": 72,
+        "name": "text"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "set",
+          "line": 10,
+          "col": 5,
+          "end_line": 10,
+          "end_col": 29,
+          "name": "x",
+          "value": {
+            "kind": "new_table",
+            "line": 10,
+            "col": 14,
+            "end_line": 10,
+            "end_col": 29,
+            "item": {
+              "kind": "named_type",
+              "line": 10,
+              "col": 23,
+              "end_line": 10,
+              "end_col": 29,
+              "name": "ticket"
+            }
+          }
+        },
+        {
+          "kind": "set",
+          "line": 11,
+          "col": 5,
+          "end_line": 12,
+          "end_col": 21,
+          "name": "y",
+          "value": {
+            "kind": "record",
+            "line": 11,
+            "col": 14,
+            "end_line": 12,
+            "end_col": 21,
+            "type": "ticket",
+            "fields": [
+              {
+                "kind": "field_value",
+                "line": 12,
+                "col": 9,
+                "end_line": 12,
+                "end_col": 21,
+                "name": "subject",
+                "value": {
+                  "kind": "text",
+                  "line": 12,
+                  "col": 18,
+                  "end_line": 12,
+                  "end_col": 21,
+                  "value": "s"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "kind": "finish",
+          "line": 13,
+          "col": 5,
+          "end_line": 13,
+          "end_col": 20,
+          "value": {
+            "kind": "text",
+            "line": 13,
+            "col": 17,
+            "end_line": 13,
+            "end_col": 20,
+            "value": "x"
+          }
+        }
+      ]
+    }
+  ]
+}

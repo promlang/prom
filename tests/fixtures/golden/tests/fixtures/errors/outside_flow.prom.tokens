@@ -1,0 +1,11 @@
+{"kind":"keyword","text":"ask","line":2,"col":1}
+{"kind":"name","text":"x","line":2,"col":5}
+{"kind":"symbol","text":",","line":2,"col":6}
+{"kind":"name","text":"answer","line":2,"col":8}
+{"kind":"keyword","text":"is","line":2,"col":15}
+{"kind":"name","text":"text","line":2,"col":18}
+{"kind":"symbol","text":":","line":2,"col":22}
+{"kind":"newline","text":"","line":2,"col":23}
+{"kind":"prompt","text":"Trả lời.","line":3,"col":1}
+{"kind":"newline","text":"","line":3,"col":13}
+{"kind":"eof","text":"","line":4,"col":1}

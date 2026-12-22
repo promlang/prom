@@ -1,0 +1,181 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 13,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "record_type",
+      "line": 4,
+      "col": 1,
+      "end_line": 5,
+      "end_col": 19,
+      "name": "walk",
+      "fields": [
+        {
+          "kind": "field_decl",
+          "line": 5,
+          "col": 5,
+          "end_line": 5,
+          "end_col": 19,
+          "name": "depth",
+          "type": {
+            "kind": "named_type",
+            "line": 5,
+            "col": 12,
+            "end_line": 5,
+            "end_col": 19,
+            "name": "integer"
+          },
+          "optional": false,
+          "description": null
+        }
+      ]
+    },
+    {
+      "kind": "flow",
+      "line": 7,
+      "col": 1,
+      "end_line": 12,
+      "end_col": 21,
+      "name": "go",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 7,
+          "col": 9,
+          "end_line": 7,
+          "end_col": 18,
+          "name": "w",
+          "type": {
+            "kind": "named_type",
+            "line": 7,
+            "col": 14,
+            "end_line": 7,
+            "end_col": 18,
+            "name": "walk"
+          }
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 7,
+        "col": 26,
+        "end_line": 7,
+        "end_col": 30,
+        "name": "walk"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": true,
+      "body": [
+        {
+          "kind": "set",
+          "line": 8,
+          "col": 5,
+          "end_line": 8,
+          "end_col": 32,
+          "name": "fine",
+          "value": {
+            "kind": "update",
+            "line": 8,
+            "col": 17,
+            "end_line": 8,
+            "end_col": 32,
+            "value": {
+              "kind": "name",
+              "line": 8,
+              "col": 17,
+              "end_line": 8,
+              "end_col": 18,
+              "name": "w"
+            },
+            "fields": [
+              {
+                "kind": "field_value",
+                "line": 8,
+                "col": 24,
+                "end_line": 8,
+                "end_col": 32,
+                "name": "depth",
+                "value": {
+                  "kind": "integer",
+                  "line": 8,
+                  "col": 31,
+                  "end_line": 8,
+                  "end_col": 32,
+                  "value": 1
+                }
+              }
+            ]
+          }
+        },
+        {
+          "kind": "set",
+          "line": 9,
+          "col": 5,
+          "end_line": 9,
+          "end_col": 36,
+          "name": "also",
+          "value": {
+            "kind": "list",
+            "line": 9,
+            "col": 17,
+            "end_line": 9,
+            "end_col": 36,
+            "items": [
+              {
+                "kind": "update",
+                "line": 9,
+                "col": 19,
+                "end_line": 9,
+                "end_col": 34,
+                "value": {
+                  "kind": "name",
+                  "line": 9,
+                  "col": 19,
+                  "end_line": 9,
+                  "end_col": 20,
+                  "name": "w"
+                },
+                "fields": [
+                  {
+                    "kind": "field_value",
+                    "line": 9,
+                    "col": 26,
+                    "end_line": 9,
+                    "end_col": 34,
+                    "name": "depth",
+                    "value": {
+                      "kind": "integer",
+                      "line": 9,
+                      "col": 33,
+                      "end_line": 9,
+                      "end_col": 34,
+                      "value": 2
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "kind": "finish",
+          "line": 12,
+          "col": 5,
+          "end_line": 12,
+          "end_col": 21,
+          "value": {
+            "kind": "name",
+            "line": 12,
+            "col": 17,
+            "end_line": 12,
+            "end_col": 21,
+            "name": "fine"
+          }
+        }
+      ]
+    }
+  ]
+}

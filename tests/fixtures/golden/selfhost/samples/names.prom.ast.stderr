@@ -1,0 +1,85 @@
+error[E0001]: unexpected character `٣`
+  --> selfhost/samples/names.prom:10:10
+   |
+10 | x٣ x² xⅫ ٣x ²x
+   |          ^
+
+error[E0001]: unexpected character `²`
+  --> selfhost/samples/names.prom:10:13
+   |
+10 | x٣ x² xⅫ ٣x ²x
+   |             ^
+
+error[E0001]: unexpected character `·`
+  --> selfhost/samples/names.prom:11:2
+   |
+11 | a·b a‿b a﹏b
+   |  ^
+
+error[E0001]: unexpected character `‿`
+  --> selfhost/samples/names.prom:11:6
+   |
+11 | a·b a‿b a﹏b
+   |      ^
+
+error[E0001]: unexpected character `﹏`
+  --> selfhost/samples/names.prom:11:10
+   |
+11 | a·b a‿b a﹏b
+   |          ^
+
+error[E0104]: a module path starts with `/` (the project root)
+ --> selfhost/samples/names.prom:3:5
+  |
+3 | use flow ask set add if else when otherwise for finish stop test pretend
+  |     ^^^^
+  = note: for example `use /support/billing`
+
+error[E0100]: expected a declaration (`flow`, `test`, `use`, `knowledge`, `<name> has:` or `<name> is one of:`), found keyword `expect`
+ --> selfhost/samples/names.prom:4:1
+  |
+4 | expect knowledge and or not is yes no true false missing together repeat
+  | ^^^^^^
+
+error[E0100]: expected a declaration (`flow`, `test`, `use`, `knowledge`, `<name> has:` or `<name> is one of:`), found identifier `as`
+ --> selfhost/samples/names.prom:5:1
+  |
+5 | as gives answer one of with to each in has text number list optional
+  | ^^
+
+error[E0100]: expected a declaration (`flow`, `test`, `use`, `knowledge`, `<name> has:` or `<name> is one of:`), found identifier `Use`
+ --> selfhost/samples/names.prom:6:1
+  |
+6 | Use ASK Flow TOGETHER Repeat repeats while _ _x x_ __init__ snake_case CamelCase x1 x_1_
+  | ^^^
+
+error[E0100]: expected a declaration (`flow`, `test`, `use`, `knowledge`, `<name> has:` or `<name> is one of:`), found identifier `chủ_đề`
+ --> selfhost/samples/names.prom:7:1
+  |
+7 | chủ_đề Đơn_hàng tiếng_Việt naïve straße ÆON œuvre
+  | ^^^^^^
+
+error[E0100]: expected a declaration (`flow`, `test`, `use`, `knowledge`, `<name> has:` or `<name> is one of:`), found identifier `chủ_đề_typed_decomposed`
+ --> selfhost/samples/names.prom:8:1
+  |
+8 | chủ_đề_typed_decomposed: chủ_đề tiếng_Việt Đơn_hàng khách hàng iś
+  | ^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0100]: expected a declaration (`flow`, `test`, `use`, `knowledge`, `<name> has:` or `<name> is one of:`), found identifier `名前`
+ --> selfhost/samples/names.prom:9:1
+  |
+9 | 名前 データ 이름 ชื่อ नाम اسم שם имя όνομα
+  | ^^
+
+error[E0100]: expected a declaration (`flow`, `test`, `use`, `knowledge`, `<name> has:` or `<name> is one of:`), found identifier `x٣`
+  --> selfhost/samples/names.prom:10:1
+   |
+10 | x٣ x² xⅫ ٣x ²x
+   | ^^
+
+error[E0100]: expected a declaration (`flow`, `test`, `use`, `knowledge`, `<name> has:` or `<name> is one of:`), found identifier `a`
+  --> selfhost/samples/names.prom:11:1
+   |
+11 | a·b a‿b a﹏b
+   | ^
+

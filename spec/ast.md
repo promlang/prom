@@ -1,16 +1,19 @@
 # Parse tree format (`prom ast`)
 
-`prom ast <file.prom>` prints the parse tree the parser builds for one file.
-The output is the **reference** for the parser written in prom itself
-(`selfhost/parser.prom`): that parser is correct when, for every file, it
-produces the same tree as this command. It plays the same role for the parser that
-[`tokens.md`](tokens.md) (`prom tokens`) plays for the lexer.
+`prom ast <file.prom>` prints the parse tree the parser builds for one file:
+the parser written in prom (`selfhost/parser.prom`), its tree read back into
+the tree of `src/ast.rs` (`src/ast_read.rs`) and printed by
+`src/ast_dump.rs`; `--rust-frontend` prints the Rust parser's
+(`src/parser.rs`), the same bytes, for one release. It plays the same role
+for the parser that [`tokens.md`](tokens.md) (`prom tokens`) plays for the
+lexer. The output of the Rust parser, when it was the reference, is kept for
+every `.prom` file of the repository in `tests/fixtures/golden/`
+(`tests/golden.rs`, spec/typed.md §6.60).
 
-This document describes the format and the rules a second parser must
-reproduce. It describes what the Rust parser (`src/parser.rs`, tree in
-`src/ast.rs`, printing in `src/ast_dump.rs`) does today, including its odd
-corners; where the behavior is surprising it is called out as a **quirk**.
-When the parser changes, this file changes with it.
+This document describes the format and the rules. They were written from
+what the Rust parser did, including its odd corners; where the behavior is
+surprising it is called out as a **quirk**. When the parser changes, this
+file changes with it.
 
 The tree is the *structure* only. Nothing is resolved: names are not looked
 up, types are not checked, `prom check` is not run. Prompt text is kept

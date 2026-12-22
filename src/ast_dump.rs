@@ -11,8 +11,8 @@
 //! joined with `.`, and an absent optional part is `null`.
 
 use crate::ast::*;
-use crate::lexer::{Kw, Tok, Token};
 use crate::span::{SourceFile, Span};
+use crate::token::{Kw, Tok, Token};
 
 /// A JSON value whose objects keep their keys in the order they were added.
 /// Also used by `prom check --json` (`check_json.rs`).

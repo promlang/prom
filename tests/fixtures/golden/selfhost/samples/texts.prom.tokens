@@ -1,0 +1,127 @@
+{"kind":"keyword","text":"set","line":3,"col":1}
+{"kind":"name","text":"a","line":3,"col":5}
+{"kind":"name","text":"to","line":3,"col":7}
+{"kind":"text","text":"plain","line":3,"col":10}
+{"kind":"newline","text":"","line":3,"col":17}
+{"kind":"keyword","text":"set","line":4,"col":1}
+{"kind":"name","text":"b","line":4,"col":5}
+{"kind":"name","text":"to","line":4,"col":7}
+{"kind":"text","text":"","line":4,"col":10}
+{"kind":"newline","text":"","line":4,"col":12}
+{"kind":"keyword","text":"set","line":5,"col":1}
+{"kind":"name","text":"c","line":5,"col":5}
+{"kind":"name","text":"to","line":5,"col":7}
+{"kind":"text","text":"with \"quotes\" and \\ backslash","line":5,"col":10}
+{"kind":"newline","text":"","line":5,"col":44}
+{"kind":"keyword","text":"set","line":6,"col":1}
+{"kind":"name","text":"d","line":6,"col":5}
+{"kind":"name","text":"to","line":6,"col":7}
+{"kind":"text","text":"new\nline and\ttab","line":6,"col":10}
+{"kind":"newline","text":"","line":6,"col":30}
+{"kind":"keyword","text":"set","line":7,"col":1}
+{"kind":"name","text":"e","line":7,"col":5}
+{"kind":"name","text":"to","line":7,"col":7}
+{"kind":"text","text":"unknown  escape  and \" kept","line":7,"col":10}
+{"kind":"newline","text":"","line":7,"col":44}
+{"kind":"keyword","text":"set","line":8,"col":1}
+{"kind":"name","text":"f","line":8,"col":5}
+{"kind":"name","text":"to","line":8,"col":7}
+{"kind":"text","text":"# not a comment","line":8,"col":10}
+{"kind":"newline","text":"","line":8,"col":41}
+{"kind":"keyword","text":"set","line":9,"col":1}
+{"kind":"name","text":"g","line":9,"col":5}
+{"kind":"name","text":"to","line":9,"col":7}
+{"kind":"text","text":"{braces} [brackets] (parens) -> == != stay text","line":9,"col":10}
+{"kind":"newline","text":"","line":9,"col":59}
+{"kind":"keyword","text":"set","line":10,"col":1}
+{"kind":"name","text":"h","line":10,"col":5}
+{"kind":"name","text":"to","line":10,"col":7}
+{"kind":"text","text":"chào bạn, 你好, 😀","line":10,"col":10}
+{"kind":"newline","text":"","line":10,"col":27}
+{"kind":"keyword","text":"set","line":11,"col":1}
+{"kind":"name","text":"i","line":11,"col":5}
+{"kind":"name","text":"to","line":11,"col":7}
+{"kind":"text","text":"unterminated","line":11,"col":10}
+{"kind":"newline","text":"","line":11,"col":23}
+{"kind":"keyword","text":"set","line":12,"col":1}
+{"kind":"name","text":"j","line":12,"col":5}
+{"kind":"name","text":"to","line":12,"col":7}
+{"kind":"text","text":"two","line":12,"col":10}
+{"kind":"text","text":"texts","line":12,"col":16}
+{"kind":"text","text":"side","line":12,"col":24}
+{"kind":"text","text":"by","line":12,"col":30}
+{"kind":"text","text":"side","line":12,"col":34}
+{"kind":"newline","text":"","line":12,"col":40}
+{"kind":"keyword","text":"set","line":13,"col":1}
+{"kind":"name","text":"k","line":13,"col":5}
+{"kind":"name","text":"to","line":13,"col":7}
+{"kind":"text","text":"ends with a backslash \\","line":13,"col":10}
+{"kind":"newline","text":"","line":13,"col":36}
+{"kind":"keyword","text":"set","line":14,"col":1}
+{"kind":"name","text":"l","line":14,"col":5}
+{"kind":"name","text":"to","line":14,"col":7}
+{"kind":"text","text":"a backslash at the end of a line goes on to the next line    here","line":14,"col":10}
+{"kind":"symbol","text":"+","line":15,"col":11}
+{"kind":"integer","text":"1","line":15,"col":13}
+{"kind":"newline","text":"","line":15,"col":14}
+{"kind":"keyword","text":"set","line":16,"col":1}
+{"kind":"name","text":"m","line":16,"col":5}
+{"kind":"name","text":"to","line":16,"col":7}
+{"kind":"text","text":"and on and on ","line":16,"col":10}
+{"kind":"symbol","text":"+","line":18,"col":3}
+{"kind":"text","text":"done","line":18,"col":5}
+{"kind":"newline","text":"","line":18,"col":11}
+{"kind":"keyword","text":"set","line":19,"col":1}
+{"kind":"name","text":"n","line":19,"col":5}
+{"kind":"name","text":"to","line":19,"col":7}
+{"kind":"symbol","text":"[","line":19,"col":10}
+{"kind":"text","text":"inside brackets","line":19,"col":11}
+{"kind":"symbol","text":",","line":20,"col":10}
+{"kind":"integer","text":"2","line":20,"col":12}
+{"kind":"symbol","text":"]","line":20,"col":13}
+{"kind":"newline","text":"","line":20,"col":14}
+{"kind":"indent","text":"","line":21,"col":1}
+{"kind":"keyword","text":"set","line":21,"col":5}
+{"kind":"name","text":"o","line":21,"col":9}
+{"kind":"name","text":"to","line":21,"col":11}
+{"kind":"integer","text":"1","line":21,"col":14}
+{"kind":"newline","text":"","line":21,"col":15}
+{"kind":"dedent","text":"","line":22,"col":1}
+{"kind":"keyword","text":"set","line":22,"col":1}
+{"kind":"name","text":"q","line":22,"col":5}
+{"kind":"name","text":"to","line":22,"col":7}
+{"kind":"text","text":"carriage \r return, Aé😀\u0000 and 􏿿","line":22,"col":10}
+{"kind":"newline","text":"","line":22,"col":73}
+{"kind":"keyword","text":"set","line":23,"col":1}
+{"kind":"name","text":"r","line":23,"col":5}
+{"kind":"name","text":"to","line":23,"col":7}
+{"kind":"text","text":"bad: {} {1234567} {D800} {110000} {12g} {41 41 {41}","line":23,"col":10}
+{"kind":"newline","text":"","line":23,"col":79}
+{"kind":"keyword","text":"set","line":24,"col":1}
+{"kind":"name","text":"s","line":24,"col":5}
+{"kind":"name","text":"to","line":24,"col":7}
+{"kind":"text","text":"case ઼ and a brace } and ﻿","line":24,"col":10}
+{"kind":"newline","text":"","line":24,"col":51}
+{"kind":"keyword","text":"set","line":25,"col":1}
+{"kind":"name","text":"t","line":25,"col":5}
+{"kind":"name","text":"to","line":25,"col":7}
+{"kind":"text","text":"{41","line":25,"col":10}
+{"kind":"symbol","text":"+","line":25,"col":18}
+{"kind":"text","text":"}","line":25,"col":20}
+{"kind":"newline","text":"","line":25,"col":23}
+{"kind":"keyword","text":"set","line":26,"col":1}
+{"kind":"name","text":"u","line":26,"col":5}
+{"kind":"name","text":"to","line":26,"col":7}
+{"kind":"text","text":"","line":26,"col":10}
+{"kind":"newline","text":"","line":26,"col":13}
+{"kind":"keyword","text":"set","line":27,"col":1}
+{"kind":"name","text":"v","line":27,"col":5}
+{"kind":"name","text":"to","line":27,"col":7}
+{"kind":"text","text":"{","line":27,"col":10}
+{"kind":"newline","text":"","line":27,"col":14}
+{"kind":"keyword","text":"set","line":28,"col":1}
+{"kind":"name","text":"p","line":28,"col":5}
+{"kind":"name","text":"to","line":28,"col":7}
+{"kind":"text","text":"the file ends right after a backslash ","line":28,"col":10}
+{"kind":"newline","text":"","line":29,"col":1}
+{"kind":"eof","text":"","line":29,"col":1}

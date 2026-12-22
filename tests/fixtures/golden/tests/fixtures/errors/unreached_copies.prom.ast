@@ -1,0 +1,955 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 39,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "record_type",
+      "line": 5,
+      "col": 1,
+      "end_line": 7,
+      "end_col": 12,
+      "name": "pair",
+      "fields": [
+        {
+          "kind": "field_decl",
+          "line": 6,
+          "col": 5,
+          "end_line": 6,
+          "end_col": 15,
+          "name": "a",
+          "type": {
+            "kind": "named_type",
+            "line": 6,
+            "col": 8,
+            "end_line": 6,
+            "end_col": 15,
+            "name": "integer"
+          },
+          "optional": false,
+          "description": null
+        },
+        {
+          "kind": "field_decl",
+          "line": 7,
+          "col": 5,
+          "end_line": 7,
+          "end_col": 12,
+          "name": "b",
+          "type": {
+            "kind": "named_type",
+            "line": 7,
+            "col": 8,
+            "end_line": 7,
+            "end_col": 12,
+            "name": "text"
+          },
+          "optional": false,
+          "description": null
+        }
+      ]
+    },
+    {
+      "kind": "choice_type",
+      "line": 9,
+      "col": 1,
+      "end_line": 12,
+      "end_col": 9,
+      "name": "step",
+      "options": [
+        {
+          "kind": "option",
+          "line": 10,
+          "col": 5,
+          "end_line": 11,
+          "end_col": 19,
+          "name": "question",
+          "description": null,
+          "fields": [
+            {
+              "kind": "field_decl",
+              "line": 11,
+              "col": 9,
+              "end_line": 11,
+              "end_col": 19,
+              "name": "name",
+              "type": {
+                "kind": "named_type",
+                "line": 11,
+                "col": 15,
+                "end_line": 11,
+                "end_col": 19,
+                "name": "text"
+              },
+              "optional": false,
+              "description": null
+            }
+          ]
+        },
+        {
+          "kind": "option",
+          "line": 12,
+          "col": 5,
+          "end_line": 12,
+          "end_col": 9,
+          "name": "done",
+          "description": null,
+          "fields": null
+        }
+      ]
+    },
+    {
+      "kind": "flow",
+      "line": 14,
+      "col": 1,
+      "end_line": 38,
+      "end_col": 18,
+      "name": "f",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 14,
+          "col": 8,
+          "end_line": 14,
+          "end_col": 17,
+          "name": "p",
+          "type": {
+            "kind": "named_type",
+            "line": 14,
+            "col": 13,
+            "end_line": 14,
+            "end_col": 17,
+            "name": "pair"
+          }
+        },
+        {
+          "kind": "input",
+          "line": 14,
+          "col": 22,
+          "end_line": 14,
+          "end_col": 34,
+          "name": "n",
+          "type": {
+            "kind": "named_type",
+            "line": 14,
+            "col": 27,
+            "end_line": 14,
+            "end_col": 34,
+            "name": "integer"
+          }
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 14,
+        "col": 42,
+        "end_line": 14,
+        "end_col": 46,
+        "name": "pair"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "if",
+          "line": 15,
+          "col": 5,
+          "end_line": 17,
+          "end_col": 52,
+          "condition": {
+            "kind": "binary",
+            "line": 15,
+            "col": 8,
+            "end_line": 15,
+            "end_col": 24,
+            "op": ">",
+            "left": {
+              "kind": "name",
+              "line": 15,
+              "col": 8,
+              "end_line": 15,
+              "end_col": 9,
+              "name": "n"
+            },
+            "right": {
+              "kind": "integer",
+              "line": 15,
+              "col": 23,
+              "end_line": 15,
+              "end_col": 24,
+              "value": 0
+            }
+          },
+          "body": [
+            {
+              "kind": "finish",
+              "line": 16,
+              "col": 9,
+              "end_line": 16,
+              "end_col": 22,
+              "value": {
+                "kind": "name",
+                "line": 16,
+                "col": 21,
+                "end_line": 16,
+                "end_col": 22,
+                "name": "p"
+              }
+            },
+            {
+              "kind": "finish",
+              "line": 17,
+              "col": 9,
+              "end_line": 17,
+              "end_col": 52,
+              "value": {
+                "kind": "update",
+                "line": 17,
+                "col": 21,
+                "end_line": 17,
+                "end_col": 52,
+                "value": {
+                  "kind": "name",
+                  "line": 17,
+                  "col": 21,
+                  "end_line": 17,
+                  "end_col": 22,
+                  "name": "p"
+                },
+                "fields": [
+                  {
+                    "kind": "field_value",
+                    "line": 17,
+                    "col": 28,
+                    "end_line": 17,
+                    "end_col": 32,
+                    "name": "a",
+                    "value": {
+                      "kind": "integer",
+                      "line": 17,
+                      "col": 31,
+                      "end_line": 17,
+                      "end_col": 32,
+                      "value": 1
+                    }
+                  },
+                  {
+                    "kind": "field_value",
+                    "line": 17,
+                    "col": 34,
+                    "end_line": 17,
+                    "end_col": 52,
+                    "name": "b",
+                    "value": {
+                      "kind": "binary",
+                      "line": 17,
+                      "col": 37,
+                      "end_line": 17,
+                      "end_col": 52,
+                      "op": "+",
+                      "left": {
+                        "kind": "text",
+                        "line": 17,
+                        "col": 37,
+                        "end_line": 17,
+                        "end_col": 40,
+                        "value": "x"
+                      },
+                      "right": {
+                        "kind": "call",
+                        "line": 17,
+                        "col": 43,
+                        "end_line": 17,
+                        "end_col": 52,
+                        "function": {
+                          "kind": "name",
+                          "line": 17,
+                          "col": 45,
+                          "end_line": 17,
+                          "end_col": 47,
+                          "name": "text_of"
+                        },
+                        "arguments": [
+                          {
+                            "kind": "name",
+                            "line": 17,
+                            "col": 43,
+                            "end_line": 17,
+                            "end_col": 44,
+                            "name": "n"
+                          }
+                        ]
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          ],
+          "else_body": null
+        },
+        {
+          "kind": "if",
+          "line": 18,
+          "col": 5,
+          "end_line": 20,
+          "end_col": 34,
+          "condition": {
+            "kind": "binary",
+            "line": 18,
+            "col": 8,
+            "end_line": 18,
+            "end_col": 24,
+            "op": ">",
+            "left": {
+              "kind": "name",
+              "line": 18,
+              "col": 8,
+              "end_line": 18,
+              "end_col": 9,
+              "name": "n"
+            },
+            "right": {
+              "kind": "integer",
+              "line": 18,
+              "col": 23,
+              "end_line": 18,
+              "end_col": 24,
+              "value": 1
+            }
+          },
+          "body": [
+            {
+              "kind": "finish",
+              "line": 19,
+              "col": 9,
+              "end_line": 19,
+              "end_col": 22,
+              "value": {
+                "kind": "name",
+                "line": 19,
+                "col": 21,
+                "end_line": 19,
+                "end_col": 22,
+                "name": "p"
+              }
+            },
+            {
+              "kind": "finish",
+              "line": 20,
+              "col": 9,
+              "end_line": 20,
+              "end_col": 33,
+              "value": {
+                "kind": "update",
+                "line": 20,
+                "col": 21,
+                "end_line": 20,
+                "end_col": 33,
+                "value": {
+                  "kind": "name",
+                  "line": 20,
+                  "col": 21,
+                  "end_line": 20,
+                  "end_col": 22,
+                  "name": "p"
+                },
+                "fields": [
+                  {
+                    "kind": "field_value",
+                    "line": 20,
+                    "col": 28,
+                    "end_line": 20,
+                    "end_col": 33,
+                    "name": "a",
+                    "value": {
+                      "kind": "name",
+                      "line": 20,
+                      "col": 32,
+                      "end_line": 20,
+                      "end_col": 33,
+                      "name": "n"
+                    }
+                  }
+                ]
+              }
+            }
+          ],
+          "else_body": null
+        },
+        {
+          "kind": "if",
+          "line": 21,
+          "col": 5,
+          "end_line": 23,
+          "end_col": 45,
+          "condition": {
+            "kind": "binary",
+            "line": 21,
+            "col": 8,
+            "end_line": 21,
+            "end_col": 24,
+            "op": ">",
+            "left": {
+              "kind": "name",
+              "line": 21,
+              "col": 8,
+              "end_line": 21,
+              "end_col": 9,
+              "name": "n"
+            },
+            "right": {
+              "kind": "integer",
+              "line": 21,
+              "col": 23,
+              "end_line": 21,
+              "end_col": 24,
+              "value": 2
+            }
+          },
+          "body": [
+            {
+              "kind": "finish",
+              "line": 22,
+              "col": 9,
+              "end_line": 22,
+              "end_col": 22,
+              "value": {
+                "kind": "name",
+                "line": 22,
+                "col": 21,
+                "end_line": 22,
+                "end_col": 22,
+                "name": "p"
+              }
+            },
+            {
+              "kind": "stop",
+              "line": 23,
+              "col": 9,
+              "end_line": 23,
+              "end_col": 45,
+              "message": {
+                "kind": "call",
+                "line": 23,
+                "col": 19,
+                "end_line": 23,
+                "end_col": 45,
+                "function": {
+                  "kind": "name",
+                  "line": 23,
+                  "col": 38,
+                  "end_line": 23,
+                  "end_col": 40,
+                  "name": "text_of"
+                },
+                "arguments": [
+                  {
+                    "kind": "field",
+                    "line": 23,
+                    "col": 19,
+                    "end_line": 23,
+                    "end_col": 36,
+                    "value": {
+                      "kind": "update",
+                      "line": 23,
+                      "col": 25,
+                      "end_line": 23,
+                      "end_col": 36,
+                      "value": {
+                        "kind": "name",
+                        "line": 23,
+                        "col": 25,
+                        "end_line": 23,
+                        "end_col": 26,
+                        "name": "p"
+                      },
+                      "fields": [
+                        {
+                          "kind": "field_value",
+                          "line": 23,
+                          "col": 32,
+                          "end_line": 23,
+                          "end_col": 36,
+                          "name": "a",
+                          "value": {
+                            "kind": "integer",
+                            "line": 23,
+                            "col": 35,
+                            "end_line": 23,
+                            "end_col": 36,
+                            "value": 2
+                          }
+                        }
+                      ]
+                    },
+                    "name": "a"
+                  }
+                ]
+              }
+            }
+          ],
+          "else_body": null
+        },
+        {
+          "kind": "if",
+          "line": 24,
+          "col": 5,
+          "end_line": 26,
+          "end_col": 20,
+          "condition": {
+            "kind": "binary",
+            "line": 24,
+            "col": 8,
+            "end_line": 24,
+            "end_col": 24,
+            "op": ">",
+            "left": {
+              "kind": "name",
+              "line": 24,
+              "col": 8,
+              "end_line": 24,
+              "end_col": 9,
+              "name": "n"
+            },
+            "right": {
+              "kind": "integer",
+              "line": 24,
+              "col": 23,
+              "end_line": 24,
+              "end_col": 24,
+              "value": 3
+            }
+          },
+          "body": [
+            {
+              "kind": "finish",
+              "line": 25,
+              "col": 9,
+              "end_line": 25,
+              "end_col": 22,
+              "value": {
+                "kind": "name",
+                "line": 25,
+                "col": 21,
+                "end_line": 25,
+                "end_col": 22,
+                "name": "p"
+              }
+            },
+            {
+              "kind": "expression",
+              "line": 26,
+              "col": 9,
+              "end_line": 26,
+              "end_col": 20,
+              "value": {
+                "kind": "update",
+                "line": 26,
+                "col": 9,
+                "end_line": 26,
+                "end_col": 20,
+                "value": {
+                  "kind": "name",
+                  "line": 26,
+                  "col": 9,
+                  "end_line": 26,
+                  "end_col": 10,
+                  "name": "p"
+                },
+                "fields": [
+                  {
+                    "kind": "field_value",
+                    "line": 26,
+                    "col": 16,
+                    "end_line": 26,
+                    "end_col": 20,
+                    "name": "a",
+                    "value": {
+                      "kind": "integer",
+                      "line": 26,
+                      "col": 19,
+                      "end_line": 26,
+                      "end_col": 20,
+                      "value": 3
+                    }
+                  }
+                ]
+              }
+            }
+          ],
+          "else_body": null
+        },
+        {
+          "kind": "if",
+          "line": 27,
+          "col": 5,
+          "end_line": 29,
+          "end_col": 36,
+          "condition": {
+            "kind": "binary",
+            "line": 27,
+            "col": 8,
+            "end_line": 27,
+            "end_col": 24,
+            "op": ">",
+            "left": {
+              "kind": "name",
+              "line": 27,
+              "col": 8,
+              "end_line": 27,
+              "end_col": 9,
+              "name": "n"
+            },
+            "right": {
+              "kind": "integer",
+              "line": 27,
+              "col": 23,
+              "end_line": 27,
+              "end_col": 24,
+              "value": 4
+            }
+          },
+          "body": [
+            {
+              "kind": "finish",
+              "line": 28,
+              "col": 9,
+              "end_line": 28,
+              "end_col": 22,
+              "value": {
+                "kind": "name",
+                "line": 28,
+                "col": 21,
+                "end_line": 28,
+                "end_col": 22,
+                "name": "p"
+              }
+            },
+            {
+              "kind": "expression",
+              "line": 29,
+              "col": 9,
+              "end_line": 29,
+              "end_col": 36,
+              "value": {
+                "kind": "record",
+                "line": 29,
+                "col": 9,
+                "end_line": 29,
+                "end_col": 36,
+                "type": "step.question",
+                "fields": [
+                  {
+                    "kind": "field_value",
+                    "line": 29,
+                    "col": 25,
+                    "end_line": 29,
+                    "end_col": 34,
+                    "name": "name",
+                    "value": {
+                      "kind": "text",
+                      "line": 29,
+                      "col": 31,
+                      "end_line": 29,
+                      "end_col": 34,
+                      "value": "x"
+                    }
+                  }
+                ]
+              }
+            }
+          ],
+          "else_body": null
+        },
+        {
+          "kind": "if",
+          "line": 30,
+          "col": 5,
+          "end_line": 32,
+          "end_col": 42,
+          "condition": {
+            "kind": "binary",
+            "line": 30,
+            "col": 8,
+            "end_line": 30,
+            "end_col": 24,
+            "op": ">",
+            "left": {
+              "kind": "name",
+              "line": 30,
+              "col": 8,
+              "end_line": 30,
+              "end_col": 9,
+              "name": "n"
+            },
+            "right": {
+              "kind": "integer",
+              "line": 30,
+              "col": 23,
+              "end_line": 30,
+              "end_col": 24,
+              "value": 5
+            }
+          },
+          "body": [
+            {
+              "kind": "finish",
+              "line": 31,
+              "col": 9,
+              "end_line": 31,
+              "end_col": 22,
+              "value": {
+                "kind": "name",
+                "line": 31,
+                "col": 21,
+                "end_line": 31,
+                "end_col": 22,
+                "name": "p"
+              }
+            },
+            {
+              "kind": "finish",
+              "line": 32,
+              "col": 9,
+              "end_line": 32,
+              "end_col": 42,
+              "value": {
+                "kind": "record",
+                "line": 32,
+                "col": 21,
+                "end_line": 32,
+                "end_col": 42,
+                "type": "pair",
+                "fields": [
+                  {
+                    "kind": "field_value",
+                    "line": 32,
+                    "col": 28,
+                    "end_line": 32,
+                    "end_col": 32,
+                    "name": "a",
+                    "value": {
+                      "kind": "integer",
+                      "line": 32,
+                      "col": 31,
+                      "end_line": 32,
+                      "end_col": 32,
+                      "value": 1
+                    }
+                  },
+                  {
+                    "kind": "field_value",
+                    "line": 32,
+                    "col": 34,
+                    "end_line": 32,
+                    "end_col": 40,
+                    "name": "b",
+                    "value": {
+                      "kind": "text",
+                      "line": 32,
+                      "col": 37,
+                      "end_line": 32,
+                      "end_col": 40,
+                      "value": "y"
+                    }
+                  }
+                ]
+              }
+            }
+          ],
+          "else_body": null
+        },
+        {
+          "kind": "if",
+          "line": 33,
+          "col": 5,
+          "end_line": 35,
+          "end_col": 38,
+          "condition": {
+            "kind": "binary",
+            "line": 33,
+            "col": 8,
+            "end_line": 33,
+            "end_col": 24,
+            "op": ">",
+            "left": {
+              "kind": "name",
+              "line": 33,
+              "col": 8,
+              "end_line": 33,
+              "end_col": 9,
+              "name": "n"
+            },
+            "right": {
+              "kind": "integer",
+              "line": 33,
+              "col": 23,
+              "end_line": 33,
+              "end_col": 24,
+              "value": 6
+            }
+          },
+          "body": [
+            {
+              "kind": "finish",
+              "line": 34,
+              "col": 9,
+              "end_line": 34,
+              "end_col": 22,
+              "value": {
+                "kind": "name",
+                "line": 34,
+                "col": 21,
+                "end_line": 34,
+                "end_col": 22,
+                "name": "p"
+              }
+            },
+            {
+              "kind": "expression",
+              "line": 35,
+              "col": 10,
+              "end_line": 35,
+              "end_col": 38,
+              "value": {
+                "kind": "record",
+                "line": 35,
+                "col": 10,
+                "end_line": 35,
+                "end_col": 38,
+                "type": "step.question",
+                "fields": [
+                  {
+                    "kind": "field_value",
+                    "line": 35,
+                    "col": 27,
+                    "end_line": 35,
+                    "end_col": 36,
+                    "name": "name",
+                    "value": {
+                      "kind": "text",
+                      "line": 35,
+                      "col": 33,
+                      "end_line": 35,
+                      "end_col": 36,
+                      "value": "z"
+                    }
+                  }
+                ]
+              }
+            }
+          ],
+          "else_body": null
+        },
+        {
+          "kind": "expression",
+          "line": 36,
+          "col": 5,
+          "end_line": 36,
+          "end_col": 25,
+          "value": {
+            "kind": "update",
+            "line": 36,
+            "col": 5,
+            "end_line": 36,
+            "end_col": 25,
+            "value": {
+              "kind": "name",
+              "line": 36,
+              "col": 5,
+              "end_line": 36,
+              "end_col": 6,
+              "name": "p"
+            },
+            "fields": [
+              {
+                "kind": "field_value",
+                "line": 36,
+                "col": 12,
+                "end_line": 36,
+                "end_col": 25,
+                "name": "b",
+                "value": {
+                  "kind": "call",
+                  "line": 36,
+                  "col": 16,
+                  "end_line": 36,
+                  "end_col": 25,
+                  "function": {
+                    "kind": "name",
+                    "line": 36,
+                    "col": 18,
+                    "end_line": 36,
+                    "end_col": 20,
+                    "name": "text_of"
+                  },
+                  "arguments": [
+                    {
+                      "kind": "name",
+                      "line": 36,
+                      "col": 16,
+                      "end_line": 36,
+                      "end_col": 17,
+                      "name": "n"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "kind": "expression",
+          "line": 37,
+          "col": 5,
+          "end_line": 37,
+          "end_col": 32,
+          "value": {
+            "kind": "record",
+            "line": 37,
+            "col": 5,
+            "end_line": 37,
+            "end_col": 32,
+            "type": "step.question",
+            "fields": [
+              {
+                "kind": "field_value",
+                "line": 37,
+                "col": 21,
+                "end_line": 37,
+                "end_col": 30,
+                "name": "name",
+                "value": {
+                  "kind": "text",
+                  "line": 37,
+                  "col": 27,
+                  "end_line": 37,
+                  "end_col": 30,
+                  "value": "w"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "kind": "finish",
+          "line": 38,
+          "col": 5,
+          "end_line": 38,
+          "end_col": 18,
+          "value": {
+            "kind": "name",
+            "line": 38,
+            "col": 17,
+            "end_line": 38,
+            "end_col": 18,
+            "name": "p"
+          }
+        }
+      ]
+    }
+  ]
+}

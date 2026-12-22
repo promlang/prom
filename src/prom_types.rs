@@ -570,9 +570,10 @@ impl crate::runtime::Ai for NoAi {
 /// The types lowering takes for the project of an executable made by `prom
 /// build` (spec/typed.md §6.58): read from what the prom checker gave when
 /// it was built, which the executable carries ([`Shapes::give_typing`]).
-/// The executable has no selfhost program to run again: when they cannot
-/// be read (never, but for a bug), a debug build stops and says why, and a
-/// release build takes the Rust checker's.
+/// Also the types of the selfhost programs' project with every tree
+/// (`crate::selfhost::whole`), given when prom was built. There is no
+/// selfhost program to run again: when they cannot be read (never, but for
+/// a bug), the process stops and says why.
 ///
 /// [`Shapes::give_typing`]: crate::runtime::Shapes::give_typing
 #[cfg(not(target_arch = "wasm32"))]
@@ -583,12 +584,7 @@ pub(crate) fn carried(p: &Project) -> Types {
     };
     match read {
         Ok(types) => types,
-        Err(e) => {
-            if cfg!(debug_assertions) || std::env::var_os("PROM_TYPES_STRICT").is_some() {
-                panic!("the types of the checker written in prom: {e}");
-            }
-            crate::check::types(p)
-        }
+        Err(e) => panic!("the types of the checker written in prom: {e}"),
     }
 }
 
@@ -668,7 +664,7 @@ pub(crate) fn compare(project: &mut Project) -> (Vec<String>, String) {
 /// Whether two tables of types are the same, id for id, with the same
 /// fields and options.
 #[cfg(not(target_arch = "wasm32"))]
-fn same_table(a: &Types, b: &Types) -> bool {
+pub(crate) fn same_table(a: &Types, b: &Types) -> bool {
     a.len() == b.len()
         && (0..a.len()).all(|i| a.get(TypeId(i as u32)) == b.get(TypeId(i as u32)))
         && a.all_fields() == b.all_fields()
@@ -701,7 +697,7 @@ fn first_difference(a: &str, b: &str) -> Option<String> {
 /// prom checker (`b`) for `p`: of each value, `ask` and flow, at most 20
 /// lines, each where it is.
 #[cfg(not(target_arch = "wasm32"))]
-fn differences(p: &Project, a: &Types, b: &Types) -> Vec<String> {
+pub(crate) fn differences(p: &Project, a: &Types, b: &Types) -> Vec<String> {
     let mut lines = vec![];
     let mut count = 0usize;
     let show = |t: &Types, id: Option<TypeId>| match id {

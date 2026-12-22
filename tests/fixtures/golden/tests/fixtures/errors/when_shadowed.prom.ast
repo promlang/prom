@@ -1,0 +1,319 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 24,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "choice_type",
+      "line": 7,
+      "col": 1,
+      "end_line": 9,
+      "end_col": 8,
+      "name": "mood",
+      "options": [
+        {
+          "kind": "option",
+          "line": 8,
+          "col": 5,
+          "end_line": 8,
+          "end_col": 10,
+          "name": "happy",
+          "description": null,
+          "fields": null
+        },
+        {
+          "kind": "option",
+          "line": 9,
+          "col": 5,
+          "end_line": 9,
+          "end_col": 8,
+          "name": "sad",
+          "description": null,
+          "fields": null
+        }
+      ]
+    },
+    {
+      "kind": "flow",
+      "line": 11,
+      "col": 1,
+      "end_line": 16,
+      "end_col": 26,
+      "name": "shadowed",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 11,
+          "col": 15,
+          "end_line": 11,
+          "end_col": 24,
+          "name": "m",
+          "type": {
+            "kind": "named_type",
+            "line": 11,
+            "col": 20,
+            "end_line": 11,
+            "end_col": 24,
+            "name": "mood"
+          }
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 11,
+        "col": 32,
+        "end_line": 11,
+        "end_col": 36,
+        "name": "text"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "set",
+          "line": 12,
+          "col": 5,
+          "end_line": 12,
+          "end_col": 19,
+          "name": "sad",
+          "value": {
+            "kind": "text",
+            "line": 12,
+            "col": 16,
+            "end_line": 12,
+            "end_col": 19,
+            "value": "x"
+          }
+        },
+        {
+          "kind": "when",
+          "line": 13,
+          "col": 5,
+          "end_line": 16,
+          "end_col": 26,
+          "subject": {
+            "kind": "name",
+            "line": 13,
+            "col": 10,
+            "end_line": 13,
+            "end_col": 11,
+            "name": "m"
+          },
+          "arms": [
+            {
+              "kind": "when_arm",
+              "line": 13,
+              "col": 5,
+              "end_line": 14,
+              "end_col": 28,
+              "values": [
+                {
+                  "kind": "name",
+                  "line": 13,
+                  "col": 15,
+                  "end_line": 13,
+                  "end_col": 20,
+                  "name": "happy"
+                }
+              ],
+              "body": [
+                {
+                  "kind": "finish",
+                  "line": 14,
+                  "col": 9,
+                  "end_line": 14,
+                  "end_col": 28,
+                  "value": {
+                    "kind": "text",
+                    "line": 14,
+                    "col": 21,
+                    "end_line": 14,
+                    "end_col": 28,
+                    "value": "happy"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "when_arm",
+              "line": 15,
+              "col": 5,
+              "end_line": 16,
+              "end_col": 26,
+              "values": [
+                {
+                  "kind": "name",
+                  "line": 15,
+                  "col": 15,
+                  "end_line": 15,
+                  "end_col": 18,
+                  "name": "sad"
+                }
+              ],
+              "body": [
+                {
+                  "kind": "finish",
+                  "line": 16,
+                  "col": 9,
+                  "end_line": 16,
+                  "end_col": 26,
+                  "value": {
+                    "kind": "text",
+                    "line": 16,
+                    "col": 21,
+                    "end_line": 16,
+                    "end_col": 26,
+                    "value": "sad"
+                  }
+                }
+              ]
+            }
+          ],
+          "otherwise_body": null
+        }
+      ]
+    },
+    {
+      "kind": "flow",
+      "line": 18,
+      "col": 1,
+      "end_line": 23,
+      "end_col": 26,
+      "name": "quoted",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 18,
+          "col": 13,
+          "end_line": 18,
+          "end_col": 22,
+          "name": "m",
+          "type": {
+            "kind": "named_type",
+            "line": 18,
+            "col": 18,
+            "end_line": 18,
+            "end_col": 22,
+            "name": "mood"
+          }
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 18,
+        "col": 30,
+        "end_line": 18,
+        "end_col": 34,
+        "name": "text"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "set",
+          "line": 19,
+          "col": 5,
+          "end_line": 19,
+          "end_col": 19,
+          "name": "sad",
+          "value": {
+            "kind": "text",
+            "line": 19,
+            "col": 16,
+            "end_line": 19,
+            "end_col": 19,
+            "value": "x"
+          }
+        },
+        {
+          "kind": "when",
+          "line": 20,
+          "col": 5,
+          "end_line": 23,
+          "end_col": 26,
+          "subject": {
+            "kind": "name",
+            "line": 20,
+            "col": 10,
+            "end_line": 20,
+            "end_col": 11,
+            "name": "m"
+          },
+          "arms": [
+            {
+              "kind": "when_arm",
+              "line": 20,
+              "col": 5,
+              "end_line": 21,
+              "end_col": 28,
+              "values": [
+                {
+                  "kind": "name",
+                  "line": 20,
+                  "col": 15,
+                  "end_line": 20,
+                  "end_col": 20,
+                  "name": "happy"
+                }
+              ],
+              "body": [
+                {
+                  "kind": "finish",
+                  "line": 21,
+                  "col": 9,
+                  "end_line": 21,
+                  "end_col": 28,
+                  "value": {
+                    "kind": "text",
+                    "line": 21,
+                    "col": 21,
+                    "end_line": 21,
+                    "end_col": 28,
+                    "value": "happy"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "when_arm",
+              "line": 22,
+              "col": 5,
+              "end_line": 23,
+              "end_col": 26,
+              "values": [
+                {
+                  "kind": "text",
+                  "line": 22,
+                  "col": 15,
+                  "end_line": 22,
+                  "end_col": 20,
+                  "value": "sad"
+                }
+              ],
+              "body": [
+                {
+                  "kind": "finish",
+                  "line": 23,
+                  "col": 9,
+                  "end_line": 23,
+                  "end_col": 26,
+                  "value": {
+                    "kind": "text",
+                    "line": 23,
+                    "col": 21,
+                    "end_line": 23,
+                    "end_col": 26,
+                    "value": "sad"
+                  }
+                }
+              ]
+            }
+          ],
+          "otherwise_body": null
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,615 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 59,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "flow",
+      "line": 5,
+      "col": 1,
+      "end_line": 31,
+      "end_col": 15,
+      "name": "moderate",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 5,
+          "col": 15,
+          "end_line": 5,
+          "end_col": 30,
+          "name": "comment",
+          "type": {
+            "kind": "named_type",
+            "line": 5,
+            "col": 26,
+            "end_line": 5,
+            "end_col": 30,
+            "name": "text"
+          }
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 5,
+        "col": 38,
+        "end_line": 5,
+        "end_col": 42,
+        "name": "text"
+      },
+      "gives_optional": true,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "ask",
+          "line": 7,
+          "col": 5,
+          "end_line": 13,
+          "end_col": 50,
+          "name": "decision",
+          "about": null,
+          "answer": {
+            "kind": "one_of_type",
+            "line": 7,
+            "col": 29,
+            "end_line": 7,
+            "end_col": 66,
+            "options": [
+              "fine",
+              "needs a person",
+              "remove"
+            ]
+          },
+          "using": null,
+          "with": [],
+          "prompt": "Quyết định xử lý bình luận này trên trang công khai của chúng ta.\n- fine: thân thiện, góp ý, hoặc lạc đề nhưng vô hại\n- needs a person: có thể ổn hoặc không tùy ngữ cảnh, ví dụ mỉa mai, phàn nàn\n  nêu tên nhân viên, có đường link, hoặc nói về y tế, pháp luật\n- remove: xúc phạm, đe dọa, thù ghét, quảng cáo rác, hoặc lộ thông tin riêng của người khác\nGóp ý thẳng thắn về chúng ta vẫn là fine."
+        },
+        {
+          "kind": "when",
+          "line": 15,
+          "col": 5,
+          "end_line": 31,
+          "end_col": 15,
+          "subject": {
+            "kind": "name",
+            "line": 15,
+            "col": 10,
+            "end_line": 15,
+            "end_col": 18,
+            "name": "decision"
+          },
+          "arms": [
+            {
+              "kind": "when_arm",
+              "line": 15,
+              "col": 5,
+              "end_line": 16,
+              "end_col": 30,
+              "values": [
+                {
+                  "kind": "name",
+                  "line": 15,
+                  "col": 22,
+                  "end_line": 15,
+                  "end_col": 26,
+                  "name": "fine"
+                }
+              ],
+              "body": [
+                {
+                  "kind": "finish",
+                  "line": 16,
+                  "col": 9,
+                  "end_line": 16,
+                  "end_col": 30,
+                  "value": {
+                    "kind": "text",
+                    "line": 16,
+                    "col": 21,
+                    "end_line": 16,
+                    "end_col": 30,
+                    "value": "Đã đăng"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "when_arm",
+              "line": 18,
+              "col": 5,
+              "end_line": 21,
+              "end_col": 55,
+              "values": [
+                {
+                  "kind": "text",
+                  "line": 18,
+                  "col": 22,
+                  "end_line": 18,
+                  "end_col": 38,
+                  "value": "needs a person"
+                }
+              ],
+              "body": [
+                {
+                  "kind": "ask",
+                  "line": 19,
+                  "col": 9,
+                  "end_line": 20,
+                  "end_col": 90,
+                  "name": "note",
+                  "about": [
+                    {
+                      "kind": "name",
+                      "line": 19,
+                      "col": 24,
+                      "end_line": 19,
+                      "end_col": 31,
+                      "name": "comment"
+                    }
+                  ],
+                  "answer": {
+                    "kind": "named_type",
+                    "line": 19,
+                    "col": 43,
+                    "end_line": 19,
+                    "end_col": 47,
+                    "name": "text"
+                  },
+                  "using": null,
+                  "with": [],
+                  "prompt": "Trong một câu ngắn, nói cho người kiểm duyệt cần xem điều gì ở bình luận này."
+                },
+                {
+                  "kind": "finish",
+                  "line": 21,
+                  "col": 9,
+                  "end_line": 21,
+                  "end_col": 55,
+                  "value": {
+                    "kind": "binary",
+                    "line": 21,
+                    "col": 21,
+                    "end_line": 21,
+                    "end_col": 55,
+                    "op": "+",
+                    "left": {
+                      "kind": "text",
+                      "line": 21,
+                      "col": 21,
+                      "end_line": 21,
+                      "end_col": 48,
+                      "value": "Chuyển người kiểm duyệt: "
+                    },
+                    "right": {
+                      "kind": "name",
+                      "line": 21,
+                      "col": 51,
+                      "end_line": 21,
+                      "end_col": 55,
+                      "name": "note"
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "when_arm",
+              "line": 23,
+              "col": 5,
+              "end_line": 27,
+              "end_col": 39,
+              "values": [
+                {
+                  "kind": "name",
+                  "line": 23,
+                  "col": 22,
+                  "end_line": 23,
+                  "end_col": 28,
+                  "name": "remove"
+                }
+              ],
+              "body": [
+                {
+                  "kind": "ask",
+                  "line": 24,
+                  "col": 9,
+                  "end_line": 26,
+                  "end_col": 64,
+                  "name": "reason",
+                  "about": [
+                    {
+                      "kind": "name",
+                      "line": 24,
+                      "col": 26,
+                      "end_line": 24,
+                      "end_col": 33,
+                      "name": "comment"
+                    }
+                  ],
+                  "answer": {
+                    "kind": "named_type",
+                    "line": 24,
+                    "col": 45,
+                    "end_line": 24,
+                    "end_col": 49,
+                    "name": "text"
+                  },
+                  "using": null,
+                  "with": [],
+                  "prompt": "Trong một câu ngắn, lịch sự, cho người viết biết vì sao bình luận bị gỡ.\nNêu quy định bị vi phạm, không nhắm vào người viết."
+                },
+                {
+                  "kind": "finish",
+                  "line": 27,
+                  "col": 9,
+                  "end_line": 27,
+                  "end_col": 39,
+                  "value": {
+                    "kind": "binary",
+                    "line": 27,
+                    "col": 21,
+                    "end_line": 27,
+                    "end_col": 39,
+                    "op": "+",
+                    "left": {
+                      "kind": "text",
+                      "line": 27,
+                      "col": 21,
+                      "end_line": 27,
+                      "end_col": 30,
+                      "value": "Đã gỡ: "
+                    },
+                    "right": {
+                      "kind": "name",
+                      "line": 27,
+                      "col": 33,
+                      "end_line": 27,
+                      "end_col": 39,
+                      "name": "reason"
+                    }
+                  }
+                }
+              ]
+            }
+          ],
+          "otherwise_body": [
+            {
+              "kind": "finish",
+              "line": 31,
+              "col": 9,
+              "end_line": 31,
+              "end_col": 15,
+              "value": null
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "test",
+      "line": 34,
+      "col": 1,
+      "end_line": 38,
+      "end_col": 29,
+      "name": "a friendly comment is published",
+      "flow_name": null,
+      "inputs": [
+        {
+          "kind": "test_input",
+          "line": 35,
+          "col": 5,
+          "end_line": 35,
+          "end_col": 60,
+          "name": "comment",
+          "value": {
+            "kind": "text",
+            "line": 35,
+            "col": 14,
+            "end_line": 35,
+            "end_col": 60,
+            "value": "Công thức hay quá, tối qua mình làm thử rồi!"
+          }
+        }
+      ],
+      "pretends": [
+        {
+          "kind": "pretend",
+          "line": 36,
+          "col": 5,
+          "end_line": 36,
+          "end_col": 29,
+          "target": "decision",
+          "values": [
+            {
+              "kind": "name",
+              "line": 36,
+              "col": 25,
+              "end_line": 36,
+              "end_col": 29,
+              "name": "fine"
+            }
+          ]
+        }
+      ],
+      "expectation": {
+        "kind": "expect_steps",
+        "line": 37,
+        "col": 5,
+        "end_line": 37,
+        "end_col": 27,
+        "steps": [
+          "decision"
+        ]
+      },
+      "result": {
+        "kind": "expect_result",
+        "line": 38,
+        "col": 5,
+        "end_line": 38,
+        "end_col": 29,
+        "value": {
+          "kind": "text",
+          "line": 38,
+          "col": 20,
+          "end_line": 38,
+          "end_col": 29,
+          "value": "Đã đăng"
+        }
+      }
+    },
+    {
+      "kind": "test",
+      "line": 40,
+      "col": 1,
+      "end_line": 45,
+      "end_col": 90,
+      "name": "an unclear comment goes to a person with a reason",
+      "flow_name": null,
+      "inputs": [
+        {
+          "kind": "test_input",
+          "line": 41,
+          "col": 5,
+          "end_line": 41,
+          "end_col": 68,
+          "name": "comment",
+          "value": {
+            "kind": "text",
+            "line": 41,
+            "col": 14,
+            "end_line": 41,
+            "end_col": 68,
+            "value": "Chị Lan ở quầy hôm nay nhiệt tình THẬT SỰ luôn đó..."
+          }
+        }
+      ],
+      "pretends": [
+        {
+          "kind": "pretend",
+          "line": 42,
+          "col": 5,
+          "end_line": 42,
+          "end_col": 41,
+          "target": "decision",
+          "values": [
+            {
+              "kind": "text",
+              "line": 42,
+              "col": 25,
+              "end_line": 42,
+              "end_col": 41,
+              "value": "needs a person"
+            }
+          ]
+        },
+        {
+          "kind": "pretend",
+          "line": 43,
+          "col": 5,
+          "end_line": 43,
+          "end_col": 66,
+          "target": "note",
+          "values": [
+            {
+              "kind": "text",
+              "line": 43,
+              "col": 21,
+              "end_line": 43,
+              "end_col": 66,
+              "value": "Có thể là mỉa mai, và có nêu tên nhân viên."
+            }
+          ]
+        }
+      ],
+      "expectation": {
+        "kind": "expect_steps",
+        "line": 44,
+        "col": 5,
+        "end_line": 44,
+        "end_col": 33,
+        "steps": [
+          "decision",
+          "note"
+        ]
+      },
+      "result": {
+        "kind": "expect_result",
+        "line": 45,
+        "col": 5,
+        "end_line": 45,
+        "end_col": 90,
+        "value": {
+          "kind": "text",
+          "line": 45,
+          "col": 20,
+          "end_line": 45,
+          "end_col": 90,
+          "value": "Chuyển người kiểm duyệt: Có thể là mỉa mai, và có nêu tên nhân viên."
+        }
+      }
+    },
+    {
+      "kind": "test",
+      "line": 47,
+      "col": 1,
+      "end_line": 52,
+      "end_col": 62,
+      "name": "an abusive comment is removed with a reason",
+      "flow_name": null,
+      "inputs": [
+        {
+          "kind": "test_input",
+          "line": 48,
+          "col": 5,
+          "end_line": 48,
+          "end_col": 64,
+          "name": "comment",
+          "value": {
+            "kind": "text",
+            "line": 48,
+            "col": 14,
+            "end_line": 48,
+            "end_col": 64,
+            "value": "Cả đám ngu hết, tôi biết nhà mấy người ở đâu đấy"
+          }
+        }
+      ],
+      "pretends": [
+        {
+          "kind": "pretend",
+          "line": 49,
+          "col": 5,
+          "end_line": 49,
+          "end_col": 31,
+          "target": "decision",
+          "values": [
+            {
+              "kind": "name",
+              "line": 49,
+              "col": 25,
+              "end_line": 49,
+              "end_col": 31,
+              "name": "remove"
+            }
+          ]
+        },
+        {
+          "kind": "pretend",
+          "line": 50,
+          "col": 5,
+          "end_line": 50,
+          "end_col": 58,
+          "target": "reason",
+          "values": [
+            {
+              "kind": "text",
+              "line": 50,
+              "col": 23,
+              "end_line": 50,
+              "end_col": 58,
+              "value": "Bình luận bị gỡ vì có lời đe dọa."
+            }
+          ]
+        }
+      ],
+      "expectation": {
+        "kind": "expect_steps",
+        "line": 51,
+        "col": 5,
+        "end_line": 51,
+        "end_col": 35,
+        "steps": [
+          "decision",
+          "reason"
+        ]
+      },
+      "result": {
+        "kind": "expect_result",
+        "line": 52,
+        "col": 5,
+        "end_line": 52,
+        "end_col": 62,
+        "value": {
+          "kind": "text",
+          "line": 52,
+          "col": 20,
+          "end_line": 52,
+          "end_col": 62,
+          "value": "Đã gỡ: Bình luận bị gỡ vì có lời đe dọa."
+        }
+      }
+    },
+    {
+      "kind": "test",
+      "line": 54,
+      "col": 1,
+      "end_line": 58,
+      "end_col": 27,
+      "name": "an answer outside the list goes to a person",
+      "flow_name": null,
+      "inputs": [
+        {
+          "kind": "test_input",
+          "line": 55,
+          "col": 5,
+          "end_line": 55,
+          "end_col": 19,
+          "name": "comment",
+          "value": {
+            "kind": "text",
+            "line": 55,
+            "col": 14,
+            "end_line": 55,
+            "end_col": 19,
+            "value": "???"
+          }
+        }
+      ],
+      "pretends": [
+        {
+          "kind": "pretend",
+          "line": 56,
+          "col": 5,
+          "end_line": 56,
+          "end_col": 35,
+          "target": "decision",
+          "values": [
+            {
+              "kind": "text",
+              "line": 56,
+              "col": 25,
+              "end_line": 56,
+              "end_col": 35,
+              "value": "không rõ"
+            }
+          ]
+        }
+      ],
+      "expectation": {
+        "kind": "expect_steps",
+        "line": 57,
+        "col": 5,
+        "end_line": 57,
+        "end_col": 27,
+        "steps": [
+          "decision"
+        ]
+      },
+      "result": {
+        "kind": "expect_result",
+        "line": 58,
+        "col": 5,
+        "end_line": 58,
+        "end_col": 27,
+        "value": {
+          "kind": "missing",
+          "line": 58,
+          "col": 20,
+          "end_line": 58,
+          "end_col": 27
+        }
+      }
+    }
+  ]
+}

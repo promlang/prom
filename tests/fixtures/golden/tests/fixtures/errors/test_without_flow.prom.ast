@@ -1,0 +1,59 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 8,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "record_type",
+      "line": 3,
+      "col": 1,
+      "end_line": 4,
+      "end_col": 18,
+      "name": "ticket",
+      "fields": [
+        {
+          "kind": "field_decl",
+          "line": 4,
+          "col": 5,
+          "end_line": 4,
+          "end_col": 18,
+          "name": "subject",
+          "type": {
+            "kind": "named_type",
+            "line": 4,
+            "col": 14,
+            "end_line": 4,
+            "end_col": 18,
+            "name": "text"
+          },
+          "optional": false,
+          "description": null
+        }
+      ]
+    },
+    {
+      "kind": "test",
+      "line": 6,
+      "col": 1,
+      "end_line": 7,
+      "end_col": 20,
+      "name": "nothing to test",
+      "flow_name": null,
+      "inputs": [],
+      "pretends": [],
+      "expectation": {
+        "kind": "expect_steps",
+        "line": 7,
+        "col": 5,
+        "end_line": 7,
+        "end_col": 20,
+        "steps": [
+          "x"
+        ]
+      },
+      "result": null
+    }
+  ]
+}

@@ -1,19 +1,19 @@
 //! The prom checker written in prom (`selfhost/checker.prom`) reports what
-//! the Rust checker reports (`src/check.rs`): the whole document of
-//! `prom check --json` (`spec/diagnostics.md`), its diagnostics of every
-//! code and the summary of the modules.
+//! the Rust checker reported when it was the reference: the whole document
+//! of `prom check --json` (`spec/diagnostics.md`), its diagnostics of every
+//! code and the summary of the modules, kept as a hash of the document for
+//! each target in `tests/fixtures/golden/checker.txt` (spec/typed.md
+//! §6.60).
 //!
 //! For every `.prom` file and every project under `examples/`,
 //! `tests/fixtures/` and `selfhost/`, and for each error fixture checked as
 //! a project of its own, the test loads the project as `prom check` does,
 //! reads each file with the prom lexer and parser (`selfhost/lexer.prom`,
 //! `selfhost/parser.prom`), gives the files to the prom checker, and
-//! compares the document it gives with the one of `prom check --json`.
-//! Each diagnostic's code, severity, file and range must match exactly, and
-//! so must its message, label and notes; a diagnostic missing on either
-//! side fails. So does any difference in the summary (`modules`, and for
-//! each flow `uses_ai`, `steps`, `tests` and `offline_tests`) or in the
-//! counts.
+//! compares the document it gives, written as `prom check --json` writes
+//! it, with the one kept: every diagnostic's code, severity, file, range,
+//! message, label and notes, the summary (`modules`, and for each flow
+//! `uses_ai`, `steps`, `tests` and `offline_tests`) and the counts.
 //!
 //! The syntax errors come from the prom lexer and parser too; only the
 //! problems found while loading the project (a file that cannot be read, a
@@ -26,6 +26,7 @@
 
 use prom::check_json;
 use prom::project;
+
 use prom::selfhost::{self, Session};
 use serde_json::Value as Json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -34,12 +35,6 @@ use std::time::{Duration, Instant};
 
 mod common;
 use common::TempDir;
-
-/// Targets on which the two checkers are known to disagree, by name. Each
-/// one is explained in `selfhost/README.md`. The test fails if one of these
-/// starts to match (so the entry can be removed) or if anything else stops
-/// matching.
-const KNOWN_MISMATCHES: &[&str] = &[];
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -69,14 +64,8 @@ fn load_selfhost() {
         );
     }
     let mut diags = sh.problems.clone();
-    diags.extend(prom::check::check(whole).diagnostics);
+    diags.extend(selfhost::problems_of(whole));
     assert!(diags.is_empty(), "selfhost does not check: {diags:?}");
-}
-
-/// The document of `prom check --json`.
-fn rust_document(target: &Path) -> Json {
-    let report = check_json::run(target);
-    serde_json::from_str(&check_json::json(&report, ".")).unwrap()
 }
 
 /// The document of the prom checker, and how long it took, lexing and
@@ -128,19 +117,54 @@ impl Tally {
     }
 }
 
-/// The document of the Rust checker, how long the prom checker took, and
-/// `None` when both documents agree, otherwise the differences.
-fn compare(session: &mut Session, target: &Path) -> (Json, Duration, Option<String>) {
-    let want = rust_document(target);
-    let (got, took) = match prom_document(session, target) {
-        Ok(got) => got,
-        Err(e) => {
-            let e = format!("the prom checker failed: {e}");
-            return (want, Duration::ZERO, Some(e));
+/// The document of the prom checker, how long it took, and the document
+/// as `prom check --json` writes it, as kept in the golden file: the folders
+/// of `places` (the scratch folder, the repository) written as `<0>`, `<1>`,
+/// ..., where a message names a file by its whole path ([`shown`]).
+fn output(session: &mut Session, target: &Path, places: &[&Path]) -> (Json, Duration, String) {
+    match prom_document(session, target) {
+        Ok((doc, took)) => {
+            let out = check_json::write_document(&shown(doc.clone(), places));
+            (doc, took, out)
         }
-    };
-    let diff = selfhost::differences(&want, &got);
-    (want, took, diff)
+        Err(e) => (
+            Json::Null,
+            Duration::ZERO,
+            format!("the prom checker failed: {e}"),
+        ),
+    }
+}
+
+/// `doc` with each text that names one of `places` naming it `<0>`, `<1>`,
+/// ..., and with `/` between the parts of that path, whatever the machine
+/// and wherever its temporary folder is.
+fn shown(doc: Json, places: &[&Path]) -> Json {
+    match doc {
+        Json::String(mut t) => {
+            let mut named = false;
+            for (i, p) in places.iter().enumerate() {
+                // As prom names the folder (`project::canonicalize`, which
+                // follows links: `/var` is `/private/var` on macOS, and
+                // gives Windows its long names), then as it was given.
+                let canonical = prom::project::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+                for p in [canonical.display().to_string(), p.display().to_string()] {
+                    if t.contains(&p) {
+                        t = t.replace(&p, &format!("<{i}>"));
+                        named = true;
+                    }
+                }
+            }
+            if named {
+                t = t.replace('\\', "/");
+            }
+            Json::String(t)
+        }
+        Json::Array(items) => Json::Array(items.into_iter().map(|v| shown(v, places)).collect()),
+        Json::Object(m) => {
+            Json::Object(m.into_iter().map(|(k, v)| (k, shown(v, places))).collect())
+        }
+        other => other,
+    }
 }
 
 fn prom_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -230,7 +254,7 @@ fn targets(scratch: &Path) -> Vec<(String, PathBuf)> {
 }
 
 #[test]
-fn the_prom_checker_matches_the_rust_checker() {
+fn the_prom_checker_gives_the_documents_kept() {
     // The lexer, the parser and the checker are recursive; give the
     // interpreter room.
     selfhost::on_large_stack(compare_all);
@@ -243,47 +267,33 @@ fn compare_all() {
 
     let started = Instant::now();
     let mut session = Session::new();
-    let mut mismatched = vec![];
-    let mut reports = vec![];
+    let mut outputs = vec![];
     let mut tally = Tally::default();
     for (name, target) in &cases {
         let one = Instant::now();
-        let (want, took, diff) = compare(&mut session, target);
-        tally.add(&want);
+        let (doc, took, out) = output(&mut session, target, &[&*scratch, root().as_path()]);
+        tally.add(&doc);
         eprintln!(
             "{:>7} ms  {:>7} ms prom  {:>3} diagnostics  {name}",
             one.elapsed().as_millis(),
             took.as_millis(),
-            want["diagnostics"].as_array().map_or(0, Vec::len)
+            doc["diagnostics"].as_array().map_or(0, Vec::len)
         );
-        if let Some(d) = diff {
-            mismatched.push(name.clone());
-            if !KNOWN_MISMATCHES.contains(&name.as_str()) {
-                reports.push(format!("{name}:\n{d}"));
-            }
-        }
+        outputs.push((name.clone(), out));
     }
     let _ = std::fs::remove_dir_all(&scratch);
+    let failures = common::golden_hashes("checker.txt", &outputs);
     eprintln!(
-        "{} targets, {} matched, in {:.1} s; compared: {}",
+        "{} targets, {} differ, in {:.1} s; checked: {}",
         cases.len(),
-        cases.len() - mismatched.len(),
+        failures.len(),
         started.elapsed().as_secs_f64(),
         tally.summary()
     );
-
     assert!(
-        reports.is_empty(),
-        "the prom checker differs from the Rust checker:\n\n{}",
-        reports.join("\n\n")
-    );
-    let fixed: Vec<&&str> = KNOWN_MISMATCHES
-        .iter()
-        .filter(|k| !mismatched.iter().any(|m| m == **k))
-        .collect();
-    assert!(
-        fixed.is_empty(),
-        "these known mismatches match now; remove them from KNOWN_MISMATCHES and selfhost/README.md: {fixed:?}"
+        failures.is_empty(),
+        "the prom checker differs from the documents kept:\n{}",
+        failures.join("\n")
     );
 }
 
@@ -382,14 +392,16 @@ fn broken(src: &str, seed: &mut u64) -> String {
 }
 
 /// Randomly broken copies of the repository's files and projects, compared
-/// the same way. Slow, so not run by default:
+/// the same way (`tests/fixtures/golden/checker-broken.txt`, for the cases
+/// and the seed by default; other ones are only checked). Slow, so not run
+/// by default:
 ///
 /// ```sh
 /// PROM_CASES=3000 PROM_SEED=7 cargo test --release --test selfhost_checker -- --ignored --nocapture
 /// ```
 #[test]
 #[ignore]
-fn the_prom_checker_matches_on_broken_inputs() {
+fn the_prom_checker_gives_the_documents_kept_on_broken_inputs() {
     selfhost::on_large_stack(compare_broken);
 }
 
@@ -418,9 +430,11 @@ fn compare_broken() {
         "tests/fixtures/offline",
         "selfhost",
     ];
+    let kept = cases == 300 && seed == 7;
     let scratch = TempDir::new("prom-selfhost-broken");
     let mut session = Session::new();
     let mut failures = vec![];
+    let mut outputs = vec![];
     let mut tally = Tally::default();
     for k in 0..cases {
         let dir = scratch.join(format!("case{k}"));
@@ -453,26 +467,27 @@ fn compare_broken() {
             }
             file
         };
-        let (want, _, diff) = compare(&mut session, &target);
-        tally.add(&want);
-        match diff {
-            Some(d) => failures.push(format!("case {k}, {}:\n{d}", target.display())),
-            None => {
-                let _ = std::fs::remove_dir_all(&dir);
-            }
+        let (doc, _, out) = output(&mut session, &target, &[&*scratch, root().as_path()]);
+        tally.add(&doc);
+        if doc.is_null() {
+            failures.push(format!("case {k}, {}:\n{out}", target.display()));
         }
+        outputs.push((format!("case {k}"), out));
+    }
+    if kept {
+        failures.extend(common::golden_hashes("checker-broken.txt", &outputs));
     }
     let codes: Vec<String> = tally
         .codes
         .iter()
         .map(|(c, n)| format!("{c} {n}"))
         .collect();
-    eprintln!("diagnostics compared, by code: {}", codes.join(", "));
-    eprintln!("compared: {}", tally.summary());
+    eprintln!("diagnostics found, by code: {}", codes.join(", "));
+    eprintln!("checked: {}", tally.summary());
     eprintln!("{cases} broken inputs, {} differ", failures.len());
     assert!(
         failures.is_empty(),
-        "the prom checker differs from the Rust checker (the inputs are kept):\n\n{}",
+        "the prom checker differs from the documents kept:\n\n{}",
         failures.join("\n\n")
     );
     let _ = std::fs::remove_dir_all(&scratch);

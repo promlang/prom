@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::ffi::{CStr, c_char, c_int};
 use std::process::ExitCode;
 
-const MAGIC: &str = "prom-program 2";
+const MAGIC: &str = "prom-program 3";
 
 /// What an executable made by `prom build` runs.
 pub struct Program {
@@ -33,10 +33,9 @@ pub struct Program {
     pub typed: bool,
     /// What the front end written in prom made of the project when it was
     /// built (spec/typed.md §6.58), so that the executable reads and
-    /// checks nothing at start: `None` when it was built with
-    /// `--rust-frontend` (the executable then reads its files with the
-    /// Rust parser and types them with the Rust checker, as before).
-    pub checked: Option<Checked>,
+    /// checks nothing at start; whatever front end `prom build` was asked
+    /// for (§6.60).
+    pub checked: Checked,
 }
 
 /// A flow by its module (`/billing`) and its name.
@@ -70,8 +69,8 @@ impl Program {
             w.str(text);
         }
         w.bool(self.typed);
-        w.bool(self.checked.is_some());
-        if let Some(c) = &self.checked {
+        {
+            let c = &self.checked;
             w.len(c.trees.len());
             for (path, tree) in &c.trees {
                 w.str(path);
@@ -108,9 +107,8 @@ impl Program {
             files.push((r.str()?.to_string(), r.str()?.to_string()));
         }
         let typed = r.bool()?;
-        let checked = match r.bool()? {
-            false => None,
-            true => {
+        let checked = {
+            {
                 let n = r.len()?;
                 let mut trees = Vec::with_capacity(n.min(bytes.len()));
                 for _ in 0..n {
@@ -131,11 +129,11 @@ impl Program {
                 }
                 let len = r.len()?;
                 let typing = r.bytes(len)?.to_vec();
-                Some(Checked {
+                Checked {
                     trees,
                     calls,
                     typing,
-                })
+                }
             }
         };
         r.at_end().then_some(Program {
@@ -150,17 +148,15 @@ impl Program {
 
     /// The project, as `prom run` would load it from the files: with the
     /// trees the front end written in prom read when it was built, decoded
-    /// (spec/typed.md §6.58), or else read by the Rust parser; and the
-    /// flows each flow runs, for `--estimate`, when they were carried.
-    pub fn project(&self) -> (Project, Option<Calls>) {
+    /// (spec/typed.md §6.58); and the flows each flow runs, for
+    /// `--estimate`.
+    pub fn project(&self) -> (Project, Calls) {
         let files: Vec<(&str, &str)> = self
             .files
             .iter()
             .map(|(p, t)| (p.as_str(), t.as_str()))
             .collect();
-        let Some(c) = &self.checked else {
-            return (project::from_memory_with_entry(&files, &self.entry).0, None);
-        };
+        let c = &self.checked;
         let trees: HashMap<&str, &[u8]> = c
             .trees
             .iter()
@@ -187,7 +183,7 @@ impl Program {
                 .collect();
             calls.insert((m, flow.clone()), callees);
         }
-        (project, Some(calls))
+        (project, calls)
     }
 }
 

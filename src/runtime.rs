@@ -278,6 +278,18 @@ impl Linked {
     }
 }
 
+/// The types lowering takes for a project nothing said how to type
+/// ([`Runtime::checked_types`]): the prom checker's (spec/typed.md §6.60).
+/// In the browser playground every project the playground runs is typed by
+/// the check that loads it (`selfhost::load_memory`); one that was not
+/// (with errors, never run) gets none, as there (§6.59).
+fn default_types(p: &Project) -> crate::types::Types {
+    #[cfg(not(target_arch = "wasm32"))]
+    return crate::selfhost::types_of_project(p);
+    #[cfg(target_arch = "wasm32")]
+    return crate::selfhost::types_again(p);
+}
+
 impl Shapes {
     /// Forgets the types kept, when the trees of the project are replaced
     /// (`crate::selfhost::load_cached`): they are found by the addresses of
@@ -690,15 +702,15 @@ impl<'p, 'a> Runtime<'p, 'a> {
     /// The types of the project's expressions and variables, as the
     /// checker works them out: for a project read by the front end written
     /// in prom, the prom checker's, given by its check or worked out by it
-    /// again (spec/typed.md §6.56); else the Rust checker's (`check::types`,
-    /// its diagnostics left out, spec/typed.md §2.6). Worked out when a flow
-    /// of the project is first lowered, unless given before, and kept with
-    /// it.
+    /// again (spec/typed.md §6.56); with `--rust-frontend`, the Rust
+    /// checker's; else the prom checker's, worked out for it
+    /// ([`default_types`], §6.60). Worked out when a flow of the project is
+    /// first lowered, unless given before, and kept with it.
     pub(crate) fn checked_types(&self) -> &'p crate::types::Types {
         let shapes = &self.p.shapes;
         shapes.checked.get_or_init(|| match shapes.type_with.get() {
             Some(with) => with(self.p),
-            None => crate::check::types(self.p),
+            None => default_types(self.p),
         })
     }
 

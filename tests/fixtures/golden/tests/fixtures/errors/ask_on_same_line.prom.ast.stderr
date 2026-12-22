@@ -1,0 +1,7 @@
+error[E0108]: `ask` cannot follow `:` on the same line
+ --> tests/fixtures/errors/ask_on_same_line.prom:5:21
+  |
+5 |     when kind is a: ask x, answer is text:
+  |                     ^^^
+  = note: put the `ask` on its own line in an indented block, with its prompt under it
+

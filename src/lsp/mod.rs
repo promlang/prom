@@ -95,7 +95,7 @@ fn serve(
     let setting = params["initializationOptions"]["selfhost"].as_bool();
     let selfhost = flag.or(setting).unwrap_or(standard);
     let mut server = Server {
-        cache: ParseCache::memory(),
+        cache: ParseCache::memory().rust(),
         selfhost: selfhost.then(Session::new),
         ..Server::default()
     };
@@ -168,7 +168,7 @@ pub struct Analysis {
 
 /// Load and check a project, reading `overlay` before the disk.
 pub fn analyze(target: &Path, overlay: &dyn Fn(&Path) -> Option<String>) -> Analysis {
-    analyze_cached(target, overlay, &ParseCache::off())
+    analyze_cached(target, overlay, &ParseCache::off().rust())
 }
 
 /// [`analyze`], with the tree of each file whose text has not changed taken

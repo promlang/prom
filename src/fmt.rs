@@ -31,9 +31,10 @@
 //! Neither pass changes what a program does: a word form is the same tree.
 
 use crate::ast::*;
-use crate::lexer::{self, Tok, Token};
+use crate::lexer;
 use crate::parser;
 use crate::span::{FileId, Span};
+use crate::token::{Tok, Token};
 use crate::types::{Type, Types};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -63,7 +64,9 @@ pub fn format_target(target: &Path, types_of: TypesOf) -> Result<Outcome, String
     if !target.exists() {
         return Err(format!("{} does not exist", target.display()));
     }
-    let (project, _) = crate::project::load(target);
+    // The Rust lexer and parser read the files, as everything here does.
+    let rust = || crate::cache::ParseCache::off().rust();
+    let (project, _) = crate::project::load_cached(target, &|_| None, &rust());
     let files: Vec<PathBuf> = if target.is_file() {
         vec![target.to_path_buf()]
     } else {
@@ -83,7 +86,7 @@ pub fn format_target(target: &Path, types_of: TypesOf) -> Result<Outcome, String
     }
     // Pass 2, with the types of the whole project as pass 1 left it.
     let overlay = |p: &Path| texts.get(&canonical(p)).map(|(_, new)| new.clone());
-    let (project, _) = crate::project::load_with(target, &overlay);
+    let (project, _) = crate::project::load_cached(target, &overlay, &rust());
     // Worked out the first time a value's type is needed (`part`, `l[i]`):
     // most projects have neither, and pay nothing for them.
     let types = std::cell::OnceCell::new();
@@ -133,7 +136,11 @@ pub fn format_text(text: &str) -> (String, Vec<String>) {
 /// types can be worked out, as [`format_text`].
 pub fn format_text_typed(text: &str, types_of: TypesOf) -> (String, Vec<String>) {
     let (text1, mut why) = hoist_runs(text);
-    let (project, _) = crate::project::from_memory(&[("main.prom", text1.as_str())]);
+    let (project, _) = crate::project::from_memory_cached(
+        &[("main.prom", text1.as_str())],
+        &crate::cache::ParseCache::off().rust(),
+        Path::new(""),
+    );
     let types = std::cell::OnceCell::new();
     let lazy = || types.get_or_init(|| types_of(&project)).as_ref();
     let m = &project.modules[0];
@@ -187,7 +194,7 @@ impl Toks {
                     Tok::RParen => ')',
                     Tok::RBracket => ']',
                     // A name a call can follow (not `with`, `to`, ...).
-                    Tok::Ident(w) if !parser::continues_a_value(w) => 'i',
+                    Tok::Ident(w) if !crate::words::continues_a_value(w) => 'i',
                     _ => '.',
                 };
                 (t.span.start as usize, t.span.end as usize, k)
@@ -977,7 +984,7 @@ impl Hoister<'_> {
                 format!("{base}_{n}")
             };
             let free = !self.names.contains(&name)
-                && !crate::lexer::is_keyword(&name)
+                && !crate::token::is_keyword(&name)
                 && !self.in_use.contains(&name);
             match self.temps.get(&name) {
                 // Made before for the same flow, by another statement: its
@@ -1036,8 +1043,8 @@ fn noun_of(flow: &str) -> String {
     }
     let usable = !noun.is_empty()
         && !noun.starts_with(|c: char| c.is_ascii_digit())
-        && !crate::lexer::is_keyword(noun)
-        && !parser::continues_a_value(noun)
+        && !crate::token::is_keyword(noun)
+        && !crate::words::continues_a_value(noun)
         && !matches!(
             noun,
             "count"
@@ -1221,7 +1228,9 @@ fn rewrite_calls<'a>(
 fn old_call(e: &Expr) -> Option<(&str, &[Expr])> {
     match &e.kind {
         ExprKind::Call(f, args) => match &f.kind {
-            ExprKind::Var(n) if parser::builtin_phrase(n).is_some() => Some((n.as_str(), args)),
+            ExprKind::Var(n) if crate::words::builtin_phrase(n).is_some() => {
+                Some((n.as_str(), args))
+            }
             _ => None,
         },
         _ => None,
@@ -1507,7 +1516,7 @@ impl Phraser<'_> {
         }
         // `line of from` would not read `from` as a value.
         if let Some(root) = value_root(base)
-            && (!self.values.contains(root) || parser::continues_a_value(root))
+            && (!self.values.contains(root) || crate::words::continues_a_value(root))
         {
             return None;
         }
@@ -1759,7 +1768,7 @@ fn is_name(s: &str) -> bool {
     let mut cs = s.chars();
     matches!(cs.next(), Some(c) if c.is_alphabetic() || c == '_')
         && cs.all(|c| c.is_alphanumeric() || c == '_')
-        && !crate::lexer::is_keyword(s)
+        && !crate::token::is_keyword(s)
 }
 
 /// The first word of a text, if it starts with one.
@@ -1777,7 +1786,7 @@ fn starts_value(t: &str) -> bool {
         return true;
     }
     let w = first_word(t);
-    !w.is_empty() && !parser::continues_a_value(w)
+    !w.is_empty() && !crate::words::continues_a_value(w)
 }
 
 /// Whether `t` is one value in parentheses: `(a + 1)`, not `(a) + (b)`.
@@ -1879,7 +1888,7 @@ fn starts_item(t: &str) -> bool {
 /// of one value, which always mean the built-in (`count of order`), and
 /// words that end or go on a value.
 fn field_in_words(name: &str) -> bool {
-    !(parser::continues_a_value(name)
+    !(crate::words::continues_a_value(name)
         || matches!(
             name,
             "count"
@@ -1960,8 +1969,8 @@ fn starts_range(t: &str) -> bool {
     let w = first_word(t);
     !w.is_empty()
         && !c.is_ascii_digit()
-        && !parser::continues_a_value(w)
-        && !crate::lexer::is_keyword(w)
+        && !crate::words::continues_a_value(w)
+        && !crate::token::is_keyword(w)
 }
 
 #[cfg(test)]

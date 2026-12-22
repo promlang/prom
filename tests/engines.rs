@@ -181,6 +181,9 @@ fn the_engines_agree() {
     selfhost::on_large_stack(every_checker_input_agrees);
 
     let mut differ = vec![];
+    // What the checker written in prom gives, on whatever engine, is
+    // compared with what was kept by `tests/selfhost_checker.rs`; here the
+    // engines are compared with each other.
     for (i, (target, (v, doc))) in all.iter().zip(&vm).enumerate() {
         for (name, results) in &engines {
             let (other, _) = &results[i];
@@ -191,17 +194,7 @@ fn the_engines_agree() {
                 ));
             }
         }
-        // The checker written in prom agrees with the Rust one, too.
-        let rust = serde_json::from_str(&check_json::json(&check_json::run(target), ".")).unwrap();
-        let doc = doc
-            .as_ref()
-            .unwrap_or_else(|| panic!("{}: {v}", target.display()));
-        if let Some(diff) = selfhost::differences(&rust, doc) {
-            panic!(
-                "{}: the prom checker disagrees with the Rust checker:\n{diff}",
-                target.display()
-            );
-        }
+        assert!(doc.is_some(), "{}: {v}", target.display());
     }
     assert!(
         differ.is_empty(),

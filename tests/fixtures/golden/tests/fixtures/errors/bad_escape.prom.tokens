@@ -1,0 +1,14 @@
+{"kind":"keyword","text":"flow","line":3,"col":1}
+{"kind":"name","text":"f","line":3,"col":6}
+{"kind":"symbol","text":",","line":3,"col":7}
+{"kind":"name","text":"gives","line":3,"col":9}
+{"kind":"name","text":"text","line":3,"col":15}
+{"kind":"symbol","text":":","line":3,"col":19}
+{"kind":"newline","text":"","line":3,"col":20}
+{"kind":"indent","text":"","line":4,"col":1}
+{"kind":"keyword","text":"finish","line":4,"col":5}
+{"kind":"name","text":"with","line":4,"col":12}
+{"kind":"text","text":"{D800}","line":4,"col":17}
+{"kind":"newline","text":"","line":4,"col":27}
+{"kind":"dedent","text":"","line":5,"col":1}
+{"kind":"eof","text":"","line":5,"col":1}

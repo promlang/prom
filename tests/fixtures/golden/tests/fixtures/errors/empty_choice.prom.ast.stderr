@@ -1,0 +1,6 @@
+error[E0100]: expected a name, found number
+ --> tests/fixtures/errors/empty_choice.prom:4:5
+  |
+4 |     42
+  |     ^^
+

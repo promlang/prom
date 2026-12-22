@@ -5,16 +5,15 @@
 //!   lowering checks, at every type it asks for, that the checker's type is
 //!   never weaker than the one lowering inferred before it had them
 //!   (`ir.rs`, `Lower::cross`); a weaker one panics, naming the flow and the
-//!   place. The same again on the trees of the parser written in prom, whose
-//!   types the Rust checker works out without its diagnostics (what
-//!   `--selfhost` does). And lowering with the checker's types makes at
+//!   place. The same again on the trees of the parser written in prom, typed
+//!   by the checker written in prom (what a project nothing else typed is
+//!   lowered with, spec/typed.md §6.60). And lowering with the checker's types makes at
 //!   least as many typed instructions, in total, as before.
 //! - `PROM_TYPES_DUMP` and `PROM_IR_DUMP` of the flows of
 //!   `tests/fixtures/typed/lowering.prom` are compared with
 //!   `tests/fixtures/typed/lowering.dump` (`PROM_UPDATE_SNAPSHOTS=1` writes
 //!   it again).
 
-use prom::check;
 use prom::diag::Severity;
 use prom::project::{self, Project};
 use prom::runtime::{Ai, Answer, AskRequest, Halt, Runtime};
@@ -62,12 +61,11 @@ fn every_target() -> Vec<PathBuf> {
     out
 }
 
-/// Whether the Rust checker finds an error in `p` (such a program never
-/// runs, so it is never lowered).
+/// Whether the checker written in prom finds an error in `p` (such a
+/// program never runs, so it is never lowered).
 fn has_errors(p: &Project, load: &[prom::diag::Diagnostic]) -> bool {
     load.iter().any(|d| d.severity == Severity::Error)
-        || check::check(p)
-            .diagnostics
+        || prom::selfhost::problems_of(p)
             .iter()
             .any(|d| d.severity == Severity::Error)
 }
@@ -113,10 +111,10 @@ fn every_flow_of_the_repository_lowers_with_the_checkers_types() {
     }
 }
 
-/// `--selfhost`: the trees are the prom parser's, and the types are worked
-/// out by the Rust checker on them, for lowering only.
+/// The trees are the prom parser's, and the types are worked out by the
+/// prom checker on them, for lowering only.
 #[test]
-fn the_prom_parsers_trees_lower_with_the_rust_checkers_types() {
+fn the_prom_parsers_trees_lower_with_the_prom_checkers_types() {
     let mut flows = 0;
     for dir in ["examples", "selfhost"] {
         let mut targets_here = vec![];

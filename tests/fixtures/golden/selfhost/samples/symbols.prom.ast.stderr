@@ -1,0 +1,136 @@
+error[E0001]: unexpected character `!`
+ --> selfhost/samples/symbols.prom:5:31
+  |
+5 | a->b a>=b a<=b a==b a!=b a=b a!b
+  |                               ^
+  = note: use `not` for negation and `!=` for inequality
+
+error[E0001]: unexpected character `!`
+ --> selfhost/samples/symbols.prom:6:1
+  |
+6 | ! @ ; $ % & ' ` ^ | ~ \ !
+  | ^
+  = note: use `not` for negation and `!=` for inequality
+
+error[E0001]: unexpected character `@`
+ --> selfhost/samples/symbols.prom:6:3
+  |
+6 | ! @ ; $ % & ' ` ^ | ~ \ !
+  |   ^
+
+error[E0001]: unexpected character `;`
+ --> selfhost/samples/symbols.prom:6:5
+  |
+6 | ! @ ; $ % & ' ` ^ | ~ \ !
+  |     ^
+
+error[E0001]: unexpected character `$`
+ --> selfhost/samples/symbols.prom:6:7
+  |
+6 | ! @ ; $ % & ' ` ^ | ~ \ !
+  |       ^
+
+error[E0001]: unexpected character `%`
+ --> selfhost/samples/symbols.prom:6:9
+  |
+6 | ! @ ; $ % & ' ` ^ | ~ \ !
+  |         ^
+
+error[E0001]: unexpected character `&`
+ --> selfhost/samples/symbols.prom:6:11
+  |
+6 | ! @ ; $ % & ' ` ^ | ~ \ !
+  |           ^
+
+error[E0001]: unexpected character `'`
+ --> selfhost/samples/symbols.prom:6:13
+  |
+6 | ! @ ; $ % & ' ` ^ | ~ \ !
+  |             ^
+
+error[E0001]: unexpected character ```
+ --> selfhost/samples/symbols.prom:6:15
+  |
+6 | ! @ ; $ % & ' ` ^ | ~ \ !
+  |               ^
+
+error[E0001]: unexpected character `^`
+ --> selfhost/samples/symbols.prom:6:17
+  |
+6 | ! @ ; $ % & ' ` ^ | ~ \ !
+  |                 ^
+
+error[E0001]: unexpected character `|`
+ --> selfhost/samples/symbols.prom:6:19
+  |
+6 | ! @ ; $ % & ' ` ^ | ~ \ !
+  |                   ^
+
+error[E0001]: unexpected character `~`
+ --> selfhost/samples/symbols.prom:6:21
+  |
+6 | ! @ ; $ % & ' ` ^ | ~ \ !
+  |                     ^
+
+error[E0001]: unexpected character `\`
+ --> selfhost/samples/symbols.prom:6:23
+  |
+6 | ! @ ; $ % & ' ` ^ | ~ \ !
+  |                       ^
+
+error[E0001]: unexpected character `!`
+ --> selfhost/samples/symbols.prom:6:25
+  |
+6 | ! @ ; $ % & ' ` ^ | ~ \ !
+  |                         ^
+  = note: use `not` for negation and `!=` for inequality
+
+error[E0001]: unexpected character `!`
+ --> selfhost/samples/symbols.prom:7:3
+  |
+7 | x ! = y
+  |   ^
+  = note: use `not` for negation and `!=` for inequality
+
+error[E0001]: unexpected character `;`
+ --> selfhost/samples/symbols.prom:8:2
+  |
+8 | a;b@c
+  |  ^
+
+error[E0001]: unexpected character `@`
+ --> selfhost/samples/symbols.prom:8:4
+  |
+8 | a;b@c
+  |    ^
+
+error[E0100]: expected a declaration (`flow`, `test`, `use`, `knowledge`, `<name> has:` or `<name> is one of:`), found `->`
+ --> selfhost/samples/symbols.prom:3:1
+  |
+3 | -> >= <= == != ( ) [ ] { } , : . > < = + - * / ?
+  | ^^
+
+error[E0100]: expected a declaration (`flow`, `test`, `use`, `knowledge`, `<name> has:` or `<name> is one of:`), found `->`
+ --> selfhost/samples/symbols.prom:4:1
+  |
+4 | ->> >== <== === !== --> <-
+  | ^^
+
+error[E0100]: expected a declaration (`flow`, `test`, `use`, `knowledge`, `<name> has:` or `<name> is one of:`), found identifier `a`
+ --> selfhost/samples/symbols.prom:5:1
+  |
+5 | a->b a>=b a<=b a==b a!=b a=b a!b
+  | ^
+
+error[E0100]: expected a declaration (`flow`, `test`, `use`, `knowledge`, `<name> has:` or `<name> is one of:`), found identifier `x`
+ --> selfhost/samples/symbols.prom:7:1
+  |
+7 | x ! = y
+  | ^
+
+error[E0100]: expected a declaration (`flow`, `test`, `use`, `knowledge`, `<name> has:` or `<name> is one of:`), found identifier `a`
+ --> selfhost/samples/symbols.prom:8:1
+  |
+8 | a;b@c
+  | ^
+

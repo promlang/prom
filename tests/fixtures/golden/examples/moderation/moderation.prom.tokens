@@ -1,0 +1,216 @@
+{"kind":"keyword","text":"flow","line":9,"col":1}
+{"kind":"name","text":"moderate","line":9,"col":6}
+{"kind":"name","text":"comment","line":9,"col":15}
+{"kind":"name","text":"as","line":9,"col":23}
+{"kind":"name","text":"text","line":9,"col":26}
+{"kind":"symbol","text":",","line":9,"col":30}
+{"kind":"name","text":"gives","line":9,"col":32}
+{"kind":"name","text":"text","line":9,"col":38}
+{"kind":"symbol","text":",","line":9,"col":42}
+{"kind":"name","text":"optional","line":9,"col":44}
+{"kind":"symbol","text":":","line":9,"col":52}
+{"kind":"newline","text":"","line":9,"col":53}
+{"kind":"indent","text":"","line":11,"col":1}
+{"kind":"keyword","text":"ask","line":11,"col":5}
+{"kind":"name","text":"decision","line":11,"col":9}
+{"kind":"symbol","text":",","line":11,"col":17}
+{"kind":"name","text":"answer","line":11,"col":19}
+{"kind":"keyword","text":"is","line":11,"col":26}
+{"kind":"name","text":"one","line":11,"col":29}
+{"kind":"name","text":"of","line":11,"col":33}
+{"kind":"name","text":"fine","line":11,"col":36}
+{"kind":"symbol","text":",","line":11,"col":40}
+{"kind":"text","text":"needs a person","line":11,"col":42}
+{"kind":"symbol","text":",","line":11,"col":58}
+{"kind":"name","text":"remove","line":11,"col":60}
+{"kind":"symbol","text":":","line":11,"col":66}
+{"kind":"newline","text":"","line":11,"col":67}
+{"kind":"prompt","text":"Decide what to do with this comment on our public page.\n- fine: friendly, critical, or off-topic but harmless\n- needs a person: could be fine or not depending on context, such as sarcasm,\n  a complaint naming a staff member, a link, or a medical or legal claim\n- remove: insults, threats, hate, spam, or someone's private details\nHonest criticism of us is fine.","line":12,"col":1}
+{"kind":"newline","text":"","line":17,"col":40}
+{"kind":"keyword","text":"when","line":19,"col":5}
+{"kind":"name","text":"decision","line":19,"col":10}
+{"kind":"keyword","text":"is","line":19,"col":19}
+{"kind":"name","text":"fine","line":19,"col":22}
+{"kind":"symbol","text":":","line":19,"col":26}
+{"kind":"newline","text":"","line":19,"col":27}
+{"kind":"indent","text":"","line":20,"col":1}
+{"kind":"keyword","text":"finish","line":20,"col":9}
+{"kind":"name","text":"with","line":20,"col":16}
+{"kind":"text","text":"Published","line":20,"col":21}
+{"kind":"newline","text":"","line":20,"col":32}
+{"kind":"dedent","text":"","line":22,"col":5}
+{"kind":"keyword","text":"when","line":22,"col":5}
+{"kind":"name","text":"decision","line":22,"col":10}
+{"kind":"keyword","text":"is","line":22,"col":19}
+{"kind":"text","text":"needs a person","line":22,"col":22}
+{"kind":"symbol","text":":","line":22,"col":38}
+{"kind":"newline","text":"","line":22,"col":39}
+{"kind":"indent","text":"","line":23,"col":1}
+{"kind":"keyword","text":"ask","line":23,"col":9}
+{"kind":"name","text":"note","line":23,"col":13}
+{"kind":"name","text":"about","line":23,"col":18}
+{"kind":"name","text":"comment","line":23,"col":24}
+{"kind":"symbol","text":",","line":23,"col":31}
+{"kind":"name","text":"answer","line":23,"col":33}
+{"kind":"keyword","text":"is","line":23,"col":40}
+{"kind":"name","text":"text","line":23,"col":43}
+{"kind":"symbol","text":":","line":23,"col":47}
+{"kind":"newline","text":"","line":23,"col":48}
+{"kind":"prompt","text":"In one short sentence, tell a moderator what to look at in this comment.","line":24,"col":1}
+{"kind":"newline","text":"","line":24,"col":85}
+{"kind":"keyword","text":"finish","line":25,"col":9}
+{"kind":"name","text":"with","line":25,"col":16}
+{"kind":"text","text":"For a moderator: ","line":25,"col":21}
+{"kind":"symbol","text":"+","line":25,"col":41}
+{"kind":"name","text":"note","line":25,"col":43}
+{"kind":"newline","text":"","line":25,"col":47}
+{"kind":"dedent","text":"","line":27,"col":5}
+{"kind":"keyword","text":"when","line":27,"col":5}
+{"kind":"name","text":"decision","line":27,"col":10}
+{"kind":"keyword","text":"is","line":27,"col":19}
+{"kind":"name","text":"remove","line":27,"col":22}
+{"kind":"symbol","text":":","line":27,"col":28}
+{"kind":"newline","text":"","line":27,"col":29}
+{"kind":"indent","text":"","line":28,"col":1}
+{"kind":"keyword","text":"ask","line":28,"col":9}
+{"kind":"name","text":"reason","line":28,"col":13}
+{"kind":"name","text":"about","line":28,"col":20}
+{"kind":"name","text":"comment","line":28,"col":26}
+{"kind":"symbol","text":",","line":28,"col":33}
+{"kind":"name","text":"answer","line":28,"col":35}
+{"kind":"keyword","text":"is","line":28,"col":42}
+{"kind":"name","text":"text","line":28,"col":45}
+{"kind":"symbol","text":":","line":28,"col":49}
+{"kind":"newline","text":"","line":28,"col":50}
+{"kind":"prompt","text":"In one short, polite sentence, tell the author why their comment was removed.\nName the rule it broke, not the person.","line":29,"col":1}
+{"kind":"newline","text":"","line":30,"col":52}
+{"kind":"keyword","text":"finish","line":31,"col":9}
+{"kind":"name","text":"with","line":31,"col":16}
+{"kind":"text","text":"Removed: ","line":31,"col":21}
+{"kind":"symbol","text":"+","line":31,"col":33}
+{"kind":"name","text":"reason","line":31,"col":35}
+{"kind":"newline","text":"","line":31,"col":41}
+{"kind":"dedent","text":"","line":34,"col":5}
+{"kind":"keyword","text":"otherwise","line":34,"col":5}
+{"kind":"symbol","text":":","line":34,"col":14}
+{"kind":"newline","text":"","line":34,"col":15}
+{"kind":"indent","text":"","line":35,"col":1}
+{"kind":"keyword","text":"finish","line":35,"col":9}
+{"kind":"newline","text":"","line":35,"col":15}
+{"kind":"dedent","text":"","line":38,"col":1}
+{"kind":"dedent","text":"","line":38,"col":1}
+{"kind":"keyword","text":"test","line":38,"col":1}
+{"kind":"text","text":"a friendly comment is published","line":38,"col":6}
+{"kind":"symbol","text":":","line":38,"col":39}
+{"kind":"newline","text":"","line":38,"col":40}
+{"kind":"indent","text":"","line":39,"col":1}
+{"kind":"name","text":"comment","line":39,"col":5}
+{"kind":"symbol","text":":","line":39,"col":12}
+{"kind":"text","text":"Great tips, thanks! Tried the recipe last night.","line":39,"col":14}
+{"kind":"newline","text":"","line":39,"col":64}
+{"kind":"keyword","text":"pretend","line":40,"col":5}
+{"kind":"name","text":"decision","line":40,"col":13}
+{"kind":"keyword","text":"is","line":40,"col":22}
+{"kind":"name","text":"fine","line":40,"col":25}
+{"kind":"newline","text":"","line":40,"col":29}
+{"kind":"keyword","text":"expect","line":41,"col":5}
+{"kind":"name","text":"steps","line":41,"col":12}
+{"kind":"symbol","text":":","line":41,"col":17}
+{"kind":"name","text":"decision","line":41,"col":19}
+{"kind":"newline","text":"","line":41,"col":27}
+{"kind":"keyword","text":"expect","line":42,"col":5}
+{"kind":"name","text":"result","line":42,"col":12}
+{"kind":"symbol","text":":","line":42,"col":18}
+{"kind":"text","text":"Published","line":42,"col":20}
+{"kind":"newline","text":"","line":42,"col":31}
+{"kind":"dedent","text":"","line":44,"col":1}
+{"kind":"keyword","text":"test","line":44,"col":1}
+{"kind":"text","text":"an unclear comment goes to a person with a reason","line":44,"col":6}
+{"kind":"symbol","text":":","line":44,"col":57}
+{"kind":"newline","text":"","line":44,"col":58}
+{"kind":"indent","text":"","line":45,"col":1}
+{"kind":"name","text":"comment","line":45,"col":5}
+{"kind":"symbol","text":":","line":45,"col":12}
+{"kind":"text","text":"Wow, Jenny at the front desk was REALLY helpful today...","line":45,"col":14}
+{"kind":"newline","text":"","line":45,"col":72}
+{"kind":"keyword","text":"pretend","line":46,"col":5}
+{"kind":"name","text":"decision","line":46,"col":13}
+{"kind":"keyword","text":"is","line":46,"col":22}
+{"kind":"text","text":"needs a person","line":46,"col":25}
+{"kind":"newline","text":"","line":46,"col":41}
+{"kind":"keyword","text":"pretend","line":47,"col":5}
+{"kind":"name","text":"note","line":47,"col":13}
+{"kind":"keyword","text":"is","line":47,"col":18}
+{"kind":"text","text":"Possibly sarcastic, and it names a staff member.","line":47,"col":21}
+{"kind":"newline","text":"","line":47,"col":71}
+{"kind":"keyword","text":"expect","line":48,"col":5}
+{"kind":"name","text":"steps","line":48,"col":12}
+{"kind":"symbol","text":":","line":48,"col":17}
+{"kind":"name","text":"decision","line":48,"col":19}
+{"kind":"symbol","text":",","line":48,"col":27}
+{"kind":"name","text":"note","line":48,"col":29}
+{"kind":"newline","text":"","line":48,"col":33}
+{"kind":"keyword","text":"expect","line":49,"col":5}
+{"kind":"name","text":"result","line":49,"col":12}
+{"kind":"symbol","text":":","line":49,"col":18}
+{"kind":"text","text":"For a moderator: Possibly sarcastic, and it names a staff member.","line":49,"col":20}
+{"kind":"newline","text":"","line":49,"col":87}
+{"kind":"dedent","text":"","line":51,"col":1}
+{"kind":"keyword","text":"test","line":51,"col":1}
+{"kind":"text","text":"an abusive comment is removed with a reason","line":51,"col":6}
+{"kind":"symbol","text":":","line":51,"col":51}
+{"kind":"newline","text":"","line":51,"col":52}
+{"kind":"indent","text":"","line":52,"col":1}
+{"kind":"name","text":"comment","line":52,"col":5}
+{"kind":"symbol","text":":","line":52,"col":12}
+{"kind":"text","text":"You are all idiots and I know where you live","line":52,"col":14}
+{"kind":"newline","text":"","line":52,"col":60}
+{"kind":"keyword","text":"pretend","line":53,"col":5}
+{"kind":"name","text":"decision","line":53,"col":13}
+{"kind":"keyword","text":"is","line":53,"col":22}
+{"kind":"name","text":"remove","line":53,"col":25}
+{"kind":"newline","text":"","line":53,"col":31}
+{"kind":"keyword","text":"pretend","line":54,"col":5}
+{"kind":"name","text":"reason","line":54,"col":13}
+{"kind":"keyword","text":"is","line":54,"col":20}
+{"kind":"text","text":"Your comment was removed because it contains a threat.","line":54,"col":23}
+{"kind":"newline","text":"","line":54,"col":79}
+{"kind":"keyword","text":"expect","line":55,"col":5}
+{"kind":"name","text":"steps","line":55,"col":12}
+{"kind":"symbol","text":":","line":55,"col":17}
+{"kind":"name","text":"decision","line":55,"col":19}
+{"kind":"symbol","text":",","line":55,"col":27}
+{"kind":"name","text":"reason","line":55,"col":29}
+{"kind":"newline","text":"","line":55,"col":35}
+{"kind":"keyword","text":"expect","line":56,"col":5}
+{"kind":"name","text":"result","line":56,"col":12}
+{"kind":"symbol","text":":","line":56,"col":18}
+{"kind":"text","text":"Removed: Your comment was removed because it contains a threat.","line":56,"col":20}
+{"kind":"newline","text":"","line":56,"col":85}
+{"kind":"dedent","text":"","line":58,"col":1}
+{"kind":"keyword","text":"test","line":58,"col":1}
+{"kind":"text","text":"an answer outside the list goes to a person","line":58,"col":6}
+{"kind":"symbol","text":":","line":58,"col":51}
+{"kind":"newline","text":"","line":58,"col":52}
+{"kind":"indent","text":"","line":59,"col":1}
+{"kind":"name","text":"comment","line":59,"col":5}
+{"kind":"symbol","text":":","line":59,"col":12}
+{"kind":"text","text":"???","line":59,"col":14}
+{"kind":"newline","text":"","line":59,"col":19}
+{"kind":"keyword","text":"pretend","line":60,"col":5}
+{"kind":"name","text":"decision","line":60,"col":13}
+{"kind":"keyword","text":"is","line":60,"col":22}
+{"kind":"text","text":"not sure","line":60,"col":25}
+{"kind":"newline","text":"","line":60,"col":35}
+{"kind":"keyword","text":"expect","line":61,"col":5}
+{"kind":"name","text":"steps","line":61,"col":12}
+{"kind":"symbol","text":":","line":61,"col":17}
+{"kind":"name","text":"decision","line":61,"col":19}
+{"kind":"newline","text":"","line":61,"col":27}
+{"kind":"keyword","text":"expect","line":62,"col":5}
+{"kind":"name","text":"result","line":62,"col":12}
+{"kind":"symbol","text":":","line":62,"col":18}
+{"kind":"keyword","text":"missing","line":62,"col":20}
+{"kind":"newline","text":"","line":62,"col":27}
+{"kind":"dedent","text":"","line":63,"col":1}
+{"kind":"eof","text":"","line":63,"col":1}

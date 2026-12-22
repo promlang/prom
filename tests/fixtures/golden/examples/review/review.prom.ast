@@ -1,0 +1,431 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 43,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "choice_type",
+      "line": 5,
+      "col": 1,
+      "end_line": 8,
+      "end_col": 10,
+      "name": "feeling",
+      "options": [
+        {
+          "kind": "option",
+          "line": 6,
+          "col": 5,
+          "end_line": 6,
+          "end_col": 9,
+          "name": "calm",
+          "description": null,
+          "fields": null
+        },
+        {
+          "kind": "option",
+          "line": 7,
+          "col": 5,
+          "end_line": 7,
+          "end_col": 10,
+          "name": "upset",
+          "description": null,
+          "fields": null
+        },
+        {
+          "kind": "option",
+          "line": 8,
+          "col": 5,
+          "end_line": 8,
+          "end_col": 10,
+          "name": "angry",
+          "description": null,
+          "fields": null
+        }
+      ]
+    },
+    {
+      "kind": "choice_type",
+      "line": 10,
+      "col": 1,
+      "end_line": 14,
+      "end_col": 10,
+      "name": "subject",
+      "options": [
+        {
+          "kind": "option",
+          "line": 11,
+          "col": 5,
+          "end_line": 11,
+          "end_col": 12,
+          "name": "product",
+          "description": null,
+          "fields": null
+        },
+        {
+          "kind": "option",
+          "line": 12,
+          "col": 5,
+          "end_line": 12,
+          "end_col": 13,
+          "name": "delivery",
+          "description": null,
+          "fields": null
+        },
+        {
+          "kind": "option",
+          "line": 13,
+          "col": 5,
+          "end_line": 13,
+          "end_col": 12,
+          "name": "payment",
+          "description": null,
+          "fields": null
+        },
+        {
+          "kind": "option",
+          "line": 14,
+          "col": 5,
+          "end_line": 14,
+          "end_col": 10,
+          "name": "other",
+          "description": null,
+          "fields": null
+        }
+      ]
+    },
+    {
+      "kind": "record_type",
+      "line": 16,
+      "col": 1,
+      "end_line": 19,
+      "end_col": 19,
+      "name": "review",
+      "fields": [
+        {
+          "kind": "field_decl",
+          "line": 17,
+          "col": 5,
+          "end_line": 17,
+          "end_col": 18,
+          "name": "summary",
+          "type": {
+            "kind": "named_type",
+            "line": 17,
+            "col": 14,
+            "end_line": 17,
+            "end_col": 18,
+            "name": "text"
+          },
+          "optional": false,
+          "description": null
+        },
+        {
+          "kind": "field_decl",
+          "line": 18,
+          "col": 5,
+          "end_line": 18,
+          "end_col": 18,
+          "name": "mood",
+          "type": {
+            "kind": "named_type",
+            "line": 18,
+            "col": 11,
+            "end_line": 18,
+            "end_col": 18,
+            "name": "feeling"
+          },
+          "optional": false,
+          "description": null
+        },
+        {
+          "kind": "field_decl",
+          "line": 19,
+          "col": 5,
+          "end_line": 19,
+          "end_col": 19,
+          "name": "topic",
+          "type": {
+            "kind": "named_type",
+            "line": 19,
+            "col": 12,
+            "end_line": 19,
+            "end_col": 19,
+            "name": "subject"
+          },
+          "optional": false,
+          "description": null
+        }
+      ]
+    },
+    {
+      "kind": "flow",
+      "line": 21,
+      "col": 1,
+      "end_line": 34,
+      "end_col": 21,
+      "name": "check",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 21,
+          "col": 12,
+          "end_line": 21,
+          "end_col": 27,
+          "name": "message",
+          "type": {
+            "kind": "named_type",
+            "line": 21,
+            "col": 23,
+            "end_line": 21,
+            "end_col": 27,
+            "name": "text"
+          }
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 21,
+        "col": 35,
+        "end_line": 21,
+        "end_col": 41,
+        "name": "review"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "together",
+          "line": 23,
+          "col": 5,
+          "end_line": 29,
+          "end_col": 77,
+          "branches": [
+            {
+              "kind": "ask",
+              "line": 24,
+              "col": 9,
+              "end_line": 25,
+              "end_col": 54,
+              "name": "summary",
+              "about": null,
+              "answer": {
+                "kind": "named_type",
+                "line": 24,
+                "col": 32,
+                "end_line": 24,
+                "end_col": 36,
+                "name": "text"
+              },
+              "using": null,
+              "with": [],
+              "prompt": "Tóm tắt tin nhắn của khách trong một câu."
+            },
+            {
+              "kind": "ask",
+              "line": 26,
+              "col": 9,
+              "end_line": 27,
+              "end_col": 57,
+              "name": "mood",
+              "about": null,
+              "answer": {
+                "kind": "named_type",
+                "line": 26,
+                "col": 29,
+                "end_line": 26,
+                "end_col": 36,
+                "name": "feeling"
+              },
+              "using": null,
+              "with": [],
+              "prompt": "Khách đang bình tĩnh, khó chịu hay tức giận?"
+            },
+            {
+              "kind": "ask",
+              "line": 28,
+              "col": 9,
+              "end_line": 29,
+              "end_col": 77,
+              "name": "topic",
+              "about": null,
+              "answer": {
+                "kind": "named_type",
+                "line": 28,
+                "col": 30,
+                "end_line": 28,
+                "end_col": 37,
+                "name": "subject"
+              },
+              "using": null,
+              "with": [],
+              "prompt": "Tin nhắn nói về sản phẩm, giao hàng, thanh toán hay chuyện khác?"
+            }
+          ]
+        },
+        {
+          "kind": "finish",
+          "line": 31,
+          "col": 5,
+          "end_line": 34,
+          "end_col": 21,
+          "value": {
+            "kind": "record",
+            "line": 31,
+            "col": 17,
+            "end_line": 34,
+            "end_col": 21,
+            "type": "review",
+            "fields": [
+              {
+                "kind": "field_value",
+                "line": 32,
+                "col": 9,
+                "end_line": 32,
+                "end_col": 25,
+                "name": "summary",
+                "value": {
+                  "kind": "name",
+                  "line": 32,
+                  "col": 18,
+                  "end_line": 32,
+                  "end_col": 25,
+                  "name": "summary"
+                }
+              },
+              {
+                "kind": "field_value",
+                "line": 33,
+                "col": 9,
+                "end_line": 33,
+                "end_col": 19,
+                "name": "mood",
+                "value": {
+                  "kind": "name",
+                  "line": 33,
+                  "col": 15,
+                  "end_line": 33,
+                  "end_col": 19,
+                  "name": "mood"
+                }
+              },
+              {
+                "kind": "field_value",
+                "line": 34,
+                "col": 9,
+                "end_line": 34,
+                "end_col": 21,
+                "name": "topic",
+                "value": {
+                  "kind": "name",
+                  "line": 34,
+                  "col": 16,
+                  "end_line": 34,
+                  "end_col": 21,
+                  "name": "topic"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "kind": "test",
+      "line": 37,
+      "col": 1,
+      "end_line": 42,
+      "end_col": 39,
+      "name": "all three answers come back together",
+      "flow_name": null,
+      "inputs": [
+        {
+          "kind": "test_input",
+          "line": 38,
+          "col": 5,
+          "end_line": 38,
+          "end_col": 60,
+          "name": "message",
+          "value": {
+            "kind": "text",
+            "line": 38,
+            "col": 14,
+            "end_line": 38,
+            "end_col": 60,
+            "value": "Đặt hàng từ thứ hai mà giờ vẫn chưa thấy đâu"
+          }
+        }
+      ],
+      "pretends": [
+        {
+          "kind": "pretend",
+          "line": 39,
+          "col": 5,
+          "end_line": 39,
+          "end_col": 51,
+          "target": "summary",
+          "values": [
+            {
+              "kind": "text",
+              "line": 39,
+              "col": 24,
+              "end_line": 39,
+              "end_col": 51,
+              "value": "Khách chưa nhận được hàng"
+            }
+          ]
+        },
+        {
+          "kind": "pretend",
+          "line": 40,
+          "col": 5,
+          "end_line": 40,
+          "end_col": 26,
+          "target": "mood",
+          "values": [
+            {
+              "kind": "name",
+              "line": 40,
+              "col": 21,
+              "end_line": 40,
+              "end_col": 26,
+              "name": "upset"
+            }
+          ]
+        },
+        {
+          "kind": "pretend",
+          "line": 41,
+          "col": 5,
+          "end_line": 41,
+          "end_col": 30,
+          "target": "topic",
+          "values": [
+            {
+              "kind": "name",
+              "line": 41,
+              "col": 22,
+              "end_line": 41,
+              "end_col": 30,
+              "name": "delivery"
+            }
+          ]
+        }
+      ],
+      "expectation": {
+        "kind": "expect_steps",
+        "line": 42,
+        "col": 5,
+        "end_line": 42,
+        "end_col": 39,
+        "steps": [
+          "summary",
+          "mood",
+          "topic"
+        ]
+      },
+      "result": null
+    }
+  ]
+}

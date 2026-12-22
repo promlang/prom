@@ -1,0 +1,631 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 69,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "flow",
+      "line": 7,
+      "col": 1,
+      "end_line": 36,
+      "end_col": 22,
+      "name": "triage",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 7,
+          "col": 13,
+          "end_line": 7,
+          "end_col": 26,
+          "name": "email",
+          "type": {
+            "kind": "named_type",
+            "line": 7,
+            "col": 22,
+            "end_line": 7,
+            "end_col": 26,
+            "name": "text"
+          }
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 7,
+        "col": 34,
+        "end_line": 7,
+        "end_col": 38,
+        "name": "text"
+      },
+      "gives_optional": true,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "ask",
+          "line": 9,
+          "col": 5,
+          "end_line": 14,
+          "end_col": 79,
+          "name": "kind",
+          "about": null,
+          "answer": {
+            "kind": "one_of_type",
+            "line": 9,
+            "col": 25,
+            "end_line": 9,
+            "end_col": 71,
+            "options": [
+              "urgent",
+              "needs reply",
+              "newsletter",
+              "spam"
+            ]
+          },
+          "using": null,
+          "with": [],
+          "prompt": "Sort this email into one of four groups:\n- urgent: something is broken, late, or due today, and the sender needs help now\n- needs reply: a real person asks a question or wants an answer, but it can wait\n- newsletter: a mailing list, an announcement, or a promotion I signed up for\n- spam: unwanted mail, scams, or messages that push me to click a link"
+        },
+        {
+          "kind": "when",
+          "line": 16,
+          "col": 5,
+          "end_line": 34,
+          "end_col": 15,
+          "subject": {
+            "kind": "name",
+            "line": 16,
+            "col": 10,
+            "end_line": 16,
+            "end_col": 14,
+            "name": "kind"
+          },
+          "arms": [
+            {
+              "kind": "when_arm",
+              "line": 16,
+              "col": 5,
+              "end_line": 20,
+              "end_col": 33,
+              "values": [
+                {
+                  "kind": "name",
+                  "line": 16,
+                  "col": 18,
+                  "end_line": 16,
+                  "end_col": 24,
+                  "name": "urgent"
+                }
+              ],
+              "body": [
+                {
+                  "kind": "ask",
+                  "line": 17,
+                  "col": 9,
+                  "end_line": 20,
+                  "end_col": 33,
+                  "name": "draft",
+                  "about": [
+                    {
+                      "kind": "name",
+                      "line": 17,
+                      "col": 25,
+                      "end_line": 17,
+                      "end_col": 30,
+                      "name": "email"
+                    }
+                  ],
+                  "answer": {
+                    "kind": "named_type",
+                    "line": 17,
+                    "col": 42,
+                    "end_line": 17,
+                    "end_col": 46,
+                    "name": "text"
+                  },
+                  "using": null,
+                  "with": [],
+                  "prompt": "Draft a short, friendly reply to this urgent email. Say I have seen it\nand will update them within two hours. Do not promise anything else.\nSign it \"Best, Sam\"."
+                }
+              ]
+            },
+            {
+              "kind": "when_arm",
+              "line": 22,
+              "col": 5,
+              "end_line": 26,
+              "end_col": 63,
+              "values": [
+                {
+                  "kind": "text",
+                  "line": 22,
+                  "col": 18,
+                  "end_line": 22,
+                  "end_col": 31,
+                  "value": "needs reply"
+                }
+              ],
+              "body": [
+                {
+                  "kind": "ask",
+                  "line": 23,
+                  "col": 9,
+                  "end_line": 26,
+                  "end_col": 63,
+                  "name": "draft",
+                  "about": [
+                    {
+                      "kind": "name",
+                      "line": 23,
+                      "col": 25,
+                      "end_line": 23,
+                      "end_col": 30,
+                      "name": "email"
+                    }
+                  ],
+                  "answer": {
+                    "kind": "named_type",
+                    "line": 23,
+                    "col": 42,
+                    "end_line": 23,
+                    "end_col": 46,
+                    "name": "text"
+                  },
+                  "using": null,
+                  "with": [],
+                  "prompt": "Draft a short, friendly reply to this email. If I would need to check\nsomething first, say I will get back to them by the end of the week.\nDo not promise anything else. Sign it \"Best, Sam\"."
+                }
+              ]
+            },
+            {
+              "kind": "when_arm",
+              "line": 29,
+              "col": 5,
+              "end_line": 30,
+              "end_col": 15,
+              "values": [
+                {
+                  "kind": "name",
+                  "line": 29,
+                  "col": 18,
+                  "end_line": 29,
+                  "end_col": 28,
+                  "name": "newsletter"
+                },
+                {
+                  "kind": "name",
+                  "line": 29,
+                  "col": 32,
+                  "end_line": 29,
+                  "end_col": 36,
+                  "name": "spam"
+                }
+              ],
+              "body": [
+                {
+                  "kind": "finish",
+                  "line": 30,
+                  "col": 9,
+                  "end_line": 30,
+                  "end_col": 15,
+                  "value": null
+                }
+              ]
+            }
+          ],
+          "otherwise_body": [
+            {
+              "kind": "finish",
+              "line": 34,
+              "col": 9,
+              "end_line": 34,
+              "end_col": 15,
+              "value": null
+            }
+          ]
+        },
+        {
+          "kind": "finish",
+          "line": 36,
+          "col": 5,
+          "end_line": 36,
+          "end_col": 22,
+          "value": {
+            "kind": "name",
+            "line": 36,
+            "col": 17,
+            "end_line": 36,
+            "end_col": 22,
+            "name": "draft"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "test",
+      "line": 39,
+      "col": 1,
+      "end_line": 44,
+      "end_col": 105,
+      "name": "urgent mail gets a draft reply",
+      "flow_name": null,
+      "inputs": [
+        {
+          "kind": "test_input",
+          "line": 40,
+          "col": 5,
+          "end_line": 40,
+          "end_col": 80,
+          "name": "email",
+          "value": {
+            "kind": "text",
+            "line": 40,
+            "col": 12,
+            "end_line": 40,
+            "end_col": 80,
+            "value": "The checkout page has been down since 9am and customers can't pay!"
+          }
+        }
+      ],
+      "pretends": [
+        {
+          "kind": "pretend",
+          "line": 41,
+          "col": 5,
+          "end_line": 41,
+          "end_col": 27,
+          "target": "kind",
+          "values": [
+            {
+              "kind": "name",
+              "line": 41,
+              "col": 21,
+              "end_line": 41,
+              "end_col": 27,
+              "name": "urgent"
+            }
+          ]
+        },
+        {
+          "kind": "pretend",
+          "line": 42,
+          "col": 5,
+          "end_line": 42,
+          "end_col": 107,
+          "target": "draft",
+          "values": [
+            {
+              "kind": "text",
+              "line": 42,
+              "col": 22,
+              "end_line": 42,
+              "end_col": 107,
+              "value": "Thanks for flagging this. I'm on it and will update you within two hours. Best, Sam"
+            }
+          ]
+        }
+      ],
+      "expectation": {
+        "kind": "expect_steps",
+        "line": 43,
+        "col": 5,
+        "end_line": 43,
+        "end_col": 30,
+        "steps": [
+          "kind",
+          "draft"
+        ]
+      },
+      "result": {
+        "kind": "expect_result",
+        "line": 44,
+        "col": 5,
+        "end_line": 44,
+        "end_col": 105,
+        "value": {
+          "kind": "text",
+          "line": 44,
+          "col": 20,
+          "end_line": 44,
+          "end_col": 105,
+          "value": "Thanks for flagging this. I'm on it and will update you within two hours. Best, Sam"
+        }
+      }
+    },
+    {
+      "kind": "test",
+      "line": 46,
+      "col": 1,
+      "end_line": 51,
+      "end_col": 59,
+      "name": "a question gets a draft reply",
+      "flow_name": null,
+      "inputs": [
+        {
+          "kind": "test_input",
+          "line": 47,
+          "col": 5,
+          "end_line": 47,
+          "end_col": 57,
+          "name": "email",
+          "value": {
+            "kind": "text",
+            "line": 47,
+            "col": 12,
+            "end_line": 47,
+            "end_col": 57,
+            "value": "Hi Sam, could we move Friday's call to 3pm?"
+          }
+        }
+      ],
+      "pretends": [
+        {
+          "kind": "pretend",
+          "line": 48,
+          "col": 5,
+          "end_line": 48,
+          "end_col": 34,
+          "target": "kind",
+          "values": [
+            {
+              "kind": "text",
+              "line": 48,
+              "col": 21,
+              "end_line": 48,
+              "end_col": 34,
+              "value": "needs reply"
+            }
+          ]
+        },
+        {
+          "kind": "pretend",
+          "line": 49,
+          "col": 5,
+          "end_line": 49,
+          "end_col": 61,
+          "target": "draft",
+          "values": [
+            {
+              "kind": "text",
+              "line": 49,
+              "col": 22,
+              "end_line": 49,
+              "end_col": 61,
+              "value": "3pm on Friday works for me. Best, Sam"
+            }
+          ]
+        }
+      ],
+      "expectation": {
+        "kind": "expect_steps",
+        "line": 50,
+        "col": 5,
+        "end_line": 50,
+        "end_col": 30,
+        "steps": [
+          "kind",
+          "draft"
+        ]
+      },
+      "result": {
+        "kind": "expect_result",
+        "line": 51,
+        "col": 5,
+        "end_line": 51,
+        "end_col": 59,
+        "value": {
+          "kind": "text",
+          "line": 51,
+          "col": 20,
+          "end_line": 51,
+          "end_col": 59,
+          "value": "3pm on Friday works for me. Best, Sam"
+        }
+      }
+    },
+    {
+      "kind": "test",
+      "line": 53,
+      "col": 1,
+      "end_line": 57,
+      "end_col": 27,
+      "name": "newsletters are filed without a reply",
+      "flow_name": null,
+      "inputs": [
+        {
+          "kind": "test_input",
+          "line": 54,
+          "col": 5,
+          "end_line": 54,
+          "end_col": 65,
+          "name": "email",
+          "value": {
+            "kind": "text",
+            "line": 54,
+            "col": 12,
+            "end_line": 54,
+            "end_col": 65,
+            "value": "This week in gardening: 10 plants for shady corners"
+          }
+        }
+      ],
+      "pretends": [
+        {
+          "kind": "pretend",
+          "line": 55,
+          "col": 5,
+          "end_line": 55,
+          "end_col": 31,
+          "target": "kind",
+          "values": [
+            {
+              "kind": "name",
+              "line": 55,
+              "col": 21,
+              "end_line": 55,
+              "end_col": 31,
+              "name": "newsletter"
+            }
+          ]
+        }
+      ],
+      "expectation": {
+        "kind": "expect_steps",
+        "line": 56,
+        "col": 5,
+        "end_line": 56,
+        "end_col": 23,
+        "steps": [
+          "kind"
+        ]
+      },
+      "result": {
+        "kind": "expect_result",
+        "line": 57,
+        "col": 5,
+        "end_line": 57,
+        "end_col": 27,
+        "value": {
+          "kind": "missing",
+          "line": 57,
+          "col": 20,
+          "end_line": 57,
+          "end_col": 27
+        }
+      }
+    },
+    {
+      "kind": "test",
+      "line": 59,
+      "col": 1,
+      "end_line": 62,
+      "end_col": 27,
+      "name": "spam gets no reply",
+      "flow_name": null,
+      "inputs": [
+        {
+          "kind": "test_input",
+          "line": 60,
+          "col": 5,
+          "end_line": 60,
+          "end_col": 58,
+          "name": "email",
+          "value": {
+            "kind": "text",
+            "line": 60,
+            "col": 12,
+            "end_line": 60,
+            "end_col": 58,
+            "value": "You have won $1,000,000! Click here to claim"
+          }
+        }
+      ],
+      "pretends": [
+        {
+          "kind": "pretend",
+          "line": 61,
+          "col": 5,
+          "end_line": 61,
+          "end_col": 25,
+          "target": "kind",
+          "values": [
+            {
+              "kind": "name",
+              "line": 61,
+              "col": 21,
+              "end_line": 61,
+              "end_col": 25,
+              "name": "spam"
+            }
+          ]
+        }
+      ],
+      "expectation": null,
+      "result": {
+        "kind": "expect_result",
+        "line": 62,
+        "col": 5,
+        "end_line": 62,
+        "end_col": 27,
+        "value": {
+          "kind": "missing",
+          "line": 62,
+          "col": 20,
+          "end_line": 62,
+          "end_col": 27
+        }
+      }
+    },
+    {
+      "kind": "test",
+      "line": 64,
+      "col": 1,
+      "end_line": 68,
+      "end_col": 27,
+      "name": "an answer outside the list is left for a person",
+      "flow_name": null,
+      "inputs": [
+        {
+          "kind": "test_input",
+          "line": 65,
+          "col": 5,
+          "end_line": 65,
+          "end_col": 39,
+          "name": "email",
+          "value": {
+            "kind": "text",
+            "line": 65,
+            "col": 12,
+            "end_line": 65,
+            "end_col": 39,
+            "value": "Re: re: fwd: (no subject)"
+          }
+        }
+      ],
+      "pretends": [
+        {
+          "kind": "pretend",
+          "line": 66,
+          "col": 5,
+          "end_line": 66,
+          "end_col": 29,
+          "target": "kind",
+          "values": [
+            {
+              "kind": "text",
+              "line": 66,
+              "col": 21,
+              "end_line": 66,
+              "end_col": 29,
+              "value": "unsure"
+            }
+          ]
+        }
+      ],
+      "expectation": {
+        "kind": "expect_steps",
+        "line": 67,
+        "col": 5,
+        "end_line": 67,
+        "end_col": 23,
+        "steps": [
+          "kind"
+        ]
+      },
+      "result": {
+        "kind": "expect_result",
+        "line": 68,
+        "col": 5,
+        "end_line": 68,
+        "end_col": 27,
+        "value": {
+          "kind": "missing",
+          "line": 68,
+          "col": 20,
+          "end_line": 68,
+          "end_col": 27
+        }
+      }
+    }
+  ]
+}

@@ -187,18 +187,20 @@ fn cache_kinds(dir: &Path) -> Vec<String> {
 /// `prom-asts`), the Rust one (`ast`) with `--rust-frontend` or
 /// `PROM_FRONTEND=rust`, whatever the engine; a flag wins over the
 /// variable. In a binary without the selfhost programs' machine code
-/// linked into it, the Rust one is the default.
+/// linked into it, the one written in prom is the default too, on the
+/// typed virtual machine (spec/typed.md §6.60).
 #[test]
 fn the_front_end_written_in_prom_is_the_default() {
     if !prom::selfhost::has_linked_code() {
         let dir = folder_named("prom-cli-default-unlinked");
         let (out, _, stderr) = prom(&dir, &["check", "main.prom"]);
         assert!(out.status.success(), "{stderr}");
-        assert_eq!(cache_kinds(&dir), ["ast", "asts"]);
-        let (out, _, stderr) =
-            prom_env(&dir, &["check", "main.prom"], &[("PROM_FRONTEND", "prom")]);
-        assert!(out.status.success(), "{stderr}");
         assert!(cache_kinds(&dir).iter().any(|k| k.starts_with("selfhost")));
+        let _ = std::fs::remove_dir_all(dir.join(".prom-cache"));
+        let (out, _, stderr) =
+            prom_env(&dir, &["check", "main.prom"], &[("PROM_FRONTEND", "rust")]);
+        assert!(out.status.success(), "{stderr}");
+        assert_eq!(cache_kinds(&dir), ["ast", "asts"]);
         let _ = std::fs::remove_dir_all(&dir);
         return;
     }
@@ -583,8 +585,9 @@ fn replay_with_the_front_end_written_in_prom() {
 }
 
 /// `prom build` compiles the flows of the trees of the parser written in
-/// prom: it says the same as `prom build --rust-frontend`, and the
-/// executable does what the one that makes does.
+/// prom: it says the same as `prom build --rust-frontend` (which reads the
+/// project with the front end written in prom all the same, spec/typed.md
+/// §6.60), and the executable does what the one that makes does.
 #[cfg(unix)]
 #[test]
 fn build_with_the_front_end_written_in_prom() {
@@ -604,13 +607,11 @@ fn build_with_the_front_end_written_in_prom() {
         let mut all = vec!["build", "shout.prom", "-o", "program"];
         all.extend(args);
         let (out, stdout, stderr) = prom_with(&dir, &all, &[("PROM_RT_LIB", &rt.path)]);
-        // An executable built by the front end written in prom carries its
-        // trees, calls and types, and runs no checker at start
-        // (spec/typed.md §6.58): the Rust one stops the process if asked.
-        let strict: &[(&str, &str)] = match args.contains(&"--rust-frontend") {
-            true => &[],
-            false => &[("PROM_NO_RUST_CHECKER", "1"), ("PROM_TYPES_STRICT", "1")],
-        };
+        // An executable carries its trees, calls and types, whatever front
+        // end it was built with, and runs no checker at start
+        // (spec/typed.md §6.58, §6.60): the Rust one stops the process if
+        // asked.
+        let strict: &[(&str, &str)] = &[("PROM_NO_RUST_CHECKER", "1"), ("PROM_TYPES_STRICT", "1")];
         let run = |more: &[&str]| {
             Command::new(dir.join("program"))
                 .args(more)

@@ -594,7 +594,7 @@ fn processes_filling_one_cache_at_once_leave_it_whole() {
                     .all(|e| !e.file_name().unwrap().to_string_lossy().starts_with(".tmp")),
                 "no file half written is left"
             );
-            let c = ParseCache::disk();
+            let c = ParseCache::disk().rust();
             let (p, _) = project::load_cached(&dir.join(target), &|_| None, &c);
             assert_eq!(c.stats(), (p.modules.len(), 0), "every entry is whole");
         }
@@ -857,7 +857,7 @@ fn a_sweep_removes_other_builds_and_the_layout_before() {
         want,
         "warm"
     );
-    let c = ParseCache::disk();
+    let c = ParseCache::disk().rust();
     load(&dir, &c);
     assert_eq!(c.stats(), (3, 0), "this build's entries are all there");
 }
@@ -939,7 +939,7 @@ fn over_the_limit_the_least_recently_used_entries_are_removed() {
         .map(|e| std::fs::metadata(e).unwrap().len())
         .sum();
     assert!(size <= 200 * 1024 * 4 / 5, "{size} bytes left");
-    let c = ParseCache::disk();
+    let c = ParseCache::disk().rust();
     load(&dir, &c);
     assert_eq!(c.stats(), (3, 0), "what the run wrote is kept");
     // Under the limit and swept less than an hour ago: no sweep.

@@ -493,7 +493,7 @@ fn run_flow(name: &str, text: &str, flow: &str, inputs: &[(&str, Value)]) -> Res
 
 fn run_flow_at(f: &Path, flow: &str, inputs: &[(&str, Value)]) -> Result<Value, Halt> {
     let (p, mut diags) = project::load(f);
-    diags.extend(prom::check::check(&p).diagnostics);
+    diags.extend(prom::selfhost::problems_of(&p));
     assert!(diags.is_empty(), "{diags:?}");
     let ai = Scripted::new(vec![]);
     let mut rt = Runtime::new(&p, &ai);
@@ -1914,7 +1914,7 @@ flow next, gives step:
 fn variant_records() {
     let f = temp_file("variants", STEPS);
     let (p, mut diags) = project::load(&f);
-    diags.extend(prom::check::check(&p).diagnostics);
+    diags.extend(prom::selfhost::problems_of(&p));
     assert!(diags.is_empty(), "{diags:?}");
     let none = Scripted::new(vec![]);
     let rt = Runtime::new(&p, &none);
@@ -2183,7 +2183,7 @@ fn together_reads_the_names_around_it() {
 ",
     );
     let (p, mut diags) = project::load(&f);
-    diags.extend(prom::check::check(&p).diagnostics);
+    diags.extend(prom::selfhost::problems_of(&p));
     assert!(diags.is_empty(), "{diags:?}");
     // On every engine: the typed ones read the loop item too.
     let engines = [

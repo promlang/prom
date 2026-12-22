@@ -1,7 +1,8 @@
 //! The tree the parser written in prom gives (`selfhost/parser.prom`), read
-//! back into the Rust tree (`src/ast_read.rs`), is the tree of the Rust
-//! parser, span for span: what `--selfhost` runs on `prom run`, `prom test`
-//! and `prom serve` is what the default path runs.
+//! back into the Rust tree (`src/ast_read.rs`), is the tree the Rust parser
+//! gave when it was the reference, span for span (each kept as a hash of
+//! the tree written with `{:#?}` in `tests/fixtures/golden/trees.txt`,
+//! spec/typed.md §6.60): what `prom run`, `prom test` and `prom serve` run.
 //!
 //! Inputs: every `.prom` file under `examples/`, `tests/fixtures/` and
 //! `selfhost/` (the error fixtures and the lexer's broken samples included),
@@ -9,7 +10,8 @@
 //! format: names, parts of dotted names, the last token of a node, prompts,
 //! and records written as blocks. A second test, ignored by default, breaks
 //! copies of those files at random (as `tests/selfhost_parser.rs` does), so
-//! the trees the parsers recover after syntax errors are compared too:
+//! the trees recovered after syntax errors are compared too
+//! (`trees-broken.txt`, for the cases and the seed by default):
 //!
 //! ```sh
 //! PROM_CASES=3000 PROM_SEED=7 cargo test --release --test selfhost_tree -- --ignored --nocapture
@@ -17,6 +19,8 @@
 
 use prom::selfhost::{self, Session};
 use prom::span::{FileId, SourceFile};
+
+mod common;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -80,8 +84,17 @@ const CASES: &[(&str, &str)] = &[
     ),
 ];
 
+/// A tree read back as kept in the golden file: written with `{:#?}`, spans
+/// and all; or why it could not be read back.
+fn shown(tree: Result<prom::ast::File, String>) -> String {
+    match tree {
+        Ok(t) => format!("{t:#?}"),
+        Err(e) => format!("not read back: {e}"),
+    }
+}
+
 #[test]
-fn prom_trees_read_back_are_the_rust_trees() {
+fn prom_trees_read_back_are_the_kept_trees() {
     let mut inputs: Vec<(String, String)> = vec![];
     let mut files = vec![];
     for dir in ["examples", "tests/fixtures", "selfhost"] {
@@ -94,14 +107,13 @@ fn prom_trees_read_back_are_the_rust_trees() {
     for (name, src) in CASES {
         inputs.push((name.to_string(), src.to_string()));
     }
-    let failures = selfhost::on_large_stack(|| {
+    let outputs = selfhost::on_large_stack(|| {
         let mut session = Session::new();
-        let mut failures = vec![];
+        let mut outputs = vec![];
         for (name, src) in &inputs {
             let started = Instant::now();
             let id = FileId(0);
             let file = SourceFile::new(PathBuf::from(name), src.clone());
-            let (want, _) = prom::cache::parse(id, src);
             let read = session.read(src);
             let errors = read.as_ref().map_or(0, |r| {
                 r.to_json()["problems"].as_array().map_or(0, Vec::len)
@@ -110,22 +122,18 @@ fn prom_trees_read_back_are_the_rust_trees() {
             let started = Instant::now();
             let got = read.and_then(|read| selfhost::tree_of(&file, id, &read));
             let read_back = started.elapsed();
-            match got {
-                Ok(got) => match selfhost::tree_differences(id, &want, &got) {
-                    None => println!(
-                        "same  {name} ({errors} syntax errors; prom parser {:.3} s, read back {:.2} ms)",
-                        parsed.as_secs_f64(),
-                        read_back.as_secs_f64() * 1000.0
-                    ),
-                    Some(d) => failures.push(format!("{name}: the trees differ\n{d}")),
-                },
-                Err(e) => failures.push(format!("{name}: {e}")),
-            }
+            println!(
+                "{name} ({errors} syntax errors; prom parser {:.3} s, read back {:.2} ms)",
+                parsed.as_secs_f64(),
+                read_back.as_secs_f64() * 1000.0
+            );
+            outputs.push((name.replace('\\', "/"), shown(got)));
         }
         println!("{} inputs", inputs.len());
-        failures
+        outputs
     });
-    assert!(failures.is_empty(), "\n{}", failures.join("\n\n"));
+    let failures = common::golden_hashes("trees.txt", &outputs);
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
 
 // ----- randomly broken inputs (as in tests/selfhost_parser.rs) -----
@@ -227,7 +235,7 @@ fn broken(src: &str, seed: &mut u64) -> String {
 
 #[test]
 #[ignore]
-fn prom_trees_read_back_match_on_broken_inputs() {
+fn prom_trees_read_back_are_the_kept_trees_on_broken_inputs() {
     let setting = |name: &str, default: u64| {
         std::env::var(name)
             .ok()
@@ -241,31 +249,30 @@ fn prom_trees_read_back_match_on_broken_inputs() {
         every_prom_file(&root().join(dir), &mut files);
     }
     files.retain(|f| !f.ends_with("selfhost/parser.prom"));
-    let failures = selfhost::on_large_stack(|| {
+    let kept = cases == 300 && seed == 7;
+    let outputs = selfhost::on_large_stack(|| {
         let mut session = Session::new();
-        let mut failures = vec![];
+        let mut outputs = vec![];
         for k in 0..cases {
             let f = &files[next(&mut seed) % files.len()];
             let src = broken(&std::fs::read_to_string(f).unwrap(), &mut seed);
             let id = FileId(0);
             let file = SourceFile::new(PathBuf::from("broken.prom"), src.clone());
-            let (want, _) = prom::cache::parse(id, &src);
             let got = session
                 .read(&src)
                 .and_then(|read| selfhost::tree_of(&file, id, &read));
-            let d = match got {
-                Ok(got) => selfhost::tree_differences(id, &want, &got),
-                Err(e) => Some(e),
-            };
-            if let Some(d) = d {
-                failures.push(format!(
-                    "case {k}, from {}:\n{d}\n--- input ---\n{src}",
-                    f.strip_prefix(root()).unwrap().display()
-                ));
-            }
+            let from = f.strip_prefix(root()).unwrap().display().to_string();
+            outputs.push((
+                format!("case {k}, from {}", from.replace('\\', "/")),
+                shown(got),
+            ));
         }
-        failures
+        outputs
     });
+    let failures = match kept {
+        true => common::golden_hashes("trees-broken.txt", &outputs),
+        false => vec![],
+    };
     eprintln!("{cases} broken inputs, {} differ", failures.len());
-    assert!(failures.is_empty(), "\n{}", failures.join("\n\n"));
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }

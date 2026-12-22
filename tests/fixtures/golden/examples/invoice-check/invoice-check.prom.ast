@@ -1,0 +1,679 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 58,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "record_type",
+      "line": 10,
+      "col": 1,
+      "end_line": 13,
+      "end_col": 76,
+      "name": "invoice",
+      "fields": [
+        {
+          "kind": "field_decl",
+          "line": 11,
+          "col": 5,
+          "end_line": 11,
+          "end_col": 58,
+          "name": "vendor",
+          "type": {
+            "kind": "named_type",
+            "line": 11,
+            "col": 13,
+            "end_line": 11,
+            "end_col": 17,
+            "name": "text"
+          },
+          "optional": false,
+          "description": "The company that sent the invoice"
+        },
+        {
+          "kind": "field_decl",
+          "line": 12,
+          "col": 5,
+          "end_line": 12,
+          "end_col": 53,
+          "name": "date",
+          "type": {
+            "kind": "named_type",
+            "line": 12,
+            "col": 11,
+            "end_line": 12,
+            "end_col": 15,
+            "name": "text"
+          },
+          "optional": false,
+          "description": "The invoice date, as printed"
+        },
+        {
+          "kind": "field_decl",
+          "line": 13,
+          "col": 5,
+          "end_line": 13,
+          "end_col": 76,
+          "name": "total",
+          "type": {
+            "kind": "named_type",
+            "line": 13,
+            "col": 12,
+            "end_line": 13,
+            "end_col": 18,
+            "name": "number"
+          },
+          "optional": false,
+          "description": "The amount to pay, including tax, as a plain number"
+        }
+      ]
+    },
+    {
+      "kind": "flow",
+      "line": 15,
+      "col": 1,
+      "end_line": 31,
+      "end_col": 81,
+      "name": "check",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 15,
+          "col": 12,
+          "end_line": 15,
+          "end_col": 28,
+          "name": "document",
+          "type": {
+            "kind": "named_type",
+            "line": 15,
+            "col": 24,
+            "end_line": 15,
+            "end_col": 28,
+            "name": "text"
+          }
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 15,
+        "col": 36,
+        "end_line": 15,
+        "end_col": 40,
+        "name": "text"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "ask",
+          "line": 17,
+          "col": 5,
+          "end_line": 19,
+          "end_col": 70,
+          "name": "details",
+          "about": null,
+          "answer": {
+            "kind": "named_type",
+            "line": 17,
+            "col": 28,
+            "end_line": 17,
+            "end_col": 35,
+            "name": "invoice"
+          },
+          "using": null,
+          "with": [],
+          "prompt": "Read this invoice and find who sent it, its date, and the total to pay.\nCopy the numbers as printed; do not add anything up yourself."
+        },
+        {
+          "kind": "set",
+          "line": 22,
+          "col": 5,
+          "end_line": 22,
+          "end_col": 22,
+          "name": "limit",
+          "value": {
+            "kind": "integer",
+            "line": 22,
+            "col": 18,
+            "end_line": 22,
+            "end_col": 22,
+            "value": 1000
+          }
+        },
+        {
+          "kind": "if",
+          "line": 24,
+          "col": 5,
+          "end_line": 29,
+          "end_col": 46,
+          "condition": {
+            "kind": "binary",
+            "line": 24,
+            "col": 8,
+            "end_line": 24,
+            "end_col": 43,
+            "op": ">",
+            "left": {
+              "kind": "field",
+              "line": 24,
+              "col": 8,
+              "end_line": 24,
+              "end_col": 24,
+              "value": {
+                "kind": "name",
+                "line": 24,
+                "col": 17,
+                "end_line": 24,
+                "end_col": 24,
+                "name": "details"
+              },
+              "name": "total"
+            },
+            "right": {
+              "kind": "name",
+              "line": 24,
+              "col": 38,
+              "end_line": 24,
+              "end_col": 43,
+              "name": "limit"
+            }
+          },
+          "body": [
+            {
+              "kind": "ask",
+              "line": 25,
+              "col": 9,
+              "end_line": 28,
+              "end_col": 36,
+              "name": "note",
+              "about": [
+                {
+                  "kind": "name",
+                  "line": 25,
+                  "col": 24,
+                  "end_line": 25,
+                  "end_col": 31,
+                  "name": "details"
+                },
+                {
+                  "kind": "name",
+                  "line": 25,
+                  "col": 36,
+                  "end_line": 25,
+                  "end_col": 41,
+                  "name": "limit"
+                }
+              ],
+              "answer": {
+                "kind": "named_type",
+                "line": 25,
+                "col": 53,
+                "end_line": 25,
+                "end_col": 57,
+                "name": "text"
+              },
+              "using": null,
+              "with": [],
+              "prompt": "Write a two-line note asking the manager to approve this invoice,\nbecause its total is over the approval limit. Mention the vendor,\nthe date and the total."
+            },
+            {
+              "kind": "finish",
+              "line": 29,
+              "col": 9,
+              "end_line": 29,
+              "end_col": 46,
+              "value": {
+                "kind": "binary",
+                "line": 29,
+                "col": 21,
+                "end_line": 29,
+                "end_col": 46,
+                "op": "+",
+                "left": {
+                  "kind": "text",
+                  "line": 29,
+                  "col": 21,
+                  "end_line": 29,
+                  "end_col": 39,
+                  "value": "Needs approval. "
+                },
+                "right": {
+                  "kind": "name",
+                  "line": 29,
+                  "col": 42,
+                  "end_line": 29,
+                  "end_col": 46,
+                  "name": "note"
+                }
+              }
+            }
+          ],
+          "else_body": null
+        },
+        {
+          "kind": "finish",
+          "line": 31,
+          "col": 5,
+          "end_line": 31,
+          "end_col": 81,
+          "value": {
+            "kind": "binary",
+            "line": 31,
+            "col": 17,
+            "end_line": 31,
+            "end_col": 81,
+            "op": "+",
+            "left": {
+              "kind": "binary",
+              "line": 31,
+              "col": 17,
+              "end_line": 31,
+              "end_col": 63,
+              "op": "+",
+              "left": {
+                "kind": "binary",
+                "line": 31,
+                "col": 17,
+                "end_line": 31,
+                "end_col": 50,
+                "op": "+",
+                "left": {
+                  "kind": "text",
+                  "line": 31,
+                  "col": 17,
+                  "end_line": 31,
+                  "end_col": 30,
+                  "value": "OK to pay: "
+                },
+                "right": {
+                  "kind": "field",
+                  "line": 31,
+                  "col": 33,
+                  "end_line": 31,
+                  "end_col": 50,
+                  "value": {
+                    "kind": "name",
+                    "line": 31,
+                    "col": 43,
+                    "end_line": 31,
+                    "end_col": 50,
+                    "name": "details"
+                  },
+                  "name": "vendor"
+                }
+              },
+              "right": {
+                "kind": "text",
+                "line": 31,
+                "col": 53,
+                "end_line": 31,
+                "end_col": 63,
+                "value": ", dated "
+              }
+            },
+            "right": {
+              "kind": "field",
+              "line": 31,
+              "col": 66,
+              "end_line": 31,
+              "end_col": 81,
+              "value": {
+                "kind": "name",
+                "line": 31,
+                "col": 74,
+                "end_line": 31,
+                "end_col": 81,
+                "name": "details"
+              },
+              "name": "date"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "kind": "test",
+      "line": 34,
+      "col": 1,
+      "end_line": 40,
+      "end_col": 26,
+      "name": "a small invoice is OK to pay",
+      "flow_name": null,
+      "inputs": [
+        {
+          "kind": "test_input",
+          "line": 35,
+          "col": 5,
+          "end_line": 35,
+          "end_col": 78,
+          "name": "document",
+          "value": {
+            "kind": "text",
+            "line": 35,
+            "col": 15,
+            "end_line": 35,
+            "end_col": 78,
+            "value": "ACME Supplies, 3 Nov 2026, 2 boxes of paper, total due $62.00"
+          }
+        }
+      ],
+      "pretends": [
+        {
+          "kind": "pretend",
+          "line": 36,
+          "col": 5,
+          "end_line": 39,
+          "end_col": 18,
+          "target": "details",
+          "values": [
+            {
+              "kind": "record",
+              "line": 36,
+              "col": 24,
+              "end_line": 39,
+              "end_col": 18,
+              "type": "invoice",
+              "fields": [
+                {
+                  "kind": "field_value",
+                  "line": 37,
+                  "col": 9,
+                  "end_line": 37,
+                  "end_col": 32,
+                  "name": "vendor",
+                  "value": {
+                    "kind": "text",
+                    "line": 37,
+                    "col": 17,
+                    "end_line": 37,
+                    "end_col": 32,
+                    "value": "ACME Supplies"
+                  }
+                },
+                {
+                  "kind": "field_value",
+                  "line": 38,
+                  "col": 9,
+                  "end_line": 38,
+                  "end_col": 27,
+                  "name": "date",
+                  "value": {
+                    "kind": "text",
+                    "line": 38,
+                    "col": 15,
+                    "end_line": 38,
+                    "end_col": 27,
+                    "value": "3 Nov 2026"
+                  }
+                },
+                {
+                  "kind": "field_value",
+                  "line": 39,
+                  "col": 9,
+                  "end_line": 39,
+                  "end_col": 18,
+                  "name": "total",
+                  "value": {
+                    "kind": "integer",
+                    "line": 39,
+                    "col": 16,
+                    "end_line": 39,
+                    "end_col": 18,
+                    "value": 62
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "expectation": {
+        "kind": "expect_steps",
+        "line": 40,
+        "col": 5,
+        "end_line": 40,
+        "end_col": 26,
+        "steps": [
+          "details"
+        ]
+      },
+      "result": null
+    },
+    {
+      "kind": "test",
+      "line": 42,
+      "col": 1,
+      "end_line": 49,
+      "end_col": 32,
+      "name": "a total over the limit is flagged for approval",
+      "flow_name": null,
+      "inputs": [
+        {
+          "kind": "test_input",
+          "line": 43,
+          "col": 5,
+          "end_line": 43,
+          "end_col": 94,
+          "name": "document",
+          "value": {
+            "kind": "text",
+            "line": 43,
+            "col": 15,
+            "end_line": 43,
+            "end_col": 94,
+            "value": "Bright Signs Ltd, invoice 2026-118, 28 Oct 2026, 1 shop sign, total $4,800.00"
+          }
+        }
+      ],
+      "pretends": [
+        {
+          "kind": "pretend",
+          "line": 44,
+          "col": 5,
+          "end_line": 47,
+          "end_col": 20,
+          "target": "details",
+          "values": [
+            {
+              "kind": "record",
+              "line": 44,
+              "col": 24,
+              "end_line": 47,
+              "end_col": 20,
+              "type": "invoice",
+              "fields": [
+                {
+                  "kind": "field_value",
+                  "line": 45,
+                  "col": 9,
+                  "end_line": 45,
+                  "end_col": 35,
+                  "name": "vendor",
+                  "value": {
+                    "kind": "text",
+                    "line": 45,
+                    "col": 17,
+                    "end_line": 45,
+                    "end_col": 35,
+                    "value": "Bright Signs Ltd"
+                  }
+                },
+                {
+                  "kind": "field_value",
+                  "line": 46,
+                  "col": 9,
+                  "end_line": 46,
+                  "end_col": 28,
+                  "name": "date",
+                  "value": {
+                    "kind": "text",
+                    "line": 46,
+                    "col": 15,
+                    "end_line": 46,
+                    "end_col": 28,
+                    "value": "28 Oct 2026"
+                  }
+                },
+                {
+                  "kind": "field_value",
+                  "line": 47,
+                  "col": 9,
+                  "end_line": 47,
+                  "end_col": 20,
+                  "name": "total",
+                  "value": {
+                    "kind": "integer",
+                    "line": 47,
+                    "col": 16,
+                    "end_line": 47,
+                    "end_col": 20,
+                    "value": 4800
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "pretend",
+          "line": 48,
+          "col": 5,
+          "end_line": 48,
+          "end_col": 111,
+          "target": "note",
+          "values": [
+            {
+              "kind": "text",
+              "line": 48,
+              "col": 21,
+              "end_line": 48,
+              "end_col": 111,
+              "value": "Please approve Bright Signs Ltd's invoice of 28 Oct 2026: $4,800, over our $1,000 limit."
+            }
+          ]
+        }
+      ],
+      "expectation": {
+        "kind": "expect_steps",
+        "line": 49,
+        "col": 5,
+        "end_line": 49,
+        "end_col": 32,
+        "steps": [
+          "details",
+          "note"
+        ]
+      },
+      "result": null
+    },
+    {
+      "kind": "test",
+      "line": 51,
+      "col": 1,
+      "end_line": 57,
+      "end_col": 26,
+      "name": "a total right at the limit is not flagged",
+      "flow_name": null,
+      "inputs": [
+        {
+          "kind": "test_input",
+          "line": 52,
+          "col": 5,
+          "end_line": 52,
+          "end_col": 72,
+          "name": "document",
+          "value": {
+            "kind": "text",
+            "line": 52,
+            "col": 15,
+            "end_line": 52,
+            "end_col": 72,
+            "value": "Clean Co, 1 Dec 2026, monthly cleaning, total $1,000.00"
+          }
+        }
+      ],
+      "pretends": [
+        {
+          "kind": "pretend",
+          "line": 53,
+          "col": 5,
+          "end_line": 56,
+          "end_col": 20,
+          "target": "details",
+          "values": [
+            {
+              "kind": "record",
+              "line": 53,
+              "col": 24,
+              "end_line": 56,
+              "end_col": 20,
+              "type": "invoice",
+              "fields": [
+                {
+                  "kind": "field_value",
+                  "line": 54,
+                  "col": 9,
+                  "end_line": 54,
+                  "end_col": 27,
+                  "name": "vendor",
+                  "value": {
+                    "kind": "text",
+                    "line": 54,
+                    "col": 17,
+                    "end_line": 54,
+                    "end_col": 27,
+                    "value": "Clean Co"
+                  }
+                },
+                {
+                  "kind": "field_value",
+                  "line": 55,
+                  "col": 9,
+                  "end_line": 55,
+                  "end_col": 27,
+                  "name": "date",
+                  "value": {
+                    "kind": "text",
+                    "line": 55,
+                    "col": 15,
+                    "end_line": 55,
+                    "end_col": 27,
+                    "value": "1 Dec 2026"
+                  }
+                },
+                {
+                  "kind": "field_value",
+                  "line": 56,
+                  "col": 9,
+                  "end_line": 56,
+                  "end_col": 20,
+                  "name": "total",
+                  "value": {
+                    "kind": "integer",
+                    "line": 56,
+                    "col": 16,
+                    "end_line": 56,
+                    "end_col": 20,
+                    "value": 1000
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "expectation": {
+        "kind": "expect_steps",
+        "line": 57,
+        "col": 5,
+        "end_line": 57,
+        "end_col": 26,
+        "steps": [
+          "details"
+        ]
+      },
+      "result": null
+    }
+  ]
+}

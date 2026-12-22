@@ -1,0 +1,12 @@
+error[E0005]: integer literal is too large
+  --> tests/fixtures/errors/integer_bounds.prom:16:17
+   |
+16 |     finish with 9223372036854775808
+   |                 ^^^^^^^^^^^^^^^^^^^
+
+error[E0005]: integer literal is too large
+  --> tests/fixtures/errors/integer_bounds.prom:19:18
+   |
+19 |     finish with -9223372036854775808
+   |                  ^^^^^^^^^^^^^^^^^^^
+

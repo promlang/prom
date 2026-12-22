@@ -17,7 +17,6 @@
 //!   the runtime does: right ones made typed and given back the same,
 //!   wrong or missing ones refused with today's message.
 
-use prom::check;
 use prom::diag::Severity;
 use prom::project::{self, Project};
 use prom::runtime::tir::{Counts, OwnCounts};
@@ -61,12 +60,11 @@ fn targets(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Whether the Rust checker finds an error in `p` (such a program never
-/// runs, so it is never lowered).
+/// Whether the checker written in prom finds an error in `p` (such a
+/// program never runs, so it is never lowered).
 fn has_errors(p: &Project, load: &[prom::diag::Diagnostic]) -> bool {
     load.iter().any(|d| d.severity == Severity::Error)
-        || check::check(p)
-            .diagnostics
+        || prom::selfhost::problems_of(p)
             .iter()
             .any(|d| d.severity == Severity::Error)
 }
@@ -223,8 +221,8 @@ fn every_flow_of_the_repository_has_verified_tir() {
     );
 }
 
-/// `--selfhost`: the trees are the prom parser's, and the types are worked
-/// out by the Rust checker on them.
+/// The trees are the prom parser's, and the types are worked out by the
+/// prom checker on them.
 #[test]
 fn the_prom_parsers_trees_have_verified_tir() {
     let mut all = Counts::default();

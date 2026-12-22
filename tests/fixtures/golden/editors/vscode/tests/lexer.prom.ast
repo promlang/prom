@@ -1,0 +1,223 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 76,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "flow",
+      "line": 2,
+      "col": 1,
+      "end_line": 65,
+      "end_col": 52,
+      "name": "f",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 2,
+          "col": 8,
+          "end_line": 2,
+          "end_col": 20,
+          "name": "line",
+          "type": {
+            "kind": "named_type",
+            "line": 2,
+            "col": 16,
+            "end_line": 2,
+            "end_col": 20,
+            "name": "text"
+          }
+        },
+        {
+          "kind": "input",
+          "line": 2,
+          "col": 25,
+          "end_line": 2,
+          "end_col": 41,
+          "name": "level",
+          "type": {
+            "kind": "named_type",
+            "line": 2,
+            "col": 34,
+            "end_line": 2,
+            "end_col": 41,
+            "name": "integer"
+          }
+        }
+      ],
+      "gives": {
+        "kind": "yes_no_type",
+        "line": 2,
+        "col": 49,
+        "end_line": 2,
+        "end_col": 55
+      },
+      "gives_optional": false,
+      "has_syntax_errors": true,
+      "body": [
+        {
+          "kind": "set",
+          "line": 43,
+          "col": 5,
+          "end_line": 43,
+          "end_col": 17,
+          "name": "a_b",
+          "value": {
+            "kind": "integer",
+            "line": 43,
+            "col": 16,
+            "end_line": 43,
+            "end_col": 17,
+            "value": 3
+          }
+        },
+        {
+          "kind": "set",
+          "line": 45,
+          "col": 5,
+          "end_line": 45,
+          "end_col": 18,
+          "name": "café",
+          "value": {
+            "kind": "name",
+            "line": 45,
+            "col": 17,
+            "end_line": 45,
+            "end_col": 18,
+            "name": "Ⅻ"
+          }
+        },
+        {
+          "kind": "if",
+          "line": 50,
+          "col": 5,
+          "end_line": 53,
+          "end_col": 24,
+          "condition": {
+            "kind": "run",
+            "line": 50,
+            "col": 8,
+            "end_line": 50,
+            "end_col": 32,
+            "target": "size",
+            "arguments": [
+              {
+                "kind": "argument",
+                "line": 50,
+                "col": 22,
+                "end_line": 50,
+                "end_col": 32,
+                "name": "line",
+                "value": {
+                  "kind": "name",
+                  "line": 50,
+                  "col": 28,
+                  "end_line": 50,
+                  "end_col": 32,
+                  "name": "line"
+                }
+              }
+            ]
+          },
+          "body": [
+            {
+              "kind": "finish",
+              "line": 53,
+              "col": 9,
+              "end_line": 53,
+              "end_col": 24,
+              "value": {
+                "kind": "yes_no",
+                "line": 53,
+                "col": 21,
+                "end_line": 53,
+                "end_col": 24,
+                "value": true
+              }
+            }
+          ],
+          "else_body": null
+        },
+        {
+          "kind": "set",
+          "line": 54,
+          "col": 5,
+          "end_line": 54,
+          "end_col": 38,
+          "name": "n",
+          "value": {
+            "kind": "run",
+            "line": 54,
+            "col": 14,
+            "end_line": 54,
+            "end_col": 38,
+            "target": "size",
+            "arguments": [
+              {
+                "kind": "argument",
+                "line": 54,
+                "col": 28,
+                "end_line": 54,
+                "end_col": 38,
+                "name": "line",
+                "value": {
+                  "kind": "name",
+                  "line": 54,
+                  "col": 34,
+                  "end_line": 54,
+                  "end_col": 38,
+                  "name": "line"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "kind": "set",
+          "line": 63,
+          "col": 5,
+          "end_line": 63,
+          "end_col": 19,
+          "name": "r",
+          "value": {
+            "kind": "field",
+            "line": 63,
+            "col": 14,
+            "end_line": 63,
+            "end_col": 19,
+            "value": {
+              "kind": "name",
+              "line": 63,
+              "col": 14,
+              "end_line": 63,
+              "end_col": 15,
+              "name": "x"
+            },
+            "name": "run"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "flow",
+      "line": 69,
+      "col": 1,
+      "end_line": 74,
+      "end_col": 28,
+      "name": "g",
+      "inputs": [],
+      "gives": {
+        "kind": "named_type",
+        "line": 69,
+        "col": 15,
+        "end_line": 69,
+        "end_col": 19,
+        "name": "text"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": true,
+      "body": []
+    }
+  ]
+}

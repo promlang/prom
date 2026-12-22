@@ -739,8 +739,7 @@ fn project_of(src: &str) -> Project {
         "{:?}",
         diags.iter().map(|d| &d.message).collect::<Vec<_>>()
     );
-    let errors: Vec<String> = crate::check::check(&p)
-        .diagnostics
+    let errors: Vec<String> = crate::selfhost::problems_of(&p)
         .iter()
         .filter(|d| d.severity == crate::diag::Severity::Error)
         .map(|d| {
@@ -1763,8 +1762,7 @@ fn values_shared_by_branches_that_run_at_once() {
         "{:?}",
         diags.iter().map(|d| &d.message).collect::<Vec<_>>()
     );
-    let errors: Vec<String> = crate::check::check(&p)
-        .diagnostics
+    let errors: Vec<String> = crate::selfhost::problems_of(&p)
         .iter()
         .filter(|d| d.severity == crate::diag::Severity::Error)
         .map(|d| d.message.clone())

@@ -1,0 +1,434 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 44,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "flow",
+      "line": 5,
+      "col": 1,
+      "end_line": 25,
+      "end_col": 68,
+      "name": "reply",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 5,
+          "col": 12,
+          "end_line": 5,
+          "end_col": 27,
+          "name": "message",
+          "type": {
+            "kind": "named_type",
+            "line": 5,
+            "col": 23,
+            "end_line": 5,
+            "end_col": 27,
+            "name": "text"
+          }
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 5,
+        "col": 35,
+        "end_line": 5,
+        "end_col": 39,
+        "name": "text"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "ask",
+          "line": 7,
+          "col": 5,
+          "end_line": 9,
+          "end_col": 33,
+          "name": "kind",
+          "about": null,
+          "answer": {
+            "kind": "one_of_type",
+            "line": 7,
+            "col": 25,
+            "end_line": 7,
+            "end_col": 51,
+            "options": [
+              "price",
+              "order",
+              "other"
+            ]
+          },
+          "using": null,
+          "with": [],
+          "prompt": "Is this customer message asking about a price, placing an order,\nor about something else?"
+        },
+        {
+          "kind": "when",
+          "line": 11,
+          "col": 5,
+          "end_line": 25,
+          "end_col": 68,
+          "subject": {
+            "kind": "name",
+            "line": 11,
+            "col": 10,
+            "end_line": 11,
+            "end_col": 14,
+            "name": "kind"
+          },
+          "arms": [
+            {
+              "kind": "when_arm",
+              "line": 11,
+              "col": 5,
+              "end_line": 16,
+              "end_col": 26,
+              "values": [
+                {
+                  "kind": "name",
+                  "line": 11,
+                  "col": 18,
+                  "end_line": 11,
+                  "end_col": 23,
+                  "name": "price"
+                }
+              ],
+              "body": [
+                {
+                  "kind": "ask",
+                  "line": 12,
+                  "col": 9,
+                  "end_line": 15,
+                  "end_col": 40,
+                  "name": "quote",
+                  "about": null,
+                  "answer": {
+                    "kind": "named_type",
+                    "line": 12,
+                    "col": 30,
+                    "end_line": 12,
+                    "end_col": 34,
+                    "name": "text"
+                  },
+                  "using": null,
+                  "with": [
+                    "prices"
+                  ],
+                  "prompt": "Answer the customer's question using only the price list.\nIf something is not on the list, say we don't sell it.\nKeep it short and friendly."
+                },
+                {
+                  "kind": "finish",
+                  "line": 16,
+                  "col": 9,
+                  "end_line": 16,
+                  "end_col": 26,
+                  "value": {
+                    "kind": "name",
+                    "line": 16,
+                    "col": 21,
+                    "end_line": 16,
+                    "end_col": 26,
+                    "name": "quote"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "when_arm",
+              "line": 18,
+              "col": 5,
+              "end_line": 22,
+              "end_col": 28,
+              "values": [
+                {
+                  "kind": "name",
+                  "line": 18,
+                  "col": 18,
+                  "end_line": 18,
+                  "end_col": 23,
+                  "name": "order"
+                }
+              ],
+              "body": [
+                {
+                  "kind": "ask",
+                  "line": 19,
+                  "col": 9,
+                  "end_line": 21,
+                  "end_col": 70,
+                  "name": "summary",
+                  "about": null,
+                  "answer": {
+                    "kind": "named_type",
+                    "line": 19,
+                    "col": 32,
+                    "end_line": 19,
+                    "end_col": 36,
+                    "name": "text"
+                  },
+                  "using": null,
+                  "with": [
+                    "prices"
+                  ],
+                  "prompt": "Repeat the order back to the customer: each item with its price\nfrom the price list, then the total. Ask them to confirm."
+                },
+                {
+                  "kind": "finish",
+                  "line": 22,
+                  "col": 9,
+                  "end_line": 22,
+                  "end_col": 28,
+                  "value": {
+                    "kind": "name",
+                    "line": 22,
+                    "col": 21,
+                    "end_line": 22,
+                    "end_col": 28,
+                    "name": "summary"
+                  }
+                }
+              ]
+            }
+          ],
+          "otherwise_body": [
+            {
+              "kind": "stop",
+              "line": 25,
+              "col": 9,
+              "end_line": 25,
+              "end_col": 68,
+              "message": {
+                "kind": "text",
+                "line": 25,
+                "col": 19,
+                "end_line": 25,
+                "end_col": 68,
+                "value": "Not about prices or orders: pass it to a person"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "test",
+      "line": 28,
+      "col": 1,
+      "end_line": 32,
+      "end_col": 30,
+      "name": "price questions are answered from the price list",
+      "flow_name": null,
+      "inputs": [
+        {
+          "kind": "test_input",
+          "line": 29,
+          "col": 5,
+          "end_line": 29,
+          "end_col": 42,
+          "name": "message",
+          "value": {
+            "kind": "text",
+            "line": 29,
+            "col": 14,
+            "end_line": 29,
+            "end_col": 42,
+            "value": "How much is a large latte?"
+          }
+        }
+      ],
+      "pretends": [
+        {
+          "kind": "pretend",
+          "line": 30,
+          "col": 5,
+          "end_line": 30,
+          "end_col": 26,
+          "target": "kind",
+          "values": [
+            {
+              "kind": "name",
+              "line": 30,
+              "col": 21,
+              "end_line": 30,
+              "end_col": 26,
+              "name": "price"
+            }
+          ]
+        },
+        {
+          "kind": "pretend",
+          "line": 31,
+          "col": 5,
+          "end_line": 31,
+          "end_col": 47,
+          "target": "quote",
+          "values": [
+            {
+              "kind": "text",
+              "line": 31,
+              "col": 22,
+              "end_line": 31,
+              "end_col": 47,
+              "value": "A large latte is $4.25."
+            }
+          ]
+        }
+      ],
+      "expectation": {
+        "kind": "expect_steps",
+        "line": 32,
+        "col": 5,
+        "end_line": 32,
+        "end_col": 30,
+        "steps": [
+          "kind",
+          "quote"
+        ]
+      },
+      "result": null
+    },
+    {
+      "kind": "test",
+      "line": 34,
+      "col": 1,
+      "end_line": 38,
+      "end_col": 32,
+      "name": "orders are read back with a total",
+      "flow_name": null,
+      "inputs": [
+        {
+          "kind": "test_input",
+          "line": 35,
+          "col": 5,
+          "end_line": 35,
+          "end_col": 59,
+          "name": "message",
+          "value": {
+            "kind": "text",
+            "line": 35,
+            "col": 14,
+            "end_line": 35,
+            "end_col": 59,
+            "value": "Two croissants and a small espresso, please"
+          }
+        }
+      ],
+      "pretends": [
+        {
+          "kind": "pretend",
+          "line": 36,
+          "col": 5,
+          "end_line": 36,
+          "end_col": 26,
+          "target": "kind",
+          "values": [
+            {
+              "kind": "name",
+              "line": 36,
+              "col": 21,
+              "end_line": 36,
+              "end_col": 26,
+              "name": "order"
+            }
+          ]
+        },
+        {
+          "kind": "pretend",
+          "line": 37,
+          "col": 5,
+          "end_line": 37,
+          "end_col": 101,
+          "target": "summary",
+          "values": [
+            {
+              "kind": "text",
+              "line": 37,
+              "col": 24,
+              "end_line": 37,
+              "end_col": 101,
+              "value": "2 croissants ($6.00) and a small espresso ($2.50): $8.50. Shall I go ahead?"
+            }
+          ]
+        }
+      ],
+      "expectation": {
+        "kind": "expect_steps",
+        "line": 38,
+        "col": 5,
+        "end_line": 38,
+        "end_col": 32,
+        "steps": [
+          "kind",
+          "summary"
+        ]
+      },
+      "result": null
+    },
+    {
+      "kind": "test",
+      "line": 40,
+      "col": 1,
+      "end_line": 43,
+      "end_col": 67,
+      "name": "anything else goes to a person",
+      "flow_name": null,
+      "inputs": [
+        {
+          "kind": "test_input",
+          "line": 41,
+          "col": 5,
+          "end_line": 41,
+          "end_col": 31,
+          "name": "message",
+          "value": {
+            "kind": "text",
+            "line": 41,
+            "col": 14,
+            "end_line": 41,
+            "end_col": 31,
+            "value": "Are you hiring?"
+          }
+        }
+      ],
+      "pretends": [
+        {
+          "kind": "pretend",
+          "line": 42,
+          "col": 5,
+          "end_line": 42,
+          "end_col": 26,
+          "target": "kind",
+          "values": [
+            {
+              "kind": "name",
+              "line": 42,
+              "col": 21,
+              "end_line": 42,
+              "end_col": 26,
+              "name": "other"
+            }
+          ]
+        }
+      ],
+      "expectation": {
+        "kind": "expect_stop",
+        "line": 43,
+        "col": 5,
+        "end_line": 43,
+        "end_col": 67,
+        "message": {
+          "kind": "text",
+          "line": 43,
+          "col": 18,
+          "end_line": 43,
+          "end_col": 67,
+          "value": "Not about prices or orders: pass it to a person"
+        }
+      },
+      "result": null
+    }
+  ]
+}

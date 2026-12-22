@@ -1,0 +1,194 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 11,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "flow",
+      "line": 4,
+      "col": 1,
+      "end_line": 10,
+      "end_col": 22,
+      "name": "f",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 4,
+          "col": 8,
+          "end_line": 4,
+          "end_col": 17,
+          "name": "t",
+          "type": {
+            "kind": "named_type",
+            "line": 4,
+            "col": 13,
+            "end_line": 4,
+            "end_col": 17,
+            "name": "text"
+          }
+        },
+        {
+          "kind": "input",
+          "line": 4,
+          "col": 22,
+          "end_line": 4,
+          "end_col": 33,
+          "name": "x",
+          "type": {
+            "kind": "named_type",
+            "line": 4,
+            "col": 27,
+            "end_line": 4,
+            "end_col": 33,
+            "name": "number"
+          }
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 4,
+        "col": 41,
+        "end_line": 4,
+        "end_col": 48,
+        "name": "integer"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "set",
+          "line": 5,
+          "col": 5,
+          "end_line": 5,
+          "end_col": 19,
+          "name": "total",
+          "value": {
+            "kind": "integer",
+            "line": 5,
+            "col": 18,
+            "end_line": 5,
+            "end_col": 19,
+            "value": 0
+          }
+        },
+        {
+          "kind": "for_range",
+          "line": 6,
+          "col": 5,
+          "end_line": 7,
+          "end_col": 31,
+          "variable": "n",
+          "from": {
+            "kind": "integer",
+            "line": 6,
+            "col": 21,
+            "end_line": 6,
+            "end_col": 22,
+            "value": 1
+          },
+          "to": {
+            "kind": "name",
+            "line": 6,
+            "col": 26,
+            "end_line": 6,
+            "end_col": 27,
+            "name": "t"
+          },
+          "body": [
+            {
+              "kind": "set",
+              "line": 7,
+              "col": 9,
+              "end_line": 7,
+              "end_col": 31,
+              "name": "total",
+              "value": {
+                "kind": "binary",
+                "line": 7,
+                "col": 22,
+                "end_line": 7,
+                "end_col": 31,
+                "op": "+",
+                "left": {
+                  "kind": "name",
+                  "line": 7,
+                  "col": 22,
+                  "end_line": 7,
+                  "end_col": 27,
+                  "name": "total"
+                },
+                "right": {
+                  "kind": "name",
+                  "line": 7,
+                  "col": 30,
+                  "end_line": 7,
+                  "end_col": 31,
+                  "name": "n"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "kind": "for_range",
+          "line": 8,
+          "col": 5,
+          "end_line": 9,
+          "end_col": 19,
+          "variable": "n",
+          "from": {
+            "kind": "name",
+            "line": 8,
+            "col": 21,
+            "end_line": 8,
+            "end_col": 22,
+            "name": "x"
+          },
+          "to": {
+            "kind": "integer",
+            "line": 8,
+            "col": 26,
+            "end_line": 8,
+            "end_col": 27,
+            "value": 3
+          },
+          "body": [
+            {
+              "kind": "set",
+              "line": 9,
+              "col": 9,
+              "end_line": 9,
+              "end_col": 19,
+              "name": "n",
+              "value": {
+                "kind": "integer",
+                "line": 9,
+                "col": 18,
+                "end_line": 9,
+                "end_col": 19,
+                "value": 1
+              }
+            }
+          ]
+        },
+        {
+          "kind": "finish",
+          "line": 10,
+          "col": 5,
+          "end_line": 10,
+          "end_col": 22,
+          "value": {
+            "kind": "name",
+            "line": 10,
+            "col": 17,
+            "end_line": 10,
+            "end_col": 22,
+            "name": "total"
+          }
+        }
+      ]
+    }
+  ]
+}

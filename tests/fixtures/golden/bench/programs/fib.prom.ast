@@ -1,0 +1,281 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 13,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "flow",
+      "line": 4,
+      "col": 1,
+      "end_line": 9,
+      "end_col": 28,
+      "name": "fib",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 4,
+          "col": 10,
+          "end_line": 4,
+          "end_col": 22,
+          "name": "n",
+          "type": {
+            "kind": "named_type",
+            "line": 4,
+            "col": 15,
+            "end_line": 4,
+            "end_col": 22,
+            "name": "integer"
+          }
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 4,
+        "col": 30,
+        "end_line": 4,
+        "end_col": 37,
+        "name": "integer"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "if",
+          "line": 5,
+          "col": 5,
+          "end_line": 6,
+          "end_col": 22,
+          "condition": {
+            "kind": "binary",
+            "line": 5,
+            "col": 8,
+            "end_line": 5,
+            "end_col": 24,
+            "op": "<",
+            "left": {
+              "kind": "name",
+              "line": 5,
+              "col": 8,
+              "end_line": 5,
+              "end_col": 9,
+              "name": "n"
+            },
+            "right": {
+              "kind": "integer",
+              "line": 5,
+              "col": 23,
+              "end_line": 5,
+              "end_col": 24,
+              "value": 2
+            }
+          },
+          "body": [
+            {
+              "kind": "finish",
+              "line": 6,
+              "col": 9,
+              "end_line": 6,
+              "end_col": 22,
+              "value": {
+                "kind": "name",
+                "line": 6,
+                "col": 21,
+                "end_line": 6,
+                "end_col": 22,
+                "name": "n"
+              }
+            }
+          ],
+          "else_body": null
+        },
+        {
+          "kind": "set",
+          "line": 7,
+          "col": 5,
+          "end_line": 7,
+          "end_col": 37,
+          "name": "fib",
+          "value": {
+            "kind": "run",
+            "line": 7,
+            "col": 16,
+            "end_line": 7,
+            "end_col": 37,
+            "target": "fib",
+            "arguments": [
+              {
+                "kind": "argument",
+                "line": 7,
+                "col": 29,
+                "end_line": 7,
+                "end_col": 37,
+                "name": "n",
+                "value": {
+                  "kind": "binary",
+                  "line": 7,
+                  "col": 32,
+                  "end_line": 7,
+                  "end_col": 37,
+                  "op": "-",
+                  "left": {
+                    "kind": "name",
+                    "line": 7,
+                    "col": 32,
+                    "end_line": 7,
+                    "end_col": 33,
+                    "name": "n"
+                  },
+                  "right": {
+                    "kind": "integer",
+                    "line": 7,
+                    "col": 36,
+                    "end_line": 7,
+                    "end_col": 37,
+                    "value": 1
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "kind": "set",
+          "line": 8,
+          "col": 5,
+          "end_line": 8,
+          "end_col": 39,
+          "name": "fib_2",
+          "value": {
+            "kind": "run",
+            "line": 8,
+            "col": 18,
+            "end_line": 8,
+            "end_col": 39,
+            "target": "fib",
+            "arguments": [
+              {
+                "kind": "argument",
+                "line": 8,
+                "col": 31,
+                "end_line": 8,
+                "end_col": 39,
+                "name": "n",
+                "value": {
+                  "kind": "binary",
+                  "line": 8,
+                  "col": 34,
+                  "end_line": 8,
+                  "end_col": 39,
+                  "op": "-",
+                  "left": {
+                    "kind": "name",
+                    "line": 8,
+                    "col": 34,
+                    "end_line": 8,
+                    "end_col": 35,
+                    "name": "n"
+                  },
+                  "right": {
+                    "kind": "integer",
+                    "line": 8,
+                    "col": 38,
+                    "end_line": 8,
+                    "end_col": 39,
+                    "value": 2
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "kind": "finish",
+          "line": 9,
+          "col": 5,
+          "end_line": 9,
+          "end_col": 28,
+          "value": {
+            "kind": "binary",
+            "line": 9,
+            "col": 17,
+            "end_line": 9,
+            "end_col": 28,
+            "op": "+",
+            "left": {
+              "kind": "name",
+              "line": 9,
+              "col": 17,
+              "end_line": 9,
+              "end_col": 20,
+              "name": "fib"
+            },
+            "right": {
+              "kind": "name",
+              "line": 9,
+              "col": 23,
+              "end_line": 9,
+              "end_col": 28,
+              "name": "fib_2"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "kind": "flow",
+      "line": 11,
+      "col": 1,
+      "end_line": 12,
+      "end_col": 24,
+      "name": "main",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 11,
+          "col": 11,
+          "end_line": 11,
+          "end_col": 23,
+          "name": "n",
+          "type": {
+            "kind": "named_type",
+            "line": 11,
+            "col": 16,
+            "end_line": 11,
+            "end_col": 23,
+            "name": "integer"
+          }
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 11,
+        "col": 31,
+        "end_line": 11,
+        "end_col": 38,
+        "name": "integer"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "finish",
+          "line": 12,
+          "col": 5,
+          "end_line": 12,
+          "end_col": 24,
+          "value": {
+            "kind": "run",
+            "line": 12,
+            "col": 17,
+            "end_line": 12,
+            "end_col": 24,
+            "target": "fib",
+            "arguments": []
+          }
+        }
+      ]
+    }
+  ]
+}

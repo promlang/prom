@@ -1,0 +1,64 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 6,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "record_type",
+      "line": 2,
+      "col": 1,
+      "end_line": 3,
+      "end_col": 29,
+      "name": "order",
+      "fields": []
+    },
+    {
+      "kind": "flow",
+      "line": 4,
+      "col": 1,
+      "end_line": 5,
+      "end_col": 20,
+      "name": "f",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 4,
+          "col": 8,
+          "end_line": 4,
+          "end_col": 13,
+          "name": "order",
+          "type": null
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 4,
+        "col": 21,
+        "end_line": 4,
+        "end_col": 25,
+        "name": "text"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "finish",
+          "line": 5,
+          "col": 5,
+          "end_line": 5,
+          "end_col": 20,
+          "value": {
+            "kind": "text",
+            "line": 5,
+            "col": 17,
+            "end_line": 5,
+            "end_col": 20,
+            "value": "x"
+          }
+        }
+      ]
+    }
+  ]
+}

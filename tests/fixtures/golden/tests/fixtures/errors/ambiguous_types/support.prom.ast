@@ -1,0 +1,37 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 3,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "record_type",
+      "line": 1,
+      "col": 1,
+      "end_line": 2,
+      "end_col": 18,
+      "name": "ticket",
+      "fields": [
+        {
+          "kind": "field_decl",
+          "line": 2,
+          "col": 5,
+          "end_line": 2,
+          "end_col": 18,
+          "name": "subject",
+          "type": {
+            "kind": "named_type",
+            "line": 2,
+            "col": 14,
+            "end_line": 2,
+            "end_col": 18,
+            "name": "text"
+          },
+          "optional": false,
+          "description": null
+        }
+      ]
+    }
+  ]
+}

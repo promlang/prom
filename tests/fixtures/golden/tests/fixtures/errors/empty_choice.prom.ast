@@ -1,0 +1,71 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 8,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "choice_type",
+      "line": 3,
+      "col": 1,
+      "end_line": 4,
+      "end_col": 7,
+      "name": "mood",
+      "options": []
+    },
+    {
+      "kind": "flow",
+      "line": 6,
+      "col": 1,
+      "end_line": 7,
+      "end_col": 24,
+      "name": "f",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 6,
+          "col": 8,
+          "end_line": 6,
+          "end_col": 23,
+          "name": "message",
+          "type": {
+            "kind": "named_type",
+            "line": 6,
+            "col": 19,
+            "end_line": 6,
+            "end_col": 23,
+            "name": "text"
+          }
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 6,
+        "col": 31,
+        "end_line": 6,
+        "end_col": 35,
+        "name": "text"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "finish",
+          "line": 7,
+          "col": 5,
+          "end_line": 7,
+          "end_col": 24,
+          "value": {
+            "kind": "name",
+            "line": 7,
+            "col": 17,
+            "end_line": 7,
+            "end_col": 24,
+            "name": "message"
+          }
+        }
+      ]
+    }
+  ]
+}

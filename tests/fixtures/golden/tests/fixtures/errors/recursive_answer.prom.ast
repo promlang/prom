@@ -1,0 +1,421 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 26,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "record_type",
+      "line": 6,
+      "col": 1,
+      "end_line": 8,
+      "end_col": 23,
+      "name": "stmt",
+      "fields": [
+        {
+          "kind": "field_decl",
+          "line": 7,
+          "col": 5,
+          "end_line": 7,
+          "end_col": 15,
+          "name": "name",
+          "type": {
+            "kind": "named_type",
+            "line": 7,
+            "col": 11,
+            "end_line": 7,
+            "end_col": 15,
+            "name": "text"
+          },
+          "optional": false,
+          "description": null
+        },
+        {
+          "kind": "field_decl",
+          "line": 8,
+          "col": 5,
+          "end_line": 8,
+          "end_col": 23,
+          "name": "body",
+          "type": {
+            "kind": "list_type",
+            "line": 8,
+            "col": 11,
+            "end_line": 8,
+            "end_col": 23,
+            "item": {
+              "kind": "named_type",
+              "line": 8,
+              "col": 19,
+              "end_line": 8,
+              "end_col": 23,
+              "name": "stmt"
+            }
+          },
+          "optional": false,
+          "description": null
+        }
+      ]
+    },
+    {
+      "kind": "record_type",
+      "line": 10,
+      "col": 1,
+      "end_line": 12,
+      "end_col": 24,
+      "name": "section",
+      "fields": [
+        {
+          "kind": "field_decl",
+          "line": 11,
+          "col": 5,
+          "end_line": 11,
+          "end_col": 16,
+          "name": "title",
+          "type": {
+            "kind": "named_type",
+            "line": 11,
+            "col": 12,
+            "end_line": 11,
+            "end_col": 16,
+            "name": "text"
+          },
+          "optional": false,
+          "description": null
+        },
+        {
+          "kind": "field_decl",
+          "line": 12,
+          "col": 5,
+          "end_line": 12,
+          "end_col": 24,
+          "name": "parts",
+          "type": {
+            "kind": "list_type",
+            "line": 12,
+            "col": 12,
+            "end_line": 12,
+            "end_col": 24,
+            "item": {
+              "kind": "named_type",
+              "line": 12,
+              "col": 20,
+              "end_line": 12,
+              "end_col": 24,
+              "name": "part"
+            }
+          },
+          "optional": false,
+          "description": null
+        }
+      ]
+    },
+    {
+      "kind": "record_type",
+      "line": 14,
+      "col": 1,
+      "end_line": 16,
+      "end_col": 30,
+      "name": "part",
+      "fields": [
+        {
+          "kind": "field_decl",
+          "line": 15,
+          "col": 5,
+          "end_line": 15,
+          "end_col": 15,
+          "name": "text",
+          "type": {
+            "kind": "named_type",
+            "line": 15,
+            "col": 11,
+            "end_line": 15,
+            "end_col": 15,
+            "name": "text"
+          },
+          "optional": false,
+          "description": null
+        },
+        {
+          "kind": "field_decl",
+          "line": 16,
+          "col": 5,
+          "end_line": 16,
+          "end_col": 30,
+          "name": "inside",
+          "type": {
+            "kind": "named_type",
+            "line": 16,
+            "col": 13,
+            "end_line": 16,
+            "end_col": 20,
+            "name": "section"
+          },
+          "optional": true,
+          "description": null
+        }
+      ]
+    },
+    {
+      "kind": "flow",
+      "line": 18,
+      "col": 1,
+      "end_line": 25,
+      "end_col": 104,
+      "name": "f",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 18,
+          "col": 8,
+          "end_line": 18,
+          "end_col": 17,
+          "name": "s",
+          "type": {
+            "kind": "named_type",
+            "line": 18,
+            "col": 13,
+            "end_line": 18,
+            "end_col": 17,
+            "name": "stmt"
+          }
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 18,
+        "col": 25,
+        "end_line": 18,
+        "end_col": 32,
+        "name": "integer"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "ask",
+          "line": 19,
+          "col": 5,
+          "end_line": 20,
+          "end_col": 21,
+          "name": "tree",
+          "about": null,
+          "answer": {
+            "kind": "named_type",
+            "line": 19,
+            "col": 25,
+            "end_line": 19,
+            "end_col": 29,
+            "name": "stmt"
+          },
+          "using": null,
+          "with": [],
+          "prompt": "Give a tree."
+        },
+        {
+          "kind": "ask",
+          "line": 21,
+          "col": 5,
+          "end_line": 22,
+          "end_col": 25,
+          "name": "outline",
+          "about": null,
+          "answer": {
+            "kind": "list_type",
+            "line": 21,
+            "col": 28,
+            "end_line": 21,
+            "end_col": 43,
+            "item": {
+              "kind": "named_type",
+              "line": 21,
+              "col": 36,
+              "end_line": 21,
+              "end_col": 43,
+              "name": "section"
+            }
+          },
+          "using": null,
+          "with": [],
+          "prompt": "Give an outline."
+        },
+        {
+          "kind": "ask",
+          "line": 23,
+          "col": 5,
+          "end_line": 24,
+          "end_col": 21,
+          "name": "piece",
+          "about": null,
+          "answer": {
+            "kind": "named_type",
+            "line": 23,
+            "col": 26,
+            "end_line": 23,
+            "end_col": 30,
+            "name": "part"
+          },
+          "using": null,
+          "with": [],
+          "prompt": "Give a part."
+        },
+        {
+          "kind": "finish",
+          "line": 25,
+          "col": 5,
+          "end_line": 25,
+          "end_col": 104,
+          "value": {
+            "kind": "binary",
+            "line": 25,
+            "col": 17,
+            "end_line": 25,
+            "end_col": 104,
+            "op": "+",
+            "left": {
+              "kind": "binary",
+              "line": 25,
+              "col": 17,
+              "end_line": 25,
+              "end_col": 78,
+              "op": "+",
+              "left": {
+                "kind": "binary",
+                "line": 25,
+                "col": 17,
+                "end_line": 25,
+                "end_col": 59,
+                "op": "+",
+                "left": {
+                  "kind": "call",
+                  "line": 25,
+                  "col": 17,
+                  "end_line": 25,
+                  "end_col": 35,
+                  "function": {
+                    "kind": "name",
+                    "line": 25,
+                    "col": 17,
+                    "end_line": 25,
+                    "end_col": 22,
+                    "name": "count"
+                  },
+                  "arguments": [
+                    {
+                      "kind": "field",
+                      "line": 25,
+                      "col": 26,
+                      "end_line": 25,
+                      "end_col": 35,
+                      "value": {
+                        "kind": "name",
+                        "line": 25,
+                        "col": 34,
+                        "end_line": 25,
+                        "end_col": 35,
+                        "name": "s"
+                      },
+                      "name": "body"
+                    }
+                  ]
+                },
+                "right": {
+                  "kind": "call",
+                  "line": 25,
+                  "col": 38,
+                  "end_line": 25,
+                  "end_col": 59,
+                  "function": {
+                    "kind": "name",
+                    "line": 25,
+                    "col": 38,
+                    "end_line": 25,
+                    "end_col": 43,
+                    "name": "count"
+                  },
+                  "arguments": [
+                    {
+                      "kind": "field",
+                      "line": 25,
+                      "col": 47,
+                      "end_line": 25,
+                      "end_col": 59,
+                      "value": {
+                        "kind": "name",
+                        "line": 25,
+                        "col": 55,
+                        "end_line": 25,
+                        "end_col": 59,
+                        "name": "tree"
+                      },
+                      "name": "body"
+                    }
+                  ]
+                }
+              },
+              "right": {
+                "kind": "call",
+                "line": 25,
+                "col": 62,
+                "end_line": 25,
+                "end_col": 78,
+                "function": {
+                  "kind": "name",
+                  "line": 25,
+                  "col": 62,
+                  "end_line": 25,
+                  "end_col": 67,
+                  "name": "count"
+                },
+                "arguments": [
+                  {
+                    "kind": "name",
+                    "line": 25,
+                    "col": 71,
+                    "end_line": 25,
+                    "end_col": 78,
+                    "name": "outline"
+                  }
+                ]
+              }
+            },
+            "right": {
+              "kind": "call",
+              "line": 25,
+              "col": 81,
+              "end_line": 25,
+              "end_col": 104,
+              "function": {
+                "kind": "name",
+                "line": 25,
+                "col": 81,
+                "end_line": 25,
+                "end_col": 87,
+                "name": "length"
+              },
+              "arguments": [
+                {
+                  "kind": "field",
+                  "line": 25,
+                  "col": 91,
+                  "end_line": 25,
+                  "end_col": 104,
+                  "value": {
+                    "kind": "name",
+                    "line": 25,
+                    "col": 99,
+                    "end_line": 25,
+                    "end_col": 104,
+                    "name": "piece"
+                  },
+                  "name": "text"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

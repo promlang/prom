@@ -77,12 +77,19 @@ pub fn cmd_build(args: &[String]) -> ExitCode {
         );
         return ExitCode::FAILURE;
     }
-    let want_calls = !matches!(front, super::Front::Rust);
+    // An executable carries what the front end written in prom made of the
+    // project (spec/typed.md §6.58), so that it reads and checks nothing at
+    // start: `--rust-frontend` and `PROM_FRONTEND=rust` are still taken,
+    // and the project is read by the front end written in prom all the same
+    // (§6.60).
+    if front == super::Front::Rust {
+        front = super::Front::Prom;
+    }
     let Some((project, calls)) = super::load_checked_with(
         Path::new(&target),
         use_cache,
         front,
-        want_calls,
+        true,
         super::Lowers::Carried,
     ) else {
         return ExitCode::FAILURE;
@@ -110,11 +117,14 @@ pub fn cmd_build(args: &[String]) -> ExitCode {
         }
     };
 
-    let mut program = program(&project, m, &flow);
     // What the front end written in prom made of the project, carried so
     // that the executable reads and checks nothing at start (spec/typed.md
     // §6.58); taken before the flows are lowered, which reads it.
-    program.checked = want_calls.then(|| checked(&project, &calls)).flatten();
+    let Some(checked) = checked(&project, &calls) else {
+        eprintln!("prom build: the front end written in prom gave no types to carry");
+        return ExitCode::FAILURE;
+    };
+    let mut program = program(&project, m, &flow, checked);
     // The flows compiled from their typed IR (spec/typed.md §6.2.1), run by
     // the typed native engine; from the dynamic IR, run by the dynamic
     // native engine, with `PROM_BUILD_DYN=1` (for one release).
@@ -234,7 +244,7 @@ fn pick_flow(project: &Project, name: Option<&str>) -> Result<(usize, String), S
 
 /// The program an executable carries: the files of the project (its
 /// `prom.toml`, modules and documents) and the flow.
-fn program(project: &Project, m: usize, flow: &str) -> Program {
+fn program(project: &Project, m: usize, flow: &str, checked: Checked) -> Program {
     let rel = |p: &Path| rel_path(project, p);
     let mut files = vec![];
     if project.has_config {
@@ -263,7 +273,7 @@ fn program(project: &Project, m: usize, flow: &str) -> Program {
         flow: flow.to_string(),
         files,
         typed: false,
-        checked: None,
+        checked,
     }
 }
 

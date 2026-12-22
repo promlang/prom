@@ -1,0 +1,127 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 9,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "flow",
+      "line": 3,
+      "col": 1,
+      "end_line": 8,
+      "end_col": 18,
+      "name": "f",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 3,
+          "col": 8,
+          "end_line": 3,
+          "end_col": 20,
+          "name": "n",
+          "type": {
+            "kind": "named_type",
+            "line": 3,
+            "col": 13,
+            "end_line": 3,
+            "end_col": 20,
+            "name": "integer"
+          }
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 3,
+        "col": 28,
+        "end_line": 3,
+        "end_col": 35,
+        "name": "integer"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": true,
+      "body": [
+        {
+          "kind": "set",
+          "line": 4,
+          "col": 5,
+          "end_line": 4,
+          "end_col": 15,
+          "name": "i",
+          "value": {
+            "kind": "integer",
+            "line": 4,
+            "col": 14,
+            "end_line": 4,
+            "end_col": 15,
+            "value": 0
+          }
+        },
+        {
+          "kind": "repeat_while",
+          "line": 5,
+          "col": 5,
+          "end_line": 6,
+          "end_col": 23,
+          "condition": {
+            "kind": "name",
+            "line": 5,
+            "col": 18,
+            "end_line": 5,
+            "end_col": 19,
+            "name": "n"
+          },
+          "body": [
+            {
+              "kind": "set",
+              "line": 6,
+              "col": 9,
+              "end_line": 6,
+              "end_col": 23,
+              "name": "i",
+              "value": {
+                "kind": "binary",
+                "line": 6,
+                "col": 18,
+                "end_line": 6,
+                "end_col": 23,
+                "op": "+",
+                "left": {
+                  "kind": "name",
+                  "line": 6,
+                  "col": 18,
+                  "end_line": 6,
+                  "end_col": 19,
+                  "name": "i"
+                },
+                "right": {
+                  "kind": "integer",
+                  "line": 6,
+                  "col": 22,
+                  "end_line": 6,
+                  "end_col": 23,
+                  "value": 1
+                }
+              }
+            }
+          ]
+        },
+        {
+          "kind": "finish",
+          "line": 8,
+          "col": 5,
+          "end_line": 8,
+          "end_col": 18,
+          "value": {
+            "kind": "name",
+            "line": 8,
+            "col": 17,
+            "end_line": 8,
+            "end_col": 18,
+            "name": "i"
+          }
+        }
+      ]
+    }
+  ]
+}

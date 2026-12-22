@@ -144,8 +144,8 @@ ok: 0 errors, 0 warnings
 - [`spec/providers.md`](spec/providers.md): how prom talks to AI providers
 - [`spec/trace.md`](spec/trace.md): trace files, `prom trace` and `prom replay`
 - [`spec/serve.md`](spec/serve.md): `prom serve`, the flows of a project over HTTP
-- [`spec/tokens.md`](spec/tokens.md): the `prom tokens` JSON format, the reference for checking another lexer against this one
-- [`spec/ast.md`](spec/ast.md): the `prom ast` JSON parse tree, the reference for checking another parser against this one
+- [`spec/tokens.md`](spec/tokens.md): the `prom tokens` JSON format, and the lexing rules
+- [`spec/ast.md`](spec/ast.md): the `prom ast` JSON parse tree, and the parsing rules
 - [`spec/diagnostics.md`](spec/diagnostics.md): the `prom check --json` diagnostics and project summary, the reference for checking another checker against this one
 - [`CHANGELOG.md`](CHANGELOG.md): what each release contains
 - [`src/`](src/): the compiler and runtime, in Rust

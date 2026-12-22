@@ -1,0 +1,701 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 22,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "record_type",
+      "line": 3,
+      "col": 1,
+      "end_line": 6,
+      "end_col": 23,
+      "name": "order",
+      "fields": [
+        {
+          "kind": "field_decl",
+          "line": 4,
+          "col": 5,
+          "end_line": 4,
+          "end_col": 13,
+          "name": "id",
+          "type": {
+            "kind": "named_type",
+            "line": 4,
+            "col": 9,
+            "end_line": 4,
+            "end_col": 13,
+            "name": "text"
+          },
+          "optional": false,
+          "description": null
+        },
+        {
+          "kind": "field_decl",
+          "line": 5,
+          "col": 5,
+          "end_line": 5,
+          "end_col": 18,
+          "name": "total",
+          "type": {
+            "kind": "named_type",
+            "line": 5,
+            "col": 12,
+            "end_line": 5,
+            "end_col": 18,
+            "name": "number"
+          },
+          "optional": false,
+          "description": null
+        },
+        {
+          "kind": "field_decl",
+          "line": 6,
+          "col": 5,
+          "end_line": 6,
+          "end_col": 23,
+          "name": "tags",
+          "type": {
+            "kind": "list_type",
+            "line": 6,
+            "col": 11,
+            "end_line": 6,
+            "end_col": 23,
+            "item": {
+              "kind": "named_type",
+              "line": 6,
+              "col": 19,
+              "end_line": 6,
+              "end_col": 23,
+              "name": "text"
+            }
+          },
+          "optional": false,
+          "description": null
+        }
+      ]
+    },
+    {
+      "kind": "flow",
+      "line": 8,
+      "col": 1,
+      "end_line": 21,
+      "end_col": 18,
+      "name": "go",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 8,
+          "col": 9,
+          "end_line": 8,
+          "end_col": 32,
+          "name": "orders",
+          "type": {
+            "kind": "list_type",
+            "line": 8,
+            "col": 19,
+            "end_line": 8,
+            "end_col": 32,
+            "item": {
+              "kind": "named_type",
+              "line": 8,
+              "col": 27,
+              "end_line": 8,
+              "end_col": 32,
+              "name": "order"
+            }
+          }
+        }
+      ],
+      "gives": {
+        "kind": "list_type",
+        "line": 8,
+        "col": 40,
+        "end_line": 8,
+        "end_col": 53,
+        "item": {
+          "kind": "named_type",
+          "line": 8,
+          "col": 48,
+          "end_line": 8,
+          "end_col": 53,
+          "name": "order"
+        }
+      },
+      "gives_optional": false,
+      "has_syntax_errors": true,
+      "body": [
+        {
+          "kind": "set",
+          "line": 9,
+          "col": 5,
+          "end_line": 9,
+          "end_col": 30,
+          "name": "a",
+          "value": {
+            "kind": "call",
+            "line": 9,
+            "col": 14,
+            "end_line": 9,
+            "end_col": 30,
+            "function": {
+              "kind": "name",
+              "line": 9,
+              "col": 24,
+              "end_line": 9,
+              "end_col": 30,
+              "name": "sort"
+            },
+            "arguments": [
+              {
+                "kind": "list",
+                "line": 9,
+                "col": 14,
+                "end_line": 9,
+                "end_col": 23,
+                "items": [
+                  {
+                    "kind": "integer",
+                    "line": 9,
+                    "col": 15,
+                    "end_line": 9,
+                    "end_col": 16,
+                    "value": 1
+                  },
+                  {
+                    "kind": "integer",
+                    "line": 9,
+                    "col": 18,
+                    "end_line": 9,
+                    "end_col": 19,
+                    "value": 3
+                  },
+                  {
+                    "kind": "integer",
+                    "line": 9,
+                    "col": 21,
+                    "end_line": 9,
+                    "end_col": 22,
+                    "value": 2
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "kind": "set",
+          "line": 10,
+          "col": 5,
+          "end_line": 10,
+          "end_col": 36,
+          "name": "b",
+          "value": {
+            "kind": "call",
+            "line": 10,
+            "col": 14,
+            "end_line": 10,
+            "end_col": 36,
+            "function": {
+              "kind": "name",
+              "line": 10,
+              "col": 21,
+              "end_line": 10,
+              "end_col": 27,
+              "name": "sort"
+            },
+            "arguments": [
+              {
+                "kind": "name",
+                "line": 10,
+                "col": 14,
+                "end_line": 10,
+                "end_col": 20,
+                "name": "orders"
+              },
+              {
+                "kind": "name",
+                "line": 10,
+                "col": 31,
+                "end_line": 10,
+                "end_col": 36,
+                "name": "total"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "set",
+          "line": 11,
+          "col": 5,
+          "end_line": 11,
+          "end_col": 27,
+          "name": "c",
+          "value": {
+            "kind": "call",
+            "line": 11,
+            "col": 14,
+            "end_line": 11,
+            "end_col": 27,
+            "function": {
+              "kind": "name",
+              "line": 11,
+              "col": 21,
+              "end_line": 11,
+              "end_col": 27,
+              "name": "sort"
+            },
+            "arguments": [
+              {
+                "kind": "name",
+                "line": 11,
+                "col": 14,
+                "end_line": 11,
+                "end_col": 20,
+                "name": "orders"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "set",
+          "line": 12,
+          "col": 5,
+          "end_line": 12,
+          "end_col": 35,
+          "name": "d",
+          "value": {
+            "kind": "call",
+            "line": 12,
+            "col": 14,
+            "end_line": 12,
+            "end_col": 35,
+            "function": {
+              "kind": "name",
+              "line": 12,
+              "col": 21,
+              "end_line": 12,
+              "end_col": 27,
+              "name": "sort"
+            },
+            "arguments": [
+              {
+                "kind": "name",
+                "line": 12,
+                "col": 14,
+                "end_line": 12,
+                "end_col": 20,
+                "name": "orders"
+              },
+              {
+                "kind": "name",
+                "line": 12,
+                "col": 31,
+                "end_line": 12,
+                "end_col": 35,
+                "name": "tags"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "set",
+          "line": 13,
+          "col": 5,
+          "end_line": 13,
+          "end_col": 35,
+          "name": "e",
+          "value": {
+            "kind": "call",
+            "line": 13,
+            "col": 14,
+            "end_line": 13,
+            "end_col": 35,
+            "function": {
+              "kind": "name",
+              "line": 13,
+              "col": 21,
+              "end_line": 13,
+              "end_col": 27,
+              "name": "sort"
+            },
+            "arguments": [
+              {
+                "kind": "name",
+                "line": 13,
+                "col": 14,
+                "end_line": 13,
+                "end_col": 20,
+                "name": "orders"
+              },
+              {
+                "kind": "name",
+                "line": 13,
+                "col": 31,
+                "end_line": 13,
+                "end_col": 35,
+                "name": "size"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "set",
+          "line": 14,
+          "col": 5,
+          "end_line": 14,
+          "end_col": 22,
+          "name": "f",
+          "value": {
+            "kind": "call",
+            "line": 14,
+            "col": 14,
+            "end_line": 14,
+            "end_col": 22,
+            "function": {
+              "kind": "name",
+              "line": 14,
+              "col": 16,
+              "end_line": 14,
+              "end_col": 22,
+              "name": "sort"
+            },
+            "arguments": [
+              {
+                "kind": "integer",
+                "line": 14,
+                "col": 14,
+                "end_line": 14,
+                "end_col": 15,
+                "value": 1
+              }
+            ]
+          }
+        },
+        {
+          "kind": "set",
+          "line": 15,
+          "col": 5,
+          "end_line": 15,
+          "end_col": 37,
+          "name": "g",
+          "value": {
+            "kind": "call",
+            "line": 15,
+            "col": 14,
+            "end_line": 15,
+            "end_col": 37,
+            "function": {
+              "kind": "name",
+              "line": 15,
+              "col": 14,
+              "end_line": 15,
+              "end_col": 18,
+              "name": "sort"
+            },
+            "arguments": [
+              {
+                "kind": "name",
+                "line": 15,
+                "col": 19,
+                "end_line": 15,
+                "end_col": 25,
+                "name": "orders"
+              },
+              {
+                "kind": "name",
+                "line": 15,
+                "col": 27,
+                "end_line": 15,
+                "end_col": 32,
+                "name": "total"
+              },
+              {
+                "kind": "name",
+                "line": 15,
+                "col": 34,
+                "end_line": 15,
+                "end_col": 36,
+                "name": "id"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "set",
+          "line": 16,
+          "col": 5,
+          "end_line": 16,
+          "end_col": 29,
+          "name": "t",
+          "value": {
+            "kind": "new_table",
+            "line": 16,
+            "col": 14,
+            "end_line": 16,
+            "end_col": 29,
+            "item": {
+              "kind": "named_type",
+              "line": 16,
+              "col": 23,
+              "end_line": 16,
+              "end_col": 29,
+              "name": "number"
+            }
+          }
+        },
+        {
+          "kind": "set",
+          "line": 17,
+          "col": 5,
+          "end_line": 17,
+          "end_col": 32,
+          "name": "h",
+          "value": {
+            "kind": "call",
+            "line": 17,
+            "col": 14,
+            "end_line": 17,
+            "end_col": 32,
+            "function": {
+              "kind": "name",
+              "line": 17,
+              "col": 21,
+              "end_line": 17,
+              "end_col": 30,
+              "name": "value_or"
+            },
+            "arguments": [
+              {
+                "kind": "index",
+                "line": 17,
+                "col": 14,
+                "end_line": 17,
+                "end_col": 20,
+                "value": {
+                  "kind": "name",
+                  "line": 17,
+                  "col": 14,
+                  "end_line": 17,
+                  "end_col": 15,
+                  "name": "t"
+                },
+                "index": {
+                  "kind": "text",
+                  "line": 17,
+                  "col": 16,
+                  "end_line": 17,
+                  "end_col": 19,
+                  "value": "x"
+                }
+              },
+              {
+                "kind": "integer",
+                "line": 17,
+                "col": 31,
+                "end_line": 17,
+                "end_col": 32,
+                "value": 0
+              }
+            ]
+          }
+        },
+        {
+          "kind": "set",
+          "line": 18,
+          "col": 5,
+          "end_line": 18,
+          "end_col": 37,
+          "name": "i",
+          "value": {
+            "kind": "call",
+            "line": 18,
+            "col": 14,
+            "end_line": 18,
+            "end_col": 37,
+            "function": {
+              "kind": "name",
+              "line": 18,
+              "col": 21,
+              "end_line": 18,
+              "end_col": 30,
+              "name": "value_or"
+            },
+            "arguments": [
+              {
+                "kind": "index",
+                "line": 18,
+                "col": 14,
+                "end_line": 18,
+                "end_col": 20,
+                "value": {
+                  "kind": "name",
+                  "line": 18,
+                  "col": 14,
+                  "end_line": 18,
+                  "end_col": 15,
+                  "name": "t"
+                },
+                "index": {
+                  "kind": "text",
+                  "line": 18,
+                  "col": 16,
+                  "end_line": 18,
+                  "end_col": 19,
+                  "value": "x"
+                }
+              },
+              {
+                "kind": "text",
+                "line": 18,
+                "col": 31,
+                "end_line": 18,
+                "end_col": 37,
+                "value": "none"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "set",
+          "line": 19,
+          "col": 5,
+          "end_line": 19,
+          "end_col": 31,
+          "name": "j",
+          "value": {
+            "kind": "binary",
+            "line": 19,
+            "col": 14,
+            "end_line": 19,
+            "end_col": 31,
+            "op": "+",
+            "left": {
+              "kind": "call",
+              "line": 19,
+              "col": 14,
+              "end_line": 19,
+              "end_col": 21,
+              "function": {
+                "kind": "name",
+                "line": 19,
+                "col": 16,
+                "end_line": 19,
+                "end_col": 19,
+                "name": "div"
+              },
+              "arguments": [
+                {
+                  "kind": "integer",
+                  "line": 19,
+                  "col": 14,
+                  "end_line": 19,
+                  "end_col": 15,
+                  "value": 7
+                },
+                {
+                  "kind": "integer",
+                  "line": 19,
+                  "col": 20,
+                  "end_line": 19,
+                  "end_col": 21,
+                  "value": 2
+                }
+              ]
+            },
+            "right": {
+              "kind": "call",
+              "line": 19,
+              "col": 24,
+              "end_line": 19,
+              "end_col": 31,
+              "function": {
+                "kind": "name",
+                "line": 19,
+                "col": 26,
+                "end_line": 19,
+                "end_col": 29,
+                "name": "rem"
+              },
+              "arguments": [
+                {
+                  "kind": "integer",
+                  "line": 19,
+                  "col": 24,
+                  "end_line": 19,
+                  "end_col": 25,
+                  "value": 7
+                },
+                {
+                  "kind": "integer",
+                  "line": 19,
+                  "col": 30,
+                  "end_line": 19,
+                  "end_col": 31,
+                  "value": 2
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "set",
+          "line": 20,
+          "col": 5,
+          "end_line": 20,
+          "end_col": 23,
+          "name": "k",
+          "value": {
+            "kind": "call",
+            "line": 20,
+            "col": 14,
+            "end_line": 20,
+            "end_col": 23,
+            "function": {
+              "kind": "name",
+              "line": 20,
+              "col": 18,
+              "end_line": 20,
+              "end_col": 21,
+              "name": "div"
+            },
+            "arguments": [
+              {
+                "kind": "number",
+                "line": 20,
+                "col": 14,
+                "end_line": 20,
+                "end_col": 17,
+                "value": 7.5
+              },
+              {
+                "kind": "integer",
+                "line": 20,
+                "col": 22,
+                "end_line": 20,
+                "end_col": 23,
+                "value": 2
+              }
+            ]
+          }
+        },
+        {
+          "kind": "finish",
+          "line": 21,
+          "col": 5,
+          "end_line": 21,
+          "end_col": 18,
+          "value": {
+            "kind": "name",
+            "line": 21,
+            "col": 17,
+            "end_line": 21,
+            "end_col": 18,
+            "name": "b"
+          }
+        }
+      ]
+    }
+  ]
+}

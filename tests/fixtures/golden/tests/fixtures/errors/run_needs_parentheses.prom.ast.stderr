@@ -1,0 +1,35 @@
+error[E0117]: `run size` cannot be part of a larger value
+ --> tests/fixtures/errors/run_needs_parentheses.prom:6:8
+  |
+6 |     if run size with line: line <= level:
+  |        ^^^^^^^^^^^^^^^^^^^^^^^^ a `run` goes on a line of its own
+  = note: give its result a name first, `set size to run size with ...`, then use `size` here
+
+error[E0117]: `run size` cannot be part of a larger value
+ --> tests/fixtures/errors/run_needs_parentheses.prom:8:20
+  |
+8 |     set big to 1 + run size with line: line
+  |                    ^^^^^^^^^^^^^^^^^^^^^^^^ a `run` goes on a line of its own
+  = note: give its result a name first, `set size to run size with ...`, then use `size` here
+
+error[E0117]: `run size` cannot be part of a larger value
+ --> tests/fixtures/errors/run_needs_parentheses.prom:9:19
+  |
+9 |     set small to (run size with line: line) - 1
+  |                   ^^^^^^^^^^^^^^^^^^^^^^^^ a `run` goes on a line of its own
+  = note: give its result a name first, `set size to run size with ...`, then use `size` here
+
+error[E0117]: `run words` cannot be part of a larger value
+  --> tests/fixtures/errors/run_needs_parentheses.prom:10:23
+   |
+10 |     set n to count of run words
+   |                       ^^^^^^^^^ a `run` goes on a line of its own
+   = note: give its result a name first, `set words to run words`, then use `words` here
+
+error[E0117]: `run size` cannot be part of a larger value
+  --> tests/fixtures/errors/run_needs_parentheses.prom:11:18
+   |
+11 |     finish with (run size with line: line) <= level
+   |                  ^^^^^^^^^^^^^^^^^^^^^^^^ a `run` goes on a line of its own
+   = note: give its result a name first, `set size to run size with ...`, then use `size` here
+

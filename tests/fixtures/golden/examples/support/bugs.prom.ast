@@ -1,0 +1,75 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 9,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "flow",
+      "line": 1,
+      "col": 1,
+      "end_line": 8,
+      "end_col": 24,
+      "name": "handle",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 1,
+          "col": 13,
+          "end_line": 1,
+          "end_col": 19,
+          "name": "ticket",
+          "type": null
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 1,
+        "col": 27,
+        "end_line": 1,
+        "end_col": 32,
+        "name": "reply"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "ask",
+          "line": 3,
+          "col": 5,
+          "end_line": 6,
+          "end_col": 58,
+          "name": "summary",
+          "about": null,
+          "answer": {
+            "kind": "named_type",
+            "line": 3,
+            "col": 28,
+            "end_line": 3,
+            "end_col": 33,
+            "name": "reply"
+          },
+          "using": null,
+          "with": [],
+          "prompt": "Tóm tắt lỗi khách gặp phải. Nếu ticket chưa có các bước để tái hiện lỗi,\nthiết bị hoặc phiên bản ứng dụng, hãy hỏi thêm những thông tin đó.\nLuôn đặt escalate là yes để đội kỹ thuật xem xét."
+        },
+        {
+          "kind": "finish",
+          "line": 8,
+          "col": 5,
+          "end_line": 8,
+          "end_col": 24,
+          "value": {
+            "kind": "name",
+            "line": 8,
+            "col": 17,
+            "end_line": 8,
+            "end_col": 24,
+            "name": "summary"
+          }
+        }
+      ]
+    }
+  ]
+}

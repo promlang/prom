@@ -1,0 +1,40 @@
+error[E0109]: `ask kind` has no prompt
+  --> editors/vscode/tests/prompts.prom:10:9
+   |
+10 |     ask kind, answer is one of question, complaint, spam:  # the AI picks one
+   |         ^^^^
+   = note: write the prompt as an indented block under the `ask` line
+
+error[E0100]: expected a value, found indented block
+  --> editors/vscode/tests/prompts.prom:18:1
+   |
+18 |         When you finish, stop and ask: is this spam? Otherwise for each
+   | ^^^^^^^^
+
+error[E0114]: `when` can only be used inside a flow
+  --> editors/vscode/tests/prompts.prom:32:5
+   |
+32 |     when kind is question:
+   |     ^^^^
+   = note: start a flow with `flow <name> <inputs>, gives <type>:` and indent the steps under it
+
+error[E0100]: expected a declaration (`flow`, `test`, `use`, `knowledge`, `<name> has:` or `<name> is one of:`), found keyword `otherwise`
+  --> editors/vscode/tests/prompts.prom:51:5
+   |
+51 |     otherwise:
+   |     ^^^^^^^^^
+
+error[E0114]: `ask` can only be used inside a flow
+  --> editors/vscode/tests/prompts.prom:58:1
+   |
+58 | ask top_level:
+   | ^^^
+   = note: start a flow with `flow <name> <inputs>, gives <type>:` and indent the steps under it
+
+error[E0114]: `finish` can only be used inside a flow
+  --> editors/vscode/tests/prompts.prom:62:1
+   |
+62 | finish with done
+   | ^^^^^^
+   = note: start a flow with `flow <name> <inputs>, gives <type>:` and indent the steps under it
+

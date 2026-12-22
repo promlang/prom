@@ -1,0 +1,37 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 3,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "record_type",
+      "line": 1,
+      "col": 1,
+      "end_line": 2,
+      "end_col": 18,
+      "name": "invoice",
+      "fields": [
+        {
+          "kind": "field_decl",
+          "line": 2,
+          "col": 5,
+          "end_line": 2,
+          "end_col": 18,
+          "name": "total",
+          "type": {
+            "kind": "named_type",
+            "line": 2,
+            "col": 12,
+            "end_line": 2,
+            "end_col": 18,
+            "name": "number"
+          },
+          "optional": false,
+          "description": null
+        }
+      ]
+    }
+  ]
+}

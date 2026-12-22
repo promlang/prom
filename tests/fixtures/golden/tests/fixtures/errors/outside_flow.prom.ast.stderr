@@ -1,0 +1,7 @@
+error[E0114]: `ask` can only be used inside a flow
+ --> tests/fixtures/errors/outside_flow.prom:2:1
+  |
+2 | ask x, answer is text:
+  | ^^^
+  = note: start a flow with `flow <name> <inputs>, gives <type>:` and indent the steps under it
+

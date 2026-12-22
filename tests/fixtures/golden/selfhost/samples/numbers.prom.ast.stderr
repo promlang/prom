@@ -1,0 +1,43 @@
+error[E0005]: integer literal is too large
+ --> selfhost/samples/numbers.prom:5:21
+  |
+5 | 9223372036854775807 9223372036854775808 99999999999999999999999 1.99999999999999999999
+  |                     ^^^^^^^^^^^^^^^^^^^
+
+error[E0005]: integer literal is too large
+ --> selfhost/samples/numbers.prom:5:41
+  |
+5 | 9223372036854775807 9223372036854775808 99999999999999999999999 1.99999999999999999999
+  |                                         ^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0100]: expected a declaration (`flow`, `test`, `use`, `knowledge`, `<name> has:` or `<name> is one of:`), found number
+ --> selfhost/samples/numbers.prom:3:1
+  |
+3 | 0 7 42 007 1_000 1_000_000 1_ 1__2 2.50 0.0 3.14159 1_0.0_1
+  | ^
+
+error[E0100]: expected a declaration (`flow`, `test`, `use`, `knowledge`, `<name> has:` or `<name> is one of:`), found number
+ --> selfhost/samples/numbers.prom:4:1
+  |
+4 | 1.2.3 1. 1.x 1._5 .5 1..2 -3 - 3 -3.5 2abc 2_abc 9x9
+  | ^^^
+
+error[E0100]: expected a declaration (`flow`, `test`, `use`, `knowledge`, `<name> has:` or `<name> is one of:`), found number
+ --> selfhost/samples/numbers.prom:5:1
+  |
+5 | 9223372036854775807 9223372036854775808 99999999999999999999999 1.99999999999999999999
+  | ^^^^^^^^^^^^^^^^^^^
+
+error[E0114]: `set` can only be used inside a flow
+ --> selfhost/samples/numbers.prom:6:1
+  |
+6 | set total to price*2+tax/3-1
+  | ^^^
+  = note: start a flow with `flow <name> <inputs>, gives <type>:` and indent the steps under it
+
+error[E0100]: expected a declaration (`flow`, `test`, `use`, `knowledge`, `<name> has:` or `<name> is one of:`), found identifier `a`
+ --> selfhost/samples/numbers.prom:7:1
+  |
+7 | a[1] a[1.5] f(1,2)
+  | ^
+

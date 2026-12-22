@@ -1,0 +1,7 @@
+error[E0115]: `one of` here needs its own declaration
+ --> tests/fixtures/errors/inline_choice_in_field.prom:3:13
+  |
+3 |     status: one of new, paid
+  |             ^^^
+  = note: declare it with `<name> is one of:` and use the name; inline `one of` is only for `answer is`
+

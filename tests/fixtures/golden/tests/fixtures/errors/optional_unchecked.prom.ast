@@ -1,0 +1,340 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 12,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "record_type",
+      "line": 2,
+      "col": 1,
+      "end_line": 3,
+      "end_col": 29,
+      "name": "assessment",
+      "fields": [
+        {
+          "kind": "field_decl",
+          "line": 3,
+          "col": 5,
+          "end_line": 3,
+          "end_col": 29,
+          "name": "amount",
+          "type": {
+            "kind": "named_type",
+            "line": 3,
+            "col": 13,
+            "end_line": 3,
+            "end_col": 19,
+            "name": "number"
+          },
+          "optional": true,
+          "description": null
+        }
+      ]
+    },
+    {
+      "kind": "flow",
+      "line": 4,
+      "col": 1,
+      "end_line": 5,
+      "end_col": 52,
+      "name": "risky",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 4,
+          "col": 12,
+          "end_line": 4,
+          "end_col": 22,
+          "name": "assessment",
+          "type": null
+        }
+      ],
+      "gives": {
+        "kind": "yes_no_type",
+        "line": 4,
+        "col": 30,
+        "end_line": 4,
+        "end_col": 36
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "finish",
+          "line": 5,
+          "col": 5,
+          "end_line": 5,
+          "end_col": 52,
+          "value": {
+            "kind": "binary",
+            "line": 5,
+            "col": 17,
+            "end_line": 5,
+            "end_col": 52,
+            "op": ">",
+            "left": {
+              "kind": "field",
+              "line": 5,
+              "col": 17,
+              "end_line": 5,
+              "end_col": 37,
+              "value": {
+                "kind": "name",
+                "line": 5,
+                "col": 27,
+                "end_line": 5,
+                "end_col": 37,
+                "name": "assessment"
+              },
+              "name": "amount"
+            },
+            "right": {
+              "kind": "integer",
+              "line": 5,
+              "col": 51,
+              "end_line": 5,
+              "end_col": 52,
+              "value": 5
+            }
+          }
+        }
+      ]
+    },
+    {
+      "kind": "flow",
+      "line": 6,
+      "col": 1,
+      "end_line": 7,
+      "end_col": 92,
+      "name": "safe",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 6,
+          "col": 11,
+          "end_line": 6,
+          "end_col": 21,
+          "name": "assessment",
+          "type": null
+        }
+      ],
+      "gives": {
+        "kind": "yes_no_type",
+        "line": 6,
+        "col": 29,
+        "end_line": 6,
+        "end_col": 35
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "finish",
+          "line": 7,
+          "col": 5,
+          "end_line": 7,
+          "end_col": 92,
+          "value": {
+            "kind": "binary",
+            "line": 7,
+            "col": 17,
+            "end_line": 7,
+            "end_col": 92,
+            "op": "and",
+            "left": {
+              "kind": "binary",
+              "line": 7,
+              "col": 17,
+              "end_line": 7,
+              "end_col": 52,
+              "op": "!=",
+              "left": {
+                "kind": "field",
+                "line": 7,
+                "col": 17,
+                "end_line": 7,
+                "end_col": 37,
+                "value": {
+                  "kind": "name",
+                  "line": 7,
+                  "col": 27,
+                  "end_line": 7,
+                  "end_col": 37,
+                  "name": "assessment"
+                },
+                "name": "amount"
+              },
+              "right": {
+                "kind": "missing",
+                "line": 7,
+                "col": 45,
+                "end_line": 7,
+                "end_col": 52
+              }
+            },
+            "right": {
+              "kind": "binary",
+              "line": 7,
+              "col": 57,
+              "end_line": 7,
+              "end_col": 92,
+              "op": ">",
+              "left": {
+                "kind": "field",
+                "line": 7,
+                "col": 57,
+                "end_line": 7,
+                "end_col": 77,
+                "value": {
+                  "kind": "name",
+                  "line": 7,
+                  "col": 67,
+                  "end_line": 7,
+                  "end_col": 77,
+                  "name": "assessment"
+                },
+                "name": "amount"
+              },
+              "right": {
+                "kind": "integer",
+                "line": 7,
+                "col": 91,
+                "end_line": 7,
+                "end_col": 92,
+                "value": 5
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "kind": "flow",
+      "line": 8,
+      "col": 1,
+      "end_line": 11,
+      "end_col": 18,
+      "name": "safe_if",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 8,
+          "col": 14,
+          "end_line": 8,
+          "end_col": 24,
+          "name": "assessment",
+          "type": null
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 8,
+        "col": 32,
+        "end_line": 8,
+        "end_col": 38,
+        "name": "number"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "if",
+          "line": 9,
+          "col": 5,
+          "end_line": 10,
+          "end_col": 45,
+          "condition": {
+            "kind": "binary",
+            "line": 9,
+            "col": 8,
+            "end_line": 9,
+            "end_col": 43,
+            "op": "!=",
+            "left": {
+              "kind": "field",
+              "line": 9,
+              "col": 8,
+              "end_line": 9,
+              "end_col": 28,
+              "value": {
+                "kind": "name",
+                "line": 9,
+                "col": 18,
+                "end_line": 9,
+                "end_col": 28,
+                "name": "assessment"
+              },
+              "name": "amount"
+            },
+            "right": {
+              "kind": "missing",
+              "line": 9,
+              "col": 36,
+              "end_line": 9,
+              "end_col": 43
+            }
+          },
+          "body": [
+            {
+              "kind": "finish",
+              "line": 10,
+              "col": 9,
+              "end_line": 10,
+              "end_col": 45,
+              "value": {
+                "kind": "binary",
+                "line": 10,
+                "col": 21,
+                "end_line": 10,
+                "end_col": 45,
+                "op": "+",
+                "left": {
+                  "kind": "field",
+                  "line": 10,
+                  "col": 21,
+                  "end_line": 10,
+                  "end_col": 41,
+                  "value": {
+                    "kind": "name",
+                    "line": 10,
+                    "col": 31,
+                    "end_line": 10,
+                    "end_col": 41,
+                    "name": "assessment"
+                  },
+                  "name": "amount"
+                },
+                "right": {
+                  "kind": "integer",
+                  "line": 10,
+                  "col": 44,
+                  "end_line": 10,
+                  "end_col": 45,
+                  "value": 1
+                }
+              }
+            }
+          ],
+          "else_body": null
+        },
+        {
+          "kind": "finish",
+          "line": 11,
+          "col": 5,
+          "end_line": 11,
+          "end_col": 18,
+          "value": {
+            "kind": "integer",
+            "line": 11,
+            "col": 17,
+            "end_line": 11,
+            "end_col": 18,
+            "value": 0
+          }
+        }
+      ]
+    }
+  ]
+}

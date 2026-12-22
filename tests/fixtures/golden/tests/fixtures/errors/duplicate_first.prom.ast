@@ -1,0 +1,341 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 21,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "record_type",
+      "line": 5,
+      "col": 1,
+      "end_line": 6,
+      "end_col": 18,
+      "name": "ticket",
+      "fields": [
+        {
+          "kind": "field_decl",
+          "line": 6,
+          "col": 5,
+          "end_line": 6,
+          "end_col": 18,
+          "name": "subject",
+          "type": {
+            "kind": "named_type",
+            "line": 6,
+            "col": 14,
+            "end_line": 6,
+            "end_col": 18,
+            "name": "text"
+          },
+          "optional": false,
+          "description": null
+        }
+      ]
+    },
+    {
+      "kind": "record_type",
+      "line": 8,
+      "col": 1,
+      "end_line": 9,
+      "end_col": 15,
+      "name": "ticket",
+      "fields": [
+        {
+          "kind": "field_decl",
+          "line": 9,
+          "col": 5,
+          "end_line": 9,
+          "end_col": 15,
+          "name": "body",
+          "type": {
+            "kind": "named_type",
+            "line": 9,
+            "col": 11,
+            "end_line": 9,
+            "end_col": 15,
+            "name": "text"
+          },
+          "optional": false,
+          "description": null
+        }
+      ]
+    },
+    {
+      "kind": "flow",
+      "line": 11,
+      "col": 1,
+      "end_line": 12,
+      "end_col": 18,
+      "name": "g",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 11,
+          "col": 8,
+          "end_line": 11,
+          "end_col": 17,
+          "name": "a",
+          "type": {
+            "kind": "named_type",
+            "line": 11,
+            "col": 13,
+            "end_line": 11,
+            "end_col": 17,
+            "name": "text"
+          }
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 11,
+        "col": 25,
+        "end_line": 11,
+        "end_col": 29,
+        "name": "text"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "finish",
+          "line": 12,
+          "col": 5,
+          "end_line": 12,
+          "end_col": 18,
+          "value": {
+            "kind": "name",
+            "line": 12,
+            "col": 17,
+            "end_line": 12,
+            "end_col": 18,
+            "name": "a"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "flow",
+      "line": 14,
+      "col": 1,
+      "end_line": 15,
+      "end_col": 18,
+      "name": "g",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 14,
+          "col": 8,
+          "end_line": 14,
+          "end_col": 20,
+          "name": "b",
+          "type": {
+            "kind": "named_type",
+            "line": 14,
+            "col": 13,
+            "end_line": 14,
+            "end_col": 20,
+            "name": "integer"
+          }
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 14,
+        "col": 28,
+        "end_line": 14,
+        "end_col": 35,
+        "name": "integer"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "finish",
+          "line": 15,
+          "col": 5,
+          "end_line": 15,
+          "end_col": 18,
+          "value": {
+            "kind": "name",
+            "line": 15,
+            "col": 17,
+            "end_line": 15,
+            "end_col": 18,
+            "name": "b"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "flow",
+      "line": 17,
+      "col": 1,
+      "end_line": 20,
+      "end_col": 18,
+      "name": "f",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 17,
+          "col": 8,
+          "end_line": 17,
+          "end_col": 19,
+          "name": "t",
+          "type": {
+            "kind": "named_type",
+            "line": 17,
+            "col": 13,
+            "end_line": 17,
+            "end_col": 19,
+            "name": "ticket"
+          }
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 17,
+        "col": 27,
+        "end_line": 17,
+        "end_col": 31,
+        "name": "text"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "set",
+          "line": 18,
+          "col": 5,
+          "end_line": 18,
+          "end_col": 40,
+          "name": "s",
+          "value": {
+            "kind": "run",
+            "line": 18,
+            "col": 14,
+            "end_line": 18,
+            "end_col": 40,
+            "target": "g",
+            "arguments": [
+              {
+                "kind": "argument",
+                "line": 18,
+                "col": 25,
+                "end_line": 18,
+                "end_col": 40,
+                "name": "a",
+                "value": {
+                  "kind": "field",
+                  "line": 18,
+                  "col": 28,
+                  "end_line": 18,
+                  "end_col": 40,
+                  "value": {
+                    "kind": "name",
+                    "line": 18,
+                    "col": 39,
+                    "end_line": 18,
+                    "end_col": 40,
+                    "name": "t"
+                  },
+                  "name": "subject"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "kind": "set",
+          "line": 19,
+          "col": 5,
+          "end_line": 19,
+          "end_col": 61,
+          "name": "u",
+          "value": {
+            "kind": "run",
+            "line": 19,
+            "col": 14,
+            "end_line": 19,
+            "end_col": 61,
+            "target": "g",
+            "arguments": [
+              {
+                "kind": "argument",
+                "line": 19,
+                "col": 25,
+                "end_line": 19,
+                "end_col": 61,
+                "name": "a",
+                "value": {
+                  "kind": "call",
+                  "line": 19,
+                  "col": 28,
+                  "end_line": 19,
+                  "end_col": 61,
+                  "function": {
+                    "kind": "name",
+                    "line": 19,
+                    "col": 54,
+                    "end_line": 19,
+                    "end_col": 56,
+                    "name": "text_of"
+                  },
+                  "arguments": [
+                    {
+                      "kind": "call",
+                      "line": 19,
+                      "col": 28,
+                      "end_line": 19,
+                      "end_col": 53,
+                      "function": {
+                        "kind": "name",
+                        "line": 19,
+                        "col": 28,
+                        "end_line": 19,
+                        "end_col": 33,
+                        "name": "count"
+                      },
+                      "arguments": [
+                        {
+                          "kind": "new_table",
+                          "line": 19,
+                          "col": 37,
+                          "end_line": 19,
+                          "end_col": 53,
+                          "item": {
+                            "kind": "named_type",
+                            "line": 19,
+                            "col": 46,
+                            "end_line": 19,
+                            "end_col": 53,
+                            "name": "nowhere"
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "kind": "finish",
+          "line": 20,
+          "col": 5,
+          "end_line": 20,
+          "end_col": 18,
+          "value": {
+            "kind": "name",
+            "line": 20,
+            "col": 17,
+            "end_line": 20,
+            "end_col": 18,
+            "name": "s"
+          }
+        }
+      ]
+    }
+  ]
+}

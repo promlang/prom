@@ -1,0 +1,1082 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 63,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "record_type",
+      "line": 5,
+      "col": 1,
+      "end_line": 7,
+      "end_col": 25,
+      "name": "node",
+      "fields": [
+        {
+          "kind": "field_decl",
+          "line": 6,
+          "col": 5,
+          "end_line": 6,
+          "end_col": 15,
+          "name": "kind",
+          "type": {
+            "kind": "named_type",
+            "line": 6,
+            "col": 11,
+            "end_line": 6,
+            "end_col": 15,
+            "name": "text"
+          },
+          "optional": false,
+          "description": null
+        },
+        {
+          "kind": "field_decl",
+          "line": 7,
+          "col": 5,
+          "end_line": 7,
+          "end_col": 25,
+          "name": "note",
+          "type": {
+            "kind": "named_type",
+            "line": 7,
+            "col": 11,
+            "end_line": 7,
+            "end_col": 15,
+            "name": "text"
+          },
+          "optional": true,
+          "description": null
+        }
+      ]
+    },
+    {
+      "kind": "record_type",
+      "line": 9,
+      "col": 1,
+      "end_line": 11,
+      "end_col": 19,
+      "name": "pair",
+      "fields": [
+        {
+          "kind": "field_decl",
+          "line": 10,
+          "col": 5,
+          "end_line": 10,
+          "end_col": 18,
+          "name": "left",
+          "type": {
+            "kind": "named_type",
+            "line": 10,
+            "col": 11,
+            "end_line": 10,
+            "end_col": 18,
+            "name": "integer"
+          },
+          "optional": false,
+          "description": null
+        },
+        {
+          "kind": "field_decl",
+          "line": 11,
+          "col": 5,
+          "end_line": 11,
+          "end_col": 19,
+          "name": "right",
+          "type": {
+            "kind": "named_type",
+            "line": 11,
+            "col": 12,
+            "end_line": 11,
+            "end_col": 19,
+            "name": "integer"
+          },
+          "optional": false,
+          "description": null
+        }
+      ]
+    },
+    {
+      "kind": "record_type",
+      "line": 13,
+      "col": 1,
+      "end_line": 14,
+      "end_col": 24,
+      "name": "holder",
+      "fields": [
+        {
+          "kind": "field_decl",
+          "line": 14,
+          "col": 5,
+          "end_line": 14,
+          "end_col": 24,
+          "name": "items",
+          "type": {
+            "kind": "list_type",
+            "line": 14,
+            "col": 12,
+            "end_line": 14,
+            "end_col": 24,
+            "item": {
+              "kind": "named_type",
+              "line": 14,
+              "col": 20,
+              "end_line": 14,
+              "end_col": 24,
+              "name": "node"
+            }
+          },
+          "optional": false,
+          "description": null
+        }
+      ]
+    },
+    {
+      "kind": "flow",
+      "line": 16,
+      "col": 1,
+      "end_line": 17,
+      "end_col": 18,
+      "name": "same",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 16,
+          "col": 11,
+          "end_line": 16,
+          "end_col": 20,
+          "name": "n",
+          "type": {
+            "kind": "named_type",
+            "line": 16,
+            "col": 16,
+            "end_line": 16,
+            "end_col": 20,
+            "name": "node"
+          }
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 16,
+        "col": 28,
+        "end_line": 16,
+        "end_col": 32,
+        "name": "node"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "finish",
+          "line": 17,
+          "col": 5,
+          "end_line": 17,
+          "end_col": 18,
+          "value": {
+            "kind": "name",
+            "line": 17,
+            "col": 17,
+            "end_line": 17,
+            "end_col": 18,
+            "name": "n"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "flow",
+      "line": 19,
+      "col": 1,
+      "end_line": 20,
+      "end_col": 20,
+      "name": "many",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 19,
+          "col": 11,
+          "end_line": 19,
+          "end_col": 30,
+          "name": "all",
+          "type": {
+            "kind": "list_type",
+            "line": 19,
+            "col": 18,
+            "end_line": 19,
+            "end_col": 30,
+            "item": {
+              "kind": "named_type",
+              "line": 19,
+              "col": 26,
+              "end_line": 19,
+              "end_col": 30,
+              "name": "node"
+            }
+          }
+        }
+      ],
+      "gives": {
+        "kind": "list_type",
+        "line": 19,
+        "col": 38,
+        "end_line": 19,
+        "end_col": 50,
+        "item": {
+          "kind": "named_type",
+          "line": 19,
+          "col": 46,
+          "end_line": 19,
+          "end_col": 50,
+          "name": "node"
+        }
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "finish",
+          "line": 20,
+          "col": 5,
+          "end_line": 20,
+          "end_col": 20,
+          "value": {
+            "kind": "name",
+            "line": 20,
+            "col": 17,
+            "end_line": 20,
+            "end_col": 20,
+            "name": "all"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "flow",
+      "line": 24,
+      "col": 1,
+      "end_line": 28,
+      "end_col": 35,
+      "name": "left_out",
+      "inputs": [],
+      "gives": {
+        "kind": "list_type",
+        "line": 24,
+        "col": 22,
+        "end_line": 24,
+        "end_col": 34,
+        "item": {
+          "kind": "named_type",
+          "line": 24,
+          "col": 30,
+          "end_line": 24,
+          "end_col": 34,
+          "name": "node"
+        }
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "set",
+          "line": 25,
+          "col": 5,
+          "end_line": 25,
+          "end_col": 27,
+          "name": "n",
+          "value": {
+            "kind": "record",
+            "line": 25,
+            "col": 14,
+            "end_line": 25,
+            "end_col": 27,
+            "type": null,
+            "fields": [
+              {
+                "kind": "field_value",
+                "line": 25,
+                "col": 16,
+                "end_line": 25,
+                "end_col": 25,
+                "name": "kind",
+                "value": {
+                  "kind": "text",
+                  "line": 25,
+                  "col": 22,
+                  "end_line": 25,
+                  "end_col": 25,
+                  "value": "a"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "kind": "set",
+          "line": 26,
+          "col": 5,
+          "end_line": 26,
+          "end_col": 34,
+          "name": "one",
+          "value": {
+            "kind": "run",
+            "line": 26,
+            "col": 16,
+            "end_line": 26,
+            "end_col": 34,
+            "target": "same",
+            "arguments": [
+              {
+                "kind": "argument",
+                "line": 26,
+                "col": 30,
+                "end_line": 26,
+                "end_col": 34,
+                "name": "n",
+                "value": {
+                  "kind": "name",
+                  "line": 26,
+                  "col": 33,
+                  "end_line": 26,
+                  "end_col": 34,
+                  "name": "n"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "kind": "set",
+          "line": 27,
+          "col": 5,
+          "end_line": 27,
+          "end_col": 55,
+          "name": "all",
+          "value": {
+            "kind": "run",
+            "line": 27,
+            "col": 16,
+            "end_line": 27,
+            "end_col": 55,
+            "target": "many",
+            "arguments": [
+              {
+                "kind": "argument",
+                "line": 27,
+                "col": 30,
+                "end_line": 27,
+                "end_col": 55,
+                "name": "all",
+                "value": {
+                  "kind": "list",
+                  "line": 27,
+                  "col": 35,
+                  "end_line": 27,
+                  "end_col": 55,
+                  "items": [
+                    {
+                      "kind": "record",
+                      "line": 27,
+                      "col": 36,
+                      "end_line": 27,
+                      "end_col": 54,
+                      "type": "node",
+                      "fields": [
+                        {
+                          "kind": "field_value",
+                          "line": 27,
+                          "col": 43,
+                          "end_line": 27,
+                          "end_col": 52,
+                          "name": "kind",
+                          "value": {
+                            "kind": "text",
+                            "line": 27,
+                            "col": 49,
+                            "end_line": 27,
+                            "end_col": 52,
+                            "value": "b"
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "kind": "finish",
+          "line": 28,
+          "col": 5,
+          "end_line": 28,
+          "end_col": 35,
+          "value": {
+            "kind": "list",
+            "line": 28,
+            "col": 17,
+            "end_line": 28,
+            "end_col": 35,
+            "items": [
+              {
+                "kind": "name",
+                "line": 28,
+                "col": 17,
+                "end_line": 28,
+                "end_col": 20,
+                "name": "one"
+              },
+              {
+                "kind": "index",
+                "line": 28,
+                "col": 22,
+                "end_line": 28,
+                "end_col": 35,
+                "value": {
+                  "kind": "name",
+                  "line": 28,
+                  "col": 32,
+                  "end_line": 28,
+                  "end_col": 35,
+                  "name": "all"
+                },
+                "index": {
+                  "kind": "integer",
+                  "line": 28,
+                  "col": 27,
+                  "end_line": 28,
+                  "end_col": 28,
+                  "value": 1
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "kind": "flow",
+      "line": 30,
+      "col": 1,
+      "end_line": 31,
+      "end_col": 39,
+      "name": "total",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 30,
+          "col": 12,
+          "end_line": 30,
+          "end_col": 21,
+          "name": "p",
+          "type": {
+            "kind": "named_type",
+            "line": 30,
+            "col": 17,
+            "end_line": 30,
+            "end_col": 21,
+            "name": "pair"
+          }
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 30,
+        "col": 29,
+        "end_line": 30,
+        "end_col": 36,
+        "name": "integer"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "finish",
+          "line": 31,
+          "col": 5,
+          "end_line": 31,
+          "end_col": 39,
+          "value": {
+            "kind": "binary",
+            "line": 31,
+            "col": 17,
+            "end_line": 31,
+            "end_col": 39,
+            "op": "+",
+            "left": {
+              "kind": "field",
+              "line": 31,
+              "col": 17,
+              "end_line": 31,
+              "end_col": 26,
+              "value": {
+                "kind": "name",
+                "line": 31,
+                "col": 25,
+                "end_line": 31,
+                "end_col": 26,
+                "name": "p"
+              },
+              "name": "left"
+            },
+            "right": {
+              "kind": "field",
+              "line": 31,
+              "col": 29,
+              "end_line": 31,
+              "end_col": 39,
+              "value": {
+                "kind": "name",
+                "line": 31,
+                "col": 38,
+                "end_line": 31,
+                "end_col": 39,
+                "name": "p"
+              },
+              "name": "right"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "kind": "flow",
+      "line": 35,
+      "col": 1,
+      "end_line": 38,
+      "end_col": 36,
+      "name": "wrong_with",
+      "inputs": [],
+      "gives": {
+        "kind": "named_type",
+        "line": 35,
+        "col": 24,
+        "end_line": 35,
+        "end_col": 31,
+        "name": "integer"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "set",
+          "line": 36,
+          "col": 5,
+          "end_line": 36,
+          "end_col": 35,
+          "name": "p",
+          "value": {
+            "kind": "record",
+            "line": 36,
+            "col": 14,
+            "end_line": 36,
+            "end_col": 35,
+            "type": null,
+            "fields": [
+              {
+                "kind": "field_value",
+                "line": 36,
+                "col": 16,
+                "end_line": 36,
+                "end_col": 23,
+                "name": "left",
+                "value": {
+                  "kind": "integer",
+                  "line": 36,
+                  "col": 22,
+                  "end_line": 36,
+                  "end_col": 23,
+                  "value": 1
+                }
+              },
+              {
+                "kind": "field_value",
+                "line": 36,
+                "col": 25,
+                "end_line": 36,
+                "end_col": 33,
+                "name": "right",
+                "value": {
+                  "kind": "integer",
+                  "line": 36,
+                  "col": 32,
+                  "end_line": 36,
+                  "end_col": 33,
+                  "value": 2
+                }
+              }
+            ]
+          }
+        },
+        {
+          "kind": "set",
+          "line": 37,
+          "col": 5,
+          "end_line": 37,
+          "end_col": 33,
+          "name": "q",
+          "value": {
+            "kind": "update",
+            "line": 37,
+            "col": 14,
+            "end_line": 37,
+            "end_col": 33,
+            "value": {
+              "kind": "name",
+              "line": 37,
+              "col": 14,
+              "end_line": 37,
+              "end_col": 15,
+              "name": "p"
+            },
+            "fields": [
+              {
+                "kind": "field_value",
+                "line": 37,
+                "col": 21,
+                "end_line": 37,
+                "end_col": 33,
+                "name": "right",
+                "value": {
+                  "kind": "text",
+                  "line": 37,
+                  "col": 28,
+                  "end_line": 37,
+                  "end_col": 33,
+                  "value": "two"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "kind": "finish",
+          "line": 38,
+          "col": 5,
+          "end_line": 38,
+          "end_col": 36,
+          "value": {
+            "kind": "run",
+            "line": 38,
+            "col": 17,
+            "end_line": 38,
+            "end_col": 36,
+            "target": "total",
+            "arguments": [
+              {
+                "kind": "argument",
+                "line": 38,
+                "col": 32,
+                "end_line": 38,
+                "end_col": 36,
+                "name": "p",
+                "value": {
+                  "kind": "name",
+                  "line": 38,
+                  "col": 35,
+                  "end_line": 38,
+                  "end_col": 36,
+                  "name": "q"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "kind": "flow",
+      "line": 40,
+      "col": 1,
+      "end_line": 41,
+      "end_col": 36,
+      "name": "size",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 40,
+          "col": 11,
+          "end_line": 40,
+          "end_col": 22,
+          "name": "h",
+          "type": {
+            "kind": "named_type",
+            "line": 40,
+            "col": 16,
+            "end_line": 40,
+            "end_col": 22,
+            "name": "holder"
+          }
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 40,
+        "col": 30,
+        "end_line": 40,
+        "end_col": 37,
+        "name": "integer"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "finish",
+          "line": 41,
+          "col": 5,
+          "end_line": 41,
+          "end_col": 36,
+          "value": {
+            "kind": "call",
+            "line": 41,
+            "col": 17,
+            "end_line": 41,
+            "end_col": 36,
+            "function": {
+              "kind": "name",
+              "line": 41,
+              "col": 17,
+              "end_line": 41,
+              "end_col": 22,
+              "name": "count"
+            },
+            "arguments": [
+              {
+                "kind": "field",
+                "line": 41,
+                "col": 26,
+                "end_line": 41,
+                "end_col": 36,
+                "value": {
+                  "kind": "name",
+                  "line": 41,
+                  "col": 35,
+                  "end_line": 41,
+                  "end_col": 36,
+                  "name": "h"
+                },
+                "name": "items"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "kind": "flow",
+      "line": 45,
+      "col": 1,
+      "end_line": 50,
+      "end_col": 29,
+      "name": "wrong_item",
+      "inputs": [],
+      "gives": {
+        "kind": "named_type",
+        "line": 45,
+        "col": 24,
+        "end_line": 45,
+        "end_col": 31,
+        "name": "integer"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "set",
+          "line": 46,
+          "col": 5,
+          "end_line": 46,
+          "end_col": 33,
+          "name": "items",
+          "value": {
+            "kind": "list",
+            "line": 46,
+            "col": 18,
+            "end_line": 46,
+            "end_col": 33,
+            "items": [
+              {
+                "kind": "record",
+                "line": 46,
+                "col": 19,
+                "end_line": 46,
+                "end_col": 32,
+                "type": null,
+                "fields": [
+                  {
+                    "kind": "field_value",
+                    "line": 46,
+                    "col": 21,
+                    "end_line": 46,
+                    "end_col": 30,
+                    "name": "kind",
+                    "value": {
+                      "kind": "text",
+                      "line": 46,
+                      "col": 27,
+                      "end_line": 46,
+                      "end_col": 30,
+                      "value": "a"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "kind": "set",
+          "line": 47,
+          "col": 5,
+          "end_line": 47,
+          "end_col": 51,
+          "name": "total",
+          "value": {
+            "kind": "run",
+            "line": 47,
+            "col": 18,
+            "end_line": 47,
+            "end_col": 51,
+            "target": "size",
+            "arguments": [
+              {
+                "kind": "argument",
+                "line": 47,
+                "col": 32,
+                "end_line": 47,
+                "end_col": 51,
+                "name": "h",
+                "value": {
+                  "kind": "record",
+                  "line": 47,
+                  "col": 35,
+                  "end_line": 47,
+                  "end_col": 51,
+                  "type": null,
+                  "fields": [
+                    {
+                      "kind": "field_value",
+                      "line": 47,
+                      "col": 37,
+                      "end_line": 47,
+                      "end_col": 49,
+                      "name": "items",
+                      "value": {
+                        "kind": "name",
+                        "line": 47,
+                        "col": 44,
+                        "end_line": 47,
+                        "end_col": 49,
+                        "name": "items"
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "kind": "add",
+          "line": 48,
+          "col": 5,
+          "end_line": 48,
+          "end_col": 32,
+          "value": {
+            "kind": "record",
+            "line": 48,
+            "col": 9,
+            "end_line": 48,
+            "end_col": 23,
+            "type": null,
+            "fields": [
+              {
+                "kind": "field_value",
+                "line": 48,
+                "col": 11,
+                "end_line": 48,
+                "end_col": 21,
+                "name": "other",
+                "value": {
+                  "kind": "text",
+                  "line": 48,
+                  "col": 18,
+                  "end_line": 48,
+                  "end_col": 21,
+                  "value": "b"
+                }
+              }
+            ]
+          },
+          "list": "items"
+        },
+        {
+          "kind": "set",
+          "line": 49,
+          "col": 5,
+          "end_line": 49,
+          "end_col": 50,
+          "name": "size",
+          "value": {
+            "kind": "run",
+            "line": 49,
+            "col": 17,
+            "end_line": 49,
+            "end_col": 50,
+            "target": "size",
+            "arguments": [
+              {
+                "kind": "argument",
+                "line": 49,
+                "col": 31,
+                "end_line": 49,
+                "end_col": 50,
+                "name": "h",
+                "value": {
+                  "kind": "record",
+                  "line": 49,
+                  "col": 34,
+                  "end_line": 49,
+                  "end_col": 50,
+                  "type": null,
+                  "fields": [
+                    {
+                      "kind": "field_value",
+                      "line": 49,
+                      "col": 36,
+                      "end_line": 49,
+                      "end_col": 48,
+                      "name": "items",
+                      "value": {
+                        "kind": "name",
+                        "line": 49,
+                        "col": 43,
+                        "end_line": 49,
+                        "end_col": 48,
+                        "name": "items"
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "kind": "finish",
+          "line": 50,
+          "col": 5,
+          "end_line": 50,
+          "end_col": 29,
+          "value": {
+            "kind": "binary",
+            "line": 50,
+            "col": 17,
+            "end_line": 50,
+            "end_col": 29,
+            "op": "+",
+            "left": {
+              "kind": "name",
+              "line": 50,
+              "col": 17,
+              "end_line": 50,
+              "end_col": 22,
+              "name": "total"
+            },
+            "right": {
+              "kind": "name",
+              "line": 50,
+              "col": 25,
+              "end_line": 50,
+              "end_col": 29,
+              "name": "size"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "kind": "test",
+      "line": 55,
+      "col": 1,
+      "end_line": 56,
+      "end_col": 33,
+      "name": "an optional field left out stays left out (fails, showing it)",
+      "flow_name": "left_out",
+      "inputs": [],
+      "pretends": [],
+      "expectation": null,
+      "result": {
+        "kind": "expect_result",
+        "line": 56,
+        "col": 5,
+        "end_line": 56,
+        "end_col": 33,
+        "value": {
+          "kind": "list",
+          "line": 56,
+          "col": 20,
+          "end_line": 56,
+          "end_col": 33,
+          "items": []
+        }
+      }
+    },
+    {
+      "kind": "test",
+      "line": 58,
+      "col": 1,
+      "end_line": 59,
+      "end_col": 21,
+      "name": "with of a value of another type (fails, with today's message)",
+      "flow_name": "wrong_with",
+      "inputs": [],
+      "pretends": [],
+      "expectation": null,
+      "result": {
+        "kind": "expect_result",
+        "line": 59,
+        "col": 5,
+        "end_line": 59,
+        "end_col": 21,
+        "value": {
+          "kind": "integer",
+          "line": 59,
+          "col": 20,
+          "end_line": 59,
+          "end_col": 21,
+          "value": 3
+        }
+      }
+    },
+    {
+      "kind": "test",
+      "line": 61,
+      "col": 1,
+      "end_line": 62,
+      "end_col": 21,
+      "name": "a list item without a field its type needs (fails, with today's message)",
+      "flow_name": "wrong_item",
+      "inputs": [],
+      "pretends": [],
+      "expectation": null,
+      "result": {
+        "kind": "expect_result",
+        "line": 62,
+        "col": 5,
+        "end_line": 62,
+        "end_col": 21,
+        "value": {
+          "kind": "integer",
+          "line": 62,
+          "col": 20,
+          "end_line": 62,
+          "end_col": 21,
+          "value": 2
+        }
+      }
+    }
+  ]
+}

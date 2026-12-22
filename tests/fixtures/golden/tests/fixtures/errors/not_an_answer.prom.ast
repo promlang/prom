@@ -1,0 +1,138 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 7,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "flow",
+      "line": 2,
+      "col": 1,
+      "end_line": 6,
+      "end_col": 32,
+      "name": "f",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 2,
+          "col": 8,
+          "end_line": 2,
+          "end_col": 23,
+          "name": "message",
+          "type": {
+            "kind": "named_type",
+            "line": 2,
+            "col": 19,
+            "end_line": 2,
+            "end_col": 23,
+            "name": "text"
+          }
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 2,
+        "col": 31,
+        "end_line": 2,
+        "end_col": 35,
+        "name": "text"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "ask",
+          "line": 3,
+          "col": 5,
+          "end_line": 4,
+          "end_col": 19,
+          "name": "kind",
+          "about": null,
+          "answer": {
+            "kind": "one_of_type",
+            "line": 3,
+            "col": 25,
+            "end_line": 3,
+            "end_col": 36,
+            "options": [
+              "a",
+              "b"
+            ]
+          },
+          "using": null,
+          "with": [],
+          "prompt": "Phân loại."
+        },
+        {
+          "kind": "when",
+          "line": 5,
+          "col": 5,
+          "end_line": 6,
+          "end_col": 32,
+          "subject": {
+            "kind": "name",
+            "line": 5,
+            "col": 10,
+            "end_line": 5,
+            "end_col": 14,
+            "name": "kind"
+          },
+          "arms": [
+            {
+              "kind": "when_arm",
+              "line": 5,
+              "col": 5,
+              "end_line": 5,
+              "end_col": 40,
+              "values": [
+                {
+                  "kind": "name",
+                  "line": 5,
+                  "col": 18,
+                  "end_line": 5,
+                  "end_col": 23,
+                  "name": "maybe"
+                }
+              ],
+              "body": [
+                {
+                  "kind": "finish",
+                  "line": 5,
+                  "col": 25,
+                  "end_line": 5,
+                  "end_col": 40,
+                  "value": {
+                    "kind": "text",
+                    "line": 5,
+                    "col": 37,
+                    "end_line": 5,
+                    "end_col": 40,
+                    "value": "?"
+                  }
+                }
+              ]
+            }
+          ],
+          "otherwise_body": [
+            {
+              "kind": "finish",
+              "line": 6,
+              "col": 16,
+              "end_line": 6,
+              "end_col": 32,
+              "value": {
+                "kind": "text",
+                "line": 6,
+                "col": 28,
+                "end_line": 6,
+                "end_col": 32,
+                "value": "ok"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,45 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 5,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "flow",
+      "line": 3,
+      "col": 1,
+      "end_line": 4,
+      "end_col": 27,
+      "name": "f",
+      "inputs": [],
+      "gives": {
+        "kind": "named_type",
+        "line": 3,
+        "col": 15,
+        "end_line": 3,
+        "end_col": 19,
+        "name": "text"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "finish",
+          "line": 4,
+          "col": 5,
+          "end_line": 4,
+          "end_col": 27,
+          "value": {
+            "kind": "text",
+            "line": 4,
+            "col": 17,
+            "end_line": 4,
+            "end_col": 27,
+            "value": "{D800}"
+          }
+        }
+      ]
+    }
+  ]
+}

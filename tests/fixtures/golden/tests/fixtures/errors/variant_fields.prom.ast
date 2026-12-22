@@ -1,0 +1,159 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 14,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "choice_type",
+      "line": 4,
+      "col": 1,
+      "end_line": 13,
+      "end_col": 9,
+      "name": "step",
+      "options": [
+        {
+          "kind": "option",
+          "line": 5,
+          "col": 5,
+          "end_line": 9,
+          "end_col": 20,
+          "name": "question",
+          "description": null,
+          "fields": [
+            {
+              "kind": "field_decl",
+              "line": 6,
+              "col": 9,
+              "end_line": 6,
+              "end_col": 19,
+              "name": "name",
+              "type": {
+                "kind": "named_type",
+                "line": 6,
+                "col": 15,
+                "end_line": 6,
+                "end_col": 19,
+                "name": "text"
+              },
+              "optional": false,
+              "description": null
+            },
+            {
+              "kind": "field_decl",
+              "line": 7,
+              "col": 9,
+              "end_line": 7,
+              "end_col": 19,
+              "name": "kind",
+              "type": {
+                "kind": "named_type",
+                "line": 7,
+                "col": 15,
+                "end_line": 7,
+                "end_col": 19,
+                "name": "text"
+              },
+              "optional": false,
+              "description": null
+            },
+            {
+              "kind": "field_decl",
+              "line": 8,
+              "col": 9,
+              "end_line": 8,
+              "end_col": 19,
+              "name": "name",
+              "type": {
+                "kind": "named_type",
+                "line": 8,
+                "col": 15,
+                "end_line": 8,
+                "end_col": 19,
+                "name": "text"
+              },
+              "optional": false,
+              "description": null
+            },
+            {
+              "kind": "field_decl",
+              "line": 9,
+              "col": 9,
+              "end_line": 9,
+              "end_col": 20,
+              "name": "size",
+              "type": {
+                "kind": "named_type",
+                "line": 9,
+                "col": 15,
+                "end_line": 9,
+                "end_col": 20,
+                "name": "sizes"
+              },
+              "optional": false,
+              "description": null
+            }
+          ]
+        },
+        {
+          "kind": "option",
+          "line": 10,
+          "col": 5,
+          "end_line": 12,
+          "end_col": 21,
+          "name": "result",
+          "description": null,
+          "fields": [
+            {
+              "kind": "field_decl",
+              "line": 11,
+              "col": 9,
+              "end_line": 11,
+              "end_col": 21,
+              "name": "chủ_đề",
+              "type": {
+                "kind": "named_type",
+                "line": 11,
+                "col": 17,
+                "end_line": 11,
+                "end_col": 21,
+                "name": "text"
+              },
+              "optional": false,
+              "description": null
+            },
+            {
+              "kind": "field_decl",
+              "line": 12,
+              "col": 9,
+              "end_line": 12,
+              "end_col": 21,
+              "name": "chu_de",
+              "type": {
+                "kind": "named_type",
+                "line": 12,
+                "col": 17,
+                "end_line": 12,
+                "end_col": 21,
+                "name": "text"
+              },
+              "optional": false,
+              "description": null
+            }
+          ]
+        },
+        {
+          "kind": "option",
+          "line": 13,
+          "col": 5,
+          "end_line": 13,
+          "end_col": 9,
+          "name": "done",
+          "description": null,
+          "fields": null
+        }
+      ]
+    }
+  ]
+}

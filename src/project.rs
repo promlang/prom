@@ -324,6 +324,11 @@ fn load_parts(
         files.push(target.clone());
     }
     files.sort();
+    // The documents in the order of their paths, as the modules are, not in
+    // the order the file system lists them: what is said of two documents
+    // of one name (E0206) is the same on every machine (spec/typed.md
+    // §6.60).
+    knowledge.sort_by(|a, b| Path::new(&a.rel).cmp(Path::new(&b.rel)));
 
     // Every file read first, then their trees found or made together
     // (from one entry of the cache when none changed).

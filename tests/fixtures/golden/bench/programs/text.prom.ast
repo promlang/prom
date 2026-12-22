@@ -1,0 +1,1031 @@
+{
+  "kind": "file",
+  "line": 1,
+  "col": 1,
+  "end_line": 33,
+  "end_col": 1,
+  "declarations": [
+    {
+      "kind": "flow",
+      "line": 5,
+      "col": 1,
+      "end_line": 32,
+      "end_col": 101,
+      "name": "main",
+      "inputs": [
+        {
+          "kind": "input",
+          "line": 5,
+          "col": 11,
+          "end_line": 5,
+          "end_col": 23,
+          "name": "n",
+          "type": {
+            "kind": "named_type",
+            "line": 5,
+            "col": 16,
+            "end_line": 5,
+            "end_col": 23,
+            "name": "integer"
+          }
+        }
+      ],
+      "gives": {
+        "kind": "named_type",
+        "line": 5,
+        "col": 31,
+        "end_line": 5,
+        "end_col": 38,
+        "name": "integer"
+      },
+      "gives_optional": false,
+      "has_syntax_errors": false,
+      "body": [
+        {
+          "kind": "set",
+          "line": 6,
+          "col": 5,
+          "end_line": 6,
+          "end_col": 30,
+          "name": "rows",
+          "value": {
+            "kind": "list",
+            "line": 6,
+            "col": 17,
+            "end_line": 6,
+            "end_col": 30,
+            "items": []
+          }
+        },
+        {
+          "kind": "for_range",
+          "line": 7,
+          "col": 5,
+          "end_line": 11,
+          "end_col": 25,
+          "variable": "i",
+          "from": {
+            "kind": "integer",
+            "line": 7,
+            "col": 21,
+            "end_line": 7,
+            "end_col": 22,
+            "value": 1
+          },
+          "to": {
+            "kind": "name",
+            "line": 7,
+            "col": 26,
+            "end_line": 7,
+            "end_col": 27,
+            "name": "n"
+          },
+          "body": [
+            {
+              "kind": "set",
+              "line": 8,
+              "col": 9,
+              "end_line": 8,
+              "end_col": 30,
+              "name": "line",
+              "value": {
+                "kind": "call",
+                "line": 8,
+                "col": 21,
+                "end_line": 8,
+                "end_col": 30,
+                "function": {
+                  "kind": "name",
+                  "line": 8,
+                  "col": 23,
+                  "end_line": 8,
+                  "end_col": 25,
+                  "name": "text_of"
+                },
+                "arguments": [
+                  {
+                    "kind": "name",
+                    "line": 8,
+                    "col": 21,
+                    "end_line": 8,
+                    "end_col": 22,
+                    "name": "i"
+                  }
+                ]
+              }
+            },
+            {
+              "kind": "for_range",
+              "line": 9,
+              "col": 9,
+              "end_line": 10,
+              "end_col": 80,
+              "variable": "j",
+              "from": {
+                "kind": "integer",
+                "line": 9,
+                "col": 25,
+                "end_line": 9,
+                "end_col": 26,
+                "value": 1
+              },
+              "to": {
+                "kind": "integer",
+                "line": 9,
+                "col": 30,
+                "end_line": 9,
+                "end_col": 31,
+                "value": 9
+              },
+              "body": [
+                {
+                  "kind": "set",
+                  "line": 10,
+                  "col": 13,
+                  "end_line": 10,
+                  "end_col": 80,
+                  "name": "line",
+                  "value": {
+                    "kind": "binary",
+                    "line": 10,
+                    "col": 25,
+                    "end_line": 10,
+                    "end_col": 80,
+                    "op": "+",
+                    "left": {
+                      "kind": "binary",
+                      "line": 10,
+                      "col": 25,
+                      "end_line": 10,
+                      "end_col": 35,
+                      "op": "+",
+                      "left": {
+                        "kind": "name",
+                        "line": 10,
+                        "col": 25,
+                        "end_line": 10,
+                        "end_col": 29,
+                        "name": "line"
+                      },
+                      "right": {
+                        "kind": "text",
+                        "line": 10,
+                        "col": 32,
+                        "end_line": 10,
+                        "end_col": 35,
+                        "value": ","
+                      }
+                    },
+                    "right": {
+                      "kind": "call",
+                      "line": 10,
+                      "col": 39,
+                      "end_line": 10,
+                      "end_col": 80,
+                      "function": {
+                        "kind": "name",
+                        "line": 10,
+                        "col": 73,
+                        "end_line": 10,
+                        "end_col": 75,
+                        "name": "text_of"
+                      },
+                      "arguments": [
+                        {
+                          "kind": "call",
+                          "line": 10,
+                          "col": 39,
+                          "end_line": 10,
+                          "end_col": 72,
+                          "function": {
+                            "kind": "name",
+                            "line": 10,
+                            "col": 62,
+                            "end_line": 10,
+                            "end_col": 65,
+                            "name": "rem"
+                          },
+                          "arguments": [
+                            {
+                              "kind": "binary",
+                              "line": 10,
+                              "col": 39,
+                              "end_line": 10,
+                              "end_col": 60,
+                              "op": "+",
+                              "left": {
+                                "kind": "binary",
+                                "line": 10,
+                                "col": 39,
+                                "end_line": 10,
+                                "end_col": 47,
+                                "op": "*",
+                                "left": {
+                                  "kind": "name",
+                                  "line": 10,
+                                  "col": 39,
+                                  "end_line": 10,
+                                  "end_col": 40,
+                                  "name": "i"
+                                },
+                                "right": {
+                                  "kind": "integer",
+                                  "line": 10,
+                                  "col": 43,
+                                  "end_line": 10,
+                                  "end_col": 47,
+                                  "value": 7919
+                                }
+                              },
+                              "right": {
+                                "kind": "binary",
+                                "line": 10,
+                                "col": 50,
+                                "end_line": 10,
+                                "end_col": 60,
+                                "op": "*",
+                                "left": {
+                                  "kind": "name",
+                                  "line": 10,
+                                  "col": 50,
+                                  "end_line": 10,
+                                  "end_col": 51,
+                                  "name": "j"
+                                },
+                                "right": {
+                                  "kind": "integer",
+                                  "line": 10,
+                                  "col": 54,
+                                  "end_line": 10,
+                                  "end_col": 60,
+                                  "value": 104729
+                                }
+                              }
+                            },
+                            {
+                              "kind": "integer",
+                              "line": 10,
+                              "col": 66,
+                              "end_line": 10,
+                              "end_col": 72,
+                              "value": 100003
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "add",
+              "line": 11,
+              "col": 9,
+              "end_line": 11,
+              "end_col": 25,
+              "value": {
+                "kind": "name",
+                "line": 11,
+                "col": 13,
+                "end_line": 11,
+                "end_col": 17,
+                "name": "line"
+              },
+              "list": "rows"
+            }
+          ]
+        },
+        {
+          "kind": "set",
+          "line": 12,
+          "col": 5,
+          "end_line": 12,
+          "end_col": 37,
+          "name": "doc",
+          "value": {
+            "kind": "call",
+            "line": 12,
+            "col": 16,
+            "end_line": 12,
+            "end_col": 37,
+            "function": {
+              "kind": "name",
+              "line": 12,
+              "col": 21,
+              "end_line": 12,
+              "end_col": 27,
+              "name": "join"
+            },
+            "arguments": [
+              {
+                "kind": "name",
+                "line": 12,
+                "col": 16,
+                "end_line": 12,
+                "end_col": 20,
+                "name": "rows"
+              },
+              {
+                "kind": "text",
+                "line": 12,
+                "col": 33,
+                "end_line": 12,
+                "end_col": 37,
+                "value": "\n"
+              }
+            ]
+          }
+        },
+        {
+          "kind": "set",
+          "line": 13,
+          "col": 5,
+          "end_line": 13,
+          "end_col": 19,
+          "name": "total",
+          "value": {
+            "kind": "integer",
+            "line": 13,
+            "col": 18,
+            "end_line": 13,
+            "end_col": 19,
+            "value": 0
+          }
+        },
+        {
+          "kind": "for_each",
+          "line": 14,
+          "col": 5,
+          "end_line": 18,
+          "end_col": 56,
+          "variable": "line",
+          "in": {
+            "kind": "call",
+            "line": 14,
+            "col": 22,
+            "end_line": 14,
+            "end_col": 34,
+            "function": {
+              "kind": "name",
+              "line": 14,
+              "col": 22,
+              "end_line": 14,
+              "end_col": 27,
+              "name": "lines"
+            },
+            "arguments": [
+              {
+                "kind": "name",
+                "line": 14,
+                "col": 31,
+                "end_line": 14,
+                "end_col": 34,
+                "name": "doc"
+              }
+            ]
+          },
+          "body": [
+            {
+              "kind": "for_each",
+              "line": 15,
+              "col": 9,
+              "end_line": 18,
+              "end_col": 56,
+              "variable": "piece",
+              "in": {
+                "kind": "call",
+                "line": 15,
+                "col": 27,
+                "end_line": 15,
+                "end_col": 44,
+                "function": {
+                  "kind": "name",
+                  "line": 15,
+                  "col": 32,
+                  "end_line": 15,
+                  "end_col": 37,
+                  "name": "split"
+                },
+                "arguments": [
+                  {
+                    "kind": "name",
+                    "line": 15,
+                    "col": 27,
+                    "end_line": 15,
+                    "end_col": 31,
+                    "name": "line"
+                  },
+                  {
+                    "kind": "text",
+                    "line": 15,
+                    "col": 41,
+                    "end_line": 15,
+                    "end_col": 44,
+                    "value": ","
+                  }
+                ]
+              },
+              "body": [
+                {
+                  "kind": "set",
+                  "line": 16,
+                  "col": 13,
+                  "end_line": 16,
+                  "end_col": 38,
+                  "name": "v",
+                  "value": {
+                    "kind": "call",
+                    "line": 16,
+                    "col": 22,
+                    "end_line": 16,
+                    "end_col": 38,
+                    "function": {
+                      "kind": "name",
+                      "line": 16,
+                      "col": 28,
+                      "end_line": 16,
+                      "end_col": 30,
+                      "name": "integer_of"
+                    },
+                    "arguments": [
+                      {
+                        "kind": "name",
+                        "line": 16,
+                        "col": 22,
+                        "end_line": 16,
+                        "end_col": 27,
+                        "name": "piece"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "kind": "if",
+                  "line": 17,
+                  "col": 13,
+                  "end_line": 18,
+                  "end_col": 56,
+                  "condition": {
+                    "kind": "binary",
+                    "line": 17,
+                    "col": 16,
+                    "end_line": 17,
+                    "end_col": 32,
+                    "op": "!=",
+                    "left": {
+                      "kind": "name",
+                      "line": 17,
+                      "col": 16,
+                      "end_line": 17,
+                      "end_col": 17,
+                      "name": "v"
+                    },
+                    "right": {
+                      "kind": "missing",
+                      "line": 17,
+                      "col": 25,
+                      "end_line": 17,
+                      "end_col": 32
+                    }
+                  },
+                  "body": [
+                    {
+                      "kind": "set",
+                      "line": 18,
+                      "col": 17,
+                      "end_line": 18,
+                      "end_col": 56,
+                      "name": "total",
+                      "value": {
+                        "kind": "call",
+                        "line": 18,
+                        "col": 31,
+                        "end_line": 18,
+                        "end_col": 56,
+                        "function": {
+                          "kind": "name",
+                          "line": 18,
+                          "col": 42,
+                          "end_line": 18,
+                          "end_col": 45,
+                          "name": "rem"
+                        },
+                        "arguments": [
+                          {
+                            "kind": "binary",
+                            "line": 18,
+                            "col": 31,
+                            "end_line": 18,
+                            "end_col": 40,
+                            "op": "+",
+                            "left": {
+                              "kind": "name",
+                              "line": 18,
+                              "col": 31,
+                              "end_line": 18,
+                              "end_col": 36,
+                              "name": "total"
+                            },
+                            "right": {
+                              "kind": "name",
+                              "line": 18,
+                              "col": 39,
+                              "end_line": 18,
+                              "end_col": 40,
+                              "name": "v"
+                            }
+                          },
+                          {
+                            "kind": "integer",
+                            "line": 18,
+                            "col": 46,
+                            "end_line": 18,
+                            "end_col": 56,
+                            "value": 1000000007
+                          }
+                        ]
+                      }
+                    }
+                  ],
+                  "else_body": null
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "set",
+          "line": 19,
+          "col": 5,
+          "end_line": 19,
+          "end_col": 20,
+          "name": "sevens",
+          "value": {
+            "kind": "integer",
+            "line": 19,
+            "col": 19,
+            "end_line": 19,
+            "end_col": 20,
+            "value": 0
+          }
+        },
+        {
+          "kind": "set",
+          "line": 20,
+          "col": 5,
+          "end_line": 20,
+          "end_col": 20,
+          "name": "commas",
+          "value": {
+            "kind": "integer",
+            "line": 20,
+            "col": 19,
+            "end_line": 20,
+            "end_col": 20,
+            "value": 0
+          }
+        },
+        {
+          "kind": "set",
+          "line": 21,
+          "col": 5,
+          "end_line": 21,
+          "end_col": 20,
+          "name": "breaks",
+          "value": {
+            "kind": "integer",
+            "line": 21,
+            "col": 19,
+            "end_line": 21,
+            "end_col": 20,
+            "value": 0
+          }
+        },
+        {
+          "kind": "set",
+          "line": 22,
+          "col": 5,
+          "end_line": 22,
+          "end_col": 20,
+          "name": "others",
+          "value": {
+            "kind": "integer",
+            "line": 22,
+            "col": 19,
+            "end_line": 22,
+            "end_col": 20,
+            "value": 0
+          }
+        },
+        {
+          "kind": "for_each",
+          "line": 23,
+          "col": 5,
+          "end_line": 31,
+          "end_col": 37,
+          "variable": "c",
+          "in": {
+            "kind": "call",
+            "line": 23,
+            "col": 19,
+            "end_line": 23,
+            "end_col": 36,
+            "function": {
+              "kind": "name",
+              "line": 23,
+              "col": 19,
+              "end_line": 23,
+              "end_col": 29,
+              "name": "characters"
+            },
+            "arguments": [
+              {
+                "kind": "name",
+                "line": 23,
+                "col": 33,
+                "end_line": 23,
+                "end_col": 36,
+                "name": "doc"
+              }
+            ]
+          },
+          "body": [
+            {
+              "kind": "when",
+              "line": 24,
+              "col": 9,
+              "end_line": 31,
+              "end_col": 37,
+              "subject": {
+                "kind": "name",
+                "line": 24,
+                "col": 14,
+                "end_line": 24,
+                "end_col": 15,
+                "name": "c"
+              },
+              "arms": [
+                {
+                  "kind": "when_arm",
+                  "line": 24,
+                  "col": 9,
+                  "end_line": 25,
+                  "end_col": 37,
+                  "values": [
+                    {
+                      "kind": "text",
+                      "line": 24,
+                      "col": 19,
+                      "end_line": 24,
+                      "end_col": 22,
+                      "value": "7"
+                    }
+                  ],
+                  "body": [
+                    {
+                      "kind": "set",
+                      "line": 25,
+                      "col": 13,
+                      "end_line": 25,
+                      "end_col": 37,
+                      "name": "sevens",
+                      "value": {
+                        "kind": "binary",
+                        "line": 25,
+                        "col": 27,
+                        "end_line": 25,
+                        "end_col": 37,
+                        "op": "+",
+                        "left": {
+                          "kind": "name",
+                          "line": 25,
+                          "col": 27,
+                          "end_line": 25,
+                          "end_col": 33,
+                          "name": "sevens"
+                        },
+                        "right": {
+                          "kind": "integer",
+                          "line": 25,
+                          "col": 36,
+                          "end_line": 25,
+                          "end_col": 37,
+                          "value": 1
+                        }
+                      }
+                    }
+                  ]
+                },
+                {
+                  "kind": "when_arm",
+                  "line": 26,
+                  "col": 9,
+                  "end_line": 27,
+                  "end_col": 37,
+                  "values": [
+                    {
+                      "kind": "text",
+                      "line": 26,
+                      "col": 19,
+                      "end_line": 26,
+                      "end_col": 22,
+                      "value": ","
+                    }
+                  ],
+                  "body": [
+                    {
+                      "kind": "set",
+                      "line": 27,
+                      "col": 13,
+                      "end_line": 27,
+                      "end_col": 37,
+                      "name": "commas",
+                      "value": {
+                        "kind": "binary",
+                        "line": 27,
+                        "col": 27,
+                        "end_line": 27,
+                        "end_col": 37,
+                        "op": "+",
+                        "left": {
+                          "kind": "name",
+                          "line": 27,
+                          "col": 27,
+                          "end_line": 27,
+                          "end_col": 33,
+                          "name": "commas"
+                        },
+                        "right": {
+                          "kind": "integer",
+                          "line": 27,
+                          "col": 36,
+                          "end_line": 27,
+                          "end_col": 37,
+                          "value": 1
+                        }
+                      }
+                    }
+                  ]
+                },
+                {
+                  "kind": "when_arm",
+                  "line": 28,
+                  "col": 9,
+                  "end_line": 29,
+                  "end_col": 37,
+                  "values": [
+                    {
+                      "kind": "text",
+                      "line": 28,
+                      "col": 19,
+                      "end_line": 28,
+                      "end_col": 23,
+                      "value": "\n"
+                    }
+                  ],
+                  "body": [
+                    {
+                      "kind": "set",
+                      "line": 29,
+                      "col": 13,
+                      "end_line": 29,
+                      "end_col": 37,
+                      "name": "breaks",
+                      "value": {
+                        "kind": "binary",
+                        "line": 29,
+                        "col": 27,
+                        "end_line": 29,
+                        "end_col": 37,
+                        "op": "+",
+                        "left": {
+                          "kind": "name",
+                          "line": 29,
+                          "col": 27,
+                          "end_line": 29,
+                          "end_col": 33,
+                          "name": "breaks"
+                        },
+                        "right": {
+                          "kind": "integer",
+                          "line": 29,
+                          "col": 36,
+                          "end_line": 29,
+                          "end_col": 37,
+                          "value": 1
+                        }
+                      }
+                    }
+                  ]
+                }
+              ],
+              "otherwise_body": [
+                {
+                  "kind": "set",
+                  "line": 31,
+                  "col": 13,
+                  "end_line": 31,
+                  "end_col": 37,
+                  "name": "others",
+                  "value": {
+                    "kind": "binary",
+                    "line": 31,
+                    "col": 27,
+                    "end_line": 31,
+                    "end_col": 37,
+                    "op": "+",
+                    "left": {
+                      "kind": "name",
+                      "line": 31,
+                      "col": 27,
+                      "end_line": 31,
+                      "end_col": 33,
+                      "name": "others"
+                    },
+                    "right": {
+                      "kind": "integer",
+                      "line": 31,
+                      "col": 36,
+                      "end_line": 31,
+                      "end_col": 37,
+                      "value": 1
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "finish",
+          "line": 32,
+          "col": 5,
+          "end_line": 32,
+          "end_col": 101,
+          "value": {
+            "kind": "call",
+            "line": 32,
+            "col": 18,
+            "end_line": 32,
+            "end_col": 101,
+            "function": {
+              "kind": "name",
+              "line": 32,
+              "col": 87,
+              "end_line": 32,
+              "end_col": 90,
+              "name": "rem"
+            },
+            "arguments": [
+              {
+                "kind": "binary",
+                "line": 32,
+                "col": 18,
+                "end_line": 32,
+                "end_col": 85,
+                "op": "+",
+                "left": {
+                  "kind": "binary",
+                  "line": 32,
+                  "col": 18,
+                  "end_line": 32,
+                  "end_col": 76,
+                  "op": "+",
+                  "left": {
+                    "kind": "binary",
+                    "line": 32,
+                    "col": 18,
+                    "end_line": 32,
+                    "end_col": 62,
+                    "op": "+",
+                    "left": {
+                      "kind": "binary",
+                      "line": 32,
+                      "col": 18,
+                      "end_line": 32,
+                      "end_col": 46,
+                      "op": "+",
+                      "left": {
+                        "kind": "binary",
+                        "line": 32,
+                        "col": 18,
+                        "end_line": 32,
+                        "end_col": 27,
+                        "op": "*",
+                        "left": {
+                          "kind": "name",
+                          "line": 32,
+                          "col": 18,
+                          "end_line": 32,
+                          "end_col": 23,
+                          "name": "total"
+                        },
+                        "right": {
+                          "kind": "integer",
+                          "line": 32,
+                          "col": 26,
+                          "end_line": 32,
+                          "end_col": 27,
+                          "value": 7
+                        }
+                      },
+                      "right": {
+                        "kind": "binary",
+                        "line": 32,
+                        "col": 30,
+                        "end_line": 32,
+                        "end_col": 46,
+                        "op": "*",
+                        "left": {
+                          "kind": "name",
+                          "line": 32,
+                          "col": 30,
+                          "end_line": 32,
+                          "end_col": 36,
+                          "name": "sevens"
+                        },
+                        "right": {
+                          "kind": "integer",
+                          "line": 32,
+                          "col": 39,
+                          "end_line": 32,
+                          "end_col": 46,
+                          "value": 1000003
+                        }
+                      }
+                    },
+                    "right": {
+                      "kind": "binary",
+                      "line": 32,
+                      "col": 49,
+                      "end_line": 32,
+                      "end_col": 62,
+                      "op": "*",
+                      "left": {
+                        "kind": "name",
+                        "line": 32,
+                        "col": 49,
+                        "end_line": 32,
+                        "end_col": 55,
+                        "name": "commas"
+                      },
+                      "right": {
+                        "kind": "integer",
+                        "line": 32,
+                        "col": 58,
+                        "end_line": 32,
+                        "end_col": 62,
+                        "value": 1009
+                      }
+                    }
+                  },
+                  "right": {
+                    "kind": "binary",
+                    "line": 32,
+                    "col": 65,
+                    "end_line": 32,
+                    "end_col": 76,
+                    "op": "*",
+                    "left": {
+                      "kind": "name",
+                      "line": 32,
+                      "col": 65,
+                      "end_line": 32,
+                      "end_col": 71,
+                      "name": "breaks"
+                    },
+                    "right": {
+                      "kind": "integer",
+                      "line": 32,
+                      "col": 74,
+                      "end_line": 32,
+                      "end_col": 76,
+                      "value": 13
+                    }
+                  }
+                },
+                "right": {
+                  "kind": "name",
+                  "line": 32,
+                  "col": 79,
+                  "end_line": 32,
+                  "end_col": 85,
+                  "name": "others"
+                }
+              },
+              {
+                "kind": "integer",
+                "line": 32,
+                "col": 91,
+                "end_line": 32,
+                "end_col": 101,
+                "value": 1000000007
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
