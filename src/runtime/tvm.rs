@@ -37,7 +37,7 @@ use super::tir::{
 };
 use super::*;
 use crate::typed::layout::Body;
-use crate::typed::{Kind, Layouts, Made, Niche, track};
+use crate::typed::{Kind, Layouts, Made, Niche, track, wr_ptr};
 use crate::types::TypeId;
 
 mod dynops;
@@ -969,8 +969,8 @@ fn counting() -> bool {
     }
 }
 
-fn too_deep() -> Halt {
-    Halt::Error(says::too_deep(MAX_DEPTH))
+fn too_deep(limit: usize) -> Halt {
+    Halt::Error(says::too_deep(limit))
 }
 
 /// A word copied as it is, pointers with their provenance.
@@ -1029,18 +1029,18 @@ unsafe fn t_record_plan(l: &Layouts, plan: &ops::RecordPlan, fr: *mut u8) {
             }
             ops::RecordHow::Boxed => {
                 let b = Layouts::new_block(8 + size);
-                (fr.add(plan.dst as usize) as *mut *mut u8).write(b);
+                wr_ptr(fr.add(plan.dst as usize), b);
                 b.add(8)
             }
             ops::RecordHow::Variant { o } => {
                 let b = Layouts::new_block(8 + size);
                 (b.add(8) as *mut u64).write(o);
-                (fr.add(plan.dst as usize) as *mut *mut u8).write(b);
+                wr_ptr(fr.add(plan.dst as usize), b);
                 b.add(8)
             }
             ops::RecordHow::Fixed { ty, o } => {
                 let b = l.option_block(ty, o as usize).expect("an option's block");
-                (fr.add(plan.dst as usize) as *mut *mut u8).write(b);
+                wr_ptr(fr.add(plan.dst as usize), b);
                 return;
             }
         };
@@ -1109,7 +1109,7 @@ unsafe fn t_with_plan(l: &Layouts, plan: &ops::WithPlan, fr: *mut u8) {
             } else {
                 with_copy(l, plan.ty, b)
             };
-            (fr.add(plan.dst as usize) as *mut *mut u8).write(b);
+            wr_ptr(fr.add(plan.dst as usize), b);
             b.add(8)
         } else {
             if plan.dst != plan.src {
@@ -1201,7 +1201,7 @@ unsafe fn list_room(b: *mut u8, size: usize) -> Option<*mut u8> {
         if b != Layouts::empty_list_block() && Layouts::held_once(b) {
             let (len, cap) = Layouts::list_len_cap(b);
             if len < cap {
-                (b.add(8) as *mut usize).write(len + 1);
+                (b.add(8) as *mut u64).write((len + 1) as u64);
                 return Some(b.add(24 + len * size));
             }
         }
@@ -1358,7 +1358,7 @@ unsafe fn block_of(p: *const u8) -> *mut u8 {
 #[inline(always)]
 unsafe fn list_len(b: *const u8) -> usize {
     // SAFETY: a list's block: the count, then the length.
-    unsafe { (b.add(8) as *const usize).read() }
+    unsafe { (b.add(8) as *const u64).read() as usize }
 }
 
 /// What `Ret` or `Yield` gives: the register.
@@ -2180,8 +2180,8 @@ impl<'p> Runtime<'p, '_> {
         given: Option<(usize, GivenTyped)>,
         take: Option<&'static str>,
     ) -> Entered {
-        if self.depth >= MAX_DEPTH {
-            return Entered::Ran(Err(too_deep()));
+        if self.depth >= self.max_depth() {
+            return Entered::Ran(Err(too_deep(self.max_depth())));
         }
         let l = &prog.layouts;
         let bridge = fl.bridge_inputs();
@@ -2347,7 +2347,7 @@ impl<'p> Runtime<'p, '_> {
         let base = self.depth;
         // The next operation (a place in `ops`).
         // SAFETY: the first block's place is an operation of the flow.
-        let mut pc: *const Op = unsafe { ops.add(code.start(entry, self.depth)) };
+        let mut pc: *const Op = unsafe { ops.add(code.start(entry, self.depth, self.max_depth())) };
         // `native`: a callee may be compiled by now (`t_call` runs its code).
         let native = self.engine == Engine::Native;
         #[inline(always)]
@@ -2449,7 +2449,7 @@ impl<'p> Runtime<'p, '_> {
                         continue;
                     }
                     Op::EmptyList { dst } => {
-                        (fr.add(dst as usize) as *mut *mut u8).write(Layouts::empty_list_block());
+                        wr_ptr(fr.add(dst as usize), Layouts::empty_list_block());
                         continue;
                     }
                     Op::Words { dst, k, n } => {
@@ -2653,7 +2653,7 @@ impl<'p> Runtime<'p, '_> {
                             wr(fr, dst, v as u64);
                             if dup {
                                 let b = rdp(fr, s2);
-                                (fr.add(d2 as usize) as *mut *mut u8).write(b);
+                                wr_ptr(fr.add(d2 as usize), b);
                                 if !b.is_null() {
                                     Layouts::retain_block(b);
                                 }
@@ -2909,7 +2909,7 @@ impl<'p> Runtime<'p, '_> {
                     }
                     Op::CopyDupBlock { dst, src } => {
                         let b = rdp(fr, src);
-                        (fr.add(dst as usize) as *mut *mut u8).write(b);
+                        wr_ptr(fr.add(dst as usize), b);
                         if !b.is_null() {
                             Layouts::retain_block(b);
                         }
@@ -2964,8 +2964,8 @@ impl<'p> Runtime<'p, '_> {
                         continue;
                     }
                     Op::Deep { more } => {
-                        if self.depth + more as usize >= MAX_DEPTH {
-                            too_deep()
+                        if self.depth + more as usize >= self.max_depth() {
+                            too_deep(self.max_depth())
                         } else {
                             continue;
                         }
@@ -3061,7 +3061,7 @@ impl<'p> Runtime<'p, '_> {
                         // `native`: the callee may be compiled by now
                         // (`t_call` runs its code).
                         if !callee.runs_typed()
-                            || self.depth + plan.more as usize >= MAX_DEPTH
+                            || self.depth + plan.more as usize >= self.max_depth()
                             || native
                         {
                             match self.t_call(prog, fl, fr, call) {
@@ -3093,14 +3093,14 @@ impl<'p> Runtime<'p, '_> {
                             fr = nf;
                             code = cc;
                             ops = code.ops.as_ptr();
-                            pc = ops.add(code.entry(self.depth));
+                            pc = ops.add(code.entry(self.depth, self.max_depth()));
                             continue;
                         }
                     }
                     Op::CallOwn { call } => {
                         debug_assert!((call as usize) < code.plans.len());
                         let plan = code.plans.get_unchecked(call as usize);
-                        if self.depth + plan.more as usize >= MAX_DEPTH || native {
+                        if self.depth + plan.more as usize >= self.max_depth() || native {
                             match self.t_call(prog, fl, fr, call) {
                                 Ok(()) => continue,
                                 Err(h) => h,
@@ -3129,7 +3129,7 @@ impl<'p> Runtime<'p, '_> {
                             });
                             self.depth += 1 + plan.more as usize;
                             fr = nf;
-                            pc = ops.add(code.entry(self.depth));
+                            pc = ops.add(code.entry(self.depth, self.max_depth()));
                             continue;
                         }
                     }
@@ -3565,8 +3565,8 @@ impl<'p> Runtime<'p, '_> {
                 (Konst::Missing, Kind::Unit) | (Konst::Nothing, _) => {}
                 (Konst::Missing, _) => l.missing_at(ty, p),
                 (Konst::Option(o), _) => (p as *mut u64).write(((*o as u64) << 1) | 1),
-                (Konst::EmptyList, _) => (p as *mut *mut u8).write(Layouts::empty_list_block()),
-                (Konst::EmptyTable, _) => (p as *mut *mut u8).write(Layouts::table_new()),
+                (Konst::EmptyList, _) => wr_ptr(p, Layouts::empty_list_block()),
+                (Konst::EmptyTable, _) => wr_ptr(p, Layouts::table_new()),
                 (k, kind) => unreachable!("constant {k:?} in a register of {kind:?}"),
             }
         }
@@ -3848,7 +3848,7 @@ impl<'p> Runtime<'p, '_> {
                         }
                         b
                     };
-                    (fl.at(fr, dst) as *mut *mut u8).write(b);
+                    wr_ptr(fl.at(fr, dst), b);
                 }
                 Inst::Index { dst, list, at } => {
                     let b = block_of(fl.at(fr, list));
@@ -3941,8 +3941,8 @@ impl<'p> Runtime<'p, '_> {
                     copy_bytes(fl.at(fr, dst), from, fl.slot(dst).size as usize);
                 }
                 Inst::Deep { more } => {
-                    if self.depth + more as usize >= MAX_DEPTH {
-                        return Err(too_deep());
+                    if self.depth + more as usize >= self.max_depth() {
+                        return Err(too_deep(self.max_depth()));
                     }
                 }
                 Inst::Lift { dst, src, field } => {
@@ -4144,7 +4144,7 @@ impl<'p> Runtime<'p, '_> {
             }
             let copy = l.table_copy(item, b);
             l.release_block(t, b);
-            tp.write(copy);
+            wr_ptr(tp as *mut u8, copy);
             copy
         }
     }
@@ -4211,7 +4211,7 @@ impl<'p> Runtime<'p, '_> {
                 }
                 (Kind::Record { body, boxed: true }, _) => {
                     let b = Layouts::new_block(8 + body.size);
-                    (fl.at(fr, dst) as *mut *mut u8).write(b);
+                    wr_ptr(fl.at(fr, dst), b);
                     (body, b.add(8))
                 }
                 (Kind::Variant(v), Some(o)) if v.in_place => {
@@ -4228,12 +4228,12 @@ impl<'p> Runtime<'p, '_> {
                     if ob.fields.is_empty()
                         && let Some(b) = l.option_block(ty, o as usize)
                     {
-                        (fl.at(fr, dst) as *mut *mut u8).write(b);
+                        wr_ptr(fl.at(fr, dst), b);
                         return;
                     }
                     let b = Layouts::new_block(8 + ob.size);
                     (b.add(8) as *mut u64).write(o as u64);
-                    (fl.at(fr, dst) as *mut *mut u8).write(b);
+                    wr_ptr(fl.at(fr, dst), b);
                     (ob, b.add(8))
                 }
                 _ => unreachable!("a record"),
@@ -4283,7 +4283,7 @@ impl<'p> Runtime<'p, '_> {
                     l.release_block(ty, b);
                     copy
                 };
-                (fl.at(fr, dst) as *mut *mut u8).write(b);
+                wr_ptr(fl.at(fr, dst), b);
                 b.add(8)
             } else {
                 if dst != src {
@@ -4355,7 +4355,7 @@ impl<'p> Runtime<'p, '_> {
             self.depth -= more;
             return res;
         }
-        if self.depth + more >= MAX_DEPTH {
+        if self.depth + more >= self.max_depth() {
             let l = &prog.layouts;
             let c = &fl.tir.calls[call as usize];
             // Given the inputs the callee takes: drops them.
@@ -4365,7 +4365,7 @@ impl<'p> Runtime<'p, '_> {
                     unsafe { l.drop_value(fl.ty(r), fl.at(fr, r)) };
                 }
             }
-            return Err(too_deep());
+            return Err(too_deep(self.max_depth()));
         }
         let mark = self.tvm.mark();
         let nf = self.tvm.push(callee.words, callee.zero());
@@ -4838,8 +4838,8 @@ pub(super) unsafe fn push_item(l: &Layouts, ty: TypeId, lp: *mut *mut u8, vp: *c
             nb
         };
         copy_bytes(b.add(24 + len * size), vp, size);
-        (b.add(8) as *mut usize).write(len + 1);
-        lp.write(b);
+        (b.add(8) as *mut u64).write((len + 1) as u64);
+        wr_ptr(lp as *mut u8, b);
     }
 }
 
@@ -4883,7 +4883,7 @@ pub(super) unsafe fn room_items(l: &Layouts, ty: TypeId, lp: *mut *mut u8, n: us
             Layouts::set_list_len_cap(nb, len, new_cap);
             nb
         };
-        lp.write(b);
+        wr_ptr(lp as *mut u8, b);
     }
 }
 
@@ -4916,13 +4916,13 @@ pub(super) unsafe fn reserve_items(
     unsafe {
         let b = lp.read();
         if b == Layouts::empty_list_block() {
-            lp.write(Layouts::new_list(size, n).0);
+            wr_ptr(lp as *mut u8, Layouts::new_list(size, n).0);
         } else if Layouts::held_once(b) {
             let (len, cap) = Layouts::list_len_cap(b);
             if cap - len < n {
                 let (nb, new_cap) = Layouts::grow_list(b, len, cap, size, len + n, len + n);
                 Layouts::set_list_len_cap(nb, len, new_cap);
-                lp.write(nb);
+                wr_ptr(lp as *mut u8, nb);
             }
         }
     }

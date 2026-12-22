@@ -93,11 +93,11 @@ impl<'p> Runtime<'p, '_> {
                 // `text_builtin` does on `Value`s, without them.
                 KFn::Split if !fl.text(fr, a[1]).is_empty() => {
                     let (t, sep) = (fl.text(fr, a[0]), fl.text(fr, a[1]));
-                    (out as *mut *mut u8).write(split_block(t, sep));
+                    wr_ptr(out, split_block(t, sep));
                 }
                 KFn::Lines => {
                     let t = fl.text(fr, a[0]);
-                    (out as *mut *mut u8).write(lines_block(t));
+                    wr_ptr(out, lines_block(t));
                 }
                 KFn::Trim => {
                     let t = fl.text(fr, a[0]);
@@ -167,7 +167,7 @@ impl<'p> Runtime<'p, '_> {
                     match (f, &v) {
                         // A list of texts made here: its block, at once.
                         (KFn::Split, Value::List(items)) => {
-                            (out as *mut *mut u8).write(text_list(items));
+                            wr_ptr(out, text_list(items));
                         }
                         _ => self.t_adopt_made(prog, fl, fr, dst, &v)?,
                     }
@@ -178,7 +178,7 @@ impl<'p> Runtime<'p, '_> {
                 }
                 KFn::Characters => {
                     let chars = fl.text(fr, a[0]).characters();
-                    (out as *mut *mut u8).write(text_list(&chars));
+                    wr_ptr(out, text_list(&chars));
                 }
                 KFn::First | KFn::Last => {
                     let Kind::List { item } = l.get(fl.ty(a[0])).kind else {
@@ -221,7 +221,7 @@ impl<'p> Runtime<'p, '_> {
                         }
                         b
                     };
-                    (out as *mut *mut u8).write(b);
+                    wr_ptr(out, b);
                 }
                 KFn::PartList => {
                     let Kind::List { item } = l.get(fl.ty(dst)).kind else {
@@ -243,7 +243,7 @@ impl<'p> Runtime<'p, '_> {
                         }
                         b
                     };
-                    (out as *mut *mut u8).write(b);
+                    wr_ptr(out, b);
                 }
                 KFn::Keys => {
                     let mut keys = Layouts::table_key_texts(block_of(fl.at(fr, a[0])));
@@ -258,7 +258,7 @@ impl<'p> Runtime<'p, '_> {
                         }
                         b
                     };
-                    (out as *mut *mut u8).write(b);
+                    wr_ptr(out, b);
                 }
                 KFn::ListHas => {
                     let Kind::List { item } = l.get(fl.ty(a[0])).kind else {
@@ -301,7 +301,7 @@ impl<'p> Runtime<'p, '_> {
                 // not stable gives the same list.
                 KFn::Sort if fl.ty(a[0]) == fl.ty(dst) && sorts_typed(l, fl.ty(a[0])) => {
                     let b = block_of(fl.at(fr, a[0]));
-                    (out as *mut *mut u8).write(sorted_block(l, fl.ty(a[0]), b));
+                    wr_ptr(out, sorted_block(l, fl.ty(a[0]), b));
                 }
                 KFn::Sort | KFn::SortBy(_) => {
                     let field = match f {

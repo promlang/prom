@@ -113,12 +113,12 @@ pub(super) unsafe fn widen_copy(l: &Layouts, a: TypeId, b: TypeId, src: *const u
                     }
                     to
                 };
-                (dst as *mut *mut u8).write(to);
+                wr_ptr(dst, to);
             }
             (Kind::Table { item: x }, Kind::Table { item: y }) => {
                 let from = block_of(src);
                 let to = Layouts::table_new();
-                (dst as *mut *mut u8).write(to);
+                wr_ptr(dst, to);
                 let mut room = vec![0u64; l.get(*y).size.div_ceil(8).max(1)];
                 for key in Layouts::table_key_texts(from) {
                     let item = l
@@ -133,7 +133,7 @@ pub(super) unsafe fn widen_copy(l: &Layouts, a: TypeId, b: TypeId, src: *const u
                 let from = body_at(*bx, src as *mut u8) as *const u8;
                 let to = if *by {
                     let blk = Layouts::new_block(8 + y.size);
-                    (dst as *mut *mut u8).write(blk);
+                    wr_ptr(dst, blk);
                     blk.add(8)
                 } else {
                     std::ptr::write_bytes(dst, 0, y.size);

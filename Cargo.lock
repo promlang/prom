@@ -785,6 +785,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "prom-wasm-vm"
+version = "0.16.0"
+dependencies = [
+ "prom",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
 name = "quote"
 version = "1.0.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"

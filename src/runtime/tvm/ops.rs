@@ -862,11 +862,12 @@ fn arith(op: &Op) -> Option<(u32, Arith)> {
 
 impl Code {
     /// Where a frame at depth `depth` starts running block `b`: in the
-    /// second lane when no `Deep` can fail at that depth.
+    /// second lane when no `Deep` can fail at that depth, flows going at
+    /// most `limit` levels deep ([`crate::runtime::Runtime::max_depth`]).
     #[inline(always)]
-    pub fn start(&self, b: BlockId, depth: usize) -> usize {
+    pub fn start(&self, b: BlockId, depth: usize, limit: usize) -> usize {
         let lane = match self.deep {
-            Some(more) if depth + (more as usize) < MAX_DEPTH => self.blocks as usize,
+            Some(more) if depth + (more as usize) < limit => self.blocks as usize,
             _ => 0,
         };
         // SAFETY: `starts` holds a place for each block in each lane.
@@ -878,10 +879,10 @@ impl Code {
     /// processor reads the first operation without waiting for the test)
     /// and without reading `starts`.
     #[inline(always)]
-    pub fn entry(&self, depth: usize) -> usize {
+    pub fn entry(&self, depth: usize, limit: usize) -> usize {
         match self.deep {
             None => 0,
-            Some(more) if depth + (more as usize) < MAX_DEPTH => self.lane as usize,
+            Some(more) if depth + (more as usize) < limit => self.lane as usize,
             Some(_) => {
                 std::hint::cold_path();
                 0

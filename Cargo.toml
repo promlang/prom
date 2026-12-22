@@ -49,7 +49,7 @@ native = [
 ]
 
 [workspace]
-members = [".", "providers/anthropic", "providers/claude-code", "playground", "rt"]
+members = [".", "providers/anthropic", "providers/claude-code", "playground", "rt", "tools/wasm-vm"]
 # `rt` (libprom_rt.a, the runtime `prom build` links) is built on demand:
 # `cargo build -p prom-rt`. It is a large static library, so plain builds skip it.
 default-members = [".", "providers/anthropic", "providers/claude-code"]

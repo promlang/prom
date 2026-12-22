@@ -499,9 +499,9 @@ pub struct Runtime<'p, 'a> {
     pub trusted: bool,
     /// How deep flows may run each other before the run stops, in the
     /// browser playground: [`MAX_DEPTH`], but for the selfhost programs,
-    /// which the playground runs on the dynamic VM and lets go as deep as
-    /// `prom` does (spec/typed.md §6.59). Read by the dynamic engines only
-    /// ([`Runtime::max_depth`]); the typed ones are made with `MAX_DEPTH`.
+    /// which the playground lets go as deep as `prom` does (spec/typed.md
+    /// §6.59). Read by the virtual machines, typed and dynamic, and the tree
+    /// interpreter ([`Runtime::max_depth`]).
     #[cfg(target_arch = "wasm32")]
     pub(crate) max_depth: usize,
     /// The IR of the flows run so far, by their number in the project's
@@ -529,10 +529,9 @@ struct Question<'q> {
 }
 
 impl<'p, 'a> Runtime<'p, 'a> {
-    /// How deep flows may run each other in this run, on the dynamic
-    /// engines: [`MAX_DEPTH`], or in the browser playground the run's own
-    /// limit (`max_depth`).
-    #[inline]
+    /// How deep flows may run each other in this run: [`MAX_DEPTH`], or in
+    /// the browser playground the run's own limit (`max_depth`).
+    #[inline(always)]
     fn max_depth(&self) -> usize {
         #[cfg(target_arch = "wasm32")]
         return self.max_depth;

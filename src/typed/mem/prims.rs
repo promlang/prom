@@ -164,8 +164,8 @@ impl Layouts {
     pub(crate) unsafe fn set_list_len_cap(b: *mut u8, len: usize, cap: usize) {
         // SAFETY: a list's block.
         unsafe {
-            (b.add(LIST_LEN) as *mut usize).write(len);
-            (b.add(LIST_CAP) as *mut usize).write(cap);
+            (b.add(LIST_LEN) as *mut u64).write(len as u64);
+            (b.add(LIST_CAP) as *mut u64).write(cap as u64);
         }
     }
 

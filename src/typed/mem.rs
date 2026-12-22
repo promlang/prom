@@ -54,6 +54,11 @@ struct Boxed<T> {
     data: T,
 }
 
+// A text a block holds (an answer outside the list) is the word after the
+// count, where generated code reads it.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::offset_of!(Boxed<Text>, data) == HEAD);
+
 /// A table's block: where each key's item is, and the items in place,
 /// `stride` bytes each (in words, so that they are aligned to 8).
 struct TableData {
@@ -200,16 +205,24 @@ impl TableIndex {
 /// name.
 type Extra = Vec<(Name, Value)>;
 
-/// The block of the empty list: never freed, never changed.
+/// The block of the empty list: never freed, never changed. Its length
+/// and room are words ([`LIST_LEN`], [`LIST_CAP`]) on every target.
 #[repr(C)]
 struct EmptyList {
     count: AtomicIsize,
-    len: usize,
-    cap: usize,
+    #[cfg(target_pointer_width = "32")]
+    high: u32,
+    len: u64,
+    cap: u64,
 }
+
+const _: () = assert!(std::mem::offset_of!(EmptyList, len) == LIST_LEN);
+const _: () = assert!(std::mem::offset_of!(EmptyList, cap) == LIST_CAP);
 
 static EMPTY_LIST: EmptyList = EmptyList {
     count: AtomicIsize::new(IMMORTAL),
+    #[cfg(target_pointer_width = "32")]
+    high: 0,
     len: 0,
     cap: 0,
 };
@@ -967,8 +980,8 @@ unsafe fn new_list_raw(size: usize, want: usize) -> (*mut u8, usize) {
     // SAFETY: the block holds at least a list's head.
     unsafe {
         (b as *mut isize).write(1);
-        (b.add(8) as *mut usize).write(0);
-        (b.add(16) as *mut usize).write(cap);
+        (b.add(8) as *mut u64).write(0);
+        (b.add(16) as *mut u64).write(cap as u64);
     }
     (b, cap)
 }
@@ -1886,11 +1899,26 @@ unsafe fn rd_ptr(p: *const u8) -> *mut u8 {
     unsafe { (p as *const *mut u8).read() }
 }
 
-#[inline]
-unsafe fn wr_ptr(p: *mut u8, v: *mut u8) {
+/// Writes the pointer `v` as the word at `p` (8 bytes, aligned to 8):
+/// where pointers are 32 bits (WebAssembly), its high half is zero, so the
+/// word is the address whether it is read back as a pointer or as a `u64`
+/// (typed code compares words: null, `missing`, options; spec/typed.md
+/// §3.1). Every pointer word of typed memory is written with it (PROM-143).
+#[inline(always)]
+pub(crate) unsafe fn wr_ptr(p: *mut u8, v: *mut u8) {
     // SAFETY: the caller gives the address of a pointer word.
-    unsafe { (p as *mut *mut u8).write(v) }
+    unsafe {
+        (p as *mut *mut u8).write(v);
+        #[cfg(target_pointer_width = "32")]
+        (p.add(4) as *mut u32).write(0);
+    }
 }
+
+#[cfg(target_pointer_width = "32")]
+const _: () = assert!(
+    cfg!(target_endian = "little"),
+    "an address is the low half of its word"
+);
 
 /// Whether the text at `p` holds a shared string (the word at
 /// [`TEXT_DATA_AT`] is neither null, for a text kept in place, nor 1, for
@@ -3165,8 +3193,8 @@ impl Layouts {
                     }
                     let size = self.get(*item).size;
                     let b = alloc_block(LIST_ITEMS + items.len() * size);
-                    (b.add(LIST_LEN) as *mut usize).write(items.len());
-                    (b.add(LIST_CAP) as *mut usize).write(items.len());
+                    (b.add(LIST_LEN) as *mut u64).write(items.len() as u64);
+                    (b.add(LIST_CAP) as *mut u64).write(items.len() as u64);
                     wr_ptr(dst, b);
                     for (i, x) in items.iter().enumerate() {
                         self.adopt_in(*item, x, b.add(LIST_ITEMS + i * size), cx.as_deref_mut())?;
@@ -3679,8 +3707,8 @@ unsafe fn list_len_cap(b: *const u8) -> (usize, usize) {
     // SAFETY: a list's block.
     unsafe {
         (
-            (b.add(LIST_LEN) as *const usize).read(),
-            (b.add(LIST_CAP) as *const usize).read(),
+            (b.add(LIST_LEN) as *const u64).read() as usize,
+            (b.add(LIST_CAP) as *const u64).read() as usize,
         )
     }
 }

@@ -609,7 +609,7 @@ unsafe extern "C" fn k_fail(ctx: *mut Ctx, env: *const Env, what: i64, a: i64, b
         fail::TEXT => fl.texts()[a as usize].to_string(),
         fail::THERE => says::THERE.to_string(),
         fail::DIV_ZERO => says::divide_by_zero(if a == 0 { "div" } else { "rem" }),
-        fail::DEEP => return o.c.halt = Some(too_deep()),
+        fail::DEEP => return o.c.halt = Some(too_deep(MAX_DEPTH)),
         fail::OPTION => {
             let Kind::Variant(v) = &l.get(fl.ty(a as Reg)).kind else {
                 unreachable!("a choice with fields")
@@ -626,7 +626,7 @@ unsafe extern "C" fn k_fail(ctx: *mut Ctx, env: *const Env, what: i64, a: i64, b
 /// Too deep: the flow fails (generated code dropped the inputs it takes).
 unsafe extern "C" fn k_too_deep(ctx: *mut Ctx) {
     // SAFETY: as above.
-    unsafe { (*ctx).halt = Some(too_deep()) };
+    unsafe { (*ctx).halt = Some(too_deep(MAX_DEPTH)) };
 }
 
 /// Drops the inputs flow `fl` takes (owns), on frame `fr`.
@@ -1249,7 +1249,7 @@ impl<'p> Runtime<'p, '_> {
         }
         if self.depth >= MAX_DEPTH {
             drop_taken_inputs(l, fl, fr);
-            return Err(too_deep());
+            return Err(too_deep(MAX_DEPTH));
         }
         for &(from, to) in fl.zero().iter() {
             // SAFETY: inside the frame.

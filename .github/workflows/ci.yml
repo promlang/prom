@@ -186,6 +186,34 @@ jobs:
       - name: clippy for WebAssembly
         run: cargo clippy -p prom-playground --target wasm32-unknown-unknown -- -D warnings
 
+  # The typed VM built for 32-bit WebAssembly, as the playground runs it,
+  # against the same VM built natively: the offline tests of every project,
+  # the bench programs and the selfhost lexer and parser over every .prom
+  # file must give the same output, line for line (PROM-143).
+  wasm-vm:
+    name: typed VM in WebAssembly
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip1
+          components: clippy
+      # Node 24: Node 22's V8 can crash in its garbage collector during a
+      # long WebAssembly call on Linux (scripts/wasm-vm.sh).
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: clippy for WebAssembly (WASI)
+        run: cargo clippy -p prom-wasm-vm --target wasm32-wasip1 -- -D warnings
+      - name: the same output on WebAssembly as natively
+        run: scripts/wasm-vm.sh
+      - uses: actions/upload-artifact@v4
+        if: ${{ failure() }}
+        with:
+          name: wasm-vm-output
+          path: target/wasm-vm/
+
   vscode:
     runs-on: ubuntu-latest
     defaults:

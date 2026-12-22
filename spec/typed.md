@@ -511,6 +511,22 @@ result of another type.
   short texts and small records of those are copied as bytes.
 - **Layouts are fixed per build**, written into the native code's cache
   key (ir.md §9) like the layout of `Value` today.
+- **A word is 8 bytes on every target.** Pointers (blocks, the string of
+  a text, the `missing` of a text) live in 8-byte words,
+  whatever the width of a pointer. Where pointers are 32 bits (the
+  browser playground, `wasm32`), a pointer is written with the high half
+  of its word zero (`typed::mem::wr_ptr`), so code that reads the word as
+  a `u64` (null, `missing`, options) sees the address; a text
+  (`value::Text`) is 24 bytes there too, its last 4 bytes
+  zero; lengths and room of lists are `u64` words. Before PROM-143 the
+  32-bit build wrote 4-byte pointers and 20-byte texts into these words:
+  a lookup of a key a table of texts did not have could read as an empty
+  text, and texts were sorted 20 bytes apart. `scripts/wasm-vm.sh` (CI)
+  runs the offline tests of every project, the bench programs and the
+  selfhost lexer and parser on the typed VM built for `wasm32-wasip1` (in
+  Node 24: Node 22's V8 crashes in its garbage collector during long
+  WebAssembly calls, Chrome's does not) and natively, and the two must
+  print the same, line for line.
 
 ### 3.2. Scalars
 
@@ -11371,23 +11387,26 @@ in the browser (below) makes its own IR from the trees, in milliseconds.
 selfhost project from it (`Seed::selfhost`, which the build script's
 `run_seed` now uses too): the files with their decoded trees, the typing
 read into `Types` (`prom_types::types`) and kept as the types lowering
-takes. Each flow is lowered when it first runs. They run on the dynamic VM
-(`vm-dyn`) whatever engine runs the program they read (`selfhost::engine`).
+takes. Each flow is lowered when it first runs. They run on the typed VM
+whatever engine runs the program they read (`selfhost::engine`).
 
-The typed VM would check each program in about half the time once warm,
-but in WebAssembly it gives wrong results for the prom checker: on
-`examples/email-triage` every option of `answer is one of ...` gets E0207
-("`urgent` and `` both become `urgent` without accents"): `seen[s]` in
-`checker.check_slugs`, on a table of text that does not have `s`, gives an
-empty text where every 64-bit build gives `missing`; 11 of the 150 files
-compared below differ. The cause is not found yet (the same flows written
-as a program of their own, and every program of the comparison, run the
-same on the typed VM in the browser as before), so it may touch programs
-run on the typed VM there too; it is left for its own ticket, and the
-dynamic VM, which is to be removed one release after the typed one became
-the default (§6.9), must stay for the playground until it is fixed. The
-dynamic VM also starts sooner: it lowers in less time than the typed VM's
-TIR and checks takes (first check 66 ms against 258 ms in Node).
+Until PROM-143 they ran on the dynamic VM (`vm-dyn`): the typed VM gave
+wrong results for the prom checker in WebAssembly (on
+`examples/email-triage` every option of `answer is one of ...` got E0207,
+"`urgent` and `` both become `urgent` without accents", because `seen[s]`
+on a table of text without `s` gave an empty text instead of `missing`;
+18 of 161 files differed). The cause was the typed VM's words on 32-bit
+targets, which also gave users' programs wrong answers (§3.1); with it
+fixed, the playground on the typed VM gives the same document and the
+same colors as on the dynamic VM for all 161 `.prom` files of the
+repository, and the dynamic VM is no longer needed there. The typed VM
+starts later (its TIR, ownership and checks are made for each flow the
+first time it runs: the first Check about 250 to 680 ms in Node on a busy
+machine, against 65 to 105 for the dynamic VM) but is faster after: each
+Check of the picker's examples 0.4 to 1.3 ms (0.8 to 3.3), colors 0.2 to
+1.2 ms (0.3 to 1.3), and the prom lexer no longer takes more than linear
+time on long files (colors of `selfhost/checker.prom` 13 to 44 ms against
+129 to 603, of `selfhost/values.prom` 18 to 50 against 308 to 1,066).
 
 **A file and its documents, checked** (`selfhost::load_memory`, used by
 every function of the playground): the project is made in memory with
@@ -11416,7 +11435,8 @@ text, a symbol by its characters) with the same rules as before.
 prom checker takes about five levels for each block or bracket nested in
 the program it reads, so at 250 it stopped at about 50 nested `if` blocks.
 A run now has its own limit (`Runtime::max_depth`, WebAssembly only, read
-by the dynamic engines), and the selfhost programs' runs get 1000 levels
+by every engine but native code, which is not built there), and the
+selfhost programs' runs get 1000 levels
 (`SELFHOST_MAX_DEPTH`), the limit of every run outside the browser: a
 program is too deeply nested for the prom checker in the browser where it
 is for `prom check` (197 nested `if` blocks are checked, 198 give "the
@@ -11425,7 +11445,8 @@ deep"; 246 nested brackets and 196 nested lists are checked, one more is
 too deep; for `1 + 1 + ...` the playground stops one term earlier than
 `prom check`, at 332 terms). Measured in Chrome 159 with a build without
 limits, the prom checker reads 2,284 nested `if` blocks before the stack
-runs out, more than ten times what it is let go to. `playground/test-depth.sh`
+runs out on the dynamic VM, more than ten times what it is let go to, and
+961 on the typed VM (PROM-143), more than four times. `playground/test-depth.sh`
 checks the 197 and 198 blocks in the build as deployed and that a build
 without limits reads at least twice 197. Before T59 the Rust parser read
 programs nested 400 deep in the playground; such programs now get the
@@ -11480,16 +11501,18 @@ median of 15 calls on each example: Check 0.7 to 2.2 (0.0 to 0.2 before),
 colors 0.3 to 0.9 (0.0 to 0.1), Test 0.7 to 2.6 (0.1 to 0.5).
 
 The page colors the file at each change: under a millisecond for the
-picker's examples, but the prom lexer on the dynamic VM takes more than
+picker's examples, but the prom lexer on the dynamic VM took more than
 linear time on long files (`selfhost/checker.prom`, 72 KB, 126 ms;
 `selfhost/values.prom`, 92 KB, 280 ms in Node; 2.7 and 3.8 before), so a
-very long file pasted into the editor makes typing slow.
+very long file pasted into the editor made typing slow. On the typed VM
+(PROM-143) they take 13 to 50 ms.
 
 **Shared code changed.** `src/runtime.rs`: the methods of `Shapes` that keep
 and take the prom checker's typing (`set_checked`, `clear_types`,
 `give_typing`, `take_typing`, `type_with`) are built for WebAssembly too;
 `Runtime::max_depth` (WebAssembly only) and the dynamic engines' depth
-checks in `src/runtime/vm.rs` read it. `tir::walk_stmts` and
+checks in `src/runtime/vm.rs` read it (the typed VM's too since PROM-143,
+`Code::start` and `Code::entry` taking the limit). `tir::walk_stmts` and
 `cache::value_codec` are built for WebAssembly (`prom_types` and the seed
 need them); `prom_types::compare` is not. `src/ast_read.rs`: `spanned`.
 `src/lexer.rs`, `src/parser.rs`, `src/check.rs`: the guard. `src/lib.rs`:

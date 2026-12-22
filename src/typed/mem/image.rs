@@ -300,7 +300,7 @@ impl Enc<'_> {
                     }
                     let size = l.get(*item).size;
                     let off = self.block(b, LIST_ITEMS + len * size, |e, s, d| {
-                        (d.add(LIST_CAP) as *mut usize).write(len);
+                        (d.add(LIST_CAP) as *mut u64).write(len as u64);
                         (0..len).all(|i| {
                             let at = LIST_ITEMS + i * size;
                             e.value(*item, s.add(at), d.add(at))

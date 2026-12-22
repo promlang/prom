@@ -26,7 +26,8 @@ use std::sync::atomic::AtomicIsize;
 ///
 /// # Layout
 ///
-/// The layout is fixed (`repr(C)`, 24 bytes, aligned to 8), so that
+/// The layout is fixed (`repr(C)`, 24 bytes on every target, aligned as a
+/// pointer), so that
 /// generated code can read a text without calling the runtime
 /// (spec/typed.md §3.3):
 ///
@@ -47,6 +48,13 @@ pub struct Text {
     /// Null, or a counted string made by [`Text::view_of_new`] (`Box::into_raw`),
     /// of which this text holds one count.
     data: *const TextData,
+    /// Where pointers are 32 bits (WebAssembly), the high half of the
+    /// word at [`TEXT_DATA_AT`]: always zero, so that the word is the
+    /// address whether it is read as a pointer or as a `u64` (typed code
+    /// reads it as a word: `missing` is 1 there), and a text takes 24
+    /// bytes, as its layout says, on every target (PROM-143).
+    #[cfg(target_pointer_width = "32")]
+    high: u32,
 }
 
 /// The longest text kept in the value itself, in bytes.
@@ -64,8 +72,13 @@ pub const TEXT_BYTES_AT: usize = std::mem::size_of::<usize>();
 /// after the address of its first byte.
 pub const TEXT_SIZE_AT: usize = 2 * std::mem::size_of::<usize>();
 
-#[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<Text>() == 24);
+const _: () = assert!(std::mem::align_of::<Text>() <= 8);
+#[cfg(target_pointer_width = "32")]
+const _: () = assert!(
+    cfg!(target_endian = "little"),
+    "the address is the low half of its word"
+);
 const _: () = assert!(std::mem::offset_of!(Text, data) == TEXT_DATA_AT);
 const _: () = assert!(std::mem::offset_of!(TextData, bytes) == TEXT_BYTES_AT);
 const _: () = assert!(std::mem::offset_of!(TextData, size) == TEXT_SIZE_AT);
@@ -249,6 +262,19 @@ impl Text {
         )
     }
 
+    /// The text with these two words: the only way one is made, so that
+    /// the high half of the word of `data` is zero where pointers are 32
+    /// bits.
+    #[inline(always)]
+    const fn raw(head: [u8; 16], data: *const TextData) -> Text {
+        Text {
+            head,
+            data,
+            #[cfg(target_pointer_width = "32")]
+            high: 0,
+        }
+    }
+
     /// A view of `data`: bytes `range[0]..range[1]`, characters
     /// `range[2]..range[3]`.
     #[inline]
@@ -256,7 +282,7 @@ impl Text {
         // SAFETY: 16 bytes either way; each `u32` in native order, as
         // `view` reads them.
         let head = unsafe { std::mem::transmute::<[u32; 4], [u8; 16]>(range) };
-        Text { head, data }
+        Text::raw(head, data)
     }
 
     /// The parts of a view of a shared string; `None` for a text kept in
@@ -387,10 +413,7 @@ impl Text {
         head[0] = s.len() as u8;
         head[1] = chars as u8;
         copy_short(&mut head[2..], s.as_bytes());
-        Text {
-            head,
-            data: std::ptr::null(),
-        }
+        Text::raw(head, std::ptr::null())
     }
 
     /// Character `k` (counted from 0) of a text all ASCII, as its byte:
@@ -426,10 +449,7 @@ impl Text {
         head[0] = 1;
         head[1] = 1;
         head[2] = b;
-        Text {
-            head,
-            data: std::ptr::null(),
-        }
+        Text::raw(head, std::ptr::null())
     }
 
     /// Whether the text is a view of a shared, counted string (one longer
@@ -550,10 +570,7 @@ impl Text {
             head[0] = (to - from) as u8;
             head[1] = (to - from) as u8;
             head[2..2 + to - from].copy_from_slice(&self.head[2 + from..2 + to]);
-            return Text {
-                head,
-                data: std::ptr::null(),
-            };
+            return Text::raw(head, std::ptr::null());
         }
         self.chars_range_any(from, to)
     }
@@ -729,10 +746,7 @@ impl Text {
                 head[0] = 1;
                 head[1] = 1;
                 head[2] = b;
-                Value::Text(Text {
-                    head,
-                    data: std::ptr::null(),
-                })
+                Value::Text(Text::raw(head, std::ptr::null()))
             }));
         } else {
             out.extend(
@@ -768,10 +782,7 @@ impl Text {
             head[0] = digits.len() as u8;
             head[1] = digits.len() as u8;
             head[2..2 + digits.len()].copy_from_slice(digits);
-            return Text {
-                head,
-                data: std::ptr::null(),
-            };
+            return Text::raw(head, std::ptr::null());
         }
         Text::from(std::str::from_utf8(digits).expect("digits"))
     }
@@ -939,10 +950,7 @@ impl Clone for Text {
             // SAFETY: as in `Text::view`; the new text holds the new count.
             unsafe { count::retain(&(*self.data).count) };
         }
-        Text {
-            head: self.head,
-            data: self.data,
-        }
+        Text::raw(self.head, self.data)
     }
 }
 

@@ -1,0 +1,13 @@
+[package]
+name = "prom-wasm-vm"
+version = "0.16.0"
+edition = "2024"
+description = "Runs prom programs on one engine and prints what they give, to compare a WebAssembly build of the typed VM with a native one"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/promlang/prom"
+publish = false
+
+[dependencies]
+prom = { path = "../..", default-features = false }
+serde_json = "1.0.154"
+toml = "0.9"

@@ -6,7 +6,38 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- The typed VM gave wrong answers, or crashed, in the browser playground
+  (PROM-143; spec/typed.md §3.1). WebAssembly has 4-byte pointers, and the
+  typed VM's values are laid out in 8-byte words: pointers were written as
+  4 bytes and read back as 8, with whatever the other 4 held, and a text
+  took 20 bytes where its layout gave it 24. So in the playground (the
+  typed VM is its default engine) a lookup of a key a table of texts does
+  not have could give an empty text instead of `missing`
+  (`capitals["peru"] otherwise "unknown"` gave `""`), `sorted` on a list
+  of texts gave wrong texts or stopped with "memory access out of
+  bounds", and the front end written in prom, run on the typed VM there,
+  found false problems (E0207 for every option of `answer is one of`).
+  Pointers are now written as whole words with their high half zero, a
+  text is 24 bytes on every target, and the lengths of lists are 8-byte
+  words. Native builds are unchanged. A new CI job (`scripts/wasm-vm.sh`)
+  runs the offline tests of every project, the bench programs and the
+  selfhost lexer and parser on the typed VM built for WebAssembly and
+  natively, and fails if they print anything different.
+
 ### Changed
+
+- The browser playground runs the front end written in prom on the typed
+  VM, no longer the dynamic one (PROM-143; spec/typed.md §6.59): with the
+  fix above it gives the same diagnostics and colors on all 161 `.prom`
+  files of the repository. Each Check after the first takes about half
+  the time, and coloring a long file no longer takes more than linear time
+  (`selfhost/values.prom`, 92 KB: about 20 ms instead of 300 to 1,000 in
+  Node). The first Check, which prepares the prom checker, takes longer
+  (about 250 ms instead of 70 in Node). Programs too deeply nested for the
+  checker are still those `prom check` finds too deep (198 nested `if`
+  blocks).
 
 - The browser playground reads, checks and colors programs with the front
   end written in prom, as `prom` does (PROM-141, M9 T59; spec/typed.md

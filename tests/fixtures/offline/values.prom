@@ -99,6 +99,26 @@ flow table_orders, gives list of text:
 test "tables show their keys sorted whatever the order they were made in" for table_orders:
     expect result: "", "Fig", "a long key, kept apart from the table", "apple", "banana", "kiwi", "pear", "é", "", "Fig", "a long key, kept apart from the table", "apple", "banana", "kiwi", "pear", "é", "", "Fig", "a long key, kept apart from the table", "apple", "banana", "kiwi", "pear", "é" and "same"
 
+# Keys a table of texts has and keys it does not have, looked up round
+# after round, and texts sorted (PROM-143: in WebAssembly, where pointers
+# are 32 bits, a key not there gave an empty text instead of `missing`, and
+# sorting texts read them 20 bytes apart instead of 24).
+flow lookups, gives list of text:
+    set capitals to table of text
+    set capitals["france"] to "Paris"
+    set capitals["japan"] to "Tokyo"
+    set capitals["a country with a long name"] to "a capital with a long name too"
+    set out to an empty list
+    for each i from 1 to 2:
+        for each country in ["france", "peru", "japan", "a country with a long name", "chile"]:
+            add capitals[country] otherwise "unknown" to out
+    for each t in ["pear", "Apple", "é", "", "a text longer than twenty-four bytes"] sorted:
+        add "[" + t + "]" to out
+    finish with out
+
+test "texts looked up in a table, there or not, and texts sorted" for lookups:
+    expect result: "Paris", "unknown", "Tokyo", "a capital with a long name too", "unknown", "Paris", "unknown", "Tokyo", "a capital with a long name too", "unknown", "[]", "[Apple]", "[a text longer than twenty-four bytes]", "[pear]" and "[é]"
+
 # Flows that run each other until they are too deep.
 flow down n as integer, gives integer:
     if n is 0:

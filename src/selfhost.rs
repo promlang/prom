@@ -23,7 +23,7 @@
 //!
 //! In the browser playground (WebAssembly: one thread, no files), the
 //! selfhost programs are lowered from the trees and types `build.rs` built
-//! in (`SEED`) and run on the dynamic VM, a file and its documents read
+//! in (`SEED`) and run on the typed VM, a file and its documents read
 //! and checked in one run by [`load_memory`] and colored by [`tokens`]
 //! (spec/typed.md §6.59).
 //!
@@ -274,11 +274,10 @@ pub fn has_linked_code() -> bool {
 /// `PROM_SELFHOST_LINKED=0`, when blocks are counted, or in a binary
 /// without that code, the engine of the program.
 pub(crate) fn engine() -> Engine {
-    // In the browser playground, the dynamic VM, whatever engine runs the
-    // program they read: the typed one, in WebAssembly, reads some of the
-    // prom checker's tables wrong (spec/typed.md §6.59).
+    // In the browser playground, the typed VM, whatever engine runs the
+    // program they read (spec/typed.md §6.59).
     #[cfg(target_arch = "wasm32")]
-    return Engine::VmDyn;
+    return Engine::Vm;
     #[cfg(not(target_arch = "wasm32"))]
     match has_linked_code() && linked_wanted() && Engine::Native.takes_typed() {
         true => Engine::Native,
@@ -410,7 +409,7 @@ fn load_selfhost() -> Selfhost {
 /// The seed of the selfhost sources as they are now, which `build.rs`
 /// writes for the browser playground (spec/typed.md §6.59): their trees and
 /// the prom checker's types for them, from which they are lowered when they
-/// first run, on the dynamic VM ([`engine`]).
+/// first run, on the typed VM ([`engine`]).
 #[cfg(target_arch = "wasm32")]
 static SEED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/selfhost.seed"));
 
@@ -418,9 +417,8 @@ static SEED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/selfhost.seed"));
 /// playground: as deep as anywhere else (`MAX_DEPTH` in `src/runtime.rs`
 /// outside WebAssembly), so that a program nested too deeply for the prom
 /// checker is too deep where it is for `prom check`, rather than the 250
-/// levels a program's own flows get there. Measured in Chrome, the dynamic
-/// VM runs the prom checker on programs nested more than ten times deeper
-/// than that before the stack runs out (spec/typed.md §6.59, `playground/test-depth.sh`).
+/// levels a program's own flows get there (spec/typed.md §6.59,
+/// `playground/test-depth.sh` measures how deep Chrome lets them go).
 #[cfg(target_arch = "wasm32")]
 pub const SELFHOST_MAX_DEPTH: usize = 1000;
 

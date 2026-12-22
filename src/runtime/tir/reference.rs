@@ -10,7 +10,7 @@
 //! lists, tables, `run`, `together`. The typed engine is T6's.
 
 use super::*;
-use crate::typed::{Kind, Niche, track};
+use crate::typed::{Kind, Niche, track, wr_ptr};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
@@ -385,10 +385,8 @@ impl<'t> Interp<'t> {
                         }
                         (Konst::Nothing, _) => {}
                         (Konst::Option(o), _) => (p as *mut u64).write(((*o as u64) << 1) | 1),
-                        (Konst::EmptyList, _) => {
-                            (p as *mut *mut u8).write(Layouts::empty_list_block())
-                        }
-                        (Konst::EmptyTable, _) => (p as *mut *mut u8).write(Layouts::table_new()),
+                        (Konst::EmptyList, _) => wr_ptr(p, Layouts::empty_list_block()),
+                        (Konst::EmptyTable, _) => wr_ptr(p, Layouts::table_new()),
                         (k, _) => panic!("the reference interpreter has no constant {k:?}"),
                     }
                 }
@@ -573,7 +571,7 @@ impl<'t> Interp<'t> {
                         }
                         b
                     };
-                    (frame.at(tir, dst) as *mut *mut u8).write(b);
+                    wr_ptr(frame.at(tir, dst), b);
                 }
                 Inst::Index { dst, list, at } | Inst::ItemAt { dst, list, at } => {
                     let b = self.list_block(tir, frame, list);
@@ -744,7 +742,7 @@ impl<'t> Interp<'t> {
                 }
                 b
             };
-            (frame.at(tir, r) as *mut *mut u8).write(b);
+            wr_ptr(frame.at(tir, r), b);
         }
     }
 
@@ -885,7 +883,7 @@ impl<'t> Interp<'t> {
                         }
                         b
                     };
-                    (frame.at(tir, dst) as *mut *mut u8).write(b);
+                    wr_ptr(frame.at(tir, dst), b);
                 }
             }
             other => panic!("the reference interpreter does not run kernel {other:?}"),
@@ -917,7 +915,7 @@ impl<'t> Interp<'t> {
             }
             let copy = self.layouts.table_copy(item, b);
             self.layouts.release_block(t, b);
-            tp.write(copy);
+            wr_ptr(tp as *mut u8, copy);
             copy
         }
     }
@@ -936,7 +934,7 @@ impl<'t> Interp<'t> {
                 }
                 (Kind::Record { body, boxed: true }, _) => {
                     let b = Layouts::new_block(8 + body.size);
-                    (frame.at(tir, dst) as *mut *mut u8).write(b);
+                    wr_ptr(frame.at(tir, dst), b);
                     (body, b.add(8))
                 }
                 (Kind::Variant(v), Some(o)) if v.in_place => {
@@ -953,12 +951,12 @@ impl<'t> Interp<'t> {
                     if ob.fields.is_empty()
                         && let Some(b) = l.option_block(ty, o as usize)
                     {
-                        (frame.at(tir, dst) as *mut *mut u8).write(b);
+                        wr_ptr(frame.at(tir, dst), b);
                         return;
                     }
                     let b = Layouts::new_block(8 + ob.size);
                     (b.add(8) as *mut u64).write(o as u64);
-                    (frame.at(tir, dst) as *mut *mut u8).write(b);
+                    wr_ptr(frame.at(tir, dst), b);
                     (ob, b.add(8))
                 }
                 _ => panic!("a record"),
@@ -1016,7 +1014,7 @@ impl<'t> Interp<'t> {
                     l.release_block(ty, b);
                     copy
                 };
-                (frame.at(tir, dst) as *mut *mut u8).write(b);
+                wr_ptr(frame.at(tir, dst), b);
                 b.add(8)
             } else {
                 if dst != src {
@@ -1082,7 +1080,7 @@ impl<'t> Interp<'t> {
             };
             std::ptr::copy_nonoverlapping(frame.at(tir, val), b.add(24 + len * size), size);
             Layouts::set_list_len_cap(b, len + 1, Layouts::list_len_cap(b).1);
-            lp.write(b);
+            wr_ptr(lp as *mut u8, b);
         }
     }
 
@@ -1121,7 +1119,7 @@ impl<'t> Interp<'t> {
                 Layouts::free_raw(b, 24 + cap * size);
             }
             Layouts::set_list_len_cap(nb, len, len + more);
-            lp.write(nb);
+            wr_ptr(lp as *mut u8, nb);
         }
     }
 }
