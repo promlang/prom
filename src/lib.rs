@@ -24,11 +24,9 @@ pub mod lexer;
 pub mod lsp;
 pub mod parser;
 pub mod project;
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod prom_types;
 pub mod provider;
 pub mod runtime;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod selfhost;
 pub mod span;
 pub mod testing;
@@ -46,4 +44,14 @@ pub mod value;
 #[track_caller]
 pub(crate) fn not_while_building(what: &str) {
     panic!("{what} ran while prom was being built; it must not (spec/typed.md §6.57)");
+}
+
+/// Stops the browser playground (WebAssembly) when the Rust lexer, parser
+/// or checker is reached: it reads, checks and colors programs with the
+/// front end written in prom only (spec/typed.md §6.59). Its tests are the
+/// proof: they never stop here.
+#[cfg(target_arch = "wasm32")]
+#[track_caller]
+pub(crate) fn not_in_the_browser(what: &str) {
+    panic!("{what} ran in the browser playground; it must not (spec/typed.md §6.59)");
 }

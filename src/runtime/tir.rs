@@ -38,7 +38,6 @@ pub(crate) mod keep;
 mod lift;
 mod lower;
 pub(crate) use lower::R_NEVER;
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use lower::walk_stmts;
 mod own;
 #[cfg(test)]

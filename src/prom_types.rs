@@ -551,8 +551,10 @@ impl<'p> Replay<'p, '_> {
 }
 
 /// The AI of lowering: it never asks.
+#[cfg(not(target_arch = "wasm32"))]
 struct NoAi;
 
+#[cfg(not(target_arch = "wasm32"))]
 impl crate::runtime::Ai for NoAi {
     fn ask(
         &self,
@@ -596,6 +598,7 @@ pub(crate) fn carried(p: &Project) -> Types {
 /// lowered with each, the dynamic engines' IR and the typed engines' TIR.
 /// Gives what differs, nothing when nothing does, and a line on what was
 /// compared. The prom checker's types are kept by the project after.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn compare(project: &mut Project) -> (Vec<String>, String) {
     // What the prom checker gave stays with the project, for `prom build`
     // to carry into the executable (spec/typed.md §6.58).
@@ -664,6 +667,7 @@ pub(crate) fn compare(project: &mut Project) -> (Vec<String>, String) {
 
 /// Whether two tables of types are the same, id for id, with the same
 /// fields and options.
+#[cfg(not(target_arch = "wasm32"))]
 fn same_table(a: &Types, b: &Types) -> bool {
     a.len() == b.len()
         && (0..a.len()).all(|i| a.get(TypeId(i as u32)) == b.get(TypeId(i as u32)))
@@ -673,6 +677,7 @@ fn same_table(a: &Types, b: &Types) -> bool {
 
 /// The first line where `a` (Rust's) and `b` (prom's) differ, with the
 /// lines around it; `None` when they are the same.
+#[cfg(not(target_arch = "wasm32"))]
 fn first_difference(a: &str, b: &str) -> Option<String> {
     if a == b {
         return None;
@@ -695,6 +700,7 @@ fn first_difference(a: &str, b: &str) -> Option<String> {
 /// What differs between the types of the Rust checker (`a`) and of the
 /// prom checker (`b`) for `p`: of each value, `ask` and flow, at most 20
 /// lines, each where it is.
+#[cfg(not(target_arch = "wasm32"))]
 fn differences(p: &Project, a: &Types, b: &Types) -> Vec<String> {
     let mut lines = vec![];
     let mut count = 0usize;

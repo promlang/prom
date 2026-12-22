@@ -7,11 +7,15 @@
 //! other glue than the one `wasm-bindgen` writes. Text meant for the output
 //! panel carries terminal colors (ANSI escapes), exactly as `prom` prints
 //! them; the page turns them into HTML.
+//!
+//! Programs are read, checked and colored by the front end written in prom
+//! (`selfhost/`), as `prom` reads them, never by the Rust lexer, parser or
+//! checker, which stop the module if they are reached (spec/typed.md §6.59).
 
-use prom::check::{self, CheckResult};
 use prom::diag::{self, Diagnostic, Severity, Style};
-use prom::project::{self, Project};
+use prom::project::Project;
 use prom::runtime::{Ai, Answer, AskRequest, Engine, Halt, Runtime};
+use prom::selfhost;
 use prom::testing::{self, Outcome};
 use prom::value::{Schema, Value};
 use serde_json::{Value as Json, json};
@@ -156,10 +160,17 @@ fn plural(n: usize, w: &str) -> String {
     format!("{n} {w}{}", if n == 1 { "" } else { "s" })
 }
 
+/// A file and its documents, read and checked by the front end written in
+/// prom (`selfhost/`, spec/typed.md §6.59), as `prom check` reads and
+/// checks a project: never by the Rust lexer, parser or checker.
 struct Loaded {
     project: Project,
-    result: CheckResult,
+    /// The document of `prom check --json` (spec/diagnostics.md).
+    doc: Json,
     diags: Vec<Diagnostic>,
+    /// Why the checker written in prom gave no document (never, but for a
+    /// bug in it): an error of its own.
+    failed: Option<String>,
 }
 
 /// Documents given to a function: `(file name, text)`.
@@ -168,15 +179,19 @@ pub type Docs = [(String, String)];
 fn load(file: &str, source: &str, docs: &Docs) -> Loaded {
     let mut files = vec![(file_name(file), source)];
     files.extend(docs.iter().map(|(n, t)| (n.as_str(), t.as_str())));
-    let (project, mut diags) = project::from_memory(&files);
-    let result = check::check(&project);
-    diags.extend(result.diagnostics.iter().cloned());
+    let (project, doc) = selfhost::load_memory(&files);
+    let (doc, failed) = match doc {
+        Ok(doc) => (doc, None),
+        Err(e) => (Json::Null, Some(e)),
+    };
+    let mut diags = selfhost::diagnostics(&project, &doc);
     diags.sort_by_key(|d| (d.span.file, d.span.start));
     diags.dedup_by(|a, b| a.code == b.code && a.span == b.span && a.message == b.message);
     Loaded {
         project,
-        result,
+        doc,
         diags,
+        failed,
     }
 }
 
@@ -186,6 +201,19 @@ impl Loaded {
             .iter()
             .filter(|d| d.severity == Severity::Error)
             .count()
+            + usize::from(self.failed.is_some())
+    }
+
+    /// The flows of module `rel` in the document, as `prom check` lists
+    /// them.
+    fn flows(&self, rel: &str) -> &[Json] {
+        self.doc["modules"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|m| m["name"] == rel)
+            .and_then(|m| m["flows"].as_array())
+            .map_or(&[], Vec::as_slice)
     }
 
     fn render(&self, d: &Diagnostic) -> String {
@@ -201,6 +229,13 @@ impl Loaded {
 
     fn rendered(&self) -> String {
         let mut out = String::new();
+        if let Some(e) = &self.failed {
+            let _ = writeln!(
+                out,
+                "{} the checker written in prom failed: {e}\n",
+                paint("1;31", "error:")
+            );
+        }
         for d in &self.diags {
             let _ = writeln!(out, "{}", self.render(d));
         }
@@ -232,7 +267,7 @@ impl Loaded {
 pub fn check_json(file: &str, source: &str, docs: &Docs) -> Json {
     let l = load(file, source, docs);
     let errors = l.errors();
-    let warnings = l.diags.len() - errors;
+    let warnings = l.diags.len() + usize::from(l.failed.is_some()) - errors;
     let mut text = l.rendered();
     let _ = writeln!(
         text,
@@ -241,14 +276,23 @@ pub fn check_json(file: &str, source: &str, docs: &Docs) -> Json {
     );
     for m in &l.project.modules {
         let _ = writeln!(text, "{}", m.rel);
-        for f in l.result.flows.iter().filter(|f| f.module == m.rel) {
-            let kind = if f.uses_ai { "ai" } else { "fixed" };
-            let mut line = format!("  flow {:<12} {:<6}", f.name, kind);
-            if !f.steps.is_empty() {
-                let _ = write!(line, " asks: {}", f.steps.join(", "));
+        for f in l.flows(&m.rel) {
+            let kind = if f["uses_ai"] == true { "ai" } else { "fixed" };
+            let name = f["name"].as_str().unwrap_or_default();
+            let mut line = format!("  flow {name:<12} {kind:<6}");
+            let steps: Vec<&str> = f["steps"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Json::as_str)
+                .collect();
+            if !steps.is_empty() {
+                let _ = write!(line, " asks: {}", steps.join(", "));
             }
-            if f.tests > 0 {
-                let _ = write!(line, "  tests: {} ({} offline)", f.tests, f.offline_tests);
+            let tests = f["tests"].as_u64().unwrap_or(0);
+            if tests > 0 {
+                let offline = f["offline_tests"].as_u64().unwrap_or(0);
+                let _ = write!(line, "  tests: {tests} ({offline} offline)");
             }
             let _ = writeln!(text, "{line}");
         }
@@ -905,15 +949,15 @@ mod tests {
 
     #[test]
     fn documents_come_from_memory() {
-        let (p, diags) = project::from_memory(&[
+        let (p, doc) = selfhost::load_memory(&[
             (
                 "main.prom",
                 "knowledge policy from \"policy.md\"\n\nflow f, gives text:\n    set t to read file \"policy.md\"\n    finish with t\n",
             ),
             ("policy.md", "Refunds within 30 days."),
         ]);
-        let mut all = diags;
-        all.extend(check::check(&p).diagnostics);
+        let doc = doc.expect("a document");
+        let all = selfhost::diagnostics(&p, &doc);
         assert!(all.is_empty(), "{all:?}");
         let none = Answers::default();
         let mut rt = Runtime::new(&p, &none);

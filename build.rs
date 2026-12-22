@@ -25,7 +25,8 @@
 //! sources and must read them the same, byte for byte (the fixed point);
 //! `PROM_SEED_OUT` names a file to copy it to. When the code cannot be made
 //! for the target, a warning says why and prom compiles it when it runs, as
-//! before.
+//! before. For the browser playground (WebAssembly) nothing is linked but
+//! that seed, which it lowers and runs (spec/typed.md §6.59).
 
 use std::path::{Path, PathBuf};
 
@@ -136,14 +137,7 @@ fn link_selfhost(root: &Path) {
     let write = |name: &str, bytes: &[u8]| {
         std::fs::write(out.join(name), bytes).unwrap_or_else(|e| panic!("cannot write {name}: {e}"))
     };
-    if var("CARGO_CFG_TARGET_ARCH") == "wasm32" {
-        // No selfhost programs in the browser playground.
-        write("selfhost.ast", &[0]);
-        write("selfhost.image", &[]);
-        write("selfhost.seed", &[]);
-        write("selfhost_code.rs", NO_CODE.as_bytes());
-        return;
-    }
+    let wasm = var("CARGO_CFG_TARGET_ARCH") == "wasm32";
     let seed_path = match std::env::var_os("PROM_SEED") {
         Some(p) => PathBuf::from(p),
         None => root.join("stage0").join("seed").join("selfhost.seed"),
@@ -175,6 +169,18 @@ fn link_selfhost(root: &Path) {
                 seed_path.display()
             )
         });
+    if wasm {
+        // The browser playground (spec/typed.md §6.59): no typed program or
+        // machine code is linked (they lay values out as a 64-bit machine
+        // does), but the seed of the selfhost sources as they are now, which
+        // it lowers and runs on the dynamic VM when it first checks a program.
+        // Nothing else of the selfhost programs is in the module.
+        write("selfhost.ast", &[0]);
+        write("selfhost.image", &[]);
+        write("selfhost.seed", &built.seed);
+        write("selfhost_code.rs", NO_CODE.as_bytes());
+        return;
+    }
     for note in &built.notes {
         println!("cargo:warning=selfhost: {note}");
     }

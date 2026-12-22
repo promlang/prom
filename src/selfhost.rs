@@ -21,6 +21,12 @@
 //! --json` (`spec/diagnostics.md`), the trees going from one to the other
 //! as they are (spec/typed.md §6.7).
 //!
+//! In the browser playground (WebAssembly: one thread, no files), the
+//! selfhost programs are lowered from the trees and types `build.rs` built
+//! in (`SEED`) and run on the dynamic VM, a file and its documents read
+//! and checked in one run by [`load_memory`] and colored by [`tokens`]
+//! (spec/typed.md §6.59).
+//!
 //! Loading the project (finding its root, reading `prom.toml`, listing its
 //! files) stays in Rust: the problems found there (E0200, E0205, E0209) are
 //! given to the prom checker as `earlier`. Everything else, the syntax
@@ -32,16 +38,21 @@
 //! fallback (`--rust-frontend`, `PROM_FRONTEND=rust`), as the default of a
 //! binary without that code, and to compare with (`--selfhost=compare`).
 
-use crate::cache::{self, ParseCache, SelfhostCache};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::cache::SelfhostCache;
+use crate::cache::{self, ParseCache};
 use crate::check_json;
 use crate::diag::{Diagnostic, Severity};
 use crate::project::{self, Project};
-use crate::runtime::{
-    Ai, Answer, AskRequest, Engine, GivenTyped, Halt, Linked, Runtime, TakenTyped,
-};
+use crate::runtime::{Ai, Answer, AskRequest, Engine, Halt, Runtime};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::runtime::{GivenTyped, Linked, TakenTyped};
 use crate::span::{FileId, SourceFile, Span};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::typed::Layouts;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::typed::image::{self, Loaded};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::types::TypeId;
 use crate::value::Value;
 use serde_json::Value as Json;
@@ -51,6 +62,7 @@ use std::sync::Arc;
 use std::sync::OnceLock;
 
 /// The selfhost project, as it is in `selfhost/`.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) const SOURCES: &[(&str, &str)] = &[
     ("prom.toml", include_str!("../selfhost/prom.toml")),
     ("calls.prom", include_str!("../selfhost/calls.prom")),
@@ -68,26 +80,31 @@ pub(crate) const SOURCES: &[(&str, &str)] = &[
 
 /// The trees and syntax errors of the `.prom` files of [`SOURCES`], read
 /// by `build.rs` when prom was built, each with the text it was read from.
+#[cfg(not(target_arch = "wasm32"))]
 const PREBUILT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/selfhost.ast"));
 
 /// The selfhost programs as `build.rs` compiled them when prom was built
 /// ([`linking::build`]): the trees of their declarations without the
 /// flows' bodies, their typed program and what their machine code needs.
 /// Empty in the copy of these sources `build.rs` runs (`prom-stage0`).
+#[cfg(not(target_arch = "wasm32"))]
 static IMAGE: &[u8] = &IMAGE_ALIGNED.0;
 
 /// [`IMAGE`]'s bytes, at a multiple of 8 in the binary: parts of it are
 /// used where they are (spec/typed.md §6.53).
+#[cfg(not(target_arch = "wasm32"))]
 static IMAGE_ALIGNED: &Aligned<[u8]> =
     &Aligned(*include_bytes!(concat!(env!("OUT_DIR"), "/selfhost.image")));
 
 /// Bytes at a multiple of 8.
+#[cfg(not(target_arch = "wasm32"))]
 #[repr(C, align(8))]
 struct Aligned<T: ?Sized>(T);
 
 // `linked_code`: the first byte of the selfhost programs' machine code,
 // linked into prom's text by `build.rs` (spec/typed.md §6.50), or `None`
 // when it was not (another target than the machine's, no `native`).
+#[cfg(not(target_arch = "wasm32"))]
 include!(concat!(env!("OUT_DIR"), "/selfhost_code.rs"));
 
 /// How much stack the prom lexer, parser and checker get: they recurse
@@ -106,6 +123,7 @@ pub struct Selfhost {
     pub checker: usize,
     /// The flows and records of each file by name, from the image linked
     /// into prom (by file id): `None` when the project has its trees.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     names: Option<Vec<&'static [u8]>>,
     /// The problems the Rust loader, lexer and parser found in the embedded
     /// sources: none (`tests/selfhost_checker.rs` checks them with the Rust
@@ -127,6 +145,7 @@ pub fn selfhost() -> &'static Selfhost {
     LOADED.get_or_init(load_selfhost)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 static WHOLE: OnceLock<(Project, Vec<Diagnostic>)> = OnceLock::new();
 
 /// The selfhost project with every tree, made the first time it is
@@ -134,10 +153,12 @@ static WHOLE: OnceLock<(Project, Vec<Diagnostic>)> = OnceLock::new();
 /// (none). Its trees are the ones built into prom ([`PREBUILT`]); a file
 /// whose text is not the one they were read from (never, in a binary built
 /// by cargo) is read again with the Rust lexer and parser.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn whole() -> &'static Project {
     &whole_and_problems().0
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn whole_and_problems() -> &'static (Project, Vec<Diagnostic>) {
     WHOLE.get_or_init(|| {
         project::from_memory_cached(SOURCES, &ParseCache::prebuilt(PREBUILT), Path::new(""))
@@ -148,6 +169,7 @@ fn whole_and_problems() -> &'static (Project, Vec<Diagnostic>) {
 /// the selfhost programs' declarations without the bodies of their flows,
 /// whether every flow runs typed, the typed program and what its machine
 /// code needs (empty without it).
+#[cfg(not(target_arch = "wasm32"))]
 struct Image {
     /// For each file of [`SOURCES`], in turn: the bytes of its tree
     /// (`ast_codec`), empty for a file that is not a `.prom` one.
@@ -162,8 +184,10 @@ struct Image {
 }
 
 /// The version of [`IMAGE`]'s layout.
+#[cfg(not(target_arch = "wasm32"))]
 const IMAGE_FORMAT: u64 = 4;
 
+#[cfg(not(target_arch = "wasm32"))]
 fn linked_image() -> Option<Image> {
     let mut r = cache::bytes::Reader::new(IMAGE);
     if r.uint()? != IMAGE_FORMAT {
@@ -202,6 +226,7 @@ fn linked_image() -> Option<Image> {
 /// would be written a few flows at a time, over hundreds of commands,
 /// each of them also making the fingerprints of every flow again. Nothing
 /// when the code was found, or the selfhost programs did not run.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn wait_for_native_code() {
     if let Some(sh) = LOADED.get() {
         sh.project.shapes.finish_workers();
@@ -214,6 +239,7 @@ pub fn wait_for_native_code() {
 /// `PROM_SELFHOST_LINKED=0` (the program then made from the trees when
 /// the selfhost programs first run, and its code compiled then, as on a
 /// target nothing is linked for: for tests, and to compare).
+#[cfg(not(target_arch = "wasm32"))]
 fn image_and_code() -> Option<(Image, Option<&'static u8>)> {
     let image = linked_image().filter(|_| engine().takes_typed() && linked_wanted())?;
     Some((image, linked_code().filter(|_| engine() == Engine::Native)))
@@ -221,6 +247,7 @@ fn image_and_code() -> Option<(Image, Option<&'static u8>)> {
 
 /// Whether the program linked into prom is to be used: not with
 /// `PROM_SELFHOST_LINKED=0`.
+#[cfg(not(target_arch = "wasm32"))]
 fn linked_wanted() -> bool {
     std::env::var_os("PROM_SELFHOST_LINKED").is_none_or(|v| v != "0")
 }
@@ -230,6 +257,7 @@ fn linked_wanted() -> bool {
 /// (spec/typed.md §6.50): what makes the front end written in prom the
 /// default (§6.55). Not on another target than the machine's, without
 /// `native`, or on WebAssembly.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn has_linked_code() -> bool {
     static HAS: OnceLock<bool> = OnceLock::new();
     *HAS.get_or_init(|| {
@@ -246,6 +274,12 @@ pub fn has_linked_code() -> bool {
 /// `PROM_SELFHOST_LINKED=0`, when blocks are counted, or in a binary
 /// without that code, the engine of the program.
 pub(crate) fn engine() -> Engine {
+    // In the browser playground, the dynamic VM, whatever engine runs the
+    // program they read: the typed one, in WebAssembly, reads some of the
+    // prom checker's tables wrong (spec/typed.md §6.59).
+    #[cfg(target_arch = "wasm32")]
+    return Engine::VmDyn;
+    #[cfg(not(target_arch = "wasm32"))]
     match has_linked_code() && linked_wanted() && Engine::Native.takes_typed() {
         true => Engine::Native,
         false => Engine::default_engine(),
@@ -261,6 +295,7 @@ fn runtime(p: &'static Project) -> Runtime<'static, 'static> {
 
 /// The program linked into prom, being read since [`read_ahead`], until
 /// [`load_selfhost`] takes it.
+#[cfg(not(target_arch = "wasm32"))]
 static AHEAD: std::sync::Mutex<Option<Linked>> = std::sync::Mutex::new(None);
 
 /// Starts reading the program linked into prom (and putting its code in
@@ -269,6 +304,7 @@ static AHEAD: std::sync::Mutex<Option<Linked>> = std::sync::Mutex::new(None);
 /// does, so that it is read while everything else is (spec/typed.md
 /// §6.51). The thread that loads the selfhost programs decodes the
 /// declarations meanwhile ([`load_selfhost`], §6.52).
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn read_ahead() {
     if LOADED.get().is_some() {
         return;
@@ -284,13 +320,16 @@ pub(crate) fn read_ahead() {
 
 /// The selfhost project's `prom.toml` read, if it has one, as the project
 /// reads it ([`project::config_of`]).
+#[cfg(not(target_arch = "wasm32"))]
 type Config = Option<project::ConfigRead>;
 
+#[cfg(not(target_arch = "wasm32"))]
 fn config() -> Config {
     let (path, text) = SOURCES.first()?;
     (*path == project::CONFIG_FILE).then(|| project::config_of(text))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn load_selfhost() -> Selfhost {
     let image = image_and_code();
     let code = image.as_ref().and_then(|(_, c)| *c);
@@ -368,13 +407,184 @@ fn load_selfhost() -> Selfhost {
     }
 }
 
+/// The seed of the selfhost sources as they are now, which `build.rs`
+/// writes for the browser playground (spec/typed.md §6.59): their trees and
+/// the prom checker's types for them, from which they are lowered when they
+/// first run, on the dynamic VM ([`engine`]).
+#[cfg(target_arch = "wasm32")]
+static SEED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/selfhost.seed"));
+
+/// How deep the selfhost programs' flows may run each other in the browser
+/// playground: as deep as anywhere else (`MAX_DEPTH` in `src/runtime.rs`
+/// outside WebAssembly), so that a program nested too deeply for the prom
+/// checker is too deep where it is for `prom check`, rather than the 250
+/// levels a program's own flows get there. Measured in Chrome, the dynamic
+/// VM runs the prom checker on programs nested more than ten times deeper
+/// than that before the stack runs out (spec/typed.md §6.59, `playground/test-depth.sh`).
+#[cfg(target_arch = "wasm32")]
+pub const SELFHOST_MAX_DEPTH: usize = 1000;
+
+/// In the browser playground, the selfhost programs of the seed built into
+/// it ([`SEED`]).
+#[cfg(target_arch = "wasm32")]
+fn load_selfhost() -> Selfhost {
+    linking::Seed::read(SEED)
+        .and_then(|seed| seed.selfhost())
+        .unwrap_or_else(|e| panic!("the selfhost programs built into the playground: {e}"))
+}
+
+/// The types lowering takes, in the browser playground, for a project
+/// whose check gave none: one with errors, which is never run, so none.
+#[cfg(target_arch = "wasm32")]
+fn types_again(_: &Project) -> crate::types::Types {
+    crate::types::Types::default()
+}
+
+/// A project held in memory ([`project::from_memory`]), read and checked
+/// by the front end written in prom (spec/typed.md §6.59): the browser
+/// playground's, where there are no threads, no files and no cache. The
+/// Rust lexer and parser read none of its files: the prom lexer, parser
+/// and checker read and check them in one run of `checker.check_sources`,
+/// the tree of every module is the prom parser's, read back into the Rust
+/// tree, and the types lowering takes are the prom checker's, as for
+/// `load_typed_then`. Gives the project and the document of `prom check
+/// --json`; the trees are there when the document has no errors.
+pub fn load_memory(files: &[(&str, &str)]) -> (Project, Result<Json, String>) {
+    let (mut project, earlier) =
+        project::from_memory_cached(files, &ParseCache::unread(), Path::new(""));
+    let out = check_memory(&project, &earlier);
+    let doc = out.and_then(|(doc, reads, typing)| {
+        let errors = doc["errors"].as_u64().unwrap_or(0);
+        if reads.len() != project.modules.len() {
+            return Err("the prom parser read fewer files than the project has".into());
+        }
+        let sources = &project.sources;
+        for (m, read) in project.modules.iter_mut().zip(&reads) {
+            match tree_of(sources.get(m.file), m.file, read) {
+                Ok(tree) => m.ast = Arc::new(tree).into(),
+                // As in `load_typed_then`: a file with syntax errors is
+                // never run.
+                Err(_) if errors > 0 => {}
+                Err(e) => return Err(format!("cannot read the tree of {}: {e}", m.rel)),
+            }
+        }
+        project.shapes.clear_types();
+        project.shapes.type_with(prom_types);
+        if errors == 0
+            && let Some(typing) = typing
+        {
+            project.shapes.give_typing(typing);
+        }
+        Ok(doc)
+    });
+    (project, doc)
+}
+
+/// The tokens of `source` as the prom lexer reads it (`lexer.tokens_of`),
+/// each with its place in the text ([`crate::ast_read::spanned`]): what the
+/// browser playground colors a file by (spec/typed.md §6.59).
+pub fn tokens(source: &str) -> Result<Vec<crate::ast_read::Spanned>, String> {
+    let out = run_once(
+        selfhost().lexer,
+        "tokens_of",
+        vec![("source", Value::text(source))],
+    )?;
+    let file = SourceFile::new(Default::default(), source.to_string());
+    crate::ast_read::spanned(&file, &out)
+}
+
+/// Runs the flow `flow` of the selfhost module `m` once, on this thread
+/// (the run starts one of its own with a large stack where there are
+/// threads, [`Runtime::run`]), with values this module builds itself, as
+/// `Session::run` does but without a session: [`load_memory`] and
+/// [`tokens`], for the browser playground.
+fn run_once(m: usize, flow: &str, inputs: Vec<(&str, Value)>) -> Result<Value, String> {
+    let sh = selfhost();
+    let mut rt = runtime(sh.project);
+    rt.trusted = true;
+    // As deep as `prom` lets them go, not the playground's 250 levels for
+    // a program's own flows (a build that measures how deep a browser
+    // goes lets them go as deep as it lets those).
+    #[cfg(target_arch = "wasm32")]
+    {
+        rt.max_depth = rt.max_depth.max(SELFHOST_MAX_DEPTH);
+    }
+    let f = rt
+        .flow(m, flow)
+        .ok_or_else(|| format!("the selfhost project has no flow {flow}"))?;
+    let inputs = inputs
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect::<HashMap<_, _>>();
+    rt.run(m, f, inputs).map_err(|h| match h {
+        Halt::Stop(m) | Halt::Error(m) | Halt::NeedsAi(m) => m,
+    })
+}
+
+/// [`load_memory`]'s check: one run of `checker.check_sources`
+/// ([`run_once`]), asked for what the prom parser read of
+/// every module and for the types lowering takes. The project's files are
+/// those it holds.
+fn check_memory(
+    p: &Project,
+    earlier: &[Diagnostic],
+) -> Result<(Json, Vec<Value>, Option<Value>), String> {
+    let files = p
+        .sources
+        .files()
+        .map(|(_, f)| file_value(&p.root, &f.path))
+        .collect();
+    let sources = p
+        .modules
+        .iter()
+        .map(|m| {
+            record(vec![
+                ("name", Value::text(m.rel.as_str())),
+                ("short", Value::text(m.short.as_str())),
+                ("file", Value::text(relative(&p.root, &m.path))),
+                ("source", Value::text(p.sources.get(m.file).text.as_ref())),
+            ])
+        })
+        .collect();
+    let input = project_record(p, earlier, "", vec![], Some(files), true);
+    let out = run_once(
+        selfhost().checker,
+        "check_sources",
+        vec![
+            ("project", input),
+            ("sources", Value::list(sources)),
+            ("give_reads", Value::Bool(true)),
+            ("hold", Value::Bool(false)),
+        ],
+    )?;
+    let Value::Record(out) = out else {
+        return Err("check_sources gives a record".into());
+    };
+    let report = out
+        .get("report")
+        .cloned()
+        .unwrap_or(Value::Missing)
+        .to_json();
+    let reads = match out.get("reads") {
+        Some(Value::List(l)) => l.iter().cloned().collect(),
+        _ => vec![],
+    };
+    let typing = match out.get("typing") {
+        Some(Value::Missing) | None => None,
+        Some(t) => Some(t.clone()),
+    };
+    Ok((report, reads, typing))
+}
+
 /// What a declaration [`Selfhost::decl_of`] looks for is.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DeclKind {
     Flow = 0,
     Record = 1,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Selfhost {
     /// The place among the declarations of module `m` of the flow or
     /// record `name`: from the names linked into prom when the program is,
@@ -413,6 +623,7 @@ impl Ai for NoAi {
 }
 
 /// Run `f` on a thread with [`STACK_BYTES`] of stack, and give its result.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn on_large_stack<T: Send>(f: impl FnOnce() -> T + Send) -> T {
     std::thread::scope(|scope| {
         let run = std::thread::Builder::new()
@@ -433,10 +644,12 @@ pub fn on_large_stack<T: Send>(f: impl FnOnce() -> T + Send) -> T {
 /// Whether this thread has [`STACK_BYTES`] of stack: one
 /// [`on_large_stack`] started, or the one that checks a project for
 /// `prom check --selfhost`.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn on_large_stack_now() -> bool {
     LARGE_STACK.get()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 thread_local! {
     /// Whether this thread is one [`on_large_stack`] started: the selfhost
     /// programs run on it as they are, without a thread of their own.
@@ -448,6 +661,7 @@ thread_local! {
 /// [`cache::hash128`] of each path and text of [`SOURCES`], as `u64`,
 /// worked out by `build.rs` from the same files (`PROM_SELFHOST_SOURCES_HASH`)
 /// rather than over 400 KB at the start of every `--selfhost` run.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn sources_hash() -> u64 {
     const HASH: u64 = match u64::from_str_radix(env!("PROM_SELFHOST_SOURCES_HASH"), 16) {
         Ok(h) => h,
@@ -466,6 +680,7 @@ pub fn sources_hash() -> u64 {
 /// the checker as typed values, never made `Value`s in between; only what
 /// the session keeps is given back to Rust. A session made by
 /// [`Session::once`] keeps nothing, so nothing is given back at all.
+#[cfg(not(target_arch = "wasm32"))]
 pub struct Session {
     read: HashMap<String, Value>,
     disk: Option<SelfhostCache>,
@@ -488,6 +703,7 @@ pub struct Session {
 /// selfhost programs are made ready on another ([`front_end`], spec/typed.md
 /// §6.51): what the cache keeps typed of its files, for a check that loads
 /// them, and every file under its folder ([`all_files`]).
+#[cfg(not(target_arch = "wasm32"))]
 struct ReadAhead {
     typed: Option<Arc<EntriesAhead>>,
     files: Vec<Value>,
@@ -506,6 +722,7 @@ struct ReadAhead {
 /// it and the thread that checks the project then each read or load the
 /// next entry left ([`EntriesAhead::work`]), so that they are loaded on two
 /// threads.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 struct EntriesAhead {
     state: std::sync::Mutex<AheadState>,
@@ -513,6 +730,7 @@ struct EntriesAhead {
     cache: OnceLock<SelfhostCache>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 struct AheadState {
     /// The modules' texts, as told.
@@ -540,6 +758,7 @@ struct AheadState {
 }
 
 /// The project's entry read ahead ([`EntriesAhead::guess`]).
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 enum Guess {
     /// Not looked for yet.
@@ -554,6 +773,7 @@ enum Guess {
 }
 
 /// An entry to read and load ([`EntriesAhead`]), of a generation.
+#[cfg(not(target_arch = "wasm32"))]
 enum Task {
     /// The entry of the module at this place, of this text.
     Read(u32, usize, String),
@@ -561,6 +781,7 @@ enum Task {
     Load(u32, usize, Arc<cache::Payload>, std::ops::Range<usize>),
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl project::Tell for EntriesAhead {
     fn root(&self, target: &Path, root: &Path) {
         self.state().found = Some((root.to_path_buf(), target.to_string_lossy().into_owned()));
@@ -575,6 +796,7 @@ impl project::Tell for EntriesAhead {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl EntriesAhead {
     fn state(&self) -> std::sync::MutexGuard<'_, AheadState> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
@@ -742,6 +964,7 @@ impl EntriesAhead {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Default for Session {
     fn default() -> Self {
         Session {
@@ -756,6 +979,7 @@ impl Default for Session {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Session {
     /// A session that keeps what the prom parser gives in memory.
     pub fn new() -> Self {
@@ -1250,6 +1474,7 @@ impl Session {
 
 /// What is written to `.prom-cache/selfhost-typed/` for a file: a read
 /// given back as a `Value`, or the one taken typed at this place.
+#[cfg(not(target_arch = "wasm32"))]
 enum Write<'a> {
     Value(&'a Value),
     Taken(usize),
@@ -1258,6 +1483,7 @@ enum Write<'a> {
 /// What the typed engines load what `.prom-cache/selfhost-typed/` keeps
 /// with, and write it with: the type of `parser.file_read`, the layouts of
 /// the selfhost program and their fingerprint ([`image::fingerprint`]).
+#[cfg(not(target_arch = "wasm32"))]
 struct TypedReads {
     t: TypeId,
     fp: u64,
@@ -1266,11 +1492,13 @@ struct TypedReads {
 
 /// The [`TypedReads`] of the process, made once the selfhost programs are
 /// ready (waiting for them when they are being made).
+#[cfg(not(target_arch = "wasm32"))]
 fn typed_reads() -> Option<&'static TypedReads> {
     static MADE: OnceLock<Option<TypedReads>> = OnceLock::new();
     MADE.get_or_init(TypedReads::new).as_ref()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl TypedReads {
     /// Waits for the layouts of the selfhost program.
     fn new() -> Option<TypedReads> {
@@ -1348,6 +1576,7 @@ fn project_record(
 /// prom lexer, parser and checker, on a thread with a large stack. Gives the
 /// project (its sources, to show the problems) and the document of
 /// `prom check --json`. `shown_root` says how to show the project's folder.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn check(
     target: &Path,
     shown_root: impl Fn(&Project) -> String,
@@ -1360,6 +1589,7 @@ pub fn check(
 /// the file has not changed (`crate::cache`). The native engines keep the
 /// machine code of the selfhost programs in the user's cache either way
 /// ([`cache::user_dir`]). The document is the same either way.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn check_cached(
     target: &Path,
     shown_root: impl Fn(&Project) -> String,
@@ -1378,6 +1608,7 @@ pub fn check_cached(
 /// parser's. Gives the project and the document of `prom check --json`;
 /// the trees are there when the document has no errors. The Rust lexer and
 /// parser read no file of the project.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn load_cached(
     target: &Path,
     shown_root: impl Fn(&Project) -> String,
@@ -1390,6 +1621,7 @@ pub fn load_cached(
 /// loaded, before it is checked (on this thread): `prom run` starts
 /// reading the project's typed program from its cache then, as with the
 /// Rust front end (spec/typed.md §6.36).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn load_cached_then(
     target: &Path,
     shown_root: impl Fn(&Project) -> String,
@@ -1407,6 +1639,7 @@ pub fn load_cached_then(
 /// will read its typed program from the project's cache and lower nothing.
 /// When it gives none and a flow is lowered all the same, the prom checker
 /// works them out then.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn load_typed_then(
     target: &Path,
     shown_root: impl Fn(&Project) -> String,
@@ -1451,8 +1684,11 @@ fn prom_types(p: &Project) -> crate::types::Types {
     let Some(typing) = p.shapes.take_typing() else {
         return types_again(p);
     };
+    // No clock in WebAssembly without a host.
+    #[cfg(not(target_arch = "wasm32"))]
     let started = std::time::Instant::now();
     let types = crate::prom_types::types(p, &typing);
+    #[cfg(not(target_arch = "wasm32"))]
     if std::env::var_os("PROM_TYPED_STATS").is_some() {
         eprintln!(
             "typed: the prom checker's types read in {} us",
@@ -1474,6 +1710,7 @@ fn prom_types(p: &Project) -> crate::types::Types {
 /// written in prom, when its check gave none: the prom checker run again on
 /// it, asked for them (spec/typed.md §6.56). Each file is read by the prom
 /// parser again, or taken from the project's cache.
+#[cfg(not(target_arch = "wasm32"))]
 fn types_again(p: &Project) -> crate::types::Types {
     let out = on_large_stack(|| {
         let mut s = match p.in_memory {
@@ -1501,6 +1738,7 @@ fn types_again(p: &Project) -> crate::types::Types {
 /// these trees (a file with syntax errors, whose trees may differ). What
 /// the prom parser reads of each file is kept in the project's cache, as
 /// for `prom check`, and taken from there when the file has not changed.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn types_of(p: &Project) -> Option<crate::types::Types> {
     on_large_stack(|| {
         let mut s = match p.in_memory {
@@ -1523,11 +1761,13 @@ fn no_types(e: &str) {
 }
 
 /// The tree of each module of a project, in order.
+#[cfg(not(target_arch = "wasm32"))]
 type Trees = Vec<Result<crate::ast::File, String>>;
 
 /// What [`front_end`] gives of a project: the document of `prom check
 /// --json`, the trees of its modules, and what the check gave of the types
 /// lowering takes, when it was asked for them.
+#[cfg(not(target_arch = "wasm32"))]
 type Checked = (Json, Trees, Option<Value>);
 
 /// What the thread that loads the project hands to the one that checks
@@ -1536,6 +1776,7 @@ type Checked = (Json, Trees, Option<Value>);
 /// to give back what the prom parser read of each file (the trees of the
 /// project were wanted and not found in its cache, [`KeptTrees`]), and
 /// whether it is to give the types lowering takes (spec/typed.md §6.56).
+#[cfg(not(target_arch = "wasm32"))]
 type Given = (Project, Vec<Diagnostic>, String, ReadAhead, bool, bool);
 
 /// The trees the prom parser gives for the files of a project, read back
@@ -1547,12 +1788,14 @@ type Given = (Project, Vec<Diagnostic>, String, ReadAhead, bool, bool);
 /// `prom check`, from what the cache keeps typed, giving nothing back but
 /// its report. The key has the hash of the selfhost sources, so a tree is
 /// only ever the prom parser's.
+#[cfg(not(target_arch = "wasm32"))]
 struct KeptTrees {
     path: std::path::PathBuf,
     key: String,
     all: String,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl KeptTrees {
     fn new(p: &Project) -> Self {
         let mut all = String::new();
@@ -1613,6 +1856,7 @@ impl KeptTrees {
 /// while the project is checked), else read back from what the check
 /// gives ([`tree_of`]), and then kept there. `loaded` is called with the
 /// project once it is loaded, on this thread.
+#[cfg(not(target_arch = "wasm32"))]
 fn front_end(
     target: &Path,
     shown_root: impl Fn(&Project) -> String,
@@ -1742,6 +1986,7 @@ fn front_end(
 
 /// The prom parser's tree of every module of `p`, read again, without a
 /// cache: when the trees kept for its texts were found damaged.
+#[cfg(not(target_arch = "wasm32"))]
 fn read_trees(p: &Project) -> Result<Trees, String> {
     on_large_stack(|| {
         let mut s = Session::once();
@@ -1970,7 +2215,6 @@ pub fn differences(want: &Json, got: &Json) -> Option<String> {
 /// next build may start from. The Rust lexer, parser and checker never run
 /// there (`prom-stage0` stops if they are reached).
 #[doc(hidden)]
-#[cfg(not(target_arch = "wasm32"))]
 pub mod linking {
     use super::*;
     use crate::ast::File;
@@ -2003,6 +2247,7 @@ pub mod linking {
     /// ([`cache::bytes::sum`], eight bytes, least significant first).
     /// Numbers are LEB128 and texts UTF-8, so the seed is the same bytes on
     /// every machine.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn write_seed(p: &Project, typing: &Value) -> Result<Vec<u8>, String> {
         let mut w = cache::bytes::Writer::default();
         w.str(SEED_MAGIC);
@@ -2032,6 +2277,7 @@ pub mod linking {
 
     /// The module of `p` whose file is the `at`th of [`SOURCES`]: the
     /// selfhost project numbers its files so.
+    #[cfg(not(target_arch = "wasm32"))]
     fn module_of(p: &Project, at: usize) -> Result<&project::Module, String> {
         p.modules
             .iter()
@@ -2116,35 +2362,45 @@ pub mod linking {
             p.shapes.set_checked(types);
             Ok(Box::leak(Box::new(p)))
         }
+
+        /// The selfhost programs of the seed ([`Seed::project`]): those that
+        /// run while prom is built, and in the browser playground
+        /// (spec/typed.md §6.59).
+        pub(crate) fn selfhost(&self) -> Result<Selfhost, String> {
+            let project = self.project()?;
+            let at = |rel: &str| {
+                project
+                    .modules
+                    .iter()
+                    .position(|m| m.rel == rel)
+                    .ok_or_else(|| format!("the seed's project has no module {rel}"))
+            };
+            Ok(Selfhost {
+                project,
+                lexer: at("/lexer")?,
+                parser: at("/parser")?,
+                checker: at("/checker")?,
+                names: None,
+                problems: vec![],
+            })
+        }
     }
 
     /// The selfhost programs the selfhost project's sources ([`SOURCES`])
     /// are read by while prom is built: those of a seed ([`Seed::project`]).
+    #[cfg(not(target_arch = "wasm32"))]
     static SEEDED: std::sync::Mutex<Option<&'static Selfhost>> = std::sync::Mutex::new(None);
 
     /// The selfhost programs [`run_seed`] made the ones that run, if any.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn seeded() -> Option<&'static Selfhost> {
         *SEEDED.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Makes the selfhost programs of `seed` the ones that run from now on.
+    #[cfg(not(target_arch = "wasm32"))]
     fn run_seed(seed: &Seed) -> Result<(), String> {
-        let project = seed.project()?;
-        let at = |rel: &str| {
-            project
-                .modules
-                .iter()
-                .position(|m| m.rel == rel)
-                .ok_or_else(|| format!("the seed's project has no module {rel}"))
-        };
-        let sh = Selfhost {
-            project,
-            lexer: at("/lexer")?,
-            parser: at("/parser")?,
-            checker: at("/checker")?,
-            names: None,
-            problems: vec![],
-        };
+        let sh = seed.selfhost()?;
         *SEEDED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::leak(Box::new(sh)));
         Ok(())
     }
@@ -2155,6 +2411,7 @@ pub mod linking {
     /// the prom checker gives of the types lowering takes for it
     /// (`checked.typing`). An error with the problems found when it has
     /// any.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn read_sources() -> Result<(Project, Value), String> {
         let (mut p, problems) =
             project::from_memory_cached(SOURCES, &ParseCache::unread(), Path::new(""));
@@ -2182,6 +2439,7 @@ pub mod linking {
     }
 
     /// The target prom is being built for, as cargo tells `build.rs`.
+    #[cfg(not(target_arch = "wasm32"))]
     pub struct Target<'a> {
         pub triple: &'a str,
         /// `CARGO_CFG_TARGET_FEATURE`, split.
@@ -2201,6 +2459,7 @@ pub mod linking {
     /// code (or no image) when there is not. And the seed of the selfhost
     /// sources as they are now ([`write_seed`]), which the next build may
     /// start from (`scripts/refresh-seed.sh`).
+    #[cfg(not(target_arch = "wasm32"))]
     pub struct Built {
         pub trees: Vec<u8>,
         pub image: Vec<u8>,
@@ -2215,6 +2474,7 @@ pub mod linking {
     /// fields and options are for. What the program says instead (the
     /// flows' bodies and types) is left out. Empty if it cannot be kept
     /// (never), and the file is then read when prom runs.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn declarations(file: FileId, tree: &File) -> Vec<u8> {
         // A copy of the tree, through its bytes.
         let Some((mut tree, _)) = cache::ast_codec::encode(file, tree, &[])
@@ -2249,6 +2509,7 @@ pub mod linking {
     /// The flows and records of `tree`, in the order of its declarations:
     /// how many, then for each its kind ([`DeclKind`]), its place among the
     /// declarations and its name ([`Selfhost::decl_of`]).
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn names(tree: &File) -> Vec<u8> {
         let named: Vec<(DeclKind, usize, &str)> = tree
             .decls
@@ -2274,6 +2535,7 @@ pub mod linking {
     /// the prom parser), in the format of [`ParseCache::prebuilt`]: for
     /// each file, its text and the bytes of its tree in parts of about 16
     /// KB (`ast_codec::encode_parts`), decoded on threads.
+    #[cfg(not(target_arch = "wasm32"))]
     fn trees(p: &Project) -> Vec<u8> {
         let mut entries = vec![];
         for (at, (path, text)) in SOURCES.iter().enumerate() {
@@ -2303,6 +2565,7 @@ pub mod linking {
     /// The engine the seed's selfhost programs run on while prom is built:
     /// the typed VM, on a 64-bit little-endian machine (where it lays out
     /// values); elsewhere the dynamic one.
+    #[cfg(not(target_arch = "wasm32"))]
     fn seed_engine() -> Engine {
         match cfg!(target_pointer_width = "64") && cfg!(target_endian = "little") {
             true => Engine::Vm,
@@ -2311,6 +2574,7 @@ pub mod linking {
     }
 
     /// Where two seeds first differ, for a fixed point not reached.
+    #[cfg(not(target_arch = "wasm32"))]
     fn first_difference(a: &[u8], b: &[u8]) -> String {
         let at = a
             .iter()
@@ -2332,6 +2596,7 @@ pub mod linking {
     /// sources, and must read them the same, byte for byte (stage 1 and 2
     /// the same). An error (the build stops) when the seed cannot be read
     /// or cannot read the selfhost sources.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn build(target: &Target, seed: &[u8], fixed_point: bool) -> Result<Built, String> {
         let started = std::time::Instant::now();
         let mut notes = vec![];

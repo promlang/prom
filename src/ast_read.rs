@@ -53,6 +53,47 @@ pub fn read(source: &SourceFile, id: FileId, tokens: &Json, tree: &Json) -> R<Fi
     Ok(File { decls })
 }
 
+/// A token of a file as the prom lexer gives it (the `prom tokens` format,
+/// `spec/tokens.md`), with where it starts and ends in the file's text, in
+/// bytes, as the Rust lexer's spans do: what the browser playground colors
+/// a file by (spec/typed.md §6.59).
+pub struct Spanned {
+    /// `keyword`, `symbol`, `name`, `text`, `integer`, `number`, `prompt`,
+    /// `newline`, `indent`, `dedent` or `eof`.
+    pub kind: &'static str,
+    /// What the token means (the `text` of the format).
+    pub text: String,
+    pub start: usize,
+    pub end: usize,
+}
+
+/// The `tokens` of `source` (the prom lexer's, in the `prom tokens`
+/// format) with their places in its text ([`Spanned`]).
+pub fn spanned(source: &SourceFile, tokens: &Json) -> R<Vec<Spanned>> {
+    let r = Reader::new(source, FileId(0), tokens)?;
+    Ok(r.all
+        .into_iter()
+        .map(|t| Spanned {
+            kind: match t.kind {
+                Kind::Keyword => "keyword",
+                Kind::Symbol => "symbol",
+                Kind::Name => "name",
+                Kind::Text => "text",
+                Kind::Integer => "integer",
+                Kind::Number => "number",
+                Kind::Prompt => "prompt",
+                Kind::Newline => "newline",
+                Kind::Indent => "indent",
+                Kind::Dedent => "dedent",
+                Kind::Eof => "eof",
+            },
+            text: t.text,
+            start: t.start,
+            end: t.end,
+        })
+        .collect())
+}
+
 struct Reader<'a> {
     source: &'a SourceFile,
     id: FileId,

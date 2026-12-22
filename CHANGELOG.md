@@ -8,6 +8,19 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Changed
 
+- The browser playground reads, checks and colors programs with the front
+  end written in prom, as `prom` does (PROM-141, M9 T59; spec/typed.md
+  §6.59). Check, Test, Run and the editor's colors no longer use the Rust
+  lexer, parser or checker, which now stop the playground if they are ever
+  reached. Its diagnostics are those of `prom check`, in the same order (on
+  five of 150 programs compared, two problems at the same place used to
+  come the other way round); everything else it shows is unchanged.
+  Programs nested too deeply for the checker (about 200 blocks) get the
+  error `prom check` gives. The module carries the selfhost programs' trees
+  and types and grows from 1.6 to 3.0 MB (660 to 1,167 KB compressed with
+  gzip); the first check takes about 60 ms while it loads them, each one
+  after that 1 to 3 ms.
+
 - Building prom no longer uses the Rust lexer, parser or checker (PROM-138,
   M9 T57; spec/typed.md §6.57). The selfhost programs are compiled by
   themselves: `build.rs` starts from a seed kept in the repository

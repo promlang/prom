@@ -1,9 +1,11 @@
 //! Syntax highlighting from the real lexer.
 //!
-//! [`spans`] lexes a file with `prom::lexer` and returns what to color and
-//! where, so the playground editor and the website's code blocks use exactly
-//! the rules of `spec/tokens.md`: keywords, strings and their escapes,
-//! numbers, comments, and the verbatim prompt blocks under `ask ...:`.
+//! [`spans`] lexes a file with the prom lexer (`selfhost/lexer.prom`, the
+//! one `prom` reads programs with, spec/typed.md §6.59) and returns what to
+//! color and where, so the playground editor and the website's code blocks
+//! use exactly the rules of `spec/tokens.md`: keywords, strings and their
+//! escapes, numbers, comments, and the verbatim prompt blocks under
+//! `ask ...:`.
 //!
 //! Contextual words (`as`, `gives`, `answer`, `one of`, `with`, `to`, ...;
 //! core.md §9) are `name` tokens to the lexer. They are colored as keywords
@@ -13,8 +15,56 @@
 //! after `as`, `gives`, `answer is`, `list of`, and in `field: type` lines;
 //! `list of` itself too.
 
-use prom::lexer::{self, Kw, Tok, Token};
-use prom::span::FileId;
+use prom::ast_read::Spanned as Token;
+use prom::selfhost;
+
+/// What a token is, for coloring: its kind as the prom lexer gives it
+/// (`spec/tokens.md`), with the word or symbol where it matters.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Tok<'t> {
+    /// A keyword, as written.
+    Kw(&'t str),
+    /// A name.
+    Ident(&'t str),
+    Str,
+    Num,
+    /// A prompt block; `false` for the empty one of an `ask` without one.
+    Prompt(bool),
+    /// A symbol, as written: `,`, `:`, `(`, ...
+    Sym(&'t str),
+    Newline,
+    Indent,
+    Dedent,
+    Eof,
+}
+
+/// What `t` is ([`Tok`]).
+fn tok(t: &Token) -> Tok<'_> {
+    match t.kind {
+        "keyword" => Tok::Kw(&t.text),
+        "name" => Tok::Ident(&t.text),
+        "text" => Tok::Str,
+        "integer" | "number" => Tok::Num,
+        "prompt" => Tok::Prompt(!t.text.is_empty()),
+        "newline" => Tok::Newline,
+        "indent" => Tok::Indent,
+        "dedent" => Tok::Dedent,
+        "eof" => Tok::Eof,
+        _ => Tok::Sym(&t.text),
+    }
+}
+
+/// The words reserved for future use (spec/stability.md): keyword tokens
+/// that are an error.
+fn reserved(word: &str) -> bool {
+    matches!(word, "break" | "ensure" | "wait")
+}
+
+/// The tokens of `src`: none when the prom lexer fails (never, but for a
+/// bug in it), and the file is shown plain.
+fn lex(src: &str) -> Vec<Token> {
+    selfhost::tokens(src).unwrap_or_default()
+}
 
 /// What a span is. The number is what the page receives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,24 +120,24 @@ pub struct Span {
 /// The colored ranges of `src`, in order, not overlapping. Text between them
 /// (names, symbols, white space) is shown plain.
 pub fn spans(src: &str) -> Vec<Span> {
-    let (tokens, _) = lexer::lex(FileId(0), src);
+    let tokens = lex(src);
     let contextual = contextual_words(&tokens);
     let mut out = vec![];
     let mut pos = 0;
     for (i, t) in tokens.iter().enumerate() {
-        let (start, end) = (t.span.start as usize, t.span.end as usize);
+        let (start, end) = (t.start, t.end);
         if start > pos {
             gap(src, pos, start, &mut out);
         }
-        let class = match &t.tok {
-            Tok::Kw(k) if k.is_reserved() => Some(Class::Reserved),
+        let class = match tok(t) {
+            Tok::Kw(k) if reserved(k) => Some(Class::Reserved),
             Tok::Kw(_) => Some(Class::Keyword),
-            Tok::Str(_) => {
+            Tok::Str => {
                 string(src, start, end, &mut out);
                 None
             }
-            Tok::Int(_) | Tok::Float(_) => Some(Class::Number),
-            Tok::Prompt(_) => Some(Class::Prompt),
+            Tok::Num => Some(Class::Number),
+            Tok::Prompt(true) => Some(Class::Prompt),
             Tok::Ident(_) => contextual[i],
             _ => None,
         };
@@ -218,7 +268,7 @@ fn contextual_words(tokens: &[Token]) -> Vec<Option<Class>> {
     // One logical line at a time, without layout tokens.
     let mut line: Vec<usize> = vec![];
     for (i, t) in tokens.iter().enumerate() {
-        match t.tok {
+        match tok(t) {
             Tok::Indent | Tok::Dedent | Tok::Prompt(_) => {}
             Tok::Newline | Tok::Eof => {
                 classify_line(tokens, &line, &mut out);
@@ -231,43 +281,43 @@ fn contextual_words(tokens: &[Token]) -> Vec<Option<Class>> {
 }
 
 fn classify_line(tokens: &[Token], line: &[usize], out: &mut [Option<Class>]) {
-    let tok = |j: usize| line.get(j).map(|&k| &tokens[k].tok);
+    let tok = |j: usize| line.get(j).map(|&k| tok(&tokens[k]));
     let word = |j: usize| match tok(j) {
-        Some(Tok::Ident(s)) => Some(s.as_str()),
+        Some(Tok::Ident(s)) => Some(s),
         _ => None,
     };
-    let kw = |j: usize, k: Kw| tok(j) == Some(&Tok::Kw(k));
+    let kw = |j: usize, k: &str| tok(j) == Some(Tok::Kw(k));
     let is_name = |j: usize| matches!(tok(j), Some(Tok::Ident(_)));
-    let first = |k: Kw| kw(0, k);
+    let first = |k: &str| kw(0, k);
     let mut ctx = vec![false; line.len()];
 
     for i in 0..line.len() {
         let Some(w) = word(i) else { continue };
         let prev = |n: usize| i.checked_sub(n).and_then(&tok);
         let prev_word = |n: usize| i.checked_sub(n).and_then(&word);
-        let after_comma = prev(1) == Some(&Tok::Comma);
+        let after_comma = prev(1) == Some(Tok::Sym(","));
         let yes = match w {
             // `message as text`, `use billing as b`
-            "as" => i > 0 && is_name(i - 1) && (is_name(i + 1) || kw(i + 1, Kw::Yes)),
+            "as" => i > 0 && is_name(i - 1) && (is_name(i + 1) || kw(i + 1, "yes")),
             // `, gives text`, `, using fast`, `email: text, optional`
             "gives" | "using" => after_comma,
             "optional" => {
-                after_comma && matches!(tok(i + 1), None | Some(Tok::Comma) | Some(Tok::Str(_)))
+                after_comma && matches!(tok(i + 1), None | Some(Tok::Sym(",")) | Some(Tok::Str))
             }
             // `, answer is ...`
-            "answer" => after_comma && kw(i + 1, Kw::Is),
+            "answer" => after_comma && kw(i + 1, "is"),
             // `is one of`, `list of`
-            "one" => i > 0 && kw(i - 1, Kw::Is) && word(i + 1) == Some("of"),
+            "one" => i > 0 && kw(i - 1, "is") && word(i + 1) == Some("of"),
             "list" => word(i + 1) == Some("of") && tok(i + 2).is_some(),
             "of" => matches!(prev_word(1), Some("one" | "list")) && ctx[i - 1],
             // `ask topic about ticket`
-            "about" => first(Kw::Ask) && i == 2,
+            "about" => first("ask") && i == 2,
             // `finish with`, `stop with`, `, with prices`, `run x with y: 1`
             "with" => {
                 after_comma
-                    || matches!(prev(1), Some(Tok::Kw(Kw::Finish | Kw::Stop)))
+                    || matches!(prev(1), Some(Tok::Kw("finish" | "stop")))
                     || (i > 0
-                        && (is_name(i - 1) || prev(1) == Some(&Tok::RParen))
+                        && (is_name(i - 1) || prev(1) == Some(Tok::Sym(")")))
                         && (0..i).any(|j| word(j) == Some("run") && ctx[j]))
             }
             // `hand over to`
@@ -277,41 +327,39 @@ fn classify_line(tokens: &[Token], line: &[usize], out: &mut [Option<Class>]) {
                 (prev_word(1) == Some("over") && ctx[i - 1])
                     // `set x to`, `add x to`, `add to list:`; the first `to`
                     // that is not the name being set
-                    || ((first(Kw::Set) || first(Kw::Add))
-                        && (i >= 2 || first(Kw::Add))
+                    || ((first("set") || first("add"))
+                        && (i >= 2 || first("add"))
                         && !(1..i).any(|j| ctx[j] && word(j) == Some("to"))
-                        && !(i == 1 && first(Kw::Set)))
+                        && !(i == 1 && first("set")))
                     // `for each n from 1 to 10`
-                    || (first(Kw::For) && (0..i).any(|j| ctx[j] && word(j) == Some("from")))
+                    || (first("for") && (0..i).any(|j| ctx[j] && word(j) == Some("from")))
             }
             // `for each x in`, `for each n from`
-            "each" => i > 0 && kw(i - 1, Kw::For),
-            "in" => first(Kw::For) && word(1) == Some("each") && i == 3,
+            "each" => i > 0 && kw(i - 1, "for"),
+            "in" => first("for") && word(1) == Some("each") && i == 3,
             "from" => {
-                (first(Kw::For) && word(1) == Some("each") && i == 3)
-                    || (first(Kw::Knowledge) && i == 2)
+                (first("for") && word(1) == Some("each") && i == 3)
+                    || (first("knowledge") && i == 2)
             }
             // `set r to run billing.handle`, `run x with ...`
             "run" => {
                 is_name(i + 1)
                     && match prev(1) {
                         None => true,
-                        Some(Tok::LParen | Tok::LBracket | Tok::Comma | Tok::Colon) => true,
-                        Some(Tok::Kw(Kw::And | Kw::Or | Kw::Not | Kw::Is | Kw::If)) => true,
-                        Some(Tok::Ident(s)) => {
-                            matches!(s.as_str(), "to" | "with" | "in") && ctx[i - 1]
-                        }
+                        Some(Tok::Sym("(" | "[" | "," | ":")) => true,
+                        Some(Tok::Kw("and" | "or" | "not" | "is" | "if")) => true,
+                        Some(Tok::Ident(s)) => matches!(s, "to" | "with" | "in") && ctx[i - 1],
                         _ => false,
                     }
             }
             // `pretend account is office then software`
-            "then" => first(Kw::Pretend) && i > 1,
+            "then" => first("pretend") && i > 1,
             // `expect steps: ...`
-            "steps" => i > 0 && kw(i - 1, Kw::Expect),
+            "steps" => i > 0 && kw(i - 1, "expect"),
             // `repeat while ...`
-            "while" => i > 0 && kw(i - 1, Kw::Repeat),
+            "while" => i > 0 && kw(i - 1, "repeat"),
             // `ticket has:`
-            "has" => i == 1 && is_name(0) && tok(2) == Some(&Tok::Colon),
+            "has" => i == 1 && is_name(0) && tok(2) == Some(Tok::Sym(":")),
             _ => false,
         };
         if yes {
@@ -327,10 +375,10 @@ fn classify_line(tokens: &[Token], line: &[usize], out: &mut [Option<Class>]) {
         }
         if matches!(w, "text" | "number" | "integer") {
             let typed = match prev(1) {
-                Some(Tok::Ident(s)) => matches!(s.as_str(), "as" | "gives" | "of") && ctx[i - 1],
-                Some(Tok::Kw(Kw::Is)) => prev_word(2) == Some("answer") && ctx[i - 2],
+                Some(Tok::Ident(s)) => matches!(s, "as" | "gives" | "of") && ctx[i - 1],
+                Some(Tok::Kw("is")) => prev_word(2) == Some("answer") && ctx[i - 2],
                 // `email: text` in a record type
-                Some(Tok::Colon) => i == 2 && is_name(0),
+                Some(Tok::Sym(":")) => i == 2 && is_name(0),
                 _ => false,
             };
             if typed {
@@ -477,10 +525,9 @@ mod tests {
                 assert!(src.is_char_boundary(s.start) && src.is_char_boundary(s.end));
                 pos = s.end;
             }
-            let (tokens, _) = lexer::lex(FileId(0), &src);
-            let prompts = tokens
+            let prompts = lex(&src)
                 .iter()
-                .filter(|t| matches!(&t.tok, Tok::Prompt(p) if !p.is_empty()))
+                .filter(|t| tok(t) == Tok::Prompt(true))
                 .count();
             let colored = spans.iter().filter(|s| s.class == Class::Prompt).count();
             assert_eq!(prompts, colored, "{f:?}");

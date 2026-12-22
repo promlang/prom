@@ -11298,7 +11298,8 @@ built with a larger stack (`-zstack-size`, as `playground/build.rs` does
 for the main module) or by making their deepest recursion (nested values
 in the parser, the checker's walk of them) a loop, then
 `playground/test-depth.sh` measuring how deep a browser goes. Until then
-the playground calls the Rust checker as a library.
+the playground calls the Rust checker as a library. (Done in T59, otherwise
+than planned in places: §6.59.)
 
 **`prom tokens` and `prom ast`: kept.** They print the formats of
 `spec/tokens.md` and `spec/ast.md` from the Rust lexer and parser, the
@@ -11335,6 +11336,178 @@ without `native` and the playground's build. No `unsafe` changed.
 and the build checks ensure); no format of the cache changed (`prom-cache
 21`), the image's is still 4. `prom fmt` now writes `.prom-cache/` in the
 project it rewrites when it needs types, as `prom check` does.
+
+### 6.59. The browser playground on the front end written in prom, as built (T59, PROM-141)
+
+Since T58 the browser playground (`playground/`, `wasm32-unknown-unknown`)
+was the last place where programs were read and checked by the Rust lexer,
+parser and checker only (§6.58). T59 moves it: Check, Test, Run, the list
+of flows and the editor's colors all go through the lexer, parser and
+checker written in prom, as `prom` does, and the Rust lexer, parser and
+checker stop the module if they are ever reached.
+
+**What the module carries.** `build.rs` runs the seed for WebAssembly as
+for any other target (stage 1, §6.57: the seed's selfhost programs read the
+selfhost sources as they are now) and writes what was read as a seed,
+`selfhost.seed` in `OUT_DIR`: the trees of the selfhost sources and the
+prom checker's typing for them (1,542,806 bytes; the same bytes as
+`stage0/seed/selfhost.seed` while that is up to date). `src/selfhost.rs`
+includes it in a WebAssembly build only (`SEED`); a native build includes
+nothing of it. No typed program and no machine code are carried: both lay
+values out as a 64-bit machine does (§6.58). The texts of the selfhost
+sources stay in the seed: lowering reads them (the line of a `repeat while`
+is worked out when the loop is lowered), so a seed without them would stop
+there.
+
+Why trees and types rather than the lowered program (TIR) in a form for
+any target: the typed program's layouts, the TIR and the image change with
+almost every ticket (§6.57) and would need a 32-bit form of their own,
+while the trees and the typing log are what `build.rs` already makes, the
+same bytes on every machine; and the engine the selfhost programs run on
+in the browser (below) makes its own IR from the trees, in milliseconds.
+
+**How they run.** The first call that needs them reads the seed
+(`linking::Seed::read`, magic, format and checksum checked) and makes the
+selfhost project from it (`Seed::selfhost`, which the build script's
+`run_seed` now uses too): the files with their decoded trees, the typing
+read into `Types` (`prom_types::types`) and kept as the types lowering
+takes. Each flow is lowered when it first runs. They run on the dynamic VM
+(`vm-dyn`) whatever engine runs the program they read (`selfhost::engine`).
+
+The typed VM would check each program in about half the time once warm,
+but in WebAssembly it gives wrong results for the prom checker: on
+`examples/email-triage` every option of `answer is one of ...` gets E0207
+("`urgent` and `` both become `urgent` without accents"): `seen[s]` in
+`checker.check_slugs`, on a table of text that does not have `s`, gives an
+empty text where every 64-bit build gives `missing`; 11 of the 150 files
+compared below differ. The cause is not found yet (the same flows written
+as a program of their own, and every program of the comparison, run the
+same on the typed VM in the browser as before), so it may touch programs
+run on the typed VM there too; it is left for its own ticket, and the
+dynamic VM, which is to be removed one release after the typed one became
+the default (§6.9), must stay for the playground until it is fixed. The
+dynamic VM also starts sooner: it lowers in less time than the typed VM's
+TIR and checks takes (first check 66 ms against 258 ms in Node).
+
+**A file and its documents, checked** (`selfhost::load_memory`, used by
+every function of the playground): the project is made in memory with
+`ParseCache::unread` (no file is parsed), the problems found loading it
+(file names, `prom.toml`) are given to the prom checker as `earlier`, and
+one run of `checker.check_sources` gives the document of `prom check
+--json`, what the prom parser read of each module and the typing, as
+`Session::check_reading` does with its reads given back, without a cache,
+a session or a thread. The trees are read back into Rust trees
+(`ast_read`) and the types lowering takes are the prom checker's
+(`Shapes::type_with`, `give_typing`), as for `load_typed_then`. The files
+the checker looks for `knowledge` documents in are the project's own, those
+in memory, not the folder the playground runs in. The playground shows the
+document's diagnostics (`selfhost::diagnostics`) as before; the summary of
+flows comes from the document's modules. Where there are threads (the
+playground's own tests), the run starts one with a large stack, as every
+run does (`Runtime::run`).
+
+**Colors** (`selfhost::tokens`): the prom lexer's `tokens_of`, each token
+placed in the text by `ast_read::spanned`, the ends measured as `ast_read`
+measures them to read trees (span for span the Rust lexer's, §6.55).
+`playground/src/highlight.rs` works on those (a keyword or name by its
+text, a symbol by its characters) with the same rules as before.
+
+**Depth.** In WebAssembly a program's flows stop at 250 levels (§6.55). The
+prom checker takes about five levels for each block or bracket nested in
+the program it reads, so at 250 it stopped at about 50 nested `if` blocks.
+A run now has its own limit (`Runtime::max_depth`, WebAssembly only, read
+by the dynamic engines), and the selfhost programs' runs get 1000 levels
+(`SELFHOST_MAX_DEPTH`), the limit of every run outside the browser: a
+program is too deeply nested for the prom checker in the browser where it
+is for `prom check` (197 nested `if` blocks are checked, 198 give "the
+checker written in prom failed: flows ran each other more than 1000 levels
+deep"; 246 nested brackets and 196 nested lists are checked, one more is
+too deep; for `1 + 1 + ...` the playground stops one term earlier than
+`prom check`, at 332 terms). Measured in Chrome 159 with a build without
+limits, the prom checker reads 2,284 nested `if` blocks before the stack
+runs out, more than ten times what it is let go to. `playground/test-depth.sh`
+checks the 197 and 198 blocks in the build as deployed and that a build
+without limits reads at least twice 197. Before T59 the Rust parser read
+programs nested 400 deep in the playground; such programs now get the
+error `prom check` gives.
+
+**The guard.** In a WebAssembly build the Rust lexer (`lexer::lex`), parser
+(`parser::parse`, `parse_lenient`) and checker (`check::check`,
+`check::types`) panic (`not_in_the_browser`, as `not_while_building` does
+in `prom-stage0`, §6.57); the playground shows a panic as "the playground
+crashed" with its message. A project whose check gave no typing (one with
+errors, never run) gets no types in the browser rather than the Rust
+checker's. Nothing the comparisons below ran stopped there.
+
+**Compared**, the playground built by `playground/build.sh` before and after
+T59, in Node:
+
+- the nine examples of the page's picker: Check, Test and the list of flows
+  the same bytes as before;
+- the 150 `.prom` files of `tests/fixtures/`, `examples/`, `bench/` and
+  `selfhost/samples/`, each alone as the playground takes one: Check and
+  Test the same bytes as before except for five files with errors where two
+  diagnostics at the same place now come in another order, the order of
+  `prom check` (`check_json::sort`: by code, then end, then message, where
+  the playground kept the Rust checker's); against `prom check --json` on
+  each file alone, the diagnostics (severity, code, range, message, order)
+  are the same on all 150 (before T59: on 145);
+- colors: the ranges `tokens()` gives the same on the 161 `.prom` files of
+  the repository and the 40 code blocks of the website.
+
+**Measured**, the module as `playground/build.sh` makes it (`wasm-opt -Oz`),
+before and after:
+
+| | before | T59 |
+|---|---|---|
+| `prom_playground_bg.wasm` | 1,585,649 bytes | 3,045,579 bytes |
+| gzip -9 | 660,436 | 1,167,427 |
+| brotli -q 11 | 525,027 | 915,025 |
+
+The seed is most of what was added (542,014 bytes of it with gzip); the
+Rust lexer, parser and checker are still in the module, behind the guard,
+until PROM-123 removes them.
+
+Times on an Apple M1 Max, ms. In Node 22 (`initSync`, the module from
+disk): instantiating 2.9 (3.2 before); the first Check, which loads the
+selfhost programs, 63 to 66 (7.3 before, the first call of any kind); then,
+the median of 20 Checks of each example, 0.8 to 2.7 (0.07 to 0.37 before);
+Test 1.0 to 4.0 after the first (0.3 to 3.5). In Chrome 159 (headless, the
+module from a local server, three rounds): fetching, compiling and
+instantiating 12 to 14 (9 to 24 before); the first call (colors, which loads
+the selfhost programs) 18 to 43, the first Check after it 11 to 21; the
+median of 15 calls on each example: Check 0.7 to 2.2 (0.0 to 0.2 before),
+colors 0.3 to 0.9 (0.0 to 0.1), Test 0.7 to 2.6 (0.1 to 0.5).
+
+The page colors the file at each change: under a millisecond for the
+picker's examples, but the prom lexer on the dynamic VM takes more than
+linear time on long files (`selfhost/checker.prom`, 72 KB, 126 ms;
+`selfhost/values.prom`, 92 KB, 280 ms in Node; 2.7 and 3.8 before), so a
+very long file pasted into the editor makes typing slow.
+
+**Shared code changed.** `src/runtime.rs`: the methods of `Shapes` that keep
+and take the prom checker's typing (`set_checked`, `clear_types`,
+`give_typing`, `take_typing`, `type_with`) are built for WebAssembly too;
+`Runtime::max_depth` (WebAssembly only) and the dynamic engines' depth
+checks in `src/runtime/vm.rs` read it. `tir::walk_stmts` and
+`cache::value_codec` are built for WebAssembly (`prom_types` and the seed
+need them); `prom_types::compare` is not. `src/ast_read.rs`: `spanned`.
+`src/lexer.rs`, `src/parser.rs`, `src/check.rs`: the guard. `src/lib.rs`:
+`selfhost` and `prom_types` built for WebAssembly, `not_in_the_browser`.
+`src/selfhost.rs`: what needs threads, files, caches or the linked image is
+left out of a WebAssembly build; `Seed` is built for it.
+
+**Tested.** The playground's tests (natively, through `load_memory` and
+`tokens`, on the selfhost programs' linked machine code; with
+`PROM_SELFHOST_LINKED=0 PROM_ENGINE=vm` on the typed VM);
+`playground/test-depth.sh` in Chrome; the comparisons above; clippy for the
+playground's WebAssembly build; the whole suite through
+`scripts/temp-check.sh`; `scripts/refresh-seed.sh --check`;
+`scripts/native-smoke.sh`; fmt; clippy by default and without default
+features. No `unsafe` changed.
+
+**Version.** No format changed: the seed is format 1, the cache
+`prom-cache 21`, the image 4.
 
 ## 7. Migration
 
@@ -11530,3 +11703,4 @@ cargo test --release --test typed_proto -- --ignored --nocapture --test-threads=
 | T56 | The types lowering takes, from the checker written in prom | What lowering took from the Rust checker written down (§6.56: the table of types, id for id; each expression's type, contextual and structural types; each `ask`'s answer; each flow's inputs, result and W0280; the fields and options of the types met). `selfhost/checker.prom`, asked with `project.typing`, writes down the type of every value it types in the Rust checker's order (`values.noted`) and gives the log, the types it names and the symbol table's fields (`checked.typing`); `src/prom_types.rs` reads it into `Types` with the Rust checker's calls in its order, then `finish_flow`. The front end written in prom lowers with them and never runs the Rust checker: the check gives them only when the command may lower (`run`, `serve`, `replay`, `build`; `test` with a test; not `--estimate`; not when the typed program is in the cache), read when a flow is first lowered; else the prom checker is run again for them. `--selfhost=compare` on `run`/`test`/`replay`/`serve`/`build` compares the types, the tables, the IR and the TIR (by name and by id). `--rust-frontend` unchanged. | T55 | `tests/cli.rs` (`PROM_NO_RUST_CHECKER` on every engine, empty, filled, damaged and no cache, the same bytes as `--rust-frontend`; the compare's types and code the same); `--selfhost=compare` over the 70 projects and programs of the repository without errors, every type, table, IR and TIR the same; the compare matrix (1,122 runs); the suite through `scripts/temp-check.sh` | where types are needed, faster: `selfhost/` as a project on `vm-dyn` 30.41 / 30.84 → 27.92 / 28.42 ms, with an empty cache 1.6 to 4.3 ms less at best on every engine; elsewhere the same within the noise (measured) |
 | T57 | The selfhost programs compiled by themselves, from a seed | `build.rs` no longer runs the Rust lexer, parser or checker: the seed (`stage0/seed/selfhost.seed`, format 1, 1.54 MB: each selfhost file's path, text and prom-parser tree in `ast_codec`, the prom checker's typing in `value_codec`, a checksum; the same bytes on every machine) is decoded into a project with its types, made the selfhost programs `prom-stage0` runs (on the typed VM), and run over the current selfhost sources; what they read (trees and typing) is lowered, verified, compiled and linked as before, and written as the next seed. `PROM_SEED_CHECK=1` runs that seed again and requires the same bytes (fixed point); `scripts/refresh-seed.sh` (`--check` in CI) checks it and refreshes the seed; `PROM_SEED`/`PROM_SEED_OUT` name other files. In `prom-stage0` (`cfg(prom_stage0)`) the Rust lexer, parser and checker panic. A seed older than the sources builds the same prom; one that cannot compile them is refreshed in two steps (§6.57). | T56 | the build itself, with the guard; `selfhost::tests::the_seed_is_a_fixed_point` (stage 2 on the target's linked machine code, every CI target; damaged seeds refused); the guard shown to stop a build script calling the Rust lexer; a stale seed building changed sources, then refreshed; `selfhost.ast`, `selfhost.image` and `selfhost.code` the same bytes as main's (release); the compare matrix (264 runs, the same as main); `scripts/native-smoke.sh` (and on x86-64 macOS under Rosetta); the suite through `scripts/temp-check.sh` | clean and incremental release builds the same within the noise (127.2 / 128.0 s against 124.3 / 137.1); the build script's stage 1 0.7 s in release, 1.0 s in debug; startup unchanged; binary −2.4 KB; seed 1.54 MB in the repository |
 | T58 | `prom fmt` and the executables `prom build` makes, off the Rust checker | `prom fmt` takes its types (`part`, `l[i]` on a list) from the prom checker (`selfhost::types_of`), worked out only when a file needs them, the prom parser's reads kept in the project's cache; `prom fmt -` has them too (it had none). `prom build` carries what the prom front end made of the project (`Checked`: the trees, encoded; the calls; the typing log), so an executable neither parses nor checks at start and its `--estimate` follows the prom checker's calls (`prom-program 2`). `--rust-frontend` keeps the Rust checker for both. Not switched, measured or planned: binaries without the selfhost programs' machine code (the prom front end on the typed VM is 4.3 to 52 ms slower), the playground (no 32-bit image, no threads; after PROM-138), `prom tokens` and `prom ast` (the oracle; until PROM-123). `PROM_NO_RUST_CHECKER` stops any use of the Rust checker. | T56 | `tests/cli.rs` (`fmt_takes_the_prom_checkers_types`; `build_with_the_front_end_written_in_prom` with `--estimate` and `PROM_NO_RUST_CHECKER`); `tests/engines.rs` (every built executable with `PROM_NO_RUST_CHECKER`); `prom fmt` against main's on every example, fixture and `selfhost/` (318 runs, the same bytes), `fmt -` on 158 files; the compare matrix (264 runs); `scripts/native-smoke.sh` | executables' start the same or faster (−5.5 ms on `selfhost/` as a project); `fmt` on `examples/` the same, on `selfhost/` +12 ms; executables larger by what they carry (+18 KB to +1.1 MB) |
+| T59 | The browser playground on the front end written in prom | For WebAssembly `build.rs` writes the seed of the current selfhost sources (trees and the prom checker's typing, 1.54 MB), which the playground's module carries (`selfhost::SEED`, WebAssembly only); on first use it makes the selfhost programs from it (`Seed::selfhost`) and runs them on the dynamic VM, each flow lowered when first run (the typed VM gives wrong E0207 in WebAssembly, cause not found). `selfhost::load_memory` reads and checks a file and its documents in one run of `checker.check_sources`, without threads, files or caches, and gives the prom parser's trees and the prom checker's types; `selfhost::tokens` (the prom lexer, placed by `ast_read::spanned`) colors the editor and the website. The selfhost programs' runs get 1000 levels (`Runtime::max_depth`, WebAssembly only), as everywhere else, against 250 for a program's flows. The Rust lexer, parser and checker panic in a WebAssembly build (`not_in_the_browser`). | T57, T58 | the playground's tests; `playground/test-depth.sh` (197 nested blocks checked, 198 too deep as for `prom check`; 2,284 before Chrome's stack runs out); before/after in Node on the nine picker examples (the same bytes) and 150 files alone (the same but for 5 orders of diagnostics at one place, now `prom check`'s; diagnostics the same as `prom check --json` on all 150, 145 before); colors the same on 201 texts; the suite through `scripts/temp-check.sh` | module 1.59 → 3.05 MB (gzip 660 → 1,167 KB, brotli 525 → 915 KB); first check 63 to 66 ms in Node, 30 to 60 in Chrome with the module's load; a check 0.7 to 2.7 ms (0.1 to 0.4 before); colors under 1 ms on the examples, 126 to 280 ms on 72 to 92 KB files |

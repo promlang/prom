@@ -5,9 +5,14 @@
 //   node playground/test-depth.mjs http://127.0.0.1:<port>
 //
 // /real/  the playground as deployed: 250 levels work, 251 give prom's
-//         "too deep" error, and the module keeps working afterwards.
+//         "too deep" error, and the module keeps working afterwards. The
+//         prom checker (spec/typed.md §6.59) goes as deep as `prom check`
+//         (1000 levels): `if` blocks nested 197 deep are checked, 198 are
+//         too deep for it, as for `prom check`.
 // /probe/ the same with no practical limit: the deepest run that works
-//         before Chrome's stack runs out, which must be at least twice 250.
+//         before Chrome's stack runs out, which must be at least twice 250,
+//         and the deepest `if` blocks the prom checker checks, at least
+//         twice 197.
 
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -15,6 +20,9 @@ import os from 'node:os';
 import path from 'node:path';
 
 const LIMIT = 250;
+// The deepest `if` blocks the prom checker checks within its 1000 levels
+// (`prom check` gives the same).
+const NESTED = 197;
 const base = process.argv[2];
 if (!base) throw new Error('usage: node test-depth.mjs http://127.0.0.1:<port>');
 
@@ -125,8 +133,15 @@ async function inPage(cdp, fn, arg) {
   return r.result.value;
 }
 
+// `n` blocks of `if`, one inside the other.
+function nested(n) {
+  let body = '', indent = '    ';
+  for (let i = 0; i < n; i++) { body += `${indent}if yes:\n`; indent += '    '; }
+  return `flow f, gives integer:\n${body}${indent}finish with 1\n    finish with 0\n`;
+}
+
 // In the page: the deployed build, through the calls /play/ makes.
-async function real({ source, limit }) {
+async function real({ source, limit, nestedFits, nestedDeep }) {
   const m = await import('/real/prom_playground.js');
   await m.default();
   const call = (what, f) => {
@@ -143,7 +158,32 @@ async function real({ source, limit }) {
     walkDeep: run('walk_n', limit - 1),
     veryDeep: run('countdown', 100000),
     afterwards: run('countdown', limit - 1),
+    nestedFits: call('check nested', () => m.check('deep.prom', nestedFits)),
+    nestedDeep: call('check nested deeper', () => m.check('deep.prom', nestedDeep)),
+    checkAfterwards: call('check afterwards', () => m.check('deep.prom', source)),
   };
+}
+
+// In the page: the deepest `if` blocks the prom checker checks in the
+// probe build, given how to write them (`nested`, as text).
+async function probeChecker({ nested }) {
+  const make = new Function(`return ${nested}`)();
+  let k = 0;
+  const works = async (n) => {
+    const m = await import(`/probe/prom_playground.js?c=${k++}`);
+    await m.default();
+    try {
+      return JSON.parse(m.check('deep.prom', make(n))).errors === 0;
+    } catch {
+      return false;
+    }
+  };
+  let lo = 1, hi = 20000;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (await works(mid)) lo = mid; else hi = mid;
+  }
+  return lo;
 }
 
 // In the page: the deepest run of `flow` that works in the probe build.
@@ -185,7 +225,9 @@ try {
   await cdp.send('Page.navigate', { url: base + '/' });
   await new Promise((r) => setTimeout(r, 500));
 
-  const r = await inPage(cdp, real, { source: SOURCE, limit: LIMIT });
+  const r = await inPage(cdp, real, {
+    source: SOURCE, limit: LIMIT, nestedFits: nested(NESTED), nestedDeep: nested(NESTED + 1),
+  });
   for (const [k, v] of Object.entries(r)) if (v.crashed) expect(false, `no crash: ${v.crashed}`);
   const tooDeep = (v) => v.status === 'error' && v.message?.includes(`more than ${LIMIT} levels deep`);
   expect(r.check.errors === 0, 'Check: no errors');
@@ -197,11 +239,18 @@ try {
   expect(tooDeep(r.walkDeep), `Run: walk over records, ${LIMIT + 1} levels is too deep`);
   expect(tooDeep(r.veryDeep), 'Run: countdown, 100001 levels is too deep');
   expect(r.afterwards.status === 'finished', 'the same module still runs afterwards');
+  expect(r.nestedFits.errors === 0, `Check: ${NESTED} nested \`if\` blocks`);
+  expect(r.nestedDeep.text?.includes('more than 1000 levels deep'),
+    `Check: ${NESTED + 1} nested \`if\` blocks are too deep for the prom checker, as for \`prom check\``);
+  expect(r.checkAfterwards.errors === 0, 'the same module still checks afterwards');
 
   for (const [flow, extra] of [['countdown', 1], ['walk_n', 2]]) {
     const levels = (await inPage(cdp, probe, { source: SOURCE, flow })) + extra;
     expect(levels >= 2 * LIMIT, `probe: ${flow} reaches ${levels} levels before the stack runs out (need ${2 * LIMIT})`);
   }
+  const deepest = await inPage(cdp, probeChecker, { nested: nested.toString() });
+  expect(deepest >= 2 * NESTED,
+    `probe: the prom checker checks ${deepest} nested \`if\` blocks before the stack runs out (need ${2 * NESTED})`);
   cdp.close();
 } finally {
   await chrome.stop();

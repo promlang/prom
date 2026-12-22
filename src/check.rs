@@ -162,6 +162,8 @@ pub fn types(project: &Project) -> Types {
 fn check_and_type(project: &Project, record: bool) -> (CheckResult, Types) {
     #[cfg(prom_stage0)]
     crate::not_while_building("the Rust checker");
+    #[cfg(target_arch = "wasm32")]
+    crate::not_in_the_browser("the Rust checker");
     // Tests make sure the front end written in prom, `prom fmt` and the
     // executables `prom build` makes never come here (spec/typed.md
     // §6.56, §6.58).

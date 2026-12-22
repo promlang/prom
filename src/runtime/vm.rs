@@ -540,8 +540,8 @@ fn fits_as_is(fits: Fits, key: Option<u64>, v: &Value) -> bool {
     }
 }
 
-fn too_deep() -> Halt {
-    Halt::Error(says::too_deep(MAX_DEPTH))
+fn too_deep(levels: usize) -> Halt {
+    Halt::Error(says::too_deep(levels))
 }
 
 fn checked(r: Option<i64>) -> Result<Value, Halt> {
@@ -633,10 +633,10 @@ impl<'p, 'a> Runtime<'p, 'a> {
         }
         // Two inputs of one name: the inputs are checked as given, and the
         // last one is kept.
-        if self.depth >= MAX_DEPTH {
+        if self.depth >= self.max_depth() {
             self.stack.truncate(nb);
             self.give_back(inputs);
-            return Err(too_deep());
+            return Err(too_deep(self.max_depth()));
         }
         for (i, v) in flow.inputs.iter().zip(&inputs) {
             if v.is_none() {
@@ -702,7 +702,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
     /// found from the IR alone.
     #[inline]
     fn vm_check(&mut self, ir: &Ir, nb: usize) -> Result<(), Halt> {
-        if self.depth < MAX_DEPTH {
+        if self.depth < self.max_depth() {
             let regs = frame_at(&mut self.stack, nb, ir);
             let fit = ir
                 .inputs
@@ -730,8 +730,8 @@ impl<'p, 'a> Runtime<'p, 'a> {
         let Decl::Flow(flow) = &p.modules[ir.module].ast.decls[ir.decl] else {
             unreachable!("the IR of a flow")
         };
-        if self.depth >= MAX_DEPTH {
-            return Err(too_deep());
+        if self.depth >= self.max_depth() {
+            return Err(too_deep(self.max_depth()));
         }
         for (i, &slot) in flow.inputs.iter().zip(ir.inputs.iter()) {
             if self.stack[nb + slot as usize].is_none() {
@@ -1250,7 +1250,7 @@ impl<'p, 'a> Runtime<'p, 'a> {
                 // A flow run in place whose inputs are all there, each of
                 // its type as it is: nothing to check further.
                 Ins::Inputs { info }
-                    if self.depth < MAX_DEPTH
+                    if self.depth < self.max_depth()
                         && ir.inlines[info as usize]
                             .fast
                             .iter()
@@ -1781,8 +1781,8 @@ impl<'p, 'a> Runtime<'p, 'a> {
     /// Runtime entry point: the start of a flow run in place (the IR's
     /// `Inputs`), with the checks [`Runtime::vm_start`] makes.
     fn vm_inputs(&mut self, ir: &Ir, base: usize, info: u32) -> Result<(), Halt> {
-        if self.depth >= MAX_DEPTH {
-            return Err(too_deep());
+        if self.depth >= self.max_depth() {
+            return Err(too_deep(self.max_depth()));
         }
         let info = &ir.inlines[info as usize];
         for (reg, name, ..) in info.inputs.iter() {

@@ -193,7 +193,6 @@ pub struct Shapes {
     type_with: std::sync::OnceLock<fn(&Project) -> crate::types::Types>,
     /// What the prom checker gave of the types lowering takes, not read
     /// yet: read by `type_with` when a flow is first lowered.
-    #[cfg(not(target_arch = "wasm32"))]
     typing: Mutex<Option<Value>>,
     /// The machine code of the flows of `typed` (`PROM_ENGINE=native`).
     /// Before `typed`, so that it goes first: a thread compiling it reads
@@ -283,7 +282,6 @@ impl Shapes {
     /// Forgets the types kept, when the trees of the project are replaced
     /// (`crate::selfhost::load_cached`): they are found by the addresses of
     /// the old trees.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn clear_types(&mut self) {
         self.checked.take();
         #[cfg(prom_native)]
@@ -308,7 +306,6 @@ impl Shapes {
 
     /// Keeps `types` as the types lowering takes ([`Runtime::checked_types`]),
     /// unless they are kept already.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn set_checked(&self, types: crate::types::Types) {
         let _ = self.checked.set(types);
     }
@@ -323,7 +320,6 @@ impl Shapes {
     /// Keeps what the prom checker gave of the types lowering takes, for
     /// `type_with` to read when a flow is first lowered (spec/typed.md
     /// §6.56).
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn give_typing(&self, typing: Value) {
         *self.typing.lock().unwrap_or_else(|e| e.into_inner()) = Some(typing);
     }
@@ -339,14 +335,12 @@ impl Shapes {
     }
 
     /// Takes what [`Shapes::give_typing`] kept.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn take_typing(&self) -> Option<Value> {
         self.typing.lock().unwrap_or_else(|e| e.into_inner()).take()
     }
 
     /// Works out the types lowering takes with `with`, when nothing set
     /// them ([`Shapes::set_checked`]), rather than with the Rust checker.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn type_with(&self, with: fn(&Project) -> crate::types::Types) {
         let _ = self.type_with.set(with);
     }
@@ -503,6 +497,13 @@ pub struct Runtime<'p, 'a> {
     /// value of another type still fails the run, with another message,
     /// never undefined behaviour. The dynamic engines check as always.
     pub trusted: bool,
+    /// How deep flows may run each other before the run stops, in the
+    /// browser playground: [`MAX_DEPTH`], but for the selfhost programs,
+    /// which the playground runs on the dynamic VM and lets go as deep as
+    /// `prom` does (spec/typed.md §6.59). Read by the dynamic engines only
+    /// ([`Runtime::max_depth`]); the typed ones are made with `MAX_DEPTH`.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) max_depth: usize,
     /// The IR of the flows run so far, by their number in the project's
     /// cache (see [`vm::IrCache`]).
     irs: Vec<Option<&'p ir::Ir>>,
@@ -528,6 +529,17 @@ struct Question<'q> {
 }
 
 impl<'p, 'a> Runtime<'p, 'a> {
+    /// How deep flows may run each other in this run, on the dynamic
+    /// engines: [`MAX_DEPTH`], or in the browser playground the run's own
+    /// limit (`max_depth`).
+    #[inline]
+    fn max_depth(&self) -> usize {
+        #[cfg(target_arch = "wasm32")]
+        return self.max_depth;
+        #[cfg(not(target_arch = "wasm32"))]
+        MAX_DEPTH
+    }
+
     pub fn new(p: &'p Project, ai: &'a dyn Ai) -> Self {
         Runtime {
             p,
@@ -535,6 +547,8 @@ impl<'p, 'a> Runtime<'p, 'a> {
             path: vec![],
             trace: vec![],
             depth: 0,
+            #[cfg(target_arch = "wasm32")]
+            max_depth: MAX_DEPTH,
             codes: HashMap::default(),
             spare: vec![],
             in_order: false,
@@ -1078,8 +1092,8 @@ impl<'p, 'a> Runtime<'p, 'a> {
         if self.engine != Engine::Tree {
             return self.vm_run(m, flow, inputs);
         }
-        if self.depth >= MAX_DEPTH {
-            return Err(Halt::Error(says::too_deep(MAX_DEPTH)));
+        if self.depth >= self.max_depth() {
+            return Err(Halt::Error(says::too_deep(self.max_depth())));
         }
         for (i, v) in flow.inputs.iter().zip(&inputs) {
             if v.is_none() {
