@@ -8,12 +8,15 @@
 //! ahead of time (found by the fingerprint of its IR), on the virtual
 //! machine otherwise.
 
+use super::Calls;
 use crate::cache::bytes::{Reader, Writer};
 use crate::project::{self, Project};
+use crate::span::FileId;
+use std::collections::HashMap;
 use std::ffi::{CStr, c_char, c_int};
 use std::process::ExitCode;
 
-const MAGIC: &str = "prom-program 1";
+const MAGIC: &str = "prom-program 2";
 
 /// What an executable made by `prom build` runs.
 pub struct Program {
@@ -28,6 +31,30 @@ pub struct Program {
     /// (the default, spec/typed.md §6.2.1; `PROM_BUILD_DYN=1` not): they run on the typed
     /// native engine.
     pub typed: bool,
+    /// What the front end written in prom made of the project when it was
+    /// built (spec/typed.md §6.58), so that the executable reads and
+    /// checks nothing at start: `None` when it was built with
+    /// `--rust-frontend` (the executable then reads its files with the
+    /// Rust parser and types them with the Rust checker, as before).
+    pub checked: Option<Checked>,
+}
+
+/// A flow by its module (`/billing`) and its name.
+pub type FlowName = (String, String);
+
+/// What the front end written in prom made of the project of an
+/// executable (spec/typed.md §6.58).
+pub struct Checked {
+    /// The tree of each module, by its file (relative, with `/`), encoded
+    /// as the parse cache encodes trees (`cache::ast_codec`).
+    pub trees: Vec<(String, Vec<u8>)>,
+    /// The flows each flow runs (`--estimate`), by module (`/billing`)
+    /// and name.
+    pub calls: Vec<(FlowName, Vec<FlowName>)>,
+    /// What the prom checker gave of the types lowering takes
+    /// (`checked.typing`, spec/typed.md §6.56), encoded as the cache
+    /// encodes values (`cache::value_codec`).
+    pub typing: Vec<u8>,
 }
 
 impl Program {
@@ -42,8 +69,27 @@ impl Program {
             w.str(path);
             w.str(text);
         }
-        if self.typed {
-            w.str("typed");
+        w.bool(self.typed);
+        w.bool(self.checked.is_some());
+        if let Some(c) = &self.checked {
+            w.len(c.trees.len());
+            for (path, tree) in &c.trees {
+                w.str(path);
+                w.len(tree.len());
+                w.buf.extend_from_slice(tree);
+            }
+            w.len(c.calls.len());
+            for ((file, flow), callees) in &c.calls {
+                w.str(file);
+                w.str(flow);
+                w.len(callees.len());
+                for (file, flow) in callees {
+                    w.str(file);
+                    w.str(flow);
+                }
+            }
+            w.len(c.typing.len());
+            w.buf.extend_from_slice(&c.typing);
         }
         w.buf
     }
@@ -61,24 +107,87 @@ impl Program {
         for _ in 0..n {
             files.push((r.str()?.to_string(), r.str()?.to_string()));
         }
-        let typed = !r.at_end() && r.str()? == "typed";
-        Some(Program {
+        let typed = r.bool()?;
+        let checked = match r.bool()? {
+            false => None,
+            true => {
+                let n = r.len()?;
+                let mut trees = Vec::with_capacity(n.min(bytes.len()));
+                for _ in 0..n {
+                    let path = r.string()?;
+                    let len = r.len()?;
+                    trees.push((path, r.bytes(len)?.to_vec()));
+                }
+                let n = r.len()?;
+                let mut calls = Vec::with_capacity(n.min(bytes.len()));
+                for _ in 0..n {
+                    let caller = (r.string()?, r.string()?);
+                    let k = r.len()?;
+                    let mut callees = Vec::with_capacity(k.min(bytes.len()));
+                    for _ in 0..k {
+                        callees.push((r.string()?, r.string()?));
+                    }
+                    calls.push((caller, callees));
+                }
+                let len = r.len()?;
+                let typing = r.bytes(len)?.to_vec();
+                Some(Checked {
+                    trees,
+                    calls,
+                    typing,
+                })
+            }
+        };
+        r.at_end().then_some(Program {
             build,
             entry,
             flow,
             files,
             typed,
+            checked,
         })
     }
 
-    /// The project, as `prom run` would load it from the files.
-    pub fn project(&self) -> Project {
+    /// The project, as `prom run` would load it from the files: with the
+    /// trees the front end written in prom read when it was built, decoded
+    /// (spec/typed.md §6.58), or else read by the Rust parser; and the
+    /// flows each flow runs, for `--estimate`, when they were carried.
+    pub fn project(&self) -> (Project, Option<Calls>) {
         let files: Vec<(&str, &str)> = self
             .files
             .iter()
             .map(|(p, t)| (p.as_str(), t.as_str()))
             .collect();
-        project::from_memory_with_entry(&files, &self.entry).0
+        let Some(c) = &self.checked else {
+            return (project::from_memory_with_entry(&files, &self.entry).0, None);
+        };
+        let trees: HashMap<&str, &[u8]> = c
+            .trees
+            .iter()
+            .map(|(p, t)| (p.as_str(), t.as_slice()))
+            .collect();
+        let decode = |path: &str, id: FileId| {
+            let (tree, diags) = crate::cache::ast_codec::decode(id, trees.get(path)?)?;
+            Some((std::sync::Arc::new(tree).into(), diags))
+        };
+        let (project, _) = project::from_memory_with_entry_trees(&files, &self.entry, &decode);
+        // The types lowering takes: the prom checker's, read from what it
+        // gave when the executable was built, when a flow is first lowered.
+        if let Some(typing) = crate::cache::value_codec::decode(&c.typing) {
+            project.shapes.type_with(crate::prom_types::carried);
+            project.shapes.give_typing(typing);
+        }
+        let module = |rel: &str| project.modules.iter().position(|m| m.rel == rel);
+        let mut calls = Calls::new();
+        for ((file, flow), callees) in &c.calls {
+            let Some(m) = module(file) else { continue };
+            let callees = callees
+                .iter()
+                .filter_map(|(f, name)| Some((module(f)?, name.clone())))
+                .collect();
+            calls.insert((m, flow.clone()), callees);
+        }
+        (project, Some(calls))
     }
 }
 
@@ -190,7 +299,8 @@ fn main(args: &[String], program: &[u8], table: &[(u128, *const u8)]) -> ExitCod
     // `--no-cache` means nothing here: there is nothing to cache.
     args.retain(|a| a != "--no-cache");
     let flow = program.flow.clone();
-    let code = super::run_flow(&name, &args, Some((program.project(), flow)));
+    let (project, calls) = program.project();
+    let code = super::run_flow(&name, &args, Some((project, flow, calls)));
     super::print_native_stats();
     code
 }

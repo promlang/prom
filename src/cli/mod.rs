@@ -97,6 +97,8 @@ Usage:
                                         `a is more than b`). --check
                                         only lists the files it would rewrite;
                                         `prom fmt -` reads stdin, writes stdout
+           [--rust-frontend]            Tell lists from text with the Rust checker
+                                        instead of the one written in prom
   prom lsp                              Start the language server on stdin/stdout
                                         (for editors; see editors/README.md)
            [--rust-frontend]            Read and check with the Rust front end
@@ -110,10 +112,13 @@ PROM_ENGINE=native does.
 
 `check`, `run`, `test`, `replay`, `serve`, `build` and `lsp` read and check
 the program with the lexer, parser and checker written in prom (selfhost/,
-built into prom) and run (or build) the prom parser's trees. They take
---rust-frontend, as PROM_FRONTEND=rust does: the Rust lexer, parser and
-checker, with the same output, kept for one release as a fallback and
-removed after it (`tokens`, `ast` and `fmt` still use the Rust ones). The
+built into prom) and run (or build) the prom parser's trees; `fmt` takes
+its types from the checker written in prom, and an executable made by
+`build` carries what it found, so it reads and checks nothing at start.
+They take --rust-frontend, as PROM_FRONTEND=rust does: the Rust lexer,
+parser and checker, with the same output, kept for one release as a
+fallback and removed after it (`tokens` and `ast` still print the Rust
+lexer's and parser's reference formats). The
 prom front end runs on its machine code, linked into prom, whatever engine
 runs the program; a build without it (no `native` feature) uses the Rust
 front end unless PROM_FRONTEND=prom. --selfhost=compare reads the program
@@ -671,6 +676,10 @@ pub(crate) enum Lowers {
     IfTests,
     /// `--estimate`: nothing runs.
     Never,
+    /// `prom build`: always, even when the typed program is in the
+    /// project's cache, because the executable carries the types
+    /// (spec/typed.md §6.58).
+    Carried,
 }
 
 /// Whether a file of `p` declares a test: a line that starts with `test `
@@ -686,7 +695,7 @@ fn has_tests(p: &Project) -> bool {
 /// [`load_checked`]; with `want_calls`, also the flows each flow runs, as
 /// the checker of `front` found them (`--estimate`). With
 /// `--selfhost=compare`, the two checkers' calls are compared too.
-fn load_checked_with(
+pub(crate) fn load_checked_with(
     path: &Path,
     use_cache: bool,
     front: Front,
@@ -703,8 +712,9 @@ fn load_checked_with(
     // the checker's types: not when it will read its typed program from the
     // project's cache, nor when it runs no flow (spec/typed.md §6.56).
     let mut read_ahead = |p: &Project| -> bool {
+        let carried = matches!(lowers, Lowers::Carried);
         let lowers = match lowers {
-            Lowers::Always => true,
+            Lowers::Always | Lowers::Carried => true,
             Lowers::IfTests => has_tests(p),
             Lowers::Never => false,
         };
@@ -713,7 +723,7 @@ fn load_checked_with(
             let there = crate::runtime::kept_program_there(&p.root, &key);
             let read = crate::runtime::KeptAhead::start(p.root.clone(), key.clone());
             ahead = Some((key, read));
-            return lowers && !there;
+            return lowers && (!there || carried);
         }
         lowers
     };
@@ -988,7 +998,11 @@ fn cmd_run(args: &[String]) -> ExitCode {
 /// `prom run`, or an executable made by `prom build` (`cmd` names it in
 /// messages): `built` is then its project and flow, and `args` has neither
 /// a file nor `--flow`.
-pub(crate) fn run_flow(cmd: &str, args: &[String], built: Option<(Project, String)>) -> ExitCode {
+pub(crate) fn run_flow(
+    cmd: &str,
+    args: &[String],
+    built: Option<(Project, String, Option<Calls>)>,
+) -> ExitCode {
     let color = std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none();
     let (mut file, mut flow_name, mut input_json, mut text) = (None, None, None, None);
     let is_built = built.is_some();
@@ -1021,12 +1035,13 @@ pub(crate) fn run_flow(cmd: &str, args: &[String], built: Option<(Project, Strin
         return code;
     }
     // The flows each flow runs, for `--estimate`: from the checker that
-    // checked the program (an executable made by `prom build` has only the
-    // Rust one).
-    let mut calls = None;
+    // checked the program (an executable made by `prom build` carries what
+    // the prom checker found when it was built, spec/typed.md §6.58).
+    let calls;
     let (project, file) = match built {
-        Some((project, flow)) => {
+        Some((project, flow, found)) => {
             flow_name = Some(flow);
+            calls = found;
             (project, cmd.to_string())
         }
         None => {

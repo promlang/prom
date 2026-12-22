@@ -155,16 +155,17 @@ pub fn check(project: &Project) -> CheckResult {
 /// written in prom takes the prom checker's instead (`crate::prom_types`,
 /// spec/typed.md §6.56).
 pub fn types(project: &Project) -> Types {
-    // Tests make sure the front end written in prom never comes here
-    // (spec/typed.md §6.56).
-    if std::env::var_os("PROM_NO_RUST_CHECKER").is_some() {
-        panic!("the Rust checker was asked for the types of a project (PROM_NO_RUST_CHECKER)");
-    }
     check_and_type(project, true).1
 }
 
 /// Checks `project`; with `record`, keeps its types too.
 fn check_and_type(project: &Project, record: bool) -> (CheckResult, Types) {
+    // Tests make sure the front end written in prom, `prom fmt` and the
+    // executables `prom build` makes never come here (spec/typed.md
+    // §6.56, §6.58).
+    if std::env::var_os("PROM_NO_RUST_CHECKER").is_some() {
+        panic!("the Rust checker was asked for the types of a project (PROM_NO_RUST_CHECKER)");
+    }
     let n = project.modules.len();
     let mut c = Checker {
         p: project,

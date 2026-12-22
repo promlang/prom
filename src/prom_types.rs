@@ -565,6 +565,31 @@ impl crate::runtime::Ai for NoAi {
     }
 }
 
+/// The types lowering takes for the project of an executable made by `prom
+/// build` (spec/typed.md §6.58): read from what the prom checker gave when
+/// it was built, which the executable carries ([`Shapes::give_typing`]).
+/// The executable has no selfhost program to run again: when they cannot
+/// be read (never, but for a bug), a debug build stops and says why, and a
+/// release build takes the Rust checker's.
+///
+/// [`Shapes::give_typing`]: crate::runtime::Shapes::give_typing
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn carried(p: &Project) -> Types {
+    let read = match p.shapes.take_typing() {
+        Some(typing) => types(p, &typing),
+        None => Err("the executable carries no types".into()),
+    };
+    match read {
+        Ok(types) => types,
+        Err(e) => {
+            if cfg!(debug_assertions) || std::env::var_os("PROM_TYPES_STRICT").is_some() {
+                panic!("the types of the checker written in prom: {e}");
+            }
+            crate::check::types(p)
+        }
+    }
+}
+
 /// `--selfhost=compare` (spec/typed.md §6.56): the types the Rust checker
 /// works out for `project` (`check::types`) against those the prom checker
 /// gave it (kept by `crate::selfhost::load_typed_then`), then the project
@@ -572,7 +597,9 @@ impl crate::runtime::Ai for NoAi {
 /// Gives what differs, nothing when nothing does, and a line on what was
 /// compared. The prom checker's types are kept by the project after.
 pub(crate) fn compare(project: &mut Project) -> (Vec<String>, String) {
-    let prom = match project.shapes.take_typing().map(|t| types(project, &t)) {
+    // What the prom checker gave stays with the project, for `prom build`
+    // to carry into the executable (spec/typed.md §6.58).
+    let prom = match project.shapes.typing_now().map(|t| types(project, &t)) {
         Some(Ok(t)) => t,
         Some(Err(e)) => return (vec![format!("  the types: {e}")], String::new()),
         None => {

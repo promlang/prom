@@ -1,4 +1,4 @@
-//! `prom fmt [file-or-folder] [--check]`: rewrite the forms prom 0.16
+//! `prom fmt [file-or-folder] [--check] [--rust-frontend]`: rewrite the forms prom 0.16
 //! retired (calls of built-ins, `run` inside a value) into the ones that
 //! replace them, and symbols into words (`crate::fmt`). `prom fmt -` reads a program on stdin and
 //! writes it on stdout, for editors.
@@ -8,13 +8,32 @@ use std::path::Path;
 use std::process::ExitCode;
 
 pub fn cmd_fmt(args: &[String]) -> ExitCode {
+    // The types that tell a list from text (`part`, `l[i]`): the prom
+    // checker's (spec/typed.md §6.58), or the Rust one's with
+    // `--rust-frontend` (or `PROM_FRONTEND=rust`), kept for one release.
+    let mut front = super::Front::standard();
+    let args: Vec<String> = args
+        .iter()
+        .filter(|a| match super::Front::from_flag(a) {
+            Some(f) => {
+                front = f;
+                false
+            }
+            None => true,
+        })
+        .cloned()
+        .collect();
+    let types_of: crate::fmt::TypesOf = match front {
+        super::Front::Rust => &crate::fmt::rust_types,
+        _ => &crate::selfhost::types_of,
+    };
     if args.first().map(String::as_str) == Some("-") {
         let mut text = String::new();
         if let Err(e) = std::io::stdin().read_to_string(&mut text) {
             eprintln!("prom fmt: cannot read stdin: {e}");
             return ExitCode::from(2);
         }
-        let (out, left) = crate::fmt::format_text(&text);
+        let (out, left) = crate::fmt::format_text_typed(&text, types_of);
         for l in &left {
             eprintln!("prom fmt: left as it is, line {l}");
         }
@@ -23,7 +42,7 @@ pub fn cmd_fmt(args: &[String]) -> ExitCode {
     }
     let mut check = false;
     let mut target = None;
-    for a in args {
+    for a in &args {
         match a.as_str() {
             "--check" => check = true,
             s if s.starts_with('-') => {
@@ -38,7 +57,7 @@ pub fn cmd_fmt(args: &[String]) -> ExitCode {
         }
     }
     let target = target.unwrap_or_else(|| ".".into());
-    let outcome = match crate::fmt::format_target(Path::new(&target)) {
+    let outcome = match crate::fmt::format_target(Path::new(&target), types_of) {
         Ok(o) => o,
         Err(e) => {
             eprintln!("prom fmt: {e}");

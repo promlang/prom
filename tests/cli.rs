@@ -604,14 +604,26 @@ fn build_with_the_front_end_written_in_prom() {
         let mut all = vec!["build", "shout.prom", "-o", "program"];
         all.extend(args);
         let (out, stdout, stderr) = prom_with(&dir, &all, &[("PROM_RT_LIB", &rt.path)]);
-        let ran = Command::new(dir.join("program"))
-            .args(["hi", "--no-trace"])
-            .current_dir(&dir)
-            .env("NO_COLOR", "1")
-            .output()
-            .unwrap_or_else(|e| panic!("cannot run the program built ({e}): {stderr}"));
+        // An executable built by the front end written in prom carries its
+        // trees, calls and types, and runs no checker at start
+        // (spec/typed.md §6.58): the Rust one stops the process if asked.
+        let strict: &[(&str, &str)] = match args.contains(&"--rust-frontend") {
+            true => &[],
+            false => &[("PROM_NO_RUST_CHECKER", "1"), ("PROM_TYPES_STRICT", "1")],
+        };
+        let run = |more: &[&str]| {
+            Command::new(dir.join("program"))
+                .args(more)
+                .current_dir(&dir)
+                .env("NO_COLOR", "1")
+                .envs(strict.iter().copied())
+                .output()
+                .unwrap_or_else(|e| panic!("cannot run the program built ({e}): {stderr}"))
+        };
+        let ran = run(&["hi", "--no-trace"]);
+        let estimate = run(&["hi", "--estimate"]);
         let _ = std::fs::remove_file(dir.join("program"));
-        (out.status.code(), stdout, stderr, ran)
+        (out.status.code(), stdout, stderr, (ran, estimate))
     };
     let (code, stdout, stderr, ran) = built(&[]);
     if stderr.contains("no native engine") {
@@ -620,7 +632,12 @@ fn build_with_the_front_end_written_in_prom() {
     }
     assert_eq!(code, Some(0), "{stderr}");
     assert!(stderr.starts_with("built program"), "{stderr}");
+    let (ran, estimate) = ran;
     assert_eq!(String::from_utf8_lossy(&ran.stdout), "hi!\n");
+    // `--estimate` in the executable says what `prom run --estimate` says.
+    let (_, want_estimate, _) = prom(&dir, &["run", "shout.prom", "hi", "--estimate"]);
+    assert_eq!(String::from_utf8_lossy(&estimate.stdout), want_estimate);
+    assert!(estimate.status.success(), "{estimate:?}");
     for front in ["--rust-frontend", "--selfhost", "--selfhost=compare"] {
         let (got_code, got_out, got_err, got_ran) = built(&[front]);
         assert_eq!(code, got_code, "{front}: {got_err}");
@@ -634,9 +651,17 @@ fn build_with_the_front_end_written_in_prom() {
             }
         };
         assert_eq!(stderr, got_err, "{front}");
+        let (got_ran, got_estimate) = got_ran;
         assert_eq!(ran.stdout, got_ran.stdout, "{front}");
         assert_eq!(ran.stderr, got_ran.stderr, "{front}");
         assert_eq!(ran.status.code(), got_ran.status.code(), "{front}");
+        assert_eq!(estimate.stdout, got_estimate.stdout, "{front}");
+        assert_eq!(estimate.stderr, got_estimate.stderr, "{front}");
+        assert_eq!(
+            estimate.status.code(),
+            got_estimate.status.code(),
+            "{front}"
+        );
     }
     // A program with errors is not built, with the same messages.
     same_with_each_front_end(&dir, &["build", "broken.prom", "-o", "program"]);
@@ -673,4 +698,57 @@ fn fmt_rewrites_old_forms() {
     // Nothing left to do.
     let (out, stdout, _) = prom(&dir, &["fmt", "--check", "main.prom"]);
     assert!(out.status.success(), "{stdout}");
+}
+
+/// `prom fmt` tells a list from text (`part`, `l[i]`) with the types of the
+/// checker written in prom, and never runs the Rust one (spec/typed.md
+/// §6.58): on a project and on stdin, the same text as `--rust-frontend`.
+/// Before, `prom fmt -` had no types and wrote `characters` for a list.
+#[test]
+fn fmt_takes_the_prom_checkers_types() {
+    let dir = TempDir::new("prom-cli-fmt-types");
+    let old = "flow main words as list of text, gives text:\n    set some to part(words, 1, 2)\n    set w to words[1]\n    set t to part(w, 1, 2)\n    finish with t + some[2]\n";
+    let new = "flow main words as list of text, gives text:\n    set some to items 1 to 2 of words\n    set w to item 1 of words\n    set t to characters 1 to 2 of w\n    finish with t + item 2 of some\n";
+    let strict = [("PROM_NO_RUST_CHECKER", "1"), ("PROM_TYPES_STRICT", "1")];
+    let stdin = |args: &[&str], env: &[(&str, &str)]| {
+        use std::io::Write as _;
+        let mut child = Command::new(env!("CARGO_BIN_EXE_prom"))
+            .args(args)
+            .current_dir(&dir)
+            .envs(env.iter().copied())
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(old.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8_lossy(&out.stdout).to_string()
+    };
+    assert_eq!(stdin(&["fmt", "-"], &strict), new);
+    assert_eq!(stdin(&["fmt", "-", "--rust-frontend"], &[]), new);
+    for (args, env) in [
+        (vec!["fmt", "main.prom"], &strict[..]),
+        (vec!["fmt", "main.prom", "--rust-frontend"], &[][..]),
+        (vec!["fmt", "."], &strict[..]),
+    ] {
+        std::fs::write(dir.join("main.prom"), old).unwrap();
+        let (out, stdout, stderr) = prom_env(&dir, &args, env);
+        assert!(out.status.success(), "{args:?}: {stdout}{stderr}");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("main.prom")).unwrap(),
+            new,
+            "{args:?}"
+        );
+    }
+    // The Rust checker stops the process when `--rust-frontend` asks for it.
+    std::fs::write(dir.join("main.prom"), old).unwrap();
+    let (out, _, stderr) = prom_env(&dir, &["fmt", "main.prom", "--rust-frontend"], &strict);
+    assert!(!out.status.success(), "{stderr}");
 }

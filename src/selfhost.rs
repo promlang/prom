@@ -1488,6 +1488,26 @@ fn types_again(p: &Project) -> crate::types::Types {
     }
 }
 
+/// The types of the values of `p`, a project the Rust parser read (whose
+/// trees are the prom parser's, `tests/selfhost_tree.rs`), from the prom
+/// checker: what `prom fmt` tells a list from text with (spec/typed.md
+/// §6.58). `None` when the prom checker gives none that can be read on
+/// these trees (a file with syntax errors, whose trees may differ). What
+/// the prom parser reads of each file is kept in the project's cache, as
+/// for `prom check`, and taken from there when the file has not changed.
+pub fn types_of(p: &Project) -> Option<crate::types::Types> {
+    on_large_stack(|| {
+        let mut s = match p.in_memory {
+            false => Session::with_cache(SelfhostCache::new(&p.root, sources_hash())),
+            true => Session::once(),
+        }
+        .typing(true);
+        s.check(p, &[], "").ok()?;
+        let typing = s.take_typing()?;
+        crate::prom_types::types(p, &typing).ok()
+    })
+}
+
 /// The prom checker's types could not be read (never, but for a bug): a
 /// debug build says so and stops; a release build takes the Rust checker's.
 fn no_types(e: &str) {

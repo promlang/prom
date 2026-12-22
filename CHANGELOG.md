@@ -25,6 +25,22 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   checkers and the IR and TIR made with each; over every program of the
   repository they are the same. `--rust-frontend` keeps the Rust checker's
   types. The binary is 180 KB larger; no format of the cache changed.
+- `prom fmt` and the executables `prom build` makes no longer run the Rust
+  checker (PROM-139, M9 T58; spec/typed.md §6.58). `prom fmt` tells a list
+  from text (`part`, `l[i]`) with the types of the checker written in prom,
+  worked out only when a file needs them; its output is the same, byte
+  for byte, on every example, fixture and `selfhost/`. `prom fmt -` now has
+  those types too, so `part` and `l[i]` on a list are rewritten on stdin
+  as they are in a project (it wrote `characters` before). An executable
+  made by `prom build` carries what the front end written in prom made of
+  its project (the trees, the flows each flow runs and the types), so it
+  neither parses nor checks at start, and `--estimate` there follows the
+  prom checker's calls; a start is the same or faster (5 ms less on the
+  7,300 lines of `selfhost/`). `--rust-frontend` (and
+  `PROM_FRONTEND=rust`) keeps the Rust checker for `fmt` and for `build`'s
+  executables, for one release. Binaries without the selfhost programs'
+  machine code and the browser playground keep the Rust front end for now,
+  and `prom tokens` and `prom ast` the Rust formats (§6.58 says why).
 
 ## [0.16.0] - 2026-12-19
 

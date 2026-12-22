@@ -594,8 +594,13 @@ fn built_executables_agree_with_prom_run() {
         finished += usize::from(want.code == Some(0));
         for typed in [false, true] {
             let mut exe = isolated(&exe_of(case, typed), &providers);
+            // The executable carries what the front end written in prom made
+            // of its project, and runs no checker at start (spec/typed.md
+            // §6.58): the Rust one stops the process if it is asked.
             exe.args(["--input", &case.input, "--no-trace"])
-                .env("PROM_NATIVE_STATS", "1");
+                .env("PROM_NATIVE_STATS", "1")
+                .env("PROM_NO_RUST_CHECKER", "1")
+                .env("PROM_TYPES_STRICT", "1");
             let out = run_raw(exe, case, &state);
             // The executable ran compiled code, not only the engines that
             // interpret.

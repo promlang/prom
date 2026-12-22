@@ -17,8 +17,8 @@
 //! the prom runtime, `libprom_rt.a` (the `rt/` crate), found next to the
 //! `prom` executable or at `PROM_RT_LIB`.
 
-use super::built::Program;
-use super::{load_checked, paint};
+use super::built::{Checked, Program};
+use super::{Calls, paint};
 use crate::ast::Decl;
 use crate::project::Project;
 use std::io::IsTerminal;
@@ -77,7 +77,14 @@ pub fn cmd_build(args: &[String]) -> ExitCode {
         );
         return ExitCode::FAILURE;
     }
-    let Some(project) = load_checked(Path::new(&target), use_cache, front) else {
+    let want_calls = !matches!(front, super::Front::Rust);
+    let Some((project, calls)) = super::load_checked_with(
+        Path::new(&target),
+        use_cache,
+        front,
+        want_calls,
+        super::Lowers::Carried,
+    ) else {
         return ExitCode::FAILURE;
     };
     let (m, flow) = match pick_flow(&project, flow_name.as_deref()) {
@@ -104,6 +111,10 @@ pub fn cmd_build(args: &[String]) -> ExitCode {
     };
 
     let mut program = program(&project, m, &flow);
+    // What the front end written in prom made of the project, carried so
+    // that the executable reads and checks nothing at start (spec/typed.md
+    // §6.58); taken before the flows are lowered, which reads it.
+    program.checked = want_calls.then(|| checked(&project, &calls)).flatten();
     // The flows compiled from their typed IR (spec/typed.md §6.2.1), run by
     // the typed native engine; from the dynamic IR, run by the dynamic
     // native engine, with `PROM_BUILD_DYN=1` (for one release).
@@ -224,14 +235,7 @@ fn pick_flow(project: &Project, name: Option<&str>) -> Result<(usize, String), S
 /// The program an executable carries: the files of the project (its
 /// `prom.toml`, modules and documents) and the flow.
 fn program(project: &Project, m: usize, flow: &str) -> Program {
-    let rel = |p: &Path| {
-        p.strip_prefix(&project.root)
-            .unwrap_or(p)
-            .components()
-            .map(|c| c.as_os_str().to_string_lossy().into_owned())
-            .collect::<Vec<_>>()
-            .join("/")
-    };
+    let rel = |p: &Path| rel_path(project, p);
     let mut files = vec![];
     if project.has_config {
         let path = project.root.join(crate::project::CONFIG_FILE);
@@ -259,7 +263,47 @@ fn program(project: &Project, m: usize, flow: &str) -> Program {
         flow: flow.to_string(),
         files,
         typed: false,
+        checked: None,
     }
+}
+
+/// The path of `p` relative to the project root, with `/`, as the
+/// executable names its files.
+fn rel_path(project: &Project, p: &Path) -> String {
+    p.strip_prefix(&project.root)
+        .unwrap_or(p)
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// What the front end written in prom made of `project` (its trees, the
+/// flows each flow runs, the types lowering takes), as the executable
+/// carries it: `None` when the prom checker gave no types (never, for a
+/// project without errors read by it).
+fn checked(project: &Project, calls: &Calls) -> Option<Checked> {
+    let typing = project.shapes.typing_now()?;
+    let typing = crate::cache::value_codec::encode(&typing)?;
+    let mut trees = vec![];
+    for module in &project.modules {
+        let tree = crate::cache::ast_codec::encode(module.file, &module.ast, &[])?;
+        trees.push((rel_path(project, &module.path), tree));
+    }
+    let rel = |m: usize| project.modules[m].rel.clone();
+    let mut calls: Vec<_> = calls
+        .iter()
+        .map(|((m, f), callees)| {
+            let callees = callees.iter().map(|(m, f)| (rel(*m), f.clone())).collect();
+            ((rel(*m), f.clone()), callees)
+        })
+        .collect();
+    calls.sort();
+    Some(Checked {
+        trees,
+        calls,
+        typing,
+    })
 }
 
 /// `libprom_rt.a`: at `PROM_RT_LIB`, else next to the `prom` executable

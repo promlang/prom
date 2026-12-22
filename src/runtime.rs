@@ -328,6 +328,16 @@ impl Shapes {
         *self.typing.lock().unwrap_or_else(|e| e.into_inner()) = Some(typing);
     }
 
+    /// A copy of what [`Shapes::give_typing`] kept, left there: what `prom
+    /// build` carries into the executable (spec/typed.md §6.58).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn typing_now(&self) -> Option<Value> {
+        self.typing
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
     /// Takes what [`Shapes::give_typing`] kept.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn take_typing(&self) -> Option<Value> {

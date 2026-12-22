@@ -46,9 +46,20 @@ pub struct Outcome {
     pub left: Vec<String>,
 }
 
+/// The types of a project's values, for pass 2 (`part` on a list or on
+/// text, `l[i]` on a list): `None` where they cannot be worked out, and the
+/// pass then treats the file as [`format_text`] does.
+pub type TypesOf<'t> = &'t dyn Fn(&crate::project::Project) -> Option<Types>;
+
+/// The Rust checker's types (`check::types`): `prom fmt --rust-frontend`.
+pub fn rust_types(p: &crate::project::Project) -> Option<Types> {
+    Some(crate::check::types(p))
+}
+
 /// Rewrite the `.prom` files of `target` (a file, or a project's folder) in
-/// memory. Nothing is written to disk.
-pub fn format_target(target: &Path) -> Result<Outcome, String> {
+/// memory, with the types `types_of` gives for the project. Nothing is
+/// written to disk.
+pub fn format_target(target: &Path, types_of: TypesOf) -> Result<Outcome, String> {
     if !target.exists() {
         return Err(format!("{} does not exist", target.display()));
     }
@@ -73,14 +84,17 @@ pub fn format_target(target: &Path) -> Result<Outcome, String> {
     // Pass 2, with the types of the whole project as pass 1 left it.
     let overlay = |p: &Path| texts.get(&canonical(p)).map(|(_, new)| new.clone());
     let (project, _) = crate::project::load_with(target, &overlay);
-    let types = crate::check::types(&project);
+    // Worked out the first time a value's type is needed (`part`, `l[i]`):
+    // most projects have neither, and pay nothing for them.
+    let types = std::cell::OnceCell::new();
+    let lazy = || types.get_or_init(|| types_of(&project)).as_ref();
     let mut changed = vec![];
     for path in &files {
         let key = canonical(path);
         let (old, new) = &texts[&key];
         let module = project.modules.iter().find(|m| canonical(&m.path) == key);
         let (text, why) = match module {
-            Some(m) => rewrite_calls(new, &m.ast, m.file, Some(&types)),
+            Some(m) => rewrite_calls(new, &m.ast, m.file, Some(&lazy)),
             None => {
                 let (tokens, _) = lexer::lex(FileId(0), new);
                 let (ast, _) = parser::parse(tokens);
@@ -109,6 +123,21 @@ pub fn format_text(text: &str) -> (String, Vec<String>) {
     let (tokens, _) = lexer::lex(FileId(0), &text1);
     let (ast, _) = parser::parse(tokens);
     let (text2, more) = rewrite_calls(&text1, &ast, FileId(0), None);
+    why.extend(more);
+    (text2, why)
+}
+
+/// [`format_text`], with the types `types_of` gives for the text as a
+/// project of its own (`prom fmt -`, spec/typed.md §6.58): `part` and
+/// `l[i]` on a list are told from text as in a project's file. Where no
+/// types can be worked out, as [`format_text`].
+pub fn format_text_typed(text: &str, types_of: TypesOf) -> (String, Vec<String>) {
+    let (text1, mut why) = hoist_runs(text);
+    let (project, _) = crate::project::from_memory(&[("main.prom", text1.as_str())]);
+    let types = std::cell::OnceCell::new();
+    let lazy = || types.get_or_init(|| types_of(&project)).as_ref();
+    let m = &project.modules[0];
+    let (text2, more) = rewrite_calls(&text1, &m.ast, m.file, Some(&lazy));
     why.extend(more);
     (text2, why)
 }
@@ -1128,7 +1157,7 @@ fn wanted(e: &Expr) -> Vec<i32> {
 struct Phraser<'a> {
     text: &'a str,
     toks: Toks,
-    types: Option<&'a Types>,
+    types: Option<Lazy<'a>>,
     left: Vec<String>,
     /// The names the current flow makes values with (inputs, `set`,
     /// `ask`, loops): a field of one of them is written in words, a
@@ -1139,12 +1168,15 @@ struct Phraser<'a> {
     in_test: bool,
 }
 
+/// The types of the project, worked out when first asked for.
+type Lazy<'a> = &'a dyn Fn() -> Option<&'a Types>;
+
 /// Pass 2 on one file: each call of a built-in becomes its phrase.
-fn rewrite_calls(
-    text: &str,
+fn rewrite_calls<'a>(
+    text: &'a str,
     ast: &File,
     file: FileId,
-    types: Option<&Types>,
+    types: Option<Lazy<'a>>,
 ) -> (String, Vec<String>) {
     let (tokens, _) = lexer::lex(file, text);
     let mut p = Phraser {
@@ -1698,7 +1730,7 @@ impl Phraser<'_> {
         if let ExprKind::List(_) = e.kind {
             return true;
         }
-        let Some(types) = self.types else {
+        let Some(types) = self.types.and_then(|t| t()) else {
             return false;
         };
         let Some(id) = types.expr(e) else {

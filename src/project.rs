@@ -694,6 +694,26 @@ pub fn from_memory_with_entry(files: &[(&str, &str)], entry: &str) -> (Project, 
     )
 }
 
+/// [`from_memory_with_entry`], with the tree of each `.prom` file `trees`
+/// gives instead of reading it (a file it gives none for is read): the
+/// project of an executable made by `prom build`, which carries the trees
+/// the front end written in prom read (spec/typed.md §6.58).
+pub fn from_memory_with_entry_trees(
+    files: &[(&str, &str)],
+    entry: &str,
+    trees: Trees,
+) -> (Project, Vec<Diagnostic>) {
+    from_memory_parts(
+        files,
+        &ParseCache::off(),
+        Path::new(""),
+        Some(entry),
+        Some(trees),
+        owned,
+        None,
+    )
+}
+
 /// The tree and syntax errors of each of `files` (its id and its text), in
 /// order, from `cache`; and what `meanwhile` gives, run on this thread
 /// while the files are read. When they are several and long (more than 64
