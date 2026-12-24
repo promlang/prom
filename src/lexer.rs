@@ -18,6 +18,7 @@ pub fn lex(file: FileId, src: &str) -> (Vec<Token>, Vec<Diagnostic>) {
     crate::not_while_building("the Rust lexer");
     #[cfg(target_arch = "wasm32")]
     crate::not_in_the_browser("the Rust lexer");
+    crate::not_without_rust_front_end("the Rust lexer");
     Lexer {
         file,
         src,

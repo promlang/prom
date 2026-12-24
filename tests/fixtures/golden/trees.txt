@@ -136,7 +136,7 @@ selfhost/calls.prom	b0ca309800ee7af96d676135a3e6c240
 selfhost/checker.prom	398b19212cda096a121487d690eb7d5f
 selfhost/lexer.prom	30fda36521a87540a3215ef73e65bffa
 selfhost/offline.prom	a6fe69cc6e2658cb5e0940ada88ea627
-selfhost/parser.prom	136c8a4cc8d504c802dc4682e34c07ac
+selfhost/parser.prom	d3f5294a63855bcb3a0628c7f0c52d1c
 selfhost/places.prom	45ab7d299f402261e00359552e48b488
 selfhost/samples/layout.prom	25b512bf2db858b400d88aa956ca037c
 selfhost/samples/names.prom	02f959a6365ee1653dc946bc3368f824

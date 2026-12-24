@@ -36,6 +36,7 @@ cursor has:
     source_lines: list of text  "the lines of the file, to find where a token ends"
     first: integer  "how many tokens of the file come before the part"
     size: integer  "how many tokens the part has, its end of file included"
+    lenient: yes/no  "a `run` inside a larger value is read without an error (E0117), as before prom 0.16: how `prom fmt` reads old programs (`lenient_read_of`)"
 
 # A part of the file: `size` tokens after the first `first`.
 chunk has:
@@ -156,6 +157,17 @@ flow tree_of source as text, gives checker.tree:
 
 # The tokens, the tree and the syntax errors of a file.
 flow read_of source as text, gives file_read:
+    finish with run read_with with lenient: no
+
+# `read_of`, but a `run` inside a larger value is read without an error
+# (E0117), as it was before prom 0.16: `prom fmt` reads old programs this
+# way to move each such `run` to a line of its own (src/parser.rs,
+# `parse_lenient`). Where there is no such `run`, the same as `read_of`.
+flow lenient_read_of source as text, gives file_read:
+    finish with run read_with with lenient: yes
+
+# `read_of`, or with `lenient`, `lenient_read_of`.
+flow read_with source as text and lenient as yes/no, gives file_read:
     set lexed to run lexer.lexed_of
     set tokens to tokens of lexed
     set problems to problems of lexed
@@ -178,6 +190,7 @@ flow read_of source as text, gives file_read:
             source_lines: source_lines
             first: chunk.first - waiting
             size: waiting + size of chunk + 1
+            lenient: lenient
         set indented_next to no
         if position is less than total:
             set indented_next to kind of item chunks[position + 1].first + 1 of tokens is one of "indent", "prompt"
@@ -1999,7 +2012,7 @@ flow expression cur as cursor and after as spot and whole as text and in_list as
         set value to run or_after with first: value
     # A `run` at the start of a whole value must be all of it (E0117):
     # `set n to run size + 1` is not clear.
-    if not ok of value or k is not "run" or whole is not one of "value", "condition" or value of value is "run":
+    if not ok of value or k is not "run" or whole is not one of "value", "condition" or value of value is "run" or lenient of cur:
         finish with value
     set target to run peek with at: at of after + 1
     set is_name to run is_name with code: target
@@ -2056,7 +2069,7 @@ flow list_or_expression cur as cursor and after as spot, gives value_read:
         set value to run and_after with first: value
         set value to run or_after with first: value
     # A `run` at the start must be all of the value (E0117).
-    if not ok of value or k is not "run" or value of value is "run":
+    if not ok of value or k is not "run" or value of value is "run" or lenient of cur:
         finish with value
     set target to run peek with at: at of after + 1
     set is_name to run is_name with code: target
@@ -2994,7 +3007,7 @@ flow run_expression cur as cursor and after as spot and whole as text, gives val
         finish with run value_failed with after: next of arguments
     set e to run last_end with at: at of next of arguments
     set node to values.expr.run { line: line of start, col: col of start, end_line: line of e, end_col: col of e, target: text of target, arguments: arguments of arguments }
-    if whole is not one of "value", "condition":
+    if not lenient of cur and whole is not one of "value", "condition":
         set here to run run_inside_value with after: next of arguments, run_node: node
         finish with run value_failed with after: here
     finish with run value_of with n: node, after: next of arguments

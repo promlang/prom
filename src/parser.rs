@@ -25,6 +25,7 @@ fn parse_with(tokens: Vec<Token>, lenient: bool) -> (File, Vec<Diagnostic>) {
     crate::not_while_building("the Rust parser");
     #[cfg(target_arch = "wasm32")]
     crate::not_in_the_browser("the Rust parser");
+    crate::not_without_rust_front_end("the Rust parser");
     let mut p = Parser {
         tokens,
         pos: 0,

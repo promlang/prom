@@ -31,13 +31,14 @@
 //! Neither pass changes what a program does: a word form is the same tree.
 
 use crate::ast::*;
-use crate::lexer;
-use crate::parser;
+use crate::cache::ParseCache;
+use crate::diag::{Diagnostic, Severity};
 use crate::span::{FileId, Span};
 use crate::token::{Tok, Token};
 use crate::types::{Type, Types};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// What `prom fmt` did to the files of a target.
 pub struct Outcome {
@@ -47,62 +48,187 @@ pub struct Outcome {
     pub left: Vec<String>,
 }
 
-/// The types of a project's values, for pass 2 (`part` on a list or on
-/// text, `l[i]` on a list): `None` where they cannot be worked out, and the
-/// pass then treats the file as [`format_text`] does.
-pub type TypesOf<'t> = &'t dyn Fn(&crate::project::Project) -> Option<Types>;
+/// The front end `prom fmt` reads files with, and whose checker gives the
+/// types of pass 2 (`part` on a list or on text, `l[i]` on a list).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Front {
+    /// The lexer, parser and checker written in prom (spec/typed.md §6.61):
+    /// the default. The Rust ones are never reached.
+    Prom,
+    /// The Rust lexer, parser and checker: `prom fmt --rust-frontend`, kept
+    /// for one release, and what the tests compare the default with.
+    Rust,
+}
 
-/// The Rust checker's types (`check::types`): `prom fmt --rust-frontend`.
-pub fn rust_types(p: &crate::project::Project) -> Option<Types> {
-    Some(crate::check::types(p))
+/// What a front end read of a text: its tokens, its tree, and its errors
+/// and warnings (the lexer's, then the parser's).
+struct Read {
+    tokens: Vec<Token>,
+    tree: File,
+    diags: Vec<Diagnostic>,
+}
+
+impl Front {
+    /// `text`, the file `id`, read by this front end. With `lenient`, a
+    /// `run` inside a larger value is read without an error (E0117), as it
+    /// was before prom 0.16 (`parser.lenient_read_of`, the Rust
+    /// `parse_lenient`); a text without such a `run` reads the same either
+    /// way.
+    fn read(self, id: FileId, text: &str, lenient: bool) -> Read {
+        let (tokens, tree, diags) = match self {
+            Front::Prom => crate::selfhost::fmt_read(id, text, lenient),
+            Front::Rust => {
+                let (tokens, mut diags) = crate::lexer::lex(id, text);
+                let (tree, mut more) = match lenient {
+                    true => crate::parser::parse_lenient(tokens.clone()),
+                    false => crate::parser::parse(tokens.clone()),
+                };
+                diags.append(&mut more);
+                (tokens, tree, diags)
+            }
+        };
+        Read {
+            tokens,
+            tree,
+            diags,
+        }
+    }
+
+    /// A cache in memory that reads files with this front end: a project
+    /// takes from it the trees [`ParseCache::keep`] put there.
+    fn cache(self) -> ParseCache {
+        match self {
+            Front::Prom => ParseCache::memory(),
+            Front::Rust => ParseCache::memory().rust(),
+        }
+    }
+
+    /// The types of a project's values from this front end's checker;
+    /// `None` where they cannot be worked out, and pass 2 then treats the
+    /// file as [`format_text`] does.
+    fn types(self, p: &crate::project::Project) -> Option<Types> {
+        match self {
+            #[cfg(not(target_arch = "wasm32"))]
+            Front::Prom => crate::selfhost::types_of(p),
+            #[cfg(target_arch = "wasm32")]
+            Front::Prom => None,
+            Front::Rust => Some(crate::check::types(p)),
+        }
+    }
+}
+
+/// What pass 1 made of a text: the new text, what was left for a person,
+/// and the strict reading of the new text (its tokens, and its tree and
+/// errors, which a project then takes).
+struct Pass1 {
+    text: String,
+    left: Vec<String>,
+    tokens: Vec<Token>,
+    parsed: crate::cache::Parsed,
+}
+
+/// Pass 1 on `old`, the file `id`, read by `front`. The text is read
+/// strictly first, as a project reads it; only when that finds a `run`
+/// inside a larger value (E0117) is it read again, leniently, for pass 1
+/// (without one, both readings are the same). When pass 1 changes the
+/// text, the new text is read strictly.
+fn pass1(front: Front, id: FileId, old: &str) -> Pass1 {
+    let strict = front.read(id, old, false);
+    let lenient = strict.diags.iter().any(|d| d.code == "E0117");
+    let (text, left) = match lenient {
+        true => {
+            let l = front.read(id, old, true);
+            hoist_runs(old, &l.tokens, &l.tree, &l.diags)
+        }
+        false => hoist_runs(old, &strict.tokens, &strict.tree, &strict.diags),
+    };
+    let strict = match text == old {
+        true => strict,
+        false => front.read(id, &text, false),
+    };
+    Pass1 {
+        text,
+        left,
+        tokens: strict.tokens,
+        parsed: (Arc::new(strict.tree), strict.diags),
+    }
 }
 
 /// Rewrite the `.prom` files of `target` (a file, or a project's folder) in
-/// memory, with the types `types_of` gives for the project. Nothing is
-/// written to disk.
-pub fn format_target(target: &Path, types_of: TypesOf) -> Result<Outcome, String> {
+/// memory, read with `front`. Nothing is written to disk.
+///
+/// Each file is read once, strictly, by `front` (and again, leniently, when
+/// it has a `run` inside a larger value, and once more if pass 1 changes
+/// it): pass 2 takes those tokens, and the project whose types pass 2 asks
+/// for takes those trees ([`ParseCache::keep`]). Only the other files of
+/// that project (the folder of a file without `prom.toml`) are read when it
+/// is loaded.
+pub fn format_target(target: &Path, front: Front) -> Result<Outcome, String> {
     if !target.exists() {
         return Err(format!("{} does not exist", target.display()));
     }
-    // The Rust lexer and parser read the files, as everything here does.
-    let rust = || crate::cache::ParseCache::off().rust();
-    let (project, _) = crate::project::load_cached(target, &|_| None, &rust());
-    let files: Vec<PathBuf> = if target.is_file() {
-        vec![target.to_path_buf()]
+    // The files and their ids: no file is read here.
+    let (project, _) = crate::project::load_cached(target, &|_| None, &ParseCache::unread());
+    let files: Vec<(PathBuf, FileId)> = if target.is_file() {
+        let key = canonical(target);
+        let id = project
+            .modules
+            .iter()
+            .find(|m| canonical(&m.path) == key)
+            .map_or(FileId(0), |m| m.file);
+        vec![(target.to_path_buf(), id)]
     } else {
-        project.modules.iter().map(|m| m.path.clone()).collect()
+        project
+            .modules
+            .iter()
+            .map(|m| (m.path.clone(), m.file))
+            .collect()
     };
-    let mut left = vec![];
-    // Pass 1, file by file.
-    let mut texts: BTreeMap<PathBuf, (String, String)> = BTreeMap::new();
-    for path in &files {
+    let cache = front.cache();
+    let mut olds = vec![];
+    for (path, _) in &files {
         let old = std::fs::read_to_string(path)
             .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-        let (new, why) = hoist_runs(&old);
-        for w in why {
+        olds.push(old);
+    }
+    // Pass 1, the files on threads of their own.
+    let work: Vec<(FileId, &str)> = files
+        .iter()
+        .zip(&olds)
+        .map(|((_, id), old)| (*id, old.as_str()))
+        .collect();
+    let done = on_threads(&work, |&(id, old)| pass1(front, id, old));
+    let mut left = vec![];
+    let mut texts: BTreeMap<PathBuf, (String, Pass1)> = BTreeMap::new();
+    for (((path, id), old), one) in files.iter().zip(olds).zip(done) {
+        for w in &one.left {
             left.push(format!("{}:{w}", path.display()));
         }
-        texts.insert(canonical(path), (old, new));
+        cache.keep(*id, &one.text, (one.parsed.0.clone(), one.parsed.1.clone()));
+        texts.insert(canonical(path), (old, one));
     }
     // Pass 2, with the types of the whole project as pass 1 left it.
-    let overlay = |p: &Path| texts.get(&canonical(p)).map(|(_, new)| new.clone());
-    let (project, _) = crate::project::load_cached(target, &overlay, &rust());
+    let overlay = |p: &Path| texts.get(&canonical(p)).map(|(_, one)| one.text.clone());
+    let (project, _) = crate::project::load_cached(target, &overlay, &cache);
     // Worked out the first time a value's type is needed (`part`, `l[i]`):
     // most projects have neither, and pay nothing for them.
     let types = std::cell::OnceCell::new();
-    let lazy = || types.get_or_init(|| types_of(&project)).as_ref();
+    let lazy = || types.get_or_init(|| front.types(&project)).as_ref();
+    // Each module by its path, found once rather than for each file.
+    let modules: HashMap<PathBuf, usize> = project
+        .modules
+        .iter()
+        .enumerate()
+        .map(|(i, m)| (canonical(&m.path), i))
+        .collect();
     let mut changed = vec![];
-    for path in &files {
+    for (path, _) in &files {
         let key = canonical(path);
-        let (old, new) = &texts[&key];
-        let module = project.modules.iter().find(|m| canonical(&m.path) == key);
+        let (old, one) = &texts[&key];
+        let module = modules.get(&key).map(|&i| &project.modules[i]);
         let (text, why) = match module {
-            Some(m) => rewrite_calls(new, &m.ast, m.file, Some(&lazy)),
-            None => {
-                let (tokens, _) = lexer::lex(FileId(0), new);
-                let (ast, _) = parser::parse(tokens);
-                rewrite_calls(new, &ast, FileId(0), None)
-            }
+            Some(m) => rewrite_calls(&one.text, &one.tokens, &m.ast, Some(&lazy)),
+            None => rewrite_calls(&one.text, &one.tokens, &one.parsed.0, None),
         };
         for w in why {
             left.push(format!("{}:{w}", path.display()));
@@ -114,37 +240,93 @@ pub fn format_target(target: &Path, types_of: TypesOf) -> Result<Outcome, String
     Ok(Outcome { changed, left })
 }
 
+/// `f` of each of `work` (each a file and its text), in order: on up to 8
+/// threads where there are threads and more than one file, the longest
+/// text first, as a project's files are read (`project::parse_all`).
+fn on_threads<T: Send>(work: &[(FileId, &str)], f: impl Fn(&(FileId, &str)) -> T + Sync) -> Vec<T> {
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(8)
+        .min(work.len());
+    if cfg!(target_arch = "wasm32") || threads < 2 {
+        return work.iter().map(f).collect();
+    }
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let mut order: Vec<usize> = (0..work.len()).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse(work[i].1.len()));
+    let out: Vec<std::sync::Mutex<Option<T>>> = work.iter().map(|_| Default::default()).collect();
+    let next = AtomicUsize::new(0);
+    let run = || {
+        while let Some(&i) = order.get(next.fetch_add(1, Ordering::Relaxed)) {
+            let done = f(&work[i]);
+            *out[i].lock().unwrap_or_else(|e| e.into_inner()) = Some(done);
+        }
+    };
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads)
+            .map(|_| {
+                std::thread::Builder::new()
+                    .name("prom-fmt".into())
+                    // The Rust parser recurses as deep as the tree.
+                    .stack_size(64 << 20)
+                    .spawn_scoped(scope, run)
+            })
+            .collect();
+        for w in workers.into_iter().flatten() {
+            if let Err(e) = w.join() {
+                std::panic::resume_unwind(e);
+            }
+        }
+    });
+    // What no thread did (none could be started) is done here.
+    run();
+    out.into_iter()
+        .zip(work)
+        .map(|(o, w)| {
+            let done = o.into_inner().unwrap_or_else(|e| e.into_inner());
+            done.unwrap_or_else(|| f(w))
+        })
+        .collect()
+}
+
 fn canonical(p: &Path) -> PathBuf {
     std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
 }
 
 /// Pass 2 on one text alone, without types (`part` becomes `characters`
-/// unless the value is plainly a list). For tests and for a file that is in
-/// no project.
-pub fn format_text(text: &str) -> (String, Vec<String>) {
-    let (text1, mut why) = hoist_runs(text);
-    let (tokens, _) = lexer::lex(FileId(0), &text1);
-    let (ast, _) = parser::parse(tokens);
-    let (text2, more) = rewrite_calls(&text1, &ast, FileId(0), None);
+/// unless the value is plainly a list), read with `front`. For tests and
+/// for a file that is in no project.
+pub fn format_text(text: &str, front: Front) -> (String, Vec<String>) {
+    let one = pass1(front, FileId(0), text);
+    let (text2, more) = rewrite_calls(&one.text, &one.tokens, &one.parsed.0, None);
+    let mut why = one.left;
     why.extend(more);
     (text2, why)
 }
 
-/// [`format_text`], with the types `types_of` gives for the text as a
+/// [`format_text`], with the types of `front`'s checker for the text as a
 /// project of its own (`prom fmt -`, spec/typed.md §6.58): `part` and
 /// `l[i]` on a list are told from text as in a project's file. Where no
 /// types can be worked out, as [`format_text`].
-pub fn format_text_typed(text: &str, types_of: TypesOf) -> (String, Vec<String>) {
-    let (text1, mut why) = hoist_runs(text);
+pub fn format_text_typed(text: &str, front: Front) -> (String, Vec<String>) {
+    // The one file of a project in memory is the file 0.
+    let one = pass1(front, FileId(0), text);
+    let cache = front.cache();
+    cache.keep(
+        FileId(0),
+        &one.text,
+        (one.parsed.0.clone(), one.parsed.1.clone()),
+    );
     let (project, _) = crate::project::from_memory_cached(
-        &[("main.prom", text1.as_str())],
-        &crate::cache::ParseCache::off().rust(),
+        &[("main.prom", one.text.as_str())],
+        &cache,
         Path::new(""),
     );
     let types = std::cell::OnceCell::new();
-    let lazy = || types.get_or_init(|| types_of(&project)).as_ref();
+    let lazy = || types.get_or_init(|| front.types(&project)).as_ref();
     let m = &project.modules[0];
-    let (text2, more) = rewrite_calls(&text1, &m.ast, m.file, Some(&lazy));
+    let (text2, more) = rewrite_calls(&one.text, &one.tokens, &m.ast, Some(&lazy));
+    let mut why = one.left;
     why.extend(more);
     (text2, why)
 }
@@ -317,15 +499,16 @@ fn line_start(text: &str, offset: usize) -> usize {
 
 /// Pass 1 on one file: each `run` inside a larger value moves to a line of
 /// its own. Gives the new text and what was left for a person.
-pub fn hoist_runs(text: &str) -> (String, Vec<String>) {
-    let (tokens, lex_diags) = lexer::lex(FileId(0), text);
-    let toks = Toks::new(&tokens);
-    let (ast, diags) = parser::parse_lenient(tokens);
-    if lex_diags
-        .iter()
-        .chain(&diags)
-        .any(|d| d.severity == crate::diag::Severity::Error)
-    {
+/// `tokens`, `ast` and `diags` are what a front end read of `text`,
+/// leniently (a `run` inside a larger value read without an error).
+fn hoist_runs(
+    text: &str,
+    tokens: &[Token],
+    ast: &File,
+    diags: &[Diagnostic],
+) -> (String, Vec<String>) {
+    let toks = Toks::new(tokens);
+    if diags.iter().any(|d| d.severity == Severity::Error) {
         return (
             text.to_string(),
             vec![" has syntax errors: fix them, then run `prom fmt` again".to_string()],
@@ -583,8 +766,10 @@ impl Hoister<'_> {
                 _ => Ok(()),
             }
         })();
-        let line = line_of(self.text, start);
+        // Counted only where it is said: counting it for every statement
+        // took most of the time of this pass on a long file (PROM-140).
         if let Err(why) = ok {
+            let line = line_of(self.text, start);
             self.left.push(format!("{line}: {why}"));
             return;
         }
@@ -592,6 +777,7 @@ impl Hoister<'_> {
             self.edits.extend(edits);
             return;
         }
+        let line = line_of(self.text, start);
         let ls = line_start(self.text, start);
         let prefix = &self.text[ls..start];
         let keyword_only = prefix.trim().is_empty();
@@ -1179,16 +1365,16 @@ struct Phraser<'a> {
 type Lazy<'a> = &'a dyn Fn() -> Option<&'a Types>;
 
 /// Pass 2 on one file: each call of a built-in becomes its phrase.
+/// `tokens` and `ast` are what a front end read of `text`.
 fn rewrite_calls<'a>(
     text: &'a str,
+    tokens: &[Token],
     ast: &File,
-    file: FileId,
     types: Option<Lazy<'a>>,
 ) -> (String, Vec<String>) {
-    let (tokens, _) = lexer::lex(file, text);
     let mut p = Phraser {
         text,
-        toks: Toks::new(&tokens),
+        toks: Toks::new(tokens),
         types,
         left: vec![],
         values: HashSet::new(),
@@ -1975,11 +2161,14 @@ fn starts_range(t: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::format_text;
+    use super::{Front, format_text};
 
+    /// `src` formatted with the front end written in prom, which the Rust
+    /// one formats the same.
     fn fmt(src: &str) -> String {
-        let (out, left) = format_text(src);
+        let (out, left) = format_text(src, Front::Prom);
         assert!(left.is_empty(), "{left:?}");
+        assert_eq!(format_text(src, Front::Rust), (out.clone(), left));
         out
     }
 

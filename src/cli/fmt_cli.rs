@@ -8,9 +8,10 @@ use std::path::Path;
 use std::process::ExitCode;
 
 pub fn cmd_fmt(args: &[String]) -> ExitCode {
-    // The types that tell a list from text (`part`, `l[i]`): the prom
-    // checker's (spec/typed.md §6.58), or the Rust one's with
-    // `--rust-frontend` (or `PROM_FRONTEND=rust`), kept for one release.
+    // The front end that reads the files and gives the types that tell a
+    // list from text (`part`, `l[i]`): the one written in prom
+    // (spec/typed.md §6.58, §6.61), or the Rust one with `--rust-frontend`
+    // (or `PROM_FRONTEND=rust`), kept for one release.
     let mut front = super::Front::standard();
     let args: Vec<String> = args
         .iter()
@@ -23,9 +24,9 @@ pub fn cmd_fmt(args: &[String]) -> ExitCode {
         })
         .cloned()
         .collect();
-    let types_of: crate::fmt::TypesOf = match front {
-        super::Front::Rust => &crate::fmt::rust_types,
-        _ => &crate::selfhost::types_of,
+    let front = match front {
+        super::Front::Rust => crate::fmt::Front::Rust,
+        _ => crate::fmt::Front::Prom,
     };
     if args.first().map(String::as_str) == Some("-") {
         let mut text = String::new();
@@ -33,7 +34,7 @@ pub fn cmd_fmt(args: &[String]) -> ExitCode {
             eprintln!("prom fmt: cannot read stdin: {e}");
             return ExitCode::from(2);
         }
-        let (out, left) = crate::fmt::format_text_typed(&text, types_of);
+        let (out, left) = crate::fmt::format_text_typed(&text, front);
         for l in &left {
             eprintln!("prom fmt: left as it is, line {l}");
         }
@@ -57,7 +58,7 @@ pub fn cmd_fmt(args: &[String]) -> ExitCode {
         }
     }
     let target = target.unwrap_or_else(|| ".".into());
-    let outcome = match crate::fmt::format_target(Path::new(&target), types_of) {
+    let outcome = match crate::fmt::format_target(Path::new(&target), front) {
         Ok(o) => o,
         Err(e) => {
             eprintln!("prom fmt: {e}");

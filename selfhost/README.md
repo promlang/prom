@@ -116,6 +116,9 @@ as nested records and lists, in exactly the shape
 `prom ast` prints, documented in [`spec/ast.md`](../spec/ast.md): every node
 a record with `kind`, `line` and `col` where it starts, `end_line` and
 `end_col` just after where it ends, then its own fields.
+`lenient_read_of` reads the same way but takes a `run` inside a larger value
+without an error (E0117), as prom did before 0.16: `prom fmt` reads old
+programs with it to move each such `run` to a line of its own.
 
 ```sh
 prom check selfhost

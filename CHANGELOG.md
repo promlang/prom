@@ -28,6 +28,20 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Changed
 
+- `prom fmt` reads, rewrites and types programs with the front end written
+  in prom only (PROM-144, M9 T61; spec/typed.md §6.61): the prom parser
+  has a lenient reading (`parser.lenient_read_of`) that takes a `run`
+  inside a larger value as prom did before 0.16, so fmt can move it to a
+  line of its own, and fmt takes its tokens from the prom lexer. Its output
+  is the same, byte for byte (tested on every `.prom` file of the
+  repository and of v0.9.0, v0.12.0 and v0.15.0, on stdin, by file and by
+  folder); `prom fmt --rust-frontend` gives the Rust front end's for one
+  release. fmt now reads each file once, on several threads, and two slow
+  steps that had nothing to do with the front end are gone: `prom fmt
+  --check selfhost/` takes about 54 ms where it took 114 (PROM-140, in
+  part). With `PROM_NO_RUST_FRONTEND` set, reaching the Rust lexer, parser
+  or checker stops the process (tests use it). Nothing but
+  `--rust-frontend` uses them now, so they can be deleted (PROM-123).
 - The Rust lexer, parser and checker are ready to be deleted (PROM-142, M9
   T60; spec/typed.md §6.60 lists every use left: `--rust-frontend` and
   `prom fmt`). `prom tokens` and `prom ast` print what the lexer

@@ -92,7 +92,7 @@ case 90, from tests/fixtures/errors/narrow_early_exit_warns.prom	501fcf3090feed2
 case 91, from tests/fixtures/ast/every_node.prom	c9b7e1529622994be121ef06123a4e98
 case 92, from tests/fixtures/errors/empty_choice.prom	695be6f212347f4418f0d2d33baa83ba
 case 93, from examples/support/billing.prom	d6499174997c2787f0d7baaf2a898ffc
-case 94, from selfhost/parser.prom	51fb2301b51be05fbefa53ffbd144b74
+case 94, from selfhost/parser.prom	ec968e0f1de05b0d2d02b09044d60db4
 case 95, from tests/fixtures/errors/starts_missing.prom	12cb43587034ca3240388d44132472f7
 case 96, from tests/fixtures/offline/turns.prom	21dfb47b5d7c6de7f0072e7c37b2d957
 case 97, from tests/fixtures/errors/record_missing_field.prom	29c15948128147a4821e900ada572b33
@@ -123,7 +123,7 @@ case 121, from tests/fixtures/errors/test_without_flow.prom	1db019f84538a0c9a7e1
 case 122, from tests/fixtures/offline/crossing.prom	344808ad9efa09f6a4521f753d466cfb
 case 123, from examples/support/billing.prom	00e9533594e21af4eca3531e1029b139
 case 124, from tests/fixtures/errors/use_twice/two.prom	a01f79f52b466a7881dbd37663a503b2
-case 125, from selfhost/parser.prom	a7c40bfb1a9a82ff7ad6f7ce2619a0ba
+case 125, from selfhost/parser.prom	b48a947ce2ec8b1fdd009d65ac9c857d
 case 126, from selfhost/statements.prom	991bb7acb90df9ba1e88bb15fdd4fb98
 case 127, from tests/fixtures/offline/characters.prom	b42cc9c81089bf17d4917a444f984eee
 case 128, from tests/fixtures/errors/unreached_copies.prom	ec77388528fdab9b66816c7bcec71eeb
@@ -202,7 +202,7 @@ case 200, from tests/fixtures/errors/update_needs_parentheses.prom	642c3445846cc
 case 201, from tests/fixtures/offline/large.prom	6df9c95d2e4e278e1f9c0cdb13bcb7b7
 case 202, from tests/fixtures/errors/run_needs_parentheses.prom	f5055c3fd761f2a7fbb4d1971aaf7ba3
 case 203, from examples/invoice-check/invoice-check.prom	312f6127b83cddc972e09d34e265d219
-case 204, from selfhost/parser.prom	9210c8cf9e51f45b41239a9306cac156
+case 204, from selfhost/parser.prom	a41a186a4687b53d4cb1f76b31a0fa7d
 case 205, from tests/fixtures/errors/when_text.prom	3db13dbe0957567184381bf7855dd4ea
 case 206, from tests/fixtures/errors/duplicate_names.prom	4ea7ac9316b4d0735fcf31231c6489a8
 case 207, from tests/fixtures/offline/characters.prom	95dc674f90f4fc840262b1953ebffb8a

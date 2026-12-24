@@ -48,6 +48,18 @@ pub(crate) fn not_while_building(what: &str) {
     panic!("{what} ran while prom was being built; it must not (spec/typed.md §6.57)");
 }
 
+/// Stops the process when the Rust lexer or parser is reached and the
+/// environment says `PROM_NO_RUST_FRONTEND`: tests set it to prove that a
+/// command (`prom fmt`, spec/typed.md §6.61) reads with the front end
+/// written in prom only, as `PROM_NO_RUST_CHECKER` proves it of the Rust
+/// checker.
+#[track_caller]
+pub(crate) fn not_without_rust_front_end(what: &str) {
+    if std::env::var_os("PROM_NO_RUST_FRONTEND").is_some() {
+        panic!("{what} was reached (PROM_NO_RUST_FRONTEND)");
+    }
+}
+
 /// Stops the browser playground (WebAssembly) when the Rust lexer, parser
 /// or checker is reached: it reads, checks and colors programs with the
 /// front end written in prom only (spec/typed.md §6.59). Its tests are the

@@ -100,35 +100,58 @@ pub fn spanned(source: &SourceFile, tokens: &Json) -> R<Vec<Spanned>> {
 /// What `prom ast` prints a tree with (`ast_dump`), from the prom lexer's
 /// tokens.
 pub fn tokens(source: &SourceFile, id: FileId, tokens: &Json) -> R<Vec<crate::token::Token>> {
-    use crate::token::{Kw, Tok, Token as T};
+    Reader::new(source, id, tokens)?.rust_tokens()
+}
+
+/// [`read`] and [`tokens`] at once, the tokens read once for both: what
+/// `prom fmt` takes of a file (spec/typed.md §6.61).
+pub fn read_with_tokens(
+    source: &SourceFile,
+    id: FileId,
+    tokens: &Json,
+    tree: &Json,
+) -> R<(Vec<crate::token::Token>, R<File>)> {
     let r = Reader::new(source, id, tokens)?;
-    r.all
-        .iter()
-        .map(|t| {
-            let number = || t.text.chars().filter(|&c| c != '_').collect::<String>();
-            let tok = match t.kind {
-                Kind::Keyword => Tok::Kw(
-                    Kw::from_str(&t.text)
-                        .ok_or_else(|| format!("`{}` is not a keyword", t.text))?,
-                ),
-                Kind::Name => Tok::Ident(t.text.clone()),
-                Kind::Text => Tok::Str(t.text.clone()),
-                Kind::Integer => Tok::Int(number().parse().unwrap_or(0)),
-                Kind::Number => Tok::Float(number().parse().unwrap_or(0.0)),
-                Kind::Prompt => Tok::Prompt(t.text.clone()),
-                Kind::Newline => Tok::Newline,
-                Kind::Indent => Tok::Indent,
-                Kind::Dedent => Tok::Dedent,
-                Kind::Eof => Tok::Eof,
-                Kind::Symbol => crate::token::symbol(&t.text)
-                    .ok_or_else(|| format!("`{}` is not a symbol", t.text))?,
-            };
-            Ok(T {
-                tok,
-                span: Span::new(id, t.start, t.end),
+    let file = list(tree, "declarations").and_then(|ds| {
+        let decls = ds.iter().map(|d| r.decl(d)).collect::<R<Vec<_>>>()?;
+        Ok(File { decls })
+    });
+    Ok((r.rust_tokens()?, file))
+}
+
+impl Reader<'_> {
+    /// The tokens as the Rust lexer's ([`tokens`]).
+    fn rust_tokens(&self) -> R<Vec<crate::token::Token>> {
+        use crate::token::{Kw, Tok, Token as T};
+        let id = self.id;
+        self.all
+            .iter()
+            .map(|t| {
+                let number = || t.text.chars().filter(|&c| c != '_').collect::<String>();
+                let tok = match t.kind {
+                    Kind::Keyword => Tok::Kw(
+                        Kw::from_str(&t.text)
+                            .ok_or_else(|| format!("`{}` is not a keyword", t.text))?,
+                    ),
+                    Kind::Name => Tok::Ident(t.text.clone()),
+                    Kind::Text => Tok::Str(t.text.clone()),
+                    Kind::Integer => Tok::Int(number().parse().unwrap_or(0)),
+                    Kind::Number => Tok::Float(number().parse().unwrap_or(0.0)),
+                    Kind::Prompt => Tok::Prompt(t.text.clone()),
+                    Kind::Newline => Tok::Newline,
+                    Kind::Indent => Tok::Indent,
+                    Kind::Dedent => Tok::Dedent,
+                    Kind::Eof => Tok::Eof,
+                    Kind::Symbol => crate::token::symbol(&t.text)
+                        .ok_or_else(|| format!("`{}` is not a symbol", t.text))?,
+                };
+                Ok(T {
+                    tok,
+                    span: Span::new(id, t.start, t.end),
+                })
             })
-        })
-        .collect()
+            .collect()
+    }
 }
 
 struct Reader<'a> {

@@ -701,6 +701,63 @@ fn fmt_rewrites_old_forms() {
     assert!(out.status.success(), "{stdout}");
 }
 
+/// `prom fmt` never reaches the Rust lexer, parser or checker (spec/typed.md
+/// §6.61): with `PROM_NO_RUST_FRONTEND`, which stops the process if one of
+/// them runs, it rewrites a file, a folder and stdin, and checks them, as
+/// `--rust-frontend` does without it; `--rust-frontend` with it stops.
+#[test]
+fn fmt_never_reaches_the_rust_front_end() {
+    let dir = TempDir::new("prom-cli-fmt-guard");
+    let old = "flow main words as list of text, gives text:\n    if count(words) > 0 and (run size with w: words[1]) > 2:\n        finish with part(words[1], 1, 2)\n    finish with value_or(\"\", \"x\")\n\nflow size w as text, gives integer:\n    finish with length(w)\n";
+    let guard = [("PROM_NO_RUST_FRONTEND", "1")];
+    let stdin = |args: &[&str], env: &[(&str, &str)]| {
+        use std::io::Write as _;
+        let mut child = Command::new(env!("CARGO_BIN_EXE_prom"))
+            .args(args)
+            .current_dir(&dir)
+            .envs(env.iter().copied())
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        input.write_all(old.as_bytes()).unwrap();
+        drop(input);
+        child.wait_with_output().unwrap()
+    };
+    let prom_out = stdin(&["fmt", "-"], &guard);
+    let rust_out = stdin(&["fmt", "-", "--rust-frontend"], &[]);
+    assert!(prom_out.status.success(), "{prom_out:?}");
+    assert_eq!(prom_out.stdout, rust_out.stdout);
+    assert_eq!(prom_out.stderr, rust_out.stderr);
+    assert_ne!(prom_out.stdout, old.as_bytes());
+    for args in [
+        &["fmt", "--check", "main.prom"][..],
+        &["fmt", "--check", "."],
+        &["fmt", "main.prom"],
+        &["fmt", "."],
+    ] {
+        let mut outs = vec![];
+        for (front, env) in [(None, &guard[..]), (Some("--rust-frontend"), &[][..])] {
+            std::fs::write(dir.join("main.prom"), old).unwrap();
+            let mut args = args.to_vec();
+            args.extend(front);
+            let (out, stdout, stderr) = prom_env(&dir, &args, env);
+            assert!(!stderr.contains("panicked"), "{args:?}: {stderr}");
+            let text = std::fs::read_to_string(dir.join("main.prom")).unwrap();
+            outs.push((out.status.code(), stdout, stderr, text));
+        }
+        assert_eq!(outs[0], outs[1], "{args:?}");
+    }
+    // The guard stops the Rust front end when it is asked for.
+    std::fs::write(dir.join("main.prom"), old).unwrap();
+    let (out, _, stderr) = prom_env(&dir, &["fmt", "main.prom", "--rust-frontend"], &guard);
+    assert!(!out.status.success(), "{stderr}");
+    assert!(stderr.contains("PROM_NO_RUST_FRONTEND"), "{stderr}");
+    assert_eq!(std::fs::read_to_string(dir.join("main.prom")).unwrap(), old);
+}
+
 /// `prom fmt` tells a list from text (`part`, `l[i]`) with the types of the
 /// checker written in prom, and never runs the Rust one (spec/typed.md
 /// §6.58): on a project and on stdin, the same text as `--rust-frontend`.

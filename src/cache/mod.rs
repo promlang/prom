@@ -280,6 +280,27 @@ impl ParseCache {
         parsed
     }
 
+    /// Keep `parsed` as what this cache's parser gives for `text`, the file
+    /// `file`, when the cache is kept in memory ([`ParseCache::memory`]):
+    /// `prom fmt` reads each file before it loads the project, and its
+    /// project then takes those trees rather than reading the files again
+    /// (spec/typed.md §6.61). Other caches keep nothing.
+    pub fn keep(&self, file: FileId, text: &str, parsed: Parsed) {
+        if !matches!(self.mode, Mode::Memory) {
+            return;
+        }
+        let key = (fnv(FNV_START, text.as_bytes()), file);
+        let entry = MemoryEntry {
+            text: text.to_string(),
+            parsed,
+            used: true,
+        };
+        self.memory
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key, entry);
+    }
+
     /// Forget the files not read since the last sweep, so an editor's old
     /// versions of a file do not pile up.
     pub fn sweep(&self) {

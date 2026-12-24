@@ -167,8 +167,12 @@ fn check_and_type(project: &Project, record: bool) -> (CheckResult, Types) {
     // Tests make sure the front end written in prom, `prom fmt` and the
     // executables `prom build` makes never come here (spec/typed.md
     // §6.56, §6.58).
-    if std::env::var_os("PROM_NO_RUST_CHECKER").is_some() {
-        panic!("the Rust checker was asked for the types of a project (PROM_NO_RUST_CHECKER)");
+    if std::env::var_os("PROM_NO_RUST_CHECKER").is_some()
+        || std::env::var_os("PROM_NO_RUST_FRONTEND").is_some()
+    {
+        panic!(
+            "the Rust checker was asked for the types of a project (PROM_NO_RUST_CHECKER or PROM_NO_RUST_FRONTEND)"
+        );
     }
     let n = project.modules.len();
     let mut c = Checker {

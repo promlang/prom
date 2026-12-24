@@ -2117,6 +2117,63 @@ pub fn read_once(source: &str) -> Result<Value, String> {
     on_large_stack(|| Session::once().read(source))
 }
 
+/// What the parser written in prom gives for `source` read leniently
+/// (`parser.lenient_read_of`): a `run` inside a larger value is read
+/// without an error (E0117), as before prom 0.16, so that `prom fmt` can
+/// move it to a line of its own (spec/typed.md §6.61). Read once, kept
+/// nowhere.
+pub fn lenient_read_once(source: &str) -> Result<Value, String> {
+    let inputs = vec![("source", Value::text(source))];
+    #[cfg(target_arch = "wasm32")]
+    return run_once(selfhost().parser, "lenient_read_of", inputs);
+    #[cfg(not(target_arch = "wasm32"))]
+    on_large_stack(|| Session::once().run(selfhost().parser, "lenient_read_of", inputs))
+}
+
+/// What `prom fmt` takes of `text`, the file `id`, from the lexer and
+/// parser written in prom (spec/typed.md §6.61): its tokens as the Rust
+/// lexer's ([`crate::ast_read::tokens`]), its tree, and its errors, the
+/// lexer's and the parser's. With `lenient`, read as
+/// [`lenient_read_once`] reads it. A text the parser cannot read, or
+/// whose tokens cannot be read back (never, but for a bug), has no tokens
+/// and no tree, and one error.
+pub fn fmt_read(
+    id: FileId,
+    text: &str,
+    lenient: bool,
+) -> (Vec<crate::token::Token>, crate::ast::File, Vec<Diagnostic>) {
+    let read = match lenient {
+        true => lenient_read_once(text),
+        false => read_once(text),
+    };
+    let source = SourceFile::new(std::path::PathBuf::new(), text.to_string());
+    let failed = |e: String| {
+        let d = Diagnostic::error(
+            "E0000",
+            Span::new(id, 0, 0),
+            format!("the parser written in prom failed: {e}"),
+        );
+        (vec![], crate::ast::File::default(), vec![d])
+    };
+    let read = match read {
+        Ok(read) => read,
+        Err(e) => return failed(e),
+    };
+    let field = |name: &str| match &read {
+        Value::Record(r) => r.get(name).cloned().unwrap_or(Value::Missing),
+        _ => Value::Missing,
+    };
+    let (tokens, tree) =
+        match crate::ast_read::read_with_tokens(&source, id, &field("tokens"), &field("tree")) {
+            Ok(both) => both,
+            Err(e) => return failed(e),
+        };
+    // As [`parse`]: a tree that cannot be read back is empty, its syntax
+    // errors still given.
+    let tree = tree.unwrap_or_default();
+    (tokens, tree, problems(&source, id, &read))
+}
+
 /// The tree and syntax errors of `text`, the file `id`, as the lexer and
 /// parser written in prom read it, without a cache: what
 /// [`cache::parse`] gives (spec/typed.md §6.60). A file whose tree cannot
