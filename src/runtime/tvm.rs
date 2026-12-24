@@ -266,12 +266,22 @@ impl Flow {
                     let c = &prog.flows[g as usize];
                     ops::Callee {
                         flow: ops::FlowRef(c),
-                        inputs: c.tir.inputs.iter().map(|&r| c.slots[r as usize]).collect(),
+                        // From what is kept apart from the TIR of a flow
+                        // linked into prom: a flow called but not run yet
+                        // has its TIR read only when it runs (spec/typed.md
+                        // §6.63).
+                        inputs: c.inputs().iter().map(|&r| c.slots[r as usize]).collect(),
                         own: std::ptr::eq(c, self),
                     }
                 })
                 .collect();
-            let code = Box::new(ops::decode(&self.tir, &prog.layouts, &self.slots, &callees));
+            let code = Box::new(ops::decode(
+                &self.tir,
+                &prog.layouts,
+                &self.slots,
+                &callees,
+                self.zero(),
+            ));
             // A debugging aid, as `PROM_TIR_DUMP`: the operations of the
             // flows named, as the typed engine first makes them.
             #[cfg(not(target_arch = "wasm32"))]
@@ -953,6 +963,16 @@ static TRACK: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 #[doc(hidden)]
 pub fn count_blocks(on: bool) {
     TRACK.store(if on { 2 } else { 1 }, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The program linked into prom read: since the process started, on a
+/// thread of its own ([`Linked::ahead`]), or now. In the browser
+/// playground, now (spec/typed.md §6.63).
+fn linked_read(l: &Linked) -> Option<linked::Read> {
+    #[cfg(not(target_arch = "wasm32"))]
+    return l.ahead.take().or_else(|| linked::read(l.program));
+    #[cfg(target_arch = "wasm32")]
+    return linked::read(l.program);
 }
 
 fn counting() -> bool {
@@ -1773,17 +1793,20 @@ impl<'p> Runtime<'p, '_> {
             let _ = what;
         };
         // The selfhost programs' program, linked into prom (spec/typed.md
-        // §6.50): read, not made.
-        #[cfg(not(target_arch = "wasm32"))]
+        // §6.50) or into the browser playground (§6.63): read, not made.
         if let Some(l) = self.p.shapes.linked()
-            && let Some(mut read) = l.ahead.take().or_else(|| linked::read(l.program))
+            && let Some(mut read) = linked_read(l)
             && let Some(mut prog) = read.program(self)
         {
             #[cfg(prom_native)]
             if let Some(native) = read.native.take() {
                 *l.native_read.lock().unwrap_or_else(|e| e.into_inner()) = Some(native);
             }
-            prog.made_us = started.elapsed().as_micros();
+            #[cfg(not(target_arch = "wasm32"))]
+            let made_us = started.elapsed().as_micros();
+            #[cfg(target_arch = "wasm32")]
+            let made_us = 0;
+            prog.made_us = made_us;
             if std::env::var_os("PROM_TYPED_STATS").is_some() {
                 eprintln!(
                     "typed: {} flows linked into prom, read in {} us",

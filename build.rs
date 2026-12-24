@@ -25,8 +25,11 @@
 //! sources and must read them the same, byte for byte (the fixed point);
 //! `PROM_SEED_OUT` names a file to copy it to. When the code cannot be made
 //! for the target, a warning says why and prom compiles it when it runs, as
-//! before. For the browser playground (WebAssembly) nothing is linked but
-//! that seed, which it lowers and runs (spec/typed.md §6.59).
+//! before. For the browser playground (WebAssembly) the typed program is
+//! linked (`selfhost.image`, laid out there as on a 64-bit machine) with
+//! the selfhost sources (`selfhost.files`), and no machine code; a build
+//! that could not make it links that seed instead, which the playground
+//! lowers and runs (spec/typed.md §6.59, §6.63).
 
 use std::path::{Path, PathBuf};
 
@@ -169,20 +172,23 @@ fn link_selfhost(root: &Path) {
                 seed_path.display()
             )
         });
-    if wasm {
-        // The browser playground (spec/typed.md §6.59): no typed program or
-        // machine code is linked (they lay values out as a 64-bit machine
-        // does), but the seed of the selfhost sources as they are now, which
-        // it lowers and runs on the dynamic VM when it first checks a program.
-        // Nothing else of the selfhost programs is in the module.
-        write("selfhost.ast", &[0]);
-        write("selfhost.image", &[]);
-        write("selfhost.seed", &built.seed);
-        write("selfhost_code.rs", NO_CODE.as_bytes());
-        return;
-    }
     for note in &built.notes {
         println!("cargo:warning=selfhost: {note}");
+    }
+    if wasm {
+        // The browser playground (spec/typed.md §6.59, §6.63): the typed
+        // program when every flow of it runs typed (no machine code:
+        // Cranelift does not run there) and the selfhost sources, the
+        // files of the project it runs in; else the seed of the selfhost
+        // sources as they are now, which it lowers when each flow first
+        // runs. Nothing else of the selfhost programs is in the module.
+        let linked = !built.files.is_empty();
+        write("selfhost.ast", &[0]);
+        write("selfhost.image", if linked { &built.image } else { &[] });
+        write("selfhost.files", &built.files);
+        write("selfhost.seed", if linked { &[] } else { &built.seed });
+        write("selfhost_code.rs", NO_CODE.as_bytes());
+        return;
     }
     write("selfhost.ast", &built.trees);
     write("selfhost.image", &built.image);

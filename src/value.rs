@@ -45,6 +45,14 @@ pub enum Value {
     Table(Arc<Payload<Entries>>),
 }
 
+// A `dyn` value takes `size_of::<Value>()` bytes in a typed frame
+// (`crate::typed::layout`): 32 on every 64-bit target and in 32-bit
+// WebAssembly alike, so that the selfhost programs' typed program, made on
+// a 64-bit machine, is laid out as the browser playground runs it
+// (spec/typed.md §6.63).
+#[cfg(any(target_pointer_width = "64", target_arch = "wasm32"))]
+const _: () = assert!(std::mem::size_of::<Value>() == 32);
+
 /// The name of a field. Names written in programs (and the first few
 /// names read from data) are made once by [`name`] and kept for the rest of
 /// the process: copying one copies an address (no count of references to

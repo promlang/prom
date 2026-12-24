@@ -1278,7 +1278,7 @@ fn forward(
     unwind: &mut Vec<u32>,
     start: u32,
     regs: &Regs,
-    reg_at: &HashMap<u32, Reg>,
+    reg_at: &RegAt,
     mut op: Op,
 ) -> Op {
     // Each operand in turn.
@@ -1297,7 +1297,7 @@ fn forward_one(
     unwind: &mut Vec<u32>,
     start: u32,
     regs: &Regs,
-    reg_at: &HashMap<u32, Reg>,
+    reg_at: &RegAt,
     mut op: Op,
 ) -> Op {
     let lo = (start as usize).max(ops.len().saturating_sub(FORWARD_REACH));
@@ -1386,7 +1386,7 @@ fn forward_field(
     unwind: &mut Vec<u32>,
     start: u32,
     regs: &Regs,
-    reg_at: &HashMap<u32, Reg>,
+    reg_at: &RegAt,
     records: &[RecordPlan],
     at: u32,
     len: u32,
@@ -1448,7 +1448,7 @@ fn take_const(
     unwind: &mut Vec<u32>,
     start: u32,
     regs: &Regs,
-    reg_at: &HashMap<u32, Reg>,
+    reg_at: &RegAt,
     records: &[RecordPlan],
     at: u32,
     len: u32,
@@ -1711,9 +1711,51 @@ fn swapped(op: CmpOp) -> CmpOp {
     }
 }
 
+/// The register at each offset of a frame where one starts, of those that
+/// take room: registers are at multiples of 8 ([`Slot::at`]), so found by
+/// the offset's word, without hashing (spec/typed.md §6.63).
+pub(super) struct RegAt(Vec<Reg>);
+
+impl RegAt {
+    /// Nothing starts at a word that has this.
+    const NONE: Reg = Reg::MAX;
+
+    fn of(slots: &[Slot]) -> RegAt {
+        let mut at = vec![];
+        for (r, s) in slots.iter().enumerate() {
+            // One elsewhere (never) is left out: every use of this asks
+            // whether a register starts there to do less work.
+            if s.size == 0 || !s.at.is_multiple_of(8) {
+                continue;
+            }
+            let w = (s.at / 8) as usize;
+            if at.len() <= w {
+                at.resize(w + 1, Self::NONE);
+            }
+            at[w] = r as Reg;
+        }
+        RegAt(at)
+    }
+
+    /// The register that starts at offset `at`, if one does.
+    fn get(&self, at: &u32) -> Option<&Reg> {
+        if !at.is_multiple_of(8) {
+            return None;
+        }
+        self.0.get((at / 8) as usize).filter(|&&r| r != Self::NONE)
+    }
+}
+
 /// Makes the code of `tir`, whose callees are `callees` (their TIR, by
-/// call), over `l`.
-pub(super) fn decode(tir: &Tir, l: &Layouts, slots: &[Slot], callee_inputs: &[Callee]) -> Code {
+/// call), over `l`; the bytes of a new frame to zero are `zero`
+/// ([`zeroed`], kept with a flow linked into prom, spec/typed.md §6.63).
+pub(super) fn decode(
+    tir: &Tir,
+    l: &Layouts,
+    slots: &[Slot],
+    callee_inputs: &[Callee],
+    zero: &[(u32, u32)],
+) -> Code {
     let at = |r: Reg| slots[r as usize].at;
     let size = |r: Reg| slots[r as usize].size as usize;
     let ty = |r: Reg| slots[r as usize].ty;
@@ -1733,12 +1775,7 @@ pub(super) fn decode(tir: &Tir, l: &Layouts, slots: &[Slot], callee_inputs: &[Ca
     let mut pushes: Vec<ConstPush> = vec![];
     let regs = Regs::of(tir, l);
     // The register at each offset of the frame (those that take room).
-    let reg_at: HashMap<u32, Reg> = slots
-        .iter()
-        .enumerate()
-        .filter(|(_, s)| s.size > 0)
-        .map(|(r, s)| (s.at, r as Reg))
-        .collect();
+    let reg_at = RegAt::of(slots);
     // The ops whose targets are blocks, to make places once all are known.
     for (bi, block) in tir.blocks.iter().enumerate() {
         starts[bi] = ops.len() as u32;
@@ -3810,7 +3847,7 @@ pub(super) fn decode(tir: &Tir, l: &Layouts, slots: &[Slot], callee_inputs: &[Ca
         blocks: blocks as u32,
         deep,
         lane: lane as u32,
-        zero: zeroed(tir, slots),
+        zero: zero.into(),
         insts: insts.into(),
         pool: pool.into(),
         plans,

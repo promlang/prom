@@ -28,6 +28,18 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ### Changed
 
+- The browser playground's first Check is about six times faster (PROM-145;
+  spec/typed.md §6.63): the typed program of the front end written in prom
+  is now made when the playground is built, as it is for `prom`, and linked
+  into the module, instead of being lowered in the browser the first time a
+  program is checked or colored. In Node the first Check of a short program
+  takes about 40 ms instead of 215 (in Chrome about 10 instead of 130), and
+  the first coloring when the page opens about 2 ms instead of 125 in
+  Chrome; later Checks take as long as before. The module is also smaller:
+  2.9 MB instead of 3.1 (811 KB instead of 921 compressed with brotli), as
+  it no longer carries the selfhost programs' trees and types. Everything
+  the playground shows is unchanged.
+
 - `prom fmt` reads, rewrites and types programs with the front end written
   in prom only (PROM-144, M9 T61; spec/typed.md §6.61): the prom parser
   has a lenient reading (`parser.lenient_read_of`) that takes a `run`

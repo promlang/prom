@@ -12155,6 +12155,128 @@ Rust front end any more.
 **Build.** The binary: 12,817,776 → 12,219,360 bytes (−598,416, 4.7%).
 `build.rs` and `prom-stage0` compile three files fewer.
 
+### 6.63. The playground's first check without lowering, as built (PROM-145)
+
+Since PROM-143 the browser playground runs the selfhost programs on the
+typed VM (§6.59): each check after the first is about twice as fast as on
+the dynamic VM, but the first call made the whole typed program of the
+selfhost programs in the browser, one thread, before anything ran.
+
+**Where the time went.** A CPU profile of the first Check of
+`examples/reply/reply.prom` in Node 24 (the module from `playground/build.sh`
+without `wasm-opt`, so that its functions have names; 238 ms under the
+profiler): making the typed program, 170 ms (lowering the 360 flows 42,
+ownership about 70, the verifier 22, the rest the checker's types and
+closing records); loading the seed, 40 ms (the typing read into `Types`
+20, decoding every tree 9, reading and summing the seed 7); the typed VM's
+operations of the flows the check runs, 14 ms; the check itself, a few
+ms. Everything but the operations is what `prom` does not do either: it
+reads the typed program `build.rs` made (§6.50).
+
+**The typed program linked in.** Since PROM-143 the typed VM lays values
+out in 8-byte words on every target (§3.1): a pointer is a whole word, a
+text 24 bytes, and a `dyn` value `size_of::<Value>()`, which is 32 on every
+64-bit target and in 32-bit WebAssembly (a `const` assertion in
+`src/value.rs` holds a build to it). So the layouts, frames, TIR and
+registers `build.rs` makes on a 64-bit little-endian machine are those the
+playground would make, and `linking::build` now makes the image (§6.50) for
+`wasm32` targets as for 64-bit little-endian ones, without machine code;
+another 32-bit target still gets none. `build.rs` writes it for a
+WebAssembly build when every flow of it runs typed, with
+`selfhost.files`, the path and text of each selfhost source
+(`linking::write_files`: a magic text, then LEB128 lengths and UTF-8, the
+same bytes on every machine). The seed's trees and types are then not in
+the module (`selfhost.seed` is empty); a build whose image could not be
+made, or not with every flow typed (never), carries the seed as before and
+lowers it when each flow first runs (§6.59).
+
+In the module, `selfhost::load_selfhost` makes the project as where there
+are threads (§6.52): its files from `selfhost.files` (borrowed where they
+are, not copied), the tree of each `.prom` file the declarations of the
+image, decoded when first read, and the program linked
+(`Shapes::link`, `Linked::new` without a thread to read it ahead). The
+first flow to run reads it (`tvm::linked::read`, from `make_program` as
+`prom` does without the thread): the type table and layouts at once, each
+flow's TIR and registers when the engine first needs them, what is kept
+apart from its TIR (§6.52) likewise. No flow is lowered, owned or
+verified in the browser; nothing reads the types (`never_lowered` would
+panic), and nothing needs the trees with the flows' bodies (`no_whole`
+would). `tvm::linked`, `tir::keep` and `Layouts::read` are built for
+WebAssembly for that; what only writes them is left unused there.
+
+**The operations made for less.** What the first check still does is make
+the typed VM's operations of each flow it runs (`ops::decode`), on one
+thread. Three things there did more than they needed: the inputs of each
+flow a flow calls were taken from that flow's TIR, which read the TIR of
+every flow called, run or not, and now come from what is kept apart from
+it (`Flow::inputs`); the bytes of a frame to zero were worked out again
+for the operations where the image has them (`decode` takes
+`Flow::zero`); and the register at each offset of the frame was found in
+a `HashMap` (SipHash, slow in WebAssembly), now in a vector by the
+offset's word (`ops::RegAt`; a register not at a multiple of 8, never,
+is left out, which only makes `decode` do less). The operations
+themselves are not kept in the image: they hold addresses of the process
+(constants, flows), as in `prom` (§6.10).
+
+**Compared.** The playground built by `playground/build.sh` (with
+`wasm-opt -Oz`) from main and from PROM-145, in Node 24: Check, Test, the
+list of flows and the colors of all 158 `.prom` files of the repository
+(each alone, one module for all), the same bytes. `scripts/wasm-vm.sh`
+(the typed VM in `wasm32-wasip1`, reading programs through the same path)
+gives what the native build gives. `playground/test-depth.sh` passes in
+Chrome with its count of nested `if` blocks brought to what `prom check`
+now gives, on main as here: 196 checked, 197 too deep (197 and 198 at
+PROM-143, §6.59; the front end written in prom has since taken one level
+more); the probe checks 961, as before.
+
+**Measured** on an Apple M1 Max, ms. The first Check is a new module's
+first call ("cold"), or its first Check after the colors of the file, the
+page's first call ("page"); later Checks are the median of 15 to 20.
+
+| Node 24.14 | main | PROM-145 |
+|---|---|---|
+| `reply.prom` cold, first Check | 214 to 216 | 36 to 42 |
+| `reply.prom`, later Checks | 0.8 to 0.9 | 0.8 to 1.0 |
+| `reply.prom` page: colors, then first Check | 197 to 198, 15 to 17 | 15 to 20, 19 to 24 |
+| `selfhost/parser.prom` cold, first Check | 321 to 353 | 148 to 166 |
+| `selfhost/parser.prom`, later Checks | 74.8 to 75.6 | 75.4 to 77.6 |
+
+| headless Chrome, three rounds | main | PROM-145 |
+|---|---|---|
+| `reply.prom` cold, first Check | 129 to 202 | 9 to 30 |
+| `reply.prom` page: colors, then first Check | 122 to 131, 6.3 to 7.2 | 1.3 to 1.9, 7.8 to 9.1 |
+| `reply.prom`, later Checks | 0.5 to 0.8 | 0.5 to 0.8 |
+| `selfhost/parser.prom` cold, first Check | 201 to 217 | 83 to 95 |
+| `selfhost/parser.prom` page: colors, then first Check | 149 to 155, 79 to 80 | 30 to 32, 82 to 83 |
+| `selfhost/parser.prom`, later Checks | 71.1 to 73.5 | 72.4 to 73.5 |
+
+The page's first call (the colors of the example it opens with) no longer
+makes the whole program: it reads the image and runs the lexer, 1 to 2 ms
+in Chrome instead of about 125. The first Check after it then makes the
+operations of the checker's flows, which main had made with the program:
+1 to 2 ms more than main's first Check after colors in Chrome (4 to 7 in
+Node), and from the page's first call to the end of its first Check about
+120 ms less in Chrome (175 in Node). A long file's
+first Check is mostly V8 compiling the hot code of the module, as on
+main. Later Checks of the long file are 1 to 2% slower in Node right after
+the first (75.0 against 76.5, medians of five runs); after a few other
+large files have been checked first, 75.1 against 75.6, the same within
+the noise: the heap of a module that made the whole program is laid out
+otherwise.
+
+| `prom_playground_bg.wasm` | main | PROM-145 |
+|---|---|---|
+| bytes | 3,068,008 | 2,897,908 |
+| gzip -9 | 1,174,259 | 1,041,247 |
+| brotli -q 11 | 921,383 | 811,035 |
+
+The image (878,599 bytes, 226 KB with brotli) and the sources (467,052
+bytes, 68 KB) replace the seed (1,546,205 bytes, about 400 KB: its trees
+228 KB and its typing 101 KB with brotli), so the module is 12% smaller.
+
+**Version.** The image's format is still 4 (unchanged), the seed's 1;
+the cache is unchanged. A native build links what it linked before.
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged

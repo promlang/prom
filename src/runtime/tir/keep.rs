@@ -18,6 +18,11 @@
 //! again, its count balance and the ownership of its calls included
 //! ([`super::verify_owned`]). Anything else (bytes cut or changed, another
 //! format) gives `None`: a miss.
+//!
+//! The browser playground only reads a flow's TIR and what is kept apart
+//! from it, for the program linked into it (spec/typed.md §6.63): the rest
+//! is built there but never used.
+#![cfg_attr(target_arch = "wasm32", allow(dead_code))]
 
 use super::*;
 use crate::cache::bytes::{Reader, Writer};

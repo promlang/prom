@@ -19,10 +19,10 @@
 //! project.
 
 use super::*;
+use crate::cache::bytes::Reader;
 #[cfg(not(target_arch = "wasm32"))]
-use crate::cache::bytes::{Reader, Writer};
+use crate::cache::bytes::Writer;
 use crate::runtime::tir::Apart;
-#[cfg(not(target_arch = "wasm32"))]
 use crate::runtime::tir::keep;
 use std::ops::{Deref, DerefMut};
 use std::sync::OnceLock;
@@ -30,8 +30,7 @@ use std::sync::OnceLock;
 /// Where a flow's TIR is read from, the first time it is needed: its
 /// bytes in the binary, the declaration it is, and the program's types
 /// and layouts (owned by the [`Program`] the flow is part of, which
-/// outlives it). Nothing is linked into the WebAssembly playground.
-#[cfg(not(target_arch = "wasm32"))]
+/// outlives it). In the WebAssembly playground too (spec/typed.md §6.63).
 struct Source {
     bytes: &'static [u8],
     /// Each register as the engines reach it, apart from the TIR
@@ -48,7 +47,6 @@ struct Source {
 /// time it is needed ([`Source`]). Boxed: a flow is small until then.
 pub(crate) struct LazyTir {
     tir: OnceLock<Box<Tir>>,
-    #[cfg(not(target_arch = "wasm32"))]
     from: Option<Source>,
 }
 
@@ -56,17 +54,10 @@ impl LazyTir {
     pub(crate) fn ready(tir: Tir) -> LazyTir {
         LazyTir {
             tir: OnceLock::from(Box::new(tir)),
-            #[cfg(not(target_arch = "wasm32"))]
             from: None,
         }
     }
 
-    #[cfg(target_arch = "wasm32")]
-    fn read(&self) -> &Tir {
-        unreachable!("every TIR is made in WebAssembly")
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
     #[cold]
     #[inline(never)]
     fn read(&self) -> &Tir {
@@ -111,14 +102,12 @@ impl std::fmt::Debug for LazyTir {
 /// (spec/typed.md §6.53).
 pub(crate) struct LazySlots {
     slots: OnceLock<Slots>,
-    #[cfg(not(target_arch = "wasm32"))]
     from: Option<Source>,
 }
 
 /// A flow's registers: made, or in the binary.
 pub(super) enum Slots {
     Made(Box<[Slot]>),
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     InBinary(&'static [Slot]),
 }
 
@@ -138,17 +127,10 @@ impl LazySlots {
     pub(crate) fn ready(slots: Box<[Slot]>) -> LazySlots {
         LazySlots {
             slots: OnceLock::from(Slots::Made(slots)),
-            #[cfg(not(target_arch = "wasm32"))]
             from: None,
         }
     }
 
-    #[cfg(target_arch = "wasm32")]
-    fn read(&self) -> &[Slot] {
-        unreachable!("every flow's registers are made in WebAssembly")
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
     #[cold]
     #[inline(never)]
     fn read(&self) -> &[Slot] {
@@ -193,7 +175,6 @@ impl DerefMut for LazySlots {
 pub(crate) struct LazyApart {
     apart: OnceLock<Box<Apart>>,
     /// Its bytes and how many types the program has.
-    #[cfg(not(target_arch = "wasm32"))]
     from: Option<(&'static [u8], usize)>,
 }
 
@@ -201,7 +182,6 @@ impl LazyApart {
     pub(crate) fn none() -> LazyApart {
         LazyApart {
             apart: OnceLock::new(),
-            #[cfg(not(target_arch = "wasm32"))]
             from: None,
         }
     }
@@ -210,19 +190,20 @@ impl LazyApart {
     /// linked into prom.
     #[inline]
     pub(crate) fn get(&self) -> Option<&Apart> {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let (bytes, types) = self.from?;
-            Some(self.apart.get_or_init(|| {
-                Box::new(
-                    keep::decode_apart(types, bytes).expect("what is linked into prom is whole"),
-                )
-            }))
+        match self.apart.get() {
+            Some(a) => Some(a),
+            None => self.read(),
         }
-        #[cfg(target_arch = "wasm32")]
-        {
-            self.apart.get().map(|a| &**a)
-        }
+    }
+
+    /// [`LazyApart::get`] the first time.
+    #[cold]
+    #[inline(never)]
+    fn read(&self) -> Option<&Apart> {
+        let (bytes, types) = self.from?;
+        Some(self.apart.get_or_init(|| {
+            Box::new(keep::decode_apart(types, bytes).expect("what is linked into prom is whole"))
+        }))
     }
 }
 
@@ -231,7 +212,6 @@ impl LazyApart {
 /// of it, the type of each declared record, is read with the program.
 pub(crate) struct LinkedTypes {
     /// The bytes of the table (`keep::encode_types`).
-    #[cfg(not(target_arch = "wasm32"))]
     table: &'static [u8],
     types: OnceLock<crate::types::Types>,
     /// Each record declared, in the order of their declarations.
@@ -252,14 +232,9 @@ impl LinkedTypes {
     /// The table, read now if it was not.
     pub(crate) fn get(&self) -> &crate::types::Types {
         self.types.get_or_init(|| {
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                keep::read_types(&mut Reader::new(self.table))
-                    .map(|(t, _)| t)
-                    .expect("the types linked into prom are whole")
-            }
-            #[cfg(target_arch = "wasm32")]
-            unreachable!("nothing is linked into WebAssembly")
+            keep::read_types(&mut Reader::new(self.table))
+                .map(|(t, _)| t)
+                .expect("the types linked into prom are whole")
         })
     }
 
@@ -287,10 +262,8 @@ impl LinkedTypes {
 /// The size in bytes of a register as [`write`] writes it: its offset in
 /// the frame, the size of its type's layout and its type, as [`Slot`] has
 /// them (`u32`, little-endian).
-#[cfg(not(target_arch = "wasm32"))]
 const SLOT_BYTES: usize = 12;
 
-#[cfg(not(target_arch = "wasm32"))]
 const _: () =
     assert!(std::mem::size_of::<Slot>() == SLOT_BYTES && std::mem::align_of::<Slot>() == 4);
 
@@ -300,7 +273,6 @@ const _: () =
 /// binary and are used where they are (spec/typed.md §6.53). Each is
 /// checked against the layouts; when they are not at such a place (bytes
 /// not linked into prom), they are copied.
-#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn read_slots(bytes: &'static [u8], layouts: &Layouts) -> Option<Slots> {
     let (&pad, rest) = bytes.split_first()?;
     let regs = rest.get(usize::from(pad)..)?;
@@ -367,7 +339,6 @@ pub(crate) fn pad_for(w: &mut Writer, n: usize, align: usize) {
 }
 
 /// [`Mode::Dynamic`]'s reasons, by their number in the bytes.
-#[cfg(not(target_arch = "wasm32"))]
 const REASONS: [&str; 4] = [UNSOUND, NEVER_FITS, RUNS_UNSOUND, SAME_NAMES];
 
 /// The bytes of program `prog` of the project of `rt` (made in this
@@ -467,7 +438,6 @@ pub(crate) fn write(rt: &Runtime, prog: &Program, kernel: &[Vec<u32>]) -> Option
 /// the shapes of the record types its inputs are given (`schemas`, which
 /// the project's declarations give, [`Read::program`]), and for `native`
 /// its machine code put in place.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct Read {
     program: Program,
     schemas: Vec<u32>,
@@ -475,7 +445,6 @@ pub(crate) struct Read {
     pub(super) native: Option<Box<super::Native>>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl Read {
     /// The program, for the project of `rt`, whose declarations it names.
     pub(super) fn program(&mut self, rt: &Runtime) -> Option<Program> {
@@ -489,7 +458,6 @@ impl Read {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn empty_program() -> Program {
     Program {
         layouts: Arc::new(Layouts::with_closed(&crate::types::Types::default(), &[])),
@@ -567,7 +535,6 @@ struct Threads {
 
 /// The program [`write`] wrote: its types and layouts made, its flows' TIR
 /// left to be read when needed. `None` when `bytes` are not one.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn read(bytes: &'static [u8]) -> Option<Read> {
     let mut r = Reader::new(bytes);
     let n = r.len()?;

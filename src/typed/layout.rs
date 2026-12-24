@@ -944,13 +944,14 @@ fn shift(p: Ptr, by: usize) -> Ptr {
 /// The layouts of a program written as they are, for the program linked
 /// into prom (spec/typed.md §6.51): read back by [`Layouts::read`] without
 /// working anything out again from the types.
-#[cfg(not(target_arch = "wasm32"))]
 mod linked {
     use super::*;
     use crate::cache::bytes::{Reader, Writer};
 
     impl Layouts {
         /// Writes every layout as made ([`Layouts::read`] reads them).
+        /// The browser playground only reads them (spec/typed.md §6.63).
+        #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
         pub(crate) fn write(&self, w: &mut Writer) {
             w.len(self.table.len());
             w.len(self.closed.len());
@@ -1136,6 +1137,7 @@ mod linked {
         }
     }
 
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     fn pointers(w: &mut Writer, ps: &[Ptr]) {
         w.len(ps.len());
         for p in ps {

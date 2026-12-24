@@ -7,12 +7,13 @@
 // /real/  the playground as deployed: 250 levels work, 251 give prom's
 //         "too deep" error, and the module keeps working afterwards. The
 //         prom checker (spec/typed.md §6.59) goes as deep as `prom check`
-//         (1000 levels): `if` blocks nested 197 deep are checked, 198 are
-//         too deep for it, as for `prom check`.
+//         (1000 levels): `if` blocks nested 196 deep are checked, 197 are
+//         too deep for it, as for `prom check` (197 and 198 at PROM-143:
+//         the front end written in prom has since taken one level more).
 // /probe/ the same with no practical limit: the deepest run that works
 //         before Chrome's stack runs out, which must be at least twice 250,
 //         and the deepest `if` blocks the prom checker checks, at least
-//         twice 197.
+//         twice 196.
 
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -22,7 +23,7 @@ import path from 'node:path';
 const LIMIT = 250;
 // The deepest `if` blocks the prom checker checks within its 1000 levels
 // (`prom check` gives the same).
-const NESTED = 197;
+const NESTED = 196;
 const base = process.argv[2];
 if (!base) throw new Error('usage: node test-depth.mjs http://127.0.0.1:<port>');
 

@@ -23,10 +23,11 @@
 //! as they are (spec/typed.md §6.7).
 //!
 //! In the browser playground (WebAssembly: one thread, no files), the
-//! selfhost programs are lowered from the trees and types `build.rs` built
-//! in (`SEED`) and run on the typed VM, a file and its documents read
-//! and checked in one run by [`load_memory`] and colored by [`tokens`]
-//! (spec/typed.md §6.59).
+//! selfhost programs run on the typed VM, on their typed program linked
+//! into it as into prom (`IMAGE`, made by `build.rs` on a 64-bit machine,
+//! laid out there as in WebAssembly; spec/typed.md §6.63), without machine
+//! code, a file and its documents read and checked in one run by
+//! [`load_memory`] and colored by [`tokens`] (§6.59).
 //!
 //! Loading the project (finding its root, reading `prom.toml`, listing its
 //! files) stays in Rust: the problems found there (E0200, E0205, E0209) are
@@ -43,9 +44,10 @@ use crate::cache::{self, ParseCache};
 use crate::check_json;
 use crate::diag::{Diagnostic, Severity};
 use crate::project::{self, Project};
+use crate::runtime::Linked;
 use crate::runtime::{Ai, Answer, AskRequest, Engine, Halt, Runtime};
 #[cfg(not(target_arch = "wasm32"))]
-use crate::runtime::{GivenTyped, Linked, TakenTyped};
+use crate::runtime::{GivenTyped, TakenTyped};
 use crate::span::{FileId, SourceFile, Span};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::typed::Layouts;
@@ -86,17 +88,16 @@ const PREBUILT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/selfhost.ast")
 /// ([`linking::build`]): the trees of their declarations without the
 /// flows' bodies, their typed program and what their machine code needs.
 /// Empty in the copy of these sources `build.rs` runs (`prom-stage0`).
-#[cfg(not(target_arch = "wasm32"))]
+/// In the browser playground, the same but for the machine code
+/// (spec/typed.md §6.63).
 static IMAGE: &[u8] = &IMAGE_ALIGNED.0;
 
 /// [`IMAGE`]'s bytes, at a multiple of 8 in the binary: parts of it are
 /// used where they are (spec/typed.md §6.53).
-#[cfg(not(target_arch = "wasm32"))]
 static IMAGE_ALIGNED: &Aligned<[u8]> =
     &Aligned(*include_bytes!(concat!(env!("OUT_DIR"), "/selfhost.image")));
 
 /// Bytes at a multiple of 8.
-#[cfg(not(target_arch = "wasm32"))]
 #[repr(C, align(8))]
 struct Aligned<T: ?Sized>(T);
 
@@ -194,7 +195,6 @@ fn prebuilt_typing(trees: &[u8]) -> Option<Value> {
 /// the selfhost programs' declarations without the bodies of their flows,
 /// whether every flow runs typed, the typed program and what its machine
 /// code needs (empty without it).
-#[cfg(not(target_arch = "wasm32"))]
 struct Image {
     /// For each file of [`SOURCES`], in turn: the bytes of its tree
     /// (`ast_codec`), empty for a file that is not a `.prom` one.
@@ -205,15 +205,22 @@ struct Image {
     names: Vec<&'static [u8]>,
     all_typed: bool,
     program: &'static [u8],
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     native: &'static [u8],
 }
 
 /// The version of [`IMAGE`]'s layout.
-#[cfg(not(target_arch = "wasm32"))]
 const IMAGE_FORMAT: u64 = 4;
 
+/// [`IMAGE`] read, for the files of [`SOURCES`].
 #[cfg(not(target_arch = "wasm32"))]
 fn linked_image() -> Option<Image> {
+    image_of(SOURCES.len())
+}
+
+/// [`IMAGE`] read, for a project of `files` files: `None` when it is not
+/// one (empty: nothing was linked).
+fn image_of(files: usize) -> Option<Image> {
     let mut r = cache::bytes::Reader::new(IMAGE);
     if r.uint()? != IMAGE_FORMAT {
         return None;
@@ -222,9 +229,9 @@ fn linked_image() -> Option<Image> {
         let n = r.len()?;
         r.bytes(n)
     };
-    let mut skeleton = Vec::with_capacity(SOURCES.len());
-    let mut names = Vec::with_capacity(SOURCES.len());
-    for _ in SOURCES {
+    let mut skeleton = Vec::with_capacity(files);
+    let mut names = Vec::with_capacity(files);
+    for _ in 0..files {
         skeleton.push(part()?);
         names.push(part()?);
     }
@@ -459,11 +466,19 @@ fn load_selfhost() -> Selfhost {
 }
 
 /// The seed of the selfhost sources as they are now, which `build.rs`
-/// writes for the browser playground (spec/typed.md §6.59): their trees and
-/// the prom checker's types for them, from which they are lowered when they
-/// first run, on the typed VM ([`engine`]).
+/// writes for the browser playground when it links no typed program into
+/// it (never, but for a build that could not make one; spec/typed.md
+/// §6.59): their trees and the prom checker's types for them, from which
+/// they are lowered when they first run, on the typed VM ([`engine`]).
+/// Empty with the typed program ([`FILES`]).
 #[cfg(target_arch = "wasm32")]
 static SEED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/selfhost.seed"));
+
+/// With the typed program linked into the browser playground ([`IMAGE`]),
+/// the path and text of each selfhost source (`linking::write_files`), the
+/// files of the project it runs in (spec/typed.md §6.63); else empty.
+#[cfg(target_arch = "wasm32")]
+static FILES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/selfhost.files"));
 
 /// How deep the selfhost programs' flows may run each other in the browser
 /// playground: as deep as anywhere else (`MAX_DEPTH` in `src/runtime.rs`
@@ -474,13 +489,84 @@ static SEED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/selfhost.seed"));
 #[cfg(target_arch = "wasm32")]
 pub const SELFHOST_MAX_DEPTH: usize = 1000;
 
-/// In the browser playground, the selfhost programs of the seed built into
-/// it ([`SEED`]).
+/// In the browser playground, the selfhost programs run on the typed
+/// program linked into it ([`IMAGE`], spec/typed.md §6.63): the project
+/// made of the selfhost sources ([`FILES`]) and the declarations of the
+/// image, each file's decoded when first read, as [`load_selfhost`] makes
+/// it where there are threads. Without them (a build that could not make
+/// the image), the seed's ([`SEED`]), lowered when each flow first runs
+/// (§6.59).
 #[cfg(target_arch = "wasm32")]
 fn load_selfhost() -> Selfhost {
-    linking::Seed::read(SEED)
-        .and_then(|seed| seed.selfhost())
-        .unwrap_or_else(|e| panic!("the selfhost programs built into the playground: {e}"))
+    let fail = |e: String| -> ! { panic!("the selfhost programs built into the playground: {e}") };
+    let linked = linking::read_files(FILES).and_then(|files| {
+        let image = image_of(files.len()).filter(|i| i.all_typed)?;
+        Some((files, image))
+    });
+    let Some((files, i)) = linked else {
+        return linking::Seed::read(SEED)
+            .and_then(|seed| seed.selfhost())
+            .unwrap_or_else(|e| fail(e));
+    };
+    let files: &'static [(&'static str, &'static str)] = Box::leak(files.into());
+    let config = files
+        .first()
+        .filter(|(p, _)| *p == project::CONFIG_FILE)
+        .map(|(_, t)| project::config_of(t));
+    let (p, problems) = project::from_memory_trees(
+        files,
+        &|path, id| {
+            let at = files.iter().position(|(p, _)| *p == path)?;
+            let bytes = *i.skeleton.get(at)?;
+            Some((
+                project::Ast::lazy(move || match cache::decode_part(id, bytes) {
+                    Some((tree, _)) => tree,
+                    None => panic!("the trees linked into the playground are whole"),
+                }),
+                vec![],
+            ))
+        },
+        config,
+    );
+    if !problems.is_empty() {
+        fail(format!("the project has problems: {problems:?}"));
+    }
+    // Never lowered: every flow is in the program linked in.
+    p.shapes.type_with(never_lowered);
+    let project: &'static Project = Box::leak(Box::new(p));
+    let at = |rel: &str| {
+        project
+            .modules
+            .iter()
+            .position(|m| m.rel == rel)
+            .unwrap_or_else(|| fail(format!("no module {rel}")))
+    };
+    let (lexer, parser, checker) = (at("/lexer"), at("/parser"), at("/checker"));
+    project.shapes.link(Linked::new(i.program, no_whole));
+    Selfhost {
+        project,
+        lexer,
+        parser,
+        checker,
+        names: Some(i.names),
+        problems,
+    }
+}
+
+/// The types of the selfhost project linked into the playground, which is
+/// never lowered: every flow of it is in the program linked in.
+#[cfg(target_arch = "wasm32")]
+fn never_lowered(_: &Project) -> crate::types::Types {
+    panic!("the selfhost programs linked into the playground are never lowered")
+}
+
+/// The selfhost project with every tree, for a flow that leaves the typed
+/// VM: none does in the browser playground, which has the typed program
+/// linked only when every flow of it runs typed (spec/typed.md §6.63), and
+/// carries no trees then.
+#[cfg(target_arch = "wasm32")]
+fn no_whole() -> &'static Project {
+    panic!("every flow of the selfhost programs linked into the playground runs typed")
 }
 
 /// The types lowering takes, in the browser playground, for a project
@@ -2518,8 +2604,8 @@ pub mod linking {
         }
 
         /// The selfhost programs of the seed ([`Seed::project`]): those that
-        /// run while prom is built, and in the browser playground
-        /// (spec/typed.md §6.59).
+        /// run while prom is built, and in the browser playground when no
+        /// typed program is linked into it (spec/typed.md §6.59, §6.63).
         pub(crate) fn selfhost(&self) -> Result<Selfhost, String> {
             let project = self.project()?;
             let at = |rel: &str| {
@@ -2612,14 +2698,54 @@ pub mod linking {
     /// the alignment it needs, when there is code; with why there is no
     /// code (or no image) when there is not. And the seed of the selfhost
     /// sources as they are now ([`write_seed`]), which the next build may
-    /// start from (`scripts/refresh-seed.sh`).
+    /// start from (`scripts/refresh-seed.sh`). When the image has every
+    /// flow typed, the path and text of each file of [`SOURCES`]
+    /// ([`write_files`]): all the browser playground needs besides the
+    /// image (spec/typed.md §6.63); else nothing.
     #[cfg(not(target_arch = "wasm32"))]
     pub struct Built {
         pub trees: Vec<u8>,
         pub image: Vec<u8>,
         pub code: Option<(Vec<u8>, u64)>,
         pub seed: Vec<u8>,
+        pub files: Vec<u8>,
         pub notes: Vec<String>,
+    }
+
+    /// What [`write_files`] starts with.
+    const FILES_MAGIC: &str = "prom selfhost files";
+
+    /// The path and text of each file of [`SOURCES`], in order: the magic
+    /// text, how many, then each path and text (LEB128 lengths, UTF-8), so
+    /// the same bytes on every machine. With the image, what the browser
+    /// playground makes the selfhost project of, rather than the seed's
+    /// trees and types, which it then never needs (spec/typed.md §6.63).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn write_files() -> Vec<u8> {
+        let mut w = cache::bytes::Writer::default();
+        w.str(FILES_MAGIC);
+        w.len(SOURCES.len());
+        for (path, text) in SOURCES {
+            w.str(path);
+            w.str(text);
+        }
+        w.buf
+    }
+
+    /// The files [`write_files`] wrote, where they are in `bytes`; `None`
+    /// when they are not such (empty: no image was linked).
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn read_files(bytes: &'static [u8]) -> Option<Vec<(&'static str, &'static str)>> {
+        let mut r = cache::bytes::Reader::new(bytes);
+        if r.str()? != FILES_MAGIC {
+            return None;
+        }
+        let n = r.len()?;
+        let mut files = Vec::with_capacity(n.min(64));
+        for _ in 0..n {
+            files.push((r.str()?, r.str()?));
+        }
+        r.at_end().then_some(files)
     }
 
     /// The tree of a file as the typed engines need it when they run the
@@ -2804,29 +2930,25 @@ pub mod linking {
             image: vec![],
             code: None,
             seed,
+            files: vec![],
             notes,
         };
         // The typed program says where values are in frames as the
-        // machine that made it lays them out: the same as the target's
-        // only on 64-bit little-endian machines (every target prom's typed
-        // engines are built for).
-        let fits = |width: &str, endian: &str| width == "64" && endian == "little";
-        let here = fits(
-            if cfg!(target_pointer_width = "64") {
-                "64"
-            } else {
-                ""
-            },
-            if cfg!(target_endian = "little") {
-                "little"
-            } else {
-                ""
-            },
-        );
-        if !here || !fits(target.pointer_width, target.endian) {
+        // machine that made it lays them out: in 8-byte words on every
+        // target, a `dyn` value as large as `Value` is. So the same on
+        // every 64-bit little-endian machine, and in 32-bit WebAssembly
+        // (the browser playground, spec/typed.md §6.63), where pointers
+        // are written into whole words and `Value` is 32 bytes too
+        // (asserted in `src/value.rs`).
+        let here = cfg!(target_pointer_width = "64") && cfg!(target_endian = "little");
+        let fits = target.endian == "little"
+            && (target.pointer_width == "64"
+                || (target.pointer_width == "32" && target.triple.starts_with("wasm32")));
+        if !here || !fits {
             notes.push(format!(
-                "nothing linked for {}: not a 64-bit little-endian target, or not built on one; \
-                 the selfhost programs are made when they first run",
+                "nothing linked for {}: not a 64-bit little-endian target or WebAssembly, or not \
+                 built on a 64-bit little-endian machine; the selfhost programs are made when \
+                 they first run",
                 target.triple
             ));
             return Ok(none(all_trees, next, notes));
@@ -2894,6 +3016,7 @@ pub mod linking {
             image: w.buf,
             code,
             seed: next,
+            files: if all_typed { write_files() } else { vec![] },
             notes,
         })
     }

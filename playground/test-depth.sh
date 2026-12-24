@@ -9,11 +9,11 @@
 #   - the real one, whose limit is 250 levels (MAX_DEPTH in src/runtime.rs):
 #     Check, Test and Run at 250 levels work, at 251 they give the error;
 #     the prom checker, which goes 1000 levels deep as in `prom check`,
-#     checks 197 nested `if` blocks and finds 198 too deep, as it does there;
+#     checks 196 nested `if` blocks and finds 197 too deep, as it does there;
 #   - a probe built with PROM_WASM_MAX_DEPTH=1000000, so that only the
 #     browser stops it: the deepest run that still works is measured, and
 #     must be at least twice the limit, and the deepest blocks the prom
-#     checker checks, at least twice 197.
+#     checker checks, at least twice 196.
 #
 # Needs: what build.sh needs, Node 22 or later (it talks to Chrome over the
 # DevTools protocol, no packages), python3, and Chrome. Set CHROME to the

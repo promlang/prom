@@ -233,12 +233,11 @@ pub struct Shapes {
     linked: std::sync::OnceLock<Linked>,
 }
 
-/// A project's program linked into prom (spec/typed.md §6.50; never in
-/// the WebAssembly playground, which reads none): the bytes
+/// A project's program linked into prom (spec/typed.md §6.50; in the
+/// WebAssembly playground too, without machine code, §6.63): the bytes
 /// of its typed program (`tvm::linked`), of what its machine code needs
 /// and where that code is (`native` only), and the project with every
 /// tree, for a run that leaves the typed engines.
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) struct Linked {
     pub program: &'static [u8],
     #[cfg_attr(not(prom_native), allow(dead_code))]
@@ -274,6 +273,21 @@ impl Linked {
             ahead: tvm::linked::Ahead::start(program, native, code),
             #[cfg(prom_native)]
             native_read: Mutex::new(None),
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Linked {
+    /// The program of `program`, without machine code, and the project
+    /// with every tree (`whole`): read when it is first needed, there
+    /// being no thread to read it on meanwhile (spec/typed.md §6.63).
+    pub fn new(program: &'static [u8], whole: fn() -> &'static Project) -> Linked {
+        Linked {
+            program,
+            native: &[],
+            code: None,
+            whole,
         }
     }
 }
@@ -405,7 +419,6 @@ impl Shapes {
     /// Runs this project on the program `linked` into prom, not one made
     /// from its trees (spec/typed.md §6.50): the selfhost programs'. Set
     /// before the first run; a later call changes nothing.
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) fn link(&self, linked: Linked) {
         let _ = self.linked.set(linked);
     }

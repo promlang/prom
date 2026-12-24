@@ -33,7 +33,6 @@ mod bridge;
 mod closed;
 mod exact;
 mod inline;
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod keep;
 mod lift;
 mod lower;
