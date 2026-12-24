@@ -1,0 +1,51 @@
+exit Some(1)
+--- stdout
+{
+  "root": ".",
+  "has_config": false,
+  "errors": 1,
+  "warnings": 0,
+  "diagnostics": [
+    {
+      "severity": "error",
+      "code": "E0001",
+      "message": "unexpected character `@`",
+      "file": "helper.prom",
+      "line": 2,
+      "col": 31,
+      "end_line": 2,
+      "end_col": 32,
+      "label": null,
+      "notes": []
+    }
+  ],
+  "modules": [
+    {
+      "name": "/helper",
+      "file": "helper.prom",
+      "flows": [
+        {
+          "name": "shout",
+          "uses_ai": false,
+          "steps": [],
+          "tests": 1,
+          "offline_tests": 1
+        }
+      ]
+    },
+    {
+      "name": "/main",
+      "file": "main.prom",
+      "flows": [
+        {
+          "name": "main",
+          "uses_ai": false,
+          "steps": [],
+          "tests": 0,
+          "offline_tests": 0
+        }
+      ]
+    }
+  ]
+}
+--- stderr

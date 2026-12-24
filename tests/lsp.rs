@@ -33,7 +33,8 @@ impl Client {
         Client::start_env(args, options, None)
     }
 
-    /// [`Client::start_with`], with `PROM_FRONTEND` set to `frontend`.
+    /// [`Client::start_with`], with `PROM_FRONTEND` set to `frontend` (which
+    /// once chose the Rust front end, and changes nothing now).
     fn start_env(args: &[&str], options: Value, frontend: Option<&str>) -> Client {
         let mut command = Command::new(env!("CARGO_BIN_EXE_prom"));
         if let Some(f) = frontend {
@@ -340,10 +341,12 @@ flow handle ticket, gives reply:
     finish with assess
 ";
 
-/// `prom lsp` reads and checks with the front end written in prom (as
-/// `--selfhost` and the setting `"selfhost": true` say too): what it
-/// publishes and answers is what `prom lsp --rust-frontend`, the setting
-/// `"selfhost": false` and `PROM_FRONTEND=rust` do, edit after edit.
+/// `prom lsp` reads and checks with the front end written in prom: what it
+/// publishes and answers, edit after edit, is what it did with the Rust
+/// front end (kept in `tests/fixtures/golden/lsp.txt`), and the same with
+/// `--selfhost`, the settings `"selfhost": true` and `"selfhost": false`,
+/// and `PROM_FRONTEND=rust`, which once chose a front end and change
+/// nothing now.
 #[test]
 fn the_front_end_written_in_prom_answers_the_same() {
     let good = "flow greet name as text, gives text:\n    finish with \"Hi \" + name\n";
@@ -355,13 +358,11 @@ fn the_front_end_written_in_prom_answers_the_same() {
     ];
     let mut seen = vec![];
     let runs = [
-        (vec!["--rust-frontend"], Value::Null, None),
-        (vec![], json!({"selfhost": false}), None),
-        (vec![], Value::Null, Some("rust")),
         (vec![], Value::Null, None),
         (vec!["--selfhost"], Value::Null, None),
         (vec![], json!({"selfhost": true}), None),
-        (vec!["--selfhost"], Value::Null, Some("rust")),
+        (vec![], json!({"selfhost": false}), None),
+        (vec![], Value::Null, Some("rust")),
     ];
     for (i, (args, options, frontend)) in runs.iter().enumerate() {
         let dir = project(&format!("front-{i}"), &[("hello.prom", good)]);
@@ -378,13 +379,19 @@ fn the_front_end_written_in_prom_answers_the_same() {
         got.push(c.at("textDocument/hover", &file, l, col + 1));
         got.push(c.at("textDocument/documentSymbol", &file, 0, 0));
         c.stop();
-        seen.push(got);
+        // The folder's address, which is each run's own, written `<dir>`.
+        let shown = serde_json::to_string_pretty(&got)
+            .unwrap()
+            .replace(&uri(&dir), "<dir>");
+        seen.push((got, shown));
     }
-    assert!(seen[0][0].as_array().is_some_and(|d| !d.is_empty()));
-    assert!(seen[0][4].is_object(), "{:?}", seen[0][4]);
+    assert!(seen[0].0[0].as_array().is_some_and(|d| !d.is_empty()));
+    assert!(seen[0].0[4].is_object(), "{:?}", seen[0].0[4]);
+    let failures = common::golden_hashes("lsp.txt", &[("hello edits".into(), seen[0].1.clone())]);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
     for (i, (args, options, frontend)) in runs.iter().enumerate().skip(1) {
         assert_eq!(
-            seen[0], seen[i],
+            seen[0].1, seen[i].1,
             "prom lsp {args:?}, {options}, PROM_FRONTEND={frontend:?}"
         );
     }

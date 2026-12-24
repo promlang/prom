@@ -3,8 +3,8 @@
 //! reference (prom 0.16), byte for byte, with the same problems and exit
 //! code: `tests/fixtures/golden/` keeps it (spec/typed.md §6.60). The
 //! commands print what the lexer and parser written in prom read, so this
-//! is what they are tested against now that the Rust ones are on their way
-//! out.
+//! is what they are tested against now that the Rust ones are gone
+//! (§6.62).
 //!
 //! `tests/fixtures/golden/index.txt` has, for each file, the exit code and
 //! a hash (FNV-1a, 128 bits) of stdout and of stderr of each command; an
@@ -96,7 +96,6 @@ fn run(command: &str, file: &str) -> Run {
         .args([command, file])
         .current_dir(root())
         .env("NO_COLOR", "1")
-        .env_remove("PROM_FRONTEND")
         .output()
         .expect("run prom");
     Run {

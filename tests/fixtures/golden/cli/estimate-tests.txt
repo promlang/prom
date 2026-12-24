@@ -1,0 +1,18 @@
+exit Some(0)
+--- stdout
+ESTIMATE: no AI was called; tokens are approximate (characters / 4)
+
+test "real classification by the AI" in /support
+  ask topic              claude-haiku-5-5   ~221 tokens in, answer ~4+ out
+  ask faq_reply          claude-opus-5-5    ~293 tokens in, answer ~11+ out
+  ask billing.assess     claude-opus-5-5    ~352 tokens in, answer ~14+ out
+  ask billing.response   claude-opus-5-5    ~246 tokens in, answer ~11+ out (+ assess, known only while running)
+  ask bugs.summary       claude-opus-5-5    ~248 tokens in, answer ~11+ out
+
+per model, if every question above is asked once:
+  claude-haiku-5-5 via auto: 1 question, ~221 tokens in, 4 or more out; no price known for this model
+  claude-opus-5-5 via auto: 4 questions, ~1139 tokens in, 47 or more out; no price known for this model
+
+This is an estimate, not a bill. Input: each question's system parts, schema and the values known before running. Output: from the smallest answer of the right shape to the provider's limit per answer. A run takes one branch of each `when`, so it may ask fewer questions; a question in a loop is asked once per round, and an answer of the wrong shape is asked again (up to 3 times).
+2 other tests pretend every question and never call the AI
+--- stderr

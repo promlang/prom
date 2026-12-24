@@ -1,0 +1,6 @@
+exit Some(0)
+--- stdout
+hi!
+--- stderr
+replay .prom-traces/shout.json: shout.prom, flow main (no AI calls)
+outcome: the same as recorded

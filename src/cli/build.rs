@@ -2,14 +2,12 @@
 //! executable that runs one flow the way `prom run` does (spec/core.md
 //! §10, spec/ir.md §9).
 //!
-//! The project is read and checked by the front end written in prom (the
-//! default; the Rust one with `--rust-frontend`), and the flows compiled
-//! are those of its parser's trees; `--selfhost=compare` reads it with both
-//! front ends first. The executable is the same either way: it carries the
-//! project's files, and loads them at start with the Rust lexer and parser
-//! (the runtime it links has no other, spec/typed.md §6.55), whose trees
-//! are the same, so each flow finds its compiled code by the same
-//! fingerprint.
+//! The project is read and checked by the front end written in prom, and
+//! the flows compiled are those of its parser's trees. The executable
+//! carries the project's files and what the front end made of them (its
+//! trees, the flows each flow runs and the types, spec/typed.md §6.58), so
+//! it reads and checks nothing at start, and each flow finds its compiled
+//! code by the fingerprint of its IR.
 //!
 //! The flows of the project are compiled ahead of time to an object file
 //! (`crate::runtime::native_object`), which also carries the project's files
@@ -32,11 +30,14 @@ pub fn cmd_build(args: &[String]) -> ExitCode {
     let color = std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none();
     let (mut target, mut out, mut flow_name) = (None, None, None);
     let mut use_cache = true;
-    let mut front = super::Front::standard();
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
-            _ if let Some(f) = super::Front::from_flag(a) => front = f,
+            _ if let Some(f) = super::front_flag("prom build", a) => {
+                if let Err(code) = f {
+                    return code;
+                }
+            }
             "-o" | "--output" => match it.next() {
                 Some(o) => out = Some(PathBuf::from(o)),
                 None => {
@@ -77,21 +78,9 @@ pub fn cmd_build(args: &[String]) -> ExitCode {
         );
         return ExitCode::FAILURE;
     }
-    // An executable carries what the front end written in prom made of the
-    // project (spec/typed.md §6.58), so that it reads and checks nothing at
-    // start: `--rust-frontend` and `PROM_FRONTEND=rust` are still taken,
-    // and the project is read by the front end written in prom all the same
-    // (§6.60).
-    if front == super::Front::Rust {
-        front = super::Front::Prom;
-    }
-    let Some((project, calls)) = super::load_checked_with(
-        Path::new(&target),
-        use_cache,
-        front,
-        true,
-        super::Lowers::Carried,
-    ) else {
+    let Some((project, calls)) =
+        super::load_checked_with(Path::new(&target), use_cache, true, super::Lowers::Carried)
+    else {
         return ExitCode::FAILURE;
     };
     let (m, flow) = match pick_flow(&project, flow_name.as_deref()) {

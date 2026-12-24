@@ -3,12 +3,12 @@
 `prom ast <file.prom>` prints the parse tree the parser builds for one file:
 the parser written in prom (`selfhost/parser.prom`), its tree read back into
 the tree of `src/ast.rs` (`src/ast_read.rs`) and printed by
-`src/ast_dump.rs`; `--rust-frontend` prints the Rust parser's
-(`src/parser.rs`), the same bytes, for one release. It plays the same role
-for the parser that [`tokens.md`](tokens.md) (`prom tokens`) plays for the
-lexer. The output of the Rust parser, when it was the reference, is kept for
-every `.prom` file of the repository in `tests/fixtures/golden/`
-(`tests/golden.rs`, spec/typed.md §6.60).
+`src/ast_dump.rs`. It plays the same role for the parser that
+[`tokens.md`](tokens.md) (`prom tokens`) plays for the lexer. The output of
+the Rust parser (`src/parser.rs`, removed after prom 0.16, spec/typed.md
+§6.62), when it was the reference, is kept for every `.prom` file of the
+repository in `tests/fixtures/golden/` (`tests/golden.rs`, spec/typed.md
+§6.60).
 
 This document describes the format and the rules. They were written from
 what the Rust parser did, including its odd corners; where the behavior is
@@ -659,11 +659,10 @@ lexer errors first, then parser errors, each in the order found.
 ## 7. Reading the tree back
 
 `prom run`, `prom test`, `prom serve`, `prom replay` and `prom build`
-(`core.md` §10; by default since typed.md §6.55, before with
-`--selfhost`) run the tree of the parser written in prom. That tree, in this
-format, is read back into the tree the Rust parser builds (`src/ast.rs`,
-by `src/ast_read.rs`), and must be the same, place for place: the runtime
-uses those places in its errors and traces.
+(`core.md` §10) run the tree of the parser written in prom. That tree, in
+this format, is read back into the Rust tree (`src/ast.rs`, by
+`src/ast_read.rs`), and must be the tree the Rust parser built, place for
+place: the runtime uses those places in its errors and traces.
 
 The format holds where each node starts and ends, but the Rust tree keeps
 a few more places. They are found in the tokens of the same file
@@ -697,5 +696,5 @@ longer than their `text`).
 `tests/selfhost_tree.rs` checks that the two trees are the same, spans
 included, on every `.prom` file of the repository, on short inline cases,
 and (ignored by default) on randomly broken copies of those files, so the
-trees recovered after syntax errors are compared too. `--selfhost=compare`
-compares them on any project.
+trees recovered after syntax errors are compared too, against the trees the
+Rust parser gave (`tests/fixtures/golden/trees.txt`, `trees-broken.txt`).

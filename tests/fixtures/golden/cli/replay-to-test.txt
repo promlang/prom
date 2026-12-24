@@ -1,0 +1,4 @@
+exit Some(1)
+--- stdout
+--- stderr
+cannot make a test: no question was asked, so there is nothing to pretend

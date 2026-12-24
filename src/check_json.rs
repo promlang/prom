@@ -1,7 +1,10 @@
 //! `prom check --json`: what the checker reports, as one JSON document.
 //!
-//! This is the reference format for checking another checker (the checker
-//! written in prom) against this one. The format is documented in
+//! The checker written in prom (`selfhost/checker.prom`) makes the
+//! document; this writes it out in the documented order
+//! ([`write_document`]), sorts diagnostics as `prom check` prints them
+//! ([`sort`]), and gives a diagnostic found in Rust (loading the project) as
+//! the document shows it ([`diagnostic_json`]). The format is documented in
 //! `spec/diagnostics.md`; keep the two in sync.
 //!
 //! The document has the diagnostics `prom check` prints, sorted by file,
@@ -9,65 +12,9 @@
 //! questions each flow asks, whether it uses AI, and its test counts.
 
 use crate::ast_dump::J;
-use crate::cache::ParseCache;
-use crate::check::{self, CheckResult};
 use crate::diag::{Diagnostic, Severity};
-use crate::project::{self, Project};
-use std::collections::HashSet;
+use crate::project::Project;
 use std::path::Path;
-
-/// The diagnostics and summary of one `prom check`, before printing.
-pub struct Report {
-    pub project: Project,
-    pub result: CheckResult,
-    /// The modules reported on; `None` means all of them.
-    pub focus: Option<HashSet<usize>>,
-    /// In the order `prom check` prints them (by file id, then offset).
-    pub diagnostics: Vec<Diagnostic>,
-}
-
-impl Report {
-    pub fn errors(&self) -> usize {
-        self.diagnostics
-            .iter()
-            .filter(|d| d.severity == Severity::Error)
-            .count()
-    }
-
-    pub fn warnings(&self) -> usize {
-        self.diagnostics.len() - self.errors()
-    }
-}
-
-/// Load and check the project of `target`, as `prom check` does: with no
-/// `prom.toml`, only the file and the modules it uses are reported on.
-pub fn run(target: &Path) -> Report {
-    run_cached(target, &ParseCache::off().rust())
-}
-
-/// [`run`], with the trees of files taken from `cache` when it has them.
-/// The report is the same either way.
-pub fn run_cached(target: &Path, cache: &ParseCache) -> Report {
-    run_cached_then(target, cache, |_| {})
-}
-
-/// [`run_cached`], with `loaded` called on the project once it is read and
-/// before it is checked (to start what can be done meanwhile).
-pub fn run_cached_then(target: &Path, cache: &ParseCache, loaded: impl FnOnce(&Project)) -> Report {
-    let (project, mut diags) = project::load_cached(target, &|_| None, cache);
-    loaded(&project);
-    let result = check::check(&project);
-    let focus = result.focus(&project);
-    diags.extend(result.diagnostics.iter().cloned());
-    diags.retain(|d| in_focus(&project, focus.as_ref(), d));
-    sort(&mut diags);
-    Report {
-        project,
-        result,
-        focus,
-        diagnostics: diags,
-    }
-}
 
 /// Put diagnostics in the order `prom check` prints them: by file (in the
 /// order the project was loaded, a problem in no file last), position, code,
@@ -79,19 +26,6 @@ pub fn sort(diags: &mut Vec<Diagnostic>) {
         key(a).cmp(&key(b)).then_with(|| a.message.cmp(&b.message))
     });
     diags.dedup_by(|a, b| a.code == b.code && a.span == b.span && a.message == b.message);
-}
-
-/// Whether a problem is in a module being reported on (see
-/// `CheckResult::focus`). Problems with no file are always shown.
-pub fn in_focus(p: &Project, focus: Option<&HashSet<usize>>, d: &Diagnostic) -> bool {
-    let Some(focus) = focus else { return true };
-    if d.span.file.0 == u32::MAX {
-        return true;
-    }
-    p.modules
-        .iter()
-        .position(|m| m.file == d.span.file)
-        .is_none_or(|m| focus.contains(&m))
 }
 
 /// One diagnostic, with its place resolved to a file and line/column.
@@ -108,20 +42,6 @@ struct Entry {
 }
 
 impl Entry {
-    fn sort_key(&self) -> impl Ord + '_ {
-        (
-            self.file.is_some(),
-            self.file.as_deref(),
-            self.place.map(|p| (p.0, p.1)),
-            self.code,
-            self.place.map(|p| (p.2, p.3)),
-            &self.message,
-            self.severity,
-            &self.label,
-            &self.notes,
-        )
-    }
-
     fn json(&self) -> J {
         let int = |n: Option<usize>| n.map(|n| J::Int(n as i64)).unwrap_or(J::Null);
         let p = self.place;
@@ -185,68 +105,8 @@ pub fn diagnostic_json(p: &Project, d: &Diagnostic) -> serde_json::Value {
     serde_json::from_str(&out).expect("a diagnostic is valid JSON")
 }
 
-/// The JSON document of `prom check --json`, pretty-printed with an indent
-/// of two spaces and a final newline. `root` is how the project's folder is
-/// shown, as in the first line of `prom check`.
-pub fn json(report: &Report, root: &str) -> String {
-    let p = &report.project;
-    let mut entries: Vec<Entry> = report.diagnostics.iter().map(|d| entry(p, d)).collect();
-    entries.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
-
-    let errors = entries.iter().filter(|e| e.severity == "error").count();
-    let warnings = entries.len() - errors;
-
-    let modules = p
-        .modules
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| report.focus.as_ref().is_none_or(|f| f.contains(i)))
-        .map(|(_, m)| {
-            let flows = report
-                .result
-                .flows
-                .iter()
-                .filter(|f| f.module == m.rel)
-                .map(|f| {
-                    J::Obj(vec![
-                        ("name", J::Str(f.name.clone())),
-                        ("uses_ai", J::Bool(f.uses_ai)),
-                        (
-                            "steps",
-                            J::Arr(f.steps.iter().map(|s| J::Str(s.clone())).collect()),
-                        ),
-                        ("tests", J::Int(f.tests as i64)),
-                        ("offline_tests", J::Int(f.offline_tests as i64)),
-                    ])
-                })
-                .collect();
-            J::Obj(vec![
-                ("name", J::Str(m.rel.clone())),
-                ("file", J::Str(relative(p, &m.path))),
-                ("flows", J::Arr(flows)),
-            ])
-        })
-        .collect();
-
-    let doc = J::Obj(vec![
-        ("root", J::Str(root.to_string())),
-        ("has_config", J::Bool(p.has_config)),
-        ("errors", J::Int(errors as i64)),
-        ("warnings", J::Int(warnings as i64)),
-        (
-            "diagnostics",
-            J::Arr(entries.iter().map(Entry::json).collect()),
-        ),
-        ("modules", J::Arr(modules)),
-    ]);
-    let mut out = String::new();
-    doc.write(&mut out, 0);
-    out.push('\n');
-    out
-}
-
-/// The keys of the objects of the document, in an order that is the order
-/// [`json`] writes them in for each kind of object (`spec/diagnostics.md`):
+/// The keys of the objects of the document, in the order the
+/// document has them for each kind of object (`spec/diagnostics.md`):
 /// the document, a diagnostic, a module (`name`, `file`, `flows`) and a flow.
 const KEY_ORDER: &[&str] = &[
     "root",
@@ -274,7 +134,7 @@ const KEY_ORDER: &[&str] = &[
 ];
 
 /// A document given as a JSON value (the one the checker written in prom
-/// gives), written exactly as [`json`] writes one: the keys of each object
+/// gives), written as `prom check --json` writes one: the keys of each object
 /// in the documented order, pretty-printed with an indent of two spaces, and
 /// a final newline. A key the format does not have comes last.
 pub fn write_document(doc: &serde_json::Value) -> String {

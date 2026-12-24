@@ -1,0 +1,13 @@
+exit Some(0)
+--- stdout
+ESTIMATE: no AI was called; tokens are approximate (characters / 4)
+
+flow handle in billing
+  ask assess             claude-opus-5-5    ~335 tokens in, answer ~14+ out
+  ask response           claude-opus-5-5    ~229 tokens in, answer ~11+ out (+ assess, known only while running)
+
+per model, if every question above is asked once:
+  claude-opus-5-5 via auto: 2 questions, ~564 tokens in, 25 or more out; no price known for this model
+
+This is an estimate, not a bill. Input: each question's system parts, schema and the values known before running. Output: from the smallest answer of the right shape to the provider's limit per answer. A run takes one branch of each `when`, so it may ask fewer questions; a question in a loop is asked once per round, and an answer of the wrong shape is asked again (up to 3 times).
+--- stderr

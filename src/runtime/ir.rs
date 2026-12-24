@@ -1144,35 +1144,6 @@ impl<'p, 'a> Runtime<'p, 'a> {
         (flows, typed)
     }
 
-    /// The IR of every flow of the project, written out: its instructions,
-    /// constants and what each `with` keeps, flow by flow, in the order they
-    /// are declared (`--selfhost=compare` lowers with each checker's types,
-    /// spec/typed.md §6.56).
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn ir_dump(&self) -> String {
-        use std::fmt::Write;
-        let mut out = String::new();
-        for (m, module) in self.p.modules.iter().enumerate() {
-            for (d, decl) in module.ast.decls.iter().enumerate() {
-                if let Decl::Flow(f) = decl {
-                    let ir = self.lower(m, d, f);
-                    let _ = writeln!(out, "ir flow {} ({} registers):", f.name.name, ir.regs);
-                    for (i, c) in ir.code.iter().enumerate() {
-                        let _ = writeln!(out, "{i:5}  {c:?}");
-                    }
-                    for (i, c) in ir.consts.iter().enumerate() {
-                        let _ = writeln!(out, "  const {i}: {c:?}");
-                    }
-                    for (i, u) in ir.updates.iter().enumerate() {
-                        let keep = u.keep.as_ref().map(|(k, f)| (k, f.is_some()));
-                        let _ = writeln!(out, "  with {i}: {} keeps {keep:?}", u.name.as_str());
-                    }
-                }
-            }
-        }
-        out
-    }
-
     /// What `PROM_TYPES_DUMP` prints for `flow`: the type of each input
     /// and variable, and how many reads may find a variable without a value.
     #[cfg(not(target_arch = "wasm32"))]

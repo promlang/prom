@@ -1,0 +1,4 @@
+exit Some(0)
+--- stdout
+pens: 3, ink: 4 (7)
+--- stderr

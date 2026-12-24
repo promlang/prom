@@ -207,6 +207,10 @@ fn corrupt_entries_are_ignored_and_written_again() {
     assert_eq!(load(&dir, &ParseCache::disk()), want);
 }
 
+/// The language server's session keeps what the prom parser read of each
+/// text (`prom::lsp::analyze_selfhost`): a check after an edit reads only
+/// the file edited again, and finds what a session of its own finds; the
+/// old text is forgotten when the server keeps only the texts it has now.
 #[test]
 fn the_language_server_reads_again_only_the_file_edited() {
     // The server gives the loader canonical paths.
@@ -214,27 +218,34 @@ fn the_language_server_reads_again_only_the_file_edited() {
     let dir = prom::project::canonicalize(&support).unwrap();
     let billing = dir.join("billing.prom");
     let text = std::fs::read_to_string(&billing).unwrap();
-    let cache = ParseCache::memory();
+    let edited = text.replace("flow ", "flow x");
+    let mut session = Session::new();
     let diags = |a: &prom::lsp::Analysis| format!("{:?}", a.diags);
-    let check = |overlay: Option<String>| {
+    let mut check = |overlay: Option<String>| {
         let o = |p: &Path| (p == billing).then(|| overlay.clone()).flatten();
-        let cached = prom::lsp::analyze_cached(&dir, &o, &cache);
-        cache.sweep();
-        let fresh = prom::lsp::analyze(&dir, &o);
-        assert_eq!(diags(&cached), diags(&fresh));
+        let kept = prom::lsp::analyze_selfhost(&dir, &o, &mut session).unwrap();
+        let fresh = prom::lsp::analyze_selfhost(&dir, &o, &mut Session::new()).unwrap();
+        assert_eq!(diags(&kept), diags(&fresh));
         assert_eq!(
-            shape(&cached.project, &[]),
+            shape(&kept.project, &[]),
             shape(&fresh.project, &[]),
             "the trees are the same"
         );
+        session.kept()
     };
-    check(None);
-    assert_eq!(cache.stats(), (0, 3));
-    check(None);
-    assert_eq!(cache.stats(), (3, 3));
-    check(Some(text.replace("flow ", "flow x")));
-    assert_eq!(cache.stats(), (5, 4), "only the edited file is read again");
-    assert_eq!(cache.len(), 3, "the old text of billing.prom is forgotten");
+    assert_eq!(check(None), 3);
+    assert_eq!(check(None), 3, "nothing is read again");
+    assert_eq!(
+        check(Some(edited.clone())),
+        4,
+        "only the edited file is read again"
+    );
+    session.retain(|source| source != text);
+    assert_eq!(
+        session.kept(),
+        3,
+        "the old text of billing.prom is forgotten"
+    );
 }
 
 #[test]
@@ -279,19 +290,14 @@ fn prom(dir: &Path, args: &[&str]) -> (Vec<u8>, Option<i32>) {
 /// trees for `prom run` and `prom test` (`prom-asts`, spec/typed.md
 /// §6.55): one entry, written by the first run, used by the next (which
 /// prints the same), written again when it is damaged, and a new one for
-/// a project whose files changed; each run prints what the Rust front end
-/// prints.
+/// a project whose files changed; each run prints what a run without the
+/// cache prints.
 #[test]
 fn the_prom_parsers_trees_are_kept_for_runs() {
     let dir = support();
     let args = ["test", "--offline", "."];
-    let rust = |dir: &Path| {
-        prom(
-            dir,
-            &["test", "--offline", "--rust-frontend", "--no-cache", "."],
-        )
-    };
-    let want = rust(&dir);
+    let uncached = |dir: &Path| prom(dir, &["test", "--offline", "--no-cache", "."]);
+    let want = uncached(&dir);
     let kept = |dir: &Path| -> Vec<PathBuf> {
         entries(dir)
             .into_iter()
@@ -320,7 +326,7 @@ fn the_prom_parsers_trees_are_kept_for_runs() {
     let billing = dir.join("billing.prom");
     let text = std::fs::read_to_string(&billing).unwrap();
     std::fs::write(&billing, format!("{text}\n# edited\n")).unwrap();
-    let want = rust(&dir);
+    let want = uncached(&dir);
     assert_eq!(prom(&dir, &args), want, "edited, cold");
     assert_eq!(prom(&dir, &args), want, "edited, warm");
     assert_eq!(kept(&dir).len(), 2, "one entry for each set of texts");
@@ -348,26 +354,6 @@ fn copy_targets(name: &str) -> TempDir {
     dir
 }
 
-/// With the Rust front end (`--rust-frontend`): the parse cache.
-#[test]
-fn check_json_is_the_same_with_and_without_the_cache() {
-    let dir = copy_targets("json");
-    for target in TARGETS {
-        let want = prom(
-            &dir,
-            &["check", "--rust-frontend", "--json", "--no-cache", target],
-        );
-        assert!(
-            !dir.join(target).join(".prom-cache").exists(),
-            "--no-cache writes nothing"
-        );
-        let cold = prom(&dir, &["check", "--rust-frontend", "--json", target]);
-        let warm = prom(&dir, &["check", "--rust-frontend", "--json", target]);
-        assert_eq!(want, cold, "{target}, cold cache");
-        assert_eq!(want, warm, "{target}, warm cache");
-    }
-}
-
 #[test]
 fn check_selfhost_json_is_the_same_with_and_without_the_cache() {
     let dir = copy_targets("selfhost-json");
@@ -380,11 +366,8 @@ fn check_selfhost_json_is_the_same_with_and_without_the_cache() {
         let warm = prom(&dir, &["check", "--selfhost", "--json", target]);
         assert_eq!(want, cold, "{target}, cold cache");
         assert_eq!(want, warm, "{target}, warm cache");
-        // The default, the same.
+        // Without `--selfhost`, the same.
         assert_eq!(want, prom(&dir, &["check", "--json", target]), "{target}");
-        // And the same as the Rust checker's.
-        let rust = prom(&dir, &["check", "--rust-frontend", "--json", target]);
-        assert_eq!(rust, warm, "{target}, the Rust checker");
     }
 }
 
@@ -569,16 +552,10 @@ fn processes_filling_one_cache_at_once_leave_it_whole() {
         let want = prom(&dir, &["check", "--json", "--no-cache", target]);
         for _round in 0..3 {
             let _ = std::fs::remove_dir_all(dir.join(target).join(".prom-cache"));
-            // The two front ends at once: the parse cache of the Rust one
-            // (checked below) and the entries of the one written in prom.
             let children: Vec<_> = (0..8)
-                .map(|i| {
-                    let mut args = vec!["check", "--json", target];
-                    if i % 2 == 0 {
-                        args.insert(1, "--rust-frontend");
-                    }
+                .map(|_| {
                     Command::new(env!("CARGO_BIN_EXE_prom"))
-                        .args(&args)
+                        .args(["check", "--json", target])
                         .current_dir(&dir)
                         .env("NO_COLOR", "1")
                         .output()
@@ -594,9 +571,16 @@ fn processes_filling_one_cache_at_once_leave_it_whole() {
                     .all(|e| !e.file_name().unwrap().to_string_lossy().starts_with(".tmp")),
                 "no file half written is left"
             );
-            let c = ParseCache::disk().rust();
-            let (p, _) = project::load_cached(&dir.join(target), &|_| None, &c);
-            assert_eq!(c.stats(), (p.modules.len(), 0), "every entry is whole");
+            // Every entry is whole: a run that finds them all writes none
+            // of them again.
+            let kept = written(&dir.join(target));
+            assert!(!kept.is_empty(), "{target}");
+            assert_eq!(prom(&dir, &["check", "--json", target]), want, "{target}");
+            assert_eq!(
+                written(&dir.join(target)),
+                kept,
+                "{target}: every entry is whole"
+            );
         }
     }
 }
@@ -784,6 +768,37 @@ fn the_first_selfhost_check_keeps_the_whole_code() {
 
 // Keeping the cache clean and small (`src/cache/gc.rs`).
 
+/// Each entry file of the cache under `dir`, with when it was written and
+/// its size: an entry written again (a new file renamed into place) is
+/// seen.
+fn written(dir: &Path) -> Vec<(PathBuf, std::time::SystemTime, u64)> {
+    entries(dir)
+        .into_iter()
+        .filter(|e| e.file_name().is_some_and(|n| n != "sweep"))
+        .map(|e| {
+            let m = std::fs::metadata(&e).unwrap();
+            (e, m.modified().unwrap(), m.len())
+        })
+        .collect()
+}
+
+/// The entries of this build of prom of what the front end written in prom
+/// read of each file of the project in `dir` (`selfhost-typed`).
+fn front_entries(dir: &Path) -> Vec<PathBuf> {
+    let build = prom::cache::gc::build_folder(dir);
+    entries(dir)
+        .into_iter()
+        .filter(|e| e.starts_with(&build))
+        .filter(|e| {
+            e.strip_prefix(&build)
+                .unwrap()
+                .components()
+                .next()
+                .is_some_and(|c| c.as_os_str() == "selfhost-typed")
+        })
+        .collect()
+}
+
 /// Run `prom` in `dir` with more variables: its output, stderr and status.
 fn prom_with(dir: &Path, args: &[&str], vars: &[(&str, &str)]) -> (String, String, Option<i32>) {
     let mut c = Command::new(env!("CARGO_BIN_EXE_prom"));
@@ -814,8 +829,9 @@ fn set_used(path: &Path, ago: std::time::Duration) {
 const HOUR: std::time::Duration = std::time::Duration::from_secs(3600);
 const NOW: std::time::Duration = std::time::Duration::ZERO;
 
-// The sweeps below are seen in the parse cache of the Rust front end
-// (`--rust-frontend`), whose entries they count.
+// The sweeps below are seen in the entries of what the prom parser read of
+// each file (`selfhost-typed`, three for `support`) and of the project
+// (`selfhost-project`, written by the second run), which they count.
 
 /// Another build's folder is removed by the first sweep once it has not
 /// been used for an hour, at once (a folder of entries of that build);
@@ -826,10 +842,7 @@ const NOW: std::time::Duration = std::time::Duration::ZERO;
 fn a_sweep_removes_other_builds_and_the_layout_before() {
     let dir = support();
     let cache = dir.join(".prom-cache");
-    let want = prom(
-        &dir,
-        &["check", "--rust-frontend", "--json", "--no-cache", "."],
-    );
+    let want = prom(&dir, &["check", "--json", "--no-cache", "."]);
     let old = cache.join("v0.1.0-0123456789abcdef");
     let recent = cache.join("v0.2.0-0123456789abcdef");
     for i in 0..20 {
@@ -840,11 +853,7 @@ fn a_sweep_removes_other_builds_and_the_layout_before() {
     fake_entry(&cache.join("selfhost-typed/00/e"), 1000, NOW);
     fake_entry(&cache.join("answers/a.json"), 10, 30 * 24 * HOUR);
 
-    assert_eq!(
-        prom(&dir, &["check", "--rust-frontend", "--json", "."]),
-        want,
-        "cold"
-    );
+    assert_eq!(prom(&dir, &["check", "--json", "."]), want, "cold");
     assert!(!old.exists(), "a build unused for a month is removed");
     assert!(recent.exists(), "a build used ten minutes ago is kept");
     assert!(!cache.join("ast").exists() && !cache.join("selfhost-typed").exists());
@@ -852,14 +861,12 @@ fn a_sweep_removes_other_builds_and_the_layout_before() {
         cache.join("answers/a.json").exists(),
         "answers are the user's"
     );
+    assert_eq!(prom(&dir, &["check", "--json", "."]), want, "warm");
     assert_eq!(
-        prom(&dir, &["check", "--rust-frontend", "--json", "."]),
-        want,
-        "warm"
+        front_entries(&dir).len(),
+        3,
+        "this build's entries are all there"
     );
-    let c = ParseCache::disk().rust();
-    load(&dir, &c);
-    assert_eq!(c.stats(), (3, 0), "this build's entries are all there");
 }
 
 /// A run that only reads the cache never sweeps it: nothing is removed
@@ -869,11 +876,13 @@ fn a_sweep_removes_other_builds_and_the_layout_before() {
 fn a_warm_run_does_not_sweep() {
     let dir = support();
     let cache = dir.join(".prom-cache");
-    prom(&dir, &["check", "--rust-frontend", "--json", "."]);
+    prom(&dir, &["check", "--json", "."]);
     assert!(
         cache.join("sweep").exists(),
         "the first run that writes sweeps"
     );
+    // The second writes the entry of the whole project.
+    prom(&dir, &["check", "--json", "."]);
     std::fs::write(cache.join("sweep"), "1 0\n").unwrap();
     let old = cache.join("v0.1.0-0123456789abcdef/ast/00/e");
     fake_entry(&old, 1000, 30 * 24 * HOUR);
@@ -882,18 +891,18 @@ fn a_warm_run_does_not_sweep() {
         .into_iter()
         .filter(|e| e.starts_with(&build))
         .collect();
-    assert_eq!(mine.len(), 4);
+    assert_eq!(mine.len(), 4, "{mine:?}");
     for e in &mine {
         set_used(e, 24 * HOUR);
     }
-    prom(&dir, &["check", "--rust-frontend", "--json", "."]);
+    prom(&dir, &["check", "--json", "."]);
     assert!(old.exists(), "no sweep in a warm run");
     assert_eq!(std::fs::read(cache.join("sweep")).unwrap(), b"1 0\n");
-    // The warm run reads the entry of all the trees (`asts`), not each
-    // file's own (spec/typed.md §6.36).
+    // The warm run reads the entry of the whole project, not each file's
+    // own (spec/typed.md §6.53).
     let read: Vec<&PathBuf> = mine
         .iter()
-        .filter(|e| e.components().any(|c| c.as_os_str() == "asts"))
+        .filter(|e| e.components().any(|c| c.as_os_str() == "selfhost-project"))
         .collect();
     assert_eq!(read.len(), 1);
     for e in read {
@@ -911,10 +920,7 @@ fn a_warm_run_does_not_sweep() {
 #[test]
 fn over_the_limit_the_least_recently_used_entries_are_removed() {
     let dir = support();
-    let want = prom(
-        &dir,
-        &["check", "--rust-frontend", "--json", "--no-cache", "."],
-    );
+    let want = prom(&dir, &["check", "--json", "--no-cache", "."]);
     let build = prom::cache::gc::build_folder(&dir);
     let fakes: Vec<PathBuf> = (0..30)
         .map(|i| build.join(format!("selfhost/{i:02}/e")))
@@ -924,7 +930,7 @@ fn over_the_limit_the_least_recently_used_entries_are_removed() {
         fake_entry(f, 10_000, HOUR * (40 - i as u32));
     }
     let limit = [("PROM_CACHE_LIMIT", "200KB")];
-    let (out, _, code) = prom_with(&dir, &["check", "--rust-frontend", "--json", "."], &limit);
+    let (out, _, code) = prom_with(&dir, &["check", "--json", "."], &limit);
     assert_eq!((out.into_bytes(), code), want);
     let left: Vec<bool> = fakes.iter().map(|f| f.exists()).collect();
     let kept = left.iter().filter(|&&k| k).count();
@@ -939,18 +945,16 @@ fn over_the_limit_the_least_recently_used_entries_are_removed() {
         .map(|e| std::fs::metadata(e).unwrap().len())
         .sum();
     assert!(size <= 200 * 1024 * 4 / 5, "{size} bytes left");
-    let c = ParseCache::disk().rust();
-    load(&dir, &c);
-    assert_eq!(c.stats(), (3, 0), "what the run wrote is kept");
+    assert_eq!(front_entries(&dir).len(), 3, "what the run wrote is kept");
     // Under the limit and swept less than an hour ago: no sweep.
     fake_entry(&build.join("selfhost/zz/e"), 10_000, 400 * HOUR);
     std::fs::write(dir.join("new.prom"), "flow new:\n  finish\n").unwrap();
-    prom_with(&dir, &["check", "--rust-frontend", "--json", "."], &limit);
+    prom_with(&dir, &["check", "--json", "."], &limit);
     assert!(build.join("selfhost/zz/e").exists());
     // A note of the last sweep that cannot be read: a sweep is due.
     std::fs::write(dir.join(".prom-cache/sweep"), "not a note").unwrap();
     std::fs::write(dir.join("new.prom"), "flow new2:\n  finish\n").unwrap();
-    prom_with(&dir, &["check", "--rust-frontend", "--json", "."], &[]);
+    prom_with(&dir, &["check", "--json", "."], &[]);
     assert!(build.join("selfhost/zz/e").exists(), "under the limit");
     let note = std::fs::read_to_string(dir.join(".prom-cache/sweep")).unwrap();
     assert_eq!(note.split_whitespace().count(), 3, "{note}");
@@ -966,13 +970,11 @@ fn cache_size_and_clear() {
     assert_eq!(code, Some(0));
     assert!(out.contains("total") && out.contains("0 B"), "{out}");
     prom(&dir, &["check", "."]);
-    prom(&dir, &["check", "--rust-frontend", "."]);
     fake_entry(&cache.join("answers/a.json"), 10, HOUR);
     fake_entry(&cache.join("v0.1.0-0123456789abcdef/ast/00/e"), 2048, NOW);
     let (out, _, code) = prom_with(&dir, &["cache", "size", "."], &[]);
     assert_eq!(code, Some(0));
     for want in [
-        "ast",
         "3 files",
         "selfhost-typed",
         "other builds",

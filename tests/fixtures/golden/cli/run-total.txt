@@ -1,0 +1,4 @@
+exit Some(1)
+--- stdout
+--- stderr
+error: flow `total` needs input `items`

@@ -1,8 +1,7 @@
 //! The tokens of a `.prom` file and the words of the language: what the
-//! Rust lexer (`src/lexer.rs`) gives, and what the lexer written in prom
-//! (`selfhost/lexer.prom`) gives read back (`prom tokens`, `prom fmt`,
-//! `ast_dump`, `ast_read`). Kept apart from the Rust lexer so that removing
-//! it (PROM-123) leaves them (spec/typed.md §6.60).
+//! lexer written in prom (`selfhost/lexer.prom`) gives, read back (`prom
+//! fmt`, `ast_dump`, `ast_read`), as the Rust lexer gave them until prom
+//! 0.16 (spec/typed.md §6.60, §6.62).
 
 use crate::span::Span;
 use unicode_normalization::char::is_combining_mark;
@@ -121,11 +120,6 @@ impl Kw {
             Kw::Wait => "wait",
         }
     }
-
-    /// A word kept free for a later version: no meaning yet, and not a name.
-    pub fn is_reserved(self) -> bool {
-        matches!(self, Kw::Break | Kw::Ensure | Kw::Wait)
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -165,24 +159,7 @@ pub enum Tok {
     Eof,
 }
 
-impl Tok {
-    pub fn describe(&self) -> String {
-        match self {
-            Tok::Ident(n) => format!("identifier `{n}`"),
-            Tok::Kw(k) if k.is_reserved() => format!("reserved word `{}`", k.as_str()),
-            Tok::Kw(k) => format!("keyword `{}`", k.as_str()),
-            Tok::Str(_) => "string".into(),
-            Tok::Int(_) | Tok::Float(_) => "number".into(),
-            Tok::Prompt(_) => "prompt block".into(),
-            Tok::Newline => "end of line".into(),
-            Tok::Indent => "indented block".into(),
-            Tok::Dedent => "end of block".into(),
-            Tok::Eof => "end of file".into(),
-            other => format!("`{}`", punct(other)),
-        }
-    }
-}
-
+/// How a symbol token is written ([`symbol`] the other way round).
 pub fn punct(t: &Tok) -> &'static str {
     match t {
         Tok::LParen => "(",

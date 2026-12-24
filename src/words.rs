@@ -1,7 +1,6 @@
 //! Words of the language that more than the parser needs: the phrases
 //! the built-ins are written with, and the words that continue a value
-//! (`prom fmt`, the warnings on old calls). Kept apart from the Rust parser
-//! so that removing it (PROM-123) leaves them (spec/typed.md §6.60).
+//! (`prom fmt`, the warnings on old calls; spec/typed.md §6.60).
 
 /// The built-ins, each with the phrase it is written with (spec/core.md
 /// §5.8): what the warning on an old call `name(...)` (W0120) suggests.

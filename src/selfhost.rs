@@ -1,11 +1,12 @@
 //! The front end written in prom: what `prom check`, `run`, `test`,
-//! `replay`, `serve`, `build` and `lsp` read and check a project with by
-//! default (spec/typed.md §6.55).
+//! `replay`, `serve`, `build`, `lsp`, `fmt`, `tokens` and `ast` read (and
+//! check) a project with (spec/typed.md §6.55), the only one since the
+//! Rust lexer, parser and checker were removed (§6.62).
 //!
 //! The lexer, the parser and the checker written in prom (`selfhost/`) are
 //! built into the binary, compiled: when prom is built, `build.rs` reads
-//! them with themselves, as compiled from the seed (`stage0/seed/`, never
-//! with the Rust front end, spec/typed.md §6.57), makes their typed program
+//! them with themselves, as compiled from the seed (`stage0/seed/`,
+//! spec/typed.md §6.57), makes their typed program
 //! with the prom checker's types and, for `native`, its machine code, and
 //! links both into prom ([`IMAGE`], the code in prom's text; §6.50). On the typed engines,
 //! loading them (once per process) reads that program and puts that code
@@ -33,10 +34,8 @@
 //! errors included, comes from prom.
 //!
 //! The selfhost programs run on their machine code linked into prom
-//! whatever engine runs the user's program ([`engine`]). The Rust lexer,
-//! parser and checker (`src/check.rs`) are kept for one release, as a
-//! fallback (`--rust-frontend`, `PROM_FRONTEND=rust`), as the default of a
-//! binary without that code, and to compare with (`--selfhost=compare`).
+//! whatever engine runs the user's program ([`engine`]), and on the typed
+//! virtual machine in a binary without that code.
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::cache::SelfhostCache;
@@ -56,7 +55,7 @@ use crate::typed::image::{self, Loaded};
 use crate::types::TypeId;
 use crate::value::Value;
 use serde_json::Value as Json;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::OnceLock;
@@ -125,9 +124,8 @@ pub struct Selfhost {
     /// into prom (by file id): `None` when the project has its trees.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     names: Option<Vec<&'static [u8]>>,
-    /// The problems the Rust loader, lexer and parser found in the embedded
-    /// sources: none (`tests/selfhost_checker.rs` checks them with the Rust
-    /// checker too).
+    /// The problems found loading the embedded sources and reading their
+    /// trees: none.
     pub problems: Vec<Diagnostic>,
 }
 
@@ -164,8 +162,8 @@ fn whole_and_problems() -> &'static (Project, Vec<Diagnostic>) {
             project::from_memory_cached(SOURCES, &ParseCache::prebuilt(PREBUILT), Path::new(""));
         // Lowered, when it is (a run that leaves the typed engines, no
         // typed program linked into prom), with the types the prom checker
-        // gave of the selfhost programs when prom was built: neither the
-        // Rust parser nor the Rust checker is needed (spec/typed.md §6.60).
+        // gave of the selfhost programs when prom was built (spec/typed.md
+        // §6.60).
         if let Some(typing) = prebuilt_typing(PREBUILT) {
             p.shapes.give_typing(typing);
         }
@@ -495,8 +493,8 @@ pub(crate) fn types_again(_: &Project) -> crate::types::Types {
 /// A project held in memory ([`project::from_memory`]), read and checked
 /// by the front end written in prom (spec/typed.md §6.59): the browser
 /// playground's, where there are no threads, no files and no cache. The
-/// Rust lexer and parser read none of its files: the prom lexer, parser
-/// and checker read and check them in one run of `checker.check_sources`,
+/// prom lexer, parser and checker read and check its files in one run of
+/// `checker.check_sources`,
 /// the tree of every module is the prom parser's, read back into the Rust
 /// tree, and the types lowering takes are the prom checker's, as for
 /// `load_typed_then`. Gives the project and the document of `prom check
@@ -1089,10 +1087,15 @@ impl Session {
     }
 
     /// Forget what was read of the sources `keep` does not keep, so an
-    /// editor's old versions of a file do not pile up (`prom lsp
-    /// --selfhost`).
+    /// editor's old versions of a file do not pile up (`prom lsp`).
     pub fn retain(&mut self, keep: impl Fn(&str) -> bool) {
         self.read.retain(|source, _| keep(source));
+    }
+
+    /// How many texts the session keeps what the prom parser read of
+    /// (`prom lsp`, tests).
+    pub fn kept(&self) -> usize {
+        self.read.len()
     }
 
     /// The on-disk cache of this session, if it has one.
@@ -1653,13 +1656,12 @@ pub fn check_cached(
 
 /// Load the project of `target` with the front end written in prom, for
 /// `prom run`, `prom test`, `prom serve`, `prom replay` and `prom build`
-/// (the default front end, spec/typed.md §6.55): the prom lexer and parser
+/// (spec/typed.md §6.55): the prom lexer and parser
 /// read every file, the prom checker checks the project, and the tree of
 /// every module is the prom parser's, read back into the Rust tree
-/// ([`crate::ast_read`]), so the runtime runs it as it runs the Rust
-/// parser's. Gives the project and the document of `prom check --json`;
-/// the trees are there when the document has no errors. The Rust lexer and
-/// parser read no file of the project.
+/// ([`crate::ast_read`]), which the runtime runs. Gives the project and
+/// the document of `prom check --json`; the trees are there when the
+/// document has no errors.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn load_cached(
     target: &Path,
@@ -1671,8 +1673,8 @@ pub fn load_cached(
 
 /// [`load_cached`], calling `loaded` with the project as soon as it is
 /// loaded, before it is checked (on this thread): `prom run` starts
-/// reading the project's typed program from its cache then, as with the
-/// Rust front end (spec/typed.md §6.36).
+/// reading the project's typed program from its cache then (spec/typed.md
+/// §6.36).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn load_cached_then(
     target: &Path,
@@ -1704,8 +1706,8 @@ pub fn load_typed_then(
         for (m, tree) in project.modules.iter_mut().zip(trees) {
             match tree {
                 Ok(tree) => m.ast = std::sync::Arc::new(tree).into(),
-                // A file with syntax errors may have a tree the Rust parser
-                // would give otherwise; it is never run.
+                // A file with syntax errors may have a tree that cannot be
+                // read back; it is never run.
                 Err(_) if errors > 0 => {}
                 Err(e) => {
                     return Err(format!("cannot read the tree of {}: {e}", m.path.display()));
@@ -1822,9 +1824,8 @@ pub fn types_of_project(p: &Project) -> crate::types::Types {
     }
 }
 
-/// The types of the values of `p`, a project the Rust parser read (whose
-/// trees are the prom parser's, `tests/selfhost_tree.rs`), from the prom
-/// checker: what `prom fmt` tells a list from text with (spec/typed.md
+/// The types of the values of `p`, a project with the prom parser's trees
+/// read back into Rust (`tests/selfhost_tree.rs`), from the prom checker: what `prom fmt` tells a list from text with (spec/typed.md
 /// §6.58). `None` when the prom checker gives none that can be read on
 /// these trees (a file with syntax errors, whose trees may differ). What
 /// the prom parser reads of each file is kept in the project's cache, as
@@ -1875,7 +1876,7 @@ type Given = (Project, Vec<Diagnostic>, String, ReadAhead, bool, bool);
 /// into Rust trees ([`tree_of`]), kept in the project's cache in one entry
 /// for exactly these texts in this order (`.prom-cache/<build>/prom-asts/`,
 /// spec/typed.md §6.55): a run whose files did not change takes its trees
-/// from there, encoded as the parse cache encodes the Rust parser's
+/// from there, encoded as the parse cache encodes trees
 /// ([`cache::ast_codec`]), and the prom checker checks the project as for
 /// `prom check`, from what the cache keeps typed, giving nothing back but
 /// its report. The key has the hash of the selfhost sources, so a tree is
@@ -1940,8 +1941,8 @@ impl KeptTrees {
     }
 }
 
-/// Load the project of `target` without reading its files with the Rust
-/// lexer and parser, and check it with the prom lexer, parser and checker,
+/// Load the project of `target` (listing its files, not reading them), and
+/// check it with the prom lexer, parser and checker,
 /// on a thread with a large stack; with `trees`, also the prom parser's
 /// tree of every module as the Rust tree: from the project's cache when
 /// it keeps them for these texts ([`KeptTrees`], decoded on this thread
@@ -2131,8 +2132,8 @@ pub fn lenient_read_once(source: &str) -> Result<Value, String> {
 }
 
 /// What `prom fmt` takes of `text`, the file `id`, from the lexer and
-/// parser written in prom (spec/typed.md §6.61): its tokens as the Rust
-/// lexer's ([`crate::ast_read::tokens`]), its tree, and its errors, the
+/// parser written in prom (spec/typed.md §6.61): its tokens as Rust
+/// [`crate::token::Token`]s ([`crate::ast_read::tokens`]), its tree, and its errors, the
 /// lexer's and the parser's. With `lenient`, read as
 /// [`lenient_read_once`] reads it. A text the parser cannot read, or
 /// whose tokens cannot be read back (never, but for a bug), has no tokens
@@ -2248,33 +2249,6 @@ pub fn tree_of(source: &SourceFile, id: FileId, read: &Value) -> Result<crate::a
     crate::ast_read::read(source, id, &field("tokens"), &field("tree"))
 }
 
-/// What differs between two trees of the file `id`, or `None` when they
-/// are the same, span for span: the first line where they differ, written
-/// with `{:#?}`, with the lines around it.
-pub fn tree_differences(
-    id: FileId,
-    want: &crate::ast::File,
-    got: &crate::ast::File,
-) -> Option<String> {
-    if cache::same_tree(id, want, got) {
-        return None;
-    }
-    let (w, g) = (format!("{want:#?}"), format!("{got:#?}"));
-    let (w, g): (Vec<&str>, Vec<&str>) = (w.lines().collect(), g.lines().collect());
-    let at = (0..w.len().max(g.len()))
-        .find(|&i| w.get(i) != g.get(i))
-        .unwrap_or(0);
-    let around = |lines: &[&str]| {
-        let from = at.saturating_sub(6).min(lines.len());
-        lines[from..(at + 3).min(lines.len())].join("\n")
-    };
-    Some(format!(
-        "      rust:\n{}\n      prom:\n{}",
-        around(&w),
-        around(&g)
-    ))
-}
-
 /// The diagnostics of a document, turned back into [`Diagnostic`]s with
 /// spans in the project's files, to be shown the way `prom check` shows
 /// them, in its order ([`check_json::sort`]). A diagnostic in no file (or
@@ -2344,8 +2318,8 @@ fn relative(root: &Path, path: &Path) -> String {
 
 /// Every file under the project's root, relative to it, for `knowledge`
 /// lines.
-/// Hidden entries (`.prom-cache`, `.git`) are never project files: the
-/// Rust front end skips them too (`project::files_under`).
+/// Hidden entries (`.prom-cache`, `.git`) are never project files
+/// (`project::files_under`).
 fn all_files(p: &Project) -> Vec<Value> {
     let mut out = vec![];
     project::files_under(&p.root, &mut out);
@@ -2358,84 +2332,28 @@ fn file_value(root: &Path, path: &Path) -> Value {
     Value::text(relative(root, path))
 }
 
-/// One diagnostic as compared: the fields of spec/diagnostics.md §2.1.
-fn line_of(d: &Json) -> String {
-    let get = |k: &str| match &d[k] {
-        Json::Null => "null".to_string(),
-        v => v.to_string(),
-    };
-    [
-        "severity", "code", "file", "line", "col", "end_line", "end_col", "message", "label",
-        "notes",
-    ]
-    .iter()
-    .map(|k| format!("{k}={}", get(k)))
-    .collect::<Vec<_>>()
-    .join(" ")
-}
-
-/// Every diagnostic of a document, one line each.
+/// Every diagnostic of a document, one line each: the fields of
+/// spec/diagnostics.md §2.1.
+#[cfg(not(target_arch = "wasm32"))]
 fn diagnostics_of(doc: &Json) -> Vec<String> {
+    let line_of = |d: &Json| {
+        let get = |k: &str| match &d[k] {
+            Json::Null => "null".to_string(),
+            v => v.to_string(),
+        };
+        [
+            "severity", "code", "file", "line", "col", "end_line", "end_col", "message", "label",
+            "notes",
+        ]
+        .iter()
+        .map(|k| format!("{k}={}", get(k)))
+        .collect::<Vec<_>>()
+        .join(" ")
+    };
     doc["diagnostics"]
         .as_array()
         .map(|d| d.iter().map(line_of).collect())
         .unwrap_or_default()
-}
-
-/// What differs between the document of the Rust checker (`want`) and the
-/// one of the prom checker (`got`), or `None` when they are the same:
-/// diagnostics missing or extra, then any other field, module by module.
-pub fn differences(want: &Json, got: &Json) -> Option<String> {
-    if want == got {
-        return None;
-    }
-    let mut out = vec![];
-    let (want_lines, got_lines) = (diagnostics_of(want), diagnostics_of(got));
-    for w in &want_lines {
-        if !got_lines.contains(w) {
-            out.push(format!("    missing:  {w}"));
-        }
-    }
-    for g in &got_lines {
-        if !want_lines.contains(g) {
-            out.push(format!("    extra:    {g}"));
-        }
-    }
-    if out.is_empty() && want_lines != got_lines {
-        out.push(format!(
-            "    in another order:\n      rust: {want_lines:#?}\n      prom: {got_lines:#?}"
-        ));
-    }
-    let keys: BTreeSet<&String> = [want, got]
-        .iter()
-        .filter_map(|d| d.as_object())
-        .flat_map(|o| o.keys())
-        .collect();
-    for k in keys {
-        if k == "diagnostics" || want.get(k) == got.get(k) {
-            continue;
-        }
-        match (want[k].as_array(), got[k].as_array()) {
-            (Some(a), Some(b)) if k == "modules" => {
-                for i in 0..a.len().max(b.len()) {
-                    if a.get(i) != b.get(i) {
-                        let show = |m: Option<&Json>| m.map(Json::to_string).unwrap_or_default();
-                        out.push(format!(
-                            "    module {i}:\n      rust: {}\n      prom: {}",
-                            show(a.get(i)),
-                            show(b.get(i))
-                        ));
-                    }
-                }
-            }
-            _ => out.push(format!(
-                "    {k}: rust {}, prom {}",
-                want.get(k).unwrap_or(&Json::Null),
-                got.get(k).unwrap_or(&Json::Null)
-            )),
-        }
-    }
-    Some(out.join("\n"))
 }
 
 /// What `build.rs` makes of the selfhost programs when prom is built,
@@ -2449,8 +2367,7 @@ pub fn differences(want: &Json, got: &Json) -> Option<String> {
 /// types and run on the typed VM over the selfhost sources as they are now;
 /// what it reads (their trees, and the types the prom checker gives for
 /// them) is lowered into the program linked into prom, and is the seed the
-/// next build may start from. The Rust lexer, parser and checker never run
-/// there (`prom-stage0` stops if they are reached).
+/// next build may start from.
 #[doc(hidden)]
 pub mod linking {
     use super::*;

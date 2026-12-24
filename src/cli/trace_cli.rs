@@ -318,15 +318,17 @@ fn root_of(file: &str) -> PathBuf {
     }
 }
 
-/// `prom replay <trace.json> [--to-test] [--show] [--no-trace]
-/// [--rust-frontend | --selfhost | --selfhost=compare]`.
+/// `prom replay <trace.json> [--to-test] [--show] [--no-trace]`.
 pub fn cmd_replay(args: &[String]) -> ExitCode {
     let color = std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none();
     let (mut file, mut to_test, mut show_only, mut no_trace) = (None, false, false, false);
-    let mut front = super::Front::standard();
     for a in args {
         match a.as_str() {
-            _ if let Some(f) = super::Front::from_flag(a) => front = f,
+            _ if let Some(f) = super::front_flag("prom replay", a) => {
+                if let Err(code) = f {
+                    return code;
+                }
+            }
             "--to-test" => to_test = true,
             "--show" => show_only = true,
             "--no-trace" => no_trace = true,
@@ -357,7 +359,7 @@ pub fn cmd_replay(args: &[String]) -> ExitCode {
         );
         return ExitCode::FAILURE;
     }
-    let Some(project) = load_checked(&program, true, front) else {
+    let Some(project) = load_checked(&program, true) else {
         return ExitCode::FAILURE;
     };
     let Some(m) = project.entry else {

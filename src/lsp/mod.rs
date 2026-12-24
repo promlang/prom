@@ -5,22 +5,18 @@
 //! the lone-file rule of spec §2.1 applies: a file is reported on together
 //! with the modules it uses, not with the whole folder.
 //!
-//! Diagnostics come from `check`, unchanged. Go to definition, hover,
-//! document symbols and completion come from [`analysis`], which reads the
-//! syntax tree of the last check.
-//!
 //! The front end written in prom does the reading and checking
-//! ([`analyze_selfhost`], the default since spec/typed.md §6.55):
-//! diagnostics come from the prom checker and trees from the prom parser.
-//! `prom lsp --rust-frontend`, `PROM_FRONTEND=rust` or `"selfhost": false`
-//! in the client's `initializationOptions` use the Rust lexer, parser and
-//! checker instead ([`analyze_cached`]), kept for one release.
+//! ([`analyze_selfhost`]): diagnostics come from the prom checker, the
+//! same as `prom check` prints, and trees from the prom parser. Go to
+//! definition, hover, document symbols and completion come from
+//! [`analysis`], which reads the syntax tree of the last check. The
+//! setting `"selfhost"` in the client's `initializationOptions`, which once
+//! chose the Rust front end with `false`, is ignored.
 
 pub mod analysis;
 pub mod pos;
 
 use crate::cache::ParseCache;
-use crate::check;
 use crate::diag::{self, Severity};
 use crate::project::{self, CONFIG_FILE, Project};
 use crate::selfhost::{self, Session};
@@ -54,14 +50,10 @@ macro_rules! to_json {
 /// How long to wait after the last edit before checking again.
 const DEBOUNCE: Duration = Duration::from_millis(80);
 
-/// Run the server on stdin and stdout until the client says `exit`. The
-/// front end written in prom reads and checks the files when `flag` says
-/// so (`--selfhost`, or not: `--rust-frontend`), else when the client's
-/// setting `"selfhost"` does, else when `standard` (the default front end,
-/// `crate::cli::Front::standard`) is that one.
-pub fn run(flag: Option<bool>, standard: bool) -> Result<(), String> {
+/// Run the server on stdin and stdout until the client says `exit`.
+pub fn run() -> Result<(), String> {
     let (connection, io_threads) = Connection::stdio();
-    serve(&connection, flag, standard).map_err(|e| e.to_string())?;
+    serve(&connection).map_err(|e| e.to_string())?;
     drop(connection);
     io_threads.join().map_err(|e| e.to_string())
 }
@@ -78,27 +70,14 @@ fn capabilities() -> Value {
     })
 }
 
-fn serve(
-    connection: &Connection,
-    flag: Option<bool>,
-    standard: bool,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+fn serve(connection: &Connection) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let init = json!({
         "capabilities": capabilities(),
         "serverInfo": {"name": "prom", "version": env!("CARGO_PKG_VERSION")},
     });
-    let (id, params) = connection.initialize_start()?;
+    let (id, _params) = connection.initialize_start()?;
     connection.initialize_finish(id, init)?;
-
-    // The setting `"selfhost"` in `initializationOptions`: `true` does what
-    // `--selfhost` does, `false` what `--rust-frontend` does.
-    let setting = params["initializationOptions"]["selfhost"].as_bool();
-    let selfhost = flag.or(setting).unwrap_or(standard);
-    let mut server = Server {
-        cache: ParseCache::memory().rust(),
-        selfhost: selfhost.then(Session::new),
-        ..Server::default()
-    };
+    let mut server = Server::default();
     loop {
         let msg = if server.dirty {
             match connection.receiver.recv_timeout(DEBOUNCE) {
@@ -166,44 +145,6 @@ pub struct Analysis {
     pub focus: Option<HashSet<usize>>,
 }
 
-/// Load and check a project, reading `overlay` before the disk.
-pub fn analyze(target: &Path, overlay: &dyn Fn(&Path) -> Option<String>) -> Analysis {
-    analyze_cached(target, overlay, &ParseCache::off().rust())
-}
-
-/// [`analyze`], with the tree of each file whose text has not changed taken
-/// from `cache` instead of lexing and parsing it again. The checker still
-/// runs on the whole project: a change to one file can change what every
-/// other file means (names are looked up across the project, spec §2.3).
-pub fn analyze_cached(
-    target: &Path,
-    overlay: &dyn Fn(&Path) -> Option<String>,
-    cache: &ParseCache,
-) -> Analysis {
-    let (project, mut diags) = project::load_cached(target, overlay, cache);
-    let result = check::check(&project);
-    let focus = result.focus(&project);
-    diags.extend(result.diagnostics);
-    diags.retain(|d| {
-        let Some(focus) = &focus else { return true };
-        if d.span.file.0 == u32::MAX {
-            return true;
-        }
-        project
-            .modules
-            .iter()
-            .position(|m| m.file == d.span.file)
-            .is_none_or(|m| focus.contains(&m))
-    });
-    diags.sort_by_key(|d| (d.span.file, d.span.start));
-    diags.dedup_by(|a, b| a.code == b.code && a.span == b.span && a.message == b.message);
-    Analysis {
-        project,
-        diags,
-        focus,
-    }
-}
-
 /// The modules a project's checker reported on, from the summary of its
 /// document; `None`: all of them (a project with `prom.toml`, or a folder).
 fn focus_of(project: &Project, doc: &Value) -> Option<HashSet<usize>> {
@@ -223,13 +164,14 @@ fn focus_of(project: &Project, doc: &Value) -> Option<HashSet<usize>> {
     )
 }
 
-/// [`analyze`] with the front end written in prom (`prom lsp --selfhost`):
-/// the prom lexer and parser read every file, the prom checker checks the
-/// project, and the tree of every module is the prom parser's, read back
-/// into the Rust tree. `session` keeps what the prom parser gave for each
-/// text, so only the files that changed are read again; the checker runs
-/// on the whole project, as [`analyze_cached`] does. The problems are the
-/// ones `prom check --selfhost` prints.
+/// Load and check a project, reading `overlay` before the disk: the prom
+/// lexer and parser read every file, the prom checker checks the project,
+/// and the tree of every module is the prom parser's, read back into the
+/// Rust tree. `session` keeps what the prom parser gave for each text, so
+/// only the files that changed are read again. The checker still runs on
+/// the whole project: a change to one file can change what every other
+/// file means (names are looked up across the project, spec §2.3). The
+/// problems are the ones `prom check` prints.
 pub fn analyze_selfhost(
     target: &Path,
     overlay: &dyn Fn(&Path) -> Option<String>,
@@ -274,12 +216,8 @@ struct Server {
     published: HashMap<String, Vec<lsp_types::Diagnostic>>,
     /// An edit came in since the last check.
     dirty: bool,
-    /// The trees of the files read by the last check, by their text.
-    cache: ParseCache,
-    /// The front end written in prom (the default), and what its parser
-    /// gave for the files read by the last check; `None` with the Rust
-    /// one (`--rust-frontend`).
-    selfhost: Option<Session>,
+    /// What the prom parser gave for the files read by the last check.
+    session: Session,
 }
 
 impl Server {
@@ -362,11 +300,9 @@ impl Server {
             };
             let docs = &self.docs;
             let overlay = |p: &Path| docs.get(p).map(|d| d.text.clone());
-            let cache = &self.cache;
-            let session = &mut self.selfhost;
-            let checked = catch_unwind(AssertUnwindSafe(|| match session {
-                Some(s) => analyze_selfhost(target, &overlay, s),
-                None => Ok(analyze_cached(target, &overlay, cache)),
+            let session = &mut self.session;
+            let checked = catch_unwind(AssertUnwindSafe(|| {
+                analyze_selfhost(target, &overlay, session)
             }));
             match checked {
                 Ok(Ok(a)) => {
@@ -387,16 +323,13 @@ impl Server {
             }
         }
         self.analyses = analyses;
-        // Keep only the trees of the files as they are now.
-        self.cache.sweep();
-        if let Some(session) = &mut self.selfhost {
-            let texts: HashSet<&str> = self
-                .analyses
-                .values()
-                .flat_map(|a| a.project.sources.files().map(|(_, f)| f.text.as_ref()))
-                .collect();
-            session.retain(|source| texts.contains(source));
-        }
+        // Keep only what was read of the files as they are now.
+        let texts: HashSet<&str> = self
+            .analyses
+            .values()
+            .flat_map(|a| a.project.sources.files().map(|(_, f)| f.text.as_ref()))
+            .collect();
+        self.session.retain(|source| texts.contains(source));
         self.publish()
     }
 

@@ -34,39 +34,6 @@ jobs:
           cargo run -q -- check examples/faq-bot/faq-bot.prom
       - name: prom check selfhost (the prom lexer and parser, written in prom)
         run: cargo run -q -- check selfhost
-      - name: the Rust front end, kept for one release (--rust-frontend, PROM_FRONTEND=rust)
-        run: |
-          for p in examples/support examples/invoice examples/reply/reply.prom \
-              examples/shop/shop.prom examples/review/review.prom \
-              examples/email-triage/email-triage.prom \
-              examples/invoice-check/invoice-check.prom examples/moderation \
-              examples/faq-bot/faq-bot.prom selfhost; do
-            cargo run -q -- check --rust-frontend "$p"
-            PROM_FRONTEND=rust cargo run -q -- test --offline "$p"
-          done
-      - name: --selfhost=compare (the front end written in prom agrees with the Rust one, on check and test)
-        run: |
-          cargo run -q -- check --selfhost=compare examples/support
-          cargo run -q -- check --selfhost=compare examples/invoice
-          cargo run -q -- check --selfhost=compare examples/reply/reply.prom
-          cargo run -q -- check --selfhost=compare examples/shop/shop.prom
-          cargo run -q -- check --selfhost=compare examples/review/review.prom
-          cargo run -q -- check --selfhost=compare examples/email-triage/email-triage.prom
-          cargo run -q -- check --selfhost=compare examples/invoice-check/invoice-check.prom
-          cargo run -q -- check --selfhost=compare examples/moderation
-          cargo run -q -- check --selfhost=compare examples/faq-bot/faq-bot.prom
-          cargo run -q -- check --selfhost=compare selfhost
-          # The trees of the parser written in prom run the tests too.
-          cargo run -q -- test --selfhost=compare --offline examples/reply/reply.prom
-          cargo run -q -- test --selfhost=compare --offline examples/shop/shop.prom
-          cargo run -q -- test --selfhost=compare --offline examples/support
-          cargo run -q -- test --selfhost=compare --offline examples/invoice
-          cargo run -q -- test --selfhost=compare --offline examples/review/review.prom
-          cargo run -q -- test --selfhost=compare --offline examples/email-triage/email-triage.prom
-          cargo run -q -- test --selfhost=compare --offline examples/invoice-check/invoice-check.prom
-          cargo run -q -- test --selfhost=compare --offline examples/moderation
-          cargo run -q -- test --selfhost=compare --offline examples/faq-bot/faq-bot.prom
-          cargo run -q -- test --selfhost=compare --offline selfhost
       - name: prom test examples (offline)
         run: |
           cargo run -q -- test examples/reply/reply.prom --offline
@@ -83,8 +50,9 @@ jobs:
   # release binaries are built for (spec/typed.md §6.9), and Linux arm64
   # with glibc: the whole test suite, a check that every flow of the
   # selfhost programs is compiled and loaded (scripts/native-smoke.sh), and
-  # the front end written in prom checked against the Rust one with the
-  # flows run as machine code. Linux x86_64 with glibc is the `test` job;
+  # every example and `selfhost/` checked and tested with the flows run as
+  # machine code (the suite compares the front end written in prom with
+  # what the Rust one gave, tests/fixtures/golden/). Linux x86_64 with glibc is the `test` job;
   # macOS x86_64 has no runner here: scripts/release-macos.sh runs the
   # smoke check on it (under Rosetta 2) before it is released.
   native:
@@ -125,7 +93,7 @@ jobs:
       - name: the flows run as machine code
         if: ${{ !cancelled() }}
         run: scripts/native-smoke.sh target/${{ matrix.target }}/debug/prom
-      - name: --selfhost=compare on the native engine
+      - name: prom check and prom test on the native engine
         if: ${{ !cancelled() }}
         run: |
           prom=target/${{ matrix.target }}/debug/prom
@@ -135,8 +103,8 @@ jobs:
               examples/invoice-check/invoice-check.prom examples/moderation \
               examples/faq-bot/faq-bot.prom selfhost; do
             echo "== $p"
-            $prom check --selfhost=compare "$p"
-            $prom test --selfhost=compare --offline "$p"
+            $prom check "$p"
+            $prom test --offline "$p"
           done
 
   # `prom check --selfhost --no-cache selfhost` on the default engine (typed

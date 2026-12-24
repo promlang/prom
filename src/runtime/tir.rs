@@ -2500,27 +2500,6 @@ impl<'p> Runtime<'p, '_> {
             .collect()
     }
 
-    /// The TIR of every flow of the project as the typed engines make it
-    /// ([`Runtime::tir_closed_all`]), written out twice: as `PROM_TIR_DUMP`
-    /// prints it (types by name), and every field as it is (types by id).
-    /// `--selfhost=compare` lowers with each checker's types (spec/typed.md
-    /// §6.56).
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn tir_compare_dump(&self) -> (String, String) {
-        let types = self.checked_types();
-        let (layouts, tirs, _, unsound) = self.tir_closed_all();
-        let mut named = String::new();
-        let mut raw = String::new();
-        for (t, u) in tirs.iter().zip(&unsound) {
-            named.push_str(&t.dump(types, &layouts, self.p));
-            if *u {
-                named.push_str("  (its types may not hold: W0280)\n");
-            }
-            raw.push_str(&format!("{t:?}\n"));
-        }
-        (named, raw)
-    }
-
     /// The TIR dump of each flow of the project named in `names`, in the
     /// order they are declared (`PROM_TIR_DUMP`), with ownership explicit.
     pub fn tir_dump(&self, names: &[&str]) -> String {

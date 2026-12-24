@@ -1,0 +1,58 @@
+exit Some(1)
+--- stdout
+project . (no prom.toml, built-in models)
+/broken
+  flow broken       fixed 
+failed: 8 errors, 0 warnings
+--- stderr
+error[E0263]: `when` on text needs an `otherwise:`
+ --> broken.prom:2:5
+  |
+2 |     when message + 1 is 2:
+  |     ^^^^^^^^^^^^^^^^
+  = note: text has no closed list of values, so say what happens to the others
+
+error[E0116]: `when` tests a name, like `when topic is billing:`
+ --> broken.prom:2:10
+  |
+2 |     when message + 1 is 2:
+  |          ^^^^^^^^^^^
+  = note: for other conditions use `if`
+
+error[E0250]: `+` joins text with text or adds numbers, found text and integer
+ --> broken.prom:2:20
+  |
+2 |     when message + 1 is 2:
+  |                    ^
+  = note: turn it into text first: `1 as text`
+
+error[E0250]: expected text, found integer
+ --> broken.prom:2:25
+  |
+2 |     when message + 1 is 2:
+  |                         ^
+
+error[E0240]: unknown name `nothing_here`
+ --> broken.prom:3:21
+  |
+3 |         finish with nothing_here
+  |                     ^^^^^^^^^^^^
+
+error[E0004]: indentation does not match any outer block
+ --> broken.prom:4:1
+  |
+4 |   set x to "open
+  | ^^ this line is indented differently from the lines around it
+
+error[E0103]: unexpected indentation at top level
+ --> broken.prom:4:1
+  |
+4 |   set x to "open
+  | ^^
+
+error[E0006]: unterminated string
+ --> broken.prom:4:12
+  |
+4 |   set x to "open
+  |            ^^^^^ string starts here
+

@@ -5,9 +5,8 @@
 //! selfhost sources with the selfhost programs of the seed, spec/typed.md
 //! §6.57), and the hashes are zero.
 //!
-//! `cfg(prom_stage0)` marks the copy: the Rust lexer, parser and checker
-//! stop it if they are reached (`not_while_building`), so a build of prom
-//! that passes never used them.
+//! `cfg(prom_stage0)` marks the copy: the selfhost programs come from the
+//! seed there (`selfhost::linking::seeded`).
 
 use std::path::PathBuf;
 

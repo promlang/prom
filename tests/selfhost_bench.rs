@@ -8,7 +8,8 @@
 //!
 //! Each input is read a few times and the best time is printed (processor
 //! time, where the platform gives it). The token count is checked against
-//! the Rust lexer, so a faster but wrong interpreter does not go unnoticed.
+//! the prom lexer's linked into prom (`prom::selfhost::lexed`, its machine
+//! code), so a faster but wrong engine does not go unnoticed.
 //!
 //! They run on the default engine (typed native code where it is built in);
 //! `PROM_ENGINE` picks another (`vm`, `vm-dyn`, `native-dyn`, `tree`). On
@@ -17,10 +18,8 @@
 //! `PROM_BENCH_NATIVE_CACHE=<folder>` keeps the compiled code in the cache of
 //! native code under that folder, so a second run loads it instead.
 
-use prom::lexer;
 use prom::project::{self, Project};
 use prom::runtime::{Ai, Answer, AskRequest, Halt, Runtime};
-use prom::span::FileId;
 use prom::value::Value;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -45,6 +44,18 @@ fn load_lexer() -> Project {
     let (p, diags) = project::load(&root().join("selfhost/lexer.prom"));
     assert!(diags.is_empty(), "{diags:?}");
     p
+}
+
+/// How many tokens the prom lexer linked into prom gives for `src`: what
+/// each engine's count is checked against.
+fn linked_token_count(src: &str) -> usize {
+    match prom::selfhost::lexed(src) {
+        Ok(Value::Record(r)) => match r.get("tokens") {
+            Some(Value::List(items)) => items.len(),
+            other => panic!("lexed_of gave no tokens: {other:?}"),
+        },
+        other => panic!("lexed_of failed: {other:?}"),
+    }
 }
 
 fn prom_token_count(p: &Project, src: &str) -> usize {
@@ -154,9 +165,9 @@ fn lexer_timings() {
         ("long lines", long_lines()),
     ];
     for (name, src) in &inputs {
-        let (want, _) = lexer::lex(FileId(0), src);
+        let want = linked_token_count(src);
         let (time, got) = best_of(3, || prom_token_count(&lexer, src));
-        assert_eq!(got, want.len(), "{name}: token count differs");
+        assert_eq!(got, want, "{name}: token count differs");
         eprintln!(
             "{:>9.3} s  {:>6} tokens  {:>8} bytes  {name}",
             time.as_secs_f64(),
@@ -304,8 +315,11 @@ fn checker_timings() {
                 other => panic!("tokens_of: {other:?}"),
             }
         });
-        let (want, _) = lexer::lex(FileId(0), &parser_src);
-        assert_eq!(tokens, want.len(), "token count differs");
+        assert_eq!(
+            tokens,
+            linked_token_count(&parser_src),
+            "token count differs"
+        );
         eprintln!(
             "{:>9.3} s  lexer on selfhost/parser.prom ({tokens} tokens)",
             time.as_secs_f64()
@@ -418,9 +432,8 @@ fn checker_timings() {
 /// through the same code as `prom check --selfhost --no-cache`
 /// (`prom::selfhost::Session`): `in-process` is the three in one session.
 /// The last column is the whole command, run as a process (time on the
-/// wall, best run), loading the project included. Each is followed by the
-/// same steps with the Rust front end ([`rust_phase_times`]), which
-/// scripts/bench.py reads too.
+/// wall, best run), loading the project included. scripts/bench.py reads
+/// it too.
 ///
 /// ```sh
 /// cargo test --release --test selfhost_bench phases -- --ignored --nocapture
@@ -448,86 +461,25 @@ fn phases() {
         ("selfhost/", vec![root().join("selfhost")]),
         ("examples/", examples),
     ] {
-        for (front, times) in [
-            (
-                "",
-                phase_times as fn(&std::path::Path, usize) -> [Duration; 5],
-            ),
-            (", Rust front end", rust_phase_times),
-        ] {
-            let mut sum = [Duration::ZERO; 5];
-            for target in &targets {
-                for (i, t) in times(target, runs).into_iter().enumerate() {
-                    sum[i] += t;
-                }
+        let mut sum = [Duration::ZERO; 5];
+        for target in &targets {
+            for (i, t) in phase_times(target, runs).into_iter().enumerate() {
+                sum[i] += t;
             }
-            let [lex, read, check, whole, command] = sum;
-            let ms = |d: Duration| format!("{:.1} ms", d.as_secs_f64() * 1000.0);
-            eprintln!(
-                "{:>10} {:>10} {:>10} {:>10} {:>10}  {name} ({} project{}{front})",
-                ms(lex),
-                ms(read.saturating_sub(lex)),
-                ms(check),
-                ms(whole),
-                ms(command),
-                targets.len(),
-                if targets.len() == 1 { "" } else { "s" }
-            );
         }
+        let [lex, read, check, whole, command] = sum;
+        let ms = |d: Duration| format!("{:.1} ms", d.as_secs_f64() * 1000.0);
+        eprintln!(
+            "{:>10} {:>10} {:>10} {:>10} {:>10}  {name} ({} project{})",
+            ms(lex),
+            ms(read.saturating_sub(lex)),
+            ms(check),
+            ms(whole),
+            ms(command),
+            targets.len(),
+            if targets.len() == 1 { "" } else { "s" }
+        );
     }
-}
-
-/// The same steps as [`phase_times`] with the Rust front end, which the
-/// prom one is measured against (scripts/bench.py): `lexer::lex`, then
-/// `parser::parse` (lexing included, as `read_of`), `check::check` of the
-/// loaded project, loading and checking in one go, and `prom check
-/// --no-cache` as a process.
-fn rust_phase_times(target: &std::path::Path, runs: usize) -> [Duration; 5] {
-    let (p, _, _) = project::load_apart_cached(target, &prom::cache::ParseCache::off());
-    let sources: Vec<String> = p
-        .modules
-        .iter()
-        .map(|m| p.sources.get(m.file).text.to_string())
-        .collect();
-    let best = |f: &mut dyn FnMut() -> Duration| (0..runs).map(|_| f()).min().unwrap();
-    let lex = best(&mut || {
-        let started = Clock::now();
-        for src in &sources {
-            std::hint::black_box(lexer::lex(FileId(0), src));
-        }
-        started.elapsed()
-    });
-    let read = best(&mut || {
-        let started = Clock::now();
-        for src in &sources {
-            let (tokens, _) = lexer::lex(FileId(0), src);
-            std::hint::black_box(prom::parser::parse(tokens));
-        }
-        started.elapsed()
-    });
-    let check = best(&mut || {
-        let started = Clock::now();
-        std::hint::black_box(prom::check::check(&p));
-        started.elapsed()
-    });
-    let whole = best(&mut || {
-        let started = Clock::now();
-        let (p, _, _) = project::load_apart_cached(target, &prom::cache::ParseCache::off());
-        std::hint::black_box(prom::check::check(&p));
-        started.elapsed()
-    });
-    let command = best(&mut || {
-        let started = Instant::now();
-        let out = std::process::Command::new(env!("CARGO_BIN_EXE_prom"))
-            .args(["check", "--no-cache"])
-            .arg(target)
-            .output()
-            .expect("prom runs");
-        let elapsed = started.elapsed();
-        assert!(out.status.success(), "prom check failed: {out:?}");
-        elapsed
-    });
-    [lex, read, check, whole, command]
 }
 
 /// For one project: the best times of the lexer, of the lexer and parser,

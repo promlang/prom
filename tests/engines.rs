@@ -19,9 +19,8 @@
 //! - the tests again, on the trees of the parser written in prom
 //!   (`prom test --selfhost`), which must give the same outcomes.
 //!
-//! All must agree exactly, byte for byte, and the checker written in prom
-//! must agree with the Rust one. Every engine but the tree interpreter must
-//! also give the same document of the checker written in prom for every
+//! All must agree exactly, byte for byte. Every engine but the tree
+//! interpreter must also give the same document of the checker written in prom for every
 //! checker input: each `.prom` file under `examples/`, `tests/fixtures/`
 //! and `selfhost/`, and each folder that holds one. The engine is chosen
 //! for the whole process, so everything runs in one test. The native
@@ -589,10 +588,9 @@ fn built_executables_agree_with_prom_run() {
             let mut exe = isolated(&exe_of(case, typed), &providers);
             // The executable carries what the front end written in prom made
             // of its project, and runs no checker at start (spec/typed.md
-            // §6.58): the Rust one stops the process if it is asked.
+            // §6.58).
             exe.args(["--input", &case.input, "--no-trace"])
                 .env("PROM_NATIVE_STATS", "1")
-                .env("PROM_NO_RUST_CHECKER", "1")
                 .env("PROM_TYPES_STRICT", "1");
             let out = run_raw(exe, case, &state);
             // The executable ran compiled code, not only the engines that

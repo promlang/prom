@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Times prom programs on every engine against the same programs in Rust,
-and the selfhost front end against the Rust one (spec/typed.md §6.19, T11).
+and the front end written in prom on every engine (spec/typed.md §6.19,
+T11).
 
     scripts/bench.py [--prom target/release/prom] [--runs 5]
                      [--engines native,vm,vm-dyn,native-dyn,tree]
@@ -23,10 +24,10 @@ nothing, to read the others against. An engine whose uncounted run takes
 longer than `--budget` seconds is timed on the smaller size of the program
 instead, its time scaled up by the work of each size and marked `~`.
 
-The selfhost rows time `prom check --selfhost --no-cache selfhost` on each
-engine against `prom check --rust-frontend --no-cache selfhost` (the Rust
-front end, kept for one release; spec/typed.md §6.55); the programs run
-with the default front end, the one written in prom on the typed engines.
+The selfhost rows time `prom check --no-cache selfhost` on each engine
+(the front end written in prom, which runs on its machine code linked
+into prom whatever the engine; until prom 0.16 they were read against the
+Rust front end, removed since, spec/typed.md §6.62).
 `--phases` also runs `tests/selfhost_bench.rs`'s `phases` (lexer, parser
 and checker in one process, processor time) on each engine, which builds
 that test in release first.
@@ -241,15 +242,9 @@ for name, file, flow, n, small, work_of in benches:
 
 selfhost = None
 if not args.no_selfhost:
-    selfhost = {"command": "prom check --selfhost --no-cache selfhost", "engines": {}}
-    ms, _, _, err = best([args.prom, "check", "--rust-frontend", "--no-cache", "selfhost"],
-                         base_env, root)
-    if err:
-        sys.exit(f"bench: prom check selfhost failed: {err}")
-    selfhost["rust_front_end_ms"] = round(ms, 2)
-    log(f"bench: selfhost check, Rust front end {ms:.1f} ms")
+    selfhost = {"command": "prom check --no-cache selfhost", "engines": {}}
     for engine in engines:
-        cmd = [args.prom, "check", "--selfhost", "--no-cache", "selfhost"]
+        cmd = [args.prom, "check", "--no-cache", "selfhost"]
         first, _, err = timed(cmd, engine_env(engine), root)
         cell = {"first_ms": round(first, 1)}
         if err:
@@ -262,7 +257,6 @@ if not args.no_selfhost:
                 cell["error"] = err
             else:
                 cell["ms"] = round(ms, 2)
-                cell["ratio"] = round(ms / selfhost["rust_front_end_ms"], 2)
         selfhost["engines"][engine] = cell
         log(f"bench: selfhost check {engine:<10} {cell.get('ms', float('nan')):9.1f} ms")
 
@@ -286,8 +280,7 @@ if not args.no_selfhost:
             for line in r.stderr.splitlines():
                 m = row_re.match(line)
                 if m:
-                    key = m.group(6) + (" rust" if "Rust front end" in m.group(7) else "")
-                    rows[key] = [float(m.group(i)) for i in range(1, 6)]
+                    rows[m.group(6)] = [float(m.group(i)) for i in range(1, 6)]
             if r.returncode != 0 or not rows:
                 rows = {"error": r.stderr[-2000:]}
             selfhost["phases"]["engines"][engine] = rows
@@ -322,6 +315,8 @@ def cell_text(c):
         return "error" if c and "error" in c else "-"
     mark = "~" if c.get("scaled") else ""
     bad = "" if c.get("agrees", True) else "!"
+    if "ratio" not in c:
+        return f"{bad}{mark}{c['ms']:.1f}"
     return f"{bad}{mark}{c['ms']:.1f} ({c['ratio']:.1f}x)"
 
 
@@ -336,7 +331,7 @@ for row in results:
     print(f"{row['name']:<10} {row['n']:>10} {row['rust']['ms']:>9.1f}  {cells}")
 if selfhost:
     cells = "  ".join(f"{cell_text(selfhost['engines'].get(e)):>17}" for e in engines)
-    print(f"{'selfhost':<10} {'check':>10} {selfhost['rust_front_end_ms']:>9.1f}  {cells}")
+    print(f"{'selfhost':<10} {'check':>10} {'-':>9}  {cells}")
     for engine, rows in selfhost.get("phases", {}).get("engines", {}).items():
         for key, vals in rows.items():
             if isinstance(vals, list):

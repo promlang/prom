@@ -1,4 +1,4 @@
-//! `prom fmt [file-or-folder] [--check] [--rust-frontend]`: rewrite the forms prom 0.16
+//! `prom fmt [file-or-folder] [--check]`: rewrite the forms prom 0.16
 //! retired (calls of built-ins, `run` inside a value) into the ones that
 //! replace them, and symbols into words (`crate::fmt`). `prom fmt -` reads a program on stdin and
 //! writes it on stdout, for editors.
@@ -7,34 +7,24 @@ use std::io::{Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
-pub fn cmd_fmt(args: &[String]) -> ExitCode {
-    // The front end that reads the files and gives the types that tell a
-    // list from text (`part`, `l[i]`): the one written in prom
-    // (spec/typed.md §6.58, §6.61), or the Rust one with `--rust-frontend`
-    // (or `PROM_FRONTEND=rust`), kept for one release.
-    let mut front = super::Front::standard();
-    let args: Vec<String> = args
-        .iter()
-        .filter(|a| match super::Front::from_flag(a) {
-            Some(f) => {
-                front = f;
-                false
-            }
-            None => true,
-        })
-        .cloned()
-        .collect();
-    let front = match front {
-        super::Front::Rust => crate::fmt::Front::Rust,
-        _ => crate::fmt::Front::Prom,
-    };
+pub fn cmd_fmt(all: &[String]) -> ExitCode {
+    // The files are read, and lists told from text (`part`, `l[i]`), by the
+    // front end written in prom (spec/typed.md §6.58, §6.61).
+    let mut args = vec![];
+    for a in all {
+        match super::front_flag("prom fmt", a) {
+            Some(Ok(())) => {}
+            Some(Err(code)) => return code,
+            None => args.push(a.clone()),
+        }
+    }
     if args.first().map(String::as_str) == Some("-") {
         let mut text = String::new();
         if let Err(e) = std::io::stdin().read_to_string(&mut text) {
             eprintln!("prom fmt: cannot read stdin: {e}");
             return ExitCode::from(2);
         }
-        let (out, left) = crate::fmt::format_text_typed(&text, front);
+        let (out, left) = crate::fmt::format_text_typed(&text);
         for l in &left {
             eprintln!("prom fmt: left as it is, line {l}");
         }
@@ -58,7 +48,7 @@ pub fn cmd_fmt(args: &[String]) -> ExitCode {
         }
     }
     let target = target.unwrap_or_else(|| ".".into());
-    let outcome = match crate::fmt::format_target(Path::new(&target), front) {
+    let outcome = match crate::fmt::format_target(Path::new(&target)) {
         Ok(o) => o,
         Err(e) => {
             eprintln!("prom fmt: {e}");

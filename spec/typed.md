@@ -12037,6 +12037,124 @@ exactly those cases still.
 
 **Build.** The binary: 12,842,176 → 12,817,776 bytes.
 
+### 6.62. The Rust front end deleted, as built (T62, PROM-123)
+
+Since T61 nothing but `--rust-frontend` reached the Rust lexer, parser
+and checker (§6.61 lists what did). T62 deletes them, with everything only
+they used: M9 is done, and prom reads, checks, formats, colors and prints
+every program with the front end written in prom alone.
+
+**Deleted.** `src/lexer.rs` (634 lines), `src/parser.rs` (2,563) and
+`src/check.rs` (4,658), their unit tests with them; in `src/cli/`, the
+`Front` choice (`Front::Rust`, `Front::Compare`, `Front::standard` and
+`PROM_FRONTEND`), `parse_cache`, `compare_checkers`, `compare_fronts`,
+`summary_rows` and `calls_lines`, the Rust arms of `cmd_tokens` and
+`cmd_ast`; `fmt::Front` (`format_target`, `format_text` and
+`format_text_typed` take no front end); `check_json::Report`, `run`,
+`run_cached`, `run_cached_then`, `json` and `in_focus` (`check_json.rs`
+keeps writing the document the prom checker gives, `write_document`,
+sorting diagnostics, `sort`, and a diagnostic found in Rust as the
+document shows it, `diagnostic_json`); `lsp::analyze` and
+`analyze_cached` (the editor server keeps one `Session`, as it did with
+`"selfhost": true`); `cache::parse_rust` and `ParseCache::rust`;
+`prom_types::compare`, `Runtime::ir_dump`, `Runtime::tir_compare_dump`,
+`Shapes::take_checked`, `selfhost::differences` and
+`selfhost::tree_differences`, which only `--selfhost=compare` used;
+`tokens::json_line`, `json_lines`, `kind` and `text` (the Rust lexer's
+tokens printed), `Tok::describe` and `Kw::is_reserved` (the Rust parser's
+messages); and the guards: `not_while_building`, `not_in_the_browser`,
+`not_without_rust_front_end`, `PROM_NO_RUST_FRONTEND` and
+`PROM_NO_RUST_CHECKER`. `cfg(prom_stage0)` stays: the copy of these
+sources `build.rs` runs still takes the selfhost programs from the seed
+(`linking::seeded`), and `cache::parse` there, as everywhere, is the prom
+parser's (§6.57: nothing reads a file that way while prom is built).
+What other code needs of the Rust front end's data had moved already:
+`Token`, `Tok`, `Kw` and their words to `token.rs`, the phrases of the
+built-ins to `words.rs` (§6.60), the tree to `ast.rs`, the types to
+`types.rs`. In all, 8,825 lines of `src/` fewer (7,855 of them the three files).
+
+**The flags.** `--rust-frontend` and `--selfhost=compare` are refused by
+every command that took them (`check`, `run`, `test`, `replay`, `serve`,
+`build`, `fmt`, `tokens`, `ast`, `lsp`): exit code 2, and one line on
+stderr, `prom <command>: <flag> is no longer taken: the Rust lexer, parser
+and checker were removed after prom 0.16, and the front end written in
+prom reads every program`; nothing else is done (`cli::front_flag`).
+`--selfhost` is still taken and does nothing: scripts in the repository
+(`scripts/native-smoke.sh`, `scripts/bench-selfhost.py`) and in users'
+hands pass it, and refusing it would break them for nothing.
+`PROM_FRONTEND` is ignored, without a word: a `PROM_FRONTEND=prom` left
+in an environment is right, and `PROM_FRONTEND=rust` asks for what no
+longer exists, which the flag, not the variable, is told. The editor
+server ignores `"selfhost"` in `initializationOptions`.
+
+**Tests.** What compared the front end written in prom with the Rust one
+now compares it with what the Rust one gave, kept in
+`tests/fixtures/golden/`, written by main's binary (the Rust front end,
+`--rust-frontend`) or main's library (`lexer::lex`, `parser::parse`,
+`check::types`, `lsp::analyze`) on the same inputs, and checked to be what
+the prom front end gives before the Rust one was deleted; no golden kept
+before T62 changed. New:
+
+- `cli/*.txt` (23 files): the exit code, stdout and stderr of `prom
+  check` (and `--json`) on a project, a file and a broken file, of `prom
+  run` and `prom test` (flows that run others, records, a broken file,
+  online and offline), `--estimate` through `hand over to`, the typed
+  lowering's runs on every engine (`PROM_TYPES_STRICT`, with an empty,
+  filled and damaged cache), `prom replay` (and `--to-test`, and after an
+  edit) and `prom build` on a broken program (`tests/cli.rs`, `kept`).
+  Each runs a link to `prom` in a folder of its own with no `PATH`, so no
+  AI provider is found (`prom test` says whether one can be called and
+  `--estimate` gives prices from one), in the project's folder written as
+  the project writes its root (`project::canonicalize`: on Windows a
+  temporary folder is named `RUNNER~1` otherwise, and `prom` shows whole
+  paths from there); each is also run with `--selfhost`, the same. The
+  goldens of `tests/fmt.rs` write the paths under the copies as
+  `<dir>/...`, with `/`, on every system.
+- `fmt-texts.txt`, `fmt-targets.txt`, `fmt-reads.txt` (`tests/fmt.rs`):
+  what `prom fmt` gives for every `.prom` file of the repository and six
+  programs in the retired forms, typed and untyped, by folder and by file,
+  and the tokens, tree and errors fmt reads of each, strictly and
+  leniently (hashes, as the other goldens).
+- `lsp.txt` (`tests/lsp.rs`), `lsp-analyses.txt`, `lsp-published.txt`,
+  `lsp-trees.txt` (`src/lsp/tests.rs`, which now takes
+  `tests/common/mod.rs` as `test_common`): what the editor server
+  publishes and answers edit after edit, the problems, focus and trees it
+  sees on every example and on a file cut at every seventh byte, and the
+  trees of a half-typed file (as the encoding `cache::same_tree`
+  compares).
+- `serve.txt` (`tests/serve.rs`): `GET /` on `examples/support`.
+
+`tests/cli.rs` tests the refusals
+(`the_flags_of_the_rust_front_end_are_refused`, every command and both
+flags). The tests of the cache that counted the Rust parse cache's entries
+count those of the prom front end (`selfhost-typed`, and the project's
+entry the second run writes, `selfhost-project`); the editor server's
+re-reading is seen in its session (`Session::kept`). `tests/selfhost_bench.rs`
+checks the token counts against the prom lexer linked into prom
+(`selfhost::lexed`) and has no Rust row; `scripts/bench.py` no longer
+times `--rust-frontend` (its selfhost cells have no ratio). CI no longer
+runs `--rust-frontend` and `--selfhost=compare`; the native jobs run
+`prom check` and `prom test --offline` on every example and `selfhost/`.
+
+**Measured.** Release binaries of main and of T62, alternated in shuffled
+order, 25 rounds, warm, each with a cache of its own (`PROM_CACHE_DIR`), on
+copies of `examples/` and `selfhost/`; the outputs (stdout, stderr, exit
+code) are the same, byte for byte:
+
+| warm, 25 rounds (min / median, ms) | main | T62 |
+|---|---|---|
+| `check examples/shop` | 5.2 / 6.0 | 5.0 / 5.7 |
+| `test examples/shop` | 5.6 / 6.5 | 5.4 / 6.3 |
+| `fmt --check examples` | 8.1 / 8.9 | 8.4 / 8.9 |
+| `fmt --check selfhost` | 52.9 / 56.0 | 53.0 / 56.2 |
+| `check selfhost` | 20.3 / 21.4 | 20.1 / 21.1 |
+
+The same within the noise, as it should be: no default path reached the
+Rust front end any more.
+
+**Build.** The binary: 12,817,776 → 12,219,360 bytes (−598,416, 4.7%).
+`build.rs` and `prom-stage0` compile three files fewer.
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged
@@ -12055,7 +12173,7 @@ output. Gains are estimates from §8 except where measured.
 | 7 | Counts not atomic, shared marking for `together` (T8) | none | 20-30% of what is left (§8, `typed/arc`) |
 | 8 | Typed engines become the default; dynamic VM behind `vm-dyn` for one release, then removed (T9, done: §6.9) | yes | measured (§6.9): 212 → 89 ms (136 ms with an empty user cache; 161 ms on the typed VM) |
 | 9 | Reuse, closed records, TIR inlining, bounds checks hoisted (T10, done: §4.8) | none | toward the 10 ms of the Rust front end; measured (§4.8): 72.6 → 65.3 ms (the front end in one process 53.1 → 42.8 ms; warm 35.7 → 33.9 ms), 3.7 times the Rust front end's 17.5 ms |
-| 10 | The front end written in prom becomes the default; the Rust one behind `--rust-frontend` and `PROM_FRONTEND=rust` for one release, then removed (T55, done: §6.55) | yes | measured (§6.55): `prom check --selfhost --no-cache selfhost` 23.5 ms against the Rust front end's 20.7; a warm command 0.12 to 0.57 ms behind it, on `native` and `vm` alike |
+| 10 | The front end written in prom becomes the default; the Rust one behind `--rust-frontend` and `PROM_FRONTEND=rust` for one release, then removed (T55, done: §6.55; removed by T62, §6.62) | yes | measured (§6.55): `prom check --selfhost --no-cache selfhost` 23.5 ms against the Rust front end's 20.7; a warm command 0.12 to 0.57 ms behind it, on `native` and `vm` alike |
 
 ### Risks
 
@@ -12234,3 +12352,4 @@ cargo test --release --test typed_proto -- --ignored --nocapture --test-threads=
 | T59 | The browser playground on the front end written in prom | For WebAssembly `build.rs` writes the seed of the current selfhost sources (trees and the prom checker's typing, 1.54 MB), which the playground's module carries (`selfhost::SEED`, WebAssembly only); on first use it makes the selfhost programs from it (`Seed::selfhost`) and runs them on the dynamic VM, each flow lowered when first run (the typed VM gives wrong E0207 in WebAssembly, cause not found). `selfhost::load_memory` reads and checks a file and its documents in one run of `checker.check_sources`, without threads, files or caches, and gives the prom parser's trees and the prom checker's types; `selfhost::tokens` (the prom lexer, placed by `ast_read::spanned`) colors the editor and the website. The selfhost programs' runs get 1000 levels (`Runtime::max_depth`, WebAssembly only), as everywhere else, against 250 for a program's flows. The Rust lexer, parser and checker panic in a WebAssembly build (`not_in_the_browser`). | T57, T58 | the playground's tests; `playground/test-depth.sh` (197 nested blocks checked, 198 too deep as for `prom check`; 2,284 before Chrome's stack runs out); before/after in Node on the nine picker examples (the same bytes) and 150 files alone (the same but for 5 orders of diagnostics at one place, now `prom check`'s; diagnostics the same as `prom check --json` on all 150, 145 before); colors the same on 201 texts; the suite through `scripts/temp-check.sh` | module 1.59 → 3.05 MB (gzip 660 → 1,167 KB, brotli 525 → 915 KB); first check 63 to 66 ms in Node, 30 to 60 in Chrome with the module's load; a check 0.7 to 2.7 ms (0.1 to 0.4 before); colors under 1 ms on the examples, 126 to 280 ms on 72 to 92 KB files |
 | T60 | Ready to delete the Rust front end | What the Rust lexer and parser printed for every `.prom` file of the repository kept in `tests/fixtures/golden/` (exit code and hashes of stdout and stderr, outputs of 32 KB or less whole); `prom tokens` and `prom ast` print from the lexer and parser written in prom (`lexed_of`; `read_of` read back with `ast_read`, its tokens with `ast_read::tokens`, printed by `ast_dump`), the same bytes, `--rust-frontend` for the Rust ones; the prom parser ends a text continued past a `\` at the end of a line where the lexer does. `Tok`, `Token`, `Kw`, `punct`, `is_keyword`, `unicode_escape` moved to `token.rs`, `BUILTIN_PHRASES`, `builtin_phrase`, `continues_a_value` to `words.rs`; `ast::label_text` no longer lexes (`token::is_plain_name`). `cache::parse` (and so `project::load`) reads with the prom parser, `ParseCache::rust()` and `parse_rust` with the Rust one; the types of a project nothing else typed are the prom checker's; the prom checker's types that cannot be read stop the process; `selfhost.ast` carries the selfhost programs' typing (their trees found by a hash of their text) and `whole` is lowered with it, a text without a tree stops; binaries without `native` default to the prom front end on the typed VM, whatever the program's engine; `prom build` always carries what the prom front end read (`prom-program 3`). Tests take goldens (`tests/golden.rs`; `lexer.txt`, `parser.txt`, `trees.txt`, `checker.txt` and their broken inputs, written after the Rust-oracle tests passed on the same inputs) or the prom checker (`tests/check.rs`, `selfhost::problems_of`, `types_of_project`). `cache::parse` and the default types no longer reach the Rust ones in the playground either. §6.60 lists every use left: `--rust-frontend`, `prom fmt` (lenient parsing of retired forms), `prom-stage0`'s guard, and the tests of `--rust-frontend`. | T58, T59 | `tests/golden.rs` (322 runs); the four selfhost tests against their goldens, broken inputs included; the compare matrix (198 runs each: default, `PROM_FRONTEND=rust`; 132 without `native`); `scripts/refresh-seed.sh --check`; `scripts/native-smoke.sh`; `playground/test-depth.sh` | default path unchanged (within 0.2 ms); without `native` the prom front end is the default at +4.2 ms (`check examples/shop` 4.0 → 8.2), profiled: 57% decoding the typed VM's operations, 18% reading TIR |
 | T61 | `prom fmt` on the front end written in prom | `parser.lenient_read_of` (a `lenient` field of `cursor`: the three places that report E0117 keep the value instead) reads a `run` inside a larger value as `parse_lenient` did; `selfhost::fmt_read` gives the prom front end's tokens (as `Token`s), tree and errors, read back in one pass (`ast_read::read_with_tokens`); `prom fmt` reads each file once, strictly, on up to 8 threads (leniently too only where E0117 was found; again if pass 1 changed it), lists the files without reading them (`ParseCache::unread`) and loads its project from those trees (`ParseCache::keep`); `fmt::Front` (`Prom`, `Rust` for `--rust-frontend`) replaces `TypesOf`. Pass 1 counts a statement's line only where it is said (it was quadratic), pass 2 finds modules by path once. `PROM_NO_RUST_FRONTEND` stops the Rust lexer, parser and checker. §6.61: the Rust front end is now used only by `--rust-frontend`, its tests and `prom-stage0`'s guard. The goldens' entries for `selfhost/parser.prom` (and the targets of its project, and the broken inputs made from them) written again, each first compared with the Rust front end's output. | T60 | `tests/fmt.rs` (tokens, trees and errors the same as the Rust front end's, strictly and leniently; fmt the same with each front end on every `.prom` file and six old programs, on stdin, by file and by folder); `tests/cli.rs` (`fmt_never_reaches_the_rust_front_end`); against main's binary on 590 files (the repository and the `.prom` files of v0.9.0, v0.12.0, v0.15.0): 1,924 runs, the same bytes, files written and exit codes, by default and with `--rust-frontend`; `scripts/refresh-seed.sh --check` | `fmt --check selfhost/` 114.4 → 53.5 ms, `examples/` 9.1 → 8.7 ms (medians of 40 rounds) |
+| T62 | The Rust front end deleted | `src/lexer.rs`, `src/parser.rs`, `src/check.rs` deleted with all that only they used: `cli::Front` and `PROM_FRONTEND`, `--selfhost=compare` (`compare_checkers`, `compare_fronts`, `prom_types::compare`, `ir_dump`, `tir_compare_dump`, `selfhost::differences`, `tree_differences`), `fmt::Front`, `check_json::Report` and its `run`s and `json`, `lsp::analyze` and `analyze_cached`, `cache::parse_rust` and `ParseCache::rust`, the Rust tokens' printing (`tokens::json_lines`), `Tok::describe`, and the guards (`not_while_building`, `not_in_the_browser`, `not_without_rust_front_end`, `PROM_NO_RUST_FRONTEND`, `PROM_NO_RUST_CHECKER`); 8,825 lines of `src/` fewer. `--rust-frontend` and `--selfhost=compare` are refused by every command (exit code 2, one line saying why, `cli::front_flag`); `--selfhost` is still taken and does nothing; `PROM_FRONTEND` and the editor's `"selfhost"` setting are ignored. Tests that compared with the Rust front end compare with what it gave, written by main on the same inputs: `tests/fixtures/golden/cli/` (23 runs of `check`, `run`, `test`, `--estimate`, `replay`, `build`, with no AI provider found), `fmt-*.txt`, `lsp*.txt`, `serve.txt`; no golden kept before changed. CI no longer runs the Rust front end; the native jobs check and test every example. | T61 | `scripts/temp-check.sh --workspace`; the new goldens, first passed against the binary and library of main with the Rust front end; `tests/cli.rs` (`the_flags_of_the_rust_front_end_are_refused`); clippy on the workspace, without `native`, for the playground (wasm32) and `prom-wasm-vm` (wasip1); `scripts/native-smoke.sh`; `scripts/wasm-vm.sh`; `scripts/refresh-seed.sh --check` | the same within the noise (`check selfhost` 21.4 → 21.1 ms median of 25, alternated); binary 12,817,776 → 12,219,360 bytes |

@@ -581,6 +581,13 @@ The language, for a program of this size (4,300 lines of checker):
 
 ## `prom check --selfhost` (milestone M6)
 
+This section and the next ones tell how the front end written in prom
+took over, step by step, and keep the commands of each step as they were.
+Since PROM-123 (spec/typed.md §6.62) it is the only front end: the Rust
+lexer, parser and checker are gone, `--rust-frontend` and
+`--selfhost=compare` are refused, and `--selfhost` is still taken and does
+nothing.
+
 The lexer, the parser and the checker are built into `prom`
 (`src/selfhost.rs`, with `include_str!`), loaded from memory once per
 process, and run on the interpreter:
@@ -649,20 +656,15 @@ the prom parser (about 0.6 s for the 8 files) and the prom checker
 Since PROM-122 (spec/typed.md §6.55) the front end written in prom is the
 default of `prom check`, `run`, `test`, `replay`, `serve`, `build` and
 `lsp`, compiled into `prom` when it is built (§6.50), within about 0.5 ms
-of the Rust one on a warm command. The Rust checker is kept for one
-release, as a fallback (`--rust-frontend`, `PROM_FRONTEND=rust`) and as
-the oracle of `--selfhost=compare`. What is left before it can go:
-
-1. **Loading in prom**, if prom is to check itself with no Rust in the
-   front end: E0200, E0205 and E0209 need file system access and a TOML
-   parser with the same messages.
-2. **Types for lowering.** The trees run are the prom parser's, but the
-   types lowering needs still come from the Rust checker (spec/typed.md
-   §2.1).
-3. **`prom fmt` and the playground** still use the Rust lexer and parser
-   (spec/typed.md §6.60 lists every use left; `prom tokens`, `prom ast`
-   and builds without the selfhost programs' machine code moved to the
-   front end written in prom there).
+of the Rust one on a warm command. The Rust lexer, parser and checker
+were kept for one release, as a fallback (`--rust-frontend`,
+`PROM_FRONTEND=rust`) and as the oracle of `--selfhost=compare`, while the
+rest moved: the types lowering needs (spec/typed.md §6.56), `prom build`
+and `prom fmt` (§6.58, §6.61), the playground (§6.59), `prom tokens` and
+`prom ast` (§6.60). PROM-123 removed them (§6.62); what they gave is kept
+in `tests/fixtures/golden/`, which the tests compare the front end written
+in prom with. Loading the project (E0200, E0205 and E0209 need file
+system access and a TOML parser with the same messages) stays in Rust.
 
 ## `--selfhost` on `prom run`, `prom test` and `prom serve`
 
@@ -838,7 +840,8 @@ cargo test --release --lib lsp::tests::recheck_latency_selfhost -- --ignored --n
 On a lone file of 2,000 lines it answers well within a keystroke. In a
 project of 7,200 lines it is at the edge (about 100 ms, to read the edited
 file with the prom parser and check the whole project with the prom
-checker), so `prom lsp` stays on the Rust front end and its
-parse cache by default, and `--selfhost` is a setting to choose. Checking
-only the modules an edit can change, or the selfhost programs compiled
-ahead of time (PROM-49), may bring it under.
+checker), so `prom lsp` stayed on the Rust front end and its
+parse cache by default, and `--selfhost` was a setting to choose. The
+selfhost programs compiled ahead of time (PROM-49) brought it under: since
+spec/typed.md §6.55 the front end written in prom is the default of
+`prom lsp` too, and since §6.62 the only one.

@@ -1,0 +1,4 @@
+exit Some(1)
+--- stdout
+--- stderr
+stopped: hi!

@@ -187,9 +187,9 @@ pub struct Shapes {
     ir: vm::IrCache,
     types: std::sync::OnceLock<HashMap<String, Vec<(usize, usize)>>>,
     checked: std::sync::OnceLock<crate::types::Types>,
-    /// How `checked` is worked out when nothing set it: for a project read
-    /// by the front end written in prom, by the prom checker
-    /// (`crate::selfhost`, spec/typed.md §6.56); else by the Rust checker.
+    /// How `checked` is worked out when nothing set it, for a project read
+    /// by the front end written in prom: by the prom checker
+    /// (`crate::selfhost`, spec/typed.md §6.56); else [`default_types`].
     type_with: std::sync::OnceLock<fn(&Project) -> crate::types::Types>,
     /// What the prom checker gave of the types lowering takes, not read
     /// yet: read by `type_with` when a flow is first lowered.
@@ -322,13 +322,6 @@ impl Shapes {
         let _ = self.checked.set(types);
     }
 
-    /// Takes the types kept for lowering, if any (`--selfhost=compare`
-    /// lowers the project with each checker's in turn).
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn take_checked(&mut self) -> Option<crate::types::Types> {
-        self.checked.take()
-    }
-
     /// Keeps what the prom checker gave of the types lowering takes, for
     /// `type_with` to read when a flow is first lowered (spec/typed.md
     /// §6.56).
@@ -352,7 +345,7 @@ impl Shapes {
     }
 
     /// Works out the types lowering takes with `with`, when nothing set
-    /// them ([`Shapes::set_checked`]), rather than with the Rust checker.
+    /// them ([`Shapes::set_checked`]), rather than with [`default_types`].
     pub(crate) fn type_with(&self, with: fn(&Project) -> crate::types::Types) {
         let _ = self.type_with.set(with);
     }
@@ -702,9 +695,8 @@ impl<'p, 'a> Runtime<'p, 'a> {
     /// The types of the project's expressions and variables, as the
     /// checker works them out: for a project read by the front end written
     /// in prom, the prom checker's, given by its check or worked out by it
-    /// again (spec/typed.md §6.56); with `--rust-frontend`, the Rust
-    /// checker's; else the prom checker's, worked out for it
-    /// ([`default_types`], §6.60). Worked out when a flow of the project is
+    /// again (spec/typed.md §6.56); else the prom checker's, worked out for
+    /// it ([`default_types`], §6.60). Worked out when a flow of the project is
     /// first lowered, unless given before, and kept with it.
     pub(crate) fn checked_types(&self) -> &'p crate::types::Types {
         let shapes = &self.p.shapes;

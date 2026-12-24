@@ -1,12 +1,14 @@
 //! `prom fmt` reads with the front end written in prom (spec/typed.md
 //! §6.61): its lexer's tokens, its parser's trees (read leniently where a
 //! `run` is inside a larger value, `parser.lenient_read_of`) and its
-//! checker's types. These tests say it rewrites every `.prom` file of the
-//! repository, and programs in the forms prom 0.16 retired, exactly as the
-//! Rust front end does (`prom fmt --rust-frontend`, the output `prom fmt`
-//! had before): on stdin, file by file, and folder by folder.
+//! checker's types. These tests say it reads and rewrites every `.prom`
+//! file of the repository, and programs in the forms prom 0.16 retired,
+//! exactly as the Rust front end did (`prom fmt --rust-frontend`, until
+//! prom 0.16): on stdin, file by file, and folder by folder. What the Rust
+//! front end gave is kept in `tests/fixtures/golden/fmt-*.txt` (a hash of
+//! each case's output, `common::golden_hashes`).
 
-use prom::fmt::{Front, Outcome, format_target, format_text, format_text_typed};
+use prom::fmt::{Outcome, format_target, format_text, format_text_typed};
 use std::path::{Path, PathBuf};
 
 mod common;
@@ -61,21 +63,94 @@ fn copy(from: &Path, to: &Path) {
     }
 }
 
-/// What `format_target` gave, as text to compare.
-fn shown(outcome: Result<Outcome, String>) -> String {
+/// The ways the folder `dir` can be written in a path that `format_target`
+/// gives: as made, canonical (with the `\\?\` prefix on Windows), and
+/// canonical as a project writes its paths (`prom::project::canonicalize`,
+/// without it). Longest first.
+fn dir_forms(dir: &Path) -> Vec<String> {
+    let mut forms = vec![dir.display().to_string()];
+    if let Ok(c) = std::fs::canonicalize(dir) {
+        forms.push(c.display().to_string());
+    }
+    if let Ok(c) = prom::project::canonicalize(dir) {
+        forms.push(c.display().to_string());
+    }
+    forms.sort_by_key(|f| std::cmp::Reverse(f.len()));
+    forms.dedup();
+    forms
+}
+
+/// `path`, which starts with the folder `dir` in one of its `forms`, as
+/// `<dir>` and the rest with `/` between its parts, whatever the system;
+/// `None` when it does not start with it.
+fn shown_path(path: &str, forms: &[String]) -> Option<String> {
+    let rest = forms.iter().find_map(|f| path.strip_prefix(f.as_str()))?;
+    Some(format!("<dir>{}", rest.replace('\\', "/")))
+}
+
+/// What `format_target` gave, as text to compare, with the paths of the
+/// files under `dir` (where the copies are) written `<dir>/...`, the same
+/// on every system.
+fn shown(outcome: Result<Outcome, String>, dir: &Path) -> String {
+    let forms = dir_forms(dir);
     match outcome {
         Ok(o) => {
             let mut s = String::new();
             for (path, text) in &o.changed {
-                s.push_str(&format!("changed {}\n{text}\n", path.display()));
+                let path = path.display().to_string();
+                let path = shown_path(&path, &forms).unwrap_or(path);
+                s.push_str(&format!("changed {path}\n{text}\n"));
             }
             for l in &o.left {
+                // `<file>:<line>: <why>`; a path that starts with the
+                // folder has no `:` after it but the one before the line.
+                let l = match forms.iter().find(|f| l.starts_with(f.as_str())) {
+                    Some(f) => {
+                        let at = l[f.len()..].find(':').map_or(l.len(), |i| f.len() + i);
+                        let path = shown_path(&l[..at], &forms).unwrap_or_default();
+                        format!("{path}{}", &l[at..])
+                    }
+                    None => l.clone(),
+                };
                 s.push_str(&format!("left {l}\n"));
             }
             s
         }
-        Err(e) => format!("error {e}\n"),
+        Err(e) => {
+            let mut e = format!("error {e}\n");
+            for f in &forms {
+                e = e.replace(f.as_str(), "<dir>");
+            }
+            e
+        }
     }
+}
+
+/// The old programs and every `.prom` file of the repository (named by its
+/// path from the root), with their texts.
+fn texts() -> Vec<(String, String)> {
+    let mut texts: Vec<(String, String)> = OLD
+        .iter()
+        .enumerate()
+        .map(|(i, t)| (format!("old program {i}"), t.to_string()))
+        .collect();
+    for dir in FOLDERS {
+        for f in prom_files(&root().join(dir)) {
+            let text = std::fs::read_to_string(&f).unwrap();
+            let name = f
+                .strip_prefix(root())
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            texts.push((name, text));
+        }
+    }
+    texts
+}
+
+/// A text and what was left for a person, as kept.
+fn formatted((text, left): (String, Vec<String>)) -> String {
+    format!("{text}--- left\n{}\n", left.join("\n"))
 }
 
 /// Programs in the forms prom 0.16 retired, each with what `prom fmt`
@@ -92,45 +167,35 @@ const OLD: [&str; 6] = [
     "flow f x as integer, gives integer:\n    set y to (run g with n: x\n    finish with y +\n",
 ];
 
-/// `prom fmt -` (and pass 2 alone, without types) gives the same text and
-/// says the same with each front end, on every `.prom` file of the
+/// `prom fmt -` (and pass 2 alone, without types) gives the text and says
+/// what the Rust front end gave and said, on every `.prom` file of the
 /// repository and on the old programs.
 #[test]
-fn every_text_is_formatted_the_same_with_each_front_end() {
-    let mut texts: Vec<(String, String)> = OLD
-        .iter()
-        .enumerate()
-        .map(|(i, t)| (format!("old program {i}"), t.to_string()))
-        .collect();
-    for dir in FOLDERS {
-        for f in prom_files(&root().join(dir)) {
-            let text = std::fs::read_to_string(&f).unwrap();
-            texts.push((f.display().to_string(), text));
-        }
-    }
-    let mut differ = vec![];
+fn every_text_is_formatted_as_kept() {
+    let mut cases = vec![];
     let mut rewritten = 0;
-    for (name, text) in &texts {
-        let prom = format_text_typed(text, Front::Prom);
-        if prom != format_text_typed(text, Front::Rust) {
-            differ.push(format!("{name} (typed)"));
-        }
-        if format_text(text, Front::Prom) != format_text(text, Front::Rust) {
-            differ.push(format!("{name} (without types)"));
-        }
-        rewritten += usize::from(prom.0 != *text);
+    for (name, text) in texts() {
+        let typed = format_text_typed(&text);
+        rewritten += usize::from(typed.0 != text);
+        cases.push((format!("{name} (typed)"), formatted(typed)));
+        cases.push((
+            format!("{name} (without types)"),
+            formatted(format_text(&text)),
+        ));
     }
-    assert!(differ.is_empty(), "differ: {differ:#?}");
+    let failures = common::golden_hashes("fmt-texts.txt", &cases);
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
     // The old programs are rewritten; so are some files of the repository
     // (old forms kept on purpose in fixtures).
     assert!(rewritten > OLD.len(), "{rewritten} rewritten");
 }
 
 /// `format_target` on each folder of the repository (a copy) and on each
-/// file of all but `tests/fixtures` gives the same with each front end: the same
-/// files changed, to the same text, and the same left for a person.
+/// file of all but `tests/fixtures` gives what it gave with the Rust front
+/// end: the same files changed, to the same text, and the same left for a
+/// person.
 #[test]
-fn every_folder_and_file_is_formatted_the_same_with_each_front_end() {
+fn every_folder_and_file_is_formatted_as_kept() {
     let dir = TempDir::new("prom-fmt-fronts");
     for f in FOLDERS {
         copy(&root().join(f), &dir.join(f));
@@ -151,76 +216,49 @@ fn every_folder_and_file_is_formatted_the_same_with_each_front_end() {
     for f in ["bench", "editors", "examples", "selfhost", "old"] {
         targets.extend(prom_files(&dir.join(f)));
     }
-    let mut differ = vec![];
-    for t in &targets {
-        let prom = shown(format_target(t, Front::Prom));
-        let rust = shown(format_target(t, Front::Rust));
-        if prom != rust {
-            differ.push(format!(
-                "{}:\n--- prom\n{prom}\n--- rust\n{rust}",
-                t.display()
-            ));
-        }
-    }
-    assert!(differ.is_empty(), "{}", differ.join("\n"));
+    let cases: Vec<(String, String)> = targets
+        .iter()
+        .map(|t| {
+            let name = t
+                .strip_prefix(&*dir)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            (name, shown(format_target(t), &dir))
+        })
+        .collect();
+    let failures = common::golden_hashes("fmt-targets.txt", &cases);
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 
 /// What `prom fmt` reads of a text with the front end written in prom
 /// (`selfhost::fmt_read`: tokens, tree, errors), strictly and leniently, is
-/// what the Rust lexer and parser read (`parser::parse`, `parse_lenient`),
-/// span for span, on every `.prom` file of the repository and on the old
+/// what the Rust lexer and parser read (strictly, and leniently as
+/// `parse_lenient` did), span for span, on every `.prom` file of the repository and on the old
 /// programs.
 #[test]
-fn the_prom_front_end_reads_what_fmt_takes_as_the_rust_one_did() {
+fn the_prom_front_end_reads_what_fmt_takes_as_kept() {
     use prom::span::FileId;
-    let mut texts: Vec<(String, String)> = OLD
-        .iter()
-        .enumerate()
-        .map(|(i, t)| (format!("old program {i}"), t.to_string()))
-        .collect();
-    for dir in FOLDERS {
-        for f in prom_files(&root().join(dir)) {
-            let text = std::fs::read_to_string(&f).unwrap();
-            texts.push((f.display().to_string(), text));
-        }
-    }
     let id = FileId(3);
-    let mut differ = vec![];
+    let mut cases = vec![];
     let mut lenient_differs = 0;
-    for (name, text) in &texts {
+    for (name, text) in texts() {
         for lenient in [false, true] {
-            let (tokens, tree, diags) = prom::selfhost::fmt_read(id, text, lenient);
-            let (want_tokens, mut want_diags) = prom::lexer::lex(id, text);
-            let (want_tree, more) = match lenient {
-                true => prom::parser::parse_lenient(want_tokens.clone()),
-                false => prom::parser::parse(want_tokens.clone()),
-            };
-            want_diags.extend(more);
-            if format!("{tokens:?}") != format!("{want_tokens:?}") {
-                differ.push(format!("{name} (lenient: {lenient}): tokens"));
-            }
-            if let Some(d) = prom::selfhost::tree_differences(id, &want_tree, &tree) {
-                differ.push(format!("{name} (lenient: {lenient}): tree\n{d}"));
-            }
-            let shown = |ds: &[prom::diag::Diagnostic]| {
-                let mut v: Vec<String> = ds.iter().map(|d| format!("{d:?}")).collect();
-                v.sort();
-                v
-            };
-            if shown(&diags) != shown(&want_diags) {
-                differ.push(format!(
-                    "{name} (lenient: {lenient}): errors\n{:#?}\n{:#?}",
-                    shown(&want_diags),
-                    shown(&diags)
-                ));
-            }
+            let (tokens, tree, diags) = prom::selfhost::fmt_read(id, &text, lenient);
+            let mut errors: Vec<String> = diags.iter().map(|d| format!("{d:?}")).collect();
+            errors.sort();
+            cases.push((
+                format!("{name} (lenient: {lenient})"),
+                format!("{tokens:?}\n{tree:#?}\n{errors:#?}\n"),
+            ));
             if lenient {
-                let strict = prom::selfhost::fmt_read(id, text, false);
+                let strict = prom::selfhost::fmt_read(id, &text, false);
                 lenient_differs += usize::from(format!("{:?}", strict.1) != format!("{tree:?}"));
             }
         }
     }
-    assert!(differ.is_empty(), "{}", differ.join("\n\n"));
+    let failures = common::golden_hashes("fmt-reads.txt", &cases);
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
     // The old programs with a `run` inside a value read differently
     // leniently.
     assert!(lenient_differs >= 3, "{lenient_differs}");

@@ -33,11 +33,9 @@ not served (`prom check` shows them). Nothing is reloaded while the server
 runs: after editing a `.prom` file, a document or `prom.toml`, restart it.
 
 The project is read and checked by the lexer, parser and checker written in
-prom, and the server runs the trees of that parser. With `--rust-frontend`
-(or `PROM_FRONTEND=rust`), the Rust ones, kept for one release; it answers
-exactly the same. `--selfhost` is still taken and changes nothing.
-`--selfhost=compare` reads it with both front ends first, says on stderr
-whether they agree, and does not start when they do not ([core.md](core.md)
+prom, and the server runs the trees of that parser. `--selfhost` is still
+taken and changes nothing; `--rust-frontend` and `--selfhost=compare` went
+with the Rust front end after prom 0.16 and are refused ([core.md](core.md)
 §10).
 
 ## Endpoints

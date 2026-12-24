@@ -1,0 +1,15 @@
+exit Some(1)
+--- stdout
+project . (no prom.toml, built-in models)
+/helper
+  flow shout        fixed   tests: 1 (1 offline)
+/main
+  flow main         fixed 
+failed: 1 error, 0 warnings
+--- stderr
+error[E0001]: unexpected character `@`
+ --> helper.prom:2:31
+  |
+2 |     finish with message + "!" @
+  |                               ^
+

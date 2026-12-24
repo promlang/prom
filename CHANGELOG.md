@@ -141,6 +141,27 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   machine code and the browser playground keep the Rust front end for now,
   and `prom tokens` and `prom ast` the Rust formats (§6.58 says why).
 
+### Removed
+
+- The Rust lexer, parser and checker (PROM-123, M9 T62; spec/typed.md
+  §6.62), which M9 set out to replace: every command reads, checks,
+  formats and prints programs with the front end written in prom alone,
+  as it has by default since 0.16, with the same output. `--rust-frontend`
+  and `--selfhost=compare` are refused, with exit code 2 and a line saying
+  why, by every command that took them; `--selfhost` is still taken and
+  does nothing; `PROM_FRONTEND` and the editor server's `"selfhost"`
+  setting are ignored. 8,825 lines of Rust fewer, and a binary 0.6 MB
+  smaller (12.2 MB on Apple silicon); timings are unchanged. The tests
+  that compared the front end written in prom with the Rust one compare it
+  with what the Rust one gave, kept in `tests/fixtures/golden/` (new:
+  `prom check`, `run`, `test`, `replay` and `build` outputs, `prom fmt` on
+  every `.prom` file, the editor server's answers, the server's listing).
+  For users of the `prom` crate: the modules `lexer`, `parser` and `check`
+  are gone, `fmt::format_target`, `format_text` and `format_text_typed`
+  take no front end, `check_json` keeps only `write_document`, `sort` and
+  `diagnostic_json`, `lsp::run` takes no arguments, and `lsp::analyze` and
+  `analyze_cached` are gone (`lsp::analyze_selfhost` does their work).
+
 ## [0.16.0] - 2026-12-19
 
 Programs read more like English: built-ins are written as phrases

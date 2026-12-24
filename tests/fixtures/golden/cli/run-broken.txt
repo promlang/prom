@@ -1,0 +1,10 @@
+exit Some(1)
+--- stdout
+--- stderr
+error[E0240]: unknown name `nothing_here`
+ --> broken.prom:2:17
+  |
+2 |     finish with nothing_here
+  |                 ^^^^^^^^^^^^
+
+cannot run: 1 error(s); fix them first (`prom check` shows the same list)

@@ -111,11 +111,9 @@ fn a_lone_file_is_checked_with_what_it_uses() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// `prom check` (the checker written in prom, the default) prints exactly
-/// what `prom check --rust-frontend` and `PROM_FRONTEND=rust prom check`
-/// print, and exits the same way, with `--json` too; `--selfhost`, still
-/// taken, changes nothing; `--selfhost=compare` finds that the two
-/// checkers agree.
+/// `prom check` (the checker written in prom) prints exactly what the Rust
+/// checker printed (kept in `tests/fixtures/golden/cli/`), and exits the
+/// same way, with `--json` too; `--selfhost`, still taken, changes nothing.
 #[test]
 fn the_checker_written_in_prom_prints_the_same() {
     let dir = TempDir::new("prom-cli-selfhost");
@@ -136,17 +134,17 @@ fn the_checker_written_in_prom_prints_the_same() {
     for (name, text) in files {
         std::fs::write(dir.join(name), text).unwrap();
     }
-    for target in [".", "main.prom", "broken.prom"] {
-        for json in [false, true] {
-            let mut default = vec!["check", target];
-            if json {
-                default.push("--json");
-            }
-            same_with_each_front_end_but_compare(&dir, &default);
-        }
-        let (out, stdout, _) = prom(&dir, &["check", target, "--selfhost=compare"]);
-        assert!(out.status.success(), "{stdout}");
-        assert!(stdout.starts_with("same: "), "{stdout}");
+    for (name, target) in [
+        ("all", "."),
+        ("main", "main.prom"),
+        ("broken", "broken.prom"),
+    ] {
+        kept(&dir, &format!("check-{name}"), &["check", target]);
+        kept(
+            &dir,
+            &format!("check-{name}-json"),
+            &["check", target, "--json"],
+        );
     }
     let (_, _, stderr) = prom(&dir, &["check", "."]);
     for code in ["E0001", "E0004", "E0006", "E0116", "E0240"] {
@@ -181,26 +179,19 @@ fn cache_kinds(dir: &Path) -> Vec<String> {
     kinds
 }
 
-/// Which front end a command uses (spec/typed.md §6.55), seen in what it
-/// keeps in the project's cache: the one written in prom by default
-/// (what its parser read, `selfhost-typed`; for a run, its trees too,
-/// `prom-asts`), the Rust one (`ast`) with `--rust-frontend` or
-/// `PROM_FRONTEND=rust`, whatever the engine; a flag wins over the
-/// variable. In a binary without the selfhost programs' machine code
-/// linked into it, the one written in prom is the default too, on the
-/// typed virtual machine (spec/typed.md §6.60).
+/// What the front end written in prom keeps in the project's cache
+/// (spec/typed.md §6.55): what its parser read (`selfhost-typed`; for a
+/// run, its trees too, `prom-asts`), whatever the engine, and in a binary
+/// without the selfhost programs' machine code linked into it too, on the
+/// typed virtual machine (spec/typed.md §6.60). `PROM_FRONTEND`, which
+/// once chose the Rust front end, changes nothing.
 #[test]
-fn the_front_end_written_in_prom_is_the_default() {
+fn the_front_end_written_in_prom_is_the_only_one() {
     if !prom::selfhost::has_linked_code() {
         let dir = folder_named("prom-cli-default-unlinked");
         let (out, _, stderr) = prom(&dir, &["check", "main.prom"]);
         assert!(out.status.success(), "{stderr}");
         assert!(cache_kinds(&dir).iter().any(|k| k.starts_with("selfhost")));
-        let _ = std::fs::remove_dir_all(dir.join(".prom-cache"));
-        let (out, _, stderr) =
-            prom_env(&dir, &["check", "main.prom"], &[("PROM_FRONTEND", "rust")]);
-        assert!(out.status.success(), "{stderr}");
-        assert_eq!(cache_kinds(&dir), ["ast", "asts"]);
         let _ = std::fs::remove_dir_all(&dir);
         return;
     }
@@ -224,24 +215,9 @@ fn the_front_end_written_in_prom_is_the_default() {
             &["prom-asts", "selfhost"],
         ),
         (
-            &["check", "main.prom", "--rust-frontend"],
-            &[],
-            &["ast", "asts"],
-        ),
-        (
             &["check", "main.prom"],
             &[("PROM_FRONTEND", "rust")],
-            &["ast", "asts"],
-        ),
-        (
-            &["check", "main.prom", "--selfhost"],
-            &[("PROM_FRONTEND", "rust")],
             &["selfhost-typed"],
-        ),
-        (
-            &["check", "main.prom", "--rust-frontend"],
-            &[("PROM_FRONTEND", "prom")],
-            &["ast", "asts"],
         ),
         // Whatever engine runs the program, the prom front end runs on its
         // machine code linked into prom.
@@ -260,11 +236,6 @@ fn the_front_end_written_in_prom_is_the_default() {
             &[("PROM_ENGINE", "vm-dyn")],
             &["prom-asts", "selfhost"],
         ),
-        (
-            &["check", "main.prom"],
-            &[("PROM_ENGINE", "tree"), ("PROM_FRONTEND", "rust")],
-            &["ast", "asts"],
-        ),
     ];
     for (i, (args, env, want)) in cases.iter().enumerate() {
         let dir = folder_named(&format!("prom-cli-default-{i}"));
@@ -274,24 +245,51 @@ fn the_front_end_written_in_prom_is_the_default() {
         assert_eq!(cache_kinds(&dir), *want, "{args:?} {env:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
-    // A value of `PROM_FRONTEND` that names no front end is said once, and
-    // the default used.
-    let dir = folder_named("prom-cli-default-bad");
-    let (out, _, stderr) = prom_env(&dir, &["check", "main.prom"], &[("PROM_FRONTEND", "go")]);
-    assert!(out.status.success(), "{stderr}");
-    assert_eq!(
-        stderr,
-        "prom: PROM_FRONTEND=go is not a front end (`prom` or `rust`); the default is used\n"
-    );
-    assert_eq!(cache_kinds(&dir), ["selfhost-typed"]);
+}
+
+/// `--rust-frontend` and `--selfhost=compare` went with the Rust front end
+/// (spec/typed.md §6.62): every command that took them refuses them, with
+/// exit code 2, saying why, and does nothing else.
+#[test]
+fn the_flags_of_the_rust_front_end_are_refused() {
+    let dir = folder_named("prom-cli-refused");
+    for flag in ["--rust-frontend", "--selfhost=compare"] {
+        for args in [
+            &["check", "main.prom"][..],
+            &["run", "helper.prom", "hi", "--no-trace"],
+            &["test", "main.prom", "--offline"],
+            &["tokens", "main.prom"],
+            &["ast", "main.prom"],
+            &["fmt", "--check", "main.prom"],
+            &["build", "main.prom", "-o", "program"],
+            &["serve", "main.prom"],
+            &["replay", "trace.json"],
+            &["lsp"],
+        ] {
+            let mut args = args.to_vec();
+            args.push(flag);
+            let (out, stdout, stderr) = prom(&dir, &args);
+            assert_eq!(out.status.code(), Some(2), "{args:?}: {stdout}{stderr}");
+            assert!(stdout.is_empty(), "{args:?}: {stdout}");
+            assert_eq!(
+                stderr,
+                format!(
+                    "prom {}: {flag} is no longer taken: the Rust lexer, parser and checker were removed after prom 0.16, and the front end written in prom reads every program\n",
+                    args[0]
+                ),
+                "{args:?}"
+            );
+        }
+    }
+    assert!(!dir.join(".prom-cache").exists());
+    assert!(!dir.join("program").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// `prom run` and `prom test` read and check the program with the front
 /// end written in prom and run the trees of its parser: they print exactly
-/// what they print with `--rust-frontend`, and exit the same way, problems
-/// included. `--selfhost=compare` prints the
-/// same too, after a line on stderr saying that both front ends agree.
+/// what they printed with the Rust front end, and exit the same way,
+/// problems included.
 #[test]
 fn run_and_test_with_the_front_end_written_in_prom() {
     let dir = folder_named("prom-cli-front");
@@ -301,84 +299,128 @@ fn run_and_test_with_the_front_end_written_in_prom() {
     )
     .unwrap();
     let input = r#"{"items": [{"name": "pens", "count": 3}, {"name": "ink", "count": 4}]}"#;
-    let cases: Vec<Vec<&str>> = vec![
-        vec![
-            "run",
-            "counts.prom",
-            "--flow",
-            "report",
-            "--input",
-            input,
-            "--no-trace",
-        ],
-        vec![
-            "run",
-            "counts.prom",
-            "--flow",
-            "total",
-            "--input",
-            "{}",
-            "--no-trace",
-        ],
-        vec!["run", "main.prom", "hi", "--no-trace"],
-        vec!["run", "broken.prom", "hi", "--no-trace"],
-        vec!["test", "main.prom"],
-        vec!["test", "counts.prom", "--offline"],
-        vec!["test", "."],
+    let cases: Vec<(&str, Vec<&str>)> = vec![
+        (
+            "run-report",
+            vec![
+                "run",
+                "counts.prom",
+                "--flow",
+                "report",
+                "--input",
+                input,
+                "--no-trace",
+            ],
+        ),
+        (
+            "run-total",
+            vec![
+                "run",
+                "counts.prom",
+                "--flow",
+                "total",
+                "--input",
+                "{}",
+                "--no-trace",
+            ],
+        ),
+        ("run-main", vec!["run", "main.prom", "hi", "--no-trace"]),
+        ("run-broken", vec!["run", "broken.prom", "hi", "--no-trace"]),
+        ("test-main", vec!["test", "main.prom"]),
+        ("test-counts", vec!["test", "counts.prom", "--offline"]),
+        ("test-all", vec!["test", "."]),
     ];
-    for rust in cases {
-        same_with_each_front_end(&dir, &rust);
+    for (name, args) in cases {
+        kept(&dir, name, &args);
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// `default` (a command of `prom`, run in `dir`, with the front end written
-/// in prom) prints exactly what it prints with the Rust front end
-/// (`--rust-frontend`, or `PROM_FRONTEND=rust`), and exits the same way;
-/// and the same with `--selfhost`, the default named. Gives what the
-/// Rust front end printed on stdout and stderr, and its exit code.
-fn same_with_each_front_end_but_compare(
-    dir: &Path,
-    default: &[&str],
-) -> (Option<i32>, String, String) {
-    let mut rust = default.to_vec();
-    rust.push("--rust-frontend");
-    let (want, want_out, want_err) = prom(dir, &rust);
-    let (by_env, env_out, env_err) = prom_env(dir, default, &[("PROM_FRONTEND", "rust")]);
-    assert_eq!(
-        want_out, env_out,
-        "stdout of PROM_FRONTEND=rust {default:?}"
-    );
-    assert_eq!(
-        want_err, env_err,
-        "stderr of PROM_FRONTEND=rust {default:?}"
-    );
-    assert_eq!(want.status.code(), by_env.status.code(), "{default:?}");
-    let mut selfhost = default.to_vec();
-    selfhost.push("--selfhost");
-    for args in [default.to_vec(), selfhost] {
-        let (got, got_out, got_err) = prom(dir, &args);
-        assert_eq!(want_out, got_out, "stdout of {args:?}");
-        assert_eq!(want_err, got_err, "stderr of {args:?}");
-        assert_eq!(want.status.code(), got.status.code(), "{args:?}");
-    }
-    (want.status.code(), want_out, want_err)
+/// What `args` (a command of `prom`, run in `dir`) prints: exactly what
+/// the Rust front end printed, kept in `tests/fixtures/golden/cli/<name>.txt`
+/// (its exit code, stdout and stderr, with `dir` written `<dir>`), and the
+/// same with `--selfhost` (the old name of the front end written in prom,
+/// still taken). With no AI provider ([`bare`]), as the outputs were kept
+/// (`prom test` says whether one can be called, `--estimate` gives prices
+/// from one). Gives what it printed on stdout. With `PROM_BLESS=1`,
+/// writes the file from what it prints now instead (read the difference
+/// before committing it).
+fn kept(dir: &Path, name: &str, args: &[&str]) -> String {
+    kept_env(dir, name, args, &[])
 }
 
-/// [`same_with_each_front_end_but_compare`]; with `--selfhost=compare` too,
-/// after a line on stderr saying that both front ends agree. Gives what
-/// it printed on stdout.
-fn same_with_each_front_end(dir: &Path, rust: &[&str]) -> String {
-    let (code, want_out, want_err) = same_with_each_front_end_but_compare(dir, rust);
-    let mut compare = rust.to_vec();
-    compare.push("--selfhost=compare");
-    let (got, got_out, got_err) = prom(dir, &compare);
-    assert_eq!(want_out, got_out, "stdout of {compare:?}: {got_err}");
-    let (first, rest) = got_err.split_once('\n').unwrap_or_default();
-    assert!(first.starts_with("same: "), "{got_err}");
-    assert_eq!(want_err, rest, "stderr of {compare:?}");
-    assert_eq!(code, got.status.code(), "{compare:?}");
-    want_out
+/// [`kept`], with these variables in the environment.
+fn kept_env(dir: &Path, name: &str, args: &[&str], env: &[(&str, &str)]) -> String {
+    let shown = |out: &Output| {
+        let text = format!(
+            "exit {:?}\n--- stdout\n{}--- stderr\n{}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        // The folder as made, canonical (with the `\\?\` prefix on
+        // Windows) and as a project writes it; the longest first.
+        let mut forms = vec![dir.display().to_string()];
+        for c in [std::fs::canonicalize(dir), prom::project::canonicalize(dir)] {
+            forms.extend(c.ok().map(|c| c.display().to_string()));
+        }
+        forms.sort_by_key(|f| std::cmp::Reverse(f.len()));
+        forms
+            .iter()
+            .fold(text, |text, f| text.replace(f.as_str(), "<dir>"))
+    };
+    let file = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/golden/cli")
+        .join(format!("{name}.txt"));
+    let out = bare(dir, args, env);
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    if std::env::var_os("PROM_BLESS").is_some_and(|v| v == "1") {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, shown(&out)).unwrap();
+        return stdout;
+    }
+    let want = std::fs::read_to_string(&file)
+        .unwrap_or_else(|e| panic!("{}: {e} (PROM_BLESS=1 writes it)", file.display()));
+    assert_eq!(
+        shown(&out),
+        want,
+        "prom {args:?}, against {}",
+        file.display()
+    );
+    let mut selfhost = args.to_vec();
+    selfhost.push("--selfhost");
+    let again = bare(dir, &selfhost, env);
+    assert_eq!(shown(&again), want, "prom {selfhost:?}");
+    stdout
+}
+
+/// `prom args` run in `dir` with no AI provider to find: a link to `prom`
+/// in a folder of its own (`dir/.prom-bin/`, as providers are looked for
+/// next to it), with no `PROM_PROVIDERS` and an empty `PATH`.
+fn bare(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
+    let bin = dir.join(".prom-bin");
+    let exe = bin.join(Path::new(env!("CARGO_BIN_EXE_prom")).file_name().unwrap());
+    if !exe.exists() {
+        std::fs::create_dir_all(&bin).unwrap();
+        if std::fs::hard_link(env!("CARGO_BIN_EXE_prom"), &exe).is_err() {
+            std::fs::copy(env!("CARGO_BIN_EXE_prom"), &exe).unwrap();
+        }
+    }
+    // Run in the folder as the project writes its root (canonical, without
+    // the `\\?\` prefix on Windows): the one `prom` shows paths relative to.
+    // A temporary folder may be named otherwise (`RUNNER~1` on Windows,
+    // `/var` for `/private/var` on macOS), and then `prom` shows whole
+    // paths, as it would to a person in that folder.
+    let cwd = prom::project::canonicalize(dir).unwrap_or(dir.to_path_buf());
+    Command::new(&exe)
+        .args(args)
+        .current_dir(&cwd)
+        .env("NO_COLOR", "1")
+        .env("PATH", "")
+        .env_remove("PROM_PROVIDERS")
+        .envs(env.iter().copied())
+        .output()
+        .unwrap()
 }
 
 /// A copy of the example `name`, in a folder of its own.
@@ -397,46 +439,47 @@ fn example(name: &str) -> TempDir {
 
 /// `--estimate` on `prom run` and `prom test` with the front end written in
 /// prom: the questions a flow could ask, through the flows it hands over
-/// to (found by the checker written in prom), as with the Rust one; and
-/// `--selfhost=compare` compares the flows each flow runs too.
+/// to (found by the checker written in prom), as with the Rust one.
 #[test]
 fn estimates_with_the_front_end_written_in_prom() {
     let dir = example("support");
     let ticket = r#"{"ticket": {"subject": "Refund", "body": "I was charged twice"}}"#;
-    for rust in [
-        vec!["run", "support.prom", "--estimate", "--input", ticket],
-        vec!["run", "billing.prom", "--estimate", "--input", ticket],
-        vec!["test", "--estimate"],
-        vec!["test", "support.prom", "--estimate", "--no-cache"],
+    for (name, args) in [
+        (
+            "estimate-support",
+            vec!["run", "support.prom", "--estimate", "--input", ticket],
+        ),
+        (
+            "estimate-billing",
+            vec!["run", "billing.prom", "--estimate", "--input", ticket],
+        ),
+        ("estimate-tests", vec!["test", "--estimate"]),
+        (
+            "estimate-tests-support",
+            vec!["test", "support.prom", "--estimate", "--no-cache"],
+        ),
     ] {
-        let out = same_with_each_front_end(&dir, &rust);
+        let out = kept(&dir, name, &args);
         assert!(out.contains("ESTIMATE"), "{out}");
     }
     // Through `hand over to`: the questions of billing.prom and bugs.prom.
-    let out = same_with_each_front_end(
+    let out = kept(
         &dir,
+        "estimate-support",
         &["run", "support.prom", "--estimate", "--input", ticket],
     );
     assert!(
         out.contains("ask billing.assess") && out.contains("ask bugs.summary"),
         "{out}"
     );
-    let (_, _, stderr) = prom(&dir, &["test", "--estimate", "--selfhost=compare"]);
-    assert!(
-        stderr.starts_with("same: both front ends give the same trees, calls and document"),
-        "{stderr}"
-    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The front end written in prom gives lowering the types of the checker
-/// written in prom, and the Rust checker is never run (spec/typed.md
-/// §6.56). `PROM_NO_RUST_CHECKER` makes the Rust checker stop the process
-/// when it is asked for the types of a project: with it, on every engine,
-/// with an empty project cache, a filled one, a damaged typed program and
-/// no cache, `run` and `test` print what they print with `--rust-frontend`
-/// without it; `--rust-frontend` itself stops; and `--selfhost=compare`
-/// finds the same types and the same code made with them.
+/// written in prom (spec/typed.md §6.56): on every engine, with an empty
+/// project cache, a filled one, a damaged typed program and no cache, `run`
+/// and `test` print what they printed with the Rust front end (kept in
+/// `tests/fixtures/golden/cli/`), with `PROM_TYPES_STRICT`.
 #[test]
 fn lowering_takes_the_prom_checkers_types() {
     let dir = example("shop");
@@ -446,25 +489,27 @@ fn lowering_takes_the_prom_checkers_types() {
     )
     .unwrap();
     let input = r#"{"items": [{"name": "pens", "count": 3}, {"name": "ink", "count": 4}]}"#;
-    let cases: Vec<Vec<&str>> = vec![
-        vec!["test", "--offline"],
-        vec![
-            "run",
-            "counts.prom",
-            "--flow",
-            "report",
-            "--input",
-            input,
-            "--no-trace",
-        ],
+    let cases: Vec<(&str, Vec<&str>)> = vec![
+        ("lowering-test", vec!["test", "--offline"]),
+        (
+            "lowering-run",
+            vec![
+                "run",
+                "counts.prom",
+                "--flow",
+                "report",
+                "--input",
+                input,
+                "--no-trace",
+            ],
+        ),
     ];
-    let strict = [("PROM_NO_RUST_CHECKER", "1"), ("PROM_TYPES_STRICT", "1")];
+    let strict = [("PROM_TYPES_STRICT", "1")];
     for engine in ["native", "vm", "vm-dyn", "native-dyn", "tree"] {
-        for case in &cases {
-            let mut rust = case.clone();
-            rust.push("--rust-frontend");
-            let (want, want_out, want_err) = prom_env(&dir, &rust, &[("PROM_ENGINE", engine)]);
-            assert!(want.status.success(), "{rust:?} on {engine}: {want_err}");
+        for (name, case) in &cases {
+            let _ = std::fs::remove_dir_all(dir.join(".prom-cache"));
+            kept_env(&dir, name, case, &[("PROM_ENGINE", engine)]);
+            let (want, want_out, want_err) = prom_env(&dir, case, &[("PROM_ENGINE", engine)]);
             let mut no_cache = case.clone();
             no_cache.push("--no-cache");
             let _ = std::fs::remove_dir_all(dir.join(".prom-cache"));
@@ -473,7 +518,7 @@ fn lowering_takes_the_prom_checkers_types() {
                 ("filled cache", case.clone()),
                 ("no cache", no_cache),
             ] {
-                let env = [strict[0], strict[1], ("PROM_ENGINE", engine)];
+                let env = [strict[0], ("PROM_ENGINE", engine)];
                 let (got, got_out, got_err) = prom_env(&dir, &args, &env);
                 assert_eq!(want_out, got_out, "stdout of {args:?} on {engine}, {what}");
                 assert_eq!(want_err, got_err, "stderr of {args:?} on {engine}, {what}");
@@ -494,7 +539,7 @@ fn lowering_takes_the_prom_checkers_types() {
                     damaged += 1;
                 }
             }
-            let env = [strict[0], strict[1], ("PROM_ENGINE", engine)];
+            let env = [strict[0], ("PROM_ENGINE", engine)];
             let (got, got_out, got_err) = prom_env(&dir, case, &env);
             assert_eq!(
                 want_out, got_out,
@@ -509,23 +554,8 @@ fn lowering_takes_the_prom_checkers_types() {
                 got.status.code(),
                 "{case:?} on {engine}"
             );
-            let mut compare = case.clone();
-            compare.push("--selfhost=compare");
-            let (_, _, got_err) = prom_env(&dir, &compare, &[("PROM_ENGINE", engine)]);
-            assert!(
-                got_err.contains("and lowering the same types and code"),
-                "{compare:?} on {engine}: {got_err}"
-            );
         }
     }
-    // The Rust front end runs the Rust checker, which stops.
-    let (out, _, stderr) = prom_env(
-        &dir,
-        &["test", "--offline", "--rust-frontend", "--no-cache"],
-        &[strict[0]],
-    );
-    assert!(!out.status.success(), "{stderr}");
-    assert!(stderr.contains("PROM_NO_RUST_CHECKER"), "{stderr}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -556,7 +586,7 @@ fn shouting(name: &str) -> TempDir {
 }
 
 /// `prom replay` replays a trace on the program as the front end written in
-/// prom reads it, with the same output as `prom replay --rust-frontend`.
+/// prom reads it, with the output it had with the Rust front end.
 #[test]
 fn replay_with_the_front_end_written_in_prom() {
     let dir = shouting("prom-cli-replay");
@@ -570,24 +600,29 @@ fn replay_with_the_front_end_written_in_prom() {
     let [trace] = traces.as_slice() else {
         panic!("{traces:?}")
     };
-    let out = same_with_each_front_end(&dir, &["replay", trace, "--no-trace"]);
+    // Under a name of its own, which the output says.
+    let trace = {
+        let named = ".prom-traces/shout.json";
+        std::fs::rename(dir.join(trace), dir.join(named)).unwrap();
+        named
+    };
+    let out = kept(&dir, "replay", &["replay", trace, "--no-trace"]);
     assert!(out.contains("hi!"), "{out}");
-    same_with_each_front_end(&dir, &["replay", trace, "--to-test"]);
+    kept(&dir, "replay-to-test", &["replay", trace, "--to-test"]);
     // A change to the program since the trace is seen the same way.
     std::fs::write(
         dir.join("helper.prom"),
         "flow shout message as text, gives text:\n    finish with message + \"?\"\n",
     )
     .unwrap();
-    let out = same_with_each_front_end(&dir, &["replay", trace, "--no-trace"]);
+    let out = kept(&dir, "replay-changed", &["replay", trace, "--no-trace"]);
     assert!(out.contains("hi?"), "{out}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// `prom build` compiles the flows of the trees of the parser written in
-/// prom: it says the same as `prom build --rust-frontend` (which reads the
-/// project with the front end written in prom all the same, spec/typed.md
-/// §6.60), and the executable does what the one that makes does.
+/// prom, and the executable does what `prom run` does; `--selfhost`, still
+/// taken, changes nothing.
 #[cfg(unix)]
 #[test]
 fn build_with_the_front_end_written_in_prom() {
@@ -607,11 +642,9 @@ fn build_with_the_front_end_written_in_prom() {
         let mut all = vec!["build", "shout.prom", "-o", "program"];
         all.extend(args);
         let (out, stdout, stderr) = prom_with(&dir, &all, &[("PROM_RT_LIB", &rt.path)]);
-        // An executable carries its trees, calls and types, whatever front
-        // end it was built with, and runs no checker at start
-        // (spec/typed.md §6.58, §6.60): the Rust one stops the process if
-        // asked.
-        let strict: &[(&str, &str)] = &[("PROM_NO_RUST_CHECKER", "1"), ("PROM_TYPES_STRICT", "1")];
+        // An executable carries its trees, calls and types, and runs no
+        // checker at start (spec/typed.md §6.58, §6.60).
+        let strict: &[(&str, &str)] = &[("PROM_TYPES_STRICT", "1")];
         let run = |more: &[&str]| {
             Command::new(dir.join("program"))
                 .args(more)
@@ -639,18 +672,11 @@ fn build_with_the_front_end_written_in_prom() {
     let (_, want_estimate, _) = prom(&dir, &["run", "shout.prom", "hi", "--estimate"]);
     assert_eq!(String::from_utf8_lossy(&estimate.stdout), want_estimate);
     assert!(estimate.status.success(), "{estimate:?}");
-    for front in ["--rust-frontend", "--selfhost", "--selfhost=compare"] {
+    {
+        let front = "--selfhost";
         let (got_code, got_out, got_err, got_ran) = built(&[front]);
         assert_eq!(code, got_code, "{front}: {got_err}");
         assert_eq!(stdout, got_out, "{front}");
-        let got_err = match front {
-            "--rust-frontend" | "--selfhost" => got_err.as_str(),
-            _ => {
-                let (first, rest) = got_err.split_once('\n').unwrap_or_default();
-                assert!(first.starts_with("same: "), "{got_err}");
-                rest
-            }
-        };
         assert_eq!(stderr, got_err, "{front}");
         let (got_ran, got_estimate) = got_ran;
         assert_eq!(ran.stdout, got_ran.stdout, "{front}");
@@ -664,8 +690,13 @@ fn build_with_the_front_end_written_in_prom() {
             "{front}"
         );
     }
-    // A program with errors is not built, with the same messages.
-    same_with_each_front_end(&dir, &["build", "broken.prom", "-o", "program"]);
+    // A program with errors is not built, with the messages the Rust front
+    // end gave.
+    kept(
+        &dir,
+        "build-broken",
+        &["build", "broken.prom", "-o", "program"],
+    );
     assert!(!dir.join("program").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -701,21 +732,19 @@ fn fmt_rewrites_old_forms() {
     assert!(out.status.success(), "{stdout}");
 }
 
-/// `prom fmt` never reaches the Rust lexer, parser or checker (spec/typed.md
-/// §6.61): with `PROM_NO_RUST_FRONTEND`, which stops the process if one of
-/// them runs, it rewrites a file, a folder and stdin, and checks them, as
-/// `--rust-frontend` does without it; `--rust-frontend` with it stops.
+/// `prom fmt` on a file, a folder and stdin, and `--check` on a file and a
+/// folder, with the front end written in prom (spec/typed.md §6.61): the
+/// text, the lines printed and the exit codes the Rust front end gave.
 #[test]
-fn fmt_never_reaches_the_rust_front_end() {
-    let dir = TempDir::new("prom-cli-fmt-guard");
+fn fmt_rewrites_files_folders_and_stdin_alike() {
+    let dir = TempDir::new("prom-cli-fmt-alike");
     let old = "flow main words as list of text, gives text:\n    if count(words) > 0 and (run size with w: words[1]) > 2:\n        finish with part(words[1], 1, 2)\n    finish with value_or(\"\", \"x\")\n\nflow size w as text, gives integer:\n    finish with length(w)\n";
-    let guard = [("PROM_NO_RUST_FRONTEND", "1")];
-    let stdin = |args: &[&str], env: &[(&str, &str)]| {
+    let new = "flow main words as list of text, gives text:\n    if count of words is more than 0:\n        set size to run size with w: item 1 of words\n        if size is more than 2:\n            finish with characters 1 to 2 of item 1 of words\n    finish with \"\" otherwise \"x\"\n\nflow size w as text, gives integer:\n    finish with length of w\n";
+    let out = {
         use std::io::Write as _;
         let mut child = Command::new(env!("CARGO_BIN_EXE_prom"))
-            .args(args)
+            .args(["fmt", "-"])
             .current_dir(&dir)
-            .envs(env.iter().copied())
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
@@ -726,48 +755,57 @@ fn fmt_never_reaches_the_rust_front_end() {
         drop(input);
         child.wait_with_output().unwrap()
     };
-    let prom_out = stdin(&["fmt", "-"], &guard);
-    let rust_out = stdin(&["fmt", "-", "--rust-frontend"], &[]);
-    assert!(prom_out.status.success(), "{prom_out:?}");
-    assert_eq!(prom_out.stdout, rust_out.stdout);
-    assert_eq!(prom_out.stderr, rust_out.stderr);
-    assert_ne!(prom_out.stdout, old.as_bytes());
-    for args in [
-        &["fmt", "--check", "main.prom"][..],
-        &["fmt", "--check", "."],
-        &["fmt", "main.prom"],
-        &["fmt", "."],
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), new);
+    assert!(out.stderr.is_empty(), "{out:?}");
+    // As a project writes its paths: canonical, without the `\\?\` prefix
+    // on Windows.
+    let file = prom::project::canonicalize(&dir).unwrap().join("main.prom");
+    let file = file.display();
+    for (args, code, said, text) in [
+        (
+            &["fmt", "--check", "main.prom"][..],
+            1,
+            "would rewrite main.prom\n".to_string(),
+            old,
+        ),
+        (
+            &["fmt", "--check", "."],
+            1,
+            format!("would rewrite {file}\n"),
+            old,
+        ),
+        (
+            &["fmt", "main.prom"],
+            0,
+            "rewrote main.prom\n".to_string(),
+            new,
+        ),
+        (&["fmt", "."], 0, format!("rewrote {file}\n"), new),
     ] {
-        let mut outs = vec![];
-        for (front, env) in [(None, &guard[..]), (Some("--rust-frontend"), &[][..])] {
-            std::fs::write(dir.join("main.prom"), old).unwrap();
-            let mut args = args.to_vec();
-            args.extend(front);
-            let (out, stdout, stderr) = prom_env(&dir, &args, env);
-            assert!(!stderr.contains("panicked"), "{args:?}: {stderr}");
-            let text = std::fs::read_to_string(dir.join("main.prom")).unwrap();
-            outs.push((out.status.code(), stdout, stderr, text));
-        }
-        assert_eq!(outs[0], outs[1], "{args:?}");
+        std::fs::write(dir.join("main.prom"), old).unwrap();
+        let (out, stdout, stderr) = prom(&dir, args);
+        assert_eq!(out.status.code(), Some(code), "{args:?}: {stderr}");
+        assert_eq!(stdout, said, "{args:?}");
+        assert!(stderr.is_empty(), "{args:?}: {stderr}");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("main.prom")).unwrap(),
+            text,
+            "{args:?}"
+        );
     }
-    // The guard stops the Rust front end when it is asked for.
-    std::fs::write(dir.join("main.prom"), old).unwrap();
-    let (out, _, stderr) = prom_env(&dir, &["fmt", "main.prom", "--rust-frontend"], &guard);
-    assert!(!out.status.success(), "{stderr}");
-    assert!(stderr.contains("PROM_NO_RUST_FRONTEND"), "{stderr}");
-    assert_eq!(std::fs::read_to_string(dir.join("main.prom")).unwrap(), old);
 }
 
 /// `prom fmt` tells a list from text (`part`, `l[i]`) with the types of the
-/// checker written in prom, and never runs the Rust one (spec/typed.md
-/// §6.58): on a project and on stdin, the same text as `--rust-frontend`.
-/// Before, `prom fmt -` had no types and wrote `characters` for a list.
+/// checker written in prom (spec/typed.md §6.58): on a project and on
+/// stdin. Before, `prom fmt -` had no types and wrote `characters` for a
+/// list.
 #[test]
 fn fmt_takes_the_prom_checkers_types() {
     let dir = TempDir::new("prom-cli-fmt-types");
     let old = "flow main words as list of text, gives text:\n    set some to part(words, 1, 2)\n    set w to words[1]\n    set t to part(w, 1, 2)\n    finish with t + some[2]\n";
     let new = "flow main words as list of text, gives text:\n    set some to items 1 to 2 of words\n    set w to item 1 of words\n    set t to characters 1 to 2 of w\n    finish with t + item 2 of some\n";
-    let strict = [("PROM_NO_RUST_CHECKER", "1"), ("PROM_TYPES_STRICT", "1")];
+    let strict = [("PROM_TYPES_STRICT", "1")];
     let stdin = |args: &[&str], env: &[(&str, &str)]| {
         use std::io::Write as _;
         let mut child = Command::new(env!("CARGO_BIN_EXE_prom"))
@@ -790,10 +828,8 @@ fn fmt_takes_the_prom_checkers_types() {
         String::from_utf8_lossy(&out.stdout).to_string()
     };
     assert_eq!(stdin(&["fmt", "-"], &strict), new);
-    assert_eq!(stdin(&["fmt", "-", "--rust-frontend"], &[]), new);
     for (args, env) in [
         (vec!["fmt", "main.prom"], &strict[..]),
-        (vec!["fmt", "main.prom", "--rust-frontend"], &[][..]),
         (vec!["fmt", "."], &strict[..]),
     ] {
         std::fs::write(dir.join("main.prom"), old).unwrap();
@@ -805,8 +841,4 @@ fn fmt_takes_the_prom_checkers_types() {
             "{args:?}"
         );
     }
-    // The Rust checker stops the process when `--rust-frontend` asks for it.
-    std::fs::write(dir.join("main.prom"), old).unwrap();
-    let (out, _, stderr) = prom_env(&dir, &["fmt", "main.prom", "--rust-frontend"], &strict);
-    assert!(!out.status.success(), "{stderr}");
 }

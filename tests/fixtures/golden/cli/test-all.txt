@@ -1,0 +1,17 @@
+exit Some(1)
+--- stdout
+--- stderr
+error[E0240]: unknown name `nothing_here`
+ --> broken.prom:2:17
+  |
+2 |     finish with nothing_here
+  |                 ^^^^^^^^^^^^
+
+warning[W0245]: `answer` is easy to confuse with `answer is ...`
+ --> other.prom:1:12
+  |
+1 | flow other answer as text, gives text:
+  |            ^^^^^^
+  = note: pick a name that says what it holds, like `reply`, `price` or `topic`
+
+cannot run: 1 error(s); fix them first (`prom check` shows the same list)

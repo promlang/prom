@@ -94,10 +94,10 @@ fn main() -> ExitCode {
 }
 
 /// The project at `path`, read and checked by the front end written in
-/// prom, as `prom` and the playground read it; `None` when it has errors. Natively it is loaded from disk; in
-/// WebAssembly, where the Rust front end must not run (spec/typed.md
-/// §6.59), its files are read into memory and checked as the playground
-/// checks them ([`prom::selfhost::load_memory`]).
+/// prom, as `prom` and the playground read it; `None` when it has errors.
+/// Natively it is loaded from disk; in WebAssembly (one thread, as in the
+/// playground, spec/typed.md §6.59), its files are read into memory and
+/// checked as the playground checks them ([`prom::selfhost::load_memory`]).
 fn load(path: &Path) -> Option<Project> {
     #[cfg(not(target_arch = "wasm32"))]
     let (p, doc) = prom::selfhost::load_cached(path, |_| ".".to_string(), false);

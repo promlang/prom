@@ -12,9 +12,11 @@ the same role for the checker that [`tokens.md`](tokens.md) (`prom tokens`)
 plays for the lexer and [`ast.md`](ast.md) (`prom ast`) for the parser.
 Editors and other tools can read it too.
 
-This document describes what the Rust checker (`src/check.rs`, the loading
-of a project in `src/project.rs`, printing in `src/check_json.rs`) does
-today. When it changes, this file changes with it.
+This document describes what the checker does today: the checker written
+in prom (`selfhost/checker.prom`), as the Rust checker (`src/check.rs`,
+removed after prom 0.16, spec/typed.md §6.62) did before it; the loading of
+a project in `src/project.rs`, printing in `src/check_json.rs`. When it
+changes, this file changes with it.
 
 ## 1. Output
 
@@ -156,20 +158,21 @@ The document is deterministic: the same project gives the same bytes.
 over time. Tools, editors included, should match on `code` and on the
 position, never on the text.
 
-The checker written in prom (`selfhost/`) is compared with this command
-as follows, by `tests/selfhost_checker.rs` and by
-`prom check --selfhost=compare` (`core.md` §10), which runs both on any
-project. Since milestone M6 its document is whole: the syntax errors come
-from the lexer and the parser written in prom too, and only the problems
-found while loading the project (E0200, E0205, E0209) come from Rust.
+The checker written in prom (`selfhost/`) was compared with the Rust
+checker as follows, by `tests/selfhost_checker.rs` and by
+`prom check --selfhost=compare`, until the Rust one was removed; since,
+`tests/selfhost_checker.rs` compares it with the documents the Rust checker
+gave (`tests/fixtures/golden/checker.txt`). Since milestone M6 its document
+is whole: the syntax errors come from the lexer and the parser written in
+prom too, and only the problems found while loading the project (E0200,
+E0205, E0209) come from Rust.
 
 - **Compared:** the whole document. For each diagnostic, `severity`,
   `code`, `file`, `line`, `col`, `end_line` and `end_col`, as a list in the
   order of §4, and its `message`, `label` and `notes`; and the whole of
   `has_config`, `errors`, `warnings` and `modules`. The prom checker prints
-  the same words, because that is what people see. A change of wording in
-  the Rust checker is still not a breaking change; the prom checker follows
-  it, and the comparison shows where it has not yet.
+  the same words, because that is what people see. A change of wording is
+  still not a breaking change.
 - **Not compared:** `root`, which depends on the folder the command is run
   from; both checkers are given the same.
 

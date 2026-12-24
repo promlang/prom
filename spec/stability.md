@@ -79,9 +79,10 @@ The codes are listed in [errors.md](errors.md).
 ### 2.4. `prom tokens`, `prom ast` and `prom check --json`
 
 The JSON formats of [tokens.md](tokens.md), [ast.md](ast.md) and
-[diagnostics.md](diagnostics.md) are **reference formats**: they describe
+[diagnostics.md](diagnostics.md) are **reference formats**: they described
 the Rust lexer, parser and checker so that the lexer, parser and checker
-written in prom (`selfhost/`) can be checked against them. They follow the
+written in prom (`selfhost/`) could be checked against them, and describe
+those written in prom since the Rust ones were removed (after prom 0.16). They follow the
 implementation, odd corners included. In `prom check --json`, the codes keep
 the promise of §2.3; the wording of messages does not.
 
@@ -225,9 +226,9 @@ input, question, variable, field, type or choice, as a value, or at the start
 of a line. The error is E0102, with a message that says the word is reserved
 for future use.
 
-**How it is enforced.** Reserved words are `keyword` tokens in the Rust lexer
-(`src/lexer.rs`) and in the lexer written in prom (`selfhost/lexer.prom`),
-which agree token for token (`tests/selfhost.rs`). Giving one of them a
+**How it is enforced.** Reserved words are `keyword` tokens in the lexer
+written in prom (`selfhost/lexer.prom`), as they were in the Rust lexer,
+whose tokens it gives token for token (`tests/selfhost.rs`). Giving one of them a
 meaning later therefore changes no token, only the parser. Reserving them in
 the documentation only was considered and rejected: a program could then use
 `wait` as a name in 0.1 and break when `wait` became a keyword, which is the

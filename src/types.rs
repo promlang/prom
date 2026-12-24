@@ -1,7 +1,7 @@
 //! The types the checker gives the rest of prom (spec/typed.md §2.1).
 //!
-//! The checker (`crate::check`) works out a type for every expression it
-//! looks at; [`Types`] keeps them, so that lowering (`crate::runtime`) does
+//! The checker written in prom (`selfhost/checker.prom`, read by
+//! `crate::prom_types`) works out a type for every expression it looks at; [`Types`] keeps them, so that lowering (`crate::runtime`) does
 //! not infer types again:
 //!
 //! - a **type table**: every type met in the project, interned, so a

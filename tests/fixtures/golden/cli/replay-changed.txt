@@ -1,0 +1,7 @@
+exit Some(1)
+--- stdout
+hi?
+--- stderr
+replay .prom-traces/shout.json: shout.prom, flow main (no AI calls)
+note: the program changed since this trace was recorded (/helper); the questions asked are the same
+outcome differs: recorded finished with "hi!", now finished with "hi?"

@@ -3,15 +3,15 @@
 //!
 //! `selfhost/checker.prom`, asked with `project.typing`, writes down, flow
 //! by flow, the type of every value it types, in the order the Rust
-//! checker (`crate::check`) types them, as `typing` (`checked.typing`):
+//! checker typed them (until prom 0.16), as `typing` (`checked.typing`):
 //! for each value where it starts and ends in its file and its type, as the
 //! prom checker writes types (`list of text`, `record /billing ticket 3`,
 //! `one of 5:12\u{1}yes\u{1}no`, ...); the answer type of each `ask`; the
 //! type of each input and of what the flow gives; whether a value that may
 //! be missing is used unchecked in it (W0280); and the fields of every
 //! record type and option. [`types`] reads that into the [`Types`] the Rust
-//! checker records (`check::types`), the same calls in the same order, so
-//! the table is the same, id for id: each value found among the trees of
+//! checker recorded, the same calls in the same order, so the table is the
+//! same, id for id, as it was then: each value found among the trees of
 //! the project by where it starts and ends, each type interned, inner
 //! types first, a record's fields after it, and each flow finished
 //! ([`Types::finish_flow`]: definite assignment and the joins of its
@@ -550,23 +550,6 @@ impl<'p> Replay<'p, '_> {
     }
 }
 
-/// The AI of lowering: it never asks.
-#[cfg(not(target_arch = "wasm32"))]
-struct NoAi;
-
-#[cfg(not(target_arch = "wasm32"))]
-impl crate::runtime::Ai for NoAi {
-    fn ask(
-        &self,
-        req: &crate::runtime::AskRequest,
-    ) -> Result<crate::runtime::Answer, crate::runtime::Halt> {
-        Err(crate::runtime::Halt::Error(format!(
-            "lowering asked the AI ({})",
-            req.key.step
-        )))
-    }
-}
-
 /// The types lowering takes for the project of an executable made by `prom
 /// build` (spec/typed.md §6.58): read from what the prom checker gave when
 /// it was built, which the executable carries ([`Shapes::give_typing`]).
@@ -588,82 +571,9 @@ pub(crate) fn carried(p: &Project) -> Types {
     }
 }
 
-/// `--selfhost=compare` (spec/typed.md §6.56): the types the Rust checker
-/// works out for `project` (`check::types`) against those the prom checker
-/// gave it (kept by `crate::selfhost::load_typed_then`), then the project
-/// lowered with each, the dynamic engines' IR and the typed engines' TIR.
-/// Gives what differs, nothing when nothing does, and a line on what was
-/// compared. The prom checker's types are kept by the project after.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn compare(project: &mut Project) -> (Vec<String>, String) {
-    // What the prom checker gave stays with the project, for `prom build`
-    // to carry into the executable (spec/typed.md §6.58).
-    let prom = match project.shapes.typing_now().map(|t| types(project, &t)) {
-        Some(Ok(t)) => t,
-        Some(Err(e)) => return (vec![format!("  the types: {e}")], String::new()),
-        None => {
-            return (
-                vec!["  the types: the prom checker gave none".into()],
-                String::new(),
-            );
-        }
-    };
-    let rust = crate::check::types(project);
-    let n_types = prom.len();
-    let mut out = differences(project, &rust, &prom);
-    let same_table = same_table(&rust, &prom);
-    let dumps = |p: &Project| {
-        let rt = crate::runtime::Runtime::new(p, &NoAi);
-        let ir = rt.ir_dump();
-        let (tir, raw) = rt.tir_compare_dump();
-        (ir, tir, raw)
-    };
-    project.shapes.set_checked(rust);
-    let (ir_r, tir_r, raw_r) = dumps(project);
-    let rust = project.shapes.take_checked();
-    project.shapes.set_checked(prom);
-    let (ir_p, tir_p, raw_p) = dumps(project);
-    drop(rust);
-    for (what, a, b) in [
-        ("the IR of the dynamic engines", &ir_r, &ir_p),
-        ("the TIR of the typed engines", &tir_r, &tir_p),
-    ] {
-        if let Some(d) = first_difference(a, b) {
-            out.push(format!("  {what}:\n{d}"));
-        }
-    }
-    if same_table && let Some(d) = first_difference(&raw_r, &raw_p) {
-        out.push(format!("  the TIR of the typed engines, by type id:\n{d}"));
-    }
-    if !same_table {
-        out.push("  the types: the two tables of types are not the same, id for id".into());
-    }
-    let flows: usize = project
-        .modules
-        .iter()
-        .map(|m| {
-            m.ast
-                .decls
-                .iter()
-                .filter(|d| matches!(d, Decl::Flow(_)))
-                .count()
-        })
-        .sum();
-    let lines = |s: &str| s.lines().count();
-    let summary = format!(
-        "{} type{}, {flows} flow{}, {} lines of IR and {} of TIR",
-        n_types,
-        if n_types == 1 { "" } else { "s" },
-        if flows == 1 { "" } else { "s" },
-        lines(&ir_p),
-        lines(&tir_p)
-    );
-    (out, summary)
-}
-
 /// Whether two tables of types are the same, id for id, with the same
 /// fields and options.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(test)]
 pub(crate) fn same_table(a: &Types, b: &Types) -> bool {
     a.len() == b.len()
         && (0..a.len()).all(|i| a.get(TypeId(i as u32)) == b.get(TypeId(i as u32)))
@@ -671,32 +581,10 @@ pub(crate) fn same_table(a: &Types, b: &Types) -> bool {
         && a.all_variants() == b.all_variants()
 }
 
-/// The first line where `a` (Rust's) and `b` (prom's) differ, with the
-/// lines around it; `None` when they are the same.
-#[cfg(not(target_arch = "wasm32"))]
-fn first_difference(a: &str, b: &str) -> Option<String> {
-    if a == b {
-        return None;
-    }
-    let (a, b): (Vec<&str>, Vec<&str>) = (a.lines().collect(), b.lines().collect());
-    let at = (0..a.len().max(b.len()))
-        .find(|&i| a.get(i) != b.get(i))
-        .unwrap_or(0);
-    let around = |lines: &[&str]| {
-        let from = at.saturating_sub(4).min(lines.len());
-        lines[from..(at + 3).min(lines.len())].join("\n")
-    };
-    Some(format!(
-        "      rust:\n{}\n      prom:\n{}",
-        around(&a),
-        around(&b)
-    ))
-}
-
-/// What differs between the types of the Rust checker (`a`) and of the
-/// prom checker (`b`) for `p`: of each value, `ask` and flow, at most 20
-/// lines, each where it is.
-#[cfg(not(target_arch = "wasm32"))]
+/// What differs between two tables of types for `p`, `a` (the one wanted)
+/// and `b`: of each value, `ask` and flow, at most 20 lines, each where it
+/// is.
+#[cfg(test)]
 pub(crate) fn differences(p: &Project, a: &Types, b: &Types) -> Vec<String> {
     let mut lines = vec![];
     let mut count = 0usize;
@@ -721,7 +609,7 @@ pub(crate) fn differences(p: &Project, a: &Types, b: &Types) -> Vec<String> {
                         let (x, y) = (show(a, a.ask(q)), show(b, b.ask(q)));
                         if x != y {
                             asked.push(format!(
-                                "    {} the answer of `ask {}`: rust {x}, prom {y}",
+                                "    {} the answer of `ask {}`: want {x}, got {y}",
                                 place(q.name.span.start),
                                 q.name.name
                             ));
@@ -734,7 +622,7 @@ pub(crate) fn differences(p: &Project, a: &Types, b: &Types) -> Vec<String> {
                         let text = &source.text[e.span.start as usize..e.span.end as usize];
                         let text: String = text.chars().take(40).collect();
                         found.push(format!(
-                            "    {} `{}`: rust {x}, prom {y}",
+                            "    {} `{}`: want {x}, got {y}",
                             place(e.span.start),
                             text.replace('\n', " ")
                         ));
@@ -766,7 +654,7 @@ pub(crate) fn differences(p: &Project, a: &Types, b: &Types) -> Vec<String> {
             let (x, y) = (flow(a), flow(b));
             if x != y {
                 found.push(format!(
-                    "    flow {}:\n      rust:{x}\n      prom:{y}",
+                    "    flow {}:\n      want:{x}\n      got:{y}",
                     f.name.name
                 ));
             }

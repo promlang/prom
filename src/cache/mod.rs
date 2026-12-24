@@ -42,7 +42,6 @@ pub(crate) mod value_codec;
 use crate::ast::File;
 use crate::diag::Diagnostic;
 use crate::span::FileId;
-use crate::{lexer, parser};
 use bytes::{FNV_START, fnv, sum};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -66,23 +65,9 @@ pub fn build_key() -> String {
 pub type Parsed = (Arc<File>, Vec<Diagnostic>);
 
 /// Read a file with the lexer and the parser written in prom, without a
-/// cache (spec/typed.md §6.60), the browser playground included (§6.59);
-/// with the Rust ones while prom is built, where nothing reads a file this
-/// way (they stop the build if it does).
+/// cache (spec/typed.md §6.60), the browser playground included (§6.59).
 pub fn parse(file: FileId, text: &str) -> (File, Vec<Diagnostic>) {
-    #[cfg(not(prom_stage0))]
-    return crate::selfhost::parse(file, text);
-    #[cfg(prom_stage0)]
-    return parse_rust(file, text);
-}
-
-/// Read a file with the Rust lexer and parser, without a cache:
-/// `--rust-frontend`, kept for one release (spec/typed.md §6.60).
-pub fn parse_rust(file: FileId, text: &str) -> (File, Vec<Diagnostic>) {
-    let (tokens, mut diags) = lexer::lex(file, text);
-    let (ast, mut more) = parser::parse(tokens);
-    diags.append(&mut more);
-    (ast, diags)
+    crate::selfhost::parse(file, text)
 }
 
 enum Mode {
@@ -96,10 +81,6 @@ enum Mode {
 /// Where the trees of files are kept between reads; see the module.
 pub struct ParseCache {
     mode: Mode,
-    /// Files are read with the Rust lexer and parser ([`parse_rust`],
-    /// [`ParseCache::rust`]), else with the ones written in prom
-    /// ([`parse`]).
-    rust: bool,
     /// The key of entries on disk; [`build_key`] but in tests.
     key: String,
     memory: Mutex<HashMap<(u64, FileId), MemoryEntry>>,
@@ -124,29 +105,10 @@ impl ParseCache {
     fn new(mode: Mode) -> Self {
         ParseCache {
             mode,
-            rust: false,
             key: build_key(),
             memory: Mutex::default(),
             hits: AtomicUsize::new(0),
             misses: AtomicUsize::new(0),
-        }
-    }
-
-    /// The same cache, reading files with the Rust lexer and parser:
-    /// `--rust-frontend` and `PROM_FRONTEND=rust`, kept for one release
-    /// (spec/typed.md §6.60). Its entries on disk are kept apart from those
-    /// of the parser written in prom.
-    pub fn rust(mut self) -> Self {
-        self.rust = true;
-        self.key.push_str(" rust");
-        self
-    }
-
-    /// A file's tree and syntax errors, read by this cache's parser.
-    fn read(&self, file: FileId, text: &str) -> (File, Vec<Diagnostic>) {
-        match self.rust {
-            true => parse_rust(file, text),
-            false => parse(file, text),
         }
     }
 
@@ -204,7 +166,7 @@ impl ParseCache {
     pub fn parse(&self, root: &Path, file: FileId, text: &str) -> Parsed {
         match self.mode {
             Mode::Off => {
-                let (ast, diags) = self.read(file, text);
+                let (ast, diags) = parse(file, text);
                 (Arc::new(ast), diags)
             }
             Mode::Memory => self.in_memory(file, text),
@@ -266,7 +228,7 @@ impl ParseCache {
         }
         drop(memory);
         self.misses.fetch_add(1, Ordering::Relaxed);
-        let (ast, diags) = self.read(file, text);
+        let (ast, diags) = parse(file, text);
         let parsed = (Arc::new(ast), diags);
         let entry = MemoryEntry {
             text: text.to_string(),
@@ -366,7 +328,7 @@ impl ParseCache {
             return (Arc::new(ast), diags);
         }
         self.misses.fetch_add(1, Ordering::Relaxed);
-        let (ast, diags) = self.read(file, text);
+        let (ast, diags) = parse(file, text);
         if let Some(payload) = ast_codec::encode(file, &ast, &diags) {
             write_entry(&path, &self.key, text, &payload);
         }

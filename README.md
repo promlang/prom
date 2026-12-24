@@ -72,7 +72,7 @@ Phase 1. The first compiler and runtime are written in Rust, until prom can comp
 | M3 | Advanced deterministic features a compiler needs: text functions, maps, recursion, reading files |
 | M4 | Lexer and parser written in prom, checked against the Rust version on every fixture |
 | M5 | Checker written in prom; Rust stays as the runtime kernel ✓ (`selfhost/`: gives the same `prom check --json` document as the Rust checker on every fixture; `prom check` still runs the Rust one) |
-| M6 | `prom check --selfhost` ✓: the lexer, parser and checker written in prom are built into `prom` and check any project, syntax errors included, with the same output and exit code as `prom check`; `--selfhost=compare` runs both and prints any difference (CI runs it on every example and on `selfhost/`). Since M9 T55 the front end written in prom is the default for every command that reads a program; the Rust one stays one release behind `--rust-frontend` |
+| M6 | `prom check --selfhost` ✓: the lexer, parser and checker written in prom are built into `prom` and check any project, syntax errors included, with the same output and exit code as `prom check`; `--selfhost=compare` runs both and prints any difference (CI runs it on every example and on `selfhost/`). Since M9 T55 the front end written in prom is the default for every command that reads a program, and since M9 T62 the only one: the Rust lexer, parser and checker are gone |
 | M9 | Typed compilation ([spec/typed.md](spec/typed.md)): flows lowered to a typed IR with fixed layouts and moves, run as machine code (Cranelift) or on a typed virtual machine; the typed engines are the default ✓ (`prom check --selfhost --no-cache selfhost`: 0.21 s on the old virtual machine, now 0.09 s on native code, which the release binaries use on every platform, and 0.16 s on the typed virtual machine); reuse and inlining next |
 
 Trace and replay ([spec/trace.md](spec/trace.md)) are in place: `prom run` saves a trace of each run, `prom replay` reproduces it without the AI.
@@ -131,7 +131,7 @@ project examples/support (prom.toml)
 ok: 0 errors, 0 warnings
 ```
 
-`prom check`, `run`, `test`, `serve`, `replay`, `build` and the editor server read and check programs with the lexer, parser and checker written in prom ([`selfhost/`](selfhost/), compiled into `prom` when it is built). The Rust ones give exactly the same output and are kept for one release as a fallback (add `--rust-frontend`, or set `PROM_FRONTEND=rust`); the release after that removes them ([spec/typed.md](spec/typed.md) §6.55).
+Every command that reads a program (`prom check`, `run`, `test`, `serve`, `replay`, `build`, `fmt`, `tokens`, `ast` and the editor server) reads and checks it with the lexer, parser and checker written in prom ([`selfhost/`](selfhost/), compiled into `prom` when it is built). The Rust lexer, parser and checker they replaced, with exactly the same output, were removed after prom 0.16, with `--rust-frontend` and `PROM_FRONTEND` ([spec/typed.md](spec/typed.md) §6.62).
 
 `prom check` never calls the AI and never reads prompt text. It checks the structure: names and types, whether modules and documents can be found, whether `when` handles every answer, whether every path through a flow ends, whether optional values are checked before use, and whether tests refer to real questions. Error codes are listed in [`spec/errors.md`](spec/errors.md). `prom check --json` prints the same problems and summary as one JSON document for tools ([`spec/diagnostics.md`](spec/diagnostics.md)).
 

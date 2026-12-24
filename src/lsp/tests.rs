@@ -403,8 +403,8 @@ fn uris() {
 }
 
 /// Time to check the selfhost project again after an edit to
-/// `selfhost/parser.prom`, the largest prom file in the repository. Ignored
-/// by default; run it in a release build:
+/// `selfhost/parser.prom`, the largest prom file in the repository, and to
+/// answer about it. Ignored by default; run it in a release build:
 ///
 /// ```sh
 /// cargo test --release --lib lsp::tests::recheck_latency -- --ignored --nocapture
@@ -413,17 +413,25 @@ fn uris() {
 #[ignore]
 fn recheck_latency() {
     let path = canonical(&repo().join("selfhost/parser.prom"));
-    let text = std::fs::read_to_string(&path).unwrap() + "\n# edited\n";
-    let overlay = |p: &Path| (p == path).then(|| text.clone());
+    let text = std::fs::read_to_string(&path).unwrap();
     let root = canonical(&repo().join("selfhost"));
+    let mut session = Session::new();
+    let none = |_: &Path| None;
+    analyze_selfhost(&root, &none, &mut session).unwrap();
     let mut best = Duration::MAX;
-    for _ in 0..10 {
+    for k in 1..=10 {
+        let edited = format!("{text}\n# edited {}\n", "x".repeat(k));
+        let overlay = |p: &Path| (p == path).then(|| edited.clone());
         let t = std::time::Instant::now();
-        let a = analyze(&root, &overlay);
+        let a = analyze_selfhost(&root, &overlay, &mut session).unwrap();
         best = best.min(t.elapsed());
-        assert!(a.diags.is_empty(), "{:?}", a.diags);
+        assert!(
+            a.diags.iter().all(|d| d.severity == Severity::Warning),
+            "{:?}",
+            a.diags
+        );
     }
-    let a = analyze(&root, &overlay);
+    let a = analyze_selfhost(&root, &none, &mut session).unwrap();
     let m = a
         .project
         .modules
@@ -485,12 +493,11 @@ fn long_file(lines: usize) -> String {
     s
 }
 
-/// Time to check a file again after a keystroke with the front end written
-/// in prom (`prom lsp --selfhost`), next to the Rust one: a lone file of
-/// 2,000 lines, and `selfhost/parser.prom` (2,061 lines) in the selfhost
-/// project (8 files, 7,200 lines). Each keystroke changes the file, so the
-/// prom parser reads it again; the other files are kept. Ignored by
-/// default; run it in a release build:
+/// Time to check a file again after a keystroke: a lone file of 2,000
+/// lines, and `selfhost/parser.prom` (2,061 lines) in the selfhost project
+/// (8 files, 7,200 lines). Each keystroke changes the file, so the prom
+/// parser reads it again; the other files are kept. Ignored by default;
+/// run it in a release build:
 ///
 /// ```sh
 /// cargo test --release --lib lsp::tests::recheck_latency_selfhost -- --ignored --nocapture
@@ -511,37 +518,29 @@ fn recheck_latency_selfhost() {
         let text = std::fs::read_to_string(&path).unwrap();
         let typed = |k: usize| format!("{text}\n# typed {}\n", "x".repeat(k));
         let none = |_: &Path| None;
-        let warm = analyze(&target, &none);
+        let mut session = Session::new();
+        let t = std::time::Instant::now();
+        let warm = analyze_selfhost(&target, &none, &mut session).unwrap();
+        let first = t.elapsed();
         assert!(
             warm.diags.iter().all(|d| d.severity == Severity::Warning),
             "{:?}",
             warm.diags
         );
-        let cache = ParseCache::memory();
-        let mut session = Session::new();
-        let t = std::time::Instant::now();
-        analyze_selfhost(&target, &none, &mut session).unwrap();
-        let first = t.elapsed();
-        let (mut rust, mut prom) = (vec![], vec![]);
+        let mut prom = vec![];
         for k in 1..=5 {
             let text = typed(k);
             let overlay = |p: &Path| (p == path).then(|| text.clone());
             let t = std::time::Instant::now();
-            let want = analyze_cached(&target, &overlay, &cache);
-            rust.push(t.elapsed());
-            let t = std::time::Instant::now();
-            let got = analyze_selfhost(&target, &overlay, &mut session).unwrap();
+            analyze_selfhost(&target, &overlay, &mut session).unwrap();
             prom.push(t.elapsed());
-            assert_same(&want, &got, &path.display().to_string());
         }
-        rust.sort();
         prom.sort();
         println!(
-            "{} ({} lines, {} in the project): per keystroke, Rust front end {:?} (median of 5), front end written in prom {:?} (median of 5; first check {first:?})",
+            "{} ({} lines, {} in the project): per keystroke {:?} (median of 5; first check {first:?})",
             path.file_name().unwrap().to_string_lossy(),
             text.lines().count(),
             plural_files(warm.project.modules.len()),
-            rust[2],
             prom[2],
         );
     }
@@ -556,43 +555,56 @@ fn plural_files(n: usize) -> String {
     }
 }
 
-/// Whether two analyses of a project, by two front ends, report and show
-/// the same: each problem with its place, the modules in focus, and the
-/// tree of every module (span for span) of a file without syntax errors.
-fn assert_same(want: &Analysis, got: &Analysis, what: &str) {
-    let lines = |a: &Analysis| {
-        let mut out: Vec<String> = a
-            .diags
-            .iter()
-            .map(|d| {
-                format!(
-                    "{:?} {} {:?} {} {:?} {:?}",
-                    d.severity, d.code, d.span, d.message, d.label, d.notes
-                )
-            })
-            .collect();
-        out.sort();
-        out
-    };
-    assert_eq!(lines(want), lines(got), "problems of {what}");
-    assert_eq!(want.focus, got.focus, "focus of {what}");
-    let syntax: HashSet<FileId> = want
+/// A tree as kept: a hash of its encoding (`crate::cache::same_tree`
+/// compares two the same way).
+fn tree_hash(file: FileId, tree: &crate::ast::File) -> String {
+    match crate::cache::ast_codec::encode(file, tree, &[]) {
+        Some(bytes) => crate::test_common::fnv128(&bytes),
+        None => "no encoding".into(),
+    }
+}
+
+/// An analysis of a project as kept in `tests/fixtures/golden/lsp.txt`:
+/// each problem with its place, the modules in focus, and the tree of every
+/// module of a file without syntax errors (as a hash of its encoding).
+fn shown(a: &Analysis) -> String {
+    let mut problems: Vec<String> = a
+        .diags
+        .iter()
+        .map(|d| {
+            format!(
+                "{:?} {} {:?} {} {:?} {:?}",
+                d.severity, d.code, d.span, d.message, d.label, d.notes
+            )
+        })
+        .collect();
+    problems.sort();
+    let syntax: HashSet<FileId> = a
         .diags
         .iter()
         .filter(|d| d.code < "E0100")
         .map(|d| d.span.file)
         .collect();
-    assert_eq!(want.project.modules.len(), got.project.modules.len());
-    for (a, b) in want.project.modules.iter().zip(&got.project.modules) {
-        assert_eq!(a.path, b.path, "{what}");
-        if !syntax.contains(&a.file) {
-            assert!(
-                crate::cache::same_tree(a.file, &a.ast, &b.ast),
-                "the trees of {} differ in {what}",
-                a.path.display()
-            );
-        }
+    let mut focus: Option<Vec<usize>> = a.focus.as_ref().map(|f| f.iter().copied().collect());
+    if let Some(f) = &mut focus {
+        f.sort();
     }
+    let mut out = format!("{}\nfocus {focus:?}\n", problems.join("\n"));
+    for m in &a.project.modules {
+        let tree = match syntax.contains(&m.file) {
+            true => "syntax errors".to_string(),
+            false => tree_hash(m.file, &m.ast),
+        };
+        out.push_str(&format!("{} {:?} {tree}\n", m.rel, m.file));
+    }
+    out
+}
+
+/// Compares what each case gives with `tests/fixtures/golden/<file>`: what
+/// the Rust lexer, parser and checker gave (`crate::test_common::golden_hashes`).
+fn kept(file: &str, cases: &[(String, String)]) {
+    let failures = crate::test_common::golden_hashes(file, cases);
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 
 /// A folder of its own under the system's temporary folder, with `files`.
@@ -605,9 +617,10 @@ fn scratch(name: &str, files: &[(&str, &str)]) -> crate::test_temp::TempDir {
     dir.at(canonical)
 }
 
-/// `prom lsp --selfhost` sees what `prom lsp` sees: the same problems at
-/// the same places, the same modules in focus and the same trees, on every
-/// example, on a lone file, and on unsaved text with errors, half typed.
+/// `prom lsp` sees what it saw with the Rust front end: the same problems
+/// at the same places, the same modules in focus and the same trees, on
+/// every example, on a lone file, and on unsaved text with errors, half
+/// typed.
 #[test]
 fn the_front_end_written_in_prom_sees_the_same() {
     let mut session = Session::new();
@@ -619,10 +632,11 @@ fn the_front_end_written_in_prom_sees_the_same() {
         .filter(|p| p.is_dir())
         .collect();
     targets.sort();
+    let mut cases = vec![];
     for target in &targets {
-        let want = analyze(target, &none);
         let got = analyze_selfhost(target, &none, &mut session).unwrap();
-        assert_same(&want, &got, &target.display().to_string());
+        let name = target.file_name().unwrap().to_string_lossy();
+        cases.push((format!("examples/{name}"), shown(&got)));
     }
 
     let dir = scratch(
@@ -645,29 +659,24 @@ fn the_front_end_written_in_prom_sees_the_same() {
     let main = dir.join("main.prom");
     let text = std::fs::read_to_string(&main).unwrap();
     // The lone-file rule: main.prom and what it uses, not broken.prom.
-    let want = analyze(&main, &none);
     let got = analyze_selfhost(&main, &none, &mut session).unwrap();
-    assert_eq!(want.focus.as_ref().map(HashSet::len), Some(2));
-    assert_same(&want, &got, "main.prom");
+    assert_eq!(got.focus.as_ref().map(HashSet::len), Some(2));
+    cases.push(("main.prom".into(), shown(&got)));
     // Unsaved text, cut at many places, as while it is being typed.
     for cut in (0..=text.len()).step_by(7) {
         let typed = format!("{}\n    set x to helper.\n", &text[..cut]);
         let overlay = |p: &Path| (p == main).then(|| typed.clone());
-        let want = analyze(&main, &overlay);
         let got = analyze_selfhost(&main, &overlay, &mut session).unwrap();
-        assert_same(&want, &got, &format!("main.prom cut at {cut}:\n{typed}"));
+        cases.push((format!("main.prom cut at {cut}"), shown(&got)));
     }
     let _ = std::fs::remove_dir_all(&dir);
+    kept("lsp-analyses.txt", &cases);
 }
 
-/// What a server publishes for the same edits, with and without
-/// `--selfhost`.
-fn published(selfhost: bool, dir: &Path, edits: &[(&str, &str)]) -> Vec<Value> {
-    let mut server = Server {
-        cache: ParseCache::memory(),
-        selfhost: selfhost.then(Session::new),
-        ..Server::default()
-    };
+/// What a server publishes for edits of the files of `dir`, one after the
+/// other, with `dir`'s address written `<dir>`.
+fn published(dir: &Path, edits: &[(&str, &str)]) -> String {
+    let mut server = Server::default();
     let mut out = vec![];
     let uri = |name: &str| path_to_uri(&dir.join(name)).unwrap().as_str().to_string();
     let mut opened = HashSet::new();
@@ -691,13 +700,16 @@ fn published(selfhost: bool, dir: &Path, edits: &[(&str, &str)]) -> Vec<Value> {
         params.sort_by_key(|p| p["uri"].to_string());
         out.extend(params);
     }
-    out
+    let base = path_to_uri(dir).unwrap().as_str().to_string();
+    serde_json::to_string_pretty(&out)
+        .unwrap()
+        .replace(&base, "<dir>")
 }
 
-/// A server started with `--selfhost` publishes exactly what one without
-/// it publishes, edit after edit.
+/// A server publishes what it published with the Rust front end, edit
+/// after edit.
 #[test]
-fn a_server_with_the_front_end_written_in_prom_publishes_the_same() {
+fn a_server_publishes_what_it_did() {
     let main = "flow main message as text, gives text:\n    finish with message\n";
     let other =
         "flow other message as text, gives text:\n    set r to run main.main\n    finish with r\n";
@@ -722,28 +734,23 @@ fn a_server_with_the_front_end_written_in_prom_publishes_the_same() {
         ("main.prom", main),
         ("other.prom", other),
     ];
-    let want = published(false, &dir, &edits);
-    let got = published(true, &dir, &edits);
-    assert!(
-        want.iter()
-            .any(|p| p["diagnostics"].as_array().is_some_and(|d| !d.is_empty())),
-        "{want:?}"
-    );
-    assert_eq!(want, got);
+    let got = published(&dir, &edits);
+    assert!(got.contains("\"code\""), "{got}");
     let _ = std::fs::remove_dir_all(&dir);
+    kept("lsp-published.txt", &[("support edits".into(), got)]);
 }
 
 /// While a file is being typed it has syntax errors, and the editor still
 /// shows names, definitions and completions from its tree: the prom
-/// parser's tree of such a file, the default since spec/typed.md §6.55, is
-/// the Rust parser's, cut at many places and left open in several ways.
+/// parser's tree of such a file is the Rust parser's, cut at many places
+/// and left open in several ways.
 #[test]
 fn half_typed_files_have_the_rust_parsers_trees() {
     let mut session = Session::new();
     let text = std::fs::read_to_string(repo().join("examples/shop/shop.prom")).unwrap();
     let dir = scratch("half-typed", &[("shop.prom", text.as_str())]);
     let main = dir.join("shop.prom");
-    let mut tried = 0;
+    let mut cases = vec![];
     for cut in (0..=text.len())
         .step_by(23)
         .filter(|c| text.is_char_boundary(*c))
@@ -751,18 +758,15 @@ fn half_typed_files_have_the_rust_parsers_trees() {
         for ending in ["", "\n  set \"open\n", " @ (\n"] {
             let typed = format!("{}{ending}", &text[..cut]);
             let overlay = |p: &Path| (p == main).then(|| typed.clone());
-            let want = analyze(&main, &overlay);
             let got = analyze_selfhost(&main, &overlay, &mut session).unwrap();
-            let at = |a: &Analysis| a.project.modules.iter().position(|m| m.path == main);
-            let a = &want.project.modules[at(&want).unwrap()];
-            let b = &got.project.modules[at(&got).unwrap()];
-            assert!(
-                crate::cache::same_tree(a.file, &a.ast, &b.ast),
-                "cut at {cut}, then {ending:?}"
-            );
-            tried += 1;
+            let m = got.project.modules.iter().find(|m| m.path == main).unwrap();
+            cases.push((
+                format!("cut at {cut}, then {ending:?}"),
+                tree_hash(m.file, &m.ast),
+            ));
         }
     }
-    assert!(tried > 100, "{tried}");
+    assert!(cases.len() > 100, "{}", cases.len());
     let _ = std::fs::remove_dir_all(&dir);
+    kept("lsp-trees.txt", &cases);
 }

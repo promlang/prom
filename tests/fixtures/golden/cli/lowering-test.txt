@@ -1,0 +1,8 @@
+exit Some(0)
+--- stdout
+prom test (offline: questions without `pretend` are skipped)
+pass price questions are answered from the price list  /shop
+pass orders are read back with a total  /shop
+pass anything else goes to a person  /shop
+3 passed, 0 failed, 0 skipped
+--- stderr
