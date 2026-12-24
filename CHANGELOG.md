@@ -6,6 +6,35 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-24
+
+M9 is done: prom reads its programs only with the front end written in
+prom. The Rust lexer, parser and checker are deleted (8,825 lines of
+Rust), and `--rust-frontend` and `--selfhost=compare` are now refused.
+Every command, `prom fmt` included, reads, checks and formats with the
+lexer, parser and checker of `selfhost/`, with the same output, and even
+building prom no longer needs a Rust front end: the selfhost programs are
+compiled by themselves, starting from a seed kept in the repository. The
+browser playground runs the same front end, on the typed VM, after a fix
+to the typed VM in WebAssembly (pointers and texts were laid out wrong
+there, so the playground could give wrong answers); its first Check is
+about six times faster (about 40 ms instead of 215 in Node) and its module
+is 12% smaller (2.9 MB). `prom fmt --check selfhost/` takes about 54 ms
+where 0.16.0 took 102. On Apple M1 Max, alternated with 0.16.0 in the same
+minutes (best / median): `prom check examples/shop` takes 5.0 / 5.6 ms,
+against 4.8 / 5.5 ms, and `prom check --no-cache selfhost` 23.7 / 24.5 ms,
+against 23.6 / 24.3 ms: the same within the noise. Program runs are within
+1% of 0.16.0 on `native` and `vm`, the default engines, but for `tables`
+on `native`, 2% slower. A few rows of the other engines are slower and
+stayed slower when alternated: `fib` on `tree` +6%, `tables` on
+`native-dyn` +4%, `loops` on `vm-dyn` +4%, `descend` on `tree` +2%; their
+cause is not known yet. The recorded run
+(`bench/results/0.17.0-darwin-arm64.json`, load average 8 to 10) puts
+`scan` on `native` 10% and `startup` on `native` 5% slower and the
+selfhost check 4% slower, but alternated runs put them within 1% of
+0.16.0 (`startup` 3% faster): the machine was busy. The binary is 0.4 MB
+smaller (12.2 MB).
+
 ### Fixed
 
 - The typed VM gave wrong answers, or crashed, in the browser playground
@@ -47,35 +76,30 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   line of its own, and fmt takes its tokens from the prom lexer. Its output
   is the same, byte for byte (tested on every `.prom` file of the
   repository and of v0.9.0, v0.12.0 and v0.15.0, on stdin, by file and by
-  folder); `prom fmt --rust-frontend` gives the Rust front end's for one
-  release. fmt now reads each file once, on several threads, and two slow
+  folder). fmt now reads each file once, on several threads, and two slow
   steps that had nothing to do with the front end are gone: `prom fmt
   --check selfhost/` takes about 54 ms where it took 114 (PROM-140, in
   part). With `PROM_NO_RUST_FRONTEND` set, reaching the Rust lexer, parser
-  or checker stops the process (tests use it). Nothing but
-  `--rust-frontend` uses them now, so they can be deleted (PROM-123).
-- The Rust lexer, parser and checker are ready to be deleted (PROM-142, M9
-  T60; spec/typed.md §6.60 lists every use left: `--rust-frontend` and
-  `prom fmt`). `prom tokens` and `prom ast` print what the lexer
-  and parser written in prom read, the same bytes as before on every `.prom`
-  file of the repository: what the Rust ones printed is kept in
-  `tests/fixtures/golden/` and tested against (`tests/golden.rs`), and
-  `--rust-frontend` prints the Rust ones' for one release. A build without
-  the `native` feature now reads and checks with the front end written in
-  prom too, on the typed virtual machine (whatever `PROM_ENGINE` says);
-  `prom check examples/shop` there takes about 9 ms where the Rust front
-  end took 4. A file read by the library (`project::load`, `from_memory`)
-  is read by the prom parser, and a project nothing else typed is lowered
-  with the prom checker's types; the selfhost programs made from their
-  trees are lowered with the types built into prom with them; `prom build
-  --rust-frontend` makes the same executable as `prom build` (it reads the
-  project with the front end written in prom: an executable never parses
-  or checks at start). Where the prom checker's types cannot be read (never,
-  but for a bug), the process now stops rather than taking the Rust
-  checker's. The tests that took the Rust front end as the reference
-  compare with what it gave, kept in `tests/fixtures/golden/`. A text that
-  runs on past a `\` at the end of its line (an error) now ends where the
-  lexer ends it in the prom parser's tree too.
+  or checker stopped the process (tests used it) until PROM-123 deleted
+  them (see Removed).
+- `prom tokens` and `prom ast` print what the lexer and parser written in
+  prom read (PROM-142, M9 T60; spec/typed.md §6.60), the same bytes as
+  before on every `.prom` file of the repository: what the Rust ones printed
+  is kept in `tests/fixtures/golden/` and tested against
+  (`tests/golden.rs`). A build without the `native` feature now reads and
+  checks with the front end written in prom too, on the typed virtual
+  machine (whatever `PROM_ENGINE` says); `prom check examples/shop` there
+  takes about 9 ms where the Rust front end took 4. A file read by the
+  library (`project::load`, `from_memory`) is read by the prom parser, and a
+  project nothing else typed is lowered with the prom checker's types; the
+  selfhost programs made from their trees are lowered with the types built
+  into prom with them; an executable `prom build` makes never parses or
+  checks at start. Where the prom checker's types cannot be read (never, but
+  for a bug), the process now stops rather than taking the Rust checker's.
+  The tests that took the Rust front end as the reference compare with what
+  it gave, kept in `tests/fixtures/golden/`. A text that runs on past a `\`
+  at the end of its line (an error) now ends where the lexer ends it in the
+  prom parser's tree too.
   The documents of a project are now in the order of their paths, so
   `prom check`'s note on two documents of one name (E0206) names them in
   the same order on every machine, not the order the file system lists
@@ -134,8 +158,9 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   engine); elsewhere nothing changes. `--selfhost=compare` on `run`,
   `test`, `replay`, `serve` and `build` now also compares the types of both
   checkers and the IR and TIR made with each; over every program of the
-  repository they are the same. `--rust-frontend` keeps the Rust checker's
-  types. The binary is 180 KB larger; no format of the cache changed.
+  repository they were the same (`--selfhost=compare` went with the Rust
+  front end: see Removed). The binary is 180 KB larger; no format of the
+  cache changed.
 - `prom fmt` and the executables `prom build` makes no longer run the Rust
   checker (PROM-139, M9 T58; spec/typed.md §6.58). `prom fmt` tells a list
   from text (`part`, `l[i]`) with the types of the checker written in prom,
@@ -147,11 +172,9 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
   its project (the trees, the flows each flow runs and the types), so it
   neither parses nor checks at start, and `--estimate` there follows the
   prom checker's calls; a start is the same or faster (5 ms less on the
-  7,300 lines of `selfhost/`). `--rust-frontend` (and
-  `PROM_FRONTEND=rust`) keeps the Rust checker for `fmt` and for `build`'s
-  executables, for one release. Binaries without the selfhost programs'
-  machine code and the browser playground keep the Rust front end for now,
-  and `prom tokens` and `prom ast` the Rust formats (§6.58 says why).
+  7,300 lines of `selfhost/`). The binaries without the selfhost programs'
+  machine code, the browser playground, `prom tokens` and `prom ast`
+  followed (PROM-141, PROM-142, above).
 
 ### Removed
 

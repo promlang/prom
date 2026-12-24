@@ -293,8 +293,8 @@ fn classify_line(tokens: &[Token], line: &[usize], out: &mut [Option<Class>]) {
 
     for i in 0..line.len() {
         let Some(w) = word(i) else { continue };
-        let prev = |n: usize| i.checked_sub(n).and_then(&tok);
-        let prev_word = |n: usize| i.checked_sub(n).and_then(&word);
+        let prev = |n: usize| i.checked_sub(n).and_then(tok);
+        let prev_word = |n: usize| i.checked_sub(n).and_then(word);
         let after_comma = prev(1) == Some(Tok::Sym(","));
         let yes = match w {
             // `message as text`, `use billing as b`

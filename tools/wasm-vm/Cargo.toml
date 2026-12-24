@@ -1,6 +1,6 @@
 [package]
 name = "prom-wasm-vm"
-version = "0.16.0"
+version = "0.17.0"
 edition = "2024"
 description = "Runs prom programs on one engine and prints what they give, to compare a WebAssembly build of the typed VM with a native one"
 license = "MIT OR Apache-2.0"

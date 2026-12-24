@@ -398,7 +398,7 @@ fn checker_timings() {
     // alone.
     let once = std::env::var("PROM_BENCH_READ_ONCE")
         .is_ok_and(|s| s == "1")
-        .then(&read_all);
+        .then(read_all);
     for _ in 0..runs {
         let project = input(once.clone().unwrap_or_else(&read_all));
         let started = Clock::now();

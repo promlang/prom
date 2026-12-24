@@ -498,7 +498,10 @@ fn the_front_end_written_in_prom_serves_the_same() {
         r.body
     };
     let want = listing(&[]);
-    let shown = serde_json::to_string_pretty(&want).unwrap();
+    // Without the version of prom, so a release does not change the hash.
+    let mut shown = want.clone();
+    shown.as_object_mut().unwrap().remove("prom");
+    let shown = serde_json::to_string_pretty(&shown).unwrap();
     let failures = common::golden_hashes("serve.txt", &[("support listing".into(), shown)]);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     assert_eq!(listing(&["--selfhost"]), want);
