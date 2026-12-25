@@ -6,6 +6,18 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ## [Unreleased]
 
+### Changed
+
+- The browser playground's module is 16% smaller (2.4 MB instead of 2.9;
+  732 KB instead of 809 compressed with brotli), and a part of the front
+  end written in prom that the playground never runs no longer makes it
+  larger (PROM-148; spec/typed.md §6.66). The module now has only the
+  flows of the selfhost programs that coloring and checking a file run,
+  and not the text of the selfhost sources, which it never read. With
+  `prom fmt` written in prom (PROM-147) it stays the same size, where it
+  grew by 13% before. Check, Test, the list of flows and the colors give
+  the same output as before.
+
 ### Fixed
 
 - `prom run` of a file with no errors, in a folder without `prom.toml`

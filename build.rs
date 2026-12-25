@@ -163,6 +163,11 @@ fn link_selfhost(root: &Path) {
         pointer_width: &var("CARGO_CFG_TARGET_POINTER_WIDTH"),
         endian: &var("CARGO_CFG_TARGET_ENDIAN"),
         debug_assertions: std::env::var_os("CARGO_CFG_DEBUG_ASSERTIONS").is_some(),
+        // The browser playground runs only some flows of the selfhost
+        // programs: its image has those and the flows they run, so a
+        // flow or file it never runs adds nothing to it (spec/typed.md
+        // §6.66).
+        roots: wasm.then_some(prom_stage0::selfhost::linking::PLAYGROUND_ROOTS),
     };
     let built =
         prom_stage0::selfhost::linking::build(&target, &seed, fixed_point).unwrap_or_else(|e| {

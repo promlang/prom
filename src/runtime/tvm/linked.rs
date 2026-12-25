@@ -673,15 +673,24 @@ pub(crate) struct Built {
     pub all_typed: bool,
     pub native: Option<(Vec<u8>, Vec<u8>, u64)>,
     pub no_code: Option<String>,
+    /// How many flows it has, and how many the whole program has.
+    pub flows: (usize, usize),
 }
 
 /// For `build.rs`: the typed program of project `p`, made as for any
 /// project (the checker's types, lowering, ownership, verification), and
 /// its machine code compiled for target `triple` with `features` when
-/// `native` (see `tnative::linked::isa_for`). `None` when the program is
-/// not one to keep (it asks).
+/// `native` (see `tnative::linked::isa_for`). With `roots` (flows by
+/// module and declaration), only those flows and the flows they run, at
+/// any depth, are kept ([`reachable`], spec/typed.md §6.66). `None` when
+/// the program is not one to keep (it asks), or a root is not one of its
+/// flows.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn build(p: &Project, native: Option<(&str, &[&str])>) -> Option<Built> {
+pub(crate) fn build(
+    p: &Project,
+    native: Option<(&str, &[&str])>,
+    roots: Option<&[(usize, usize)]>,
+) -> Option<Built> {
     struct NoAi;
     impl Ai for NoAi {
         fn ask(&self, _: &AskRequest) -> Result<Answer, Halt> {
@@ -690,7 +699,15 @@ pub(crate) fn build(p: &Project, native: Option<(&str, &[&str])>) -> Option<Buil
     }
     let mut rt = Runtime::new(p, &NoAi);
     rt.engine = Engine::Vm;
-    let prog = rt.typed_program();
+    let whole = rt.typed_program();
+    let pruned;
+    let prog = match roots {
+        None => whole,
+        Some(roots) => {
+            pruned = pruned_program(&rt, whole, &reachable(whole, roots)?);
+            &pruned
+        }
+    };
     let all_typed = prog.flows.iter().all(|f| f.mode == Mode::Typed);
     // The machine code first: which instructions it runs through the
     // kernel is written with the program.
@@ -725,5 +742,73 @@ pub(crate) fn build(p: &Project, native: Option<(&str, &[&str])>) -> Option<Buil
         all_typed,
         native,
         no_code,
+        flows: (prog.flows.len(), whole.flows.len()),
     })
+}
+
+/// Which flows of `prog` the flows at `roots` (by module and declaration)
+/// run, at any depth, themselves included: by the flow each call runs
+/// ([`Flow::callees`]), the only way one flow runs another. `None` when a
+/// root is not a flow of `prog`.
+#[cfg(not(target_arch = "wasm32"))]
+fn reachable(prog: &Program, roots: &[(usize, usize)]) -> Option<Vec<bool>> {
+    let mut keep = vec![false; prog.flows.len()];
+    let mut todo = roots
+        .iter()
+        .map(|r| prog.by_decl.get(r).copied())
+        .collect::<Option<Vec<u32>>>()?;
+    while let Some(k) = todo.pop() {
+        if !std::mem::replace(&mut keep[k as usize], true) {
+            todo.extend(prog.flows[k as usize].callees.iter().copied());
+        }
+    }
+    Some(keep)
+}
+
+/// `prog` with only the flows `keep` says, in their order, each made
+/// ready again as for any program: every flow a kept flow runs is kept
+/// ([`reachable`]), so each call still finds its flow. The types and the
+/// layouts are the whole program's.
+#[cfg(not(target_arch = "wasm32"))]
+fn pruned_program(rt: &Runtime, prog: &Program, keep: &[bool]) -> Program {
+    let kept = || prog.flows.iter().zip(keep).filter(|(_, k)| **k);
+    let tirs = kept().map(|(f, _)| (*f.tir).clone()).collect();
+    let modes = kept().map(|(f, _)| f.mode).collect();
+    rt.program_of(prog.types(rt), prog.layouts.clone(), tirs, &[], Some(modes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::selfhost::linking::{PLAYGROUND_ROOTS, roots_in};
+
+    /// The typed program linked with the playground's roots (spec/typed.md
+    /// §6.66) has those flows and every flow they run, and fewer than the
+    /// whole program: read back as the playground reads it, each call of
+    /// each flow it has finds its flow in it, and every flow runs typed.
+    #[test]
+    fn a_program_linked_with_roots_has_what_they_run() {
+        let p = crate::selfhost::whole();
+        let roots = roots_in(p, PLAYGROUND_ROOTS).expect("the playground's roots");
+        let built = build(p, None, Some(&roots)).expect("a program");
+        let (kept, of) = built.flows;
+        assert!(0 < kept && kept < of, "{kept} of {of}");
+        assert!(built.all_typed);
+        let mut read = read(Box::leak(built.program.into_boxed_slice())).expect("read back");
+        let prog = std::mem::replace(&mut read.program, empty_program());
+        assert_eq!(prog.flows.len(), kept);
+        for r in &roots {
+            assert!(prog.by_decl.contains_key(r), "{r:?}");
+        }
+        for fl in &prog.flows {
+            for (c, &g) in fl.tir.calls.iter().zip(fl.callees.iter()) {
+                let callee = &prog.flows[g as usize].tir;
+                assert_eq!((callee.module, callee.decl), (c.module, c.decl));
+            }
+        }
+        // Without roots, every flow; a root that is not a flow is refused.
+        assert_eq!(build(p, None, None).expect("a program").flows, (of, of));
+        assert!(roots_in(p, &[("/lexer", "no_such_flow")]).is_err());
+        assert!(roots_in(p, &[("/no_such_module", "tokens_of")]).is_err());
+    }
 }

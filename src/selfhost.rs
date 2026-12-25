@@ -646,6 +646,14 @@ fn run_once(m: usize, flow: &str, inputs: Vec<(&str, Value)>) -> Result<Value, S
     {
         rt.max_depth = rt.max_depth.max(SELFHOST_MAX_DEPTH);
     }
+    // Only the flows it runs and those they run are built into the
+    // playground (spec/typed.md §6.66).
+    #[cfg(target_arch = "wasm32")]
+    if !linking::PLAYGROUND_ROOTS.contains(&(sh.project.modules[m].rel.as_str(), flow)) {
+        return Err(format!(
+            "the flow {flow} of the selfhost programs is not built into the playground"
+        ));
+    }
     let f = rt
         .flow(m, flow)
         .ok_or_else(|| format!("the selfhost project has no flow {flow}"))?;
@@ -2693,6 +2701,43 @@ pub mod linking {
         /// Whether it is built with debug assertions: the machine code
         /// generated differs with them.
         pub debug_assertions: bool,
+        /// The flows the binary runs the selfhost programs from, by module
+        /// and name ([`PLAYGROUND_ROOTS`]): only they and the flows they
+        /// run are linked (spec/typed.md §6.66). `None`: every flow.
+        pub roots: Option<&'a [(&'a str, &'a str)]>,
+    }
+
+    /// The flows of the selfhost programs the browser playground runs, by
+    /// module and name: `lexer.tokens_of`, which colors a file
+    /// ([`tokens`]), and `checker.check_sources`, which reads and checks
+    /// one ([`load_memory`]). Its image keeps these and the flows they
+    /// run, and no other (spec/typed.md §6.66), so a flow or a file of the
+    /// selfhost programs it never runs adds nothing to it; running another
+    /// flow there is an error ([`run_once`]).
+    pub const PLAYGROUND_ROOTS: &[(&str, &str)] =
+        &[("/lexer", "tokens_of"), ("/checker", "check_sources")];
+
+    /// Each of `roots` (module and flow name) as its module's number and
+    /// its declaration's in `p`; an error naming the first that is not a
+    /// flow of `p`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn roots_in(
+        p: &Project,
+        roots: &[(&str, &str)],
+    ) -> Result<Vec<(usize, usize)>, String> {
+        roots
+            .iter()
+            .map(|&(rel, flow)| {
+                let m = p.modules.iter().position(|m| m.rel == rel);
+                m.and_then(|m| {
+                    let d = p.modules[m].ast.decls.iter().position(
+                        |d| matches!(d, crate::ast::Decl::Flow(f) if f.name.name == flow),
+                    );
+                    Some((m, d?))
+                })
+                .ok_or_else(|| format!("the selfhost programs have no flow {flow} in {rel}"))
+            })
+            .collect()
     }
 
     /// What is linked into prom: the trees of the selfhost programs
@@ -2722,6 +2767,9 @@ pub mod linking {
     /// the same bytes on every machine. With the image, what the browser
     /// playground makes the selfhost project of, rather than the seed's
     /// trees and types, which it then never needs (spec/typed.md §6.63).
+    /// The text of a `.prom` file is left out (empty): the image has its
+    /// declarations, and the program the bodies of its flows, so the
+    /// playground never reads it (§6.66).
     #[cfg(not(target_arch = "wasm32"))]
     fn write_files() -> Vec<u8> {
         let mut w = cache::bytes::Writer::default();
@@ -2729,7 +2777,7 @@ pub mod linking {
         w.len(SOURCES.len());
         for (path, text) in SOURCES {
             w.str(path);
-            w.str(text);
+            w.str(if path.ends_with(".prom") { "" } else { text });
         }
         w.buf
     }
@@ -2968,7 +3016,8 @@ pub mod linking {
             }
             true => Some((target.triple, target.features.as_slice())),
         };
-        let Some(built) = crate::runtime::build_linked(&whole, native) else {
+        let roots = target.roots.map(|r| roots_in(&whole, r)).transpose()?;
+        let Some(built) = crate::runtime::build_linked(&whole, native, roots.as_deref()) else {
             notes.push("the selfhost programs' typed program is not one to link".into());
             return Ok(none(all_trees, next, notes));
         };
@@ -2977,7 +3026,14 @@ pub mod linking {
             all_typed,
             native,
             no_code,
+            flows: (kept, of),
         } = built;
+        if std::env::var_os("PROM_SEED_STATS").is_some() {
+            notes.push(format!(
+                "the typed program has {kept} of the {of} flows, {} bytes",
+                program.len()
+            ));
+        }
         if target.native
             && let Some(why) = no_code
         {

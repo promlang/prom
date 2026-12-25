@@ -71,8 +71,11 @@ impl SourceFile {
         })
     }
 
-    /// 1-based line and column (column counted in characters).
+    /// 1-based line and column (column counted in characters). A place
+    /// past the end of the text is the end of the text (the selfhost
+    /// sources in the browser playground have none, spec/typed.md §6.66).
     pub fn line_col(&self, offset: usize) -> (usize, usize) {
+        let offset = offset.min(self.text.len());
         let line = match self.line_starts().binary_search(&offset) {
             Ok(i) => i,
             Err(i) => i - 1,

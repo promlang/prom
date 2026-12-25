@@ -12358,6 +12358,83 @@ the `tally` of `own.prom`: `prom test tir.prom` does not use that file,
 which has errors on purpose, so it is not lowered (the `tally` of
 `tir.prom` is still there; `own.dump` has the other).
 
+### 6.66. The playground links only what it runs (PROM-148)
+
+The browser playground runs two flows of the selfhost programs:
+`lexer.tokens_of`, which colors a file, and `checker.check_sources`,
+which reads and checks one (§6.59). Its image (§6.63) still had every
+flow of the selfhost programs and `selfhost.files` the text of every
+selfhost source. So a selfhost program the playground never runs, such
+as `prom fmt`'s rewriting (`selfhost/fmt.prom`, PROM-147: 3,087 lines),
+made the module larger all the same: by 13%.
+
+**Roots.** `linking::Target` has `roots`: flows by module and name. With
+roots, `linking::build` finds each root's module and declaration
+(`linking::roots_in`; a root that is not a flow is an error and stops
+the build), and `tvm::linked::build` keeps only the flows the roots run,
+at any depth (`linked::reachable`): it follows the flow each call runs
+(`Flow::callees`), the only way one flow runs another in TIR. The kept
+flows are made ready again as a program of their own, in their order
+(`linked::pruned_program`, through `Runtime::program_of`), so their
+calls are numbered among them, and that program is written (and, for a
+target with machine code, compiled; no build asks for it yet). The type
+table, the layouts and each file's declarations are still the whole
+program's: the records the kept flows use are declared there, and the
+types name them by module and declaration. `build.rs` gives roots only
+for WebAssembly: `linking::PLAYGROUND_ROOTS`, `/lexer` `tokens_of` and
+`/checker` `check_sources`. A native build links every flow, as before:
+`prom` runs them all.
+
+**No source text.** The playground never reads the text of a selfhost
+source: the image has the declarations of each file, the program the
+bodies of the flows, and the project they run in is never lowered or
+shown in a message. `linking::write_files` now writes the path of each
+`.prom` file with an empty text (`prom.toml` keeps its own, which the
+project reads). `SourceFile::line_col` gives a place past the end of the
+text as the end of the text, as `offset` already did, so a message that
+would name a place in such a file cannot panic.
+
+**Another flow.** In the playground, `selfhost::run_once` refuses a flow
+that is not a root, with an error that says it is not built into the
+playground, before it would look for its program and panic.
+`selfhost::lexed`, `read_once` and `lenient_read_once`, which the
+playground does not call, give that error there.
+
+**What it saves.** A new selfhost file or flow the roots do not reach
+adds only its declarations to the module. On main (361 flows), the
+roots reach 356: `checker.check`, `calls.calls_of`, `parser.tree_of`,
+`parser.lenient_read_of` and `parser.inner_of` are left out, 1,652 bytes
+of the image; the text of the sources is 467,749 bytes. With PROM-147's
+`fmt.prom` (486 flows), the roots reach 355 and the text is 602,616
+bytes. `playground/build.sh`'s module (`wasm-opt -Oz`):
+
+| `prom_playground_bg.wasm` | before | PROM-148 |
+|---|---|---|
+| main: bytes | 2,884,532 | 2,415,447 (-16.3%) |
+| main: gzip -9 | 1,037,807 | 953,026 (-8.2%) |
+| main: brotli -q 11 | 808,839 | 732,185 (-9.5%) |
+| with PROM-147: bytes | 3,260,629 | 2,425,673 (-25.6%) |
+| with PROM-147: gzip -9 | 1,146,730 | 958,754 (-16.4%) |
+| with PROM-147: brotli -q 11 | 888,777 | 736,564 (-17.1%) |
+
+With PROM-147 the module is then 10 KB larger than main's with
+PROM-148, where it was 376 KB larger without it.
+
+**Compared.** The module of main and of PROM-148, and the same two with
+PROM-147, in Node 24: the colors, Check (with the documents of the
+file's folder and without), Test, the list of flows and a run of the
+first flow of all 158 `.prom` files of the repository (159 with
+`fmt.prom`), each alone in one module, and Check of `if` blocks nested
+196 and 197 deep (checked, and too deep for the prom checker): the same
+bytes. `scripts/wasm-vm.sh` and `playground/test-depth.sh` pass.
+`tvm::linked`'s test `a_program_linked_with_roots_has_what_they_run`
+builds the program with the playground's roots, reads it back as the
+playground does and checks that each call of each flow finds its flow
+there, that the roots are there, and that fewer flows are.
+
+**Version.** The image's format is still 4, `selfhost.files`' layout and
+the seed's are unchanged; a native build links the same bytes as before.
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged
