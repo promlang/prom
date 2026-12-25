@@ -298,10 +298,17 @@ fn checked(project: &Project, calls: &Calls) -> Option<Checked> {
         })
         .collect();
     calls.sort();
+    let lowers = project.lowers.as_ref().map(|l| {
+        (0..project.modules.len())
+            .filter(|&m| l[m])
+            .map(rel)
+            .collect()
+    });
     Some(Checked {
         trees,
         calls,
         typing,
+        lowers,
     })
 }
 

@@ -290,6 +290,28 @@ fn a_stop_is_422() {
     assert!(r.body["trace"].is_string());
 }
 
+/// Without `prom.toml`, a file is served beside files with errors it does
+/// not use, whose flows are never lowered (spec/typed.md §6.64): two
+/// branches of `together` that make one name (E0302) would not be sound.
+#[test]
+fn a_lone_file_is_served_beside_files_with_errors() {
+    let dir = TempDir::new("prom-serve-beside");
+    std::fs::write(
+        dir.join("shout.prom"),
+        "flow shout message as text, gives text:\n    finish with message + \"!\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("unsound.prom"),
+        "flow f message as text, gives text:\n    together:\n        ask summary, answer is text:\n            Summarize.\n        set summary to \"again\"\n    finish with summary\n",
+    )
+    .unwrap();
+    let s = serve(&dir, "shout.prom", &["--no-trace"], None);
+    let r = post(&s.addr, "/flows/shout", r#"{"message": "hi"}"#);
+    assert_eq!(r.status, 200, "{}", r.text);
+    assert_eq!(r.body["result"], "hi!", "{}", r.text);
+}
+
 /// A flow with `gives text, optional` that ends with a plain `finish` has
 /// no result: `null`, with status 200.
 #[test]

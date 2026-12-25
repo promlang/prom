@@ -701,6 +701,211 @@ fn build_with_the_front_end_written_in_prom() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A file whose flows lowering would find not sound if it lowered them: two
+/// branches of `together` make `summary` (E0302). It is never run.
+const UNSOUND: &str = "flow f message as text, gives text:\n    together:\n        ask summary, answer is text:\n            Summarize.\n        set summary to \"again\"\n    finish with summary\n";
+
+/// [`shouting`] with [`UNSOUND`] beside it, as `unsound.prom`, which
+/// `shout.prom` does not use.
+fn beside_unsound(name: &str) -> TempDir {
+    let dir = shouting(name);
+    std::fs::write(dir.join("unsound.prom"), UNSOUND).unwrap();
+    dir
+}
+
+/// The engines a run can be asked for (`PROM_ENGINE`): the native ones
+/// only in a build that has them.
+fn every_engine() -> Vec<&'static str> {
+    let mut engines = vec!["vm", "vm-dyn", "tree"];
+    if cfg!(feature = "native") {
+        engines.extend(["native", "native-dyn"]);
+    }
+    engines
+}
+
+/// Without `prom.toml`, errors in files a file does not use do not block
+/// `prom run` of it (spec/core.md §2.1): on every engine, with `--flow`
+/// too, and again from the project's cache, it runs without lowering
+/// those files, which may not be sound (spec/typed.md §6.64). `prom check
+/// --json` does not print how many errors they have.
+#[test]
+fn a_lone_file_runs_beside_files_with_errors_on_every_engine() {
+    let dir = beside_unsound("prom-cli-beside-run");
+    for engine in every_engine() {
+        for args in [
+            &["run", "shout.prom", "hi", "--no-trace"][..],
+            &["run", "shout.prom", "--flow", "main", "hi", "--no-trace"][..],
+            &["run", "helper.prom", "hi", "--no-trace"][..],
+        ] {
+            // The second time from what the first kept in the cache.
+            for round in 0..2 {
+                let (out, stdout, stderr) = prom_env(&dir, args, &[("PROM_ENGINE", engine)]);
+                assert!(
+                    out.status.success(),
+                    "{engine} {args:?} ({round}): {stdout}{stderr}"
+                );
+                assert_eq!(stdout, "hi!\n", "{engine} {args:?} ({round}): {stderr}");
+                assert!(!stderr.contains("panicked"), "{engine} {args:?}: {stderr}");
+            }
+        }
+    }
+    let (out, stdout, stderr) = prom(&dir, &["check", "--json", "shout.prom"]);
+    assert!(out.status.success(), "{stdout}{stderr}");
+    assert!(!stdout.contains("errors_elsewhere"), "{stdout}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `prom test` of a file beside files with errors it does not use runs its
+/// tests on every engine (spec/typed.md §6.64).
+#[test]
+fn a_lone_file_is_tested_beside_files_with_errors_on_every_engine() {
+    let dir = beside_unsound("prom-cli-beside-test");
+    std::fs::write(
+        dir.join("shout.prom"),
+        "flow main message as text, gives text:\n    set r to run helper.shout\n    finish with r\n\ntest \"main shouts\":\n    message: \"hi\"\n    expect result: \"hi!\"\n",
+    )
+    .unwrap();
+    for engine in every_engine() {
+        let args = ["test", "shout.prom", "--offline"];
+        let (out, stdout, stderr) = prom_env(&dir, &args, &[("PROM_ENGINE", engine)]);
+        assert!(out.status.success(), "{engine}: {stdout}{stderr}");
+        assert!(stdout.contains("1 passed, 0 failed"), "{engine}: {stdout}");
+        assert!(!stderr.contains("panicked"), "{engine}: {stderr}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `prom replay` of a trace of a file beside files with errors it does not
+/// use replays it on every engine (spec/typed.md §6.64).
+#[test]
+fn a_lone_file_is_replayed_beside_files_with_errors_on_every_engine() {
+    let dir = beside_unsound("prom-cli-beside-replay");
+    let (out, _, stderr) = prom_env(
+        &dir,
+        &["run", "shout.prom", "hi"],
+        &[("PROM_ENGINE", "tree")],
+    );
+    assert!(out.status.success(), "{stderr}");
+    let traces: Vec<String> = std::fs::read_dir(dir.join(".prom-traces"))
+        .unwrap()
+        .flatten()
+        .map(|e| format!(".prom-traces/{}", e.file_name().to_string_lossy()))
+        .collect();
+    let [trace] = traces.as_slice() else {
+        panic!("{traces:?}")
+    };
+    for engine in every_engine() {
+        let args = ["replay", trace, "--no-trace"];
+        let (out, stdout, stderr) = prom_env(&dir, &args, &[("PROM_ENGINE", engine)]);
+        assert!(out.status.success(), "{engine}: {stdout}{stderr}");
+        assert!(stdout.contains("hi!"), "{engine}: {stdout}");
+        assert!(!stderr.contains("panicked"), "{engine}: {stderr}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `prom build` of a file beside files with errors it does not use builds
+/// it, and the executable runs (it lowers what `prom run` lowers,
+/// spec/typed.md §6.64), compiled from its typed IR or not
+/// (`PROM_BUILD_DYN`).
+#[cfg(unix)]
+#[test]
+fn a_lone_file_is_built_beside_files_with_errors() {
+    let exe = PathBuf::from(env!("CARGO_BIN_EXE_prom"));
+    let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
+    if Command::new(&cc).arg("--version").output().is_err() {
+        eprintln!("skipped: no C compiler (`{cc}`) to link with");
+        return;
+    }
+    let Some(rt) = common::runtime_lib(&exe).unwrap() else {
+        return;
+    };
+    let dir = beside_unsound("prom-cli-beside-build");
+    for dyn_ in ["0", "1"] {
+        let engine = format!("PROM_BUILD_DYN={dyn_}");
+        let rt_lib = rt.path.to_string_lossy().to_string();
+        let env = [("PROM_RT_LIB", rt_lib.as_str()), ("PROM_BUILD_DYN", dyn_)];
+        let args = ["build", "shout.prom", "-o", "program"];
+        let (out, stdout, stderr) = prom_env(&dir, &args, &env);
+        if stderr.contains("no native engine") {
+            eprintln!("skipped: {stderr}");
+            return;
+        }
+        assert!(out.status.success(), "{engine}: {stdout}{stderr}");
+        let ran = Command::new(dir.join("program"))
+            .args(["hi", "--no-trace"])
+            .current_dir(&dir)
+            .env("NO_COLOR", "1")
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_file(dir.join("program"));
+        let err = String::from_utf8_lossy(&ran.stderr);
+        assert!(ran.status.success(), "{engine}: {err}");
+        assert_eq!(
+            String::from_utf8_lossy(&ran.stdout),
+            "hi!\n",
+            "{engine}: {err}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A file with errors never runs: `prom run`, `test`, `build` (not on
+/// Windows, which it does not support yet) and `replay` stop with the errors `prom check` shows and `cannot run`, on every
+/// engine, and nothing panics (spec/typed.md §6.64).
+#[test]
+fn a_file_with_errors_stops_before_it_is_lowered_on_every_engine() {
+    let dir = beside_unsound("prom-cli-errors");
+    let (out, _, stderr) = prom_env(
+        &dir,
+        &["run", "shout.prom", "hi"],
+        &[("PROM_ENGINE", "tree")],
+    );
+    assert!(out.status.success(), "{stderr}");
+    let traces: Vec<String> = std::fs::read_dir(dir.join(".prom-traces"))
+        .unwrap()
+        .flatten()
+        .map(|e| format!(".prom-traces/{}", e.file_name().to_string_lossy()))
+        .collect();
+    let [trace] = traces.as_slice() else {
+        panic!("{traces:?}")
+    };
+    // The file the trace ran, now with the errors of `unsound.prom`.
+    let shout = std::fs::read_to_string(dir.join("shout.prom")).unwrap();
+    std::fs::write(
+        dir.join("shout.prom"),
+        format!("{shout}\n{}", UNSOUND.replace("flow f ", "flow g ")),
+    )
+    .unwrap();
+    for engine in every_engine() {
+        for args in [
+            &["run", "unsound.prom", "hi", "--no-trace"][..],
+            &["run", "unsound.prom", "--flow", "f", "hi", "--no-trace"][..],
+            &["run", "shout.prom", "--flow", "main", "hi", "--no-trace"][..],
+            &["test", "unsound.prom", "--offline"][..],
+            // `prom build` is not supported on Windows yet.
+            #[cfg(unix)]
+            &["build", "unsound.prom", "-o", "program"][..],
+            &["replay", trace, "--no-trace"][..],
+        ] {
+            let (out, stdout, stderr) = prom_env(&dir, args, &[("PROM_ENGINE", engine)]);
+            assert_eq!(
+                out.status.code(),
+                Some(1),
+                "{engine} {args:?}: {stdout}{stderr}"
+            );
+            assert!(
+                stderr.contains("error[E0302]")
+                    && stderr.contains("cannot run: 1 error(s); fix them first"),
+                "{engine} {args:?}: {stderr}"
+            );
+            assert!(!stderr.contains("panicked"), "{engine} {args:?}: {stderr}");
+            assert!(!dir.join("program").exists(), "{engine} {args:?}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `prom fmt` rewrites old calls of built-ins as phrases, moves a `run`
 /// inside a value to a line of its own and writes symbols in words;
 /// `--check` only says what it would

@@ -1,7 +1,7 @@
 bench	6c62272e07bb014262b821756295c58d
 editors	3fd6dd8df954c04568a88fd9361f11c8
 examples	6c62272e07bb014262b821756295c58d
-selfhost	f2589f3e4d10ec0d591eb22a4e481182
+selfhost	3a64db3c759417c8078f02f7d8420ef9
 tests/fixtures	fc60031e9daa3f2903592fc6b17688dc
 old	8f63c83cbb899a1f7c111b790de035d6
 bench/programs/choices.prom	6c62272e07bb014262b821756295c58d
@@ -30,7 +30,7 @@ examples/support/billing.prom	6c62272e07bb014262b821756295c58d
 examples/support/bugs.prom	6c62272e07bb014262b821756295c58d
 examples/support/support.prom	6c62272e07bb014262b821756295c58d
 selfhost/calls.prom	6c62272e07bb014262b821756295c58d
-selfhost/checker.prom	e3fc9153150cd56777d554be61e3c6c5
+selfhost/checker.prom	63deb580bf2e362a8c709a21a519cd50
 selfhost/lexer.prom	6c62272e07bb014262b821756295c58d
 selfhost/offline.prom	6c62272e07bb014262b821756295c58d
 selfhost/parser.prom	6c62272e07bb014262b821756295c58d

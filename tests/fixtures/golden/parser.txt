@@ -11,7 +11,7 @@ examples/support/billing.prom	1e77fc0c9d97eff3daceaf52797af379
 examples/support/bugs.prom	2a484ec79b1978d951fd6c74a4941f1f
 examples/support/support.prom	43ba060c2d562865ae5dd4406da3574c
 selfhost/calls.prom	32521ce597e5cbd0a3f99a5daef58dfe
-selfhost/checker.prom	8b5afb44e89122a0cb6d4bbff68ca59b
+selfhost/checker.prom	f5e9a432e318fa75031dc8b3ee043048
 selfhost/lexer.prom	d83d1d0b38332cb5228cccbb53eef988
 selfhost/offline.prom	f663da69619bb2680f9fe89c8175dcd4
 selfhost/parser.prom	9af5367bd7f0f31170438d3ac286ec49

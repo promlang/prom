@@ -88,7 +88,10 @@ diagnostic has:
     notes: list of text
 
 # What `prom check --json` prints (spec/diagnostics.md §1): the problems,
-# and a summary of the modules reported on.
+# and a summary of the modules reported on. `errors_elsewhere` is not
+# printed: the errors in the modules not reported on (only a file checked
+# alone without a prom.toml has any), which a run does not lower
+# (spec/typed.md §6.64).
 report has:
     root: text
     has_config: yes/no
@@ -96,6 +99,7 @@ report has:
     warnings: integer
     diagnostics: list of diagnostic
     modules: list of module_summary
+    errors_elsewhere: integer
 
 # A module in the summary (spec/diagnostics.md §3).
 module_summary has:
@@ -515,6 +519,7 @@ flow report_of project as project and w as walked, gives report:
     for each d in problems:
         if severity of d is "error":
             set errors to errors + 1
+    set errors_elsewhere to run errors_elsewhere with project: project, focus: focus, found: earlier of project + syntax + found
     finish with report:
         root: shown_root of project
         has_config: has_config of project
@@ -522,6 +527,7 @@ flow report_of project as project and w as walked, gives report:
         warnings: count of problems - errors
         diagnostics: problems
         modules: summaries
+        errors_elsewhere: errors_elsewhere
 
 # The report of a project whose files are given as text (`sources`), each
 # with what the lexer and the parser gave for it when that is known: the
@@ -704,6 +710,20 @@ flow in_order project as project and focus as table of yes/no and found as list 
         if d is not missing:
             add d to out
     finish with out
+
+# How many of the errors `found` are in modules not reported on (`focus`).
+# A problem in no file is always reported.
+flow errors_elsewhere project as project and focus as table of yes/no and found as list of diagnostic, gives integer:
+    set module_of to table of text
+    for each m in modules of project:
+        set module_of[file of m] to name of m
+    set n to 0
+    for each d in found:
+        if severity of d is "error":
+            set m to module_of[file of d otherwise ""]
+            if m is not missing and not (focus has (m otherwise "")):
+                set n to n + 1
+    finish with n
 
 # A number in 9 digits, so that texts sort like the numbers.
 flow padded n as integer, gives text:

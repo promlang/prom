@@ -6,6 +6,18 @@ the 0.x rules in [spec/stability.md](spec/stability.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- `prom run` of a file with no errors, in a folder without `prom.toml`
+  where other files it does not use have errors, no longer crashes ("the
+  TIR of flow `f` is not sound"). Those files are now never made ready to
+  run, as `prom check <file>` already did not report them. The same crash
+  is fixed in `prom test`, `prom replay`, `prom serve`, `prom build` and
+  the programs it makes, on every engine. A program with errors still
+  stops with the errors `prom check` shows and `cannot run: N error(s)`.
+  Programs that `prom build` makes now carry a new format
+  (`prom-program 4`). (PROM-137)
+
 ## [0.17.0] - 2026-12-24
 
 M9 is done: prom reads its programs only with the front end written in

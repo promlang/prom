@@ -136,10 +136,16 @@ const KEY_ORDER: &[&str] = &[
 /// A document given as a JSON value (the one the checker written in prom
 /// gives), written as `prom check --json` writes one: the keys of each object
 /// in the documented order, pretty-printed with an indent of two spaces, and
-/// a final newline. A key the format does not have comes last.
+/// a final newline. A key the format does not have comes last, but for
+/// `errors_elsewhere`, which is not printed: how many errors the modules
+/// not reported on have, for `prom run` (spec/typed.md §6.64).
 pub fn write_document(doc: &serde_json::Value) -> String {
     let mut out = String::new();
-    write_value(doc, &mut out, 0);
+    let mut doc = doc.clone();
+    if let Some(fields) = doc.as_object_mut() {
+        fields.remove("errors_elsewhere");
+    }
+    write_value(&doc, &mut out, 0);
     out.push('\n');
     out
 }

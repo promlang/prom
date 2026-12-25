@@ -62,8 +62,8 @@ examples/support/support.prom (lenient: false)	98e03bfeceaf9e2da18006f48050cabb
 examples/support/support.prom (lenient: true)	98e03bfeceaf9e2da18006f48050cabb
 selfhost/calls.prom (lenient: false)	3526b3e8d34d61d632c2b9022016a2fb
 selfhost/calls.prom (lenient: true)	3526b3e8d34d61d632c2b9022016a2fb
-selfhost/checker.prom (lenient: false)	e6dde409e7ddca4c209bc60baa4abafc
-selfhost/checker.prom (lenient: true)	e6dde409e7ddca4c209bc60baa4abafc
+selfhost/checker.prom (lenient: false)	8eca61fd201086f15526c58a591f4628
+selfhost/checker.prom (lenient: true)	8eca61fd201086f15526c58a591f4628
 selfhost/lexer.prom (lenient: false)	8a0b3d380efd46950f44f08c7c630ac6
 selfhost/lexer.prom (lenient: true)	8a0b3d380efd46950f44f08c7c630ac6
 selfhost/offline.prom (lenient: false)	3f1812fc8945c8d372287d07a596114e

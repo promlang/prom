@@ -12277,6 +12277,87 @@ bytes, 68 KB) replace the seed (1,546,205 bytes, about 400 KB: its trees
 **Version.** The image's format is still 4 (unchanged), the seed's 1;
 the cache is unchanged. A native build links what it linked before.
 
+### 6.64. A run lowers only what it can reach when other files have errors (PROM-137)
+
+Without `prom.toml`, a file given alone is checked with the folder it is
+in, but only it and the modules it uses (through `use`, `run` or `hand
+over to`, at any depth) are reported on, and problems in the other files
+do not block `prom run` (core.md §2.1, diagnostics.md §3). The typed
+engines lowered every flow of the project all the same
+(`Runtime::tir_lowered_all`): a flow of such a file was lowered with the
+types the prom checker gave for a program with errors, and the verifier
+found it not sound and panicked ("the TIR of flow `f` is not sound").
+Six files of `tests/fixtures/errors/` showed it, each clean but in a
+folder of files with errors: `prom run` of `answer_name`,
+`narrow_early_exit`, `old_calls`, `optional_unchecked` and `unreachable`
+(with each of their flows, on `native` and `vm`), and `prom build` of
+`old_calls`, `unreachable` and `unreached_copies` (whatever the engine).
+A clean file with a test there crashed `prom test`, `prom replay` and
+`prom serve` the same way. The dynamic engines lower a flow when it first
+runs, and never ran those.
+
+**The rule.** A program with errors is never lowered: every command that
+runs flows (`run`, `test` when the project has a test, `build`, `replay`,
+`serve`) stops before, with the report of `prom check` and `cannot run: N
+error(s)`. That holds for the modules reported on. When they have no
+error but the other modules of the folder have some, a run lowers only
+the modules reported on: they are closed under `use`, `run` and `hand
+over to`, so no flow they run is left out, and the others are never run.
+When no module has an error, every flow is lowered, as before: the
+program is the same whichever file of the folder is run, and the one kept
+in the project's cache (§6.25) serves them all.
+
+**As built.** The prom checker's report (`checker.report`) has
+`errors_elsewhere`, the number of errors in the modules it does not report
+on (`checker.errors_elsewhere`, with the problems found while loading and
+the syntax errors); `prom check --json` does not print it
+(`check_json::write_document` leaves it out), so its output is unchanged.
+`Project::lower_reported`, called where the trees are read
+(`selfhost::load_typed_then`, and `load_memory` for the playground), sets
+`Project::lowers` to the modules the report lists when it has no error
+and `errors_elsewhere` is not 0; `Project::lowers(m)` says whether module
+`m` is lowered. `tir_lowered_all` (and so the typed program), the
+dynamic engines' IR of every flow for `prom build` (`Vm::all_irs`) and
+the check of the flows kept with the program (`keep::flows_of_project`)
+take only those. The key of the typed program in the project's cache has
+the modules lowered when they are not all (`project_program_key`), so
+running another file of the folder lowers its own; the program read ahead
+under the key of the files alone is then not used. An executable carries
+them (`Checked::lowers`, the modules by name), so it lowers what `prom
+run` lowered: the program it carries is `prom-program 4`. A module that
+is not lowered is not run either: `Runtime::run` of one of its flows
+stops with an error that says so (the typed program has no such flow), and
+`testing::run_tests` leaves out its tests, as `prom test <file>` does;
+the browser playground and `tools/wasm-vm` (`scripts/wasm-vm.sh`), which
+run the tests of every module they load, then run the same ones as
+`prom` does.
+
+**Tested.** `tests/cli.rs`: a file beside a file whose flow is not sound
+(E0302, two branches of `together` make one name) runs on every engine,
+with `--flow` and from the cache
+(`a_lone_file_runs_beside_files_with_errors_on_every_engine`, which also
+checks that `prom check --json` does not print `errors_elsewhere`), is
+tested (`a_lone_file_is_tested_beside_files_with_errors_on_every_engine`),
+replayed (`a_lone_file_is_replayed_beside_files_with_errors_on_every_engine`)
+and built, typed and not, and the executable runs
+(`a_lone_file_is_built_beside_files_with_errors`); a file with errors
+stops with the report and `cannot run` for `run`, `run --flow`, `test`,
+`build` and `replay`, on every engine, without a panic
+(`a_file_with_errors_stops_before_it_is_lowered_on_every_engine`).
+`tests/serve.rs`: such a file is served
+(`a_lone_file_is_served_beside_files_with_errors`). `tests/run.rs`: loaded
+from disk and in memory (`load_memory`, as the playground loads it), the
+other file's tests are not run and its flow stops with that error
+(`a_module_a_run_does_not_lower_neither_runs_nor_is_tested`). By hand: `prom run`
+of every file of `tests/fixtures/errors/` (and its subfolders), with no
+`--flow` and with each of its flows, and `prom test`, on all five
+engines, twice (the second time from the cache): 38 crashes before, none
+after; `prom build` of each, on all five engines, and its executable: 15
+crashes before, none after. `tests/fixtures/typed/tir.dump` no longer has
+the `tally` of `own.prom`: `prom test tir.prom` does not use that file,
+which has errors on purpose, so it is not lowered (the `tally` of
+`tir.prom` is still there; `own.dump` has the other).
+
 ## 7. Migration
 
 Each phase is shippable: all tests green, default behaviour unchanged

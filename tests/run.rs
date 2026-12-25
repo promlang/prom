@@ -2274,3 +2274,40 @@ flow same all as list of node, gives list of node:
         ])
     );
 }
+
+/// A file loaded alone without `prom.toml`, beside a file with errors it
+/// does not use (two branches of `together` make one name, E0302): the
+/// tests of that file are not run and its flows do not run, they stop with
+/// an error, on disk and in memory as the playground loads files
+/// (spec/typed.md §6.64).
+#[test]
+fn a_module_a_run_does_not_lower_neither_runs_nor_is_tested() {
+    let shout = "flow shout message as text, gives text:\n    finish with message + \"!\"\n\ntest \"shouts\":\n    message: \"hi\"\n    expect result: \"hi!\"\n";
+    let unsound = "flow f message as text, gives text:\n    together:\n        ask summary, answer is text:\n            Summarize.\n        set summary to \"again\"\n    finish with summary\n\ntest \"never run\":\n    message: \"hi\"\n    pretend summary is \"s\"\n    expect result: \"s\"\n";
+    let dir = temp_file("shout", shout);
+    std::fs::write(dir.parent().unwrap().join("unsound.prom"), unsound).unwrap();
+    let on_disk = prom::selfhost::load_cached(&dir, |_| String::new(), false);
+    let in_memory =
+        prom::selfhost::load_memory(&[("shout.prom", shout), ("unsound.prom", unsound)]);
+    for (how, (p, doc)) in [("on disk", on_disk), ("in memory", in_memory)] {
+        let doc = doc.unwrap();
+        assert_eq!(doc["errors"], 0, "{how}");
+        let names: Vec<String> = testing::run_tests(&p, None)
+            .into_iter()
+            .map(|r| {
+                assert!(matches!(r.outcome, Outcome::Pass), "{how}: {:?}", r.outcome);
+                r.name
+            })
+            .collect();
+        assert_eq!(names, ["shouts"], "{how}");
+        let m = p.modules.iter().position(|m| m.rel == "/unsound").unwrap();
+        let ai = Scripted::new(vec![]);
+        let mut rt = Runtime::new(&p, &ai);
+        let f = rt.flow(m, "f").expect("flow exists");
+        let given = HashMap::from([("message".to_string(), text("hi"))]);
+        match rt.run(m, f, given) {
+            Err(Halt::Error(e)) => assert!(e.contains("/unsound is not used"), "{how}: {e}"),
+            other => panic!("{how}: {other:?}"),
+        }
+    }
+}

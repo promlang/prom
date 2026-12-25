@@ -577,12 +577,16 @@ impl<'p, 'a> Runtime<'p, 'a> {
         ir
     }
 
-    /// The IR of every flow of the project, lowered now (for `prom build`).
+    /// The IR of every flow of the project (of the modules it lowers,
+    /// [`crate::project::Project::lowers`]), lowered now (for `prom build`).
     #[cfg_attr(not(prom_native), allow(dead_code))]
     pub(super) fn all_irs(&mut self) -> Vec<&'p Ir> {
         let p = self.p;
         let mut out = vec![];
         for (m, module) in p.modules.iter().enumerate() {
+            if !p.lowers(m) {
+                continue;
+            }
             for (decl, d) in module.ast.decls.iter().enumerate() {
                 if matches!(d, Decl::Flow(_)) {
                     let id = p.shapes.ir.id(m, decl);

@@ -2337,13 +2337,19 @@ impl<'p> Runtime<'p, '_> {
         closed_by(types, tirs, &modes)
     }
 
-    /// Every flow of the project lowered to TIR, small flows put in place
+    /// Every flow of the project lowered to TIR (of the modules it lowers,
+    /// [`Project::lowers`]), small flows put in place
     /// where they run and integer comparisons made exact where they can be;
     /// ownership not yet explicit.
     fn tir_lowered_all(&self, layouts: &Layouts) -> Vec<Tir> {
         let types = self.checked_types();
         let mut flows = vec![];
+        // Not the flows of a module a run never reaches, which may have
+        // errors (spec/typed.md §6.64).
         for (m, module) in self.p.modules.iter().enumerate() {
+            if !self.p.lowers(m) {
+                continue;
+            }
             for (d, decl) in module.ast.decls.iter().enumerate() {
                 if let Decl::Flow(_) = decl {
                     flows.push((m, d));

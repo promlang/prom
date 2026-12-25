@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::ffi::{CStr, c_char, c_int};
 use std::process::ExitCode;
 
-const MAGIC: &str = "prom-program 3";
+const MAGIC: &str = "prom-program 4";
 
 /// What an executable made by `prom build` runs.
 pub struct Program {
@@ -54,6 +54,9 @@ pub struct Checked {
     /// (`checked.typing`, spec/typed.md §6.56), encoded as the cache
     /// encodes values (`cache::value_codec`).
     pub typing: Vec<u8>,
+    /// The modules (`/billing`) a run lowers, when not all of them
+    /// ([`Project::lowers`], spec/typed.md §6.64).
+    pub lowers: Option<Vec<String>>,
 }
 
 impl Program {
@@ -89,6 +92,12 @@ impl Program {
             }
             w.len(c.typing.len());
             w.buf.extend_from_slice(&c.typing);
+            w.bool(c.lowers.is_some());
+            let lowers = c.lowers.as_deref().unwrap_or_default();
+            w.len(lowers.len());
+            for rel in lowers {
+                w.str(rel);
+            }
         }
         w.buf
     }
@@ -129,10 +138,17 @@ impl Program {
                 }
                 let len = r.len()?;
                 let typing = r.bytes(len)?.to_vec();
+                let some = r.bool()?;
+                let n = r.len()?;
+                let mut lowers = Vec::with_capacity(n.min(bytes.len()));
+                for _ in 0..n {
+                    lowers.push(r.string()?);
+                }
                 Checked {
                     trees,
                     calls,
                     typing,
+                    lowers: some.then_some(lowers),
                 }
             }
         };
@@ -166,7 +182,15 @@ impl Program {
             let (tree, diags) = crate::cache::ast_codec::decode(id, trees.get(path)?)?;
             Some((std::sync::Arc::new(tree).into(), diags))
         };
-        let (project, _) = project::from_memory_with_entry_trees(&files, &self.entry, &decode);
+        let (mut project, _) = project::from_memory_with_entry_trees(&files, &self.entry, &decode);
+        if let Some(lowers) = &c.lowers {
+            let mask = project
+                .modules
+                .iter()
+                .map(|m| lowers.contains(&m.rel))
+                .collect();
+            project.lowers = Some(mask);
+        }
         // The types lowering takes: the prom checker's, read from what it
         // gave when the executable was built, when a flow is first lowered.
         if let Some(typing) = crate::cache::value_codec::decode(&c.typing) {

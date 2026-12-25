@@ -538,11 +538,12 @@ pub(crate) fn flows_of_project(
     alone: FlowsAlone,
 ) -> Option<Flows> {
     let p = rt.p;
-    // The flows of the project, in order.
+    // The flows of the project a run lowers, in order.
     let want: Vec<(usize, usize)> = p
         .modules
         .iter()
         .enumerate()
+        .filter(|&(m, _)| p.lowers(m))
         .flat_map(|(m, module)| {
             module
                 .ast

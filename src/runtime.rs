@@ -1012,6 +1012,14 @@ impl<'p, 'a> Runtime<'p, 'a> {
         // The run holds what it is given; a value the caller no longer has
         // can go when the run is done with it.
         drop(given);
+        // A module the program does not lower is never run: it may have
+        // errors (spec/typed.md §6.64).
+        if !self.p.lowers(m) {
+            return Err(Halt::Error(format!(
+                "cannot run `{}`: {} is not used by the file given, and the folder has errors (`prom check .` shows them)",
+                flow.name.name, self.p.modules[m].rel
+            )));
+        }
         if self.depth > 0 || cfg!(target_arch = "wasm32") {
             // In WebAssembly there are no threads; the host sets the stack size.
             return self.run_flow(m, flow, inputs);

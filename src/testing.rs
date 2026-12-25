@@ -215,7 +215,9 @@ pub fn run_tests(p: &Project, live: Option<&dyn Ai>) -> Vec<TestReport> {
     run_tests_in(p, live, |_| true)
 }
 
-/// Run the tests of the modules `only` accepts.
+/// Run the tests of the modules `only` accepts, of those the program
+/// lowers ([`Project::lowers`]): the tests of a module a run does not reach
+/// are never run, as its flows are not (spec/typed.md §6.64).
 pub fn run_tests_in(
     p: &Project,
     live: Option<&dyn Ai>,
@@ -223,7 +225,7 @@ pub fn run_tests_in(
 ) -> Vec<TestReport> {
     let mut reports = vec![];
     for (m, module) in p.modules.iter().enumerate() {
-        if !only(m) {
+        if !only(m) || !p.lowers(m) {
             continue;
         }
         for d in &module.ast.decls {

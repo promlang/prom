@@ -62,7 +62,7 @@ The project root is the folder that contains `prom.toml`. The runtime finds it b
 
 The core has no AI client in it. Questions go to a **provider**, a separate package installed only when needed (see [providers.md](providers.md)). The built-in models use the first provider that is installed and ready: `anthropic` (needs `ANTHROPIC_API_KEY`), then `claude-code` (uses Claude Code on this computer).
 
-Without `prom.toml`, `prom check <file>` still loads the whole folder so names resolve, but reports only on that file and the modules it uses through `use`, `run` or `hand over to`: problems in other files of the folder are not shown and do not block `prom run`. `prom test <file>` runs only that file's tests. Give the folder (`prom check .`) to report on everything.
+Without `prom.toml`, `prom check <file>` still loads the whole folder so names resolve, but reports only on that file and the modules it uses through `use`, `run` or `hand over to`: problems in other files of the folder are not shown and do not block `prom run` (those files are then not run, nor made ready to run: typed.md §6.64). `prom test <file>` runs only that file's tests. Give the folder (`prom check .`) to report on everything.
 
 Create `prom.toml` only when you need a different model or provider:
 

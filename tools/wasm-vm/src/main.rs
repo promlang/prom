@@ -103,11 +103,19 @@ fn load(path: &Path) -> Option<Project> {
     let (p, doc) = prom::selfhost::load_cached(path, |_| ".".to_string(), false);
     #[cfg(target_arch = "wasm32")]
     let (p, doc) = {
-        let (_, files) = project_files(path);
-        let files: Vec<(&str, &str)> = files
+        let (root, files) = project_files(path);
+        let mut files: Vec<(&str, &str)> = files
             .iter()
             .map(|(n, t)| (n.as_str(), t.as_str()))
             .collect();
+        // The file given is the entry, first, as the playground gives its
+        // own: what is reported on and run is what `prom` gives for it.
+        if let Ok(rel) = path.strip_prefix(&root)
+            && let Some(k) = files.iter().position(|(n, _)| Path::new(n) == rel)
+        {
+            let entry = files.remove(k);
+            files.insert(0, entry);
+        }
         prom::selfhost::load_memory(&files)
     };
     let doc = match doc {
@@ -201,13 +209,20 @@ fn collect(
 
 /// The offline tests of the project at `path`, unless a project of the
 /// same folder ran them already (`seen`: a file of a folder of modules
-/// loads the whole folder).
+/// loads the whole folder, and runs the tests of every module when it
+/// lowers them all; when other files of the folder have errors it runs
+/// only its own and those of the modules it uses, spec/typed.md §6.64, and
+/// each file of the folder is run).
 fn tests(path: &Path, seen: &mut HashSet<std::path::PathBuf>) -> bool {
     step(format_args!("the tests of {}", path.display()));
-    if !seen.insert(project_files(path).0) {
+    let root = project_files(path).0;
+    if seen.contains(&root) {
         return true;
     }
     let Some(p) = load(path) else { return false };
+    if p.lowers.is_none() {
+        seen.insert(root);
+    }
     for r in testing::run_tests(&p, None) {
         let outcome = match &r.outcome {
             Outcome::Pass => "pass".to_string(),

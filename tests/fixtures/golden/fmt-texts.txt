@@ -62,8 +62,8 @@ examples/support/support.prom (typed)	86f76a469e5a8fff01975d443aa10b11
 examples/support/support.prom (without types)	86f76a469e5a8fff01975d443aa10b11
 selfhost/calls.prom (typed)	7f5477334c42ac074c8dcb68c430d943
 selfhost/calls.prom (without types)	7f5477334c42ac074c8dcb68c430d943
-selfhost/checker.prom (typed)	c3888789528b0858c3cffff70f6b8201
-selfhost/checker.prom (without types)	9a1ae4d17741c2b0d2b41aea144b329f
+selfhost/checker.prom (typed)	74ea4df7170f93746c614d471ae97c7e
+selfhost/checker.prom (without types)	843cde89b04f9b257dbd97190ffa6d3c
 selfhost/lexer.prom (typed)	bb09e7de436f69513fd4ac7402edf16a
 selfhost/lexer.prom (without types)	bb09e7de436f69513fd4ac7402edf16a
 selfhost/offline.prom (typed)	520a80b0db1874b28bfa600e49bfed20

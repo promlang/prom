@@ -583,7 +583,13 @@ pub(crate) fn load_checked_with(
     // (spec/typed.md §6.10, §6.25): a run that finds it does not lower,
     // own and verify every flow again.
     if keeps(&project) {
-        let (key, read) = ahead.unwrap_or_else(|| (project_program_key(&project), None));
+        let (key, read) = match ahead {
+            // Read ahead for every module's flows: not the program of a
+            // run that lowers only some (spec/typed.md §6.64).
+            Some(_) if project.lowers.is_some() => (project_program_key(&project), None),
+            Some(a) => a,
+            None => (project_program_key(&project), None),
+        };
         project.shapes.keep_program_in(project.root.clone(), key);
         if let Some(read) = read {
             project.shapes.read_program_ahead(read);
@@ -595,13 +601,22 @@ pub(crate) fn load_checked_with(
 /// The key of a project's typed program in its cache: the build of prom,
 /// how it was compiled (the layouts depend on it), the settings of the
 /// project and every source file, by path, in the order the project has
-/// them (which gives the modules their numbers).
+/// them (which gives the modules their numbers), and the modules a run
+/// lowers when it does not lower them all (spec/typed.md §6.64).
 fn project_program_key(project: &Project) -> String {
     let config = format!("{:?}", project.config);
     let mut parts: Vec<&[u8]> = vec![config.as_bytes()];
     for (_, f) in project.sources.files() {
         parts.push(f.path.as_os_str().as_encoded_bytes());
         parts.push(f.text.as_bytes());
+    }
+    let lowers: Option<Vec<u8>> = project
+        .lowers
+        .as_ref()
+        .map(|l| l.iter().map(|&b| u8::from(b)).collect());
+    if let Some(l) = &lowers {
+        parts.push(b"lowers");
+        parts.push(l);
     }
     format!(
         "{} typed program {} project {:032x}",

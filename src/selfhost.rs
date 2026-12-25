@@ -611,6 +611,7 @@ pub fn load_memory(files: &[(&str, &str)]) -> (Project, Result<Json, String>) {
         {
             project.shapes.give_typing(typing);
         }
+        project.lower_reported(&doc);
         Ok(doc)
     });
     (project, doc)
@@ -1811,6 +1812,7 @@ pub fn load_typed_then(
         {
             project.shapes.give_typing(typing);
         }
+        project.lower_reported(&doc);
         Ok(doc)
     });
     (project, doc)

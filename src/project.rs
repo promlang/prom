@@ -136,9 +136,46 @@ pub struct Project {
     pub entry: Option<usize>,
     /// Built by [`from_memory`]: every file is in `sources`, none on disk.
     pub in_memory: bool,
+    /// Which modules a run lowers, by number, when not all of them: a file
+    /// given alone without `prom.toml` whose check reported no error, in a
+    /// folder where files it does not use have errors. Only the modules the
+    /// check reported on are lowered then (spec/typed.md §6.64).
+    pub lowers: Option<Vec<bool>>,
     /// The shapes of its record types, built by the runtime the first time
     /// a flow needs one, and shared by every run of the project.
     pub(crate) shapes: crate::runtime::Shapes,
+}
+
+impl Project {
+    /// Whether a run lowers the flows of module `m` ([`Project::lowers`]).
+    pub fn lowers(&self, m: usize) -> bool {
+        self.lowers
+            .as_ref()
+            .is_none_or(|l| l.get(m).copied().unwrap_or(false))
+    }
+
+    /// Limits the modules a run lowers to those `doc`, the check's report
+    /// (spec/diagnostics.md §2), reported on, when it has no error but the
+    /// modules it did not report on have some (`errors_elsewhere`): their
+    /// flows are never run, and may not be sound (spec/typed.md §6.64).
+    pub fn lower_reported(&mut self, doc: &serde_json::Value) {
+        let quiet = |k: &str| doc[k].as_u64().unwrap_or(0) == 0;
+        if !quiet("errors") || quiet("errors_elsewhere") {
+            return;
+        }
+        let reported: std::collections::HashSet<&str> = doc["modules"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|m| m["name"].as_str())
+            .collect();
+        self.lowers = Some(
+            self.modules
+                .iter()
+                .map(|m| reported.contains(m.rel.as_str()))
+                .collect(),
+        );
+    }
 }
 
 /// Normalize a file or folder name so it can be compared with a prom name.
@@ -394,6 +431,7 @@ fn load_parts(
             knowledge,
             entry,
             in_memory: false,
+            lowers: None,
             shapes: Default::default(),
         },
         diags,
@@ -967,6 +1005,7 @@ fn from_memory_parts<'f>(
             knowledge,
             entry,
             in_memory: true,
+            lowers: None,
             shapes: Default::default(),
         },
         diags,
